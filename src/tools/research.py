@@ -10,6 +10,7 @@ tool_implementations.py and are pulled back function-locally where needed.
 import re
 from typing import Any, Dict, Optional
 
+from src.auth_helpers import _auth_disabled
 from src.constants import DEEP_RESEARCH_DIR
 from src.tools._common import _parse_tool_args
 
@@ -45,13 +46,32 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
         except Exception:
             return None
 
+    def _is_visible(d: Any) -> bool:
+        """Apply the same exact-owner policy as the HTTP research library.
+
+        Ownerless access is retained only for the operator's explicit
+        single-user mode.  A missing tool owner while auth is enabled must
+        fail closed rather than exposing every saved report.
+        """
+        if not isinstance(d, dict):
+            return False
+        if owner:
+            return d.get("owner") == owner
+        return _auth_disabled()
+
+    def _not_found() -> Dict:
+        # Do not let callers distinguish a foreign id from a missing id.
+        return {"error": f"Research '{rid}' not found."}
+
     if action in ("read", "open", "view", "get"):
         if not rid:
             return {"error": "Provide the research id (from action='list')."}
         p = data_dir / f"{rid}.json"
         if not p.exists():
-            return {"error": f"Research '{rid}' not found."}
-        d = _load(p) or {}
+            return _not_found()
+        d = _load(p)
+        if not _is_visible(d):
+            return _not_found()
         summary = d.get("result") or d.get("raw_report") or d.get("summary") or d.get("report") or "(no report body)"
         srcs = d.get("sources", []) or []
         out = f"# {d.get('query', '(untitled)')}\n\n{summary}"
@@ -65,13 +85,16 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
         if not rid:
             return {"error": "Provide the research id to delete (from action='list')."}
         p = data_dir / f"{rid}.json"
-        if p.exists():
-            try:
-                p.unlink()
-            except Exception as e:
-                return {"error": f"Failed to delete: {e}"}
-            return {"output": f"Deleted research '{rid}'.", "exit_code": 0}
-        return {"error": f"Research '{rid}' not found."}
+        if not p.exists():
+            return _not_found()
+        d = _load(p)
+        if not _is_visible(d):
+            return _not_found()
+        try:
+            p.unlink()
+        except Exception as e:
+            return {"error": f"Failed to delete: {e}"}
+        return {"output": f"Deleted research '{rid}'.", "exit_code": 0}
 
     # default: list — clickable [query](#research-<id>) rows, most-recent first
     search = (args.get("search") or "").lower()
@@ -79,7 +102,7 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
     if data_dir.exists():
         for p in data_dir.glob("*.json"):
             d = _load(p)
-            if not d:
+            if not _is_visible(d):
                 continue
             q = d.get("query", "")
             if search and search not in q.lower():
