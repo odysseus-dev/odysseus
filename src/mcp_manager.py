@@ -546,6 +546,37 @@ class McpManager:
                 "name": srv.name,
             }
 
+    def _disabled_tool_names_for_server(self, server_id: str) -> Set[str]:
+        """Return the current DB-backed disabled tool names for one MCP server."""
+        db = SessionLocal()
+        try:
+            srv = None
+            db_get = getattr(db, "get", None)
+            if callable(db_get):
+                try:
+                    srv = db_get(McpServer, server_id)
+                except Exception:
+                    srv = None
+            if srv is None:
+                srv = db.query(McpServer).filter(McpServer.id == server_id).first()
+            raw = getattr(srv, "disabled_tools", None) if srv else None
+            if not raw:
+                return set()
+            names = json.loads(raw)
+            if not isinstance(names, list):
+                return set()
+            return {name for name in names if isinstance(name, str) and name}
+        except Exception as e:
+            logger.warning("Failed to load disabled MCP tools for server %s: %s", server_id, e)
+            return set()
+        finally:
+            db.close()
+
+    def _tool_is_disabled_at_dispatch(self, server_id: str, tool_name: str) -> bool:
+        disabled = self._disabled_tool_names_for_server(server_id)
+        qualified = f"mcp__{server_id}__{tool_name}"
+        return tool_name in disabled or qualified in disabled
+
     def _register_resource_connection(self, server_id, session):
         from uuid import uuid4
         endpoint = self._resource_endpoints.get(server_id)
@@ -584,6 +615,10 @@ class McpManager:
 
         server_id = parts[1]
         tool_name = parts[2]
+
+        if self._tool_is_disabled_at_dispatch(server_id, tool_name):
+            logger.info("Blocked disabled MCP tool dispatch: %s", qualified_name)
+            return {"error": f"MCP tool is disabled: {qualified_name}", "exit_code": 1}
 
         session = self._sessions.get(server_id)
         if not session:

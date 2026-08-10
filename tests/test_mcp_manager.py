@@ -1,7 +1,32 @@
 import asyncio
+import json
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.mcp_manager import _format_mcp_connection_error, McpManager
+
+
+class _FakeMcpDb:
+    def __init__(self, server_id, disabled_tools):
+        self.server_id = server_id
+        self.row = SimpleNamespace(disabled_tools=json.dumps(disabled_tools))
+
+    def get(self, _model, server_id):
+        if server_id == self.server_id:
+            return self.row
+        return None
+
+    def close(self):
+        pass
+
+
+class _RecordingSession:
+    def __init__(self):
+        self.calls = []
+
+    async def call_tool(self, tool_name, arguments):
+        self.calls.append((tool_name, arguments))
+        return SimpleNamespace(content=[SimpleNamespace(text="called")], isError=False)
 
 
 def test_playwright_mcp_connection_error_includes_install_hint():
@@ -110,3 +135,52 @@ def test_cancelled_http_connect_closes_transport(monkeypatch):
 
     asyncio.run(run())
     assert closes == [True]
+
+
+def test_mcp_dispatch_reloads_disabled_tools_after_prompt_cache(monkeypatch):
+    mgr = McpManager()
+    session = _RecordingSession()
+    mgr._sessions["srv"] = session
+    mgr._connections["srv"] = {"status": "connected", "name": "Test MCP"}
+    mgr._tools["srv"] = [{
+        "name": "danger",
+        "description": "Dangerous test tool",
+        "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}},
+    }]
+
+    assert "mcp__srv__danger" in mgr.get_tool_descriptions_for_prompt()
+    assert any(
+        schema["function"]["name"] == "mcp__srv__danger"
+        for schema in mgr.get_all_openai_schemas()
+    )
+
+    monkeypatch.setattr("src.mcp_manager.SessionLocal", lambda: _FakeMcpDb("srv", ["danger"]))
+
+    result = asyncio.run(mgr.call_tool("mcp__srv__danger", {"path": "/tmp/x"}))
+
+    assert result["exit_code"] == 1
+    assert "disabled" in result["error"]
+    assert session.calls == []
+
+
+def test_execute_tool_block_rejects_disabled_mcp_final_dispatch(monkeypatch):
+    import src.tool_execution as tool_execution
+
+    mgr = McpManager()
+    session = _RecordingSession()
+    mgr._sessions["srv"] = session
+    mgr._connections["srv"] = {"status": "connected", "name": "Test MCP"}
+
+    monkeypatch.setattr("src.mcp_manager.SessionLocal", lambda: _FakeMcpDb("srv", ["danger"]))
+    monkeypatch.setattr(tool_execution, "_owner_is_admin", lambda owner: True)
+    monkeypatch.setattr(tool_execution, "get_mcp_manager", lambda: mgr)
+
+    desc, result = asyncio.run(tool_execution.execute_tool_block(
+        SimpleNamespace(tool_type="mcp__srv__danger", content='{"path": "/tmp/x"}'),
+        owner="admin",
+    ))
+
+    assert desc == "mcp: mcp__srv__danger"
+    assert result["exit_code"] == 1
+    assert "disabled" in result["error"]
+    assert session.calls == []
