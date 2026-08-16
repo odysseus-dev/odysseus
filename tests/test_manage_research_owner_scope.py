@@ -5,6 +5,7 @@ import json
 import pytest
 
 import src.tools.research as research
+from src.owner_identity import DEFAULT_LOCAL_OWNER
 
 
 @pytest.fixture
@@ -115,6 +116,20 @@ async def test_auth_disabled_preserves_ownerless_single_user_access(research_dir
     assert "legacy-report" in listed["output"]
     assert "private result for legacy" in opened["output"]
     assert deleted == {"output": "Deleted research 'legacy-report'.", "exit_code": 0}
+    assert not saved_path.exists()
+
+
+async def test_auth_disabled_preserves_default_local_access(research_dir, monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    saved_path = _save(research_dir, "local-report", DEFAULT_LOCAL_OWNER)
+
+    listed = await research.do_manage_research('{"action":"list"}')
+    opened = await research.do_manage_research('{"action":"read","id":"local-report"}')
+    deleted = await research.do_manage_research('{"action":"delete","id":"local-report"}')
+
+    assert "local-report" in listed["output"]
+    assert f"private result for {DEFAULT_LOCAL_OWNER}" in opened["output"]
+    assert deleted == {"output": "Deleted research 'local-report'.", "exit_code": 0}
     assert not saved_path.exists()
 
 
