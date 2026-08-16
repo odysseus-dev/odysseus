@@ -11,8 +11,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from src.auth_helpers import _auth_disabled
 from src.constants import DEEP_RESEARCH_DIR
+from src.owner_identity import DEFAULT_LOCAL_OWNER, auth_disabled
 from src.tools._common import _parse_tool_args
 
 
@@ -76,7 +76,7 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
         # Without the stamp check this returns True for every record including
         # named owners', which is wider than the route on any instance that ran
         # multi-user and later had auth switched off.
-        return _auth_disabled() and d.get("owner") in (None, "")
+        return auth_disabled() and d.get("owner") in (None, "", DEFAULT_LOCAL_OWNER)
 
     def _not_found() -> Dict:
         # Do not let callers distinguish a foreign id from a missing id.
