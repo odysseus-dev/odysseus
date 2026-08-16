@@ -57,7 +57,13 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
             return False
         if owner:
             return d.get("owner") == owner
-        return _auth_disabled()
+        # An absent caller is not a licence to read everything. Single-user mode
+        # keeps its legacy ownerless records, and nothing else: the route has no
+        # auth-state fallback at all, so at user="" it matches only owner="".
+        # Without the stamp check this returns True for every record including
+        # named owners', which is wider than the route on any instance that ran
+        # multi-user and later had auth switched off.
+        return _auth_disabled() and d.get("owner") in (None, "")
 
     def _not_found() -> Dict:
         # Do not let callers distinguish a foreign id from a missing id.
