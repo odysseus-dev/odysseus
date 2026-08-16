@@ -171,3 +171,65 @@ async def test_malformed_record_is_hidden_and_not_deleted(research_dir, monkeypa
     assert opened == {"error": "Research 'malformed' not found."}
     assert deleted == opened
     assert malformed_path.exists()
+
+
+
+async def test_symlink_escape_is_hidden_and_not_deleted(research_dir, monkeypatch):
+    """An in-root symlink must not expose JSON outside research storage."""
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+
+    outside_path = (
+        research_dir.parent
+        / f"{research_dir.name}-outside-research-secret.json"
+    )
+    outside_path.write_text(
+        json.dumps(
+            {
+                "owner": "alice",
+                "query": "Outside private title",
+                "result": "outside private body",
+                "sources": [],
+                "completed_at": 999,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    link = research_dir / "linked-report.json"
+
+    try:
+        link.symlink_to(outside_path)
+    except (OSError, NotImplementedError) as exc:
+        outside_path.unlink(missing_ok=True)
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    try:
+        listed = await research.do_manage_research(
+            '{"action":"list"}',
+            owner="alice",
+        )
+        opened = await research.do_manage_research(
+            '{"action":"read","id":"linked-report"}',
+            owner="alice",
+        )
+        deleted = await research.do_manage_research(
+            '{"action":"delete","id":"linked-report"}',
+            owner="alice",
+        )
+
+        assert "linked-report" not in listed["output"]
+        assert "Outside private title" not in listed["output"]
+        assert "outside private body" not in listed["output"]
+
+        expected = {
+            "error": "Research 'linked-report' not found."
+        }
+
+        assert opened == expected
+        assert deleted == expected
+
+        assert outside_path.exists()
+        assert link.is_symlink()
+    finally:
+        link.unlink(missing_ok=True)
+        outside_path.unlink(missing_ok=True)

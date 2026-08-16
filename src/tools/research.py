@@ -30,6 +30,7 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
     action = (args.get("action") or "list").lower()
     rid = (args.get("id") or args.get("session_id") or args.get("research_id") or "").strip()
     data_dir = _Path(DEEP_RESEARCH_DIR)
+    storage_root = data_dir.resolve()
 
     # SECURITY: the research id is interpolated straight into a filesystem
     # path (data/deep_research/<rid>.json) for read AND delete. Without this
@@ -39,6 +40,17 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
     # token (research session ids are hex/uuid/slug — no separators).
     if rid and not re.fullmatch(r"[A-Za-z0-9_-]+", rid):
         return {"error": "Invalid research id."}
+
+    def _confined_path(candidate: _Path) -> Optional[_Path]:
+        """Resolve a stored report only when it remains inside the research root."""
+        try:
+            resolved = candidate.resolve()
+            resolved.relative_to(storage_root)
+        except (OSError, ValueError):
+            return None
+        if not resolved.is_file():
+            return None
+        return resolved
 
     def _load(p):
         try:
@@ -72,8 +84,8 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
     if action in ("read", "open", "view", "get"):
         if not rid:
             return {"error": "Provide the research id (from action='list')."}
-        p = data_dir / f"{rid}.json"
-        if not p.exists():
+        p = _confined_path(data_dir / f"{rid}.json")
+        if p is None:
             return _not_found()
         d = _load(p)
         if not _is_visible(d):
@@ -90,8 +102,8 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
     if action == "delete":
         if not rid:
             return {"error": "Provide the research id to delete (from action='list')."}
-        p = data_dir / f"{rid}.json"
-        if not p.exists():
+        p = _confined_path(data_dir / f"{rid}.json")
+        if p is None:
             return _not_found()
         d = _load(p)
         if not _is_visible(d):
@@ -106,14 +118,24 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
     search = (args.get("search") or "").lower()
     items = []
     if data_dir.exists():
-        for p in data_dir.glob("*.json"):
+        for stored_path in data_dir.glob("*.json"):
+            p = _confined_path(stored_path)
+            if p is None:
+                continue
             d = _load(p)
             if not _is_visible(d):
                 continue
             q = d.get("query", "")
             if search and search not in q.lower():
                 continue
-            items.append((d.get("completed_at", 0) or 0, p.stem, q, len(d.get("sources", []) or [])))
+            items.append(
+                (
+                    d.get("completed_at", 0) or 0,
+                    stored_path.stem,
+                    q,
+                    len(d.get("sources", []) or []),
+                )
+            )
     items.sort(reverse=True)
     if not items:
         return {"output": "No research found in the library." + (f" (search: {search})" if search else ""), "exit_code": 0}
