@@ -118,6 +118,31 @@ async def test_auth_disabled_preserves_ownerless_single_user_access(research_dir
     assert not saved_path.exists()
 
 
+async def test_auth_disabled_still_hides_named_owners_research(research_dir, monkeypatch):
+    """Single-user mode keeps its own legacy records, and nothing else.
+
+    `_auth_disabled()` alone returns True for every record, including ones
+    stamped with a real username. Any instance that ran multi-user and later had
+    auth switched off would hand its whole back-catalogue to the tool while the
+    Library panel, which has no auth-state fallback, showed nothing.
+    """
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    legacy = _save(research_dir, "legacy-report", None, include_owner=False)
+    alice = _save(research_dir, "alice-report", "alice")
+
+    listed = await research.do_manage_research('{"action":"list"}')
+    opened = await research.do_manage_research('{"action":"read","id":"alice-report"}')
+    deleted = await research.do_manage_research('{"action":"delete","id":"alice-report"}')
+
+    assert "legacy-report" in listed["output"]
+    assert "alice-report" not in listed["output"]
+    assert "private result for alice" not in json.dumps(opened)
+    assert opened == {"error": "Research 'alice-report' not found."}
+    assert deleted == opened
+    assert alice.exists()
+    assert legacy.exists()
+
+
 async def test_malformed_record_is_hidden_and_not_deleted(research_dir, monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "true")
     malformed_path = research_dir / "malformed.json"
