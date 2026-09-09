@@ -353,7 +353,7 @@ def _infer_serve_port(cmd: str) -> int:
     for pattern in (
         r"--port(?:=|\s+)(\d+)",
         r"(?:^|\s)-p(?:=|\s+)(\d+)",
-        r"OLLAMA_HOST\s*=\s*(?:['\"])?(?:\[[^\]]+\]|[^:\s'\"]+):(\d+)(?:['\"])?",
+        r"OLLAMA_HOST\s*=\s*(?:['\"])?(?:\[[^\]]{1,253}\]|[^:\s'\"]{1,253}):(\d+)(?:['\"])?",
     ):
         match = re.search(pattern, cmd, re.IGNORECASE)
         if match:

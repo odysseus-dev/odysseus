@@ -166,10 +166,12 @@ def _append_venv_nvidia_library_path_lines(lines: list[str], *, cmd: str = "") -
 
 def _serve_port_from_cmd(cmd: str) -> str:
     command = cmd or ""
+    # Host length is capped at the longest DNS name; unbounded, repeated
+    # assignments make the OLLAMA_HOST scan quadratic and stall the event loop.
     for pattern in (
         r"--port(?:=|\s+)(\d+)",
         r"(?:^|\s)-p(?:=|\s+)(\d+)",
-        r"OLLAMA_HOST\s*=\s*(?:['\"])?(?:\[[^\]]+\]|[^:\s'\"]+):(\d+)(?:['\"])?",
+        r"OLLAMA_HOST\s*=\s*(?:['\"])?(?:\[[^\]]{1,253}\]|[^:\s'\"]{1,253}):(\d+)(?:['\"])?",
     ):
         match = re.search(pattern, command, re.IGNORECASE)
         if match:

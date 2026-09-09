@@ -3,6 +3,7 @@ import base64
 import os
 import subprocess
 import sys
+import time
 import re
 from pathlib import Path
 
@@ -727,6 +728,14 @@ def test_windows_ollama_runner_keeps_effective_command_replay_safe():
         "$env:OLLAMA_HOST = '0.0.0.0:11437'; & 'ollama' 'serve'"
     )
     assert _validate_serve_cmd(effective_cmd) == effective_cmd
+
+
+def test_serve_port_parser_stays_fast_on_repeated_ollama_host_assignments():
+    hostile_cmd = "OLLAMA_HOST=" * 20_000 + " ollama serve"
+
+    started = time.perf_counter()
+    assert _serve_port_from_cmd(hostile_cmd) == "11434"
+    assert time.perf_counter() - started < 5
 
 
 def test_remote_ollama_port_probe_uses_the_target_platform_shell():
