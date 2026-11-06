@@ -1950,7 +1950,39 @@ body.bg-pattern-ascii-fireflies {
     @media (max-height: 500px) {
       #welcome-screen { top: 22%; }
       #welcome-screen .welcome-name { font-size: 1.4rem; margin-bottom: 0; }
-      #welcome-screen .welcome-sub { opacity: 0; max-height: 0; margin: 0; }
+  
+    #welcome-screen .welcome-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.16em;
+      vertical-align: middle;
+    }
+    #welcome-screen .welcome-brand .brand-ship {
+      width: 0.95em;
+      height: 0.95em;
+      flex: none;
+      transform: translateX(4px);
+      color: var(--brand-color, var(--red));
+    }
+    #welcome-screen .welcome-brand .brand-wordmark {
+      width: 4.83em;
+      height: 1.28em;
+      flex: none;
+      background: var(--fg);
+    }
+    .brand-wordmark {
+      display: inline-block;
+      -webkit-mask-image: url('/static/icons/odysseus-wordmark-splash.svg?v=20261202brand1');
+      mask-image: url('/static/icons/odysseus-wordmark-splash.svg?v=20261202brand1');
+      -webkit-mask-size: contain;
+      mask-size: contain;
+      -webkit-mask-position: center;
+      mask-position: center;
+      -webkit-mask-repeat: no-repeat;
+      mask-repeat: no-repeat;
+    }
+
+    #welcome-screen .welcome-sub { opacity: 0; max-height: 0; margin: 0; }
       .incognito-btn { margin-top: 4px !important; }
     }
     @media (max-height: 380px) {
