@@ -1995,7 +1995,10 @@ class TaskScheduler:
 
         try:
             from routes.email_routes import _resolve_send_config
-            from routes.email_helpers import _send_smtp_message
+            from routes.email_helpers import (
+                _queue_unsent_email, _send_smtp_message, _smtp_server_unreachable,
+            )
+            from routes.email.email_pollers import _inprocess_pollers_enabled
 
             cfg = _resolve_send_config(account_id=account_id or None, owner=task.owner or "")
             to_addr = explicit or cfg.get("from_address") or cfg.get("smtp_user") or ""
@@ -2011,7 +2014,30 @@ class TaskScheduler:
             msg["X-Odysseus-Kind"] = "task"
             msg["X-Odysseus-Ref"] = str(task.id)
             msg.set_content(result or "")
-            _send_smtp_message(cfg, from_addr, [to_addr], msg.as_string(), timeout=30)
+            try:
+                _send_smtp_message(cfg, from_addr, [to_addr], msg.as_string(), timeout=30)
+            except Exception as exc:
+                # Queue it only when this process also drains the queue. With
+                # ODYSSEUS_INPROCESS_POLLERS=0 nothing may run poll-scheduled,
+                # so the run fails as before rather than leave mail unsent.
+                if not _smtp_server_unreachable(exc) or not _inprocess_pollers_enabled():
+                    raise
+                # A laptop that wakes with the lid shut runs missed tasks with
+                # no network, often for a few seconds every 15 minutes. Waiting
+                # here doesn't help (the clock stops while it sleeps) and holds
+                # the task slot, so hand the message to the scheduled-email
+                # queue. Its poller retries while the server stays unreachable,
+                # for about a day of passes while the machine is awake.
+                queued_id = _queue_unsent_email(
+                    to_addr=to_addr, subject=msg["Subject"], body=result or "",
+                    account_id=cfg.get("account_id"), owner=task.owner or cfg.get("owner") or "",
+                    odysseus_kind="task",
+                )
+                logger.warning(
+                    "Task %s email: mail server unreachable (%s); queued as scheduled email %s",
+                    task.id, exc, queued_id,
+                )
+                return
             logger.info("Task %s emailed result (recipient_set=%s, %sb)", task.id, bool(to_addr), len(result or ""))
         except Exception as e:
             logger.error("Task %s email delivery failed: %s", task.id, e, exc_info=True)

@@ -14,6 +14,7 @@ and `email_pollers.py` (the background loops):
 
 import os
 import base64
+import errno
 import time
 import imaplib
 import smtplib
@@ -283,6 +284,66 @@ def _send_smtp_message(cfg: dict, from_addr: str, recipients: list[str], message
             smtp.starttls()
         _auth_smtp(smtp)
         smtp.sendmail(from_addr, recipients, message)
+
+
+# EADDRNOTAVAIL (no local address yet) is common right after a wake. Windows
+# reports socket errors with its own WSA codes, so take those too where defined.
+_UNREACHABLE_ERRNOS = frozenset(
+    code for code in (getattr(errno, name, None) for name in (
+        "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN", "EHOSTDOWN", "EADDRNOTAVAIL",
+        "WSAENETUNREACH", "WSAEHOSTUNREACH", "WSAENETDOWN", "WSAEHOSTDOWN", "WSAEADDRNOTAVAIL",
+    )) if code is not None
+)
+
+
+def _smtp_server_unreachable(exc: BaseException) -> bool:
+    """Whether a send failed before any of the message reached the server.
+
+    True for a DNS failure, a refused connection, no route to the network, no
+    local address yet, and a timeout or reset while connecting. smtplib turns
+    every socket error after the connection is open into
+    SMTPServerDisconnected, so these raw errors can only come from opening the
+    connection or the TLS handshake, and sending again can't deliver twice.
+    SMTP errors, TLS errors and address-policy refusals are False: the server
+    may already have the message, or waiting won't help.
+    """
+    if isinstance(exc, (smtplib.SMTPException, ssl.SSLError, PermissionError)):
+        return False
+    if isinstance(exc, (socket.gaierror, ConnectionRefusedError, ConnectionResetError,
+                        ConnectionAbortedError, TimeoutError)):
+        return True
+    return isinstance(exc, OSError) and exc.errno in _UNREACHABLE_ERRNOS
+
+
+def _queue_unsent_email(*, to_addr: str, subject: str, body: str, account_id: str | None,
+                        owner: str, odysseus_kind: str) -> str:
+    """Hand a message the server couldn't take to the scheduled-email queue.
+
+    The row is due at once, so the scheduled-email poller sends it on its
+    next pass where the server is reachable. Returns the queue id.
+    """
+    import sqlite3
+    import uuid
+    from datetime import datetime
+
+    sid = uuid.uuid4().hex[:16]
+    now = datetime.utcnow().isoformat()
+    # Same lock timeout as the poller's write-back: losing this insert would
+    # lose the message.
+    conn = sqlite3.connect(SCHEDULED_DB, timeout=30)
+    try:
+        conn.execute(
+            """
+            INSERT INTO scheduled_emails
+            (id, to_addr, subject, body, attachments, send_at, created_at, status, account_id, odysseus_kind, owner)
+            VALUES (?, ?, ?, ?, '[]', ?, ?, 'pending', ?, ?, ?)
+            """,
+            (sid, to_addr, subject, body, now, now, account_id or None, odysseus_kind, owner or ""),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return sid
 
 
 def _friendly_email_auth_error(protocol: str, host: str, error: object) -> str:
@@ -1087,6 +1148,8 @@ def _init_scheduled_db():
             conn.execute("ALTER TABLE scheduled_emails ADD COLUMN odysseus_kind TEXT")
         if "owner" not in cols:
             conn.execute("ALTER TABLE scheduled_emails ADD COLUMN owner TEXT DEFAULT ''")
+        if "unreachable_attempts" not in cols:
+            conn.execute("ALTER TABLE scheduled_emails ADD COLUMN unreachable_attempts INTEGER DEFAULT 0")
         conn.execute("CREATE INDEX IF NOT EXISTS ix_scheduled_emails_owner_status ON scheduled_emails(owner, status)")
         # Backfill owner on legacy rows from the owning email account so the
         # owner-scoped list/cancel routes surface pre-migration scheduled

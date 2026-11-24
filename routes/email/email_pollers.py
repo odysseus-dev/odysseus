@@ -24,6 +24,7 @@ import re
 import html
 import logging
 import inspect
+from contextlib import closing
 from datetime import datetime
 
 from email.mime.text import MIMEText
@@ -33,7 +34,7 @@ from src.task_endpoint import resolve_task_candidates, task_llm_call_async
 
 from .email_helpers import (
     _strip_think, _extract_reply, _apply_email_style_mechanics, _load_settings, _save_settings, _get_email_config,
-    _send_smtp_message,
+    _send_smtp_message, _smtp_server_unreachable,
     _imap_connect, _imap, _decode_header,
     _detect_sent_folder, _detect_spam_folder, _imap_move,
     _extract_attachment_text, _extract_text,
@@ -44,6 +45,15 @@ from .email_helpers import (
 )
 
 logger = logging.getLogger(__name__)
+
+# How many passes keep retrying a send that couldn't reach the mail server.
+# With the in-process poller's 30-second interval that is at least a day
+# (a pass that waits on a connect timeout takes longer), and a queue driven
+# by cron gets as many of its own passes. It counts passes, not hours,
+# because passes only happen while the machine is awake, so a laptop asleep
+# all weekend doesn't use the budget up. Each poller process counts its own
+# passes, so several app processes spend it faster.
+_UNREACHABLE_MAX_ATTEMPTS = 2880
 
 # Recovers a `[{"action": ...}, ...]` JSON array from raw LLM output when the
 # fenced-block strip leaves nothing usable. Runs on model output influenced by
@@ -1595,15 +1605,43 @@ def _scheduled_poll_once() -> dict:
         cols = [row[1] for row in conn.execute("PRAGMA table_info(scheduled_emails)").fetchall()]
         kind_expr = "odysseus_kind" if "odysseus_kind" in cols else "'scheduled' AS odysseus_kind"
         owner_expr = "owner" if "owner" in cols else "'' AS owner"
+        has_attempts = "unreachable_attempts" in cols
+        attempts_expr = "COALESCE(unreachable_attempts, 0)" if has_attempts else "0"
         rows = conn.execute(f"""
-            SELECT id, to_addr, cc, bcc, subject, body, in_reply_to, references_hdr, attachments, account_id, {kind_expr}, {owner_expr}
+            SELECT id, to_addr, cc, bcc, subject, body, in_reply_to, references_hdr, attachments, account_id, {kind_expr}, {owner_expr},
+                   {attempts_expr}
             FROM scheduled_emails
             WHERE status = 'pending' AND send_at <= ?
         """, (now_iso,)).fetchall()
         conn.close()
 
+        def _back_to_pending(sid, attachments):
+            # Counts one unreachable pass. The guard on 'sending' keeps a row
+            # that was cancelled meanwhile cancelled, and then its staged
+            # attachments go. The longer lock timeout is because a row this
+            # write misses would stay in 'sending'.
+            try:
+                with closing(sqlite3.connect(SCHEDULED_DB, timeout=30)) as conn2:
+                    cur = conn2.execute(
+                        "UPDATE scheduled_emails SET status='pending', "
+                        "unreachable_attempts=COALESCE(unreachable_attempts, 0) + 1 "
+                        "WHERE id=? AND status='sending'",
+                        (sid,),
+                    )
+                    conn2.commit()
+                if cur.rowcount == 0:
+                    _cleanup_compose_uploads(attachments)
+            except Exception as db_error:
+                logger.error(f"Could not return scheduled {sid} to the queue: {db_error}")
+
+        # Mail servers found unreachable on this pass, with the error. Their
+        # other rows wait for the next pass instead of each spending a full
+        # connect timeout, and the pass counts against their budget too.
+        unreachable_hosts = {}
+
         for r in rows:
             sid = r[0]
+            host = None
             try:
                 # Atomically claim this row before doing any work. Two
                 # pollers can race here (the in-process asyncio task and an
@@ -1632,6 +1670,18 @@ def _scheduled_poll_once() -> dict:
                 odysseus_kind = r[10] if len(r) > 10 else "scheduled"
                 row_owner = (r[11] if len(r) > 11 else "") or _owner_for_email_account(row_account_id)
                 cfg = _get_email_config(row_account_id, owner=row_owner)
+                # The owner is part of the key because the outbound address
+                # policy depends on it.
+                host = (cfg.get("smtp_host") or "", str(cfg.get("smtp_port") or ""), row_owner or "")
+                if host in unreachable_hosts:
+                    if (r[12] or 0) + 1 >= _UNREACHABLE_MAX_ATTEMPTS:
+                        # Out of attempts: fail it below like a row that tried.
+                        raise OSError(unreachable_hosts[host])
+                    if not r[12]:
+                        logger.warning(f"Scheduled email {sid} not sent yet, mail server unreachable: "
+                                       f"{unreachable_hosts[host]}")
+                    _back_to_pending(sid, attachments)
+                    continue
                 has_atts = bool(attachments)
                 if has_atts:
                     outer = MIMEMultipart("mixed")
@@ -1639,7 +1689,8 @@ def _scheduled_poll_once() -> dict:
                 else:
                     outer = MIMEMultipart("alternative")
                     body_container = outer
-                outer["From"] = cfg["from_address"]
+                from_addr = cfg.get("from_address") or cfg.get("smtp_user") or ""
+                outer["From"] = from_addr
                 outer["To"] = r[1]
                 if r[2]:
                     outer["Cc"] = r[2]
@@ -1664,15 +1715,18 @@ def _scheduled_poll_once() -> dict:
                 if r[3]:
                     recipients.extend([a.strip() for a in r[3].split(",") if a.strip()])
 
-                _send_smtp_message(cfg, cfg["from_address"], recipients, outer.as_string())
+                _send_smtp_message(cfg, from_addr, recipients, outer.as_string())
 
-                # Append to local Sent folder
-                try:
-                    with _imap(row_account_id, owner=row_owner) as imap:
-                        sent_folder = _detect_sent_folder(imap)
-                        imap.append(_q(sent_folder), "\\Seen", None, outer.as_bytes())
-                except Exception as e:
-                    logger.warning(f"Failed to append scheduled {sid} to Sent: {e}")
+                # Append to local Sent folder. Not for queued task output: a
+                # direct task send never files a copy in Sent, and Gmail keeps
+                # its own copy of SMTP mail, so it would show up there twice.
+                if odysseus_kind != "task":
+                    try:
+                        with _imap(row_account_id, owner=row_owner) as imap:
+                            sent_folder = _detect_sent_folder(imap)
+                            imap.append(_q(sent_folder), "\\Seen", None, outer.as_bytes())
+                    except Exception as e:
+                        logger.warning(f"Failed to append scheduled {sid} to Sent: {e}")
 
                 _cleanup_compose_uploads(attachments)
 
@@ -1683,6 +1737,21 @@ def _scheduled_poll_once() -> dict:
                 logger.info(f"Sent scheduled email {sid}")
                 sent.append(sid)
             except Exception as e:
+                attempts = (r[12] or 0) + 1
+                if has_attempts and _smtp_server_unreachable(e) and attempts < _UNREACHABLE_MAX_ATTEMPTS:
+                    # No connection was made, so nothing was sent. Keep the row
+                    # due and try again on the next pass: a laptop that wakes
+                    # briefly with the lid shut has no network yet. Log only
+                    # the first miss so a night offline doesn't flood the log.
+                    if attempts == 1:
+                        logger.warning(f"Scheduled email {sid} not sent yet, mail server unreachable: {e}")
+                    # The error isn't stored on a row that is still due: the
+                    # scheduled list shows any error in red, which reads as a
+                    # failure and invites a manual resend.
+                    if host:
+                        unreachable_hosts[host] = str(e)
+                    _back_to_pending(sid, attachments)
+                    continue
                 logger.error(f"Failed to send scheduled {sid}: {e}")
                 conn2 = sqlite3.connect(SCHEDULED_DB)
                 conn2.execute("UPDATE scheduled_emails SET status='failed', error=? WHERE id=?", (str(e), sid))

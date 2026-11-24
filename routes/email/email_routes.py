@@ -5999,7 +5999,7 @@ def setup_email_routes():
             rows = conn.execute("""
                 SELECT id, to_addr, cc, subject, send_at, created_at, status, error
                 FROM scheduled_emails
-                WHERE status IN ('pending', 'failed') AND owner = ?
+                WHERE status IN ('pending', 'sending', 'failed') AND owner = ?
                 ORDER BY send_at ASC
             """, (owner or "",)).fetchall()
             conn.close()
@@ -6019,10 +6019,19 @@ def setup_email_routes():
         import sqlite3
         try:
             conn = sqlite3.connect(SCHEDULED_DB)
-            conn.execute(
+            cur = conn.execute(
                 "DELETE FROM scheduled_emails WHERE id = ? AND status = 'pending' AND owner = ?",
                 (sid, owner or ""),
             )
+            if cur.rowcount == 0:
+                # The poller holds the row as 'sending' while it tries the
+                # server, and an unreachable server puts it back to pending.
+                # Mark it so that can't happen. A send that is really under
+                # way still finishes and is recorded as sent.
+                conn.execute(
+                    "UPDATE scheduled_emails SET status = 'cancelled' WHERE id = ? AND status = 'sending' AND owner = ?",
+                    (sid, owner or ""),
+                )
             conn.commit()
             conn.close()
             return {"success": True}
