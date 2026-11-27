@@ -143,7 +143,7 @@ def test_psd_payload_round_trip_and_extend_present():
 
 
 def test_draft_saving_can_be_disabled_for_test_harnesses():
-    gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
+    gallery = (ROOT / 'static/js/editor/draft-persistence.js').read_text(encoding='utf-8')
     assert 'function _draftSavingDisabled(' in gallery
     assert 'window.__geNoDraft' in gallery
     assert 'nodraft=1' in gallery

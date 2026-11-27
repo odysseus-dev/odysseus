@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = (ROOT / "static/js/editor/render-cancellation.js").as_uri()
 EDITOR_SOURCE = ROOT / "static/js/galleryEditor.js"
+PERSISTENCE_SOURCE = ROOT / "static/js/editor/draft-persistence.js"
 ADJUSTMENT_SOURCE = ROOT / "static/js/editor/adjustment-layer.js"
 EFFECTS_SOURCE = ROOT / "static/js/editor/effects.js"
 
@@ -86,30 +87,31 @@ def test_autosave_thumbnail_uses_only_a_completed_composite_surface():
     editor = EDITOR_SOURCE.read_text()
     assert "state.documentRenderReady = false;" in editor
     assert "state.documentRenderReady = true;" in editor
-    assert "state.documentRenderReady && state.documentCompositeCanvas" in editor
-    assert ": flatten();" in editor
+    persistence = PERSISTENCE_SOURCE.read_text()
+    assert "state.documentRenderReady && state.documentCompositeCanvas" in persistence
+    assert ": flatten();" in persistence
 
 
 def test_autosave_thumbnail_encoding_can_leave_the_main_thread():
-    editor = EDITOR_SOURCE.read_text()
+    editor = PERSISTENCE_SOURCE.read_text()
     assert "async function _buildThumbnailAsync()" in editor
-    assert "new URL('./editor/thumbnail-worker.js', import.meta.url)" in editor
+    assert "new URL('./thumbnail-worker.js', import.meta.url)" in editor
     assert "const thumbnailPromise = _buildThumbnailAsync();" in editor
     assert "const savePromise = doSave();" in editor
     assert "state.persistInFlight = savePromise" in editor
 
 
 def test_autosave_serializes_canvas_payloads_from_an_immutable_metadata_snapshot():
-    editor = EDITOR_SOURCE.read_text()
+    editor = PERSISTENCE_SOURCE.read_text()
     assert "function _serializationSnapshot(source, canvasProxy)" in editor
-    assert "new URL('./editor/serialization-worker.js', import.meta.url)" in editor
+    assert "new URL('./serialization-worker.js', import.meta.url)" in editor
     assert "const payload = _serializeEditorDocument(snapshot);" in editor
     assert "const encoded = await _encodeSerializedCanvases(canvases);" in editor
     assert "const payloadPromise = _buildDraftPayloadAsync();" in editor
 
 
 def test_autosave_captures_payload_and_thumbnail_before_close_can_clear_state():
-    editor = EDITOR_SOURCE.read_text()
+    editor = PERSISTENCE_SOURCE.read_text()
     assert "const payloadPromise = _buildDraftPayloadAsync();" in editor
     assert "const thumbnailPromise = _buildThumbnailAsync();" in editor
     assert "const [payload, thumbnail] = await Promise.all([payloadPromise, thumbnailPromise]);" in editor
