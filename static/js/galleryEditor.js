@@ -388,8 +388,11 @@ function _cancelSamQuery(showToast = true) {
   return true;
 }
 
+// _buildEditor() puts the `gallery-editor` class on the container itself and
+// closeEditor() leaves it there, so the class says nothing about whether the
+// editor is mounted. Its body element only exists while it is.
 function _galleryEditMounted() {
-  return !!document.querySelector('#gallery-editor-container .gallery-editor');
+  return !!document.querySelector('#gallery-editor-container > .ge-editor-body');
 }
 
 if (!window.__galleryEditEscHardGuardInstalled) {

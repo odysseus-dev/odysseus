@@ -30,6 +30,14 @@ let _galleryResizeHandler = null;
 let _editorMod = null;
 let _editorLoading = false;
 
+// True while the editor DOM is built in the Edit tab. _buildEditor() puts the
+// `gallery-editor` class on the container itself and closeEditor() leaves it
+// there, so neither that class nor a `.gallery-editor` descendant can tell the
+// editor from the landing. The editor body only exists while it is mounted.
+function _editorMounted() {
+  return !!document.querySelector('#gallery-editor-container > .ge-editor-body');
+}
+
 // The editor shell is mounted before the size prompt resolves. A cancellation
 // can therefore finish while the Gallery loader's transient flag is stale;
 // restore the visible landing from the DOM after the editor tears down.
@@ -37,7 +45,7 @@ if (!window.__galleryEditorSetupCancelHandler) {
   window.__galleryEditorSetupCancelHandler = () => {
     const container = document.getElementById('gallery-editor-container');
     const tab = document.querySelector('#gallery-editor-tab.active');
-    if (container && tab && !container.querySelector('.gallery-editor')) {
+    if (container && tab && !_editorMounted()) {
       _renderEditorLanding();
     }
   };
@@ -3169,7 +3177,7 @@ export function openGallery() {
       const editorVisible = !!(
         editorContainer &&
         getComputedStyle(editorContainer).display !== 'none' &&
-        editorContainer.querySelector('.gallery-editor')
+        _editorMounted()
       );
       if (editorVisible || isEditorOpen()) {
         // The Gallery owns the earliest capture listener, so delegate to the
@@ -3299,7 +3307,7 @@ export async function openGalleryImage(imageId) {
 }
 
 function _doCloseGallery() {
-  const editorMounted = !!document.querySelector('#gallery-editor-container .gallery-editor');
+  const editorMounted = _editorMounted();
   if ((window.__galleryEditLive || isEditorOpen() || editorMounted) && !window.__galleryAllowCloseEditor) {
     if (uiModule) uiModule.showToast('Close the edit tab first');
     return;
