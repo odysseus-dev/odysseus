@@ -14174,13 +14174,16 @@ export function closeEditor(options = {}) {
   // Invalidate asynchronous encoding/network callbacks before tearing down
   // the document, so a late save cannot mutate the next editor session.
   state.editorSessionToken += 1;
-  _setEditTabLabel(null);
   _clearActiveEditorSession();
   _unmountEditorLoading();
   // The maximize control lives in the modal header while the editor is open;
   // drop it on close so the header keeps only the window's own buttons.
   document.querySelectorAll('.ge-header-max-btn').forEach((btn) => btn.remove());
   state.editorOpen = false;
+  // Reset the Edit tab only now: _setEditTabLabel() re-renders the document
+  // tabs, which would write "Edit: <name>" back while the editor still
+  // counted as open.
+  _setEditTabLabel(null);
   // Tear down the gallery multi-document tab strip.
   try {
     const _extraTabs = document.getElementById('gallery-editor-tabs-extra');
