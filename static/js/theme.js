@@ -5,8 +5,11 @@ import Storage from './storage.js';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import { initColorPickers, attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
 import { hexToRgb } from './color/hex.js';
+import { runBgEffect, bgChance, bgCount, bgFade } from './bgEffectClock.js';
 import { makeWindowDraggable } from './windowDrag.js';
 import { snapModalToZone } from './tileManager.js?v=20260910responsivebounds1';
+import { toggle as restoreMinimizedModal } from './modalManager.js';
+import { showModal, hideModal } from './modalVisibility.js';
 
 export const THEMES = {
   dark:       { bg:'#282c34', fg:'#9cdef2', panel:'#111111', border:'#355a66', red:'#e06c75' },
@@ -218,6 +221,7 @@ const ADV_KEYS = [
   { key: 'userBubbleBg',       css: '--user-bubble-bg',    label: 'User Chat Bubble', group: 'Chat Bubbles' },
   { key: 'aiBubbleBg',         css: '--ai-bubble-bg',      label: 'AI Chat Bubble',   group: 'Chat Bubbles' },
   { key: 'bubbleBorder',       css: '--bubble-border',     label: 'Border Chat Bubble', group: 'Chat Bubbles' },
+  { key: 'modelNameColor',     css: '--model-name-color',  label: 'Model Name',       group: 'Chat Bubbles' },
   { key: 'sidebarBg',          css: '--sidebar-bg',        label: 'Sidebar Bg',       group: 'Sidebar' },
   { key: 'brandColor',         css: '--brand-color',       label: 'Odysseus Logo',    group: 'Sidebar' },
   { key: 'brandMixTo',         css: '--brand-mix-to',      label: 'Logo Gradient End', group: 'Sidebar' },
@@ -228,6 +232,24 @@ const ADV_KEYS = [
   { key: 'sendBtnHover',       css: '--send-btn-hover',    label: 'Send Hover',       group: 'Chat Input / Prompt Area' },
   { key: 'codeBg',             css: '--code-bg',           label: 'Code Bg',          group: 'Code Blocks' },
   { key: 'codeFg',             css: '--code-fg',           label: 'Code Text',        group: 'Code Blocks' },
+  { key: 'markdownHeading1',   css: '--md-heading-1',      label: 'Heading 1',        group: 'Markdown' },
+  { key: 'markdownHeading2',   css: '--md-heading-2',      label: 'Heading 2',        group: 'Markdown' },
+  { key: 'markdownHeading3',   css: '--md-heading-3',      label: 'Heading 3',        group: 'Markdown' },
+  { key: 'markdownHeading4',   css: '--md-heading-4',      label: 'Heading 4',        group: 'Markdown' },
+  { key: 'markdownHeading5',   css: '--md-heading-5',      label: 'Heading 5',        group: 'Markdown' },
+  { key: 'markdownHeading6',   css: '--md-heading-6',      label: 'Heading 6',        group: 'Markdown' },
+  { key: 'markdownBold',      css: '--md-bold',           label: 'Bold',             group: 'Markdown' },
+  { key: 'markdownItalic',    css: '--md-italic',         label: 'Italic',           group: 'Markdown' },
+  { key: 'markdownBoldItalic', css: '--md-bold-italic',    label: 'Bold + Italic',    group: 'Markdown' },
+  { key: 'markdownStrikethrough', css: '--md-strikethrough', label: 'Strikethrough', group: 'Markdown' },
+  { key: 'markdownInlineCode', css: '--md-inline-code',    label: 'Inline Code',      group: 'Markdown' },
+  { key: 'markdownQuoteText', css: '--md-quote-text',      label: 'Blockquote Text',  group: 'Markdown' },
+  { key: 'markdownQuoteBorder', css: '--md-quote-border',  label: 'Blockquote Border', group: 'Markdown' },
+  { key: 'markdownRule',      css: '--md-rule',           label: 'Horizontal Rule',  group: 'Markdown' },
+  { key: 'markdownListMarker', css: '--md-list-marker',    label: 'List Marker',      group: 'Markdown' },
+  { key: 'markdownLink',      css: '--md-link',           label: 'Link',             group: 'Markdown' },
+  { key: 'markdownLinkUnderline', css: '--md-link-underline', label: 'Link Underline', group: 'Markdown' },
+  { key: 'markdownTableHeader', css: '--md-table-header',  label: 'Table Header',     group: 'Markdown' },
   { key: 'toggleActive',       css: '--toggle-active',     label: 'Toggle On',        group: 'Controls' },
 ];
 
@@ -248,6 +270,24 @@ function computeAdvancedDefaults(colors) {
     sendBtnHover: red,
     codeBg: syn.bg,
     codeFg: syn.fg,
+    markdownHeading1: syn.keyword,
+    markdownHeading2: syn.function,
+    markdownHeading3: syn.string,
+    markdownHeading4: syn.builtin,
+    markdownHeading5: syn.variable,
+    markdownHeading6: syn.number,
+    markdownBold: syn.builtin,
+    markdownItalic: syn.params,
+    markdownBoldItalic: syn.keyword,
+    markdownStrikethrough: colors.fg,
+    markdownInlineCode: syn.string,
+    markdownQuoteText: colors.fg,
+    markdownQuoteBorder: syn.function,
+    markdownRule: colors.border,
+    markdownListMarker: syn.function,
+    markdownLink: syn.function,
+    markdownLinkUnderline: syn.function,
+    markdownTableHeader: syn.keyword,
     toggleActive: red,
   };
 }
@@ -289,6 +329,31 @@ function generateHarmonyColors(accentHex, harmonyType, mode) {
   };
 }
 
+function computeHarmonyMarkdownColors(colors) {
+  const syn = deriveSyntaxColors(colors);
+
+  return {
+    markdownHeading1: colors.red,
+    markdownHeading2: colors.red,
+    markdownHeading3: colors.red,
+    markdownHeading4: colors.red,
+    markdownHeading5: colors.red,
+    markdownHeading6: colors.red,
+    markdownBold: colors.fg,
+    markdownItalic: colors.fg,
+    markdownBoldItalic: colors.fg,
+    markdownStrikethrough: colors.fg,
+    markdownInlineCode: colors.red,
+    markdownQuoteText: colors.fg,
+    markdownQuoteBorder: colors.border,
+    markdownRule: colors.border,
+    markdownListMarker: colors.red,
+    markdownLink: syn.function,
+    markdownLinkUnderline: syn.function,
+    markdownTableHeader: colors.red,
+  };
+}
+
 export function applyColors(colors) {
   const s = document.documentElement.style;
   s.setProperty('--bg', colors.bg);
@@ -319,9 +384,15 @@ export function applyColors(colors) {
   const adv = colors.advanced || {};
   const defaults = computeAdvancedDefaults(colors);
   for (const { key, css } of ADV_KEYS) {
+    if (key === 'modelNameColor') continue;
     s.setProperty(css, adv[key] || defaults[key]);
   }
 
+  if (adv.modelNameColor) {
+    s.setProperty('--model-name-color', adv.modelNameColor);
+  } else {
+    s.removeProperty('--model-name-color');
+  }
   // Update favicon to match theme accent color
   _updateFavicon(colors.red || '#e06c75');
 }
@@ -569,8 +640,15 @@ function syncAdvancedPickers(colors) {
   const adv = colors.advanced || {};
   const defaults = computeAdvancedDefaults(colors);
   for (const { key } of ADV_KEYS) {
+    if (key === 'modelNameColor') continue;
     const el = document.getElementById('adv-' + key);
     if (el) el.value = adv[key] || defaults[key];
+  }
+
+  const modelNameElement = document.getElementById('adv-modelNameColor');
+  if (modelNameElement) {
+    modelNameElement.value = adv.modelNameColor || colors.red;
+    modelNameElement.dataset.hasOverride = adv.modelNameColor ? 'true' : 'false';
   }
 }
 
@@ -837,6 +915,14 @@ export function initThemeUI() {
     document.querySelectorAll('.color-reset-btn[data-reset-adv]').forEach(btn => {
       const key = btn.dataset.resetAdv;
       const picker = document.getElementById('adv-' + key);
+      if (key === 'modelNameColor') {
+        const refOverride = refColors.advanced && refColors.advanced.modelNameColor;
+        const hasOverride = picker && picker.dataset.hasOverride === 'true';
+        const changed = hasOverride !== Boolean(refOverride) ||
+          (Boolean(refOverride) && picker.value.toLowerCase() !== refOverride.toLowerCase());
+        btn.classList.toggle('changed', changed);
+        return;
+      }
       const ref = refDefaults[key] || '';
       if (picker && ref) {
         btn.classList.toggle('changed', picker.value.toLowerCase() !== ref.toLowerCase());
@@ -910,6 +996,17 @@ export function initThemeUI() {
       for (const { key } of ADV_KEYS) {
         const pEl = document.getElementById('adv-' + key);
         if (!pEl) continue;
+
+        if (key === 'modelNameColor') {
+          if (pEl.dataset.hasOverride === 'true') {
+            _adv[key] = pEl.value;
+            _hasAdv = true;
+          } else {
+            pEl.value = colors.red;
+          }
+          continue;
+        }
+
         if (_norm(pEl.value) !== _norm(_oldDefaults[key])) {
           _adv[key] = pEl.value;
           _hasAdv = true;
@@ -969,6 +1066,13 @@ export function initThemeUI() {
       let hasAdv = false;
       for (const { key } of ADV_KEYS) {
         const el = document.getElementById('adv-' + key);
+        if (key === 'modelNameColor') {
+          if (el && el.dataset.hasOverride === 'true') {
+            adv[key] = el.value;
+            hasAdv = true;
+          }
+          continue;
+        }
         if (el && el.value !== defaults[key]) { adv[key] = el.value; hasAdv = true; }
       }
       if (hasAdv) colors.advanced = adv;
@@ -1054,6 +1158,15 @@ export function initThemeUI() {
       // Skip empty or never-populated inputs so we don't accidentally store
       // them as overrides (and then write '#000000' to the CSS var).
       if (!v || !/^#[0-9a-f]{6}$/.test(v)) continue;
+
+      if (key === 'modelNameColor') {
+        if (el.dataset.hasOverride === 'true') {
+          adv[key] = el.value;
+          hasOverrides = true;
+        }
+        continue;
+      }
+
       if (v !== (defaults[key] || '').toLowerCase()) {
         adv[key] = el.value;
         hasOverrides = true;
@@ -1067,6 +1180,10 @@ export function initThemeUI() {
     if (!el || el.dataset.themeBound === '1') continue;
     el.dataset.themeBound = '1';
     el.addEventListener('input', () => {
+      if (key === 'modelNameColor' && el.dataset.resetting !== 'true') {
+        el.dataset.hasOverride = 'true';
+      }
+
       const base = readCurrentColors();
       base.advanced = readAdvanced();
       applyColors(base);
@@ -1105,6 +1222,13 @@ export function initThemeUI() {
       applyColors(base);
       _saveFull('custom', base);
       syncAdvancedPickers(base);
+      const modelPicker = document.getElementById('adv-modelNameColor');
+      if (modelPicker) {
+        modelPicker.dataset.resetting = 'true';
+        modelPicker.dataset.hasOverride = 'false';
+        modelPicker.value = base.red;
+        delete modelPicker.dataset.resetting;
+      }
       syncResetButtons();
     });
   }
@@ -1146,6 +1270,19 @@ export function initThemeUI() {
       const key = newBtn.dataset.resetAdv;
       const picker = document.getElementById('adv-' + key);
       if (picker) {
+        if (key === 'modelNameColor') {
+          const refOverride = refColors.advanced && refColors.advanced.modelNameColor;
+
+          picker.dataset.resetting = 'true';
+          picker.dataset.hasOverride = refOverride ? 'true' : 'false';
+          picker.value = refOverride || refColors.red;
+
+          picker.dispatchEvent(new Event('input'));
+
+          delete picker.dataset.resetting;
+          return;
+        }
+
         picker.value = refDefaults[key] || computeAdvancedDefaults(refColors)[key];
         picker.dispatchEvent(new Event('input'));
       }
@@ -1295,6 +1432,12 @@ export function initThemeUI() {
       const type = document.getElementById('harmony-type').value;
       const mode = document.getElementById('harmony-mode').value;
       const colors = generateHarmonyColors(accent, type, mode);
+      const advanced = {};
+      const generatedMarkdownColors = computeHarmonyMarkdownColors(colors);
+      for (const { key, group } of ADV_KEYS) {
+        if (group === 'Markdown') advanced[key] = generatedMarkdownColors[key];
+      }
+      if (Object.keys(advanced).length) colors.advanced = advanced;
       applyColors(colors);
       syncPickers(colors);
       _saveFull('custom', colors);
@@ -1570,31 +1713,29 @@ export function makeDraggable(el, handle) {
 }
 
 // Toggle the popup
+export function openPopup() {
+  const modal = document.getElementById('theme-modal');
+  if (!modal) return;
+  restoreMinimizedModal(modal.id);
+  showModal(modal);
+}
+
 export function togglePopup() {
   const modal = document.getElementById('theme-modal');
   if (!modal) return;
-  const visible = !modal.classList.contains('hidden');
+  const visible = !modal.classList.contains('hidden')
+    && !modal.classList.contains('modal-minimized')
+    && !modal.querySelector('.modal-closing');
   if (visible) {
-    modal.classList.add('hidden');
+    closePopup();
   } else {
-    modal.classList.remove('hidden');
+    openPopup();
   }
 }
 
 export function closePopup() {
   const modal = document.getElementById('theme-modal');
-  if (!modal) return;
-  const content = modal.querySelector('.modal-content');
-  if (content && !content.classList.contains('modal-closing')) {
-    content.classList.add('modal-closing');
-    content.addEventListener('animationend', () => {
-      modal.classList.add('hidden');
-      content.classList.remove('modal-closing');
-    }, { once: true });
-    setTimeout(() => { if (!modal.classList.contains('hidden')) { modal.classList.add('hidden'); content.classList.remove('modal-closing'); } }, 250);
-  } else {
-    modal.classList.add('hidden');
-  }
+  hideModal(modal);
 }
 
 // Expose for app.js wiring + AI ui_control
@@ -1649,27 +1790,27 @@ function _initSynapse() {
     }
   }
 
-  function draw() {
+  function draw(k, paint) {
     if (!document.body.classList.contains('bg-pattern-synapse') || document.body.classList.contains('memory-disabled')) {
       window.removeEventListener('resize', _onResize);
       canvas.remove();
       return;
     }
-    requestAnimationFrame(draw);
-    ctx.clearRect(0, 0, W, H);
+    if (paint) ctx.clearRect(0, 0, W, H);
     const c = getColor();
 
     // Spawn
-    if (pulses.length < MAX_PULSES && Math.random() < 0.12) spawnPulse();
+    for (let n = bgCount(0.12, k); n > 0 && pulses.length < MAX_PULSES; n--) spawnPulse();
 
     // Draw pulses as small bright dots with a short trail
     for (let i = pulses.length - 1; i >= 0; i--) {
       const p = pulses[i];
-      const speedMult = _getEffectSpeed();
+      const speedMult = _getEffectSpeed() * k;
       p.x += p.dx * speedMult; p.y += p.dy * speedMult;
 
       // Off screen — remove
       if (p.x > W + TRAIL_LEN || p.y > H + TRAIL_LEN) { pulses.splice(i, 1); continue; }
+      if (!paint) continue;
 
       // Trail (line gradient fading behind the dot)
       const tx = p.x - (p.dx > 0 ? TRAIL_LEN : 0);
@@ -1695,7 +1836,7 @@ function _initSynapse() {
 
     ctx.globalAlpha = 1;
   }
-  draw();
+  runBgEffect(canvas, draw);
 }
 
 // ── Rain — thin vertical streaks falling ──
@@ -1734,27 +1875,27 @@ function _initRain() {
     drops.push({ x: Math.random() * W, y: -len, len, speed, alpha: 0.32 + Math.random() * 0.28 });
   }
 
-  function draw() {
+  function draw(k, paint) {
     if (!document.body.classList.contains('bg-pattern-rain')) {
       window.removeEventListener('resize', _onResize);
       canvas.remove();
       return;
     }
-    requestAnimationFrame(draw);
-    ctx.clearRect(0, 0, W, H);
+    if (paint) ctx.clearRect(0, 0, W, H);
     const c = getColor();
     // Intensity also controls rain speed + spawn rate (feels slower/lighter when dim)
     const intenCss = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bg-effect-intensity'));
     const inten = isNaN(intenCss) ? 1 : intenCss;
-    const speedMult = (0.35 + inten * 0.65) * _getEffectSpeed();
+    const speedMult = (0.35 + inten * 0.65) * _getEffectSpeed() * k;
     const sizeMult = _getEffectSize();
 
-    if (drops.length < MAX_DROPS * inten && Math.random() < 0.6 * inten) spawn();
+    for (let n = bgCount(0.6 * inten, k); n > 0 && drops.length < MAX_DROPS * inten; n--) spawn();
 
     for (let i = drops.length - 1; i >= 0; i--) {
       const d = drops[i];
       d.y += d.speed * speedMult;
       if (d.y > H + d.len * sizeMult) { drops.splice(i, 1); continue; }
+      if (!paint) continue;
 
       const effLen = d.len * sizeMult;
       const grad = ctx.createLinearGradient(d.x, d.y - effLen, d.x, d.y);
@@ -1770,7 +1911,7 @@ function _initRain() {
     }
     ctx.globalAlpha = 1;
   }
-  draw();
+  runBgEffect(canvas, draw);
 }
 
 // ── Constellations — static dots that slowly form/dissolve connecting lines ──
@@ -1820,17 +1961,14 @@ function _initConstellations() {
   }
 
   let t = 0;
-  function draw() {
+  function draw(k, paint) {
     if (!document.body.classList.contains('bg-pattern-constellations')) {
       window.removeEventListener('resize', _onResize);
       canvas.remove();
       return;
     }
-    requestAnimationFrame(draw);
-    const speedMult = _getEffectSpeed();
+    const speedMult = _getEffectSpeed() * k;
     t += 0.01 * speedMult;
-    ctx.clearRect(0, 0, W, H);
-    const c = getColor();
 
     // Move stars gently
     for (const s of stars) {
@@ -1838,6 +1976,9 @@ function _initConstellations() {
       if (s.x < 0) s.x = W; if (s.x > W) s.x = 0;
       if (s.y < 0) s.y = H; if (s.y > H) s.y = 0;
     }
+    if (!paint) return;
+    ctx.clearRect(0, 0, W, H);
+    const c = getColor();
 
     // Draw connections
     ctx.strokeStyle = c;
@@ -1868,7 +2009,7 @@ function _initConstellations() {
     }
     ctx.globalAlpha = 1;
   }
-  draw();
+  runBgEffect(canvas, draw);
 }
 
 // ── Noise helper for Perlin effects ──
@@ -1959,31 +2100,30 @@ function _initStarfieldDepth() {
   };
   resize();
   window.addEventListener('resize', resize);
-  const getBgFade = () => {
+  const getBgFade = (k) => {
     const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
     const { r, g, b } = hexToRgb(bg) || { r: 0, g: 0, b: 0 };
-    return `rgba(${r},${g},${b},0.72)`;
+    return `rgba(${r},${g},${b},${bgFade(0.72, k)})`;
   };
-  const draw = () => {
+  const draw = (k, paint) => {
     if (!canvas.isConnected || !document.body.classList.contains('bg-pattern-starfield-depth')) {
       window.removeEventListener('resize', resize); canvas.remove(); return;
     }
-    requestAnimationFrame(draw);
-    ctx.fillStyle = getBgFade();
-    ctx.fillRect(0, 0, W, H);
+    if (paint) { ctx.fillStyle = getBgFade(k); ctx.fillRect(0, 0, W, H); }
     const color = getComputedStyle(document.documentElement).getPropertyValue('--bg-effect-color').trim()
       || getComputedStyle(document.documentElement).getPropertyValue('--fg').trim();
     const size = _getEffectSize();
     for (const star of stars) {
-      star.y += (0.12 + star.z * 0.8) * size * _getEffectSpeed();
+      star.y += (0.12 + star.z * 0.8) * size * _getEffectSpeed() * k;
       if (star.y > H + 4) { star.y = -4; star.x = Math.random() * W; }
+      if (!paint) continue;
       ctx.fillStyle = color;
       ctx.globalAlpha = (0.1 + star.z * 0.4) * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bg-effect-intensity')) || 1);
       ctx.beginPath(); ctx.arc(star.x, star.y, (0.35 + star.z * 1.3) * size, 0, Math.PI * 2); ctx.fill();
     }
     ctx.globalAlpha = 1;
   };
-  draw();
+  runBgEffect(canvas, draw);
 }
 
 // ── ASCII Fireflies — an animated scene sampled to a monochrome glyph grid ──
@@ -2091,17 +2231,17 @@ function _initPetals() {
   const _onResize = () => resize();
   window.addEventListener('resize', _onResize);
   function getColor() { const s = getComputedStyle(document.documentElement); return s.getPropertyValue('--bg-effect-color').trim() || s.getPropertyValue('--fg').trim() || '#9cdef2'; }
-  function draw() {
+  function draw(k, paint) {
     if (!document.body.classList.contains('bg-pattern-petals')) { window.removeEventListener('resize', _onResize); canvas.remove(); return; }
-    requestAnimationFrame(draw);
-    ctx.clearRect(0, 0, W, H);
+    if (paint) ctx.clearRect(0, 0, W, H);
     const c = getColor();
     const sz = _getEffectSize();
     petals.forEach(p => {
-      const speedMult = _getEffectSpeed();
+      const speedMult = _getEffectSpeed() * k;
       p.y += p.vy * speedMult; p.rot += p.vr * speedMult; p.drift += p.driftSpeed * speedMult;
       p.x += Math.sin(p.drift) * p.wobble * speedMult;
       if (p.y > H + 15) Object.assign(p, makePetal());
+      if (!paint) return;
       ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
       ctx.globalAlpha = 0.2;
       // petal shape — two overlapping ellipses
@@ -2113,7 +2253,7 @@ function _initPetals() {
     });
     ctx.globalAlpha = 1;
   }
-  draw();
+  runBgEffect(canvas, draw);
 }
 
 // ── Sparkles — twinkling star-shaped sparkles ──
@@ -2154,24 +2294,23 @@ function _initSparkles() {
     ctx.fill();
     ctx.restore();
   }
-  function draw() {
+  function draw(k, paint) {
     if (!document.body.classList.contains('bg-pattern-sparkles')) { window.removeEventListener('resize', _onResize); canvas.remove(); return; }
-    requestAnimationFrame(draw);
-    ctx.clearRect(0, 0, W, H);
+    if (paint) ctx.clearRect(0, 0, W, H);
     const c = getColor();
     const sizeMult = _getEffectSize();
     sparkles.forEach(s => {
-      s.phase += s.speed * _getEffectSpeed();
+      s.phase += s.speed * _getEffectSpeed() * k;
       const twinkle = Math.sin(s.phase);
       const alpha = Math.max(0, twinkle) * 0.25 * s.life;
       const scale = 0.5 + Math.max(0, twinkle) * 0.5;
-      if (alpha > 0.01) drawStar(s.x, s.y, s.size * scale * sizeMult, c, alpha);
+      if (paint && alpha > 0.01) drawStar(s.x, s.y, s.size * scale * sizeMult, c, alpha);
       // respawn when cycle completes
       if (s.phase > Math.PI * 6) Object.assign(s, makeSpark());
     });
     ctx.globalAlpha = 1;
   }
-  draw();
+  runBgEffect(canvas, draw);
 }
 
 // ── Embers — warm particles rising with glow and occasional spark bursts ──
@@ -2220,22 +2359,23 @@ function _initEmbers() {
     const { r, g, b } = hexToRgb(hex) || { r: 0, g: 0, b: 0 };
     return `rgba(${r},${g},${b},${a})`;
   }
-  function draw() {
+  function draw(k, paint) {
     if (!document.body.classList.contains('bg-pattern-embers')) {
       window.removeEventListener('resize', _onResize);
       canvas.remove();
       return;
     }
-    requestAnimationFrame(draw);
     // Fade previous frame (destination-out keeps canvas transparent where no embers)
-    ctx.globalCompositeOperation = 'destination-out';
-    ctx.fillStyle = 'rgba(0,0,0,0.18)';
-    ctx.fillRect(0, 0, W, H);
+    if (paint) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = `rgba(0,0,0,${bgFade(0.18, k)})`;
+      ctx.fillRect(0, 0, W, H);
+    }
     ctx.globalCompositeOperation = 'lighter';
     const color = getColor();
     for (let i = embers.length - 1; i >= 0; i--) {
       const e = embers[i];
-      const speedMult = _getEffectSpeed();
+      const speedMult = _getEffectSpeed() * k;
       e.wobble += 0.03 * speedMult;
       e.x += (e.vx + Math.sin(e.wobble) * 0.5) * speedMult;
       e.y += e.vy * speedMult;
@@ -2245,7 +2385,8 @@ function _initEmbers() {
         if (embers.length < 70) embers.push(makeEmber());
         continue;
       }
-      if (!e.spark && Math.random() < 0.003) e.spark = true;
+      if (!e.spark && bgChance(0.003, k)) e.spark = true;
+      if (!paint) { e.spark = false; continue; }
       const lifeRatio = e.life / e.maxLife;
       const fade = Math.min(1, Math.min(lifeRatio * 4, (1 - lifeRatio) * 3));
       const sz = _getEffectSize();
@@ -2263,7 +2404,7 @@ function _initEmbers() {
       ctx.fill();
       e.spark = false;
     }
-    if (Math.random() < 0.015) {
+    if (bgChance(0.015, k)) {
       const bx = Math.random() * W;
       for (let i = 0; i < 5; i++) {
         const e = makeEmber();
@@ -2275,10 +2416,10 @@ function _initEmbers() {
     }
     ctx.globalCompositeOperation = 'source-over';
   }
-  draw();
+  runBgEffect(canvas, draw);
 }
 
-const themeModule = { initThemeUI, togglePopup, closePopup, makeDraggable,
+const themeModule = { initThemeUI, openPopup, togglePopup, closePopup, makeDraggable,
                        THEMES, applyColors, applyFontDensity, applyBgPattern,
                        applyBgEffectColor, applyBgEffectIntensity, applyBgEffectSize, applyBgEffectSpeed,
                        applyFrostedGlass,

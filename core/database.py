@@ -221,6 +221,14 @@ class Session(TimestampMixin, Base):
     # opening the chat (all of which bump updated_at and last_accessed).
     # The "Last active" sort uses this.
     last_message_at = Column(DateTime, nullable=True, default=None)
+    # A chat started from a note (its agent runs): the one note this chat's
+    # manage_notes may change. Set once, server-side, when the session is
+    # created from that note; every later turn in the chat keeps it.
+    note_scope_id = Column(String, nullable=True, default=None)
+    # The checklist item a per-item run from that note is about, one line.
+    # Set with note_scope_id at creation and put in the context of every
+    # turn of the chat; a request never supplies it.
+    note_focus_task = Column(Text, nullable=True, default=None)
     
     
     # Indexes - optimized composites
@@ -1050,6 +1058,8 @@ def _migrate_add_session_generation_settings_columns():
             "thinking_mode": "VARCHAR DEFAULT 'off'",
             "temperature_override": "FLOAT",
             "max_tokens_override": "INTEGER",
+            "note_scope_id": "VARCHAR",
+            "note_focus_task": "TEXT",
         }
         for name, sql_type in additions.items():
             if name not in columns:
@@ -1422,6 +1432,8 @@ def _migrate_add_notes_sort_order():
             conn.execute("ALTER TABLE notes ADD COLUMN ai_content_hash TEXT")
         if columns and "agent_session_id" not in columns:
             conn.execute("ALTER TABLE notes ADD COLUMN agent_session_id TEXT")
+        if columns and "agent_undo" not in columns:
+            conn.execute("ALTER TABLE notes ADD COLUMN agent_undo TEXT")
         conn.commit()
     except Exception as e:
         logging.getLogger(__name__).warning(f"notes migration failed: {e}")
@@ -1430,6 +1442,362 @@ def _migrate_add_notes_sort_order():
             conn.close()
         except Exception:
             pass
+
+
+# Original values of every note the markdown-content migrations rewrote. A row
+# is written once, before that note is first changed, and never overwritten, so
+# it always holds the pre-migration state. Rolling back is plain SQL:
+#
+#   UPDATE notes SET
+#     content   = (SELECT content   FROM note_legacy_fields WHERE note_id = notes.id),
+#     items     = (SELECT items     FROM note_legacy_fields WHERE note_id = notes.id),
+#     image_url = (SELECT image_url FROM note_legacy_fields WHERE note_id = notes.id),
+#     note_type = (SELECT note_type FROM note_legacy_fields WHERE note_id = notes.id)
+#   WHERE id IN (SELECT note_id FROM note_legacy_fields);
+#   DELETE FROM note_legacy_fields;
+#   DROP TRIGGER IF EXISTS note_legacy_fields_follow_note_delete;
+#
+# That restores the columns as they were at migration time; edits made to
+# those notes afterwards are lost, so it is a rollback, not a merge.
+NOTE_LEGACY_FIELDS_DDL = (
+    "CREATE TABLE IF NOT EXISTS note_legacy_fields ("
+    "note_id TEXT PRIMARY KEY, content TEXT, items TEXT, image_url TEXT, "
+    "note_type TEXT, migrated_at TEXT NOT NULL)"
+)
+
+
+# A backup row is only useful while its note exists. Every delete path (the
+# route, the agent tool, calendar deletes, the CLI, the admin wipe, account
+# deletion) goes through the `notes` table, so one trigger removes the row
+# with its note instead of each path having to remember it.
+NOTE_LEGACY_FIELDS_TRIGGER = "note_legacy_fields_follow_note_delete"
+NOTE_LEGACY_FIELDS_TRIGGER_DDL = (
+    f"CREATE TRIGGER IF NOT EXISTS {NOTE_LEGACY_FIELDS_TRIGGER} AFTER DELETE ON notes "
+    "BEGIN DELETE FROM note_legacy_fields WHERE note_id = OLD.id; END"
+)
+
+def _note_migration_db_path() -> Optional[str]:
+    """The SQLite file the note migrations open, or None.
+
+    Resolved through `_sqlite_db_path`, so a driver-qualified URL such as
+    `sqlite+pysqlite:///...` migrates like `sqlite:///...`. None for another
+    backend, an in-memory database, or a file that does not exist yet.
+    """
+    try:
+        path = _sqlite_db_path(make_url(DATABASE_URL))
+    except Exception:
+        return None
+    if not path or not os.path.exists(path):
+        return None
+    return path
+
+
+def _backup_note_legacy_fields(conn, note_id, content, items, image_url, note_type):
+    conn.execute(
+        "INSERT OR IGNORE INTO note_legacy_fields "
+        "(note_id, content, items, image_url, note_type, migrated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (note_id, content, items, image_url, note_type, datetime.now(timezone.utc).isoformat()),
+    )
+
+
+def _migrate_unify_notes():
+    """Fold the legacy `items` checklist into markdown task lines in `content`.
+
+    A note is one markdown document now; the API derives `items` from the task
+    lines. Every row that still has a non-empty `items` array gets the items
+    appended to its content (see `merge_items_into_content`), then `items` is
+    cleared. The original columns go to `note_legacy_fields` first, in the same
+    transaction as the rewrite.
+
+    Each row commits or rolls back on its own: one malformed legacy row is
+    skipped, keeps its `items` for the next boot, and does not stop the rows
+    after it. Idempotent: a converted row has `items` NULL and is not selected
+    again.
+    """
+    import sqlite3
+    from core.notes_markdown import load_legacy_items, merge_items_into_content
+    db_path = _note_migration_db_path()
+    if not db_path:
+        return
+    log = logging.getLogger(__name__)
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path, timeout=30.0)
+        conn.isolation_level = None
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(notes)").fetchall()]
+        if not columns or "items" not in columns:
+            return
+        conn.execute(NOTE_LEGACY_FIELDS_DDL)
+        candidate_ids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM notes "
+                "WHERE items IS NOT NULL AND items != '' AND items != '[]'"
+            ).fetchall()
+        ]
+        converted = skipped = 0
+        for note_id in candidate_ids:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute(
+                        "SELECT id, content, items, image_url, note_type FROM notes "
+                        "WHERE id = ? AND items IS NOT NULL AND items != '' AND items != '[]'",
+                        (note_id,),
+                    ).fetchone()
+                    if not row:
+                        conn.execute("COMMIT")
+                        continue
+                    _, content, items_raw, image_url, note_type = row
+                    items = load_legacy_items(items_raw)
+                    if items is None:
+                        raise ValueError("items is not a JSON array")
+                    new_content = merge_items_into_content(content, items)
+                    _backup_note_legacy_fields(conn, note_id, content, items_raw, image_url, note_type)
+                    conn.execute(
+                        "UPDATE notes SET content = ?, items = NULL WHERE id = ?",
+                        (new_content, note_id),
+                    )
+                    conn.execute("COMMIT")
+                    converted += 1
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+            except Exception as row_err:
+                skipped += 1
+                log.warning(f"notes unify migration: skipped note {note_id}: {row_err}")
+        if skipped:
+            log.warning(f"notes unify migration: {skipped} note(s) kept their items for a retry")
+        if converted:
+            log.info(f"Migrated: folded checklist items into content for {converted} note(s)")
+    except Exception as e:
+        log.warning(f"notes unify migration skipped: {e}")
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _migrate_fold_image_url():
+    """Move the legacy single `image_url` into content as `![](image_url)`.
+
+    Keep the column as the identity of the legacy attachment for old writers.
+    Skip content that already references the URL. `gallery_id` is left alone.
+    Same backup, per-row isolation and idempotency as
+    `_migrate_unify_notes`.
+    """
+    import sqlite3
+    from core.notes_markdown import fold_image_url
+    db_path = _note_migration_db_path()
+    if not db_path:
+        return
+    log = logging.getLogger(__name__)
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path, timeout=30.0)
+        conn.isolation_level = None
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(notes)").fetchall()]
+        if not columns or "image_url" not in columns:
+            return
+        conn.execute(NOTE_LEGACY_FIELDS_DDL)
+        candidate_ids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM notes "
+                "WHERE image_url IS NOT NULL AND TRIM(image_url) != ''"
+            ).fetchall()
+        ]
+        converted = skipped = 0
+        for note_id in candidate_ids:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute(
+                        "SELECT id, content, items, image_url, note_type FROM notes "
+                        "WHERE id = ? AND image_url IS NOT NULL AND TRIM(image_url) != ''",
+                        (note_id,),
+                    ).fetchone()
+                    if not row:
+                        conn.execute("COMMIT")
+                        continue
+                    _, content, items_raw, image_url, note_type = row
+                    new_content = fold_image_url(content, image_url)
+                    if new_content == content:
+                        conn.execute("COMMIT")
+                        continue
+                    _backup_note_legacy_fields(conn, note_id, content, items_raw, image_url, note_type)
+                    conn.execute(
+                        "UPDATE notes SET content = ? WHERE id = ?",
+                        (new_content, note_id),
+                    )
+                    conn.execute("COMMIT")
+                    converted += 1
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+            except Exception as row_err:
+                skipped += 1
+                log.warning(f"notes image migration: skipped note {note_id}: {row_err}")
+        if converted:
+            log.info(f"Migrated: moved image_url into content for {converted} note(s)")
+    except Exception as e:
+        log.warning(f"notes image migration skipped: {e}")
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _migrate_note_legacy_fields_cleanup():
+    """Tie `note_legacy_fields` rows to their note's lifetime.
+
+    Installs `NOTE_LEGACY_FIELDS_TRIGGER` once the backup table exists and
+    drops the rows whose note was deleted before the trigger was there.
+    Idempotent; a database without the backup table is left alone.
+    """
+    import sqlite3
+    db_path = _note_migration_db_path()
+    if not db_path:
+        return
+    log = logging.getLogger(__name__)
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "note_legacy_fields" not in tables or "notes" not in tables:
+            return
+        with conn:
+            conn.execute(NOTE_LEGACY_FIELDS_TRIGGER_DDL)
+            dropped = conn.execute(
+                "DELETE FROM note_legacy_fields WHERE note_id NOT IN (SELECT id FROM notes)"
+            ).rowcount
+        if dropped:
+            log.info(f"Cleaned up: dropped {dropped} note_legacy_fields row(s) of deleted notes")
+    except Exception as e:
+        log.warning(f"note_legacy_fields cleanup skipped: {e}")
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _migrate_note_shares_cascade():
+    """Rebuild a `note_shares` table that predates the `ON DELETE CASCADE`.
+
+    Test builds of an earlier sharing design created `note_shares` with a
+    plain `REFERENCES notes (id)` and a differently named unique index.
+    `create_all` skips an existing table, so on those DBs deleting a shared
+    note raised an IntegrityError. When the foreign key lacks the cascade,
+    the table is recreated from the current model (columns, FK, indexes) and
+    its rows copied, in one transaction. A table that already cascades is
+    left alone.
+
+    The copy is defensive about what those builds may have left: a missing
+    `id`, timestamp or `permission` column, or a NULL in one, gets a default
+    (`view` for the permission, the least access); an unknown permission
+    becomes `view`; usernames are trimmed and lowercased; duplicate grants
+    for one account collapse into one, keeping `edit` over `view`. Only rows
+    that cannot be kept (no note, no username, a duplicate) are dropped, and
+    each reason is counted in the log. `PRAGMA foreign_key_check` runs before
+    the commit, so a rebuild that would leave a dangling row rolls back.
+    """
+    import sqlite3
+    from sqlalchemy.dialects import sqlite as sqlite_dialect
+    from sqlalchemy.schema import CreateIndex, CreateTable
+    db_path = _note_migration_db_path()
+    if not db_path:
+        return
+    log = logging.getLogger(__name__)
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path, isolation_level=None)
+        fks = conn.execute("PRAGMA foreign_key_list(note_shares)").fetchall()
+        # (id, seq, table, from, to, on_update, on_delete, match)
+        note_fk = [fk for fk in fks if fk[2] == "notes" and fk[3] == "note_id"]
+        if not note_fk or all(fk[6].upper() == "CASCADE" for fk in note_fk):
+            return
+        table = NoteShare.__table__
+        dialect = sqlite_dialect.dialect()
+        create_sql = str(CreateTable(table).compile(dialect=dialect)).strip()
+        if not create_sql.startswith("CREATE TABLE note_shares ("):
+            raise RuntimeError("unexpected note_shares DDL")
+        create_sql = create_sql.replace("CREATE TABLE note_shares (", "CREATE TABLE note_shares_new (", 1)
+        index_sqls = [str(CreateIndex(ix).compile(dialect=dialect)) for ix in table.indexes]
+        old_cols = {row[1] for row in conn.execute("PRAGMA table_info(note_shares)").fetchall()}
+        if not {"note_id", "shared_with"} <= old_cols:
+            raise RuntimeError("note_shares has no note_id/shared_with columns")
+        now = "strftime('%Y-%m-%d %H:%M:%f', 'now')"
+        source = {
+            "id": "COALESCE(NULLIF(TRIM(id), ''), lower(hex(randomblob(16))))" if "id" in old_cols else "lower(hex(randomblob(16)))",
+            "note_id": "note_id",
+            "shared_with": "lower(trim(shared_with))",
+            "permission": (
+                "CASE WHEN lower(trim(permission)) IN ('view', 'edit') THEN lower(trim(permission)) ELSE 'view' END"
+                if "permission" in old_cols else "'view'"
+            ),
+            "created_at": f"COALESCE(created_at, {now})" if "created_at" in old_cols else now,
+            "updated_at": (
+                f"COALESCE(updated_at, created_at, {now})" if "updated_at" in old_cols and "created_at" in old_cols
+                else f"COALESCE(updated_at, {now})" if "updated_at" in old_cols
+                else f"COALESCE(created_at, {now})" if "created_at" in old_cols
+                else now
+            ),
+        }
+        cols = [c.name for c in table.columns]
+        missing = [c for c in cols if c not in source]
+        if missing:
+            raise RuntimeError(f"no copy rule for note_shares column(s) {missing}")
+        ordered = ", ".join(f"{source[c]} AS {c}" for c in cols)
+        rank_order = "CASE permission WHEN 'edit' THEN 0 ELSE 1 END, created_at, id"
+        copy_sql = (
+            f"INSERT INTO note_shares_new ({', '.join(cols)}) "
+            f"SELECT {', '.join(cols)} FROM ("
+            f"  SELECT *, ROW_NUMBER() OVER (PARTITION BY note_id, shared_with ORDER BY {rank_order}) AS rn"
+            f"  FROM (SELECT {ordered} FROM note_shares"
+            f"        WHERE note_id IN (SELECT id FROM notes) AND trim(COALESCE(shared_with, '')) != '')"
+            f") WHERE rn = 1"
+        )
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("BEGIN")
+        try:
+            total = conn.execute("SELECT COUNT(*) FROM note_shares").fetchone()[0]
+            orphans = conn.execute(
+                "SELECT COUNT(*) FROM note_shares WHERE note_id IS NULL OR note_id NOT IN (SELECT id FROM notes)"
+            ).fetchone()[0]
+            no_user = conn.execute(
+                "SELECT COUNT(*) FROM note_shares WHERE note_id IN (SELECT id FROM notes) "
+                "AND trim(COALESCE(shared_with, '')) = ''"
+            ).fetchone()[0]
+            conn.execute("DROP TABLE IF EXISTS note_shares_new")
+            conn.execute(create_sql)
+            conn.execute(copy_sql)
+            copied = conn.execute("SELECT COUNT(*) FROM note_shares_new").fetchone()[0]
+            conn.execute("DROP TABLE note_shares")
+            conn.execute("ALTER TABLE note_shares_new RENAME TO note_shares")
+            for sql in index_sqls:
+                conn.execute(sql)
+            dangling = conn.execute("PRAGMA foreign_key_check(note_shares)").fetchall()
+            if dangling:
+                raise RuntimeError(f"{len(dangling)} note_shares row(s) would point at a missing note")
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        duplicates = total - orphans - no_user - copied
+        dropped = total - copied
+        detail = f"{copied} row(s) kept, {dropped} dropped"
+        if dropped:
+            detail += f": {orphans} without a note, {no_user} without a username, {duplicates} duplicate(s)"
+        log.info(f"Migrated: rebuilt note_shares with ON DELETE CASCADE ({detail})")
+        if dropped:
+            log.warning(f"note_shares cascade migration dropped {dropped} row(s) ({detail})")
+    except Exception as e:
+        log.warning(f"note_shares cascade migration skipped: {e}")
+    finally:
+        if conn is not None:
+            try:
+                conn.execute("PRAGMA foreign_keys=ON")
+            except Exception:
+                pass
+            conn.close()
+
 
 def _migrate_add_mode_column():
     """Add mode column to sessions table if it doesn't exist."""
@@ -2111,6 +2479,48 @@ class Note(TimestampMixin, Base):
     # Chat session spawned by the note's "Agent" button (solve-this-todo).
     # The note shows a clickable tag that opens this session for review.
     agent_session_id  = Column(String, nullable=True)
+    # The note as it was before the last agent edit (JSON: title, content,
+    # items as stored, plus a digest of what the agent wrote), so the owner
+    # can undo it while nobody has changed the note since.
+    agent_undo        = Column(Text, nullable=True)
+
+
+class NoteShare(TimestampMixin, Base):
+    """Another account's access to a note: `view` (read) or `edit` (content,
+    title and tasks). The owner stays on `Note.owner`; one row per
+    collaborator."""
+    __tablename__ = "note_shares"
+    __table_args__ = (
+        Index("ux_note_shares_note_user", "note_id", "shared_with", unique=True),
+    )
+
+    id          = Column(String, primary_key=True, index=True)
+    note_id     = Column(String, ForeignKey("notes.id", ondelete="CASCADE"), nullable=False, index=True)
+    shared_with = Column(String, nullable=False, index=True)  # username, lowercased
+    permission  = Column(String, nullable=False, default="view")  # "view" | "edit"
+
+
+class NoteVersion(Base):
+    """An earlier state of a note, kept so its owner can go back to it.
+
+    `fields` is the note's `core.note_agent_scope.UNDO_FIELDS` as stored just
+    before a change (JSON), `source` what made that change: `agent`, `user`
+    (a save in the window, a tick, an added task) or `restore`. `author` is
+    the account that saved (a collaborator's edit stays in the owner's
+    history); `session_id` the chat, for an agent edit. Written and read by
+    core.note_versions only.
+    """
+    __tablename__ = "note_versions"
+
+    id         = Column(Integer, primary_key=True, autoincrement=True)
+    note_id    = Column(String, ForeignKey("notes.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner      = Column(String, nullable=True, index=True)
+    created_at = Column(DateTime, default=utcnow_naive, nullable=False)
+    source     = Column(String, nullable=False)
+    session_id = Column(String, nullable=True)
+    author     = Column(String, nullable=True)
+    fields     = Column(Text, nullable=False)
+    digest     = Column(String, nullable=False)
 
 
 class CalendarCal(TimestampMixin, Base):
@@ -2149,6 +2559,7 @@ class CalendarEvent(TimestampMixin, Base):
     is_utc      = Column(Boolean, default=False, nullable=False)
     rrule       = Column(String, default="")
     recurrence_exdates = Column(Text, default="")  # JSON list of skipped occurrence starts
+    tzid        = Column(String, nullable=True)
     color       = Column(String, nullable=True)  # per-event color override
     status      = Column(String, default="confirmed")  # confirmed, cancelled
     importance  = Column(String, default="normal")    # low | normal | high | critical
@@ -2413,6 +2824,10 @@ def init_db():
     _migrate_add_pinned_models_column()
     _migrate_add_cookbook_serve_session_id_column()
     _migrate_add_notes_sort_order()
+    _migrate_unify_notes()
+    _migrate_fold_image_url()
+    _migrate_note_legacy_fields_cleanup()
+    _migrate_note_shares_cascade()
     _migrate_add_model_type_column()
     _migrate_add_model_endpoint_refresh_columns()
     _migrate_add_model_endpoint_owner_column()
@@ -2461,6 +2876,7 @@ def init_db():
     _migrate_add_calendar_account_id()
     _migrate_add_caldav_sync_columns()
     _migrate_add_calendar_recurrence_exdates()
+    _migrate_add_calendar_tzid()
     _migrate_add_note_gallery_id()
     _migrate_chat_messages_fts()
     _migrate_encrypt_email_passwords()
@@ -2895,6 +3311,27 @@ def _migrate_add_calendar_recurrence_exdates():
         conn.commit()
     except Exception as e:
         logging.getLogger(__name__).warning(f"calendar_events recurrence_exdates migration failed: {e}")
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+def _migrate_add_calendar_tzid():
+    """Store the source TZID so imported recurring events expand in their own zone."""
+    import sqlite3
+    db_path = DATABASE_URL.replace("sqlite:///", "")
+    if not os.path.exists(db_path):
+        return
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(calendar_events)").fetchall()]
+        if columns and "tzid" not in columns:
+            conn.execute("ALTER TABLE calendar_events ADD COLUMN tzid TEXT")
+        conn.commit()
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"calendar_events tzid migration failed: {e}")
     finally:
         try:
             conn.close()
