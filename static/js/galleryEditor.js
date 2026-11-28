@@ -1498,6 +1498,11 @@ function _wireAiCommandBox() {
   };
   _watchSheetForLift();
   window.addEventListener('resize', _syncMobileChrome, { signal });
+  signal?.addEventListener('abort', () => {
+    clearInterval(_liftPoller);
+    _liftPoller = null;
+    clearInterval(_chromeSettleId);
+  }, { once: true });
   requestAnimationFrame(() => { _watchSheetForLift(); _syncMobileChrome(); });
   let _chromeSettle = 0;
   const _chromeSettleId = setInterval(() => { _watchSheetForLift(); _syncMobileChrome(); if (++_chromeSettle >= 12) clearInterval(_chromeSettleId); }, 150);

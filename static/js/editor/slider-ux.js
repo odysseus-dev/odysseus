@@ -74,6 +74,10 @@ export function wireSliderUx({ registerDocClickAway, signal }) {
     sliderBubble.hidden = true;
     sliderBubbleSlider = null;
   }
+  signal?.addEventListener('abort', () => {
+    hideSliderBubble();
+    sliderBubble.remove();
+  }, { once: true });
 
   const slidingTimers = new WeakMap();
   // Desktop: only the layer-opacity slider gets the bubble (eraser-
@@ -112,7 +116,7 @@ export function wireSliderUx({ registerDocClickAway, signal }) {
         sliderBubble.textContent = bubbleText(slider);
       });
     }
-  }, true);
+  }, { capture: true, signal });
   document.addEventListener('pointermove', (e) => {
     if (!sliderBubbleSlider) return;
     bubblePos(sliderBubbleSlider, e.clientX);
