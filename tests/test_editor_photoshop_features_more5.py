@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text()
 WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+FILTER_COMMANDS = (ROOT / "static/js/editor/filters/filter-commands.js").read_text()
 EFFECTS = (ROOT / "static/js/editor/filters/effects.js").read_text()
 
 
@@ -31,9 +32,9 @@ def test_other_custom_chain_present():
     assert 'data-filter-action="other-custom"' in TOPBAR
     assert "else if (action === 'other-custom') applyCustom?.();" in WIRE
     assert "applyCustom: () => _applyCustom()," in EDITOR
-    assert "function _applyCustom(" in EDITOR
+    assert "function _applyCustom(" in FILTER_COMMANDS
     assert "export function customKernel(" in EFFECTS
-    assert "customKernel as _customKernel," in EDITOR
+    assert "customKernel as _customKernel," in FILTER_COMMANDS
     assert "custom: 'other-custom'" in EDITOR
 
 
@@ -62,7 +63,7 @@ def test_new_filter_apply_deps_are_threaded():
 
 def test_gallery_defines_new_apply_wrappers():
     for name in ("LensFlare", "Fibers", "OilPaint", "LensCorrection", "ReplaceColor"):
-        assert f"function _apply{name}(" in EDITOR, name
+        assert f"function _apply{name}(" in FILTER_COMMANDS, name
 
 
 def test_effects_module_exports_new_renderers():
@@ -72,7 +73,7 @@ def test_effects_module_exports_new_renderers():
 
 def test_gallery_imports_new_renderers():
     for alias in ("_replaceColor", "_lensFlare", "_fibers", "_oilPaint", "_lensCorrection"):
-        assert alias in EDITOR, alias
+        assert alias in FILTER_COMMANDS, alias
 
 
 def test_new_filter_aliases_registered():
@@ -84,11 +85,11 @@ def test_new_filter_aliases_registered():
 
 
 def test_new_renderers_reuse_live_filter_dialog():
-    assert "renderer: _lensFlare," in EDITOR
-    assert "renderer: _fibers," in EDITOR
-    assert "renderer: _oilPaint," in EDITOR
-    assert "renderer: _lensCorrection," in EDITOR
-    assert "renderer: _replaceColor," in EDITOR
+    assert "renderer: _lensFlare," in FILTER_COMMANDS
+    assert "renderer: _fibers," in FILTER_COMMANDS
+    assert "renderer: _oilPaint," in FILTER_COMMANDS
+    assert "renderer: _lensCorrection," in FILTER_COMMANDS
+    assert "renderer: _replaceColor," in FILTER_COMMANDS
 
 
 def test_replace_color_is_deterministic_per_pixel_math():

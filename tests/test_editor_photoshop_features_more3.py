@@ -19,6 +19,7 @@ VIEW = (ROOT / "static/js/editor/wire-view-menu.js").read_text()
 MERGE = (ROOT / "static/js/editor/wire-merge-buttons.js").read_text()
 GUIDES = (ROOT / "static/js/editor/precision-guides.js").read_text()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+FILTER_COMMANDS = (ROOT / "static/js/editor/filters/filter-commands.js").read_text()
 
 
 def test_edit_copy_merged_menu_item_present():
@@ -81,11 +82,11 @@ def test_merge_layers_reuses_layer_stack_machinery():
 
 
 def test_offset_and_glowing_edges_ops_present():
-    assert "function _applyOffset()" in EDITOR
-    assert "function _applyGlowingEdges()" in EDITOR
-    assert "function _offset(snap, v, dst) {" in EDITOR
-    assert "function _glowingEdges(snap, v, dst) {" in EDITOR
-    assert "_findEdges(snap, v, ectx);" in EDITOR
+    assert "function _applyOffset()" in FILTER_COMMANDS
+    assert "function _applyGlowingEdges()" in FILTER_COMMANDS
+    assert "function _offset(snap, v, dst) {" in FILTER_COMMANDS
+    assert "function _glowingEdges(snap, v, dst) {" in FILTER_COMMANDS
+    assert "_findEdges(snap, v, ectx);" in FILTER_COMMANDS
     assert "applyOffset: () => _applyOffset()," in EDITOR
     assert "applyGlowingEdges: () => _applyGlowingEdges()," in EDITOR
 

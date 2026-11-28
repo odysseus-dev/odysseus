@@ -5,6 +5,7 @@ EFFECTS = ROOT / "static/js/editor/filters/effects.js"
 TOPBAR = ROOT / "static/js/editor/build/topbar.js"
 WIRE = ROOT / "static/js/editor/wire-topbar-menus.js"
 GALLERY = ROOT / "static/js/galleryEditor.js"
+FILTER_COMMANDS = ROOT / "static/js/editor/filters/filter-commands.js"
 SW = ROOT / "static/sw.js"
 
 EXTRA_ACTIONS = [
@@ -42,8 +43,8 @@ def test_effects_module_exports_renderers():
 
 
 def test_gallery_imports_effects_renderers():
-    src = read(GALLERY)
-    assert "from './editor/filters/effects.js';" in src
+    assert "from './editor/filters/effects.js';" in read(GALLERY)
+    src = read(FILTER_COMMANDS)
     for alias in (
         "_addNoise", "_despeckle", "_pixelate", "_crystallize", "_emboss",
         "_findEdges", "_solarize", "_twirl", "_pinch", "_spherize", "_ripple",
@@ -53,7 +54,7 @@ def test_gallery_imports_effects_renderers():
 
 
 def test_gallery_defines_apply_wrappers():
-    src = read(GALLERY)
+    src = read(FILTER_COMMANDS)
     for name in (
         "Noise", "Despeckle", "Pixelate", "Crystallize", "Emboss",
         "FindEdges", "Solarize", "Twirl", "Pinch", "Spherize", "Ripple",
