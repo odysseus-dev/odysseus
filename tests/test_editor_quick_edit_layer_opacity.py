@@ -8,19 +8,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static" / "js" / "galleryEditor.js").read_text(encoding="utf-8")
+QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text(encoding="utf-8")
 SERVER = (ROOT / "routes" / "editor_agent_routes.py").read_text(encoding="utf-8")
 COVERAGE = (ROOT / "docs" / "QUICKEDIT_COVERAGE.md").read_text(encoding="utf-8")
 
 
 def test_opacity_routing_present():
-    assert "// --- Layer ▸ Opacity (Photoshop Layers-panel Opacity field, deterministic) ---" in EDITOR
-    assert "await _runQuickControlOp('layers.setOpacity', { opacity: _val });" in EDITOR
-    assert "const _opWord = /\\b(?:opacity|opaque|transparen(?:t|cy))\\b/.test(p);" in EDITOR
+    assert "// --- Layer ▸ Opacity (Photoshop Layers-panel Opacity field, deterministic) ---" in QUICK_EDIT
+    assert "await _runQuickControlOp('layers.setOpacity', { opacity: _val });" in QUICK_EDIT
+    assert "const _opWord = /\\b(?:opacity|opaque|transparen(?:t|cy))\\b/.test(p);" in QUICK_EDIT
 
 
 def test_opacity_routing_precedes_layer_management():
-    routing = EDITOR.index("await _runQuickControlOp('layers.setOpacity', { opacity: _val });")
-    assert routing < EDITOR.index("// --- Layer management commands ---")
+    routing = QUICK_EDIT.index("await _runQuickControlOp('layers.setOpacity', { opacity: _val });")
+    assert routing < QUICK_EDIT.index("// --- Layer management commands ---")
 
 
 def test_setopacity_op_in_both_catalogs():

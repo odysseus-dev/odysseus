@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static" / "js" / "galleryEditor.js").read_text()
+QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text()
 ROUTES = (ROOT / "routes" / "gallery" / "gallery_routes.py").read_text()
 
 
@@ -42,8 +43,8 @@ def test_other_errors_show_the_server_reason():
 def test_quick_edit_shows_the_generation_message_verbatim():
     """The card prints the mapped sentence itself (no generic prefix) and resets."""
     assert "_isGenOfflineMsg" in EDITOR
-    assert "_setAiCommandStatus(_isGenOfflineMsg(_genErr) ? _genErr : `Could not generate that edit: ${_genErr}`, 'error');" in EDITOR
-    assert "_setAiCommandStatus(_isGenOfflineMsg(msg) ? msg : `Could not generate an image: ${msg}`, 'error');" in EDITOR
+    assert "_setAiCommandStatus(_isGenOfflineMsg(_genErr) ? _genErr : `Could not generate that edit: ${_genErr}`, 'error');" in QUICK_EDIT
+    assert "_setAiCommandStatus(_isGenOfflineMsg(msg) ? msg : `Could not generate an image: ${msg}`, 'error');" in QUICK_EDIT
     # The extracted generation action keeps the shared failure classifier.
     generation = (ROOT / 'static/js/editor/image-generation.js').read_text()
     assert "formatError: _generationErrorMessage" in EDITOR

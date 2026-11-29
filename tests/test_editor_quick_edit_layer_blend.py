@@ -8,19 +8,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static" / "js" / "galleryEditor.js").read_text(encoding="utf-8")
+QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text(encoding="utf-8")
 SERVER = (ROOT / "routes" / "editor_agent_routes.py").read_text(encoding="utf-8")
 COVERAGE = (ROOT / "docs" / "QUICKEDIT_COVERAGE.md").read_text(encoding="utf-8")
 
 
 def test_blend_routing_present():
-    assert "// --- Layer ▸ Blend Mode (Photoshop Layers-panel blend dropdown, deterministic) ---" in EDITOR
-    assert "await _runQuickControlOp('layers.setBlend', { blendMode: _hit[1] });" in EDITOR
-    assert "if (/\\bblend(?:ing)?\\b/.test(p) && !_looksGenerative(p)) {" in EDITOR
+    assert "// --- Layer ▸ Blend Mode (Photoshop Layers-panel blend dropdown, deterministic) ---" in QUICK_EDIT
+    assert "await _runQuickControlOp('layers.setBlend', { blendMode: _hit[1] });" in QUICK_EDIT
+    assert "if (/\\bblend(?:ing)?\\b/.test(p) && !_looksGenerative(p)) {" in QUICK_EDIT
 
 
 def test_blend_routing_precedes_layer_management():
-    routing = EDITOR.index("await _runQuickControlOp('layers.setBlend', { blendMode: _hit[1] });")
-    assert routing < EDITOR.index("// --- Layer management commands ---")
+    routing = QUICK_EDIT.index("await _runQuickControlOp('layers.setBlend', { blendMode: _hit[1] });")
+    assert routing < QUICK_EDIT.index("// --- Layer management commands ---")
 
 
 def test_setblend_op_in_both_catalogs():

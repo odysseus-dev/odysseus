@@ -10,11 +10,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 JS = (ROOT / "static/js/galleryEditor.js").read_text()
+QUICK_EDIT = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text()
 CSS = (ROOT / "static/css/13-image-editor.css").read_text()
 
 
 def test_qe_open_body_class_is_toggled():
-    assert "document.body.classList.toggle('ge-qe-open', !!open);" in JS
+    assert "document.body.classList.toggle('ge-qe-open', !!open);" in QUICK_EDIT
 
 
 def test_qe_open_forces_peek_and_hides_footer():

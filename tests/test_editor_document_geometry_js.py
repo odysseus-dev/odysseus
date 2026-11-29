@@ -489,5 +489,6 @@ def test_flip_and_rotate_menu_scopes_match_photoshop():
     # Quick Edit defaults to the active layer but routes whole-image phrasing
     # ("the whole image/canvas/photo") to the document transforms. The hybrid
     # fast path routes these through the control ops so the trace is observable.
-    assert "await _runQuickControlOp(wholeImage ? 'document.rotate' : 'layer.rotate', { degrees: deg });" in editor
-    assert "await _runQuickControlOp(wholeImage ? 'document.flip' : 'layer.flip', { axis });" in editor
+    quick_edit = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text(encoding="utf-8")
+    assert "await _runQuickControlOp(wholeImage ? 'document.rotate' : 'layer.rotate', { degrees: deg });" in quick_edit
+    assert "await _runQuickControlOp(wholeImage ? 'document.flip' : 'layer.flip', { axis });" in quick_edit

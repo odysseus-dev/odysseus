@@ -3,6 +3,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = ROOT / "static/js/galleryEditor.js"
+QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 STATE = ROOT / "static/js/editor/state.js"
 COVERAGE = ROOT / "docs/QUICKEDIT_COVERAGE.md"
 
@@ -14,7 +15,7 @@ def _selection_block(src):
 
 
 def test_save_branch_matches_save_or_store_and_parses_an_optional_name():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert "if (/\\b(?:save|store)\\b/.test(p)) {" in block
     # Optional "as <name>" / "named <name>" / "called <name>".
@@ -22,7 +23,7 @@ def test_save_branch_matches_save_or_store_and_parses_an_optional_name():
 
 
 def test_save_branch_calls_the_helper_and_reports_status():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert "if (_saveNamedSelection(name)) {" in block
     assert 'const count = (state.savedSelections || []).length;' in block
@@ -31,7 +32,7 @@ def test_save_branch_calls_the_helper_and_reports_status():
 
 
 def test_save_branch_precedes_select_all_and_follows_reselect():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     reselect = src.index("if (/\\breselect\\b|\\bbring\\s+back\\s+(?:the\\s+)?selection\\b")
     save = src.index("if (/\\b(?:save|store)\\b/.test(p)) {", reselect)
     select_all = src.index("if (/\\bselect\\s+(?:all|everything)\\b", save)

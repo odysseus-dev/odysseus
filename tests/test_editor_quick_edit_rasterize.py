@@ -3,13 +3,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = ROOT / "static/js/galleryEditor.js"
+QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 DOC = ROOT / "docs/QUICKEDIT_COVERAGE.md"
 
 RASTERIZE_BRANCH = "if (/\\brasteri[sz]e\\b/.test(p)) {"
 
 
 def test_rasterize_branch_runs_the_control_op_and_reports_status():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     idx = src.index(RASTERIZE_BRANCH)
     branch = src[idx:idx + 260]
     assert "await _runQuickControlOp('layers.rasterize', {});" in branch
@@ -18,7 +19,7 @@ def test_rasterize_branch_runs_the_control_op_and_reports_status():
 
 
 def test_rasterize_is_routed_before_the_layer_and_text_blocks():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     rasterize = src.index(RASTERIZE_BRANCH)
     # Must run before the layer-management block (whose guard needs a "layer"
     # word) and before the text-edit block (whose guard would otherwise swallow

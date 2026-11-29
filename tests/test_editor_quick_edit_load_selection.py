@@ -3,6 +3,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = ROOT / "static/js/galleryEditor.js"
+QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 COVERAGE = ROOT / "docs/QUICKEDIT_COVERAGE.md"
 
 
@@ -13,7 +14,7 @@ def _selection_block(src):
 
 
 def test_load_branch_matches_load_and_parses_an_optional_name():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert "if (/\\bload\\b/.test(p)) {" in block
     # Name via "as <name>" / "named <name>" / "called <name>".
@@ -23,7 +24,7 @@ def test_load_branch_matches_load_and_parses_an_optional_name():
 
 
 def test_load_branch_resolves_a_target_and_falls_back():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert "const saved = state.savedSelections || [];" in block
     assert "saved.find(s => s.name.toLowerCase() === lc) || saved.find(s => lc.includes(s.name.toLowerCase()))" in block
@@ -33,7 +34,7 @@ def test_load_branch_resolves_a_target_and_falls_back():
 
 
 def test_load_branch_reports_status_and_hints_when_empty():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert "_setAiCommandStatus(`Loaded the “${target.name}” selection.`, 'done');" in block
     assert "_setAiCommandStatus('Could not load that selection.', '');" in block
@@ -41,7 +42,7 @@ def test_load_branch_reports_status_and_hints_when_empty():
 
 
 def test_load_branch_precedes_select_all_and_follows_save():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     save = src.index("if (/\\b(?:save|store)\\b/.test(p)) {")
     load = src.index("if (/\\bload\\b/.test(p)) {", save)
     select_all = src.index("if (/\\bselect\\s+(?:all|everything)\\b", load)

@@ -3,6 +3,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = ROOT / "static/js/galleryEditor.js"
+QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 STATE = ROOT / "static/js/editor/state.js"
 
 
@@ -12,7 +13,7 @@ def _selection_block(src):
 
 
 def test_reselect_word_is_admitted_into_the_selection_block():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     # "reselect" is a single token, so \bselect\b never matched it before; the
     # outer guard must admit it explicitly.
@@ -20,7 +21,7 @@ def test_reselect_word_is_admitted_into_the_selection_block():
 
 
 def test_reselect_branch_calls_the_helper_and_reports_status():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert "if (/\\breselect\\b|\\bbring\\s+back\\s+(?:the\\s+)?selection\\b|\\brestore\\s+(?:the\\s+)?selection\\b/.test(p)) {" in block
     assert "if (_reselectSelection()) _setAiCommandStatus('Reselected the last selection.', 'done');" in block
@@ -29,7 +30,7 @@ def test_reselect_branch_calls_the_helper_and_reports_status():
 
 
 def test_reselect_branch_precedes_select_all():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     reselect = src.index("if (/\\breselect\\b|\\bbring\\s+back\\s+(?:the\\s+)?selection\\b")
     select_all = src.index("if (/\\bselect\\s+(?:all|everything)\\b", reselect)
     assert reselect < select_all

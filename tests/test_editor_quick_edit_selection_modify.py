@@ -3,6 +3,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = ROOT / "static/js/galleryEditor.js"
+QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 
 
 def _selection_block(src):
@@ -14,7 +15,7 @@ def _selection_block(src):
 
 
 def test_feather_expand_contract_are_deterministic_local_ops():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert "await _runQuickControlOp('selection.feather', { radius });" in block
     assert "await _runQuickControlOp('selection.expand', { amount });" in block
@@ -22,7 +23,7 @@ def test_feather_expand_contract_are_deterministic_local_ops():
 
 
 def test_modify_keywords_and_parsed_amount():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert r"/\bfeather\b|\bsoften\b/" in block
     assert r"/\bexpand\b|\bgrow\b|\benlarge\b|\bbigger\b/" in block

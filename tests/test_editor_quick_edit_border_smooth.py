@@ -3,6 +3,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = ROOT / "static/js/galleryEditor.js"
+QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 SELECTION_MASK = ROOT / "static/js/editor/selection-mask.js"
 
 
@@ -13,7 +14,7 @@ def _selection_block(src):
 
 
 def test_border_branch_is_deterministic_local_op():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert r"if (/\bborder\b/.test(p)) {" in block
     assert "const base = _selectionMaskAsDocument({ materializeLasso: true });" in block
@@ -24,7 +25,7 @@ def test_border_branch_is_deterministic_local_op():
 
 
 def test_smooth_branch_is_deterministic_local_op():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert r"if (/\bsmooth\b/.test(p)) {" in block
     assert "_saveState('Smooth selection');" in block
@@ -34,7 +35,7 @@ def test_smooth_branch_is_deterministic_local_op():
 
 
 def test_border_smooth_parse_amount_and_ordering():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     # Reuse the shared "by N px" parser with Photoshop-style defaults (5 / 4).
     assert "_selAmount(5)" in block

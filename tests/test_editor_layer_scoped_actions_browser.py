@@ -329,14 +329,14 @@ def test_quick_edit_planner_uses_background_tool(prompt):
 
 
 def test_quick_edit_background_removal_precedes_creative_routing():
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
+    source = (ROOT / 'static/js/editor/quick-edit/quick-edit.js').read_text()
     local = source.split('const _executeQuickEditLocal = async (prompt) => {', 1)[1]
     assert local.index('if (_looksBackgroundRemoval(p))') < local.index('if (_looksRecolor(p))')
 
 
 @pytest.mark.parametrize('run', [False, True])
 def test_background_tool_suggestion_prepares_command_and_enter_submits(page, run):
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
+    source = (ROOT / 'static/js/editor/quick-edit/quick-edit.js').read_text()
     picker = 'const pickSuggestion = ' + source.split('const pickSuggestion = ', 1)[1].split("  wrap.addEventListener('pointerdown'", 1)[0]
     assert "runPrompt: id === 'rembg' ? 'remove background' : null" in source
     result = page.evaluate("""({picker, run}) => {
@@ -663,7 +663,7 @@ def test_generation_provider_error_is_not_retried_and_next_request_can_succeed(p
 
 
 def test_late_progress_response_cannot_restore_working_after_completion(page):
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
+    source = (ROOT / 'static/js/editor/quick-edit/quick-edit.js').read_text()
     functions = source.split('function _startAiProgress(requestId) {',1)[1].split('function _setAiCommandStatus(',1)[0]
     functions = 'function _startAiProgress(requestId) {' + functions
     result = page.evaluate("""async functions => {
@@ -684,7 +684,7 @@ def test_late_progress_response_cannot_restore_working_after_completion(page):
 
 @pytest.mark.parametrize('success', [True,False])
 def test_quick_edit_queue_clears_working_on_completion(page, success):
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
+    source = (ROOT / 'static/js/editor/quick-edit/quick-edit.js').read_text()
     pump = 'const pumpQuickEdit = ' + source.split('const pumpQuickEdit = ',1)[1].split('  const enqueueQuickEditJob',1)[0]
     result = page.evaluate("""async ({pump,success}) => {
       const {finishQuickEditJob} = await import('/static/js/editor/quick-edit-job.js');
