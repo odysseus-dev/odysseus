@@ -419,13 +419,13 @@ def test_text_layer_stays_retained_through_crop_and_image_resize():
 def test_image_menu_exposes_separate_canvas_and_image_size_commands():
     topbar = (ROOT / "static/js/editor/build/topbar.js").read_text(encoding="utf-8")
     wiring = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text(encoding="utf-8")
-    editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    crop_commands = (ROOT / "static/js/editor/crop-commands.js").read_text(encoding="utf-8")
 
     assert 'data-image-action="canvas-size"' in topbar
     assert 'data-image-action="image-size"' in topbar
     assert "resizeCanvasDocument(state, newW, newH, options)" in wiring
     assert "resizeImageDocument(state, newW, newH, {" in wiring
-    assert "_cropDocument(state, state.cropRect)" in editor
+    assert "_cropDocument(state, state.cropRect)" in crop_commands
 
 
 def test_flip_layer_and_rotate_layer_are_single_layer_and_keep_centre():

@@ -22,6 +22,7 @@ LH = _read("static/js/editor/layer-helpers.js")
 OPTIONS = _read("static/js/editor/build/options-bar.js")
 CONTROLS = _read("static/js/editor/build/controls.js")
 EDITOR = _read("static/js/galleryEditor.js")
+CROP_COMMANDS = _read("static/js/editor/crop-commands.js")
 PANELS = _read("static/js/editor/panels/panels.js")
 STROKE = _read("static/js/editor/stroke-pipeline.js")
 BUCKET = _read("static/js/editor/tools/bucket.js")
@@ -61,17 +62,17 @@ def test_marquee_action_row_has_svg_icons():
 
 
 def test_crop_apply_has_corner_dismiss():
-    assert 'class="ge-crop-close"' in EDITOR
+    assert 'class="ge-crop-close"' in CROP_COMMANDS
     # The × clears the committed crop via the tool reset (cancel() is a no-op
     # once the gesture has ended).
-    assert "_cropTool.reset()" in EDITOR
+    assert "_cropTool.reset()" in CROP_COMMANDS
     assert ".ge-crop-close {" in CSS
     assert "border-radius: 50%;" in CSS[CSS.index(".ge-crop-close {"):CSS.index(".ge-crop-close {") + 320]
 
 
 def test_crop_dismiss_x_is_nudged_up():
     # × glyph up 4px inside the round button; the button itself up 5px.
-    assert 'class="ge-crop-close-x"' in EDITOR
+    assert 'class="ge-crop-close-x"' in CROP_COMMANDS
     assert ".ge-crop-close-x { display: block; line-height: 1; transform: translateY(-2px); }" in CSS
     idx = CSS.index(".ge-crop-close {")
     assert "top: -13px;" in CSS[idx:idx + 120]
