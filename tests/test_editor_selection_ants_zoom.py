@@ -10,8 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MASK = (ROOT / "static/js/editor/selection-mask.js").read_text(encoding="utf-8")
-EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
 SELECTION_CORE = (ROOT / "static/js/editor/selection-core.js").read_text(encoding="utf-8")
+COMPOSITE = (ROOT / "static/js/editor/composite.js").read_text(encoding="utf-8")
 
 
 def test_selection_boundary_helper_returns_flags():
@@ -48,5 +48,5 @@ def test_overlay_passes_zoom_and_flags():
 
 
 def test_crop_overlay_is_zoom_compensated():
-    assert "state.mainCtx.lineWidth = 1 / state.zoom;" in EDITOR
-    assert "state.mainCtx.setLineDash([4 / state.zoom, 4 / state.zoom]);" in EDITOR
+    assert "state.mainCtx.lineWidth = 1 / state.zoom;" in COMPOSITE
+    assert "state.mainCtx.setLineDash([4 / state.zoom, 4 / state.zoom]);" in COMPOSITE

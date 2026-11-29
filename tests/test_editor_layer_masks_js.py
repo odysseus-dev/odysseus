@@ -67,13 +67,14 @@ def test_layer_panel_mutations_are_history_backed():
 
 def test_preview_and_flatten_share_true_mask_renderer():
     editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    composite = (ROOT / "static/js/editor/composite.js").read_text(encoding="utf-8")
 
-    assert "return _renderWithLayerMasks(" in editor
-    assert "state.layerOffsets.get(layer.id) || { x: 0, y: 0 }" in editor
-    assert "function _drawDocumentLayers(ctx, shouldContinue = () => true)" in editor
-    assert "_drawDocumentLayers(documentCanvas.getContext('2d'), render.isCurrent);" in editor
+    assert "return _renderWithLayerMasks(" in composite
+    assert "state.layerOffsets.get(layer.id) || { x: 0, y: 0 }" in composite
+    assert "function _drawDocumentLayers(ctx, shouldContinue = () => true)" in composite
+    assert "_drawDocumentLayers(documentCanvas.getContext('2d'), render.isCurrent);" in composite
     assert "_drawDocumentLayers(ctx);" in editor
-    assert "if (mk.mode === 'layer') continue;" in editor
+    assert "if (mk.mode === 'layer') continue;" in composite
     assert "const selectionMasks = (parent?.masks || []).filter(m => m.mode !== 'layer')" in editor
 
 

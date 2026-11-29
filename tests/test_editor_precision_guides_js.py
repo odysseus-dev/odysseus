@@ -104,7 +104,9 @@ def test_precision_controls_are_wired_and_cached_offline():
         assert f'data-view-action="{action}"' in topbar
     assert "saveState: _saveState" in editor
     assert "schedulePersist: _schedulePersist" in editor
-    assert "_precisionGuides?.drawDocumentOverlay" in editor
+    composite = (ROOT / "static/js/editor/composite.js").read_text(encoding="utf-8")
+    assert "_getPrecisionGuides: () => _precisionGuides," in editor
+    assert "_getPrecisionGuides()?.drawDocumentOverlay" in composite
     assert "/static/js/editor/precision-guides.js" in service_worker
     assert "/static/js/editor/wire-view-menu.js" in service_worker
 

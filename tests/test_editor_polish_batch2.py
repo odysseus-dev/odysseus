@@ -8,6 +8,7 @@ CSS = (ROOT / "static/css/13-image-editor.css").read_text(encoding="utf-8")
 SLIDER = (ROOT / "static/js/editor/slider-ux.js").read_text(encoding="utf-8")
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
 CROP_COMMANDS = (ROOT / "static/js/editor/crop-commands.js").read_text(encoding="utf-8")
+COMPOSITE = (ROOT / "static/js/editor/composite.js").read_text(encoding="utf-8")
 PANELS = (ROOT / "static/js/editor/panels/panels.js").read_text(encoding="utf-8")
 CONTROLS = (ROOT / "static/js/editor/build/controls.js").read_text(encoding="utf-8")
 
@@ -129,8 +130,8 @@ def test_crop_tool_allows_dragging_past_the_edge_and_syncs_a_frame():
 
 
 def test_crop_frame_outline_is_wired_and_styled():
-    assert "function _syncCropFrame()" in EDITOR
-    assert "el.className = 'ge-crop-frame';" in EDITOR
+    assert "function _syncCropFrame()" in COMPOSITE
+    assert "el.className = 'ge-crop-frame';" in COMPOSITE
     assert "syncCropFrame: () => _syncCropFrame()," in EDITOR
     assert ".ge-crop-frame {" in CSS
     i = CSS.index(".ge-crop-frame {")
