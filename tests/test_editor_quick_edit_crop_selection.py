@@ -2,12 +2,12 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = ROOT / "static/js/galleryEditor.js"
+SELECTION_CORE = ROOT / "static/js/editor/selection-core.js"
 QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 
 
 def test_selection_bounds_helper_returns_document_scaled_bbox():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = SELECTION_CORE.read_text(encoding="utf-8")
     start = src.index("function _selectionBounds(mask, docW = 0, docH = 0) {")
     block = src[start:src.index("function _activateSelectionCanvas", start)]
     assert "data[(row + x) * 4 + 3] > 8" in block

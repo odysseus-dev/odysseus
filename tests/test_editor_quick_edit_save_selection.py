@@ -2,7 +2,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = ROOT / "static/js/galleryEditor.js"
+SELECTION_CORE = ROOT / "static/js/editor/selection-core.js"
 QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 STATE = ROOT / "static/js/editor/state.js"
 COVERAGE = ROOT / "docs/QUICKEDIT_COVERAGE.md"
@@ -40,7 +40,7 @@ def test_save_branch_precedes_select_all_and_follows_reselect():
 
 
 def test_save_named_selection_infrastructure_exists():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = SELECTION_CORE.read_text(encoding="utf-8")
     assert "function _saveNamedSelection(name) {" in src
     assert "const mask = _selectionMaskAsDocument({ materializeLasso: true });" in src
     assert "if (!mask) return false;" in src

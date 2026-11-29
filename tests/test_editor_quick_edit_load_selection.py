@@ -3,6 +3,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = ROOT / "static/js/galleryEditor.js"
+SELECTION_CORE = ROOT / "static/js/editor/selection-core.js"
 QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 COVERAGE = ROOT / "docs/QUICKEDIT_COVERAGE.md"
 
@@ -53,11 +54,11 @@ def test_load_branch_precedes_select_all_and_follows_save():
 
 
 def test_load_named_selection_infrastructure_exists():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = SELECTION_CORE.read_text(encoding="utf-8")
     assert "function _loadNamedSelection(id) {" in src
     assert "const saved = (state.savedSelections || []).find(item => item.id === id);" in src
     assert "return _activateSelectionCanvas(saved.canvas, 'saved');" in src
-    assert "loadNamedSelection: _loadNamedSelection," in src
+    assert "loadNamedSelection: _loadNamedSelection," in EDITOR.read_text(encoding="utf-8")
 
 
 def test_coverage_doc_marks_load_and_reselect_as_ok():

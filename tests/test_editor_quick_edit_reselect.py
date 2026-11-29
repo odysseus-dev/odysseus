@@ -2,7 +2,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = ROOT / "static/js/galleryEditor.js"
+SELECTION_CORE = ROOT / "static/js/editor/selection-core.js"
 QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 STATE = ROOT / "static/js/editor/state.js"
 
@@ -37,7 +37,7 @@ def test_reselect_branch_precedes_select_all():
 
 
 def test_reselect_helper_and_last_selection_state_exist():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = SELECTION_CORE.read_text(encoding="utf-8")
     assert "function _reselectSelection() {" in src
     assert "if (!state.lastSelection?.canvas) return false;" in src
     assert "return _activateSelectionCanvas(state.lastSelection.canvas, 'reselect');" in src
