@@ -5313,8 +5313,10 @@ def _calendar_list_summary_from_tool_output(
         except (TypeError, ValueError):
             return raw_when
 
+        from src.user_time import _clock_label
+
         def time_label(dt: datetime) -> str:
-            return dt.strftime("%-I:%M %p")
+            return _clock_label(dt)
 
         start_date = f"{start.strftime('%b')} {start.day}"
         if start.date() == end.date():
@@ -6339,16 +6341,18 @@ def _has_successful_calendar_tool_evidence(tool_events: list[dict[str, Any]]) ->
 
 
 def _friendly_email_date(value: str) -> str:
+    from src.user_time import _clock_label
+
     text = str(value or "").strip()
     if not text:
         return ""
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        return parsed.strftime("%b %-d, %-I:%M %p")
+        return f"{parsed.strftime('%b')} {parsed.day}, {_clock_label(parsed)}"
     except Exception:
         try:
             parsed = datetime.fromisoformat(text[:19])
-            return parsed.strftime("%b %-d, %-I:%M %p")
+            return f"{parsed.strftime('%b')} {parsed.day}, {_clock_label(parsed)}"
         except Exception:
             return text
 
