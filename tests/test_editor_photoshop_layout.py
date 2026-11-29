@@ -77,7 +77,9 @@ def test_import_and_save_live_in_the_topbar_row():
 def test_save_menu_has_a_png_option():
     wire = (ROOT / "static/js/editor/wire-topbar.js").read_text(encoding="utf-8")
     assert 'id="ge-export-png"' in TOPBAR
-    assert "export async function exportPNGFile()" in GALLERY
+    export_commands = (ROOT / "static/js/editor/export-commands.js").read_text(encoding="utf-8")
+    assert "async function exportPNGFile()" in export_commands
+    assert "export { exportPNG, exportToGallery, downloadPNG, exportPNGFile };" in GALLERY
     assert "exportPNGFile, saveProject" in wire or "exportPNGFile," in wire
     assert "document.getElementById('ge-export-png')?.addEventListener('click', exportPNGFile);" in wire
 
