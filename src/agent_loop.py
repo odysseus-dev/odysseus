@@ -8427,6 +8427,15 @@ def resolve_stream_timeout(endpoint_url: str, owner: Optional[str] = None) -> in
     return int(get_setting("agent_stream_timeout_seconds", 300) or 300)
 
 
+def resolve_first_token_timeout(endpoint_url: str, owner: Optional[str] = None) -> Optional[int]:
+    """First-event watchdog budget for a stream: the endpoint's explicit
+    stream_timeout_seconds, or None to keep llm_core's default (60s for local /
+    private endpoints). Without this the per-endpoint override only raised the
+    read timeout, while a slow endpoint that emits nothing until the turn is
+    done still got cut off by the 60s first-event watchdog."""
+    return _resolve_endpoint_stream_timeout(endpoint_url, owner)
+
+
 def _agent_route_tool_mode(
     endpoint_url: str,
     model: str,
@@ -22468,6 +22477,7 @@ async def stream_agent_loop(
                 prompt_type=None,
                 tools=None,
                 timeout=resolve_stream_timeout(endpoint_url, owner),
+                first_token_timeout=resolve_first_token_timeout(endpoint_url, owner),
                 session_id=session_id,
                 workload=workload,
                 thinking_mode=thinking_mode,
@@ -26390,6 +26400,7 @@ async def stream_agent_loop(
                 else set(turn_contract.offered)
             )
         agent_stream_timeout = resolve_stream_timeout(endpoint_url, owner)
+        agent_first_token_timeout = resolve_first_token_timeout(endpoint_url, owner)
 
         _tool_names_sent = [t.get("function", {}).get("name") for t in (all_tool_schemas or []) if t.get("function")]
         if round_num == 1:
@@ -27301,6 +27312,7 @@ async def stream_agent_loop(
             tools=all_tool_schemas if all_tool_schemas else None,
             tool_choice_none=_ody_doc_finetune_mode,
             timeout=agent_stream_timeout,
+            first_token_timeout=agent_first_token_timeout,
             session_id=session_id,
             workload=workload,
             thinking_mode=thinking_mode,
