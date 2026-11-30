@@ -128,9 +128,10 @@ def test_document_registry_ops_present():
 
 def test_psd_payload_round_trip_and_extend_present():
     gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
+    psd_export = (ROOT / 'static/js/editor/psd-export.js').read_text(encoding='utf-8')
     # _exportLayeredPsd split into a reusable payload builder.
-    assert 'function _layeredPsdPayload(' in gallery
-    assert "'image/vnd.adobe.photoshop'" in gallery
+    assert 'function _layeredPsdPayload(' in psd_export
+    assert "'image/vnd.adobe.photoshop'" in psd_export
     # document.savePsd returns the payload (filename/size/dataUrl/layerNames).
     assert 'filename: payload.filename' in gallery or 'filename, size: ' in gallery or '{ filename, size, dataUrl, layerNames }' in gallery
     assert 'layerNames' in gallery
