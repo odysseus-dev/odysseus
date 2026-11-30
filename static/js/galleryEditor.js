@@ -146,6 +146,7 @@ import { createLassoTool } from './editor/tools/lasso.js';
 import { createPenSelectionTool } from './editor/tools/pen-selection.js';
 import { createLiquifyTool } from './editor/tools/liquify.js';
 import { createPenPathTool } from './editor/tools/pen-path.js';
+import { createPathDraft } from './editor/path-draft.js';
 import { createMarqueeTool } from './editor/tools/marquee.js';
 import { createWandTool } from './editor/tools/wand.js';
 import { createQuickSelectTool } from './editor/tools/quick-select.js';
@@ -1922,83 +1923,6 @@ const _liquifyTool = createLiquifyTool({
   composite,
 });
 
-// Vector pen / path tool — creates a shape layer of type 'path' via a
-// click-polyline. Distinct from the pen-SELECTION tool above.
-function _pathStyle() {
-  const fill = document.getElementById('ge-path-fill');
-  const stroke = document.getElementById('ge-path-stroke');
-  const width = document.getElementById('ge-path-stroke-width');
-  const closed = document.getElementById('ge-path-closed');
-  const strokeWidth = Number(width?.value);
-  return {
-    fillColor: fill?.value || state.color || '#ffffff',
-    strokeColor: stroke?.value || '#111111',
-    strokeWidth: Number.isFinite(strokeWidth) ? strokeWidth : 2,
-    closed: closed ? closed.checked : true,
-  };
-}
-
-function _ensurePathLayer() {
-  const layer = createLayer('Path', 1, 1);
-  const style = _pathStyle();
-  layer.kind = 'shape';
-  layer.shape = _normalizeShapeData({
-    type: 'path',
-    pathPoints: [{ x: 0, y: 0 }],
-    closed: style.closed,
-    fillColor: style.fillColor,
-    strokeColor: style.strokeColor,
-    strokeWidth: style.strokeWidth,
-  });
-  state.layers.push(layer);
-  state.layerOffsets.set(layer.id, { x: 0, y: 0 });
-  state.activeLayerId = layer.id;
-  state.selectedLayerIds = [layer.id];
-  _renderLayerPanel();
-  return layer;
-}
-
-function _drawPathDraft(layer, points) {
-  if (!layer || !Array.isArray(points) || !points.length) return;
-  const xs = points.map(point => point.x);
-  const ys = points.map(point => point.y);
-  const minX = Math.min(...xs);
-  const minY = Math.min(...ys);
-  const style = _pathStyle();
-  layer.shape = _normalizeShapeData({
-    ...layer.shape,
-    type: 'path',
-    pathPoints: points.map(point => ({ x: point.x - minX, y: point.y - minY })),
-    width: Math.max(1, Math.max(...xs) - minX),
-    height: Math.max(1, Math.max(...ys) - minY),
-    closed: style.closed,
-    fillColor: style.fillColor,
-    strokeColor: style.strokeColor,
-    strokeWidth: style.strokeWidth,
-  });
-  _renderShapeLayer(layer);
-  state.layerOffsets.set(layer.id, { x: minX, y: minY });
-  _renderLayerPanel();
-}
-
-function _commitPathDraft() {
-  _renderLayerPanel();
-  _schedulePersist();
-  if (uiModule?.showToast) uiModule.showToast('Path created');
-}
-
-function _cancelPathDraft(layer) {
-  if (!layer) return;
-  const index = state.layers.indexOf(layer);
-  if (index >= 0) state.layers.splice(index, 1);
-  state.layerOffsets.delete(layer.id);
-  state.selectedLayerIds = (state.selectedLayerIds || []).filter(id => id !== layer.id);
-  if (state.activeLayerId === layer.id) {
-    state.activeLayerId = state.layers.length ? state.layers[state.layers.length - 1].id : null;
-  }
-  _renderLayerPanel();
-}
-
 function _blendKeyFor(blend) {
   const map = {
     'source-over': 'norm', multiply: 'mul ', screen: 'scrn', overlay: 'over',
@@ -2065,13 +1989,19 @@ function _exportLayeredPsd() {
   return payload;
 }
 
-let _pathControlsWired = false;
-function _wirePathControls() {
-  if (_pathControlsWired) return;
-  _pathControlsWired = true;
-  document.getElementById('ge-path-finish')?.addEventListener('click', () => _pathTool.finish());
-  document.getElementById('ge-path-cancel')?.addEventListener('click', () => _pathTool.cancel());
-}
+// The path layer lives in editor/path-draft.js.
+const _pathDraft = createPathDraft({
+  _renderLayerPanel,
+  _schedulePersist,
+  // Created right below; resolved at call time.
+  _pathTool: { finish: () => _pathTool.finish(), cancel: () => _pathTool.cancel() },
+  uiModule,
+});
+const _ensurePathLayer = _pathDraft.ensurePathLayer;
+const _drawPathDraft = _pathDraft.drawPathDraft;
+const _commitPathDraft = _pathDraft.commitPathDraft;
+const _cancelPathDraft = _pathDraft.cancelPathDraft;
+const _wirePathControls = _pathDraft.wirePathControls;
 
 const _pathTool = createPenPathTool({
   saveState: _saveState,
