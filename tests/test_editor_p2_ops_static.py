@@ -58,18 +58,19 @@ def test_run_editor_script_op_present_and_advertised():
 
 def test_layer_style_op_present():
     gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
+    retained = (ROOT / 'static/js/editor/retained-effects.js').read_text(encoding='utf-8')
     assert "'layers.addStyle':" in gallery
-    assert 'function _applyLayerStyleNonInteractive' in gallery
+    assert 'function _applyLayerStyleNonInteractive' in retained
 
 
 def test_layer_style_op_accepts_retained_effect_types():
     # The agent emits effect types like drop-shadow / stroke / color-overlay that
     # live in effects.js (EFFECT_TYPES), not in LAYER_STYLES; the op must accept both.
-    gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
-    assert 'defaultEffectParams as _defaultEffectParams' in gallery
-    assert 'EFFECT_TYPES_LIST as _effectTypesList' in gallery
-    assert "_effectTypesList.includes(type)" in gallery
-    assert 'function _mergeEffectParams' in gallery
+    retained = (ROOT / 'static/js/editor/retained-effects.js').read_text(encoding='utf-8')
+    assert 'defaultEffectParams as _defaultEffectParams' in retained
+    assert 'EFFECT_TYPES_LIST as _effectTypesList' in retained
+    assert "_effectTypesList.includes(type)" in retained
+    assert 'function _mergeEffectParams' in retained
     assert "'drop-shadow'" in (ROOT / 'static/js/editor/effects.js').read_text(encoding='utf-8')
 
 
