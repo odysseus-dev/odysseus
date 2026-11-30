@@ -259,6 +259,7 @@ def test_selection_mask_offset_mapping_between_layer_and_document_space():
 
 
 def test_marquee_is_wired_through_editor_and_offline_graph():
+    draw_dispatch = (ROOT / "static/js/editor/draw-dispatch.js").read_text(encoding="utf-8")
     editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
     toolbar = (ROOT / "static/js/editor/build/toolbar.js").read_text(encoding="utf-8")
     controls = (ROOT / "static/js/editor/build/controls.js").read_text(encoding="utf-8")
@@ -266,9 +267,9 @@ def test_marquee_is_wired_through_editor_and_offline_graph():
 
     assert "marquee: { label: 'Marquee'" in toolbar
     assert 'id="ge-marquee-section"' in controls
-    assert "if (state.tool === 'marquee') return _marqueeTool.begin(e);" in editor
-    assert "if (state.marqueeActive || state.selectionMoving) return _marqueeTool.drag(e);" in editor
-    assert "if (state.marqueeActive || state.selectionMoving) return _marqueeTool.end(e);" in editor
+    assert "if (state.tool === 'marquee') return _marqueeTool.begin(e);" in draw_dispatch
+    assert "if (state.marqueeActive || state.selectionMoving) return _marqueeTool.drag(e);" in draw_dispatch
+    assert "if (state.marqueeActive || state.selectionMoving) return _marqueeTool.end(e);" in draw_dispatch
     assert "space: state.wandMaskSpace || 'layer'" in editor
     assert "/static/js/editor/selection-mask.js" in service_worker
     assert "/static/js/editor/tools/marquee.js" in service_worker

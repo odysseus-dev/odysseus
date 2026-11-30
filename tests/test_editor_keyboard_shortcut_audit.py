@@ -17,6 +17,7 @@ TOOL_SHORTCUTS_JS = (ROOT / "static/js/editor/tool-shortcuts.js").read_text(enco
 TOOLBAR_JS = (ROOT / "static/js/editor/build/toolbar.js").read_text(encoding="utf-8")
 KEYBOARD_JS = (ROOT / "static/js/editor/keyboard-shortcuts.js").read_text(encoding="utf-8")
 EDITOR_JS = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+DRAW_DISPATCH_JS = (ROOT / "static/js/editor/draw-dispatch.js").read_text(encoding="utf-8")
 ZOOM_JS = (ROOT / "static/js/editor/zoom.js").read_text(encoding="utf-8")
 
 
@@ -66,7 +67,7 @@ def test_zoom_tool_z_is_wired_to_a_real_canvas_behaviour():
     # actually zoom on canvas click (Alt-click zooms out), like Photoshop.
     assert "zoom: 'Z'," in TOOL_SHORTCUTS_JS
     assert "function _zoomToolClick(e)" in ZOOM_JS
-    assert "if (state.tool === 'zoom') return _zoomToolClick(e);" in EDITOR_JS
+    assert "if (state.tool === 'zoom') return _zoomToolClick(e);" in DRAW_DISPATCH_JS
     assert "const zoomOut = !!(e && (e.altKey || e.metaKey));" in ZOOM_JS
     assert "state.mainCanvas.style.cursor" in EDITOR_JS
     assert "else if (state.tool === 'zoom') cursor = 'zoom-in';" in EDITOR_JS

@@ -127,6 +127,7 @@ def test_text_tool_is_retained_across_editor_subsystems():
     panel = (ROOT / "static/js/editor/layer-panel.js").read_text(encoding="utf-8")
     merge = (ROOT / "static/js/editor/wire-merge-buttons.js").read_text(encoding="utf-8")
     text_controls = (ROOT / "static/js/editor/text-controls.js").read_text(encoding="utf-8")
+    draw_dispatch = (ROOT / "static/js/editor/draw-dispatch.js").read_text(encoding="utf-8")
     rasterize = (ROOT / "static/js/editor/rasterize-prompts.js").read_text(encoding="utf-8")
 
     assert "text: { label: 'Text'" in toolbar
@@ -134,7 +135,7 @@ def test_text_tool_is_retained_across_editor_subsystems():
     assert "toolKeyMap[key.toLowerCase()] = id" in toolbar
     assert "text: 'T'" in shortcuts
     assert 'id="ge-text-section"' in controls
-    assert "if (state.tool === 'text') return _placeText(e);" in editor
+    assert "if (state.tool === 'text') return _placeText(e);" in draw_dispatch
     assert "kind: l.kind || 'raster'" in editor
     assert "text: _cloneDocumentValue(l.text, null)" in editor
     assert "kind: layer.kind || 'raster'" in codec

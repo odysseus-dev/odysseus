@@ -7,6 +7,7 @@ EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
 QUICK_EDIT = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text(encoding="utf-8")
 CANVAS_ANALYSIS = (ROOT / "static/js/editor/canvas-analysis.js").read_text(encoding="utf-8")
 CONTROL_OPS = (ROOT / "static/js/editor/quick-edit/control-ops.js").read_text(encoding="utf-8")
+DRAW_DISPATCH = (ROOT / "static/js/editor/draw-dispatch.js").read_text(encoding="utf-8")
 AI_SETTINGS = (ROOT / "static/js/editor/ai-settings.js").read_text(encoding="utf-8")
 AGENT = (ROOT / "static/js/editor/editor-agent.js").read_text(encoding="utf-8")
 STYLE = app_css()
@@ -166,8 +167,8 @@ def test_brush_preset_picker_is_visible_in_the_options_bar():
 def test_pixel_brush_shows_a_square_cursor():
     # The pixel brush draws hard squares, so the cursor preview is a square
     # snapped to whole pixels rather than a feathered circle.
-    assert "const pixelBrush = state.tool === 'pixel' || (!!state.brushPixel && (state.tool === 'brush' || state.tool === 'eraser'));" in EDITOR
-    assert "state.cursorEl.classList.toggle('ge-brush-cursor--pixel', pixelBrush);" in EDITOR
+    assert "const pixelBrush = state.tool === 'pixel' || (!!state.brushPixel && (state.tool === 'brush' || state.tool === 'eraser'));" in DRAW_DISPATCH
+    assert "state.cursorEl.classList.toggle('ge-brush-cursor--pixel', pixelBrush);" in DRAW_DISPATCH
     assert ".ge-brush-cursor.ge-brush-cursor--pixel" in STYLE
     assert "border-radius: 0;" in STYLE
 

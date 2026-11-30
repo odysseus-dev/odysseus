@@ -23,6 +23,7 @@ CONTROLS = read("static/js/editor/build/controls.js")
 STATE = read("static/js/editor/state.js")
 SELECTION_COMMANDS = (ROOT / "static/js/editor/selection-commands.js").read_text(encoding="utf-8")
 TOOL_CLEAR_INDICATORS = (ROOT / "static/js/editor/tool-clear-indicators.js").read_text(encoding="utf-8")
+DRAW_DISPATCH = (ROOT / "static/js/editor/draw-dispatch.js").read_text(encoding="utf-8")
 GALLERY = read("static/js/galleryEditor.js")
 OPTIONS_BAR = read("static/js/editor/build/options-bar.js")
 TOPBAR = read("static/js/editor/build/topbar.js")
@@ -116,12 +117,12 @@ def test_editor_wires_tools_and_color_range():
     assert "colorRangeMask as _colorRangeMask" in SELECTION_COMMANDS
     assert "const _quickSelectTool = createQuickSelectTool({" in GALLERY
     assert "const _objectSelectTool = createObjectSelectTool({" in GALLERY
-    assert "if (state.tool === 'quickselect') return _quickSelectTool.begin(e);" in GALLERY
-    assert "if (state.tool === 'objectselect') return _objectSelectTool.begin(e);" in GALLERY
-    assert "if (state.tool === 'quickselect') return _quickSelectTool.drag(e);" in GALLERY
-    assert "if (state.tool === 'objectselect') return _objectSelectTool.drag(e);" in GALLERY
-    assert "if (state.tool === 'quickselect') return _quickSelectTool.end(e);" in GALLERY
-    assert "if (state.tool === 'objectselect') return _objectSelectTool.end(e);" in GALLERY
+    assert "if (state.tool === 'quickselect') return _quickSelectTool.begin(e);" in DRAW_DISPATCH
+    assert "if (state.tool === 'objectselect') return _objectSelectTool.begin(e);" in DRAW_DISPATCH
+    assert "if (state.tool === 'quickselect') return _quickSelectTool.drag(e);" in DRAW_DISPATCH
+    assert "if (state.tool === 'objectselect') return _objectSelectTool.drag(e);" in DRAW_DISPATCH
+    assert "if (state.tool === 'quickselect') return _quickSelectTool.end(e);" in DRAW_DISPATCH
+    assert "if (state.tool === 'objectselect') return _objectSelectTool.end(e);" in DRAW_DISPATCH
     assert "async function _colorRangeSelection()" in SELECTION_COMMANDS
     assert "colorRange: _colorRangeSelection," in GALLERY
     assert "const toolBtn = (id) => state.container.querySelector(" in TOOL_CLEAR_INDICATORS
