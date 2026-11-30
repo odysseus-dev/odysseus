@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static" / "js" / "galleryEditor.js").read_text(encoding="utf-8")
 QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text(encoding="utf-8")
+TEXT_CONTROLS = (ROOT / "static" / "js" / "editor" / "text-controls.js").read_text(encoding="utf-8")
 TEXT_LAYER = (ROOT / "static" / "js" / "editor" / "text-layer.js").read_text(encoding="utf-8")
 COVERAGE = (ROOT / "docs" / "QUICKEDIT_COVERAGE.md").read_text(encoding="utf-8")
 
@@ -44,7 +45,7 @@ def test_warp_infrastructure_exists():
     assert "export const WARP_STYLES" in TEXT_LAYER
     assert "warp: WARP_STYLES.includes(value.warp) ? value.warp : 'none'," in TEXT_LAYER
     assert "warpAmount: finite(value.warpAmount, DEFAULT_TEXT_DATA.warpAmount, -100, 100)," in TEXT_LAYER
-    assert "function _rerenderTextLayer(layer, nextText, preserveCenter = true)" in EDITOR
+    assert "function _rerenderTextLayer(layer, nextText, preserveCenter = true)" in TEXT_CONTROLS
 
 
 def test_coverage_row_marked_ok():
