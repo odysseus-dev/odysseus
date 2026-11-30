@@ -14,12 +14,12 @@ import csv
 import difflib
 import html
 import json
+import logging
 import os
 import re
 import shlex
 import shutil
 import time
-import logging
 import hashlib
 from src.web_recovery import WebRecoveryBudget
 from itertools import count
@@ -44,6 +44,7 @@ from src.model_profiles import (
     is_odysseus_merged_tools_model,
     tool_schema_profile,
 )
+from src.action_intents import NAMED_COMPUTER_TASK
 from src.agent_evidence import (
     EvidenceLedger,
     command_has_mutation_effect,
@@ -73,6 +74,9 @@ from src.tool_capabilities import (
     capabilities_for_action,
     capabilities_for_tool,
     messages_contain_external_untrusted_context,
+    messages_contain_untrusted_beyond_note,
+    note_scope_own_result_marker,
+    NOTE_SCOPE_OWN_RESULT_KEY,
     tool_result_is_successful,
     tool_result_should_arm_gate,
 )
@@ -8764,7 +8768,7 @@ _LOCAL_COMPUTER_REFERENCE_RE = re.compile(
     r"\b(?:on|from|in|using|with)\s+(?:this|my|the)\s+(?:computer|machine|pc|laptop|device|system)\b"
     r"|\b(?:this|my|the)\s+(?:computer|machine|pc|laptop|device|system)\b"
     r"|\b(?:local|host)\s+(?:computer|machine|files?|system)\b"
-    r"|\b(?:on|from)\s+(?!this\b|my\b|the\b|a\b|an\b)(?:[a-z][a-z0-9_.-]{1,31})\b",
+    rf"|{NAMED_COMPUTER_TASK}",
     re.IGNORECASE,
 )
 _LOCAL_NETWORK_REFERENCE_RE = re.compile(
@@ -16112,6 +16116,9 @@ def _append_tool_results(
                     "source": f"tool result: {tool_name}",
                     "tool_gate_untrusted": should_arm_gate,
                 }
+                own_note = note_scope_own_result_marker(tool_name, result)
+                if own_note:
+                    result_message["metadata"][NOTE_SCOPE_OWN_RESULT_KEY] = own_note
             messages.append(result_message)
         if image_blocks:
             visual_evidence = untrusted_context_message(
@@ -16155,6 +16162,14 @@ def _append_tool_results(
             tool_output_text,
             arm_tool_gate=arm_tool_gate,
         )
+        # One message carries the whole round here, so it is the note's own
+        # answer only when every call in it was on the chat's note.
+        own_notes = {
+            note_scope_own_result_marker(record.get("tool_name"), record.get("result"))
+            for record in tool_result_records
+        }
+        if tool_result_records and len(own_notes) == 1 and None not in own_notes:
+            result_message["metadata"][NOTE_SCOPE_OWN_RESULT_KEY] = own_notes.pop()
         if image_blocks:
             result_message["content"] = [
                 {"type": "text", "text": result_message["content"]},
@@ -16993,6 +17008,20 @@ def _detect_runaway_call(call_freq, threshold=15):
     """
     sig = next((s for s, n in call_freq.items() if n >= threshold), None)
     return sig.split(":", 1)[0] if sig else None
+
+def _tool_approval_gate_bypassed(
+    exact_approval: Optional[ExactToolApproval] = None,
+) -> bool:
+    """Return whether the post-external-context tool approval gate is bypassed.
+
+    ``tool_approval_mode=off`` (admin setting, Settings → Agent Tools) bypasses
+    the gate on every run, the same effect as ``ODYSSEUS_TOOL_APPROVAL_GATE=0``.
+    A chat-session grant bypasses it only within the scope of its own task.
+    """
+    return (
+        get_setting("tool_approval_mode", "ask") == "off"
+        or bool(exact_approval and exact_approval.allow_remaining_actions)
+    )
 
 
 def _tool_result_signature(tool_result_records: list[dict]) -> str:
@@ -21437,9 +21466,17 @@ async def stream_agent_loop(
             )
             or messages_contain_external_untrusted_context(messages)
         ),
-        approval_gate_bypassed=bool(
-            exact_approval and exact_approval.allow_remaining_actions
+        # A taint carried over from an earlier turn or an approval keeps no
+        # source, so it counts; the skills index every run carries does not.
+        untrusted_beyond_note=(
+            bool(external_untrusted_context_seen)
+            or bool(
+                exact_approval
+                and exact_approval.pending.external_untrusted_context_seen
+            )
+            or messages_contain_untrusted_beyond_note(messages)
         ),
+        approval_gate_bypassed=_tool_approval_gate_bypassed(exact_approval),
         delegated_credential=bool(delegated_credential),
     )
     _has_tui_host_bridge = _tui_host_bridge_is_usable(client_runtime_context)
@@ -24193,11 +24230,14 @@ async def stream_agent_loop(
                 budget_is_explicit,
                 hard_max=hard_max,
             )
-            if candidate_context <= 8192:
+            if 0 < candidate_context <= 8192:
                 # Small local servers often tokenize chat wrappers and tool
                 # results much more generously than our rough estimator. Keep
                 # substantial headroom for those wrappers and generation so a
                 # follow-up tool round cannot exceed the server's n_ctx.
+                # 0 means the window is unknown, which already gets the
+                # conservative default budget; clamping it as well cut every
+                # request to 1200 tokens and dropped open documents (#6678).
                 effective_budget = min(
                     effective_budget,
                     max(1200, int(candidate_context * 0.40)),
@@ -25022,6 +25062,10 @@ async def stream_agent_loop(
     total_tool_calls = 0  # for budget enforcement
     _ody_notes_tool_completed = False
     _qwen_terminal_summary_completed = False
+    # A notes read (list, search, view) this turn whose result the model has
+    # not presented yet. A later notes mutation then cannot end the turn with
+    # its own one-line summary: "Item marked done" is not the list.
+    _notes_read_this_turn = False
     _tui_test_request = bool(
         _tui_local_execution_turn
         and re.search(
@@ -25907,11 +25951,15 @@ async def stream_agent_loop(
                 + "\n\n"
             )
 
+        # Links to what the approved action produced. They outlive the fixed
+        # "Done." answer below, which otherwise drops them with the draft.
+        _approved_links = ""
         approved_research_id = approved_result.get("research_session_id")
         if approved_research_id:
             approved_anchor = (
                 f"\n\n[Open in Deep Research](#research-{approved_research_id})\n"
             )
+            _approved_links += approved_anchor
             full_response += approved_anchor
             yield "data: " + json.dumps({"delta": approved_anchor}) + "\n\n"
         approved_note_id = approved_result.get("note_id")
@@ -25927,6 +25975,7 @@ async def stream_agent_loop(
             approved_anchor = (
                 f"\n\n[{approved_note_label}](#note-{approved_note_id})\n"
             )
+            _approved_links += approved_anchor
             full_response += approved_anchor
             yield "data: " + json.dumps({"delta": approved_anchor}) + "\n\n"
 
@@ -25987,12 +26036,12 @@ async def stream_agent_loop(
             )
         )
         if _approved_effectful:
-            full_response = "Done."
+            full_response = ("Done." + _approved_links).rstrip()
             # The approval question was streamed on the original request and
             # is already rendered as its own approval card. On the approval
             # continuation replace that draft instead of appending
             # "Done." to it (which produced "Allow ...?Done.").
-            yield 'data: ' + json.dumps({"type": "final_response", "content": "Done."}) + "\n\n"
+            yield 'data: ' + json.dumps({"type": "final_response", "content": full_response}) + "\n\n"
             _approved_effectful_completed = True
             _approved_result_injected = True
         _approved_terminal_summary = ""
@@ -27833,16 +27882,25 @@ async def stream_agent_loop(
                                 if _streamed_tool_markup or _streamed_tool_markup_starts(_delta_text):
                                     _streamed_tool_markup += _delta_text
                                     if not _streamed_tool_markup_complete(_streamed_tool_markup):
-                                        continue
-                                    _visible_markup_tail = strip_tool_blocks(
-                                        _streamed_tool_markup,
-                                        skip_fenced=True,
-                                    ).strip()
-                                    _streamed_tool_markup = ""
-                                    if not _visible_markup_tail:
-                                        continue
-                                    _delta_text = _visible_markup_tail
-                                    data["delta"] = _delta_text
+                                        if _streamed_tool_markup_starts(_streamed_tool_markup):
+                                            continue
+                                        # False alarm: a bare "<" (e.g. ``x < 2``) looked like
+                                        # a tag prefix, but the buffer can no longer become a
+                                        # tool tag. Release it as prose instead of holding the
+                                        # rest of the answer forever.
+                                        _delta_text = _streamed_tool_markup
+                                        _streamed_tool_markup = ""
+                                        data["delta"] = _delta_text
+                                    else:
+                                        _visible_markup_tail = strip_tool_blocks(
+                                            _streamed_tool_markup,
+                                            skip_fenced=True,
+                                        ).strip()
+                                        _streamed_tool_markup = ""
+                                        if not _visible_markup_tail:
+                                            continue
+                                        _delta_text = _visible_markup_tail
+                                        data["delta"] = _delta_text
                             full_response += _delta_text
                         if not _suppress_unavailable_web_delta:
                             _qwen_buffered_route = bool(
@@ -34425,6 +34483,10 @@ async def stream_agent_loop(
                     tool_output_data["tool_args"] = _email_tool_args
             if tool_call_id:
                 tool_output_data.update({"call_id": tool_call_id, "tool_call_id": tool_call_id})
+            if block.tool_type == "manage_notes" and result.get("agent_edit") and result.get("note_id"):
+                # A chat started from a note changed it: the Notes window
+                # follows the edit and offers Undo (core.note_agent_scope).
+                tool_output_data["note_edit"] = {"note_id": result["note_id"]}
             if is_doc_tool and "action" in result:
                 tool_output_data.update({
                     "doc_id": result.get("doc_id"),
@@ -34984,7 +35046,10 @@ async def stream_agent_loop(
                 _notes_mutation_terminal = _notes_terminal_action in {
                     "add", "create", "new", "save", "remind",
                     "update", "edit", "delete", "remove", "toggle_item",
-                }
+                } and not _notes_read_this_turn
+                if (_notes_terminal_action in {"list", "search", "find", "view"}
+                        and tool_result_is_successful(result)):
+                    _notes_read_this_turn = True
             if (
                 (_ody_qwen_finetune_model or _qwen38_tool_router or _notes_mutation_terminal)
                 and _deterministic_terminal_eligible
