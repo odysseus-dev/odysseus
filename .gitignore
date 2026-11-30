@@ -130,3 +130,6 @@ _scratch/
 src-tauri/target/
 target/
 src-tauri/gen/
+
+# Real-application browser validation reports (scripts/run_real_playwright_validation.py)
+/artifacts/
