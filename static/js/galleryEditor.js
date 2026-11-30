@@ -92,6 +92,7 @@ import { createDraftPersistence } from './editor/draft-persistence.js';
 import { createPixelClipboard } from './editor/pixel-clipboard.js';
 import { createRetainedEffects } from './editor/retained-effects.js';
 import { createZoom } from './editor/zoom.js';
+import { createQuickMask } from './editor/quick-mask.js';
 import { createDraftRestore } from './editor/draft-restore.js';
 import {
   cloneDocumentValue as _cloneDocumentValue,
@@ -174,7 +175,6 @@ import {
   refineSelectionMask as _refineSelectionMask,
   selectionMaskForLayer as _selectionMaskForLayer,
   selectionMaskToDocument as _selectionMaskToDocument,
-  translateSelectionMask as _translateSelectionMask,
 } from './editor/selection-mask.js';
 import { createCloneTool } from './editor/tools/clone.js';
 import { createEyedropperTool, ALT_EYEDROPPER_TOOLS as _altEyedropperTools } from './editor/tools/eyedropper.js';
@@ -297,8 +297,6 @@ const _INPAINT_DEFAULT_BRUSH = 100;
 let _samAbortController = null;
 let _precisionGuides = null;
 let _aiSettings = null;
-let _selectionNudgeTimer = null;
-let _selectionNudgeHistorySaved = false;
 let _renderSavedSelectionsMenu = null;
 // One AbortController per openEditor() session. Every window/document
 // listener, observer and body-level overlay installed for that session is
@@ -4295,72 +4293,18 @@ const {
   _applyEdgeFeather,
 } = createFilterCommands({ _applyLiveBlur, _saveState, _canMutateLayerPixels });
 
-function _buildQuickMaskBar() {
-  const bar = document.createElement('div');
-  bar.id = 'ge-quick-mask-bar';
-  bar.className = 'ge-quick-mask-bar';
-  bar.hidden = true;
-  bar.innerHTML = `
-    <span class="ge-quick-mask-label">Quick Mask</span>
-    <div class="ge-quick-mask-tools" role="group" aria-label="Quick Mask brush mode">
-      <button type="button" class="ge-quick-mask-tool active" data-tool="brush">Brush</button>
-      <button type="button" class="ge-quick-mask-tool" data-tool="eraser">Erase</button>
-    </div>
-    <button type="button" class="ge-quick-mask-done">Done</button>`;
-  bar.querySelectorAll('.ge-quick-mask-tool').forEach(button => {
-    button.addEventListener('click', () => {
-      bar.querySelectorAll('.ge-quick-mask-tool').forEach(item => item.classList.toggle('active', item === button));
-      _clickToolButton(button.dataset.tool);
-    });
-  });
-  bar.querySelector('.ge-quick-mask-done')?.addEventListener('click', () => _setQuickMaskActive(false));
-  return bar;
-}
-
-function _setQuickMaskActive(active) {
-  const next = !!active;
-  if (next && !_selectionMaskAsDocument({ materializeLasso: true })) {
-    uiModule?.showToast('Make a selection before using Quick Mask');
-    return false;
-  }
-  state.quickMaskActive = next;
-  state.wandMaskVisible = true;
-  const bar = document.getElementById('ge-quick-mask-bar');
-  if (bar) bar.hidden = !next;
-  document.querySelectorAll('.ge-quick-mask-toggle').forEach(button => {
-    button.classList.toggle('active', next);
-    button.setAttribute('aria-pressed', next ? 'true' : 'false');
-  });
-  if (next) {
-    bar?.querySelectorAll('.ge-quick-mask-tool').forEach(item => item.classList.toggle('active', item.dataset.tool === 'brush'));
-    _clickToolButton('brush');
-  }
-  composite();
-  return true;
-}
-
-function _toggleQuickMask() {
-  return _setQuickMaskActive(!state.quickMaskActive);
-}
-
-function _nudgeSelectionBoundary(dx, dy) {
-  const mask = _selectionMaskAsDocument({ materializeLasso: true });
-  if (!mask) return false;
-  if (!_selectionNudgeHistorySaved) {
-    _saveState('Nudge selection boundary');
-    _selectionNudgeHistorySaved = true;
-  }
-  state.wandMask = _translateSelectionMask(mask, dx, dy, state.imgWidth, state.imgHeight);
-  state.wandMaskSpace = 'document';
-  state.wandLastSeed = null;
-  state.savedSelections = [];
-  state.lastSelection = null;
-  state.nextSavedSelectionId = 1;
-  clearTimeout(_selectionNudgeTimer);
-  _selectionNudgeTimer = setTimeout(() => { _selectionNudgeHistorySaved = false; }, 300);
-  composite();
-  return true;
-}
+// Quick Mask and the selection nudge live in editor/quick-mask.js.
+const _quickMask = createQuickMask({
+  _clickToolButton,
+  _selectionMaskAsDocument,
+  composite,
+  _saveState,
+  uiModule,
+});
+const _buildQuickMaskBar = _quickMask.buildQuickMaskBar;
+const _toggleQuickMask = _quickMask.toggleQuickMask;
+const _nudgeSelectionBoundary = _quickMask.nudgeSelectionBoundary;
+const _resetSelectionNudge = _quickMask.resetSelectionNudge;
 
 let _inpaintPanelPosition = null;
 
@@ -8126,9 +8070,7 @@ export function closeEditor(options = {}) {
   } catch (_) {}
   _renderSavedSelectionsMenu = null;
   _stopSelectionAnimation();
-  if (_selectionNudgeTimer) clearTimeout(_selectionNudgeTimer);
-  _selectionNudgeTimer = null;
-  _selectionNudgeHistorySaved = false;
+  _resetSelectionNudge();
   _precisionGuides = null;
   try { _aiSettings?.destroy(); } catch {}
   _aiSettings = null;
