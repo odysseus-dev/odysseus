@@ -5,6 +5,7 @@ from tests.helpers.stylesheets import app_css
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
 QUICK_EDIT = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text(encoding="utf-8")
+CANVAS_ANALYSIS = (ROOT / "static/js/editor/canvas-analysis.js").read_text(encoding="utf-8")
 AI_SETTINGS = (ROOT / "static/js/editor/ai-settings.js").read_text(encoding="utf-8")
 AGENT = (ROOT / "static/js/editor/editor-agent.js").read_text(encoding="utf-8")
 STYLE = app_css()
@@ -108,7 +109,7 @@ def test_generative_expand_inpaints_border_and_feathers_seam():
     # Wider feather + a colour-match tint pull the generated border toward the
     # original edge band so the rectangular seam is less visible.
     assert "Math.round(seam * 1.4)" in EDITOR
-    assert "function _edgeBandAverage(canvas, b)" in EDITOR
+    assert "function _edgeBandAverage(canvas, b)" in CANVAS_ANALYSIS
     assert "const edge = _edgeBandAverage(flat, b);" in EDITOR
     # Border is pre-filled by stretching edge pixels before the inpaint, and
     # the request forwards an explicit step count.
@@ -118,8 +119,8 @@ def test_generative_expand_inpaints_border_and_feathers_seam():
     # Expand inpaints from the real content bounds, not the whole document, so
     # uniform blank-canvas margins (white Background) aren't stretched into the
     # new border and continued by the model.
-    assert "function _contentBounds()" in EDITOR
-    assert "function _layerIsUniform(canvas)" in EDITOR
+    assert "function _contentBounds()" in CANVAS_ANALYSIS
+    assert "function _layerIsUniform(canvas)" in CANVAS_ANALYSIS
     assert "const flat = flatten(); const b = _contentBounds();" in EDITOR
     assert "mctx.clearRect(b.x, b.y, b.w, b.h);" in EDITOR
 
@@ -415,8 +416,8 @@ def test_quick_edit_hybrid_fast_path_handles_deterministic_intents_without_ai():
     assert "await _runQuickControlOp('selection.invert', {});" in QUICK_EDIT
     assert "await _runQuickControlOp('selection.subject', { label: 'person' });" in QUICK_EDIT
     # Fill / paint bucket (canvas-colour targeting + region selection fallback).
-    assert "function _namedRgb(name)" in EDITOR
-    assert "function _findColorPoint(layer, rgb, tol = 60)" in EDITOR
+    assert "function _namedRgb(name)" in CANVAS_ANALYSIS
+    assert "function _findColorPoint(layer, rgb, tol = 60)" in CANVAS_ANALYSIS
     assert "await _runQuickControlOp('fill.flood', { x: pt.x, y: pt.y, color, tolerance: 60 });" in QUICK_EDIT
     assert "await _runQuickControlOp('selection.fill', { color });" in QUICK_EDIT
     # "fill the canvas with <colour>" fills the WHOLE canvas (select all -> fill),

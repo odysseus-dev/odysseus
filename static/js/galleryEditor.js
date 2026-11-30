@@ -46,11 +46,6 @@ import {
   cursorForHandle as _cursorForHandle,
 } from './editor/snap.js';
 import {
-  layerUnionAlpha as _layerUnionAlphaImpl,
-  seamMask as _seamMaskImpl,
-  layerBodyMask as _layerBodyMaskImpl,
-} from './editor/harmonize-masks.js';
-import {
   gaussianBlur as _gaussianBlur,
 } from './editor/filters/blur.js';
 import { createFilterCommands } from './editor/filters/filter-commands.js';
@@ -134,7 +129,6 @@ import {
   createPlacedData as _createPlacedData,
   rasterizePlacedLayer as _rasterizePlacedLayer,
   renderPlacedLayer as _renderPlacedLayer,
-  replacePlacedSource as _replacePlacedSource,
 } from './editor/placed-layer.js';
 import { createMoveTool } from './editor/tools/move.js';
 import { createLayerGeometryController, alignSelectedLayers as _alignSelectedLayers, distributeSelectedLayers as _distributeSelectedLayers } from './editor/layer-geometry.js';
@@ -157,7 +151,6 @@ import { createLassoTool } from './editor/tools/lasso.js';
 import { createPenSelectionTool } from './editor/tools/pen-selection.js';
 import { createLiquifyTool } from './editor/tools/liquify.js';
 import { createPenPathTool } from './editor/tools/pen-path.js';
-import { openLayerStyleMenu } from './editor/layer-style-menu.js';
 import { createMarqueeTool } from './editor/tools/marquee.js';
 import { createWandTool } from './editor/tools/wand.js';
 import { createQuickSelectTool } from './editor/tools/quick-select.js';
@@ -184,7 +177,7 @@ import { createBucketTool } from './editor/tools/bucket.js';
 import { createGradientTool } from './editor/tools/gradient.js';
 import { createTransformDragTool } from './editor/tools/transform-drag.js';
 import { createStrokeTool } from './editor/tools/stroke.js';
-import { createLayerPanelRenderer } from './editor/layer-panel.js';
+import { createLayerPanelHost } from './editor/layer-panel-host.js';
 import {
   syncOverlay as _syncTransformOverlayImpl,
   drawHandles as _drawTransformHandlesImpl,
@@ -193,6 +186,14 @@ import {
 } from './editor/tools/transform-handles.js';
 import { createCanvasTransforms } from './editor/canvas-transforms.js';
 import { createCompositor } from './editor/composite.js';
+import {
+  namedRgb as _namedRgb,
+  findColorPoint as _findColorPoint,
+  contentBounds as _contentBounds,
+  edgeBandAverage as _edgeBandAverage,
+  buildSeamMask as _buildSeamMask,
+  buildLayerBodyMask as _buildLayerBodyMask,
+} from './editor/canvas-analysis.js';
 import { createQuickEdit } from './editor/quick-edit/quick-edit.js';
 import { createStrokePipeline } from './editor/stroke-pipeline.js';
 import { createAdjPopupSystem } from './editor/fx/adj-popup.js';
@@ -565,10 +566,46 @@ const _compositor = createCompositor({
 });
 const _renderLayerOutput = _compositor.renderLayerOutput;
 const _drawDocumentLayers = _compositor.drawDocumentLayers;
+const flatten = _compositor.flatten;
 const composite = _compositor.composite;
 const _toggleCompare = _compositor.toggleCompare;
 const _syncCropFrame = _compositor.syncCropFrame;
 const _resetCompositeState = _compositor.resetCompositeState;
+
+// Layer panel glue lives in editor/layer-panel-host.js. Created here because
+// most of the dependency bags below take _renderLayerPanel.
+const _layerPanelHost = createLayerPanelHost({
+  _saveState,
+  composite,
+  _showLayerThumb,
+  _hideLayerThumb,
+  _loadLayerAlphaAsSelection,
+  _loadMaskAsSelection,
+  createLayer,
+  _renderLayerOutput,
+  _wandToMask,
+  _getActiveMaskLayer,
+  _syncTextControls,
+  _syncShapeControls,
+  // Consts created further down; resolved at call time.
+  _schedulePersist: (...args) => _schedulePersist(...args),
+  _addRetainedEffect: (...args) => _addRetainedEffect(...args),
+  _selectionMaskAsDocument: (...args) => _selectionMaskAsDocument(...args),
+  _openFxPopup: (...args) => _openFxPopup(...args),
+  _editAdjLayer: (...args) => _editAdjLayer(...args),
+  _editRetainedEffect: (...args) => _editRetainedEffect(...args),
+  _addEffectMask: (...args) => _addEffectMask(...args),
+  _rasterizeEffects: (...args) => _rasterizeEffects(...args),
+  _lassoToMask: (...args) => _lassoToMask(...args),
+  _syncFxPanelToActiveLayerIfPresent: (...args) => _syncFxPanelToActiveLayerIfPresent(...args),
+  _layerGeometry: { sync: () => _layerGeometry.sync() },
+  dragSortModule,
+  uiModule,
+});
+const _layerPanelRenderer = _layerPanelHost.layerPanelRenderer;
+const _renderLayerPanel = _layerPanelHost.renderLayerPanel;
+const _revealLayerPanel = _layerPanelHost.revealLayerPanel;
+const _setSidePanelRefresh = _layerPanelHost.setSidePanelRefresh;
 
 // Filter prompt and live-filter runner live in editor/filters/filter-prompt.js.
 // Created before the selection core, whose dependency bag takes the prompt.
@@ -4946,7 +4983,7 @@ function _buildEditor(container) {
     applyGradient: () => _applyFullGradient(),
   });
   // Let the module-level _renderLayerPanel keep these panels fresh (histogram et al).
-  _refreshSidePanels = () => colorPanels.refresh();
+  _setSidePanelRefresh(() => colorPanels.refresh());
   const studioPanels = createStudioPanels({
     state,
     onSelectLayer: (id) => {
@@ -7278,264 +7315,6 @@ function _buildEditor(container) {
   });
 }
 
-// ── Layer panel rendering ──
-
-function _replacePlacedLayerFromFile(layer) {
-  if (layer?.kind !== 'placed') return;
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = 'image/*';
-  input.addEventListener('change', () => {
-    const file = input.files?.[0];
-    if (!file) return;
-    const url = URL.createObjectURL(file);
-    const image = new Image();
-    image.onload = () => {
-      try {
-        const source = document.createElement('canvas');
-        source.width = image.naturalWidth || image.width;
-        source.height = image.naturalHeight || image.height;
-        source.getContext('2d').drawImage(image, 0, 0);
-        _saveState(`Replace source for "${layer.name}"`);
-        const rendered = _replacePlacedSource(layer, source, file.name || 'Placed image');
-        if (!rendered) throw new Error('The selected layer is no longer a placed image.');
-        state.layerOffsets.set(layer.id, rendered.offset);
-        composite();
-        _renderLayerPanel();
-        _schedulePersist();
-        uiModule?.showToast('Placed image replaced');
-      } catch (error) {
-        uiModule?.showToast(error?.message || 'Could not replace placed image');
-      } finally {
-        URL.revokeObjectURL(url);
-      }
-    };
-    image.onerror = () => {
-      URL.revokeObjectURL(url);
-      uiModule?.showToast('Could not read replacement image');
-    };
-    image.src = url;
-  }, { once: true });
-  input.click();
-}
-
-function _rasterizePlacedLayerCommand(layer) {
-  if (layer?.kind !== 'placed') return;
-  _saveState(`Rasterize "${layer.name}"`);
-  if (!_rasterizePlacedLayer(layer)) return;
-  composite();
-  _renderLayerPanel();
-  _schedulePersist();
-  uiModule?.showToast('Placed layer rasterized');
-}
-
-// Side-panel refresh hook. Set inside openEditor (after createColorPanels);
-// _renderLayerPanel is module-level but the panels live per-editor-instance,
-// so we stash the refresh callback here. Refreshes are coalesced to one per
-// frame and skipped while the rail is hidden so drags stay smooth.
-let _refreshSidePanels = null;
-let _sidePanelsRaf = 0;
-function _scheduleSidePanelRefresh() {
-  if (!_refreshSidePanels || _sidePanelsRaf) return;
-  const rail = state.container?.querySelector?.('.ge-right-panel') || document.querySelector('.ge-right-panel');
-  if (rail && rail.offsetWidth === 0) return;
-  _sidePanelsRaf = requestAnimationFrame(() => {
-    _sidePanelsRaf = 0;
-    try { _refreshSidePanels?.(); } catch (_) { /* panel not ready */ }
-  });
-}
-
-// Layer-panel renderer — implementation in editor/layer-panel.js.
-// Wrap to the legacy name so the dozens of `_renderLayerPanel()` call
-// sites scattered across the file keep working unchanged.
-const _layerPanelRenderer = createLayerPanelRenderer({
-  openLayerStyles: (layer, anchor) => openLayerStyleMenu(anchor, type => {
-    state.activeGroupId = null;
-    state.activeLayerId = layer.id;
-    void _addRetainedEffect(type);
-  }),
-  composite,
-  saveState: _saveState,
-  showLayerThumb: (row, layer) => _showLayerThumb(row, layer),
-  hideLayerThumb: () => _hideLayerThumb(),
-  loadLayerAlphaAsSelection: (layer) => _loadLayerAlphaAsSelection(layer),
-  loadMaskAsSelection: (layer, mask) => _loadMaskAsSelection(layer, mask),
-  getDocumentSelection: () => _selectionMaskAsDocument({ materializeLasso: true }),
-  openFxPopup: (layer, anchor) => _openFxPopup(layer, anchor),
-  editAdjLayer: (layer, adj, anchor) => _editAdjLayer(layer, adj, anchor),
-  editRetainedEffect: (layer, effect, anchor) => _editRetainedEffect(layer, effect, anchor),
-  addEffectMask: (layer, effect) => _addEffectMask(layer, effect),
-  rasterizeEffects: (layer) => _rasterizeEffects(layer),
-  createLayer,
-  renderLayer: (layer) => _renderLayerOutput(layer),
-  replacePlacedLayer: (layer) => _replacePlacedLayerFromFile(layer),
-  rasterizePlacedLayer: (layer) => _rasterizePlacedLayerCommand(layer),
-  lassoToMask: () => _lassoToMask(),
-  wandToMask: () => _wandToMask(),
-  getActiveMaskLayer: () => _getActiveMaskLayer(),
-  onSelectLayer: () => { _syncTextControls(); _syncShapeControls(); _layerGeometry.sync(); },
-  syncFxPanelToActiveLayerIfPresent: () => _syncFxPanelToActiveLayerIfPresent(),
-  dragSortModule,
-  uiModule,
-});
-function _renderLayerPanel() {
-  const result = _layerPanelRenderer.render();
-  _layerPanelRenderer.refreshPreviews();
-  _syncTextControls();
-  _syncShapeControls();
-  _layerGeometry.sync();
-  // Keep the dock side panels (histogram/info/navigator/channels) in sync with
-  // the active layer after every edit — they are otherwise only drawn once at
-  // build time and would stay blank.
-  _scheduleSidePanelRefresh();
-  return result;
-}
-
-function _revealLayerPanel() {
-  requestAnimationFrame(() => {
-    const panel = state.container?.querySelector?.('.ge-right-panel') ||
-      document.querySelector('.ge-right-panel');
-    if (!panel) return;
-    panel.classList.remove('minimized');
-    panel.classList.add('expanded');
-  });
-}
-
-// ── Flatten / Export ──
-
-function flatten() {
-  const out = document.createElement('canvas');
-  out.width = state.imgWidth;
-  out.height = state.imgHeight;
-  const ctx = out.getContext('2d');
-  _drawDocumentLayers(ctx);
-  return out;
-}
-
-// True when a layer's canvas is a single flat colour (e.g. the white blank-canvas
-// Background fill or an empty transparent layer) — i.e. padding, not content.
-function _layerIsUniform(canvas) {
-  const w = canvas.width;
-  const h = canvas.height;
-  if (!w || !h) return true;
-  const d = canvas.getContext('2d').getImageData(0, 0, w, h).data;
-  const r0 = d[0], g0 = d[1], b0 = d[2], a0 = d[3];
-  const step = Math.max(1, Math.floor(Math.min(w, h) / 32));
-  for (let y = 0; y < h; y += step) {
-    for (let x = 0; x < w; x += step) {
-      const i = (y * w + x) * 4;
-      if (d[i] !== r0 || d[i + 1] !== g0 || d[i + 2] !== b0 || d[i + 3] !== a0) return false;
-    }
-  }
-  return true;
-}
-
-// RGB lookup for the deterministic fill fast path.
-const _NAMED_RGB = {
-  red: [255, 0, 0], blue: [0, 0, 255], green: [0, 160, 0], yellow: [255, 255, 0],
-  orange: [255, 128, 0], purple: [128, 0, 255], pink: [255, 105, 180], black: [0, 0, 0],
-  white: [255, 255, 255], grey: [128, 128, 128], gray: [128, 128, 128], cyan: [0, 255, 255],
-  magenta: [255, 0, 255], brown: [139, 69, 19], teal: [0, 128, 128],
-};
-function _namedRgb(name) {
-  const k = String(name || '').toLowerCase();
-  return _NAMED_RGB[k] || null;
-}
-// First sampled pixel of `layer` closest to `rgb`, on a coarse grid so a fill
-// can anchor inside a colour region (e.g. the white area) without a full scan.
-function _findColorPoint(layer, rgb, tol = 60) {
-  try {
-    const w = layer.canvas.width, h = layer.canvas.height;
-    const data = layer.ctx.getImageData(0, 0, w, h).data;
-    const step = Math.max(1, Math.round(Math.min(w, h) / 120));
-    let best = null, bestD = Infinity;
-    for (let y = (step >> 1); y < h; y += step) {
-      for (let x = (step >> 1); x < w; x += step) {
-        const i = (y * w + x) * 4;
-        if (data[i + 3] < 32) continue;
-        const d = Math.abs(data[i] - rgb[0]) + Math.abs(data[i + 1] - rgb[1]) + Math.abs(data[i + 2] - rgb[2]);
-        if (d < bestD) { bestD = d; best = { x, y }; if (d <= tol) return best; }
-      }
-    }
-    return bestD <= tol * 3 ? best : null;
-  } catch (_) {
-    return null;
-  }
-}
-
-// Bounding box (document space) of the real image content — the union of all
-// visible, non-uniform layers. Uniform (white/empty) padding is ignored so
-// Generative Expand extends the photo, not the blank-canvas margins.
-function _contentBounds() {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, found = false;
-  for (const l of state.layers) {
-    if (!l.visible || !l.canvas) continue;
-    if (_layerIsUniform(l.canvas)) continue;
-    const off = state.layerOffsets.get(l.id) || { x: 0, y: 0 };
-    x0 = Math.min(x0, off.x);
-    y0 = Math.min(y0, off.y);
-    x1 = Math.max(x1, off.x + l.canvas.width);
-    y1 = Math.max(y1, off.y + l.canvas.height);
-    found = true;
-  }
-  if (!found) return null;
-  x0 = Math.max(0, Math.floor(x0));
-  y0 = Math.max(0, Math.floor(y0));
-  x1 = Math.min(state.imgWidth, Math.ceil(x1));
-  y1 = Math.min(state.imgHeight, Math.ceil(y1));
-  if (x1 - x0 < 2 || y1 - y0 < 2) return null;
-  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-}
-
-// Average colour of a thin band just INSIDE the content bbox, used to tint a
-// generated expand border toward the original edge so the seam is less visible.
-function _edgeBandAverage(canvas, b) {
-  try {
-    const ctx = canvas.getContext('2d');
-    const t = 2;
-    const x = Math.max(0, b.x);
-    const y = Math.max(0, b.y);
-    const w = Math.max(1, Math.min(canvas.width - x, b.w));
-    const h = Math.max(1, Math.min(canvas.height - y, b.h));
-    const rects = [
-      [x, y, w, Math.min(t, h)],
-      [x, y + h - Math.min(t, h), w, Math.min(t, h)],
-      [x, y, Math.min(t, w), h],
-      [x + w - Math.min(t, w), y, Math.min(t, w), h],
-    ];
-    let r = 0, g = 0, bl = 0, n = 0;
-    for (const [rx, ry, rw, rh] of rects) {
-      if (rw < 1 || rh < 1) continue;
-      const d = ctx.getImageData(rx, ry, rw, rh).data;
-      for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; bl += d[i + 2]; n++; }
-    }
-    if (!n) return null;
-    return [Math.round(r / n), Math.round(g / n), Math.round(bl / n)];
-  } catch (_) {
-    return null;
-  }
-}
-
-// Build the union of all "foreground" visible-layer alphas (binary).
-// "Background" = the BOTTOMMOST visible layer (Harmonize's colour-match
-// reference). Everything visible ABOVE it = foreground that goes into
-// the body mask. Independent of the `isBase` flag, so reordering layers
-// (or hiding the original photo after a bg-remove) doesn't break the
-// semantics.
-// Harmonize-pipeline mask builders live in editor/harmonize-masks.js.
-// Thin wrappers translate module state into the pure helpers.
-function _harmonizeLayerList() {
-  return state.layers.map(l => ({
-    visible: l.visible,
-    id: l.id,
-    canvas: l.canvas,
-    offset: state.layerOffsets.get(l.id) || { x: 0, y: 0 },
-  }));
-}
-function _buildLayerUnionAlpha() { return _layerUnionAlphaImpl(state.imgWidth, state.imgHeight, _harmonizeLayerList()); }
-function _buildSeamMask(featherPx = 12) { return _seamMaskImpl(state.imgWidth, state.imgHeight, _harmonizeLayerList(), featherPx); }
-function _buildLayerBodyMask(featherPx = 12) { return _layerBodyMaskImpl(state.imgWidth, state.imgHeight, _harmonizeLayerList(), featherPx); }
-
 const {
   exportPNG,
   exportToGallery,
@@ -8035,7 +7814,7 @@ export function closeEditor(options = {}) {
   state.compareBaselineCanvas = null;
   state.compareActive = false;
   state.container = null;
-  _refreshSidePanels = null;
+  _setSidePanelRefresh(null);
   window.__galleryEditLive = false;
   return true;
 }

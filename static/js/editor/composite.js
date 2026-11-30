@@ -93,6 +93,15 @@ export function createCompositor({
     return _renderWithLayerMasks(rendered, layer, state.layerOffsets.get(layer.id) || { x: 0, y: 0 });
   }
 
+  function flatten() {
+    const out = document.createElement('canvas');
+    out.width = state.imgWidth;
+    out.height = state.imgHeight;
+    const ctx = out.getContext('2d');
+    _drawDocumentLayers(ctx);
+    return out;
+  }
+
   async function _drawDocumentLayersAsync(ctx, shouldContinue = () => true) {
     const renderLayer = layer => _renderLayerOutputAsync(layer, shouldContinue);
     await _drawGroupedLayersAsync(
@@ -379,6 +388,7 @@ export function createCompositor({
   return {
     renderLayerOutput: _renderLayerOutput,
     drawDocumentLayers: _drawDocumentLayers,
+    flatten,
     composite,
     toggleCompare: _toggleCompare,
     syncCropFrame: _syncCropFrame,

@@ -73,7 +73,7 @@ def test_preview_and_flatten_share_true_mask_renderer():
     assert "state.layerOffsets.get(layer.id) || { x: 0, y: 0 }" in composite
     assert "function _drawDocumentLayers(ctx, shouldContinue = () => true)" in composite
     assert "_drawDocumentLayers(documentCanvas.getContext('2d'), render.isCurrent);" in composite
-    assert "_drawDocumentLayers(ctx);" in editor
+    assert "_drawDocumentLayers(ctx);" in composite
     assert "if (mk.mode === 'layer') continue;" in composite
     assert "const selectionMasks = (parent?.masks || []).filter(m => m.mode !== 'layer')" in editor
 
