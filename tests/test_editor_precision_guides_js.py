@@ -105,8 +105,10 @@ def test_precision_controls_are_wired_and_cached_offline():
     assert "saveState: _saveState" in editor
     assert "schedulePersist: _schedulePersist" in editor
     composite = (ROOT / "static/js/editor/composite.js").read_text(encoding="utf-8")
-    assert "_getPrecisionGuides: () => _precisionGuides," in editor
+    # Composite and zoom each take the getter.
+    assert editor.count("_getPrecisionGuides: () => _precisionGuides,") == 2
     assert "_getPrecisionGuides()?.drawDocumentOverlay" in composite
+    assert "_getPrecisionGuides()?.redrawRulers" in (ROOT / "static/js/editor/zoom.js").read_text(encoding="utf-8")
     assert "/static/js/editor/precision-guides.js" in service_worker
     assert "/static/js/editor/wire-view-menu.js" in service_worker
 

@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1178-pr40-editor-precache';
+const CACHE_NAME = 'odysseus-v1179-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -481,6 +481,7 @@ const PANEL_PRECACHE = [
   '/static/js/editor/wire-topbar-overflow.js',
   '/static/js/editor/wire-topbar.js',
   '/static/js/editor/wire-view-menu.js',
+  '/static/js/editor/zoom.js',
   // Editor modules reachable only through the lazy galleryEditor.js graph.
   '/static/js/editor/build/toolbar.js?v=20261010brushpresets',
   '/static/js/editor/canvas-context-menu.js',

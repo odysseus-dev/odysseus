@@ -1,7 +1,7 @@
 import pathlib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-EDITOR_JS = (REPO / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+ZOOM_JS = (REPO / "static/js/editor/zoom.js").read_text(encoding="utf-8")
 QUICK_EDIT = (REPO / "static/js/editor/quick-edit/quick-edit.js").read_text(encoding="utf-8")
 CSS = (REPO / "static/css/13-image-editor.css").read_text(encoding="utf-8")
 
@@ -21,7 +21,7 @@ def test_canvas_region_sized_to_meet_the_footer():
 
 def test_fit_zoom_drops_pad_when_docked():
     # When docked the fit uses no padding so the image fills the region flush.
-    assert "const pad = state._footerDocked ? 0 : 20;" in EDITOR_JS
+    assert "const pad = state._footerDocked ? 0 : 20;" in ZOOM_JS
 
 
 def test_css_squares_the_docked_footer_and_hides_the_grab():
