@@ -90,6 +90,7 @@ import { startEditorBridge as _startEditorBridge } from './editor/editor-bridge.
 import { state } from './editor/state.js';
 import { createDraftPersistence } from './editor/draft-persistence.js';
 import { createPixelClipboard } from './editor/pixel-clipboard.js';
+import { createRasterizePrompts } from './editor/rasterize-prompts.js';
 import { createRetainedEffects } from './editor/retained-effects.js';
 import { createZoom } from './editor/zoom.js';
 import { createQuickMask } from './editor/quick-mask.js';
@@ -332,7 +333,7 @@ if (!window.__galleryEditEscHardGuardInstalled) {
       filterPrompt.handleKey(e);
       return;
     }
-    if (_rasterizePromptPending && (e.key === 'Escape' || e.key === 'Enter')) {
+    if (_isRasterizePromptPending() && (e.key === 'Escape' || e.key === 'Enter')) {
       e.preventDefault();
       e.stopImmediatePropagation();
       const target = e.key === 'Escape' ? 'styled-confirm-cancel'
@@ -1651,56 +1652,22 @@ const _refreshHistoryPanelIfOpen = _historyPanel.refreshHistoryPanelIfOpen;
 
 // ── Drawing ──
 
-let _rasterizePromptPending = false;
-const _pixelPaintTools = new Set(['brush', 'pixel', 'eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn', 'gradient', 'bucket', 'liquify']);
-
-async function _offerRasterizeForTool(tool = state.tool) {
-  const layer = activeLayer() || _activeParentLayer();
-  if (!_pixelPaintTools.has(tool) || _getActiveMaskLayer() || state.quickMaskActive ||
-      !['text', 'shape', 'placed'].includes(layer?.kind)) return false;
-  return _confirmRasterizeLayer(layer);
-}
-
-// Rasterize a text/shape/placed layer in place without prompting. The change is
-// recorded in history, so it stays undoable. Used by tools (the bucket) that
-// should paint in a single click instead of bouncing the user through a dialog.
-function _rasterizeLayerNow(layer) {
-  if (!layer || _isLayerPixelLocked(state, layer)) return false;
-  if (!state.layers.includes(layer) || (activeLayer() || _activeParentLayer()) !== layer) return false;
-  _saveState(`Rasterize "${layer.name}"`);
-  _rasterizeTextLayer(layer);
-  _rasterizeShapeLayer(layer);
-  _rasterizePlacedLayer(layer);
-  composite();
-  _renderLayerPanel();
-  _schedulePersist();
-  return true;
-}
-
-async function _confirmRasterizeLayer(layer) {
-  if (_rasterizePromptPending || _isLayerPixelLocked(state, layer)) return false;
-  _rasterizePromptPending = true;
-  try {
-    const accepted = await uiModule.styledConfirm(
-      `Rasterize "${layer.name || layer.kind}" to edit its pixels? You can undo this change.`,
-      { title: 'Rasterize layer', confirmText: 'Rasterize', cancelText: 'Cancel' },
-    );
-    // The document or active target may have changed while the dialog was open.
-    if (!accepted || !state.editorOpen || !state.layers.includes(layer) ||
-        (activeLayer() || _activeParentLayer()) !== layer || _getActiveMaskLayer() ||
-        _isLayerPixelLocked(state, layer)) return false;
-    _saveState(`Rasterize "${layer.name}"`);
-    _rasterizeTextLayer(layer);
-    _rasterizeShapeLayer(layer);
-    _rasterizePlacedLayer(layer);
-    composite();
-    _renderLayerPanel();
-    _schedulePersist();
-  } finally {
-    _rasterizePromptPending = false;
-  }
-  return true;
-}
+// Rasterize prompts live in editor/rasterize-prompts.js.
+const _rasterizePrompts = createRasterizePrompts({
+  activeLayer,
+  _activeParentLayer,
+  _getActiveMaskLayer,
+  _saveState,
+  composite,
+  _renderLayerPanel,
+  _schedulePersist,
+  uiModule,
+});
+const _pixelPaintTools = _rasterizePrompts.pixelPaintTools;
+const _offerRasterizeForTool = _rasterizePrompts.offerRasterizeForTool;
+const _rasterizeLayerNow = _rasterizePrompts.rasterizeLayerNow;
+const _confirmRasterizeLayer = _rasterizePrompts.confirmRasterizeLayer;
+const _isRasterizePromptPending = _rasterizePrompts.isRasterizePromptPending;
 
 let _lastCursorRect = null;
 let _lastCursorRectTime = 0;

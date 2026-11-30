@@ -3,6 +3,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LIQUIFY = ROOT / "static/js/editor/tools/liquify.js"
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+RASTERIZE = (ROOT / "static/js/editor/rasterize-prompts.js").read_text(encoding="utf-8")
 TOOLBAR = (ROOT / "static/js/editor/build/toolbar.js").read_text(encoding="utf-8")
 SHORTCUTS = (ROOT / "static/js/editor/tool-shortcuts.js").read_text(encoding="utf-8")
 CONTROLS = (ROOT / "static/js/editor/build/controls.js").read_text(encoding="utf-8")
@@ -50,7 +51,7 @@ def test_liquify_controls_and_options_bar():
 def test_liquify_is_wired_into_the_draw_pipeline():
     assert "import { createLiquifyTool } from './editor/tools/liquify.js';" in EDITOR
     assert "const _liquifyTool = createLiquifyTool({" in EDITOR
-    assert "'bucket', 'liquify']" in EDITOR  # pixel-paint rasterize gate
+    assert "'bucket', 'liquify']" in RASTERIZE  # pixel-paint rasterize gate
     assert "if (state.tool === 'liquify') return _liquifyTool.begin(e);" in EDITOR
     assert "return _liquifyTool.drag(e);" in EDITOR
     # Liquify hides the native cursor, so the hover pass must keep the size

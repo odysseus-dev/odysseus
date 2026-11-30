@@ -126,6 +126,7 @@ def test_text_tool_is_retained_across_editor_subsystems():
     transform = (ROOT / "static/js/editor/tools/transform-session.js").read_text(encoding="utf-8")
     panel = (ROOT / "static/js/editor/layer-panel.js").read_text(encoding="utf-8")
     merge = (ROOT / "static/js/editor/wire-merge-buttons.js").read_text(encoding="utf-8")
+    rasterize = (ROOT / "static/js/editor/rasterize-prompts.js").read_text(encoding="utf-8")
 
     assert "text: { label: 'Text'" in toolbar
     assert "const key = TOOL_SHORTCUTS[id]" in toolbar
@@ -145,7 +146,7 @@ def test_text_tool_is_retained_across_editor_subsystems():
     assert "layer.text = null" in editor
     assert "rasterizeTextLayer(layer);" in panel
     assert "rasterizeTextLayer(layer);" in merge
-    assert "_rasterizeTextLayer(layer)" in editor
+    assert "_rasterizeTextLayer(layer)" in rasterize
     assert 'id="ge-text-letter-spacing"' in controls
     assert 'id="ge-text-frame-width"' in controls
     assert 'id="ge-text-frame-height"' in controls

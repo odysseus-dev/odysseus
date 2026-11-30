@@ -96,7 +96,8 @@ def test_bucket_tool_is_registered_and_wired():
     assert "const _bucketTool = createBucketTool({" in editor
     assert "if (state.tool === 'bucket') return _bucketTool.fill(e);" in editor
     assert "'fill.flood':" in editor
-    assert "_pixelPaintTools = new Set(['brush', 'pixel', 'eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn', 'gradient', 'bucket', 'liquify'])" in editor
+    rasterize = (ROOT / "static/js/editor/rasterize-prompts.js").read_text()
+    assert "_pixelPaintTools = new Set(['brush', 'pixel', 'eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn', 'gradient', 'bucket', 'liquify'])" in rasterize
 
     state = (ROOT / "static/js/editor/state.js").read_text()
     assert "bucketTolerance: 32" in state
@@ -104,8 +105,9 @@ def test_bucket_tool_is_registered_and_wired():
 
 def test_paint_tools_require_confirmation_before_rasterizing():
     editor = (ROOT / "static/js/galleryEditor.js").read_text()
-    assert "async function _confirmRasterizeLayer(layer) {" in editor
-    assert '_saveState(`Rasterize "${layer.name}"`);' in editor
+    rasterize = (ROOT / "static/js/editor/rasterize-prompts.js").read_text()
+    assert "async function _confirmRasterizeLayer(layer) {" in rasterize
+    assert '_saveState(`Rasterize "${layer.name}"`);' in rasterize
     assert "if (_pixelPaintTools.has(state.tool) && !_getActiveMaskLayer() && !state.quickMaskActive &&" in editor
     assert "void _confirmRasterizeLayer(layer);" in editor
 

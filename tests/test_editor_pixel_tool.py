@@ -44,7 +44,8 @@ def test_pixel_stroke_is_handled_by_the_shared_pipeline():
 
 
 def test_editor_registers_the_pixel_tool_everywhere():
-    assert "'brush', 'pixel', 'eraser'" in EDITOR  # _pixelPaintTools
+    rasterize = _read("static/js/editor/rasterize-prompts.js")
+    assert "'brush', 'pixel', 'eraser'" in rasterize  # _pixelPaintTools
     assert "const needsBrush = ['brush', 'pixel', 'eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn'].includes(toolId);" in EDITOR
     assert "const strokeTool = (toolId === 'brush' || toolId === 'pixel' || toolId === 'dodge' || toolId === 'burn') ? 'brush'" in EDITOR
     assert "'brush', 'pixel', 'gradient', 'bucket'" in EDITOR  # hasToolControls
