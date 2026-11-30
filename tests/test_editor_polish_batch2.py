@@ -9,6 +9,7 @@ SLIDER = (ROOT / "static/js/editor/slider-ux.js").read_text(encoding="utf-8")
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
 CROP_COMMANDS = (ROOT / "static/js/editor/crop-commands.js").read_text(encoding="utf-8")
 COMPOSITE = (ROOT / "static/js/editor/composite.js").read_text(encoding="utf-8")
+CLONE_SOURCE_UI = (ROOT / "static/js/editor/clone-source-ui.js").read_text(encoding="utf-8")
 PANELS = (ROOT / "static/js/editor/panels/panels.js").read_text(encoding="utf-8")
 CONTROLS = (ROOT / "static/js/editor/build/controls.js").read_text(encoding="utf-8")
 
@@ -203,7 +204,7 @@ def test_clone_source_clear_matches_the_wand_clear_button():
     assert "ge-icon-btn\" id=\"ge-clone-source-clear\"" not in CONTROLS
     assert "#ge-clone-source-clear svg { position: relative; top: -1px; }" in CSS
     assert "#ge-clone-source-clear.has-selection { color: var(--accent, var(--red));" in CSS
-    assert "clear.classList.toggle('has-selection', hasSource);" in EDITOR
+    assert "clear.classList.toggle('has-selection', hasSource);" in CLONE_SOURCE_UI
 
 
 def test_clone_sample_mode_lives_in_the_clone_section():

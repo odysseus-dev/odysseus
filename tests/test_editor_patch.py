@@ -69,14 +69,15 @@ def test_patch_tool_tracks_a_drag_offset_and_applies_on_release():
 
 def test_galleryeditor_wires_the_patch_tool_and_ops():
     editor = _read("static/js", "galleryEditor.js")
+    commands = _read("static/js/editor", "patch-commands.js")
 
     assert "import { createPatchTool } from './editor/tools/patch.js';" in editor
-    assert "import { patchRegion as _patchRegion, contentAwareMove as _contentAwareMove } from './editor/patch-ops.js';" in editor
+    assert "import { patchRegion as _patchRegion, contentAwareMove as _contentAwareMove } from './patch-ops.js';" in commands
     assert "const _patchTool = createPatchTool({" in editor
-    assert "function _applyPatchOffset(dx, dy, { history = true } = {})" in editor
-    assert "function _applyContentAwareMove(dx, dy, { history = true } = {})" in editor
-    assert "_patchRegion(_patchCreateCanvas, layer.canvas, state.wandMask, offset, dx, dy, 4)" in editor
-    assert "_contentAwareMove(_patchCreateCanvas, layer.canvas, state.wandMask, offset, dx, dy)" in editor
+    assert "function _applyPatchOffset(dx, dy, { history = true } = {})" in commands
+    assert "function _applyContentAwareMove(dx, dy, { history = true } = {})" in commands
+    assert "_patchRegion(_patchCreateCanvas, layer.canvas, state.wandMask, offset, dx, dy, 4)" in commands
+    assert "_contentAwareMove(_patchCreateCanvas, layer.canvas, state.wandMask, offset, dx, dy)" in commands
     # Dispatcher hooks (begin / drag / end) mirror object-selection.
     assert "if (state.tool === 'patch') return _patchTool.begin(e);" in editor
     assert "if (state.tool === 'patch') return _patchTool.drag(e);" in editor

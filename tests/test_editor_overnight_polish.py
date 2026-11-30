@@ -19,6 +19,7 @@ def _read(rel):
 
 CSS = _read("static/css/13-image-editor.css")
 LH = _read("static/js/editor/layer-helpers.js")
+GRADIENT_FILL = _read("static/js/editor/gradient-fill.js")
 OPTIONS = _read("static/js/editor/build/options-bar.js")
 CONTROLS = _read("static/js/editor/build/controls.js")
 EDITOR = _read("static/js/galleryEditor.js")
@@ -83,8 +84,8 @@ def test_gradient_swatch_applies_the_gradient():
     assert "document.querySelector('[data-tool=\"gradient\"]')?.click();" in PANELS
     assert "applyGradient?.();" in PANELS
     assert "applyGradient: () => _applyFullGradient()," in EDITOR
-    assert "function _applyFullGradient()" in EDITOR
-    assert "_gradientTool.begin(from)" in EDITOR
+    assert "function _applyFullGradient()" in GRADIENT_FILL
+    assert "_gradientTool.begin(from)" in GRADIENT_FILL
 
 
 def test_dock_and_layer_icon_sizes_unified():

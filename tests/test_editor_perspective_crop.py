@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CROP = ROOT / "static/js/editor/perspective-crop.js"
 TOOL = ROOT / "static/js/editor/tools/perspective-crop.js"
+COMMANDS = ROOT / "static/js/editor/perspective-crop-commands.js"
 GE = ROOT / "static/js/galleryEditor.js"
 TOPBAR = ROOT / "static/js/editor/build/topbar.js"
 WIRE = ROOT / "static/js/editor/wire-topbar-menus.js"
@@ -108,11 +109,12 @@ def test_tool_overlay_module():
 
 def test_gallery_editor_wiring():
     src = GE.read_text()
+    commands = COMMANDS.read_text()
     assert "import { createPerspectiveCropTool } from './editor/tools/perspective-crop.js';" in src
-    assert "import { perspectiveCropSize as _perspectiveCropSize, perspectiveCropCanvas as _perspectiveCropCanvas }" in src
+    assert "import { perspectiveCropSize as _perspectiveCropSize, perspectiveCropCanvas as _perspectiveCropCanvas }" in commands
     assert "const _perspectiveCropTool = createPerspectiveCropTool(" in src
-    assert "async function _applyPerspectiveCrop(corners)" in src
-    assert "_perspectiveCropSize(corners, state.imgWidth, state.imgHeight)" in src
+    assert "async function _applyPerspectiveCrop(corners)" in commands
+    assert "_perspectiveCropSize(corners, state.imgWidth, state.imgHeight)" in commands
     assert "'document.perspectiveCrop':" in src
     assert "openPerspectiveCrop: () => _openPerspectiveCrop()," in src
 

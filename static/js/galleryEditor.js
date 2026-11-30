@@ -131,7 +131,6 @@ import {
   allLayerIdsInGroup as _allLayerIdsInGroup,
   isLayerEffectivelyLocked as _isLayerEffectivelyLocked,
   isLayerPositionLocked as _isLayerPositionLocked,
-  isLayerPixelLocked as _isLayerPixelLocked,
   isLayerTransparencyLocked as _isLayerTransparencyLocked,
   normalizeLayerLocks as _normalizeLayerLocks,
   normalizeLayerGroups as _normalizeLayerGroups,
@@ -149,8 +148,18 @@ import { createQuickSelectTool } from './editor/tools/quick-select.js';
 import { createObjectSelectTool } from './editor/tools/object-select.js';
 import { createPatchTool } from './editor/tools/patch.js';
 import { createPerspectiveCropTool } from './editor/tools/perspective-crop.js';
-import { perspectiveCropSize as _perspectiveCropSize, perspectiveCropCanvas as _perspectiveCropCanvas } from './editor/perspective-crop.js';
-import { patchRegion as _patchRegion, contentAwareMove as _contentAwareMove } from './editor/patch-ops.js';
+import { createPerspectiveCropCommands } from './editor/perspective-crop-commands.js';
+import { createPatchCommands } from './editor/patch-commands.js';
+import { drawMarqueeOverlay as _drawMarqueeOverlay } from './editor/marquee-overlay.js';
+import { syncCloneSourceUi as _syncCloneSourceUi } from './editor/clone-source-ui.js';
+import { createGradientFill } from './editor/gradient-fill.js';
+import {
+  ensureCursorLoupe as _ensureCursorLoupe,
+  positionCursorLoupe as _positionCursorLoupe,
+  setCursorLoupe as _setCursorLoupe,
+  drawEyedropperLoupe as _drawEyedropperLoupe,
+  isCursorLoupeVisible as _isCursorLoupeVisible,
+} from './editor/cursor-loupe.js';
 import { colorRangeMask as _colorRangeMask, hexToRgb as _hexToRgb } from './editor/tools/color-range.js';
 import { computeSubjectMask as _computeSubjectMask } from './editor/select-subject.js';
 import { ellipsePoints as _ellipsePoints, cubicBezierPoints as _cubicBezierPoints, quadraticBezierPoints as _quadraticBezierPoints, smoothPathPoints as _smoothPathPoints } from './editor/path-geometry.js';
@@ -1557,7 +1566,7 @@ function _continueDrawTools(e) {
 function _endDraw(e) {
   if (_cursorRaf) { cancelAnimationFrame(_cursorRaf); _cursorRaf = null; }
   if (_pendingCursorEvent) { _updateBrushCursor(_pendingCursorEvent); _pendingCursorEvent = null; }
-  if (_cursorLoupeVisible) _setCursorLoupe(false);
+  if (_isCursorLoupeVisible()) _setCursorLoupe(false);
   if (state.tool === 'pen') return _penTool.end();
   if (state.tool === 'path') return _pathTool.end(e);
   if (state.tool === 'liquify') return _liquifyTool.end(e);
@@ -2573,26 +2582,6 @@ const _pathTool = createPenPathTool({
   syncToolClearIndicators: () => _syncToolClearIndicators(),
 });
 
-function _drawMarqueeOverlay() {
-  const rect = state.marqueeRect;
-  if (!rect || !state.mainCtx) return;
-  const ctx = state.mainCtx;
-  ctx.save();
-  ctx.beginPath();
-  if (state.marqueeShape === 'ellipse') {
-    ctx.ellipse(rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w / 2, rect.h / 2, 0, 0, Math.PI * 2);
-  } else {
-    ctx.rect(rect.x, rect.y, rect.w, rect.h);
-  }
-  ctx.fillStyle = 'rgba(255, 80, 80, 0.12)';
-  ctx.fill();
-  ctx.strokeStyle = '#fff';
-  ctx.lineWidth = 1 / state.zoom;
-  ctx.setLineDash([4 / state.zoom, 4 / state.zoom]);
-  ctx.stroke();
-  ctx.restore();
-}
-
 const _marqueeTool = createMarqueeTool({
   activeLayer,
   saveState: _saveState,
@@ -2653,100 +2642,25 @@ const _perspectiveCropTool = createPerspectiveCropTool({
   onApply: (corners) => _applyPerspectiveCrop(corners),
 });
 
-async function _applyPerspectiveCrop(corners) {
-  if (!Array.isArray(corners) || corners.length < 4 || !state.mainCanvas) return null;
-  const src = document.createElement('canvas');
-  src.width = state.imgWidth;
-  src.height = state.imgHeight;
-  src.getContext('2d').drawImage(state.mainCanvas, 0, 0);
-  const size = _perspectiveCropSize(corners, state.imgWidth, state.imgHeight);
-  const warped = _perspectiveCropCanvas(src, corners, size.width, size.height);
-  _saveState('Perspective crop');
-  const id = 'layer-pc-' + Date.now().toString(36);
-  await _restoreDraft({
-    imgWidth: size.width,
-    imgHeight: size.height,
-    colorMode: state.colorMode || 'rgb',
-    bitDepth: 8,
-    activeLayerId: id,
-    layers: [{ id, name: 'Perspective Crop', canvasW: size.width, canvasH: size.height, offset: { x: 0, y: 0 }, dataUrl: warped.toDataURL('image/png'), visible: true, opacity: 1 }],
-    groups: [],
-    savedSelections: [],
-  });
-  try { _fitZoom(); } catch (_) {}
-  composite();
-  _renderLayerPanel();
-  return { width: size.width, height: size.height };
-}
+// The crop itself lives in editor/perspective-crop-commands.js.
+const _perspectiveCropCommands = createPerspectiveCropCommands({
+  _perspectiveCropTool,
+  _saveState,
+  _restoreDraft,
+  _fitZoom,
+  composite,
+  _renderLayerPanel,
+});
+const _applyPerspectiveCrop = _perspectiveCropCommands.applyPerspectiveCrop;
+const _openPerspectiveCrop = _perspectiveCropCommands.openPerspectiveCrop;
 
-function _openPerspectiveCrop() {
-  _perspectiveCropTool.open();
-}
-
-function _patchCreateCanvas(w, h) {
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(w));
-  canvas.height = Math.max(1, Math.round(h));
-  return canvas;
-}
-
-function _patchTargetLayer() {
-  const layer = activeLayer();
-  if (!layer) throw new Error('select a layer');
-  if (layer.kind === 'placed') throw new Error('rasterize the placed layer before patching');
-  if (layer.kind && layer.kind !== 'raster') throw new Error('rasterize the layer before patching');
-  if (_isLayerPixelLocked(state, layer)) throw new Error('unlock image pixels before patching');
-  return layer;
-}
-
-function _patchWriteLayer(layer, canvas) {
-  if (layer.canvas.width !== canvas.width || layer.canvas.height !== canvas.height) {
-    layer.canvas.width = canvas.width;
-    layer.canvas.height = canvas.height;
-  }
-  layer.ctx.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
-  layer.ctx.drawImage(canvas, 0, 0);
-  layer._adjFinal = null;
-  layer._adjFinalKey = null;
-  layer._stagedAdj = null;
-  layer._editingAdjId = null;
-  composite();
-}
-
-function _applyPatchOffset(dx, dy, { history = true } = {}) {
-  const layer = _patchTargetLayer();
-  if (!state.wandMask) throw new Error('no selection');
-  if (history) _saveState('Patch');
-  const offset = state.layerOffsets.get(layer.id) || { x: 0, y: 0 };
-  const result = _patchRegion(_patchCreateCanvas, layer.canvas, state.wandMask, offset, dx, dy, 4);
-  _patchWriteLayer(layer, result);
-  return { dx, dy };
-}
-
-function _applyContentAwareMove(dx, dy, { history = true } = {}) {
-  const layer = _patchTargetLayer();
-  if (!state.wandMask) throw new Error('no selection');
-  if (history) _saveState('Content-Aware Move');
-  const offset = state.layerOffsets.get(layer.id) || { x: 0, y: 0 };
-  const result = _contentAwareMove(_patchCreateCanvas, layer.canvas, state.wandMask, offset, dx, dy);
-  _patchWriteLayer(layer, result);
-  return { dx, dy };
-}
-
-function _syncCloneSourceUi() {
-  const label = document.getElementById('ge-clone-source-label');
-  const clear = document.getElementById('ge-clone-source-clear');
-  const hasSource = state.cloneSourceX !== null && state.cloneSourceY !== null;
-  if (label) label.textContent = hasSource
-    ? (state.cloneSampleMode === 'composite' ? 'All visible layers sampled' : 'Active layer sampled')
-    : 'No source selected';
-  // Match the wand/marquee Clear ✕: always visible, lit up (accent) while a
-  // sample source is set, so it is obvious the button has something to clear.
-  if (clear) {
-    clear.hidden = false;
-    clear.classList.toggle('has-selection', hasSource);
-  }
-}
+// Patch and Content-Aware Move live in editor/patch-commands.js.
+const _patchCommands = createPatchCommands({
+  _saveState,
+  composite,
+});
+const _applyPatchOffset = _patchCommands.applyPatchOffset;
+const _applyContentAwareMove = _patchCommands.applyContentAwareMove;
 
 // Clone-stamp tool — source-pick + stroke-start handler in
 // editor/tools/clone.js. Per-sample stamping still runs through the
@@ -2762,70 +2676,6 @@ const _cloneTool = createCloneTool({
     ? state.documentCompositeCanvas
     : layer?.canvas,
 });
-
-// Floating eyedropper "loupe": a circle that mirrors the panel's live pixel
-// preview next to the pointer while the eyedropper is pressed, so you can see
-// exactly which pixel you are sampling. The panel copy (#ge-eyedropper-loupe)
-// stays put; this one follows the cursor.
-let _cursorLoupeEl = null;
-let _cursorLoupeCanvas = null;
-let _cursorLoupeVisible = false;
-
-function _ensureCursorLoupe() {
-  if (_cursorLoupeCanvas) return _cursorLoupeCanvas;
-  const el = document.createElement('div');
-  el.className = 'ge-eyedropper-cursor-loupe';
-  el.setAttribute('aria-hidden', 'true');
-  const canvas = document.createElement('canvas');
-  canvas.width = 96;
-  canvas.height = 96;
-  el.appendChild(canvas);
-  document.body.appendChild(el);
-  _cursorLoupeEl = el;
-  _cursorLoupeCanvas = canvas;
-  return canvas;
-}
-
-function _positionCursorLoupe(e) {
-  if (!_cursorLoupeEl || !e || !Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
-  const size = _cursorLoupeEl.offsetWidth || 108;
-  const gap = 18;
-  let left = e.clientX + gap;
-  let top = e.clientY + gap;
-  if (left + size > window.innerWidth - 8) left = e.clientX - gap - size;
-  if (top + size > window.innerHeight - 8) top = e.clientY - gap - size;
-  _cursorLoupeEl.style.left = `${Math.round(Math.max(8, left))}px`;
-  _cursorLoupeEl.style.top = `${Math.round(Math.max(8, top))}px`;
-}
-
-function _setCursorLoupe(visible, e) {
-  _ensureCursorLoupe();
-  _cursorLoupeVisible = !!visible;
-  if (!_cursorLoupeEl) return;
-  _cursorLoupeEl.classList.toggle('is-visible', _cursorLoupeVisible);
-  if (_cursorLoupeVisible) _positionCursorLoupe(e);
-}
-
-// Draw the zoomed pixel block + centre crosshair. Shared by the panel readout
-// and the floating cursor loupe so both show the same preview.
-function _drawEyedropperLoupe(canvas, sample) {
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (!sample?.canvas || !Number.isFinite(sample.x) || !Number.isFinite(sample.y)) return;
-  const radius = 5;
-  const size = radius * 2 + 1;
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(sample.canvas, Math.floor(sample.x) - radius, Math.floor(sample.y) - radius, size, size, 0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = 'rgba(224, 108, 117, 0.92)';
-  ctx.lineWidth = canvas.width >= 90 ? 3 : 2;
-  ctx.beginPath();
-  ctx.moveTo(canvas.width / 2, 0);
-  ctx.lineTo(canvas.width / 2, canvas.height);
-  ctx.moveTo(0, canvas.height / 2);
-  ctx.lineTo(canvas.width, canvas.height / 2);
-  ctx.stroke();
-}
 
 const _eyedropperTool = createEyedropperTool({
   activeLayer,
@@ -2871,7 +2721,7 @@ const _eyedropperTool = createEyedropperTool({
       swatch.classList.toggle('empty', !color);
     }
     if (loupe) _drawEyedropperLoupe(loupe, sample);
-    if (_cursorLoupeVisible) {
+    if (_isCursorLoupeVisible()) {
       if (sample) {
         _drawEyedropperLoupe(_ensureCursorLoupe(), sample);
         _positionCursorLoupe(e);
@@ -2913,22 +2763,9 @@ const _gradientTool = createGradientTool({
   }),
 });
 
-// One-click gradient fill used by the Gradients panel: paints the tool's
-// current settings across the whole layer (left → right) so clicking a preset
-// applies the gradient immediately instead of only staging its colors.
-function _applyFullGradient() {
-  const canvas = state.mainCanvas;
-  if (!canvas) return false;
-  const rect = canvas.getBoundingClientRect();
-  if (!rect.width || !rect.height) return false;
-  const midY = rect.top + rect.height / 2;
-  const from = { clientX: rect.left + 1, clientY: midY };
-  const to = { clientX: rect.right - 1, clientY: midY };
-  if (!_gradientTool.begin(from)) return false;
-  _gradientTool.drag(to);
-  _gradientTool.end(to);
-  return true;
-}
+// One-click gradient fill lives in editor/gradient-fill.js.
+const _gradientFill = createGradientFill({ _gradientTool });
+const _applyFullGradient = _gradientFill.applyFullGradient;
 
 // Transform-tool drag interactions (handle picking, rotation, resize)
 // in editor/tools/transform-drag.js. The dispatcher calls
@@ -4598,7 +4435,7 @@ function _buildEditor(container) {
     continueDraw: _continueDraw,
     endDraw: _endDraw,
     cancelDraw: () => {
-      if (_cursorLoupeVisible) _setCursorLoupe(false);
+      if (_isCursorLoupeVisible()) _setCursorLoupe(false);
       if (state.tool === 'pen') { _penTool.cancel(); return; }
       if (state.tool === 'path') { _pathTool.cancel(); return; }
       if (state.transformActive) _cancelTransform();
