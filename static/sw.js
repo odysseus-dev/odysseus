@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1183-pr40-editor-precache';
+const CACHE_NAME = 'odysseus-v1184-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -354,6 +354,7 @@ const PANEL_PRECACHE = [
   '/static/js/editor/canvas-navigation.js',
   '/static/js/editor/canvas-transforms.js',
   '/static/js/editor/canvas-analysis.js',
+  '/static/js/editor/canvas-loading.js',
   '/static/js/editor/brush-engine.js',
   '/static/js/editor/brush-presets.js',
   '/static/js/editor/checkerboard.js',
@@ -365,6 +366,7 @@ const PANEL_PRECACHE = [
   '/static/js/editor/draft-persistence.js',
   '/static/js/editor/draft-restore.js',
   '/static/js/editor/adjustment-layer.js',
+  '/static/js/editor/adjustment-layers.js',
   '/static/js/editor/blend-modes.js',
   '/static/js/editor/adjustments-worker.js',
   '/static/js/editor/thumbnail-worker.js',
@@ -382,6 +384,7 @@ const PANEL_PRECACHE = [
   '/static/js/editor/inpaint-popover.js',
   '/static/js/editor/quick-edit-job.js',
   '/static/js/editor/quick-edit/quick-edit.js',
+  '/static/js/editor/quick-edit/control-ops.js',
   '/static/js/editor/quick-mask.js',
   '/static/js/editor/canvas-size-prompt.js',
   '/static/js/editor/cookbook-prompts.js',
@@ -433,6 +436,7 @@ const PANEL_PRECACHE = [
   '/static/js/editor/history-budget.js',
   '/static/js/editor/keyboard-shortcuts.js',
   '/static/js/editor/layer-helpers.js',
+  '/static/js/editor/layer-model.js',
   '/static/js/editor/layer-hit-test.js',
   '/static/js/editor/layer-groups.js',
   '/static/js/editor/layer-clipping.js',

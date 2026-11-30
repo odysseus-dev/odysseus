@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
 QUICK_EDIT = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text(encoding="utf-8")
 CANVAS_ANALYSIS = (ROOT / "static/js/editor/canvas-analysis.js").read_text(encoding="utf-8")
+CONTROL_OPS = (ROOT / "static/js/editor/quick-edit/control-ops.js").read_text(encoding="utf-8")
 AI_SETTINGS = (ROOT / "static/js/editor/ai-settings.js").read_text(encoding="utf-8")
 AGENT = (ROOT / "static/js/editor/editor-agent.js").read_text(encoding="utf-8")
 STYLE = app_css()
@@ -75,9 +76,9 @@ def test_quick_edit_handles_layer_management_commands():
         "layers.ungroup",
     ):
         assert f"'{op}'" in EDITOR, op
-    assert "function _detectAdjustmentType(" in EDITOR
-    assert "function _layerReorderDirection(" in EDITOR
-    assert "async function _runQuickControlOp(" in EDITOR
+    assert "function _detectAdjustmentType(" in CONTROL_OPS
+    assert "function _layerReorderDirection(" in CONTROL_OPS
+    assert "async function _runQuickControlOp(" in CONTROL_OPS
     assert "'new layer'" in QUICK_EDIT
     assert "'delete layer'" in QUICK_EDIT
 
