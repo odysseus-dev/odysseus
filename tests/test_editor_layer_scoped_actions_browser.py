@@ -141,10 +141,16 @@ def test_inner_shadow_clips_inside_and_reverses_direction(page):
 
 def test_cut_placed_image_rasterizes_once_without_confirmation(page):
     page.route('http://editor.test/api/**', lambda route: route.fulfill(json={}))
+    # Import in one evaluate, act in a second, synchronous one: a GC right after
+    # an async evaluate settles can drop its result ("Resulting promise was
+    # garbage collected"), and opening the editor makes one likely.
     page.evaluate("""async () => {
       document.body.innerHTML='<div id="toast"></div><div id="gallery-editor-container"></div>';
-      const editor=await import('/static/js/galleryEditor.js');
-      const {state}=await import('/static/js/editor/state.js');
+      window.__editor=await import('/static/js/galleryEditor.js');
+      window.__editorState=(await import('/static/js/editor/state.js')).state;
+    }""")
+    page.evaluate("""() => {
+      const editor=window.__editor,state=window.__editorState;
       editor.openEditor(null,null,{w:32,h:32},'Cut test');
       const layer=state.layers.at(-1);
       layer.ctx.fillStyle='red';layer.ctx.fillRect(0,0,32,32);
