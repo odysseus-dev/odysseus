@@ -60,6 +60,7 @@ import {
   gaussianBlur as _gaussianBlur,
 } from './editor/filters/blur.js';
 import { createFilterCommands } from './editor/filters/filter-commands.js';
+import { createFilterPrompt } from './editor/filters/filter-prompt.js';
 import { dehazeImageData as _dehazeImageData } from './editor/filters/dehaze.js';
 import {
   sharpen as _sharpen,
@@ -332,8 +333,9 @@ function _galleryEditMounted() {
 if (!window.__galleryEditEscHardGuardInstalled) {
   window.__galleryEditEscHardGuardInstalled = true;
   window.addEventListener('keydown', (e) => {
-    if (_activeFilterPrompt) {
-      _activeFilterPrompt.handleKey(e);
+    const filterPrompt = _getActiveFilterPrompt();
+    if (filterPrompt) {
+      filterPrompt.handleKey(e);
       return;
     }
     if (_rasterizePromptPending && (e.key === 'Escape' || e.key === 'Enter')) {
@@ -572,6 +574,25 @@ const composite = _compositor.composite;
 const _toggleCompare = _compositor.toggleCompare;
 const _syncCropFrame = _compositor.syncCropFrame;
 const _resetCompositeState = _compositor.resetCompositeState;
+
+// Filter prompt and live-filter runner live in editor/filters/filter-prompt.js.
+// Created before the selection core, whose dependency bag takes the prompt.
+const _filterPrompt = createFilterPrompt({
+  _activeParentLayer,
+  _getActiveMaskLayer,
+  // Consts created further down (pixel clipboard); resolved at call time.
+  _preparePixelTarget: (...args) => _preparePixelTarget(...args),
+  _readPixelTarget: () => _readPixelTarget(),
+  composite,
+  _saveState,
+  _renderLayerPanel,
+  uiModule,
+});
+const _getActiveFilterPrompt = _filterPrompt.getActiveFilterPrompt;
+const _filterSliderPrompt = _filterPrompt.filterSliderPrompt;
+const _applyLiveBlur = _filterPrompt.applyLiveBlur;
+const _applyGaussianBlur = _filterPrompt.applyGaussianBlur;
+const _applyDehaze = _filterPrompt.applyDehaze;
 
 // Selection core (document mask, select all, saved selections, refine, the
 // marching ants overlay) lives in editor/selection-core.js. Created before
@@ -4184,226 +4205,6 @@ const _lassoCopyToLayer = _pixelClipboard.lassoCopyToLayer;
 const _lassoToMask = _pixelClipboard.lassoToMask;
 
 // ── Edge feather ──
-
-// Themed slider modal for filter parameters. Builds a single in-line
-// overlay anchored to the canvas-area's centre. `params` is an array
-// of `{ key, label, min, max, step, value, suffix }` or a color control.
-// As the user
-// drags any slider the `onPreview(values)` callback fires for live
-// rendering; clicking Apply commits and resolves the returned Promise
-// with the final values; Cancel / Esc resolves with null. The caller
-// is responsible for snapshotting state BEFORE opening (so Cancel can
-// restore the layer's pixels).
-let _activeFilterPrompt = null;
-
-function _filterSliderPrompt(title, params, onPreview, onCancel) {
-  _activeFilterPrompt?.cancel();
-  return new Promise((resolve) => {
-    if (!state.container) { resolve(null); return; }
-    const session = state.editorSessionToken;
-    const parent = _activeParentLayer();
-    const mask = _getActiveMaskLayer();
-    const groupId = state.activeGroupId;
-    const previousFocus = document.activeElement;
-    const isCurrent = () => state.editorOpen && state.editorSessionToken === session
-      && _activeParentLayer() === parent && _getActiveMaskLayer() === mask
-      && state.activeGroupId === groupId;
-    const overlay = document.createElement('div');
-    overlay.className = 'ge-filter-overlay';
-    let rows = '';
-    for (const p of params) {
-      // Reuse the editor's eraser-row class so the slider picks up the
-      // standard slim red-thumb styling instead of the bare browser
-      // default. Value chip on the same line as the label.
-      const isColor = p.type === 'color';
-      const isSelect = p.type === 'select';
-      rows += `
-        <div class="ge-filter-row ge-eraser-row">
-          <label>${p.label}${isColor || isSelect ? '' : ` <span class="ge-filter-row-value" data-val-for="${p.key}">${p.value}${p.suffix || ''}</span>`}</label>
-          ${isSelect
-            ? `<select data-key="${p.key}" class="ge-ctl-select" aria-label="${p.label}">${p.options.map(option => `<option value="${option.value}"${String(option.value) === String(p.value) ? ' selected' : ''}>${option.label}</option>`).join('')}</select>`
-            : isColor
-            ? `<input type="color" data-key="${p.key}" value="${p.value}" aria-label="${p.label}" />`
-            : `<input type="range" data-key="${p.key}" min="${p.min}" max="${p.max}" step="${p.step || 1}" value="${p.value}" />`}
-        </div>
-      `;
-    }
-    overlay.innerHTML = `
-      <div class="ge-filter-modal" role="dialog" aria-modal="true" aria-label="${title}">
-        <div class="ge-filter-modal-head">${title}</div>
-        ${rows}
-        <div class="ge-filter-modal-actions">
-          <button type="button" class="ge-btn ge-btn-sm" data-action="cancel">Cancel</button>
-          <button type="button" class="ge-btn ge-btn-sm ge-btn-primary" data-action="apply">Apply</button>
-        </div>
-      </div>
-    `;
-    state.container.appendChild(overlay);
-    const values = {};
-    for (const p of params) values[p.key] = p.value;
-    // Initial preview render.
-    try { onPreview(values); } catch {}
-    overlay.querySelectorAll('input[data-key], select[data-key]').forEach(inp => {
-      inp.addEventListener('input', (e) => {
-        if (!isCurrent()) { cleanup(null); return; }
-        const k = e.target.dataset.key;
-        const param = params.find(p => p.key === k);
-        const v = param?.type === 'color' ? e.target.value : parseFloat(e.target.value);
-        values[k] = v;
-        const lbl = overlay.querySelector(`[data-val-for="${k}"]`);
-        if (lbl) lbl.textContent = v + (param && param.suffix ? param.suffix : '');
-        try { onPreview(values); } catch {}
-      });
-    });
-    let settled = false;
-    const cleanup = (result) => {
-      if (settled) return;
-      settled = true;
-      const current = isCurrent();
-      if (result === null || !current) onCancel?.();
-      observer.disconnect();
-      try { overlay.remove(); } catch {}
-      if (_activeFilterPrompt === prompt) _activeFilterPrompt = null;
-      if (current && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
-      resolve(current ? result : null);
-    };
-    const onKey = (e) => {
-      e.stopImmediatePropagation();
-      if (e.key === 'Escape') { e.preventDefault(); cleanup(null); }
-      else if (e.key === 'Enter') {
-        e.preventDefault();
-        cleanup(e.target?.dataset.action === 'cancel' ? null : values);
-      } else if (e.key === 'Tab') {
-        const fields = [...overlay.querySelectorAll('input, select, button')];
-        const index = fields.indexOf(document.activeElement);
-        e.preventDefault();
-        fields[(index + (e.shiftKey ? -1 : 1) + fields.length) % fields.length]?.focus();
-      }
-    };
-    const prompt = { handleKey: onKey, cancel: () => cleanup(null) };
-    _activeFilterPrompt = prompt;
-    const observer = new MutationObserver(() => {
-      if (!overlay.isConnected || !isCurrent()) cleanup(null);
-    });
-    observer.observe(state.container, { childList: true, subtree: true });
-    overlay.querySelector('input, select, button')?.focus({ preventScroll: true });
-    overlay.querySelector('[data-action="apply"]').addEventListener('click', () => cleanup(values));
-    overlay.querySelector('[data-action="cancel"]').addEventListener('click', () => cleanup(null));
-    // Click outside the modal (on the dim backdrop) = cancel.
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) cleanup(null); });
-  });
-}
-
-// Preview from a fixed source; only acceptance creates a history entry.
-// The heavy-filter commit render is synchronous: it blocks the main thread, so
-// the veil's class is set but no observer (or repaint) can run until the render
-// returns. Keep the veil on for at least FILTER_BUSY_MIN_MS from the moment it
-// appears, and always leave a short idle tail (FILTER_BUSY_TAIL_MS) after the
-// render finishes so the spinner is actually repainted, visible and screen-
-// capturable even when the render itself exceeds the minimum.
-const FILTER_BUSY_MIN_MS = 600;
-const FILTER_BUSY_TAIL_MS = 200;
-let _filterBusyShownAt = 0;
-
-function _showFilterBusy(label) {
-  const host = state.container || document.body;
-  if (!host) return;
-  let veil = host.querySelector('.ge-busy-veil');
-  if (!veil) {
-    veil = document.createElement('div');
-    veil.className = 'ge-busy-veil';
-    veil.innerHTML = '<div class="ge-busy-card"><span class="ge-busy-spin"></span><span class="ge-busy-label"></span></div>';
-    host.appendChild(veil);
-  }
-  const l = veil.querySelector('.ge-busy-label');
-  if (l) l.textContent = (label || 'Working') + '\u2026';
-  _filterBusyShownAt = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-  veil.classList.add('is-on');
-}
-
-async function _hideFilterBusy() {
-  const host = state.container || document.body;
-  const veil = host && host.querySelector('.ge-busy-veil');
-  if (!veil) return;
-  const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-  const remaining = Math.max(FILTER_BUSY_MIN_MS - (now - _filterBusyShownAt), FILTER_BUSY_TAIL_MS);
-  await new Promise((resolve) => setTimeout(resolve, remaining));
-  veil.classList.remove('is-on');
-}
-
-async function _applyLiveBlur({ title, params, label, renderer }) {
-  const layer = await _preparePixelTarget('applying a pixel filter');
-  if (!layer) return;
-  const w = layer.canvas.width, h = layer.canvas.height;
-  const snap = document.createElement('canvas');
-  snap.width = w; snap.height = h;
-  snap.getContext('2d').drawImage(layer.canvas, 0, 0);
-  const session = state.editorSessionToken;
-  const isCurrent = () => state.editorOpen && state.editorSessionToken === session
-    && _readPixelTarget()?.canvas === layer.canvas;
-  const draw = (values) => {
-    if (!isCurrent()) return;
-    layer.ctx.clearRect(0, 0, w, h);
-    try { renderer(snap, values, layer.ctx); } catch (_) { layer.ctx.drawImage(snap, 0, 0); }
-    composite();
-  };
-  const restore = () => {
-    layer.ctx.clearRect(0, 0, w, h);
-    layer.ctx.drawImage(snap, 0, 0);
-  };
-  const result = await _filterSliderPrompt(title, params, draw, restore);
-  restore();
-  if (result === null || !isCurrent()) {
-    if (state.editorSessionToken === session) composite();
-    return;
-  }
-  _saveState(label);
-  // Final render from snapshot for a clean commit.
-  const _heavyFilter = (w * h) > 1500000;
-  if (_heavyFilter) {
-    _showFilterBusy(label);
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  }
-  try {
-    layer.ctx.clearRect(0, 0, w, h);
-    renderer(snap, result, layer.ctx);
-    composite();
-  } finally {
-    if (_heavyFilter) await _hideFilterBusy();
-  }
-  _renderLayerPanel();
-  if (uiModule) uiModule.showToast(label + ' applied');
-}
-
-function _applyGaussianBlur() {
-  _applyLiveBlur({
-    title: 'Gaussian Blur',
-    label: 'Gaussian Blur',
-    params: [{ key: 'radius', label: 'Radius', min: 0, max: 100, step: 1, value: 6, suffix: 'px' }],
-    renderer: _gaussianBlur,
-  });
-}
-
-/* Haze removal renderer: reads the snapshot pixels, runs the dark-channel-prior
-   dehaze and writes the recovered pixels into the target context. Amount is the
-   slider value (0..100). */
-function _dehazeRenderer(snap, values, ctx) {
-  const w = snap.width;
-  const h = snap.height;
-  const img = snap.getContext('2d').getImageData(0, 0, w, h);
-  const amount = Math.max(0, Math.min(100, Number(values && values.strength) || 0)) / 100;
-  const out = _dehazeImageData(img.data, w, h, { strength: amount });
-  ctx.putImageData(new ImageData(out, w, h), 0, 0);
-}
-
-function _applyDehaze() {
-  _applyLiveBlur({
-    title: 'Haze Removal',
-    label: 'Haze Removal',
-    params: [{ key: 'strength', label: 'Amount', min: 0, max: 100, step: 1, value: 70, suffix: '%' }],
-    renderer: _dehazeRenderer,
-  });
-}
 
 async function _addRetainedGaussianBlur(presetName = null) {
   const layer = state.activeGroupId
@@ -8433,7 +8234,7 @@ const _promptCanvasSize = createCanvasSizePrompt({ uiModule }).promptCanvasSize;
 // gallery's Edit-tab landing). `displayName` is optional — when provided,
 // the Edit tab in the gallery is renamed to "Edit: <name>".
 export function openEditor(imageUrl, imageId, presetSize, displayName, draftId) {
-  _activeFilterPrompt?.cancel();
+  _getActiveFilterPrompt()?.cancel();
   _setEditTabLabel(displayName || (presetSize ? 'New canvas' : 'Untitled'));
   state.imageId = imageId || null;
   // Track original file extension so save-over-original can re-encode in the
@@ -8757,7 +8558,7 @@ export function closeEditor(options = {}) {
   _penTool.cancel();
   try { window.__geEditorBridge && window.__geEditorBridge.stop(); } catch (_) {}
   window.__geEditorBridge = null;
-  _activeFilterPrompt?.cancel();
+  _getActiveFilterPrompt()?.cancel();
   if (_textEditor?.isOpen()) _textEditor.close(true);
   // Flush any pending debounced persist + fire one final save so closing
   // the editor mid-stroke doesn't lose work. The call is fire-and-forget;

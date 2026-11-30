@@ -48,12 +48,13 @@ def test_replacement_matrix_keeps_document_corners():
 def test_module_exposes_non_destructive_source_and_rasterize_boundaries():
     source = (ROOT / "static/js/editor/placed-layer.js").read_text()
     editor = (ROOT / "static/js/galleryEditor.js").read_text()
+    prompt = (ROOT / "static/js/editor/filters/filter-prompt.js").read_text()
     pixels = (ROOT / "static/js/editor/pixel-clipboard.js").read_text()
     assert "placed.sourceCanvas" in source
     assert "drawImage(placed.sourceCanvas" in source
     assert "export function replacePlacedSource" in source
     assert "export function rasterizePlacedLayer" in source
     assert "function _canMutateLayerPixels" in pixels
-    assert "'applying a pixel filter'" in editor
+    assert "'applying a pixel filter'" in prompt
     assert "'erasing pixels'" in pixels
     assert "'filling pixels'" in editor

@@ -169,7 +169,7 @@ def test_new_renderers_are_deterministic_and_self_contained():
 
 
 def test_new_filters_reuse_live_filter_dialog():
-    assert "_applyLiveBlur({" in EDITOR
+    assert "_applyLiveBlur({" in FILTER_COMMANDS
     assert "renderer: _maximum," in FILTER_COMMANDS
     assert "renderer: _minimum," in FILTER_COMMANDS
     assert "renderer: _median," in FILTER_COMMANDS
