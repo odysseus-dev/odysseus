@@ -10,6 +10,7 @@ EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
 CROP_COMMANDS = (ROOT / "static/js/editor/crop-commands.js").read_text(encoding="utf-8")
 COMPOSITE = (ROOT / "static/js/editor/composite.js").read_text(encoding="utf-8")
 CLONE_SOURCE_UI = (ROOT / "static/js/editor/clone-source-ui.js").read_text(encoding="utf-8")
+TOOL_CLEAR_INDICATORS = (ROOT / "static/js/editor/tool-clear-indicators.js").read_text(encoding="utf-8")
 PANELS = (ROOT / "static/js/editor/panels/panels.js").read_text(encoding="utf-8")
 CONTROLS = (ROOT / "static/js/editor/build/controls.js").read_text(encoding="utf-8")
 
@@ -185,8 +186,8 @@ def test_clear_x_is_nudged_down_and_lit_when_a_selection_is_active():
     assert "#ge-objectselect-clear svg { position: relative; top: 1px; }" in block
     assert "#ge-marquee-clear.has-selection," in block
     assert "#ge-objectselect-clear.has-selection { color: var(--accent, var(--red));" in block
-    assert "querySelectorAll('#ge-marquee-clear, #ge-wand-clear, #ge-lasso-clear, #ge-sam-clear, #ge-quickselect-clear, #ge-objectselect-clear').forEach((btn) => {" in EDITOR
-    assert "btn.classList.toggle('has-selection', !!state.wandMask);" in EDITOR
+    assert "querySelectorAll('#ge-marquee-clear, #ge-wand-clear, #ge-lasso-clear, #ge-sam-clear, #ge-quickselect-clear, #ge-objectselect-clear').forEach((btn) => {" in TOOL_CLEAR_INDICATORS
+    assert "btn.classList.toggle('has-selection', !!state.wandMask);" in TOOL_CLEAR_INDICATORS
 
 
 def test_transform_cancel_and_apply_are_right_aligned():

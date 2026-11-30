@@ -2,8 +2,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = ROOT / "static/js/galleryEditor.js"
 QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
+SELECTION_COMMANDS = ROOT / "static/js/editor/selection-commands.js"
 SELECTION_MASK = ROOT / "static/js/editor/selection-mask.js"
 
 
@@ -58,5 +58,5 @@ def test_refine_selection_mask_supports_border_and_smooth():
 
 
 def test_refine_selection_mask_is_imported():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = SELECTION_COMMANDS.read_text(encoding="utf-8")
     assert "refineSelectionMask as _refineSelectionMask," in src

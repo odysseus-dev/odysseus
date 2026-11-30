@@ -10,12 +10,6 @@ import modalManager from './modalManager.js';
 import { canvasCoords as _canvasCoords, invalidateCanvasCoordsCache } from './editor/canvas-coords.js';
 import { pickTopmostLayerAt as _pickTopmostLayerAt } from './editor/layer-hit-test.js';
 import { dilateMask as _dilateMask, applyInpaintFeather as _applyInpaintFeather } from './editor/mask-utils.js';
-import {
-  lassoOffsetPoints as _lassoOffsetPointsImpl,
-  getLassoPath as _getLassoPathImpl,
-  buildLassoMask as _buildLassoMaskImpl,
-} from './editor/tools/lasso-mask.js';
-import { floodFillMask as _floodFillMask } from './editor/tools/flood-fill.js';
 import { drawHistogram as _drawHistogram } from './editor/fx/histogram.js';
 import {
   applyAdjustment as _applyAdjToCanvas,
@@ -78,6 +72,20 @@ import { startEditorBridge as _startEditorBridge } from './editor/editor-bridge.
 import { state } from './editor/state.js';
 import { createDraftPersistence } from './editor/draft-persistence.js';
 import { createPixelClipboard } from './editor/pixel-clipboard.js';
+import { drawLassoOverlay as _drawLassoOverlay, buildLassoMask as _buildLassoMask } from './editor/lasso-overlay.js';
+import {
+  createWandSelection,
+  invalidateWandCache as _invalidateWandCache,
+  commitSelectionMask as _commitSelectionMask,
+  getWandSource as _getWandSource,
+  wandHits as _wandHits,
+} from './editor/wand-selection.js';
+import { createSamSelection } from './editor/sam-selection.js';
+import { createSelectionCommands } from './editor/selection-commands.js';
+import { createSelectionToMask } from './editor/selection-to-mask.js';
+import { createInpaintAutoMatch } from './editor/inpaint-auto-match.js';
+import { createLayerThumb } from './editor/layer-thumb.js';
+import { createToolClearIndicators } from './editor/tool-clear-indicators.js';
 import { createRasterizePrompts } from './editor/rasterize-prompts.js';
 import { createRetainedEffects } from './editor/retained-effects.js';
 import { createZoom } from './editor/zoom.js';
@@ -167,16 +175,11 @@ import {
   isCursorLoupeVisible as _isCursorLoupeVisible,
 } from './editor/cursor-loupe.js';
 import { colorRangeMask as _colorRangeMask, hexToRgb as _hexToRgb } from './editor/tools/color-range.js';
-import { computeSubjectMask as _computeSubjectMask } from './editor/select-subject.js';
 import { ellipsePoints as _ellipsePoints, cubicBezierPoints as _cubicBezierPoints, quadraticBezierPoints as _quadraticBezierPoints, smoothPathPoints as _smoothPathPoints } from './editor/path-geometry.js';
-import { openSelectAndMask } from './editor/select-and-mask.js';
 import { createSelectionCore } from './editor/selection-core.js';
 import {
   createMarqueeMask as _createMarqueeMask,
-  mergeSelectionMasks as _mergeSelectionMasks,
-  refineSelectionMask as _refineSelectionMask,
   selectionMaskForLayer as _selectionMaskForLayer,
-  selectionMaskToDocument as _selectionMaskToDocument,
 } from './editor/selection-mask.js';
 import { createCloneTool } from './editor/tools/clone.js';
 import { createEyedropperTool, ALT_EYEDROPPER_TOOLS as _altEyedropperTools } from './editor/tools/eyedropper.js';
@@ -319,7 +322,6 @@ function _computeTransformSnap(frame, center) {
 // the inpaint tool for the first time in this editor session we bump
 // the slider to this value (without touching other tools).
 const _INPAINT_DEFAULT_BRUSH = 100;
-let _samAbortController = null;
 let _precisionGuides = null;
 let _aiSettings = null;
 let _renderSavedSelectionsMenu = null;
@@ -335,13 +337,6 @@ function _editorSessionSignal() {
 
 function _onEditorSessionEnd(fn) {
   _editorSession?.signal.addEventListener('abort', fn, { once: true });
-}
-
-function _cancelSamQuery(showToast = true) {
-  if (!_samAbortController) return false;
-  try { _samAbortController.abort(); } catch {}
-  if (showToast && uiModule) uiModule.showToast('SAM query cancelled');
-  return true;
 }
 
 function _galleryEditMounted() {
@@ -400,7 +395,7 @@ if (!window.__galleryEditEscHardGuardInstalled) {
       if (_pathTool.hasDraft()) _pathTool.finish();
       return;
     }
-    const isSamCancel = !!_samAbortController
+    const isSamCancel = _isSamQueryRunning()
       && (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'c'));
     if (isSamCancel) {
       e.preventDefault();
@@ -570,6 +565,14 @@ function _registerDocClickAway(handler) {
 // Undo/Redo snapshots are raw RGBA data, so entry count alone is not a safe
 // bound for large layered documents. history-budget.js applies both limits.
 
+// Selection indicators live in editor/tool-clear-indicators.js. Created before
+// the compositor, whose dependency bag takes the sync.
+const _toolClearIndicators = createToolClearIndicators({
+  // Assigned by _buildEditor; resolved at call time.
+  _renderSavedSelectionsMenu: () => _renderSavedSelectionsMenu?.(),
+});
+const _syncToolClearIndicators = _toolClearIndicators.syncToolClearIndicators;
+
 // Composite and render dispatch lives in editor/composite.js. Created first:
 // most of the dependency bags below take composite.
 const _compositor = createCompositor({
@@ -594,6 +597,11 @@ const _toggleCompare = _compositor.toggleCompare;
 const _syncCropFrame = _compositor.syncCropFrame;
 const _resetCompositeState = _compositor.resetCompositeState;
 
+// The layer hover thumbnail lives in editor/layer-thumb.js.
+const _layerThumb = createLayerThumb({ _renderLayerOutput });
+const _showLayerThumb = _layerThumb.showLayerThumb;
+const _hideLayerThumb = _layerThumb.hideLayerThumb;
+
 // Layer panel glue lives in editor/layer-panel-host.js. Created here because
 // most of the dependency bags below take _renderLayerPanel.
 const _layerPanelHost = createLayerPanelHost({
@@ -601,15 +609,15 @@ const _layerPanelHost = createLayerPanelHost({
   composite,
   _showLayerThumb,
   _hideLayerThumb,
-  _loadLayerAlphaAsSelection,
-  _loadMaskAsSelection,
   createLayer,
   _renderLayerOutput,
-  _wandToMask,
   _getActiveMaskLayer,
   _syncTextControls,
   _syncShapeControls,
   // Consts created further down; resolved at call time.
+  _loadLayerAlphaAsSelection: (...args) => _loadLayerAlphaAsSelection(...args),
+  _loadMaskAsSelection: (...args) => _loadMaskAsSelection(...args),
+  _wandToMask: () => _wandToMask(),
   _schedulePersist: (...args) => _schedulePersist(...args),
   _addRetainedEffect: (...args) => _addRetainedEffect(...args),
   _selectionMaskAsDocument: (...args) => _selectionMaskAsDocument(...args),
@@ -2170,211 +2178,6 @@ const _strokeTool = createStrokeTool({
   showToast: (message) => uiModule?.showToast(message),
 });
 
-// Compute the outward-normal offset of the lasso polygon by `grow`
-// pixels at each vertex. Lets the Edge stroke slider visually move
-// the dashed outline in/out without re-running the mask raster.
-// Thin wrapper around the pure helper in editor/tools/lasso-mask.js
-// so existing callers using module state stay unchanged.
-function _lassoOffsetPoints(grow) {
-  return _lassoOffsetPointsImpl(state.lassoPoints, grow);
-}
-
-function _drawLassoOverlay() {
-  if (state.lassoPoints.length < 3) return;
-  // Read live slider values so the overlay shows the actual edge that
-  // will be committed: Edge stroke shifts the polygon outline in/out;
-  // Feather draws a soft red halo to suggest the alpha fade.
-  const featherEl = document.getElementById('ge-lasso-feather');
-  const growEl = document.getElementById('ge-lasso-grow');
-  const feather = featherEl ? parseInt(featherEl.value || '0', 10) : 0;
-  const grow = growEl ? parseInt(growEl.value || '0', 10) : 0;
-  const ringPts = grow ? _lassoOffsetPoints(grow) : state.lassoPoints;
-  const tracePath = (pts) => {
-    state.mainCtx.beginPath();
-    state.mainCtx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) state.mainCtx.lineTo(pts[i].x, pts[i].y);
-    state.mainCtx.closePath();
-  };
-  if (feather > 0) {
-    // Concentric outer outlines that fade out, suggesting the feather
-    // fade band that will be applied to the mask alpha at commit.
-    const rings = 4;
-    for (let r = 1; r <= rings; r++) {
-      const offset = (feather * r) / rings;
-      tracePath(_lassoOffsetPoints(grow + offset));
-      state.mainCtx.strokeStyle = `rgba(255, 80, 80, ${0.4 * (1 - r / rings)})`;
-      state.mainCtx.lineWidth = 1 / state.zoom;
-      state.mainCtx.setLineDash([]);
-      state.mainCtx.stroke();
-    }
-  }
-  tracePath(ringPts);
-  state.mainCtx.strokeStyle = '#fff';
-  state.mainCtx.lineWidth = 1 / state.zoom;
-  state.mainCtx.setLineDash([4 / state.zoom, 4 / state.zoom]);
-  state.mainCtx.stroke();
-  state.mainCtx.setLineDash([]);
-  state.mainCtx.fillStyle = 'rgba(255, 80, 80, 0.1)';
-  state.mainCtx.fill();
-}
-
-function _getLassoPath(ctx) {
-  _getLassoPathImpl(ctx, state.lassoPoints);
-}
-
-/**
- * Build a feathered selection mask from the current lasso polygon.
- * Implementation lives in editor/tools/lasso-mask.js — this wrapper
- * forwards the current `state.lassoPoints` so existing callers keep
- * working unchanged.
- */
-function _buildLassoMask(w, h, offX, offY, feather, grow) {
-  return _buildLassoMaskImpl(state.lassoPoints, w, h, offX, offY, feather, grow);
-}
-
-// ── Magic Wand ──
-
-// Click-fill from (cx, cy) on the active layer. Builds a binary mask of
-// all pixels reachable from the seed whose RGB distance is within
-// state.wandTolerance × 4.42 (4.42 ≈ scale factor so tolerance=100 ≈ max).
-//
-// `mode`:
-//   'replace'  (default) — replaces any previous selection
-//   'add'      — unions the new region with the existing selection
-//   'subtract' — removes the new region from the existing selection
-// Cached layer pixel data + dimensions for the wand. `getImageData` is
-// the dominant cost when live-retuning tolerance (millions of pixels →
-// 50–200 ms per call on a 4K canvas). Invalidated by _invalidateWandCache
-// whenever the active layer changes or the editor closes.
-// Pristine snapshot of the last Bg-Removed cutout so the Edge cleanup
-// sliders can live-rebuild the alpha without re-running the model.
-function _invalidateWandCache() { state.wandSrcCache = null; }
-
-function _commitSelectionMask(mask, layer, mode = 'replace', source = 'wand', sourceOffset = null) {
-  if (!mask || !layer) return;
-  const incomingOffset = sourceOffset || state.layerOffsets.get(layer.id) || { x: 0, y: 0 };
-  const documentSized = mask.width === state.imgWidth && mask.height === state.imgHeight;
-  // A document-sized mask already sitting at offset 0 (the pen builds exactly
-  // that) needs no copy at all; only layer-space masks with an offset do.
-  const incoming = documentSized && incomingOffset.x === 0 && incomingOffset.y === 0
-    ? mask
-    : _selectionMaskToDocument(mask, 'layer', incomingOffset, state.imgWidth, state.imgHeight);
-  let result = incoming;
-  // Replace mode throws the previous selection away, so converting its mask
-  // into a full-image canvas first was pure waste on every new selection.
-  if (mode !== 'replace' && state.wandMask) {
-    const previousLayer = state.layers.find(candidate => candidate.id === state.wandLayerId);
-    const previousOffset = previousLayer
-      ? (state.layerOffsets.get(previousLayer.id) || { x: 0, y: 0 })
-      : { x: 0, y: 0 };
-    const current = _selectionMaskToDocument(
-      state.wandMask,
-      state.wandMaskSpace || 'layer',
-      previousOffset,
-      state.imgWidth,
-      state.imgHeight,
-    );
-    result = _mergeSelectionMasks(current, incoming, mode);
-  }
-  state.wandMask = result;
-  state.wandLayerId = layer.id;
-  state.wandMaskSpace = 'document';
-  state.selectionSource = source;
-}
-
-function _getWandSource(layer) {
-  if (state.wandSrcCache && state.wandSrcCache.layerId === layer.id
-      && state.wandSrcCache.w === layer.canvas.width
-      && state.wandSrcCache.h === layer.canvas.height) {
-    return state.wandSrcCache;
-  }
-  const w = layer.canvas.width, h = layer.canvas.height;
-  state.wandSrcCache = {
-    layerId: layer.id, w, h,
-    data: layer.ctx.getImageData(0, 0, w, h).data,
-  };
-  return state.wandSrcCache;
-}
-
-// Color Range: select every pixel within a fuzziness of a sample color,
-// across the whole layer (not just the connected region). Committed to
-// the canonical selection so marching ants / combine modes / masks work.
-async function _colorRangeSelection() {
-  const layer = activeLayer();
-  if (!layer) return;
-  const values = await _filterSliderPrompt('Color Range', [
-    { key: 'color', type: 'color', value: state.color || '#000000', label: 'Sample color' },
-    { key: 'fuzziness', label: 'Fuzziness', min: 0, max: 200, value: state.colorRangeFuzz ?? 40 },
-  ]);
-  if (!values) return;
-  state.colorRangeFuzz = values.fuzziness;
-  const src = _getWandSource(layer);
-  const target = _hexToRgb(values.color);
-  const mask = _colorRangeMask(src.data, src.w, src.h, target, values.fuzziness);
-  _saveState('Color range selection');
-  _commitSelectionMask(mask, layer, state.wandMode || 'replace', 'color-range');
-  composite();
-  _syncToolClearIndicators();
-}
-
-// Offline one-click subject selection: estimate the background from the
-// layer border, threshold saliency (Otsu), keep the largest blob and commit
-// it as the selection. Returns the mask size, or null when no distinct
-// subject is found (caller falls back to SAM or an approximate region).
-function _applyOfflineSubjectSelection(layer, mode = 'replace') {
-  if (!layer || !layer.canvas || !layer.ctx) return null;
-  const w = layer.canvas.width;
-  const h = layer.canvas.height;
-  let mask = null;
-  try {
-    const data = layer.ctx.getImageData(0, 0, w, h).data;
-    mask = _computeSubjectMask(data, w, h, {});
-  } catch (_) {
-    mask = null;
-  }
-  if (!mask) return null;
-  _saveState('Select subject');
-  _commitSelectionMask(mask, layer, mode, 'subject');
-  state.wandMaskVisible = true;
-  composite();
-  _syncToolClearIndicators();
-  return { width: w, height: h };
-}
-
-// Full-area Select-and-Mask workspace: preview the active selection, refine
-// it with edge sliders, paint with an add/subtract brush, then output to a
-// selection, a layer mask, a new layer, or a new layer with a mask.
-function _selectAndMask() {
-  const layer = activeLayer();
-  if (!layer) return;
-  const initial = _selectionMaskAsDocument({ materializeLasso: true });
-  openSelectAndMask({
-    mask: initial,
-    width: state.imgWidth,
-    height: state.imgHeight,
-    refine: _refineSelectionMask,
-    onCommit: ({ mask, output } = {}) => {
-      if (!mask) return;
-      state.wandMask = mask;
-      state.wandMaskSpace = 'document';
-      state.wandLayerId = layer.id;
-      state.selectionSource = 'select-and-mask';
-      if (output === 'mask') {
-        _wandToMask();
-      } else if (output === 'newLayer') {
-        _wandCopyToNewLayer();
-      } else if (output === 'newLayerWithMask') {
-        _wandCopyToNewLayer();
-        _wandToMask();
-      } else {
-        _saveState('Select and mask');
-        composite();
-      }
-      _syncToolClearIndicators();
-    },
-  });
-}
-
 // Convert the document working mode. Only RGB <-> Grayscale are
 // destructive; CMYK/Lab are metadata-only (menu entries are disabled).
 function _setColorMode(mode) {
@@ -2392,667 +2195,44 @@ function _setColorMode(mode) {
   }
 }
 
-// Click-deselect helper: returns true if (cx, cy) lands inside the
-// existing wand selection on the same layer. Used by the mousedown
-// handler to make a second click "in the selection" toggle it off.
-function _wandHits(cx, cy) {
-  if (!state.wandMask || !state.wandLayerId) return false;
-  const layer = state.layers.find(l => l.id === state.wandLayerId);
-  if (!layer) return false;
-  const off = state.layerOffsets.get(layer.id) || { x: 0, y: 0 };
-  const documentSpace = state.wandMaskSpace === 'document';
-  const lx = Math.floor(documentSpace ? cx : cx - off.x);
-  const ly = Math.floor(documentSpace ? cy : cy - off.y);
-  if (lx < 0 || ly < 0 || lx >= state.wandMask.width || ly >= state.wandMask.height) return false;
-  try {
-    const px = state.wandMask.getContext('2d').getImageData(lx, ly, 1, 1).data;
-    return px[3] > 128;
-  } catch { return false; }
-}
+// The magic wand lives in editor/wand-selection.js.
+const _wandSelection = createWandSelection({
+  _saveState,
+  composite,
+  _syncToolClearIndicators,
+});
+const _runMagicWand = _wandSelection.runMagicWand;
 
-function _runMagicWand(cx, cy, mode = 'replace', opts = {}) {
-  if (!opts.retune && !opts.deferred) {
-    const cleanup = _showWandLoading();
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        try {
-          _runMagicWand(cx, cy, mode, { ...opts, deferred: true });
-        } finally {
-          cleanup();
-        }
-      });
-    });
-    return;
-  }
-  const layer = activeLayer();
-  if (!layer) return;
-  // If an active mask sub-layer is selected, the wand operates on the
-  // MASK pixels rather than the parent layer's pixels — lets the user
-  // click inside / outside an existing mask to select that region for
-  // further editing. Document-space masks use the document origin; true
-  // layer masks use the parent layer origin plus their relative offset.
-  const activeMask = _getActiveMaskLayer();
-  const sourceCanvas = activeMask ? activeMask.canvas : layer.canvas;
-  const sourceCtx = activeMask ? activeMask.ctx : layer.ctx;
-  // Snapshot current state to undo BEFORE mutating the selection, but
-  // skip when called via the tolerance slider (`opts.retune`) so dragging
-  // the slider doesn't fill the undo stack with intermediate states.
-  if (!opts.retune) _saveState();
-  // Remember the seed so the tolerance slider can re-run the wand live.
-  state.wandLastSeed = { x: cx, y: cy, mode };
-  const layerOffset = state.layerOffsets.get(layer.id) || { x: 0, y: 0 };
-  const off = !activeMask || activeMask.mode === 'layer'
-    ? {
-        x: layerOffset.x + (activeMask?.offset?.x || 0),
-        y: layerOffset.y + (activeMask?.offset?.y || 0),
-      }
-    : { x: 0, y: 0 };
-  const lx = Math.floor(cx - off.x);
-  const ly = Math.floor(cy - off.y);
-  const w = sourceCanvas.width, h = sourceCanvas.height;
-  if (lx < 0 || ly < 0 || lx >= w || ly >= h) return;
-  // Read pixels from the chosen source. Bypass the cache when sourcing
-  // from a mask — masks change frequently and the cache is keyed by
-  // parent layer id, not by mask id.
-  const src = activeMask
-    ? sourceCtx.getImageData(0, 0, w, h).data
-    : _getWandSource(layer).data;
-  // Pixel-level flood fill lives in editor/tools/flood-fill.js.
-  // Returns a mask canvas at (w × h) with white where the fill landed.
-  const mask = _floodFillMask(src, w, h, lx, ly, state.wandTolerance);
-  if (!mask) return;
-  // Merge with existing selection per `mode`. If the existing mask is
-  // for a different layer or has different dimensions, treat as replace
-  // since merging doesn't make sense across canvases.
-  _commitSelectionMask(mask, layer, mode, 'wand', off);
-  composite();
-  _syncToolClearIndicators();
-}
+// SAM selection lives in editor/sam-selection.js.
+const _samSelection = createSamSelection({
+  _saveState,
+  composite,
+  _syncToolClearIndicators,
+  uiModule,
+});
+const _cancelSamQuery = _samSelection.cancelSamQuery;
+const _isSamQueryRunning = _samSelection.isSamQueryRunning;
+const _runSamSelection = _samSelection.runSamSelection;
+const _runSamTextSelection = _samSelection.runSamTextSelection;
+const _requestAndApplySamMask = _samSelection.requestAndApplySamMask;
+const _samWithRetry = _samSelection.samWithRetry;
 
-async function _runSamSelection(e) {
-  const layer = activeLayer();
-  if (!layer) {
-    if (uiModule) uiModule.showToast('Select a layer');
-    return;
-  }
-  const coords = _canvasCoords(e, state.mainCanvas);
-  const off = state.layerOffsets.get(layer.id) || { x: 0, y: 0 };
-  const lx = Math.floor(coords.x - off.x);
-  const ly = Math.floor(coords.y - off.y);
-  if (lx < 0 || ly < 0 || lx >= layer.canvas.width || ly >= layer.canvas.height) return;
+// Selection to mask lives in editor/selection-to-mask.js.
+const _selectionToMask = createSelectionToMask({
+  composite,
+  _renderLayerPanel,
+  uiModule,
+});
+const _wandToMask = _selectionToMask.wandToMask;
 
-  let mode = state.wandMode || 'replace';
-  if (e.shiftKey) mode = 'add';
-  else if (e.altKey) mode = 'subtract';
-
-  _cancelSamQuery(false);
-  const controller = new AbortController();
-  _samAbortController = controller;
-  const cleanup = _showWandLoading();
-  try {
-    await _requestAndApplySamMask(layer, {
-      points: [{ x: lx, y: ly, label: 1 }],
-    }, mode, { x: coords.x, y: coords.y }, { signal: controller.signal });
-  } catch (err) {
-    if (err?.name !== 'AbortError' && uiModule) {
-      uiModule.showToast(err.message || String(err), 7000);
-    }
-  } finally {
-    cleanup();
-    if (_samAbortController === controller) _samAbortController = null;
-  }
-}
-
-async function _runSamTextSelection() {
-  const layer = activeLayer();
-  if (!layer) {
-    if (uiModule) uiModule.showToast('Select a layer');
-    return;
-  }
-  const input = document.getElementById('ge-sam-query');
-  const text = (input?.value || '').trim();
-  if (!text) {
-    if (uiModule) uiModule.showToast('Type an object to find');
-    input?.focus();
-    return;
-  }
-  const btn = document.getElementById('ge-sam-find');
-  const old = btn?.innerHTML;
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = '<span class="ge-btn-ai-mark" aria-hidden="true">✦</span>Finding…';
-  }
-  _cancelSamQuery(false);
-  const controller = new AbortController();
-  _samAbortController = controller;
-  const cleanup = _showWandLoading();
-  try {
-    await _requestAndApplySamMask(layer, { text }, state.wandMode || 'replace', null, { signal: controller.signal });
-  } catch (err) {
-    if (err?.name !== 'AbortError' && uiModule) {
-      uiModule.showToast(err.message || String(err), 7000);
-    }
-  } finally {
-    cleanup();
-    if (_samAbortController === controller) _samAbortController = null;
-    if (btn) {
-      btn.disabled = false;
-      btn.innerHTML = old || '<span class="ge-btn-ai-mark" aria-hidden="true">✦</span>Find';
-    }
-  }
-}
-
-async function _requestAndApplySamMask(layer, payload, mode, seedPoint, opts = {}) {
-  const res = await fetch('/api/image/mask', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: opts.signal,
-      body: JSON.stringify({
-        image: layer.canvas.toDataURL('image/png').split(',')[1],
-        ...payload,
-      }),
-    });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.mask) {
-    throw new Error(data.detail || data.error || `Mask failed (${res.status})`);
-  }
-  if (!data.bbox) {
-    throw new Error(data.grounding ? `Found ${data.grounding.label || 'object'}, but SAM returned an empty mask` : 'SAM returned an empty mask');
-  }
-
-  const img = new Image();
-  await new Promise((resolve, reject) => {
-    img.onload = resolve;
-    img.onerror = () => reject(new Error('Failed to decode mask'));
-    img.src = 'data:image/png;base64,' + data.mask;
-  });
-  const mask = document.createElement('canvas');
-  mask.width = layer.canvas.width;
-  mask.height = layer.canvas.height;
-  const mctx = mask.getContext('2d');
-  mctx.drawImage(img, 0, 0, mask.width, mask.height);
-  const maskData = mctx.getImageData(0, 0, mask.width, mask.height);
-  const md = maskData.data;
-  for (let i = 0; i < md.length; i += 4) {
-    const alpha = md[i]; // server mask is white selected / black unselected
-    md[i] = 255;
-    md[i + 1] = 255;
-    md[i + 2] = 255;
-    md[i + 3] = alpha;
-  }
-  mctx.putImageData(maskData, 0, 0);
-
-  _saveState();
-  _commitSelectionMask(mask, layer, mode, 'sam');
-  state.wandLastSeed = seedPoint
-    ? { x: seedPoint.x, y: seedPoint.y, mode, source: 'sam' }
-    : { x: 0, y: 0, mode, source: 'sam-text' };
-  state.wandMaskVisible = true;
-  composite();
-  _syncToolClearIndicators();
-  if (data.grounding && uiModule) {
-    const pct = Math.round((data.grounding.score || 0) * 100);
-    uiModule.showToast(`Selected ${data.grounding.label || 'object'}${pct ? ` (${pct}%)` : ''}`, 2500);
-  }
-}
-
-// Text-grounded SAM is intermittently flaky (the grounding model can miss an
-// object on a given call); retry once before letting callers fall back.
-async function _samWithRetry(layer, payload, mode, seedPoint = null) {
-  let lastError = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      return await _requestAndApplySamMask(layer, payload, mode, seedPoint, {});
-    } catch (e) {
-      lastError = e;
-    }
-  }
-  throw lastError || new Error('SAM selection failed');
-}
-
-function _showWandLoading() {
-  const area = state.container?.querySelector('.ge-canvas-area');
-  if (!area) return () => {};
-  const overlay = document.createElement('div');
-  overlay.className = 'ge-wand-loading';
-  let spinner = null;
-  try {
-    spinner = spinnerModule.createWhirlpool(30);
-    spinner.element.style.cssText = 'width:30px;height:30px;margin:0;';
-    overlay.appendChild(spinner.element);
-  } catch (_) {
-    overlay.textContent = 'Selecting...';
-  }
-  area.appendChild(overlay);
-  return () => {
-    try { spinner?.destroy?.(); } catch {}
-    overlay.remove();
-  };
-}
-
-// Draw the wand selection as a translucent red overlay, mirroring the
-// inpaint-mask visual so users know what's selected.
-function _drawWandOverlay() {
-  if (!state.wandMask || !state.mainCtx) return;
-  const layer = state.layers.find(l => l.id === state.wandLayerId);
-  if (!layer) return;
-  const off = state.wandMaskSpace === 'document'
-    ? { x: 0, y: 0 }
-    : (state.layerOffsets.get(layer.id) || { x: 0, y: 0 });
-  // Tint the white mask red, draw at the layer's offset on the main canvas.
-  const tint = document.createElement('canvas');
-  tint.width = state.wandMask.width;
-  tint.height = state.wandMask.height;
-  const tc = tint.getContext('2d');
-  tc.drawImage(state.wandMask, 0, 0);
-  tc.globalCompositeOperation = 'source-in';
-  tc.fillStyle = 'rgba(255, 60, 60, 1)';
-  tc.fillRect(0, 0, tint.width, tint.height);
-  state.mainCtx.save();
-  state.mainCtx.globalAlpha = 0.4;
-  state.mainCtx.drawImage(tint, off.x, off.y);
-  state.mainCtx.globalAlpha = 1;
-  state.mainCtx.restore();
-}
-
-function _wandClear() { _deselectSelection(); }
-
-// Hover thumbnail — generated by downscaling the layer's canvas into a
-// small floating panel. Lives in document.body so panel `overflow:
-// hidden` can't clip it. One singleton element, repositioned per hover.
-function _showLayerThumb(rowEl, layer) {
-  if (!layer || !layer.canvas) return;
-  if (!state.layerThumbEl) {
-    state.layerThumbEl = document.createElement('div');
-    state.layerThumbEl.className = 'ge-layer-thumb';
-    document.body.appendChild(state.layerThumbEl);
-  }
-  const SIZE = 120;
-  // Keep the hover preview consistent with the inline thumbnail: retained
-  // effects and layer masks belong to the visible layer output, not the raw
-  // source canvas.
-  const preview = _renderLayerOutput(layer) || layer.canvas;
-  // Downscale layer onto a small canvas, preserving aspect.
-  const lw = preview.width, lh = preview.height;
-  const scale = Math.min(SIZE / lw, SIZE / lh);
-  const tw = Math.max(1, Math.round(lw * scale));
-  const th = Math.max(1, Math.round(lh * scale));
-  const c = document.createElement('canvas');
-  c.width = tw; c.height = th;
-  c.setAttribute('role', 'img');
-  c.setAttribute('aria-label', `${layer.name || 'Layer'} preview`);
-  // Checker bg so transparency reads
-  const ctx = c.getContext('2d');
-  const tile = 8;
-  for (let y = 0; y < th; y += tile) for (let x = 0; x < tw; x += tile) {
-    ctx.fillStyle = ((x / tile + y / tile) & 1) ? '#444' : '#333';
-    ctx.fillRect(x, y, tile, tile);
-  }
-  ctx.drawImage(preview, 0, 0, tw, th);
-  state.layerThumbEl.innerHTML = '';
-  state.layerThumbEl.appendChild(c);
-  // Position to the LEFT of the row so it doesn't cover other layers.
-  const r = rowEl.getBoundingClientRect();
-  state.layerThumbEl.style.top = Math.max(8, r.top - 4) + 'px';
-  state.layerThumbEl.style.right = (window.innerWidth - r.left + 8) + 'px';
-  state.layerThumbEl.style.left = '';
-  state.layerThumbEl.style.display = 'block';
-}
-function _hideLayerThumb() {
-  if (state.layerThumbEl) state.layerThumbEl.style.display = 'none';
-}
-
-// Ctrl-click on a layer thumbnail uses that layer's opaque pixels as a
-// wand-style selection. Lifts pixel alpha > 0 into the wand mask so the
-// user can immediately Bg-Remove / Erase / Copy through the layer.
-function _loadLayerAlphaAsSelection(layer) {
-  if (!layer || !layer.canvas) return;
-  const rendered = _renderLayerOutput(layer) || layer.canvas;
-  const w = rendered.width, h = rendered.height;
-  const src = rendered.getContext('2d').getImageData(0, 0, w, h).data;
-  const mask = document.createElement('canvas');
-  mask.width = w; mask.height = h;
-  const mctx = mask.getContext('2d');
-  const mdata = mctx.createImageData(w, h);
-  for (let i = 0; i < w * h; i++) {
-    if (src[i * 4 + 3] > 0) {
-      mdata.data[i * 4]     = 255;
-      mdata.data[i * 4 + 1] = 255;
-      mdata.data[i * 4 + 2] = 255;
-      mdata.data[i * 4 + 3] = 255;
-    }
-  }
-  mctx.putImageData(mdata, 0, 0);
-  _saveState();
-  _commitSelectionMask(mask, layer, 'replace', 'wand');
-  _activateSelectionCanvas(state.wandMask, 'wand');
-  if (uiModule) uiModule.showToast('Layer pixels selected');
-}
-
-function _loadMaskAsSelection(layer, mask) {
-  if (!layer || !mask?.canvas) return;
-  const layerOffset = state.layerOffsets.get(layer.id) || { x: 0, y: 0 };
-  const maskOffset = mask.offset || { x: 0, y: 0 };
-  const offset = mask.mode === 'layer'
-    ? {
-        x: layerOffset.x + (Number(maskOffset.x) || 0),
-        y: layerOffset.y + (Number(maskOffset.y) || 0),
-      }
-    : (mask.space === 'document' ? { x: 0, y: 0 } : layerOffset);
-  const documentMask = _selectionMaskToDocument(
-    mask.canvas,
-    mask.space === 'document' ? 'document' : 'layer',
-    offset,
-    state.imgWidth,
-    state.imgHeight,
-  );
-  _saveState(`Load mask "${mask.name || 'Mask'}" as selection`);
-  _activateSelectionCanvas(documentMask, 'mask');
-  uiModule?.showToast('Mask loaded as selection');
-}
-
-// Invert the active selection: lasso (point list — turn into a polygon
-// covering the canvas with the lasso polygon as a hole) or wand (flip
-// the mask alpha). Wired to Ctrl+Alt+I.
-function _invertSelection() {
-  if (state.wandMask && state.wandLayerId) {
-    _saveState();
-    const w = state.wandMask.width, h = state.wandMask.height;
-    const ctx = state.wandMask.getContext('2d');
-    const data = ctx.getImageData(0, 0, w, h);
-    const d = data.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const a = d[i + 3] > 128 ? 0 : 255;
-      d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = a;
-    }
-    ctx.putImageData(data, 0, 0);
-    composite();
-    if (uiModule) uiModule.showToast('Selection inverted');
-    return true;
-  }
-  if (state.lassoPoints.length >= 3 && !state.lassoActive) {
-    // Build polygon covering the whole canvas, with the lasso as a hole.
-    // Easiest: convert lasso to wand mask, then invert.
-    _saveState();
-    const w = state.imgWidth, h = state.imgHeight;
-    const c = document.createElement('canvas');
-    c.width = w; c.height = h;
-    const cctx = c.getContext('2d');
-    cctx.fillStyle = '#fff';
-    cctx.fillRect(0, 0, w, h);
-    cctx.globalCompositeOperation = 'destination-out';
-    cctx.beginPath();
-    cctx.moveTo(state.lassoPoints[0].x, state.lassoPoints[0].y);
-    for (let i = 1; i < state.lassoPoints.length; i++) cctx.lineTo(state.lassoPoints[i].x, state.lassoPoints[i].y);
-    cctx.closePath();
-    cctx.fill();
-    state.wandMask = c;
-    state.wandLayerId = state.activeLayerId;
-    state.wandMaskSpace = 'document';
-    state.selectionSource = 'lasso';
-    state.wandLastSeed = null;
-    state.lassoPoints = [];
-    state.lassoActive = false;
-    composite();
-    if (uiModule) uiModule.showToast('Selection inverted (converted to wand)');
-    return true;
-  }
-  return false;
-}
-
-// Convert the wand selection into the inpaint mask, mirroring _lassoToMask.
-// Switches to the inpaint tool so the user sees the result right away.
-function _wandToMask() {
-  if (!state.wandMask || !state.wandLayerId) return;
-  const selectionLayer = state.layers.find(l => l.id === state.wandLayerId);
-  const layer = activeLayer() || selectionLayer;
-  if (!layer) return;
-  const selectionOffset = selectionLayer
-    ? (state.layerOffsets.get(selectionLayer.id) || { x: 0, y: 0 })
-    : { x: 0, y: 0 };
-  // Make the wand's parent active so the mask is attached to it, then
-  // get-or-create a mask sub-layer on it. Repoint the global mask
-  // plumbing at the new sub-layer's canvas/ctx.
-  state.activeLayerId = layer.id;
-  const mask = _ensureActiveMaskLayer();
-  if (!mask) return;
-  state.maskCanvas = mask.canvas;
-  state.maskCtx = mask.ctx;
-  // Refine the wand mask with the panel's Feather + Edge stroke values
-  // before merging into the inpaint mask. Grow/shrink uses the same
-  // blur+threshold dilate/erode as the lasso path; feather blurs the
-  // result's alpha for a soft edge.
-  const wFeather = parseInt(document.getElementById('ge-wand-feather')?.value || '0', 10);
-  const wGrow = parseInt(document.getElementById('ge-wand-grow')?.value || '0', 10);
-  let refinedWand = _selectionMaskToDocument(
-    state.wandMask,
-    state.wandMaskSpace || 'layer',
-    selectionOffset,
-    state.imgWidth,
-    state.imgHeight,
-  );
-  if (wGrow !== 0) {
-    const c = document.createElement('canvas');
-    c.width = state.wandMask.width; c.height = state.wandMask.height;
-    const bctx = c.getContext('2d');
-    bctx.filter = `blur(${Math.abs(wGrow)}px)`;
-    bctx.drawImage(state.wandMask, 0, 0);
-    bctx.filter = 'none';
-    const blurred = bctx.getImageData(0, 0, c.width, c.height).data;
-    const out = bctx.createImageData(c.width, c.height);
-    const od = out.data;
-    const thr = wGrow > 0 ? 32 : 200;
-    for (let i = 0; i < od.length; i += 4) {
-      const a = blurred[i + 3] >= thr ? 255 : 0;
-      od[i] = a; od[i + 1] = a; od[i + 2] = a; od[i + 3] = a;
-    }
-    bctx.putImageData(out, 0, 0);
-    refinedWand = c;
-  }
-  if (wFeather > 0) {
-    const c = document.createElement('canvas');
-    c.width = refinedWand.width; c.height = refinedWand.height;
-    const fctx = c.getContext('2d');
-    fctx.filter = `blur(${wFeather}px)`;
-    fctx.drawImage(refinedWand, 0, 0);
-    fctx.filter = 'none';
-    refinedWand = c;
-  }
-  // Draw the refined wand mask into the inpaint mask canvas at the
-  // layer's offset. OR-like merge: any painted pixel in the wand mask
-  // is added to the inpaint mask (max alpha wins). Matches the lasso
-  // path's semantics.
-  const tmp = document.createElement('canvas');
-  tmp.width = state.maskCanvas.width;
-  tmp.height = state.maskCanvas.height;
-  const tctx = tmp.getContext('2d');
-  tctx.drawImage(refinedWand, 0, 0);
-  const incoming = tctx.getImageData(0, 0, tmp.width, tmp.height);
-  const cur = state.maskCtx.getImageData(0, 0, state.maskCanvas.width, state.maskCanvas.height);
-  for (let i = 0; i < incoming.data.length; i += 4) {
-    if (incoming.data[i + 3] > cur.data[i + 3]) {
-      cur.data[i]     = 255;
-      cur.data[i + 1] = 255;
-      cur.data[i + 2] = 255;
-      cur.data[i + 3] = incoming.data[i + 3];
-    }
-  }
-  state.maskCtx.putImageData(cur, 0, 0);
-  // Stay on the Wand tool — just bake the selection into the mask.
-  // Clear the wand selection so a re-click starts fresh (and the red
-  // overlay doesn't double up over the inpaint-mask red tint).
-  state.wandMask = null;
-  state.wandLayerId = null;
-  state.wandMaskSpace = 'layer';
-  state.selectionSource = null;
-  state.wandLastSeed = null;
-  mask.visible = true;
-  layer.activeMaskId = mask.id;
-  state.maskVisible = true;
-  composite();
-  _renderLayerPanel();
-  if (uiModule) uiModule.showToast('Selection added to mask');
-}
-
-function _autoMatchLastInpaintLayer() {
-  const layer = state.layers.find(l => l.id === state.lastInpaintLayerId);
-  const src = layer?.inpaintSource;
-  if (!layer || !src?.base || !src?.mask) {
-    if (uiModule) uiModule.showToast('Run inpaint first');
-    return;
-  }
-  const w = state.imgWidth;
-  const h = state.imgHeight;
-  let baseData, resultData, maskData;
-  try {
-    baseData = src.base.getContext('2d').getImageData(0, 0, w, h).data;
-    resultData = layer.canvas.getContext('2d').getImageData(0, 0, w, h).data;
-    maskData = src.mask.getContext('2d').getImageData(0, 0, w, h).data;
-  } catch (err) {
-    if (uiModule) uiModule.showToast('Auto match failed: cannot read pixels');
-    return;
-  }
-
-  const inside = { r: 0, g: 0, b: 0, y: 0, n: 0 };
-  const outside = { r: 0, g: 0, b: 0, y: 0, n: 0 };
-  const step = Math.max(1, Math.round(Math.max(w, h) / 900));
-  const radius = Math.max(2, Math.round(Math.min(w, h) * 0.006));
-  const sample = (bucket, data, idx) => {
-    const r = data[idx], g = data[idx + 1], b = data[idx + 2];
-    bucket.r += r; bucket.g += g; bucket.b += b;
-    bucket.y += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    bucket.n++;
-  };
-  const isMasked = (x, y) => {
-    if (x < 0 || y < 0 || x >= w || y >= h) return false;
-    return maskData[(y * w + x) * 4 + 3] > 24;
-  };
-  for (let y = radius; y < h - radius; y += step) {
-    for (let x = radius; x < w - radius; x += step) {
-      const idx = (y * w + x) * 4;
-      const m = maskData[idx + 3] > 24;
-      let touchesOther = false;
-      for (let dy = -radius; dy <= radius && !touchesOther; dy += radius) {
-        for (let dx = -radius; dx <= radius; dx += radius) {
-          if (!dx && !dy) continue;
-          if (isMasked(x + dx, y + dy) !== m) {
-            touchesOther = true;
-            break;
-          }
-        }
-      }
-      if (!touchesOther) continue;
-      if (m && resultData[idx + 3] > 24) sample(inside, resultData, idx);
-      else if (!m && baseData[idx + 3] > 24) sample(outside, baseData, idx);
-    }
-  }
-  if (inside.n < 20 || outside.n < 20) {
-    if (uiModule) uiModule.showToast('Auto match needs a larger mask edge');
-    return;
-  }
-  for (const b of [inside, outside]) {
-    b.r /= b.n; b.g /= b.n; b.b /= b.n; b.y /= b.n;
-  }
-  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-  const dr = clamp((outside.r - inside.r) * 0.55, -55, 55);
-  const dg = clamp((outside.g - inside.g) * 0.55, -55, 55);
-  const db = clamp((outside.b - inside.b) * 0.55, -55, 55);
-  const dy = clamp((outside.y - inside.y) * 0.35, -35, 35);
-  if (!layer.adjLayers) layer.adjLayers = [];
-  layer.adjLayers = layer.adjLayers.filter(a => a.id !== 'auto-match-color' && a.id !== 'auto-match-light');
-  layer.adjLayers.push({
-    id: 'auto-match-light',
-    type: 'brightness-contrast',
-    params: {
-      brightness: clamp(1 + (dy / 255), 0.75, 1.25),
-      contrast: 1,
-    },
-    opacity: 0.7,
-    visible: true,
-  });
-  layer.adjLayers.push({
-    id: 'auto-match-color',
-    type: 'color-balance',
-    params: {
-      shadows: { r: dr * 0.45, g: dg * 0.45, b: db * 0.45 },
-      midtones: { r: dr, g: dg, b: db },
-      highlights: { r: dr * 0.35, g: dg * 0.35, b: db * 0.35 },
-    },
-    opacity: 0.75,
-    visible: true,
-  });
-  _saveState('Auto match inpaint color');
-  composite();
-  _renderLayerPanel();
-  if (uiModule) uiModule.showToast('Auto matched color');
-}
-
-// Reveal/hide the small "X" badge on the Lasso, Wand, and SAM tool buttons
-// based on whether each tool currently holds a selection. Called from
-// anywhere selection state mutates (wand click, lasso close, undo, etc.).
-function _syncToolClearIndicators() {
-  // Selection state drives:
-  //   (1) the "from-selection" highlight on each layer's Add-mask btn
-  //   (2) the visibility of the post-selection refine rows (Feather +
-  //       Edge stroke) on the lasso / wand panels.
-  //   (3) the topbar Fill button — visible whenever lasso/wand/active
-  //       mask gives us a region to fill.
-  const lassoHasSel = (state.lassoPoints.length >= 3 && !state.lassoActive)
-    || (!!state.wandMask && state.selectionSource === 'lasso');
-  const wandHasSel = !!state.wandMask;
-  const hasMaskTarget = !!_getActiveMaskLayer();
-  const hasSel = lassoHasSel || wandHasSel;
-  _renderSavedSelectionsMenu?.();
-  document.querySelectorAll('.ge-layer-mask-btn').forEach(b => {
-    b.classList.toggle('from-selection', hasSel);
-  });
-  // Fill action now lives in the Image menu — enable when there's
-  // something fillable (selection or active mask).
-  const fillItem = document.getElementById('ge-image-action-fill');
-  if (fillItem) {
-    fillItem.disabled = !(hasSel || hasMaskTarget);
-    fillItem.title = fillItem.disabled
-      ? 'Make a selection or pick a mask first'
-      : 'Fill the active selection / mask with the current color';
-  }
-  // Topbar Selection button only makes sense with an active selection.
-  const edgeWrap = document.getElementById('ge-edge-wrap');
-  if (edgeWrap) edgeWrap.hidden = !hasSel;
-  const lFeather = document.getElementById('ge-lasso-refine-feather');
-  const lGrow = document.getElementById('ge-lasso-refine-grow');
-  if (lFeather) lFeather.style.display = lassoHasSel ? '' : 'none';
-  if (lGrow) lGrow.style.display = lassoHasSel ? '' : 'none';
-  const wFeather = document.getElementById('ge-wand-refine-feather');
-  const wGrow = document.getElementById('ge-wand-refine-grow');
-  if (wFeather) wFeather.style.display = wandHasSel ? '' : 'none';
-  if (wGrow) wGrow.style.display = wandHasSel ? '' : 'none';
-  if (!state.container) return;
-  // Flyout-only tools (lasso / sam / quickselect / objectselect) carry
-  // data-tool-option instead of data-tool, so match either attribute.
-  const toolBtn = (id) => state.container.querySelector(
-    `.ge-tool-btn[data-tool="${id}"], .ge-tool-btn[data-tool-option="${id}"]`);
-  const marqueeBtn = toolBtn('marquee');
-  const lassoBtn = toolBtn('lasso');
-  const wandBtn  = toolBtn('wand');
-  const samBtn   = toolBtn('sam');
-  const quickSelectBtn = toolBtn('quickselect');
-  const objectSelectBtn = toolBtn('objectselect');
-  const inpaintBtn = toolBtn('inpaint');
-  if (marqueeBtn) marqueeBtn.classList.toggle('has-selection', !!state.wandMask && state.selectionSource === 'marquee');
-  if (lassoBtn) lassoBtn.classList.toggle('has-selection', lassoHasSel);
-  if (wandBtn)  wandBtn.classList.toggle('has-selection', !!state.wandMask && state.selectionSource === 'wand');
-  if (samBtn)   samBtn.classList.toggle('has-selection', !!state.wandMask && state.selectionSource === 'sam');
-  if (quickSelectBtn) quickSelectBtn.classList.toggle('has-selection', !!state.wandMask && state.selectionSource === 'wand');
-  if (objectSelectBtn) objectSelectBtn.classList.toggle('has-selection', !!state.wandMask && state.selectionSource === 'sam');
-  // The Clear ✕ in the marquee / wand action rows lights up (accent) while a
-  // selection is active, matching the tool-button badges above.
-    state.container.querySelectorAll('#ge-marquee-clear, #ge-wand-clear, #ge-lasso-clear, #ge-sam-clear, #ge-quickselect-clear, #ge-objectselect-clear').forEach((btn) => {
-    btn.classList.toggle('has-selection', !!state.wandMask);
-  });
-  // Inpaint no longer carries a clear-X badge; masks live as sub-layers
-  // in the layer panel and are deleted from there.
-  if (inpaintBtn) inpaintBtn.classList.remove('has-selection');
-}
+// The inpaint colour match lives in editor/inpaint-auto-match.js.
+const _inpaintAutoMatch = createInpaintAutoMatch({
+  _saveState,
+  composite,
+  _renderLayerPanel,
+  uiModule,
+});
+const _autoMatchLastInpaintLayer = _inpaintAutoMatch.autoMatchLastInpaintLayer;
 
 // Pixel clipboard and selection-to-layer commands live in
 // editor/pixel-clipboard.js.
@@ -3081,6 +2261,29 @@ const _wandCopyToNewLayer = _pixelClipboard.wandCopyToNewLayer;
 const _lassoDeleteSelection = _pixelClipboard.lassoDeleteSelection;
 const _lassoCopyToLayer = _pixelClipboard.lassoCopyToLayer;
 const _lassoToMask = _pixelClipboard.lassoToMask;
+
+// Selection commands live in editor/selection-commands.js. Created after the
+// pixel clipboard, which makes the new layer for Select and Mask.
+const _selectionCommands = createSelectionCommands({
+  _filterSliderPrompt,
+  _saveState,
+  composite,
+  _syncToolClearIndicators,
+  _selectionMaskAsDocument,
+  _wandToMask,
+  _wandCopyToNewLayer,
+  _deselectSelection,
+  _renderLayerOutput,
+  _activateSelectionCanvas,
+  uiModule,
+});
+const _colorRangeSelection = _selectionCommands.colorRangeSelection;
+const _applyOfflineSubjectSelection = _selectionCommands.applyOfflineSubjectSelection;
+const _selectAndMask = _selectionCommands.selectAndMask;
+const _wandClear = _selectionCommands.wandClear;
+const _loadLayerAlphaAsSelection = _selectionCommands.loadLayerAlphaAsSelection;
+const _loadMaskAsSelection = _selectionCommands.loadMaskAsSelection;
+const _invertSelection = _selectionCommands.invertSelection;
 
 // ── Edge feather ──
 

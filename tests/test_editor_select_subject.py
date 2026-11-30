@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "static" / "js" / "editor" / "select-subject.js"
 EDITOR = ROOT / "static" / "js" / "galleryEditor.js"
+COMMANDS = ROOT / "static" / "js" / "editor" / "selection-commands.js"
 TOPBAR = ROOT / "static" / "js" / "editor" / "build" / "topbar.js"
 WIRE = ROOT / "static" / "js" / "editor" / "wire-topbar-menus.js"
 
@@ -42,8 +43,8 @@ def test_engine_uses_border_background_otsu_and_largest_blob():
 
 
 def test_editor_imports_and_helper():
-    src = EDITOR.read_text()
-    assert "import { computeSubjectMask as _computeSubjectMask } from './editor/select-subject.js';" in src
+    src = COMMANDS.read_text()
+    assert "import { computeSubjectMask as _computeSubjectMask } from './select-subject.js';" in src
     assert "function _applyOfflineSubjectSelection(layer, mode = 'replace') {" in src
     assert "_computeSubjectMask(data, w, h, {});" in src
     assert "_commitSelectionMask(mask, layer, mode, 'subject');" in src
