@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text()
 WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text()
 FILTER_COMMANDS = (ROOT / "static/js/editor/filters/filter-commands.js").read_text()
 EFFECTS = (ROOT / "static/js/editor/filters/effects.js").read_text()
 
@@ -35,7 +36,7 @@ def test_other_custom_chain_present():
     assert "function _applyCustom(" in FILTER_COMMANDS
     assert "export function customKernel(" in EFFECTS
     assert "customKernel as _customKernel," in FILTER_COMMANDS
-    assert "custom: 'other-custom'" in EDITOR
+    assert "custom: 'other-custom'" in CONTROL_COMMANDS
 
 
 def test_image_replace_color_wire_branch_present():
@@ -77,11 +78,11 @@ def test_gallery_imports_new_renderers():
 
 
 def test_new_filter_aliases_registered():
-    assert "'lens-flare': 'render-lens-flare'" in EDITOR
-    assert "flare: 'render-lens-flare'" in EDITOR
-    assert "fibers: 'render-fibers'" in EDITOR
-    assert "'oil-paint': 'stylize-oil-paint'" in EDITOR
-    assert "'lens-correction': 'distort-lens-correction'" in EDITOR
+    assert "'lens-flare': 'render-lens-flare'" in CONTROL_COMMANDS
+    assert "flare: 'render-lens-flare'" in CONTROL_COMMANDS
+    assert "fibers: 'render-fibers'" in CONTROL_COMMANDS
+    assert "'oil-paint': 'stylize-oil-paint'" in CONTROL_COMMANDS
+    assert "'lens-correction': 'distort-lens-correction'" in CONTROL_COMMANDS
 
 
 def test_new_renderers_reuse_live_filter_dialog():

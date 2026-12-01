@@ -4,6 +4,7 @@ from tests.helpers.stylesheets import app_css
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text(encoding="utf-8")
 AGENT_SESSION = (ROOT / "static/js/editor/agent-session.js").read_text(encoding="utf-8")
 QUICK_EDIT = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text(encoding="utf-8")
 CANVAS_ANALYSIS = (ROOT / "static/js/editor/canvas-analysis.js").read_text(encoding="utf-8")
@@ -35,7 +36,7 @@ def test_quick_edit_exposes_initial_actions_without_running_them_on_click():
 def test_quick_edit_has_clear_and_action_type_states():
     assert 'id="ge-ai-command-clear"' in QUICK_EDIT
     assert "await _runQuickControlOp('ai.generativeUpscale', { scale });" in QUICK_EDIT
-    assert "not available in this editor state" not in EDITOR + QUICK_EDIT
+    assert "not available in this editor state" not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
     assert "class=\"ge-ai-command-suggestion-kind\"" in QUICK_EDIT
     assert ".ge-ai-command-clear" in STYLE
     assert ".ge-ai-command-busy" in STYLE
@@ -77,7 +78,7 @@ def test_quick_edit_handles_layer_management_commands():
         "layers.group",
         "layers.ungroup",
     ):
-        assert f"'{op}'" in EDITOR, op
+        assert f"'{op}'" in CONTROL_COMMANDS, op
     assert "function _detectAdjustmentType(" in CONTROL_OPS
     assert "function _layerReorderDirection(" in CONTROL_OPS
     assert "async function _runQuickControlOp(" in CONTROL_OPS
@@ -86,46 +87,46 @@ def test_quick_edit_handles_layer_management_commands():
 
 
 def test_place_image_supports_instruction_difference_mask():
-    assert "const _differenceMaskCanvas = (before, after," in EDITOR
-    assert "changedFraction" in EDITOR
-    assert "differenceMask === true" in EDITOR
-    assert "String(p.mode || '').toLowerCase() === 'instruction'" in EDITOR
-    assert "const beforeSnap = useDiff ? flatten() : null;" in EDITOR
+    assert "const _differenceMaskCanvas = (before, after," in CONTROL_COMMANDS
+    assert "changedFraction" in CONTROL_COMMANDS
+    assert "differenceMask === true" in CONTROL_COMMANDS
+    assert "String(p.mode || '').toLowerCase() === 'instruction'" in CONTROL_COMMANDS
+    assert "const beforeSnap = useDiff ? flatten() : null;" in CONTROL_COMMANDS
     # (A) adaptive edge handling: the difference mask's coverage decides whether
     # a thin edge band is dropped. Large coverage (scene/background replacement)
     # keeps generated pixels out to the edge (edge-filling the outer band from
     # nearest interior generated pixels); small local edits drop a 3px band
     # (provider resampling otherwise leaves a spurious frame). The result is
     # drawn back at the exact original document size with high-quality smoothing.
-    assert "const diff = _differenceMaskCanvas(beforeSnap, layer.canvas, { threshold: p.diffThreshold, grow: p.diffGrow, feather: p.diffFeather, edgeExcludePx: 0 });" in EDITOR
-    assert "const sceneReplace = diff.changedFraction > 0.5;" in EDITOR
-    assert "const edgeExclude = sceneReplace ? 0 : (explicitEdge != null ? explicitEdge : 3);" in EDITOR
-    assert "if (edgeExclude > 0) _clearMaskEdgeBand(diff.mask, edgeExclude);" in EDITOR
-    assert "if (sceneReplace) _edgeFillFromInterior(layer.ctx, dw, dh, 3);" in EDITOR
-    assert "imageSmoothingQuality = 'high'" in EDITOR
+    assert "const diff = _differenceMaskCanvas(beforeSnap, layer.canvas, { threshold: p.diffThreshold, grow: p.diffGrow, feather: p.diffFeather, edgeExcludePx: 0 });" in CONTROL_COMMANDS
+    assert "const sceneReplace = diff.changedFraction > 0.5;" in CONTROL_COMMANDS
+    assert "const edgeExclude = sceneReplace ? 0 : (explicitEdge != null ? explicitEdge : 3);" in CONTROL_COMMANDS
+    assert "if (edgeExclude > 0) _clearMaskEdgeBand(diff.mask, edgeExclude);" in CONTROL_COMMANDS
+    assert "if (sceneReplace) _edgeFillFromInterior(layer.ctx, dw, dh, 3);" in CONTROL_COMMANDS
+    assert "imageSmoothingQuality = 'high'" in CONTROL_COMMANDS
 
 
 def test_generative_expand_inpaints_border_and_feathers_seam():
-    assert "extend the scene seamlessly, continuing the surrounding content and lighting naturally" in EDITOR
-    assert "_bakeMaskIntoLayer(layer.ctx, blendMask)" in EDITOR
-    assert "const seam = Math.max(12," in EDITOR
+    assert "extend the scene seamlessly, continuing the surrounding content and lighting naturally" in CONTROL_COMMANDS
+    assert "_bakeMaskIntoLayer(layer.ctx, blendMask)" in CONTROL_COMMANDS
+    assert "const seam = Math.max(12," in CONTROL_COMMANDS
     # Wider feather + a colour-match tint pull the generated border toward the
     # original edge band so the rectangular seam is less visible.
-    assert "Math.round(seam * 1.4)" in EDITOR
+    assert "Math.round(seam * 1.4)" in CONTROL_COMMANDS
     assert "function _edgeBandAverage(canvas, b)" in CANVAS_ANALYSIS
-    assert "const edge = _edgeBandAverage(flat, b);" in EDITOR
+    assert "const edge = _edgeBandAverage(flat, b);" in CONTROL_COMMANDS
     # Border is pre-filled by stretching edge pixels before the inpaint, and
     # the request forwards an explicit step count.
-    assert "const steps = Math.max(1, Math.round(Number(p && p.steps) || 4));" in EDITOR
-    assert "steps })" in EDITOR
-    assert "return { width: tw, height: th, layerId: layer.id, seam, steps }" in EDITOR
+    assert "const steps = Math.max(1, Math.round(Number(p && p.steps) || 4));" in CONTROL_COMMANDS
+    assert "steps })" in CONTROL_COMMANDS
+    assert "return { width: tw, height: th, layerId: layer.id, seam, steps }" in CONTROL_COMMANDS
     # Expand inpaints from the real content bounds, not the whole document, so
     # uniform blank-canvas margins (white Background) aren't stretched into the
     # new border and continued by the model.
     assert "function _contentBounds()" in CANVAS_ANALYSIS
     assert "function _layerIsUniform(canvas)" in CANVAS_ANALYSIS
-    assert "const flat = flatten(); const b = _contentBounds();" in EDITOR
-    assert "mctx.clearRect(b.x, b.y, b.w, b.h);" in EDITOR
+    assert "const flat = flatten(); const b = _contentBounds();" in CONTROL_COMMANDS
+    assert "mctx.clearRect(b.x, b.y, b.w, b.h);" in CONTROL_COMMANDS
 
 
 def test_quick_edit_stacks_prompts_as_a_job_queue():
@@ -138,12 +139,12 @@ def test_quick_edit_stacks_prompts_as_a_job_queue():
     assert "status: 'queued'" in QUICK_EDIT
     assert "_quickEditActiveJob = job;" in QUICK_EDIT
     # the old single-flight lock is gone so prompts can be stacked
-    assert "let busy" not in EDITOR + QUICK_EDIT
-    assert "setBusy(" not in EDITOR + QUICK_EDIT
+    assert "let busy" not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
+    assert "setBusy(" not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
     # finished prompts fade out and auto-dismiss (no persistent history row)
     assert "const dismissJob = (job) =>" in QUICK_EDIT
     assert "setTimeout(() => dismissJob(job), job.status === 'error' ? 3200 : 1600);" in QUICK_EDIT
-    assert "ge-ai-job-remove" not in EDITOR + QUICK_EDIT
+    assert "ge-ai-job-remove" not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
     # queue styling ships with the editor stylesheet; the running row uses the
     # app's whirlpool spinner (canvas), not a CSS ring.
     assert ".ge-ai-command-stack" in STYLE
@@ -178,7 +179,7 @@ def test_quick_edit_is_local_first_and_only_uses_ai_when_needed():
     # LOCAL-FIRST: deterministic client ops run first, then the keyword
     # planner, and only generative / unrecognised prompts reach the server
     # planner (window.geEditorAgent) / AI model.
-    assert "_shouldUseAgentEdit" not in EDITOR + QUICK_EDIT
+    assert "_shouldUseAgentEdit" not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
     assert "const executeQuickEdit = async (prompt, { forceAi = false, _noSelfCheck = false, _retried = false, signal = null } = {})" in QUICK_EDIT
     assert "const _executeQuickEditLocal = async (prompt)" in QUICK_EDIT
     local_at = QUICK_EDIT.index("const _executeQuickEditLocal = async (prompt)")
@@ -257,16 +258,16 @@ def test_tab_cycles_the_routing_mode():
     assert "ms.value = opts[(cur + 1) % opts.length];" in QUICK_EDIT
     assert "ms.dispatchEvent(new Event('change', { bubbles: true }));" in QUICK_EDIT
     assert 'title="Tip: press Tab to switch routing mode"' in QUICK_EDIT
-    assert 'id="ge-ai-command-hint"' not in EDITOR + QUICK_EDIT
+    assert 'id="ge-ai-command-hint"' not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
 
 
 def test_image_ops_retry_transient_server_failures():
     # A transient 5xx/network hiccup from the image server must not silently
     # leave the canvas unchanged; retry a couple of times with backoff.
-    assert "const _retryable = new Set([429, 500, 502, 503, 504]);" in EDITOR
-    assert "const maxAttempts = 3;" in EDITOR
-    assert "await new Promise((r) => setTimeout(r, 700 * attempt));" in EDITOR
-    assert "if (!_retryable.has(res.status)) break;" in EDITOR
+    assert "const _retryable = new Set([429, 500, 502, 503, 504]);" in CONTROL_COMMANDS
+    assert "const maxAttempts = 3;" in CONTROL_COMMANDS
+    assert "await new Promise((r) => setTimeout(r, 700 * attempt));" in CONTROL_COMMANDS
+    assert "if (!_retryable.has(res.status)) break;" in CONTROL_COMMANDS
 
 
 def test_quick_edit_lifts_above_the_mobile_keyboard():
@@ -293,7 +294,7 @@ def test_deterministic_commands_never_reach_the_image_model():
     assert "await _runQuickControlOp('filters.applyMasked', { id: 'blur-gaussian', radius, invert: true });" in QUICK_EDIT
     assert "await _runQuickControlOp('selection.background', {});" in QUICK_EDIT
     # Tone adjectives are a deterministic grade, not a creative repaint.
-    assert "|cinematic|dramatic|epic|dreamy|ethereal|moody|atmospheric|" not in EDITOR + QUICK_EDIT
+    assert "|cinematic|dramatic|epic|dreamy|ethereal|moody|atmospheric|" not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
     # The vague->image fallback must not swallow a prompt a local op can handle.
     assert "A prompt a deterministic control op can handle is never \"vague\"" in QUICK_EDIT
 
@@ -367,8 +368,8 @@ def test_quick_edit_has_a_model_picker():
     # footer (the Quick Edit box itself holds no model UI).
     assert 'id="ge-ai-command-model"' in AI_SETTINGS
     assert 'class="ge-ai-command-model"' in AI_SETTINGS
-    assert "ge-ai-command-modelrow" not in EDITOR + QUICK_EDIT
-    assert 'id="ge-ai-command-settings"' not in EDITOR + QUICK_EDIT
+    assert "ge-ai-command-modelrow" not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
+    assert 'id="ge-ai-command-settings"' not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
     assert "createAiSettings({ container })" in EDITOR
     assert "window.geEditorAiSettings = _aiSettings;" in EDITOR
     assert "aiBtn.id = 'ge-ai-settings-btn';" in EDITOR
@@ -525,40 +526,40 @@ def test_remove_background_never_falls_back_to_the_generative_model():
 def test_remove_background_mask_is_a_layer_mask():
     # The removal cutout must be a real LAYER mask (applied with destination-in),
     # not a selection overlay — otherwise the background is never removed.
-    assert "name: 'Background removed', canvas: cut, ctx: cctx, visible: true, mode: 'layer', space: 'layer', linked: true, offset: { x: 0, y: 0 } }" in EDITOR
-    assert "mode: 'selection' }" not in EDITOR + QUICK_EDIT
+    assert "name: 'Background removed', canvas: cut, ctx: cctx, visible: true, mode: 'layer', space: 'layer', linked: true, offset: { x: 0, y: 0 } }" in CONTROL_COMMANDS
+    assert "mode: 'selection' }" not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
 
 
 def test_masked_adjust_supports_hue_rotation():
     # adjustments.applyMasked must accept a `hue` (degrees) that rotates hue in
     # HSL, preserving lightness/saturation — so a shaded object can be recoloured
     # (red car -> blue) instead of flattened to a fill.
-    assert "const hue = Number(opts.hue) || 0;" in EDITOR
-    assert "hh = (hh + (hue * rotWeight) / 360) % 1;" in EDITOR
-    assert "hue rotation in degrees (0-360) that preserves lightness and saturation" in EDITOR
+    assert "const hue = Number(opts.hue) || 0;" in CONTROL_COMMANDS
+    assert "hh = (hh + (hue * rotWeight) / 360) % 1;" in CONTROL_COMMANDS
+    assert "hue rotation in degrees (0-360) that preserves lightness and saturation" in CONTROL_COMMANDS
     # The rotation is limited to pixels near the source hue (soft falloff) and
     # gated by saturation, so windows/chrome keep their colour.
-    assert "let hueCenter = null;" in EDITOR
-    assert "const satW = Math.max(0, Math.min(1, (s - 0.12) / 0.18));" in EDITOR
-    assert "const inner = 0.06, outer = 0.17;" in EDITOR
-    assert "sourceHue" in EDITOR
+    assert "let hueCenter = null;" in CONTROL_COMMANDS
+    assert "const satW = Math.max(0, Math.min(1, (s - 0.12) / 0.18));" in CONTROL_COMMANDS
+    assert "const inner = 0.06, outer = 0.17;" in CONTROL_COMMANDS
+    assert "sourceHue" in CONTROL_COMMANDS
 
 
 def test_sam_text_falls_back_to_color_range_when_empty():
     # When SAM returns an empty mask, selection.samText falls back to a
     # colour-range selection if the caller supplies fallbackColor.
-    assert "selection.samText': { description:" in EDITOR
-    assert "fallbackColor" in EDITOR
-    assert "if (empty && p.fallbackColor) {" in EDITOR
-    assert "Color range selection (SAM fallback)" in EDITOR
-    assert "_colorRangeMask(src.data, src.w, src.h, target, fuzz)" in EDITOR
+    assert "selection.samText': { description:" in CONTROL_COMMANDS
+    assert "fallbackColor" in CONTROL_COMMANDS
+    assert "if (empty && p.fallbackColor) {" in CONTROL_COMMANDS
+    assert "Color range selection (SAM fallback)" in CONTROL_COMMANDS
+    assert "_colorRangeMask(src.data, src.w, src.h, target, fuzz)" in CONTROL_COMMANDS
 
 
 def test_masked_hue_saturation_mode_uses_delta_saturation():
     # HARNESS sends {hue:<delta>, saturation:0, mode:'hue-saturation'} for a
     # recolour; saturation must be read as a delta (0 = unchanged), not a factor
     # (0 = grey), so the hue-rotated object keeps its colour.
-    assert "if (opts.mode === 'hue-saturation') saturation = 1 + saturation / 100;" in EDITOR
+    assert "if (opts.mode === 'hue-saturation') saturation = 1 + saturation / 100;" in CONTROL_COMMANDS
 
 
 def test_quick_edit_handles_undo_and_redo_locally():
@@ -567,8 +568,8 @@ def test_quick_edit_handles_undo_and_redo_locally():
     assert "await _runQuickControlOp('history.undo', {});" in QUICK_EDIT
     assert "label: 'Undo'" in EDITOR
     # Completion feedback is silenced (no lingering "Done." text).
-    assert "Agent applied" not in EDITOR + QUICK_EDIT
-    assert "_setAiCommandStatus('Done.', 'done');" not in EDITOR + QUICK_EDIT
+    assert "Agent applied" not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
+    assert "_setAiCommandStatus('Done.', 'done');" not in EDITOR + QUICK_EDIT + CONTROL_COMMANDS
     assert QUICK_EDIT.count("_setAiCommandStatus('', '');") >= 2
 
 
@@ -654,10 +655,10 @@ def test_auto_scopes_generative_edits_to_named_regions():
     assert "const ratioAsk = prompt.match(" in QUICK_EDIT
     assert "await _runQuickControlOp('ai.outpaint', { prompt, ratio: `${ratioAsk[1]}:${ratioAsk[2]}`, size: `${tw}x${th}`, steps: 4 });" in QUICK_EDIT
     # The dedicated server outpaint pipeline (pad + strip inpaint + tone match).
-    assert "const _aiOutpaint = async (prompt, opts = {}) => {" in EDITOR
-    assert "await _aiEditCanvas('/api/image/outpaint', payload, { keepNaturalSize: true });" in EDITOR
-    assert "const { canvas } = await _aiEditCanvas('/api/image/outpaint', payload, { keepNaturalSize: true });" in EDITOR
-    assert "'ai.outpaint': { description:" in EDITOR
+    assert "const _aiOutpaint = async (prompt, opts = {}) => {" in CONTROL_COMMANDS
+    assert "await _aiEditCanvas('/api/image/outpaint', payload, { keepNaturalSize: true });" in CONTROL_COMMANDS
+    assert "const { canvas } = await _aiEditCanvas('/api/image/outpaint', payload, { keepNaturalSize: true });" in CONTROL_COMMANDS
+    assert "'ai.outpaint': { description:" in CONTROL_COMMANDS
 
 
 def test_background_replacement_uses_the_dedicated_server_pipeline():
@@ -665,12 +666,12 @@ def test_background_replacement_uses_the_dedicated_server_pipeline():
     # dedicated replace-background endpoint (server derives the subject mask,
     # repaints the inverse, harmonises + contact shadow, pastes the subject back)
     # instead of a masked generative fill.
-    assert "const _aiReplaceBackground = async (prompt) => {" in EDITOR
-    assert "await _aiEditCanvas('/api/image/replace-background', {" in EDITOR
-    assert "const { canvas } = await _aiEditCanvas('/api/image/replace-background', {" in EDITOR
-    assert "_placeResultLayer(canvas, 'Background replaced')" in EDITOR
-    assert "'ai.replaceBackground': { description:" in EDITOR
-    assert "run: (p) => _aiReplaceBackground((p && p.prompt) || '')" in EDITOR
+    assert "const _aiReplaceBackground = async (prompt) => {" in CONTROL_COMMANDS
+    assert "await _aiEditCanvas('/api/image/replace-background', {" in CONTROL_COMMANDS
+    assert "const { canvas } = await _aiEditCanvas('/api/image/replace-background', {" in CONTROL_COMMANDS
+    assert "_placeResultLayer(canvas, 'Background replaced')" in CONTROL_COMMANDS
+    assert "'ai.replaceBackground': { description:" in CONTROL_COMMANDS
+    assert "run: (p) => _aiReplaceBackground((p && p.prompt) || '')" in CONTROL_COMMANDS
     assert "if (regionOp === 'selection.background') {" in QUICK_EDIT
     assert "await _runQuickControlOp('ai.replaceBackground', { prompt, steps: 4 });" in QUICK_EDIT
 
@@ -678,12 +679,12 @@ def test_background_replacement_uses_the_dedicated_server_pipeline():
 def test_quick_edit_can_ai_fill_the_empty_canvas():
     # "ai fill" / "fill the empty areas" / "complete the canvas" builds a mask
     # from the transparent pixels and inpaints them with the image model.
-    assert "const _aiFillEmpty = async (prompt) => {" in EDITOR
-    assert "const on = data[i + 3] < 16 ? 255 : 0;" in EDITOR
-    assert "'the canvas has no empty areas to fill'" in EDITOR
-    assert "state.wandMask = mask;" in EDITOR
-    assert "await _aiInpaintSelection(prompt || 'continue the surrounding scene" in EDITOR
-    assert "'ai.fillEmpty': { description:" in EDITOR
+    assert "const _aiFillEmpty = async (prompt) => {" in CONTROL_COMMANDS
+    assert "const on = data[i + 3] < 16 ? 255 : 0;" in CONTROL_COMMANDS
+    assert "'the canvas has no empty areas to fill'" in CONTROL_COMMANDS
+    assert "state.wandMask = mask;" in CONTROL_COMMANDS
+    assert "await _aiInpaintSelection(prompt || 'continue the surrounding scene" in CONTROL_COMMANDS
+    assert "'ai.fillEmpty': { description:" in CONTROL_COMMANDS
     assert "label: 'AI fill'" in QUICK_EDIT
     assert "await _runQuickControlOp('ai.fillEmpty'," in QUICK_EDIT
     # An extend/resize prompt ("extend to 16:9 with generative fill") must NOT
@@ -703,10 +704,10 @@ def test_quick_edit_shows_a_real_progress_bar():
     assert "function _setAiProgress(frac, label)" in QUICK_EDIT
     assert "fetch(`/api/image/edit-progress?request_id=${encodeURIComponent(requestId)}`" in QUICK_EDIT
     # The edit request carries the request_id the server keys progress on.
-    assert "const requestId = 'qe-' + Date.now().toString(36)" in EDITOR
-    assert "const body = JSON.stringify({ image, width: flat.width, height: flat.height, request_id: requestId, ...payload });" in EDITOR
-    assert "_startAiProgress(requestId);" in EDITOR
-    assert "_stopAiProgress();" in EDITOR
+    assert "const requestId = 'qe-' + Date.now().toString(36)" in CONTROL_COMMANDS
+    assert "const body = JSON.stringify({ image, width: flat.width, height: flat.height, request_id: requestId, ...payload });" in CONTROL_COMMANDS
+    assert "_startAiProgress(requestId);" in CONTROL_COMMANDS
+    assert "_stopAiProgress();" in CONTROL_COMMANDS
     # Styling exists.
     assert ".ge-ai-command-progress {" in STYLE
     assert ".ge-ai-command-progress-fill {" in STYLE
@@ -724,7 +725,7 @@ def test_generation_503_is_handled_gracefully():
     # (returns 503). Surface a clear message and do not retry immediately.
     assert "if (status === 503) return _GEN_DISABLED_MSG;" in EDITOR
     assert "_GEN_DISABLED_MSG = 'Image generation is switched off on the server at the moment.'" in EDITOR
-    assert "formatError: _generationErrorMessage" in EDITOR
+    assert "formatError: _generationErrorMessage" in CONTROL_COMMANDS
 
 
 def test_sending_a_prompt_returns_focus_to_the_document():
@@ -742,13 +743,13 @@ def test_edit_scope_control_chooses_all_layers_or_the_selected_layer():
     assert 'id="ge-ai-command-scope"' in QUICK_EDIT
     assert '<option value="all">All layers</option>' in QUICK_EDIT
     assert '<option value="layer">This layer</option>' in QUICK_EDIT
-    assert "localStorage.getItem('ge-ai-command-edit-scope')" in EDITOR
+    assert "localStorage.getItem('ge-ai-command-edit-scope')" in CONTROL_COMMANDS
     assert "localStorage.setItem('ge-ai-command-edit-scope', scopeSelect.value);" in QUICK_EDIT
     assert "scopeSelect.hidden = modeSelect.value === 'gen';" in QUICK_EDIT
-    assert "const _aiEditSourceCanvas = () => {" in EDITOR
-    assert "const flat = _aiEditSourceCanvas();" in EDITOR
-    assert "if (scope !== 'layer') return flatten();" in EDITOR
-    assert "out.getContext('2d').drawImage(layer.canvas, off.x, off.y);" in EDITOR
+    assert "const _aiEditSourceCanvas = () => {" in CONTROL_COMMANDS
+    assert "const flat = _aiEditSourceCanvas();" in CONTROL_COMMANDS
+    assert "if (scope !== 'layer') return flatten();" in CONTROL_COMMANDS
+    assert "out.getContext('2d').drawImage(layer.canvas, off.x, off.y);" in CONTROL_COMMANDS
     assert ".ge-ai-command .ge-ai-command-scope" in STYLE
 
 
@@ -759,8 +760,8 @@ def test_cancel_aborts_the_in_flight_image_request():
     # The request lives in galleryEditor.js and reaches the variable through
     # the accessors quick-edit.js returns.
     assert "const _setAiEditAbort = (controller) => { _aiEditAbort = controller; };" in QUICK_EDIT
-    assert "_setAiEditAbort(_ctl);" in EDITOR
-    assert "if (_getAiEditAbort() === _ctl) _setAiEditAbort(null);" in EDITOR
+    assert "_setAiEditAbort(_ctl);" in CONTROL_COMMANDS
+    assert "if (_getAiEditAbort() === _ctl) _setAiEditAbort(null);" in CONTROL_COMMANDS
     cancel = QUICK_EDIT[QUICK_EDIT.index("const cancelJob = (job) => {"):]
     cancel = cancel[:cancel.index("_setAiCommandStatus('', '');")]
     assert "try { _aiEditAbort?.abort(); } catch (_) {}" in cancel

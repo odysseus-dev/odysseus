@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text()
 WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text()
 FILTER_COMMANDS = (ROOT / "static/js/editor/filters/filter-commands.js").read_text()
 EFFECTS = (ROOT / "static/js/editor/filters/effects.js").read_text()
 
@@ -129,7 +130,7 @@ def test_more9_filter_aliases_registered():
         "'brush-crosshatch': 'brush-crosshatch'",
         "crosshatch: 'brush-crosshatch'",
     ):
-        assert line in EDITOR, line
+        assert line in CONTROL_COMMANDS, line
 
 
 def test_more9_renderers_reuse_live_filter_dialog():

@@ -466,6 +466,7 @@ def test_flip_and_rotate_menu_scopes_match_photoshop():
     extra = (ROOT / "static/js/editor/wire-extra-menus.js").read_text(encoding="utf-8")
     topbar = (ROOT / "static/js/editor/build/topbar.js").read_text(encoding="utf-8")
     editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    control_commands = (ROOT / "static/js/editor/control-commands.js").read_text(encoding="utf-8")
     ctxmenu = (ROOT / "static/js/editor/canvas-context-menu.js").read_text(encoding="utf-8")
     # Image menu = whole document (all layers + canvas).
     assert "rotateAllLayers(90)" in wiring
@@ -485,7 +486,7 @@ def test_flip_and_rotate_menu_scopes_match_photoshop():
     # Wrappers + control ops exist.
     assert "function _flipActiveLayer" in editor
     assert "function _rotateActiveLayer" in editor
-    assert "'layer.flip'" in editor and "'layer.rotate'" in editor
+    assert "'layer.flip'" in control_commands and "'layer.rotate'" in control_commands
     # Quick Edit defaults to the active layer but routes whole-image phrasing
     # ("the whole image/canvas/photo") to the document transforms. The hybrid
     # fast path routes these through the control ops so the trace is observable.

@@ -13,6 +13,7 @@ CROP = ROOT / "static/js/editor/perspective-crop.js"
 TOOL = ROOT / "static/js/editor/tools/perspective-crop.js"
 COMMANDS = ROOT / "static/js/editor/perspective-crop-commands.js"
 GE = ROOT / "static/js/galleryEditor.js"
+CONTROL_COMMANDS = ROOT / "static/js/editor/control-commands.js"
 TOPBAR = ROOT / "static/js/editor/build/topbar.js"
 WIRE = ROOT / "static/js/editor/wire-topbar-menus.js"
 CSS = ROOT / "static/css/13-image-editor.css"
@@ -109,13 +110,14 @@ def test_tool_overlay_module():
 
 def test_gallery_editor_wiring():
     src = GE.read_text()
+    control_commands = CONTROL_COMMANDS.read_text()
     commands = COMMANDS.read_text()
     assert "import { createPerspectiveCropTool } from './editor/tools/perspective-crop.js';" in src
     assert "import { perspectiveCropSize as _perspectiveCropSize, perspectiveCropCanvas as _perspectiveCropCanvas }" in commands
     assert "const _perspectiveCropTool = createPerspectiveCropTool(" in src
     assert "async function _applyPerspectiveCrop(corners)" in commands
     assert "_perspectiveCropSize(corners, state.imgWidth, state.imgHeight)" in commands
-    assert "'document.perspectiveCrop':" in src
+    assert "'document.perspectiveCrop':" in control_commands
     assert "openPerspectiveCrop: () => _openPerspectiveCrop()," in src
 
 

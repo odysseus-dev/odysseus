@@ -93,10 +93,11 @@ def test_bucket_tool_is_registered_and_wired():
     assert "['gradient', 'bucket']" in toolbar
 
     editor = (ROOT / "static/js/galleryEditor.js").read_text()
+    control_commands = (ROOT / "static/js/editor/control-commands.js").read_text()
     assert "import { createBucketTool } from './editor/tools/bucket.js';" in editor
     assert "const _bucketTool = createBucketTool({" in editor
     assert "if (state.tool === 'bucket') return _bucketTool.fill(e);" in draw_dispatch
-    assert "'fill.flood':" in editor
+    assert "'fill.flood':" in control_commands
     rasterize = (ROOT / "static/js/editor/rasterize-prompts.js").read_text()
     assert "_pixelPaintTools = new Set(['brush', 'pixel', 'eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn', 'gradient', 'bucket', 'liquify'])" in rasterize
 

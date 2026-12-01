@@ -7,7 +7,7 @@ deterministically to the `layers.setOpacity` op.
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = (ROOT / "static" / "js" / "galleryEditor.js").read_text(encoding="utf-8")
+CONTROL_COMMANDS = (ROOT / "static" / "js" / "editor" / "control-commands.js").read_text(encoding="utf-8")
 QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text(encoding="utf-8")
 SERVER = (ROOT / "routes" / "editor_agent_routes.py").read_text(encoding="utf-8")
 COVERAGE = (ROOT / "docs" / "QUICKEDIT_COVERAGE.md").read_text(encoding="utf-8")
@@ -25,7 +25,7 @@ def test_opacity_routing_precedes_layer_management():
 
 
 def test_setopacity_op_in_both_catalogs():
-    assert "'layers.setOpacity':" in EDITOR
+    assert "'layers.setOpacity':" in CONTROL_COMMANDS
     assert '"layers.setOpacity"' in SERVER
 
 

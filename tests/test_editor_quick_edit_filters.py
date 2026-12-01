@@ -11,7 +11,7 @@ branch in `_executeQuickEditLocal` (editor/quick-edit/quick-edit.js).
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = (ROOT / "static" / "js" / "galleryEditor.js").read_text(encoding="utf-8")
+CONTROL_COMMANDS = (ROOT / "static" / "js" / "editor" / "control-commands.js").read_text(encoding="utf-8")
 QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text(encoding="utf-8")
 COVERAGE = (ROOT / "docs" / "QUICKEDIT_COVERAGE.md").read_text(encoding="utf-8")
 
@@ -38,7 +38,7 @@ def test_specialty_filter_maps_every_id():
         "noise-despeckle",
         "noise-add",
     ):
-        assert f"'{filter_id}'" in EDITOR, filter_id
+        assert f"'{filter_id}'" in CONTROL_COMMANDS, filter_id
 
 
 def test_noise_requires_an_adding_verb():
@@ -55,8 +55,8 @@ def test_filter_branch_guards_against_generative_and_ordering():
 
 
 def test_filters_apply_implements_every_id():
-    apply_idx = EDITOR.index("'filters.apply': {")
-    block = EDITOR[apply_idx:apply_idx + 4000]
+    apply_idx = CONTROL_COMMANDS.index("'filters.apply': {")
+    block = CONTROL_COMMANDS[apply_idx:apply_idx + 4000]
     for filter_id in (
         "unsharp-mask",
         "pixelate-mosaic",

@@ -1,13 +1,9 @@
 import re
 from pathlib import Path
 
-GALLERY = Path(__file__).resolve().parents[1] / "static" / "js" / "galleryEditor.js"
+CONTROL_COMMANDS = Path(__file__).resolve().parents[1] / "static" / "js" / "editor" / "control-commands.js"
 QUICK_EDIT = Path(__file__).resolve().parents[1] / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js"
 DOC = Path(__file__).resolve().parents[1] / "docs" / "QUICKEDIT_COVERAGE.md"
-
-
-def _src():
-    return GALLERY.read_text(encoding="utf-8")
 
 
 def _quick_edit_src():
@@ -55,7 +51,7 @@ def test_mask_block_ordering_after_rasterize_before_layer_management():
 
 
 def test_mask_control_ops_registered():
-    src = _src()
+    src = CONTROL_COMMANDS.read_text(encoding="utf-8")
     assert "'layers.addMaskFromSelection': {" in src
     assert "'layers.removeMask': {" in src
     assert "'layers.applyMask': {" in src

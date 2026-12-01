@@ -13,7 +13,7 @@ CUBE = ROOT / "static/js/editor/fx/cube-lut.js"
 PIXEL = ROOT / "static/js/editor/fx/pixel-pass.js"
 POPUP = ROOT / "static/js/editor/fx/adj-popup.js"
 HELPERS = ROOT / "static/js/editor/layer-helpers.js"
-GE = ROOT / "static/js/galleryEditor.js"
+CONTROL_COMMANDS = ROOT / "static/js/editor/control-commands.js"
 SW = ROOT / "static/sw.js"
 
 SWAP_ROWS = "\n".join([
@@ -128,11 +128,11 @@ def test_adj_popup_loads_and_exports_and_strength():
 
 def test_defaults_ops_and_sw():
     assert "return { preset: 'none', strength: 100 };" in HELPERS.read_text(encoding="utf-8")
-    ge = GE.read_text()
-    assert "import { parseCubeLut as _parseCubeLut, generateCubeLut as _generateCubeLut } from './editor/fx/cube-lut.js';" in ge
-    assert "'colorLookup.loadCube':" in ge
-    assert "'colorLookup.exportCube':" in ge
-    assert "_parseCubeLut(text)" in ge
-    assert "_generateCubeLut({" in ge
+    control_commands = CONTROL_COMMANDS.read_text()
+    assert "import { parseCubeLut as _parseCubeLut, generateCubeLut as _generateCubeLut } from './fx/cube-lut.js';" in control_commands
+    assert "'colorLookup.loadCube':" in control_commands
+    assert "'colorLookup.exportCube':" in control_commands
+    assert "_parseCubeLut(text)" in control_commands
+    assert "_generateCubeLut({" in control_commands
     sw = SW.read_text()
     assert "/static/js/editor/fx/cube-lut.js" in sw

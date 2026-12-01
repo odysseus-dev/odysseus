@@ -713,9 +713,9 @@ def test_quick_edit_queue_clears_working_on_completion(page, success):
 @pytest.mark.parametrize('instruction', [False,True])
 @pytest.mark.parametrize('matching_ratio', [False,True])
 def test_generated_layer_can_keep_pixels_outside_document_bounds(page, bridge, instruction, matching_ratio):
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
-    placement = 'const _placeResultLayer = ' + source.split('const _placeResultLayer = ',1)[1].split('  const _generateImage',1)[0]
-    bridge_line = next(line for line in source.splitlines() if "'layers.placeImage':" in line)
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text()
+    placement = 'const _placeResultLayer = ' + control_commands.split('const _placeResultLayer = ',1)[1].split('  const _generateImage',1)[0]
+    bridge_line = next(line for line in control_commands.splitlines() if "'layers.placeImage':" in line)
     result = page.evaluate("""async ({placement,bridgeLine,bridge,instruction,matchingRatio}) => {
       const {imageResultGeometry} = await import('/static/js/editor/image-result-geometry.js');
       const state = {imgWidth:matchingRatio ? 1280 : 40,imgHeight:matchingRatio ? 720 : 40,layers:[],layerOffsets:new Map()};
@@ -745,8 +745,8 @@ def test_generated_layer_can_keep_pixels_outside_document_bounds(page, bridge, i
 
 
 def test_whole_image_edit_does_not_clip_native_result_to_select_all(page):
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
-    operation = 'const _aiInpaintSelection = ' + source.split('const _aiInpaintSelection = ',1)[1].split('  // Replace the background/scene',1)[0]
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text()
+    operation = 'const _aiInpaintSelection = ' + control_commands.split('const _aiInpaintSelection = ',1)[1].split('  // Replace the background/scene',1)[0]
     result = page.evaluate("""async operation => {
       const mask = document.createElement('canvas'); mask.width=40;mask.height=40;
       const canvas = document.createElement('canvas'); canvas.width=80;canvas.height=20;

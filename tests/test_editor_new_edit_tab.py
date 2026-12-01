@@ -2,6 +2,7 @@ import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text(encoding="utf-8")
 DOCUMENT_TABS = (ROOT / "static/js/editor/document-tabs.js").read_text(encoding="utf-8")
 GALLERY = (ROOT / "static/js/gallery.js").read_text(encoding="utf-8")
 
@@ -25,10 +26,11 @@ def test_closing_the_new_tab_keeps_the_other_documents_alive():
     assert "if (_openDocuments.length <= 1) return false;" in DOCUMENT_TABS
     # The switch must not re-add the closed id or copy its pixels over the
     # surviving document.
-    assert "let _suppressDocSync = false;" in EDITOR
-    assert "if (_suppressDocSync || !state.editorOpen) return null;" in EDITOR
+    assert "let _suppressDocSync = false;" in CONTROL_COMMANDS
+    assert "if (_suppressDocSync || !state.editorOpen) return null;" in CONTROL_COMMANDS
     assert "_setSuppressDocSync(true);" in DOCUMENT_TABS
     assert ".finally(() => { _setSuppressDocSync(false); });" in DOCUMENT_TABS
-    assert "_setSuppressDocSync: (suppress) => { _suppressDocSync = suppress; }," in EDITOR
+    assert "setSuppressDocSync: (suppress) => { _suppressDocSync = suppress; }," in CONTROL_COMMANDS
+    assert "_setSuppressDocSync: _controlCommands.setSuppressDocSync," in EDITOR
     # The primary Edit-tab close tries the single-document close first.
     assert "if (window.geEditorCloseActiveDocument?.()) return;" in GALLERY

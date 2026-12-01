@@ -18,6 +18,7 @@ WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
 EXTRA = (ROOT / "static/js/editor/wire-extra-menus.js").read_text()
 VIEW = (ROOT / "static/js/editor/wire-view-menu.js").read_text()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text()
 FILTER_COMMANDS = (ROOT / "static/js/editor/filters/filter-commands.js").read_text()
 EFFECTS = (ROOT / "static/js/editor/filters/effects.js").read_text()
 RETOUCH = (ROOT / "static/js/editor/retouch.js").read_text()
@@ -93,13 +94,13 @@ def test_custom_filter_reuses_convolve_kernel():
 
 
 def test_blur_and_custom_filter_aliases_registered():
-    assert "'box-blur': 'blur-box'" in EDITOR
-    assert "'surface-blur': 'blur-surface'" in EDITOR
-    assert "custom: 'other-custom'" in EDITOR
+    assert "'box-blur': 'blur-box'" in CONTROL_COMMANDS
+    assert "'surface-blur': 'blur-surface'" in CONTROL_COMMANDS
+    assert "custom: 'other-custom'" in CONTROL_COMMANDS
 
 
 def test_vector_mask_reuses_existing_mask_op():
-    assert "'layers.addMaskFromSelection': {" in EDITOR
+    assert "'layers.addMaskFromSelection': {" in CONTROL_COMMANDS
 
 
 # ── Sixth batch: Filter > Other > Maximum / Minimum, Filter > Noise >
@@ -151,11 +152,11 @@ def test_gallery_imports_new_renderers():
 
 
 def test_new_filter_aliases_registered():
-    assert "maximum: 'other-maximum'" in EDITOR
-    assert "minimum: 'other-minimum'" in EDITOR
-    assert "median: 'noise-median'" in EDITOR
-    assert "'polar-coordinates': 'distort-polar'" in EDITOR
-    assert "'difference-clouds': 'render-difference-clouds'" in EDITOR
+    assert "maximum: 'other-maximum'" in CONTROL_COMMANDS
+    assert "minimum: 'other-minimum'" in CONTROL_COMMANDS
+    assert "median: 'noise-median'" in CONTROL_COMMANDS
+    assert "'polar-coordinates': 'distort-polar'" in CONTROL_COMMANDS
+    assert "'difference-clouds': 'render-difference-clouds'" in CONTROL_COMMANDS
 
 
 def test_new_renderers_are_deterministic_and_self_contained():

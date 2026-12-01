@@ -5,6 +5,7 @@ EFFECTS = ROOT / "static/js/editor/filters/effects.js"
 TOPBAR = ROOT / "static/js/editor/build/topbar.js"
 WIRE = ROOT / "static/js/editor/wire-topbar-menus.js"
 GALLERY = ROOT / "static/js/galleryEditor.js"
+CONTROL_COMMANDS = ROOT / "static/js/editor/control-commands.js"
 FILTER_COMMANDS = ROOT / "static/js/editor/filters/filter-commands.js"
 SW = ROOT / "static/sw.js"
 
@@ -43,7 +44,7 @@ def test_effects_module_exports_renderers():
 
 
 def test_gallery_imports_effects_renderers():
-    assert "from './editor/filters/effects.js';" in read(GALLERY)
+    assert "from './filters/effects.js';" in read(CONTROL_COMMANDS)
     src = read(FILTER_COMMANDS)
     for alias in (
         "_addNoise", "_despeckle", "_pixelate", "_crystallize", "_emboss",

@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 
 GALLERY = Path(__file__).resolve().parents[1] / "static" / "js" / "galleryEditor.js"
+CONTROL_COMMANDS = GALLERY.parent / "editor" / "control-commands.js"
 QUICK_EDIT = Path(__file__).resolve().parents[1] / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js"
 DOC = Path(__file__).resolve().parents[1] / "docs" / "QUICKEDIT_COVERAGE.md"
 
@@ -49,9 +50,10 @@ def test_free_transform_ordering_before_rasterize():
 
 def test_transform_control_ops_registered():
     src = _src()
-    assert "'transform.start': { description: 'Begin a transform.'" in src
-    assert "'transform.apply': { description: 'Commit the active transform.'" in src
-    assert "'transform.cancel': { description: 'Cancel the active transform.'" in src
+    control_commands = CONTROL_COMMANDS.read_text(encoding="utf-8")
+    assert "'transform.start': { description: 'Begin a transform.'" in control_commands
+    assert "'transform.apply': { description: 'Commit the active transform.'" in control_commands
+    assert "'transform.cancel': { description: 'Cancel the active transform.'" in control_commands
     # _startSelectionTransform is the selection-content transform (from the session)
     assert "_startSelectionTransform" in src
 

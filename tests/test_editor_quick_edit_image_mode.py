@@ -2,6 +2,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 JS = (ROOT / "static" / "js" / "galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static" / "js" / "editor" / "control-commands.js").read_text()
 QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text()
 ROUTES = (ROOT / "routes" / "gallery" / "gallery_routes.py").read_text()
 
@@ -9,7 +10,7 @@ ROUTES = (ROOT / "routes" / "gallery" / "gallery_routes.py").read_text()
 def test_client_gen_mode_generates():
     assert "if (mode === 'gen')" in QUICK_EDIT
     assert "_runQuickControlOp('ai.generateImage'" in QUICK_EDIT
-    assert "Generating an image…" in JS
+    assert "Generating an image…" in CONTROL_COMMANDS
     assert "Generated an image." in QUICK_EDIT
     assert "Could not generate an image:" in QUICK_EDIT
 
@@ -43,7 +44,7 @@ def test_generate_route_forwards_the_picked_model():
     assert 'model_choice = str((body or {}).get("model") or "").strip()' in route
     assert 'payload["model"] = model_choice' in route
     assert "content = _json.dumps(payload)" in route
-    operation = JS.split("'ai.generateImage':", 1)[1].split("\n", 1)[0]
+    operation = CONTROL_COMMANDS.split("'ai.generateImage':", 1)[1].split("\n", 1)[0]
     generation = (ROOT / 'static/js/editor/image-generation.js').read_text()
     assert '_generateImage(p || {})' in operation
     assert "_use_image_settings: true" in generation

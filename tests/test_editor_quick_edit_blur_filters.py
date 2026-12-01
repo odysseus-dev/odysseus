@@ -9,7 +9,7 @@ the deterministic routing to the Filter-menu blur actions.
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = (ROOT / "static" / "js" / "galleryEditor.js").read_text(encoding="utf-8")
+CONTROL_COMMANDS = (ROOT / "static" / "js" / "editor" / "control-commands.js").read_text(encoding="utf-8")
 QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text(encoding="utf-8")
 TOPBAR = (ROOT / "static" / "js" / "editor" / "build" / "topbar.js").read_text(encoding="utf-8")
 MENUS = (ROOT / "static" / "js" / "editor" / "wire-topbar-menus.js").read_text(encoding="utf-8")
@@ -37,8 +37,8 @@ def test_blur_variants_precede_the_generic_gaussian_blur():
 
 
 def test_filter_alias_map_resolves_the_blur_variant_ids():
-    assert "'motion-blur': 'blur-motion'" in EDITOR
-    assert "'zoom-blur': 'blur-zoom'" in EDITOR
+    assert "'motion-blur': 'blur-motion'" in CONTROL_COMMANDS
+    assert "'zoom-blur': 'blur-zoom'" in CONTROL_COMMANDS
 
 
 def test_filter_menu_has_the_blur_variant_actions():

@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text()
 WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text()
 FILTER_COMMANDS = (ROOT / "static/js/editor/filters/filter-commands.js").read_text()
 EFFECTS = (ROOT / "static/js/editor/filters/effects.js").read_text()
 
@@ -112,14 +113,14 @@ def test_more8_gallery_imports_new_renderers():
 
 
 def test_more8_filter_aliases_registered():
-    assert "'sharpen-more': 'sharpen-more'" in EDITOR
-    assert "'poster-edges': 'artistic-poster-edges'" in EDITOR
-    assert "posteredges: 'artistic-poster-edges'" in EDITOR
-    assert "cutout: 'artistic-cutout'" in EDITOR
-    assert "'ink-outlines': 'brush-ink-outlines'" in EDITOR
-    assert "inkoutlines: 'brush-ink-outlines'" in EDITOR
-    assert "'stained-glass': 'texture-stained-glass'" in EDITOR
-    assert "stainedglass: 'texture-stained-glass'" in EDITOR
+    assert "'sharpen-more': 'sharpen-more'" in CONTROL_COMMANDS
+    assert "'poster-edges': 'artistic-poster-edges'" in CONTROL_COMMANDS
+    assert "posteredges: 'artistic-poster-edges'" in CONTROL_COMMANDS
+    assert "cutout: 'artistic-cutout'" in CONTROL_COMMANDS
+    assert "'ink-outlines': 'brush-ink-outlines'" in CONTROL_COMMANDS
+    assert "inkoutlines: 'brush-ink-outlines'" in CONTROL_COMMANDS
+    assert "'stained-glass': 'texture-stained-glass'" in CONTROL_COMMANDS
+    assert "stainedglass: 'texture-stained-glass'" in CONTROL_COMMANDS
 
 
 def test_more8_renderers_reuse_live_filter_dialog():

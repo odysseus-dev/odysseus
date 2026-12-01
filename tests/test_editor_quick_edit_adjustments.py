@@ -2,7 +2,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = ROOT / "static/js/galleryEditor.js"
+CONTROL_COMMANDS = ROOT / "static/js/editor/control-commands.js"
 QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 PIXEL_PASS = ROOT / "static/js/editor/fx/pixel-pass.js"
 
@@ -21,9 +21,9 @@ def test_auto_tone_levels_colour_use_the_autotone_op():
     assert r"\bauto[-\s]?tone\b|\bauto[-\s]?levels?\b|\bauto[-\s]?colou?rs?\b" in src
     assert "await _runQuickControlOp('photo.autoTone', {});" in src
     # The op is registered in the editor control registry.
-    editor = EDITOR.read_text(encoding="utf-8")
-    assert "'photo.autoTone':" in editor
-    assert "auto tone/colour" in editor
+    control_commands = CONTROL_COMMANDS.read_text(encoding="utf-8")
+    assert "'photo.autoTone':" in control_commands
+    assert "auto tone/colour" in control_commands
 
 
 def test_auto_contrast_uses_the_levels_endpoint_stretch():

@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static" / "js" / "galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static" / "js" / "editor" / "control-commands.js").read_text()
 QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text()
 ROUTES = (ROOT / "routes" / "gallery" / "gallery_routes.py").read_text()
 
@@ -20,7 +21,7 @@ def test_offline_message_mapping():
     assert "if (network || timedOut || unreachable || status === 0) return _GEN_OFFLINE_MSG;" in EDITOR
     assert "const unreachable = /unreachable|offline|timed out|timeout|connection|connect |refused|no route|network|failed to fetch/.test(low);" in EDITOR
     # client never hangs forever
-    assert "_generationErrorMessage({ status: lastStatus" in EDITOR
+    assert "_generationErrorMessage({ status: lastStatus" in CONTROL_COMMANDS
     # server side: unreachable endpoints are a 502 (gateway), not a 503
     assert "Image server unreachable" in ROUTES
     assert 'raise HTTPException(504, f"Image server timed out' in ROUTES
@@ -47,6 +48,6 @@ def test_quick_edit_shows_the_generation_message_verbatim():
     assert "_setAiCommandStatus(_isGenOfflineMsg(msg) ? msg : `Could not generate an image: ${msg}`, 'error');" in QUICK_EDIT
     # The extracted generation action keeps the shared failure classifier.
     generation = (ROOT / 'static/js/editor/image-generation.js').read_text()
-    assert "formatError: _generationErrorMessage" in EDITOR
+    assert "formatError: _generationErrorMessage" in CONTROL_COMMANDS
     assert "formatError({ network: true" in generation
     assert "formatError({ status: response.status" in generation

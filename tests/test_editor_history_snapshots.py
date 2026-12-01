@@ -38,14 +38,14 @@ def test_history_panel_receives_the_snapshot_callbacks():
 
 
 def test_control_ops_expose_snapshots():
-    ge = _read("static/js/galleryEditor.js")
-    assert "'history.snapshot': { description: 'Create a named snapshot {label}" in ge
-    assert "'history.snapshots': { description: 'List the named snapshots" in ge
-    assert "'history.restoreSnapshot': { description: 'Restore a named snapshot {id}." in ge
-    assert "'history.deleteSnapshot': { description: 'Delete a named snapshot {id}." in ge
-    assert "run: (p = {}) => _takeHistorySnapshot(p && p.label)" in ge
-    assert "return _restoreHistorySnapshot(p.id);" in ge
-    assert "return _deleteHistorySnapshot(p.id);" in ge
+    control_commands = _read("static/js/editor/control-commands.js")
+    assert "'history.snapshot': { description: 'Create a named snapshot {label}" in control_commands
+    assert "'history.snapshots': { description: 'List the named snapshots" in control_commands
+    assert "'history.restoreSnapshot': { description: 'Restore a named snapshot {id}." in control_commands
+    assert "'history.deleteSnapshot': { description: 'Delete a named snapshot {id}." in control_commands
+    assert "run: (p = {}) => _takeHistorySnapshot(p && p.label)" in control_commands
+    assert "return _restoreHistorySnapshot(p.id);" in control_commands
+    assert "return _deleteHistorySnapshot(p.id);" in control_commands
 
 
 def test_history_panel_renders_a_snapshots_section():

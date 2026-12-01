@@ -69,6 +69,7 @@ def test_patch_tool_tracks_a_drag_offset_and_applies_on_release():
 
 def test_galleryeditor_wires_the_patch_tool_and_ops():
     editor = _read("static/js", "galleryEditor.js")
+    control_commands = _read("static/js", "editor/control-commands.js")
     commands = _read("static/js/editor", "patch-commands.js")
     dispatch = _read("static/js/editor", "draw-dispatch.js")
 
@@ -84,8 +85,8 @@ def test_galleryeditor_wires_the_patch_tool_and_ops():
     assert "if (state.tool === 'patch') return _patchTool.drag(e);" in dispatch
     assert "if (state.tool === 'patch') return _patchTool.end(e);" in dispatch
     # Control ops.
-    assert "'patch.apply': {" in editor
-    assert "'edit.contentAwareMove': {" in editor
+    assert "'patch.apply': {" in control_commands
+    assert "'edit.contentAwareMove': {" in control_commands
 
 
 def test_patch_is_exposed_in_the_toolbar_and_edit_menu():
