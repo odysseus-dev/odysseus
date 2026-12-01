@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTROLS = (ROOT / "static/js/editor/build/controls.js").read_text(encoding="utf-8")
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
 WIRE_TOOLBAR = (ROOT / "static/js/editor/wire-toolbar.js").read_text(encoding="utf-8")
+HISTORY = (ROOT / "static/js/editor/history.js").read_text(encoding="utf-8")
 CSS = (ROOT / "static/css/13-image-editor.css").read_text(encoding="utf-8")
 STATE = (ROOT / "static/js/editor/state.js").read_text(encoding="utf-8")
 PIPE = (ROOT / "static/js/editor/stroke-pipeline.js").read_text(encoding="utf-8")
@@ -96,7 +97,7 @@ def test_pen_tool_paints_its_overlay_without_recompositing():
     # A pen close only changes the selection, so it must not re-read every
     # layer's pixels for the undo snapshot.
     assert "saveState('Pen selection', { selectionOnly: true });" in PEN
-    assert "const reuse = options.selectionOnly ? state.undoStack.at(-1) : null;" in EDITOR
+    assert "const reuse = options.selectionOnly ? state.undoStack.at(-1) : null;" in HISTORY
     # The preview shows handles only for the anchor being shaped.
     assert "const shaped = dragging ? points.length - 1 : -1;" in PEN
 

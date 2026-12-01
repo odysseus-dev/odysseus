@@ -114,9 +114,9 @@ def test_precision_controls_are_wired_and_cached_offline():
 
 
 def test_history_snapshots_include_and_restore_guides():
-    editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
-    assert "vertical: [...(state.guides?.vertical || [])]" in editor
-    assert "vertical: [...(snap.guides?.vertical || [])]" in editor
+    history = (ROOT / "static/js/editor/history.js").read_text(encoding="utf-8")
+    assert "vertical: [...(state.guides?.vertical || [])]" in history
+    assert "vertical: [...(snap.guides?.vertical || [])]" in history
     assert "saveState?.('Add guide')" in (
         ROOT / "static/js/editor/precision-guides.js"
     ).read_text(encoding="utf-8")

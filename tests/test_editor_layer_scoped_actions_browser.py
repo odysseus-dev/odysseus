@@ -390,7 +390,7 @@ def test_retouch_invalidates_adjustment_preview_and_stops_before_undo(page, tool
 
 
 def test_undo_finishes_active_stroke_before_restoring_history():
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
+    source = (ROOT / 'static/js/editor/history.js').read_text()
     undo = source.split('function undo() {', 1)[1].split('function redo()', 1)[0]
     assert undo.index('if (state.drawing) _strokeTool.tryEnd();') < undo.index('state.undoStack.pop()')
 
@@ -915,7 +915,7 @@ def test_new_project_create_initializes_canvas(page, fail_once):
 
 
 def test_undo_clears_rembg_live_layer_and_edge_tuner_cannot_corrupt(page):
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
+    source = (ROOT / 'static/js/editor/history.js').read_text()
     restore_fn = source.split('function _restoreState(snap) {', 1)[1].split('function undo() {', 1)[0]
     assert 'state.rembgLiveLayer = null;' in restore_fn
     assert 'state.rembgLiveSnap = null;' in restore_fn

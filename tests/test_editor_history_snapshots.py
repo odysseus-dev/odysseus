@@ -14,27 +14,27 @@ def test_state_declares_a_history_snapshots_list():
     assert "historySnapshots: []," in state
 
 
-def test_gallery_editor_defines_take_restore_delete_and_list_snapshot_helpers():
-    ge = _read("static/js/galleryEditor.js")
-    assert "let _historySnapshotSeq = 0;" in ge
-    assert "function _takeHistorySnapshot(label) {" in ge
-    assert "function _restoreHistorySnapshot(id) {" in ge
-    assert "function _deleteHistorySnapshot(id) {" in ge
-    assert "function _listHistorySnapshots() {" in ge
+def test_history_defines_take_restore_delete_and_list_snapshot_helpers():
+    history = _read("static/js/editor/history.js")
+    assert "let _historySnapshotSeq = 0;" in history
+    assert "function _takeHistorySnapshot(label) {" in history
+    assert "function _restoreHistorySnapshot(id) {" in history
+    assert "function _deleteHistorySnapshot(id) {" in history
+    assert "function _listHistorySnapshots() {" in history
     # Independent labelled snapshots, capped, keyed with a stable id.
-    assert "snap._snapshotId = 'snap-' + (++_historySnapshotSeq);" in ge
-    assert "while (state.historySnapshots.length > 20) state.historySnapshots.shift();" in ge
+    assert "snap._snapshotId = 'snap-' + (++_historySnapshotSeq);" in history
+    assert "while (state.historySnapshots.length > 20) state.historySnapshots.shift();" in history
     # Restore pushes the pre-restore state so it is itself undoable, then
     # restores the snapshot through the existing state restorer.
-    assert "cur._label = 'Before snapshot: ' + (snap._label || 'Snapshot');" in ge
-    assert "_restoreState(snap);" in ge
-    assert "if (!snap) throw new Error('snapshot not found');" in ge
+    assert "cur._label = 'Before snapshot: ' + (snap._label || 'Snapshot');" in history
+    assert "_restoreState(snap);" in history
+    assert "if (!snap) throw new Error('snapshot not found');" in history
 
 
 def test_history_panel_receives_the_snapshot_callbacks():
-    ge = _read("static/js/galleryEditor.js")
+    history = _read("static/js/editor/history.js")
     for dep in ("takeSnapshot:", "restoreSnapshot:", "deleteSnapshot:", "listSnapshots:"):
-        assert dep in ge, dep
+        assert dep in history, dep
 
 
 def test_control_ops_expose_snapshots():

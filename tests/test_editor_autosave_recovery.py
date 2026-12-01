@@ -8,6 +8,10 @@ def _editor():
     return (ROOT / "static/js/galleryEditor.js").read_text()
 
 
+def _history():
+    return (ROOT / "static/js/editor/history.js").read_text()
+
+
 def _persistence():
     return (ROOT / "static/js/editor/draft-persistence.js").read_text()
 
@@ -17,9 +21,9 @@ def _slice(source, start, end):
 
 
 def test_every_edit_schedules_a_debounced_autosave():
-    source = _editor()
+    source = _history()
     # state mutations funnel through _saveState, which schedules a persist.
-    save_state = _slice(source, "function _saveState", "function closeEditor")
+    save_state = _slice(source, "function _saveState", "function _restoreState")
     assert "_schedulePersist()" in save_state
 
     persistence = _persistence()
