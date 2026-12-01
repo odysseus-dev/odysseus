@@ -9,6 +9,7 @@ from tests.helpers.stylesheets import app_css
 ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text(encoding="utf-8")
 GALLERY = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+DOCUMENT_TABS = (ROOT / "static/js/editor/document-tabs.js").read_text(encoding="utf-8")
 STYLE = app_css()
 
 
@@ -100,10 +101,10 @@ def test_multi_document_tabs_render_in_the_gallery_tab_bar():
     # with the active one as the primary #gallery-editor-tab and a "+" spawner.
     gallery_js = (ROOT / "static/js/gallery.js").read_text(encoding="utf-8")
     assert 'id="gallery-editor-tabs-extra"' in gallery_js
-    assert "window.geEditorDocTabs = _renderEditorDocTabs" in GALLERY
-    assert "const _renderEditorDocTabs = () => {" in GALLERY
-    assert "window.geEditorControl?.invoke('document.switch', { id: doc.id })" in GALLERY
-    assert "window.geEditorControl?.invoke('document.create', { width: size.w, height: size.h, name: 'Untitled' });" in GALLERY
-    assert "gallery-tab gallery-tab-new" in GALLERY
+    assert "window.geEditorDocTabs = _renderEditorDocTabs" in DOCUMENT_TABS
+    assert "const _renderEditorDocTabs = () => {" in DOCUMENT_TABS
+    assert "window.geEditorControl?.invoke('document.switch', { id: doc.id })" in DOCUMENT_TABS
+    assert "window.geEditorControl?.invoke('document.create', { width: size.w, height: size.h, name: 'Untitled' });" in DOCUMENT_TABS
+    assert "gallery-tab gallery-tab-new" in DOCUMENT_TABS
     assert ".gallery-editor-tabs-extra { display: contents; }" in STYLE
     assert "window.geEditorDocTabs?.();" in GALLERY

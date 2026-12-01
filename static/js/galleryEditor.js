@@ -67,7 +67,6 @@ import { createCanvasSizePrompt } from './editor/canvas-size-prompt.js';
 import { createCookbookPrompts } from './editor/cookbook-prompts.js';
 import { createExportCommands } from './editor/export-commands.js';
 import { mountEditorLoading as _mountEditorLoading, unmountEditorLoading as _unmountEditorLoading } from './editor/loading-shell.js';
-import { startEditorBridge as _startEditorBridge } from './editor/editor-bridge.js';
 import { state } from './editor/state.js';
 import { createDraftPersistence } from './editor/draft-persistence.js';
 import { createPixelClipboard } from './editor/pixel-clipboard.js';
@@ -94,6 +93,8 @@ import { createToolClearIndicators } from './editor/tool-clear-indicators.js';
 import { createRasterizePrompts } from './editor/rasterize-prompts.js';
 import { createRetainedEffects } from './editor/retained-effects.js';
 import { createZoom } from './editor/zoom.js';
+import { wireDocumentTabs } from './editor/document-tabs.js';
+import { startAgentSession } from './editor/agent-session.js';
 import { createQuickMask } from './editor/quick-mask.js';
 import { positionInpaintPanel as _positionInpaintPanel, wireInpaintPopoverWindow as _wireInpaintPopoverWindow } from './editor/inpaint-popover.js';
 import { createDraftRestore } from './editor/draft-restore.js';
@@ -239,7 +240,6 @@ import { wireKeyboardShortcuts } from './editor/keyboard-shortcuts.js';
 import { createEditorControl as _createEditorControl } from './editor/editor-control.js';
 import { installControlKit as _installControlKit, initControlKit as _initControlKit } from './editor/control-kit.js';
 import { createNaturalLanguageEditor as _createNaturalLanguageEditor } from './editor/nl-edit.js';
-import { createEditorAgent as _createEditorAgent } from './editor/editor-agent.js';
 import { alphaBounds as _maskAlphaBounds, featherMaskCanvas as _featherMaskCanvas, bakeMaskIntoLayer as _bakeMaskIntoLayer } from './editor/mask-ops.js';
 import { analyzeAutoTone as _analyzeAutoTone, applyAutoTone as _applyAutoTone, skinMaskFromData as _skinMaskFromData, frequencySeparationSmooth as _frequencySeparationSmooth, blemishRemoval as _blemishRemoval, teethWhitening as _teethWhitening, featureExclusionMask as _featureExclusionMask, dilateAlpha as _dilateAlpha, subtractMask as _subtractMask, guidedClarity as _guidedClarity } from './editor/retouch.js';
 import { wireClipboardAndDrop } from './editor/clipboard-and-drop.js';
@@ -4924,147 +4924,18 @@ function _buildEditor(container) {
     },
   };
   _controlState.installEditorControl();
-  // ── Multi-document tabs, rendered in the GALLERY tab bar ──────────────────
-  // The active document is the primary #gallery-editor-tab; every other open
-  // document renders as an extra "Edit: <name>" tab beside it (plus a "+" to
-  // spawn a new one). Switching/closing drives the document.* control ops.
-  const _renderEditorDocTabs = () => {
-    try {
-      if (!state.editorOpen) return;
-      _syncActiveDocument();
-      const activeId = state.documentId;
-      const activeDoc = _openDocuments.find((d) => d.id === activeId);
-      const primary = document.getElementById('gallery-editor-tab');
-      if (primary) {
-        const lbl = primary.querySelector('.gallery-tab-label');
-        const nm = (activeDoc && activeDoc.name) || state.draftName || 'Untitled';
-        if (lbl) lbl.textContent = 'Edit: ' + (nm.length > 24 ? nm.slice(0, 22) + '…' : nm);
-        primary.dataset.docId = activeId || '';
-      }
-      const extra = document.getElementById('gallery-editor-tabs-extra');
-      if (!extra) return;
-      extra.innerHTML = '';
-      const makeTab = (doc) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'gallery-tab';
-        b.dataset.tab = 'editor';
-        b.dataset.docId = doc.id;
-        b.innerHTML = '<span class="gallery-tab-label"></span><span class="gallery-tab-close" title="Close tab" aria-label="Close tab">×</span>';
-        b.querySelector('.gallery-tab-label').textContent = 'Edit: ' + (String(doc.name || 'Untitled').slice(0, 24));
-        b.addEventListener('click', (e) => {
-          if (e.target.closest('.gallery-tab-close')) return;
-          window.geEditorControl?.invoke('document.switch', { id: doc.id });
-        });
-        b.querySelector('.gallery-tab-close').addEventListener('click', (e) => {
-          e.stopPropagation();
-          _closeEditorDoc(doc.id);
-        });
-        return b;
-      };
-      for (const d of _openDocuments) {
-        if (d.id === activeId) continue;
-        extra.appendChild(makeTab(d));
-      }
-      const plus = document.createElement('button');
-      plus.type = 'button';
-      plus.className = 'gallery-tab gallery-tab-new';
-      plus.title = 'New edit tab';
-      plus.setAttribute('aria-label', 'New edit tab');
-      plus.textContent = '+';
-      // Ask for the canvas size with the same dialog as File ▸ New Image, so a
-      // new tab never silently replaces the current document's resolution.
-      plus.addEventListener('click', async () => {
-        const size = await _promptCanvasSize({
-          title: 'New edit',
-          okLabel: 'Create',
-          initialW: 1920,
-          initialH: 1080,
-          showUnits: true,
-          showPresets: true,
-        });
-        if (!size || !(size.w > 0) || !(size.h > 0)) return;
-        window.geEditorControl?.invoke('document.create', { width: size.w, height: size.h, name: 'Untitled' });
-      });
-      extra.appendChild(plus);
-    } catch (_) {}
-  };
-  const _closeEditorDoc = (id) => {
-    try {
-      const idx = _openDocuments.findIndex((d) => d.id === id);
-      if (idx < 0) return;
-      _openDocuments.splice(idx, 1);
-      if (!_openDocuments.length) {
-        window.__galleryAllowCloseEditor = true;
-        try { window.geGalleryCloseEditor?.(); } catch (_) {}
-        window.__galleryAllowCloseEditor = false;
-        return;
-      }
-      if (state.documentId === id) {
-        const next = _openDocuments[Math.max(0, idx - 1)];
-        if (next) {
-          state.documentId = next.id;
-          _suppressDocSync = true;
-          Promise.resolve(window.geEditorControl?.invoke('document.switch', { id: next.id }))
-            .finally(() => { _suppressDocSync = false; });
-        }
-      } else {
-        _renderEditorDocTabs();
-      }
-    } catch (_) {}
-  };
-  if (typeof window !== 'undefined') {
-    window.geEditorDocTabs = _renderEditorDocTabs;
-    // The primary Edit tab's × first tries to close just the active document
-    // when several are open; the gallery keeps its close-the-editor behaviour
-    // for the last one.
-    window.geEditorCloseActiveDocument = () => {
-      if (_openDocuments.length <= 1) return false;
-      _closeEditorDoc(state.documentId);
-      return true;
-    };
-    if (window.geEditorControl && !window.geEditorControl.__docTabsPatched) {
-      const _origInvoke = window.geEditorControl.invoke.bind(window.geEditorControl);
-      window.geEditorControl.invoke = async (op, params) => {
-        const r = await _origInvoke(op, params);
-        if (typeof op === 'string' && op.indexOf('document.') === 0) { try { _renderEditorDocTabs(); } catch (_) {} }
-        return r;
-      };
-      window.geEditorControl.__docTabsPatched = true;
-    }
-  }
-  // Subscribe to the agent command bridge so in-app agents can drive this open
-  // editor (GET bridge/events -> run op -> POST bridge/result).
-  if (typeof window !== 'undefined') {
-    try { window.__geEditorBridge && window.__geEditorBridge.stop(); } catch (_) {}
-    const agentBridgeSession = window.geEditorBridgeSession || String(state.editorSessionToken || 'default');
-    try {
-      // Scoped photo_editor agent path: the Quick Edit popup posts
-      // {prompt,session,state,screenshot} to the HARNESS endpoint; its
-      // run_editor_command / ai_edit_image / generate_image tools execute here
-      // through the bridge below, streaming each step back into the popup.
-      window.geEditorAgent = _createEditorAgent({
-        control: window.geEditorControl,
-        endpoint: window.geEditorAgentEndpoint || '/api/editor/agent',
-        getSession: () => agentBridgeSession,
-        getModel: () => _getSelectedQuickEditModel(),
-        getGenerationModel: () => {
-          const value = document.getElementById('ge-ai-model')?.value || '';
-          return value.includes('::') ? value.slice(value.indexOf('::') + 2) : '';
-        },
-        getAgentModel: () => _getSelectedQuickEditAgentModel(),
-      });
-    } catch (e) { console.error('[ge-editor] agent init failed', e); }
-    try {
-      window.__geEditorBridge = _startEditorBridge({
-        control: window.geEditorControl,
-        session: agentBridgeSession,
-        onCommand: (payload, cmd) => {
-          try { window.geEditorAgent && window.geEditorAgent.reportStep(payload, cmd); } catch (_) {}
-        },
-      });
-    } catch (e) { console.error('[ge-editor] bridge init failed', e); }
-  }
+  // Document tabs live in editor/document-tabs.js.
+  wireDocumentTabs({
+    _openDocuments,
+    _promptCanvasSize,
+    _syncActiveDocument,
+    _setSuppressDocSync: (suppress) => { _suppressDocSync = suppress; },
+  });
+  // The agent and its command bridge live in editor/agent-session.js.
+  startAgentSession({
+    _getSelectedQuickEditModel,
+    _getSelectedQuickEditAgentModel,
+  });
   container.setAttribute('tabindex', '0');
 
   // Paste + drag-and-drop image import — full implementation in

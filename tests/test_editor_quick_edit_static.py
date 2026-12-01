@@ -4,6 +4,7 @@ from tests.helpers.stylesheets import app_css
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+AGENT_SESSION = (ROOT / "static/js/editor/agent-session.js").read_text(encoding="utf-8")
 QUICK_EDIT = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text(encoding="utf-8")
 CANVAS_ANALYSIS = (ROOT / "static/js/editor/canvas-analysis.js").read_text(encoding="utf-8")
 CONTROL_OPS = (ROOT / "static/js/editor/quick-edit/control-ops.js").read_text(encoding="utf-8")
@@ -374,7 +375,7 @@ def test_quick_edit_has_a_model_picker():
     assert "aiBtn.addEventListener('click', () => _aiSettings?.open());" in EDITOR
     # The agent request carries the selected model.
     assert "function _getSelectedQuickEditModel()" in QUICK_EDIT
-    assert "getModel: () => _getSelectedQuickEditModel()," in EDITOR
+    assert "getModel: () => _getSelectedQuickEditModel()," in AGENT_SESSION
     # Populated from the provider list and persisted per user.
     assert "aiCommandSelect.innerHTML = '<option value=\"\">Same as generation</option>';" in models
     assert "localStorage.setItem('ge-ai-command-model'" not in models
@@ -393,7 +394,7 @@ def test_quick_edit_has_an_agent_model_picker():
     assert 'id="ge-ai-command-agent-model"' in AI_SETTINGS
     assert "Recommended, not required" in AI_SETTINGS
     assert "function _getSelectedQuickEditAgentModel()" in QUICK_EDIT
-    assert "getAgentModel: () => _getSelectedQuickEditAgentModel()," in EDITOR
+    assert "getAgentModel: () => _getSelectedQuickEditAgentModel()," in AGENT_SESSION
     # Local/hosted agent models are dynamically discovered via /api/editor/agent-models;
     # private Tailscale/CGNAT IPs must not be hardcoded in frontend source.
     assert "export function resolveQuickEditAgentModel()" in models
