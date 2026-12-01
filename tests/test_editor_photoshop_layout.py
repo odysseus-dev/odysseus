@@ -9,6 +9,7 @@ from tests.helpers.stylesheets import app_css
 ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text(encoding="utf-8")
 GALLERY = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+EDITOR_CHROME = (ROOT / "static/js/editor/editor-chrome.js").read_text(encoding="utf-8")
 DOCUMENT_TABS = (ROOT / "static/js/editor/document-tabs.js").read_text(encoding="utf-8")
 STYLE = app_css()
 
@@ -59,17 +60,17 @@ def test_import_and_save_live_in_the_topbar_row():
     # The separate title-bar strip is gone; Import/Save now sit in the topbar
     # row (with File/Edit/…), and maximize moves up into the modal header
     # beside the window's minimize (_) and close (×) buttons.
-    assert "docTabs.className = 'ge-doc-tabs'" not in GALLERY
-    assert "topBar.querySelector('.ge-topbar-right') || topBar" in GALLERY
-    assert "topbarRight.appendChild(importBtn)" in GALLERY
-    assert "topbarRight.appendChild(saveWrap)" in GALLERY
-    assert "topBar.querySelector('#ge-maximize-toggle')" in GALLERY
-    assert "'modal-minimize-btn', 'ge-header-max-btn'" in GALLERY
-    assert "ge-win-btn ge-win-close ge-doc-tab-close" not in GALLERY
-    assert "ge-editor-minimize" not in GALLERY
+    assert "docTabs.className = 'ge-doc-tabs'" not in GALLERY + EDITOR_CHROME
+    assert "topBar.querySelector('.ge-topbar-right') || topBar" in EDITOR_CHROME
+    assert "topbarRight.appendChild(importBtn)" in EDITOR_CHROME
+    assert "topbarRight.appendChild(saveWrap)" in EDITOR_CHROME
+    assert "topBar.querySelector('#ge-maximize-toggle')" in EDITOR_CHROME
+    assert "'modal-minimize-btn', 'ge-header-max-btn'" in EDITOR_CHROME
+    assert "ge-win-btn ge-win-close ge-doc-tab-close" not in GALLERY + EDITOR_CHROME
+    assert "ge-editor-minimize" not in GALLERY + EDITOR_CHROME
     assert "ge-header-max-btn svg { top: 0 !important; transform: none; }" in STYLE
     # The adopted header button must not stack up when the editor is rebuilt.
-    assert "header.querySelectorAll('.ge-header-max-btn').forEach((stale) => stale.remove());" in GALLERY
+    assert "header.querySelectorAll('.ge-header-max-btn').forEach((stale) => stale.remove());" in EDITOR_CHROME
     assert "document.querySelectorAll('.ge-header-max-btn').forEach((btn) => btn.remove());" in GALLERY
     # ...and the maximize glyph is centred by CSS, not an inline nudge.
     assert 'stroke-linejoin="round"><polyline points="15 3 21 3 21 9"' in TOPBAR

@@ -1,24 +1,24 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-JS = (ROOT / "static" / "js" / "galleryEditor.js").read_text()
+EDITOR_CHROME = (ROOT / "static" / "js" / "editor" / "editor-chrome.js").read_text()
 QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text()
 CSS = (ROOT / "static" / "css" / "13-image-editor.css").read_text()
 
 
 def test_toolbar_is_wrapped_for_an_overlay_chevron():
-    assert "toolbarWrap.className = 'ge-toolbar-wrap';" in JS
-    assert "toolbarMore.className = 'ge-tool-more';" in JS
-    assert "toolbarMore.textContent = '\\u203A';" in JS
-    assert "toolbarWrap.appendChild(toolbar);" in JS
-    assert "toolbarWrap.appendChild(toolbarMore);" in JS
-    assert "toolbar.scrollBy(" in JS
+    assert "toolbarWrap.className = 'ge-toolbar-wrap';" in EDITOR_CHROME
+    assert "toolbarMore.className = 'ge-tool-more';" in EDITOR_CHROME
+    assert "toolbarMore.textContent = '\\u203A';" in EDITOR_CHROME
+    assert "toolbarWrap.appendChild(toolbar);" in EDITOR_CHROME
+    assert "toolbarWrap.appendChild(toolbarMore);" in EDITOR_CHROME
+    assert "toolbar.scrollBy(" in EDITOR_CHROME
 
 
 def test_chevron_visibility_is_synced_to_scroll():
-    assert "const syncMore = () => {" in JS
-    assert "toolbarMore.classList.toggle('is-visible'" in JS
-    assert "toolbar.addEventListener('scroll', syncMore" in JS
+    assert "const syncMore = () => {" in EDITOR_CHROME
+    assert "toolbarMore.classList.toggle('is-visible'" in EDITOR_CHROME
+    assert "toolbar.addEventListener('scroll', syncMore" in EDITOR_CHROME
 
 
 def test_chevron_css():

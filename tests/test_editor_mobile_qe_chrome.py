@@ -9,7 +9,7 @@ no separator bar) and the full-contrast "New Chat" header.
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-JS = (ROOT / "static/js/galleryEditor.js").read_text()
+EDITOR_CHROME = (ROOT / "static/js/editor/editor-chrome.js").read_text()
 QUICK_EDIT = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text()
 CSS = (ROOT / "static/css/13-image-editor.css").read_text()
 
@@ -47,7 +47,7 @@ def test_dropdown_menus_are_capped_to_the_viewport():
 
 def test_menu_scroll_thumb_is_present():
     assert ".ge-menu-thumb {" in CSS
-    assert "ge-menu-thumb" in JS
+    assert "ge-menu-thumb" in EDITOR_CHROME
 
 
 def test_dropdown_scrollbar_is_visible():
@@ -63,5 +63,5 @@ def test_long_dropdowns_are_capped():
 
 def test_menu_scroll_thumb_exists():
     assert ".ge-menu-thumb {" in CSS
-    assert "ge-menu-thumb" in JS
-    assert "wireMenuThumb" in JS
+    assert "ge-menu-thumb" in EDITOR_CHROME
+    assert "wireMenuThumb" in EDITOR_CHROME
