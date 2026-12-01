@@ -16,11 +16,12 @@ def test_entering_transform_from_a_shortcut_swaps_the_options_strip():
 
 def test_transform_entry_shows_a_one_time_hint():
     editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    wire_toolbar = (ROOT / "static/js/editor/wire-toolbar.js").read_text(encoding="utf-8")
     assert "const _maybeShowTransformHint = () => {" in editor
     assert "sessionStorage.getItem('ge-transform-hint')" in editor
     assert "sessionStorage.setItem('ge-transform-hint', '1');" in editor
     assert "Free Transform \u2014 Enter applies, Esc cancels. Shortcut: Ctrl+Alt+T" in editor
-    assert "_startTransform();\n        _maybeShowTransformHint();" in editor
+    assert "_startTransform();\n        _maybeShowTransformHint();" in wire_toolbar
 
 
 def test_shortcuts_popover_lists_ctrl_alt_t_for_transform():

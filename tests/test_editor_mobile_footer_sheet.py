@@ -9,6 +9,7 @@ import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 GE = (ROOT / "static" / "js" / "galleryEditor.js").read_text(encoding="utf-8")
+WIRE_TOOLBAR = (ROOT / "static" / "js" / "editor" / "wire-toolbar.js").read_text(encoding="utf-8")
 QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text(encoding="utf-8")
 CSS = (ROOT / "static" / "css" / "13-image-editor.css").read_text(encoding="utf-8")
 
@@ -17,7 +18,7 @@ def test_footer_placer_exists_and_is_mobile_scoped():
     assert "const _placeMobileFooter = () => {" in QUICK_EDIT
     assert "footer.classList.add('ge-footer-floating')" in QUICK_EDIT
     assert "window.innerWidth > 700" in GE
-    assert "document.querySelector('.ge-right-panel')" in GE
+    assert "document.querySelector('.ge-right-panel')" in WIRE_TOOLBAR
     # placed flush above the sheet top edge (no seam / dead space)
     assert "Math.round(vh - r.top)" in QUICK_EDIT
 

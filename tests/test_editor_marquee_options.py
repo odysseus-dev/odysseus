@@ -180,9 +180,9 @@ def test_lasso_clear_clears_the_selection_mask():
     # The toolbar clear badges (data-clear-tool="lasso"/"quickselect"/
     # "objectselect") route through the same _wandClear path as marquee/wand,
     # so they clear the materialized selection.
-    editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    wire_toolbar = (ROOT / "static/js/editor/wire-toolbar.js").read_text(encoding="utf-8")
     assert ("if (which === 'marquee' || which === 'wand' || which === 'lasso'\n"
-            "        || which === 'quickselect' || which === 'objectselect') {") in editor
+            "        || which === 'quickselect' || which === 'objectselect') {") in wire_toolbar
     indicators = (ROOT / "static/js/editor/tool-clear-indicators.js").read_text(encoding="utf-8")
     assert "#ge-marquee-clear, #ge-wand-clear, #ge-lasso-clear" in indicators
 

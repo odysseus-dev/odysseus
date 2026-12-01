@@ -3,6 +3,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LIQUIFY = ROOT / "static/js/editor/tools/liquify.js"
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+WIRE_TOOLBAR = (ROOT / "static/js/editor/wire-toolbar.js").read_text(encoding="utf-8")
 DRAW_DISPATCH = (ROOT / "static/js/editor/draw-dispatch.js").read_text(encoding="utf-8")
 RASTERIZE = (ROOT / "static/js/editor/rasterize-prompts.js").read_text(encoding="utf-8")
 TOOLBAR = (ROOT / "static/js/editor/build/toolbar.js").read_text(encoding="utf-8")
@@ -60,9 +61,9 @@ def test_liquify_is_wired_into_the_draw_pipeline():
     assert "if (overCanvas) _updateBrushCursor(e);" in DRAW_DISPATCH
     assert "if (state.tool === 'liquify') return _liquifyTool.end(e);" in DRAW_DISPATCH
     # Tool-switch sync: section, color row, circle cursor.
-    assert "liquifySection.style.display = toolId === 'liquify' ? '' : 'none';" in EDITOR
-    assert "['eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn', 'liquify']" in EDITOR
-    assert "'dodge', 'burn', 'liquify'].includes(state.tool)" in EDITOR
+    assert "liquifySection.style.display = toolId === 'liquify' ? '' : 'none';" in WIRE_TOOLBAR
+    assert "['eraser', 'clone', 'heal', 'smudge', 'dodge', 'burn', 'liquify']" in WIRE_TOOLBAR
+    assert "'dodge', 'burn', 'liquify'].includes(state.tool)" in WIRE_TOOLBAR
     assert "basePx = Number(state.liquifySize) || 120;" in DRAW_DISPATCH
 
 

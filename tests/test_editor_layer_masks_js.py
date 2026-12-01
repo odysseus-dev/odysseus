@@ -66,7 +66,7 @@ def test_layer_panel_mutations_are_history_backed():
 
 
 def test_preview_and_flatten_share_true_mask_renderer():
-    editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    wire_toolbar = (ROOT / "static/js/editor/wire-toolbar.js").read_text(encoding="utf-8")
     composite = (ROOT / "static/js/editor/composite.js").read_text(encoding="utf-8")
 
     assert "return _renderWithLayerMasks(" in composite
@@ -75,7 +75,7 @@ def test_preview_and_flatten_share_true_mask_renderer():
     assert "_drawDocumentLayers(documentCanvas.getContext('2d'), render.isCurrent);" in composite
     assert "_drawDocumentLayers(ctx);" in composite
     assert "if (mk.mode === 'layer') continue;" in composite
-    assert "const selectionMasks = (parent?.masks || []).filter(m => m.mode !== 'layer')" in editor
+    assert "const selectionMasks = (parent?.masks || []).filter(m => m.mode !== 'layer')" in wire_toolbar
 
 
 def test_brush_uses_independently_positioned_layer_mask_origin():

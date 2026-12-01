@@ -4,6 +4,7 @@ from tests.helpers.stylesheets import app_css
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+WIRE_TOOLBAR = (ROOT / "static/js/editor/wire-toolbar.js").read_text(encoding="utf-8")
 CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text(encoding="utf-8")
 AGENT_SESSION = (ROOT / "static/js/editor/agent-session.js").read_text(encoding="utf-8")
 QUICK_EDIT = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text(encoding="utf-8")
@@ -158,7 +159,7 @@ def test_quick_edit_stacks_prompts_as_a_job_queue():
 def test_brush_preset_picker_is_visible_in_the_options_bar():
     # Painting tools surface the preset picker inline instead of hiding it
     # behind the "..." overflow button.
-    assert "classList.toggle('ge-has-brush-presets', needsBrush)" in EDITOR
+    assert "classList.toggle('ge-has-brush-presets', needsBrush)" in WIRE_TOOLBAR
     # Descendant form: `ge-controls--in-options` sits on the parent
     # `.ge-controls` while `ge-has-brush-presets` is on the child
     # `#ge-brush-controls`, so both classes are never on the same element.

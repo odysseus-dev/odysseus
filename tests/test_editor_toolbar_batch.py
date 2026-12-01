@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONTROLS = (ROOT / "static/js/editor/build/controls.js").read_text(encoding="utf-8")
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+WIRE_TOOLBAR = (ROOT / "static/js/editor/wire-toolbar.js").read_text(encoding="utf-8")
 CSS = (ROOT / "static/css/13-image-editor.css").read_text(encoding="utf-8")
 STATE = (ROOT / "static/js/editor/state.js").read_text(encoding="utf-8")
 PIPE = (ROOT / "static/js/editor/stroke-pipeline.js").read_text(encoding="utf-8")
@@ -34,7 +35,7 @@ def test_dodge_and_burn_intensity_slider():
     assert "intensity: '#ge-dodgeburn-intensity'" in OB
     assert "makeRange('Intensity', src.intensity)" in OB
     # The row is a real strip row next to Size, shown for Dodge/Burn only.
-    assert "if (dodgeBurnRow) dodgeBurnRow.style.display = (toolId === 'dodge' || toolId === 'burn') ? '' : 'none';" in EDITOR
+    assert "if (dodgeBurnRow) dodgeBurnRow.style.display = (toolId === 'dodge' || toolId === 'burn') ? '' : 'none';" in WIRE_TOOLBAR
     menu = CONTROLS[CONTROLS.index('id="ge-brush-more-menu"'):]
     assert 'id="ge-dodgeburn-intensity-row"' not in menu.split('ge-brush-pressure-row')[0]
     # Its label is abbreviated (Int) and its column shrinks to the word so the
@@ -69,7 +70,7 @@ def test_gradient_strip_is_not_duplicated():
 
 def test_text_strip_can_wrap_tall():
     assert "ge-options-tall" in CSS
-    assert "classList.toggle('ge-options-tall', toolId === 'text')" in EDITOR
+    assert "classList.toggle('ge-options-tall', toolId === 'text')" in WIRE_TOOLBAR
     assert CSS.count("flex-wrap: wrap !important;") >= 2
 
 

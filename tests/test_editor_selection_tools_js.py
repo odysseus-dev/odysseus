@@ -25,6 +25,7 @@ SELECTION_COMMANDS = (ROOT / "static/js/editor/selection-commands.js").read_text
 TOOL_CLEAR_INDICATORS = (ROOT / "static/js/editor/tool-clear-indicators.js").read_text(encoding="utf-8")
 DRAW_DISPATCH = (ROOT / "static/js/editor/draw-dispatch.js").read_text(encoding="utf-8")
 GALLERY = read("static/js/galleryEditor.js")
+WIRE_TOOLBAR = read("static/js/editor/wire-toolbar.js")
 OPTIONS_BAR = read("static/js/editor/build/options-bar.js")
 TOPBAR = read("static/js/editor/build/topbar.js")
 WIRE_MENUS = read("static/js/editor/wire-topbar-menus.js")
@@ -64,8 +65,8 @@ def test_eyedropper_icon_is_a_pipette_not_the_brush():
 def test_eyedropper_tool_uses_a_live_pipette_cursor():
     # Picking the Eyedropper swaps the canvas cursor for the pipette (tip at the
     # hotspot) instead of leaving the default crosshair.
-    assert "const eyedropperCursorSvg = `data:image/svg+xml;utf8,${encodeURIComponent(" in GALLERY
-    assert "else if (state.tool === 'eyedropper') cursor = `url(\"${eyedropperCursorSvg}\") 2 22, crosshair`;" in GALLERY
+    assert "const eyedropperCursorSvg = `data:image/svg+xml;utf8,${encodeURIComponent(" in WIRE_TOOLBAR
+    assert "else if (state.tool === 'eyedropper') cursor = `url(\"${eyedropperCursorSvg}\") 2 22, crosshair`;" in WIRE_TOOLBAR
 
 
 def test_all_toolbar_tool_icons_are_uniform_svgs():
