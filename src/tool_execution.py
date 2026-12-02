@@ -1949,8 +1949,11 @@ async def execute_tool_block(
             )
         if not decision.allowed:
             logger.warning(
-                "External-context policy blocked tool=%r",
+                "External-context policy blocked tool=%r sources=%s prompt_untrusted=%s explicit_untrusted=%s",
                 getattr(block, "tool_type", None),
+                list(getattr(security_context, "external_sources", ()) or ()),
+                getattr(security_context, "prompt_external_untrusted_seen", False),
+                getattr(security_context, "explicit_untrusted_seen", False),
             )
             return blocked_tool_result(
                 getattr(block, "tool_type", None),

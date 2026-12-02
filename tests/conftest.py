@@ -445,3 +445,23 @@ def pytest_collection_finish(session):
             nodeid="tests/smoke", outcome="failed", longrepr=message, result=[],
         ))
         session.items.clear()
+
+
+@pytest.fixture(autouse=True)
+def _prompt_injection_guard_enabled_for_tests(monkeypatch):
+    """Enable the prompt-injection guard for the existing suite.
+
+    The guard ships off by default (Settings -> Agent Tools toggles
+    ``external_untrusted_context_gate``). The regression suite covers its
+    blocking behavior, so tests run with it explicitly on; a test that needs
+    the shipped default can monkeypatch the setting back to False.
+    """
+    import src.settings as _settings
+    _real_get_setting = _settings.get_setting
+
+    def _get_setting(key, default=None):
+        if key == "external_untrusted_context_gate":
+            return True
+        return _real_get_setting(key, default)
+
+    monkeypatch.setattr(_settings, "get_setting", _get_setting)

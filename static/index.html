@@ -277,7 +277,7 @@
   <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20261104searchcardui1">
   <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261202notesold1">
   <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20261104searchcardui1">
-  <link rel="modulepreload" href="/static/app.js?v=20261202notesold1">
+  <link rel="modulepreload" href="/static/app.js?v=20261202extgate1">
 <link rel="modulepreload" href="/static/js/chat.js?v=20261130pbopenurl1">
   <link rel="modulepreload" href="/static/js/ui.js?v=20261121spacefix1">
   <link rel="modulepreload" href="/static/js/sessions.js">
@@ -2787,6 +2787,13 @@
                 prompt-injected instruction can reach them directly.
               </div>
               <div id="set-toolApprovalEnvNote" class="admin-toggle-sub" style="margin-top:4px;display:none;color:var(--red);"></div>
+              <div class="admin-toggle-row" style="margin-top:12px;">
+                <div>
+                  <div class="admin-toggle-label">Prompt-injection guard</div>
+                  <div class="admin-toggle-sub">When on, tools that read private data (email, documents, notes) are blocked once the chat has seen untrusted external content such as web pages, retrieved documents or an open email preview. Off by default.</div>
+                </div>
+                <label class="admin-switch"><input type="checkbox" id="set-externalContextGate"><span class="admin-slider"></span></label>
+              </div>
               <div id="set-agentMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
@@ -3023,10 +3030,10 @@
 <script type="module" src="/static/js/search-chat.js"></script>
 <script type="module" src="/static/js/theme.js?v=20261119appicon1"></script>
 <script type="module" src="/static/js/censor.js"></script>
-<script type="module" src="/static/js/settings.js?v=20261202settingsgallery3"></script>
+<script type="module" src="/static/js/settings.js?v=20261202extgate1"></script>
 <script type="module" src="/static/js/assistant.js?v=20260912firefoxjscleanup1"></script>
 <script type="module" src="/static/js/liveBrowser.js?v=20261130lbstatusanim1"></script>
-<script type="module" src="/static/app.js?v=20261202notesold1"></script>  <!-- app.js must be LAST -->
+<script type="module" src="/static/app.js?v=20261202extgate1"></script>  <!-- app.js must be LAST -->
   <script type="module" src="/static/js/init.js?v=20260829chatstyle12"></script>
 <script type="module" src="/static/js/a11y.js"></script>
 <script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261202notesold1').catch(()=>{});}</script>

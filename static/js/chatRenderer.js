@@ -7,7 +7,7 @@ import { generatedImageResult } from './generatedImageResult.js';
 import { svgifyEmoji } from './markdown.js?v=20261129docpreview2';
 import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
 import { providerLogo, providerLabel } from './providers.js';
-import settingsModule from './settings.js?v=20261128adblock1';
+import settingsModule from './settings.js?v=20261202extgate1';
 import spinnerModule from './spinner.js';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { loadPanel } from './panels.js?v=20261130wsdefault1';

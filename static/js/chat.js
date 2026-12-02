@@ -39,7 +39,7 @@ import {
 } from './chatModelProvenance.js';
 import { createTerminalStreamError, isRecoverableStreamError } from './chatStreamErrors.js';
 import { providerLabel, providerBillingUrl } from './providers.js';
-import settingsModule from './settings.js?v=20261128adblock1';
+import settingsModule from './settings.js?v=20261202extgate1';
 import { loadPanel } from './panels.js?v=20261130wsdefault1';
 import { invalidateSettings } from './appConfig.js';
 

@@ -13,7 +13,7 @@ import { escapeHtmlText } from '../shared/domain/html.js';
 import { formatRecentAge } from '../shared/domain/relativeTime.js';
 import { styledConfirm, showToast, emptyStateIcon } from '../ui.js?v=20261121spacefix1';
 import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261202sidebartagshort1';
-import settingsModule from '../settings.js?v=20261128adblock1';
+import settingsModule from '../settings.js?v=20261202extgate1';
 import * as Modals from '../modalManager.js';
 import { makeWindowDraggable } from '../windowDrag.js';
 import {

@@ -157,7 +157,7 @@ def test_tts_assets_use_ttsclean_cache_bust():
 
     assert "settings/speech.js?v=20261103ttsclean1" in settings
     assert "ttsVoices.js?v=20261103ttsclean1" in speech
-    assert "settings.js?v=20261202settingsgallery3" in index
+    assert "settings.js?v=20261202extgate1" in index
     assert "/static/js/settings/speech.js?v=20261103ttsclean1" in sw
     assert "/static/js/settings/ttsVoices.js?v=20261103ttsclean1" in sw
     assert "odysseus-v1202-ttsscroll1" in sw

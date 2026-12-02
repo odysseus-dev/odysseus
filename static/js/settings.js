@@ -34,7 +34,7 @@ import { initUtilityModel } from './settings/utilityModel.js';
 import { initVisionSettings } from './settings/visionModel.js';
 import { initSearchSettings, initResearchSearchSettings } from './settings/searchProviders.js';
 import { initResearchSettings } from './settings/researchModel.js';
-import { initAgentSettings } from './settings/agent.js';
+import { initAgentSettings } from './settings/agent.js?v=20261202extgate1';
 import { initDocumentWritingStyle } from './settings/writingStyle.js';
 import { initAppearance, syncAppearanceCheckboxes } from './settings/appearance.js';
 import { initShortcuts } from './settings/shortcuts.js';

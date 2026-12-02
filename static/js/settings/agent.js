@@ -11,6 +11,7 @@ export async function initAgentSettings() {
   var roundsInput = el('set-agentMaxRounds');
   var supInput = el('set-agentSupervisorLadder');
   var approvalModeInput = el('set-toolApprovalMode');
+  var externalGateInput = el('set-externalContextGate');
   var msg = el('set-agentMsg');
   if (!toolsInput) return;
 
@@ -23,6 +24,9 @@ export async function initAgentSettings() {
     if (approvalModeInput) {
       approvalModeInput.value =
         settings.tool_approval_mode === 'off' ? 'off' : 'ask';
+    }
+    if (externalGateInput) {
+      externalGateInput.checked = settings.external_untrusted_context_gate === true;
     }
     var approvalEnvNote = el('set-toolApprovalEnvNote');
     if (approvalEnvNote) {
@@ -56,6 +60,9 @@ export async function initAgentSettings() {
     if (approvalModeInput) {
       payload.tool_approval_mode =
         approvalModeInput.value === 'off' ? 'off' : 'ask';
+    }
+    if (externalGateInput) {
+      payload.external_untrusted_context_gate = !!externalGateInput.checked;
     }
     try {
       await _postSettings(payload);

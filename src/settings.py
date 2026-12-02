@@ -132,6 +132,9 @@ DEFAULT_SETTINGS = {
     "research_run_timeout_seconds": 1800,
     "agent_max_tool_calls": 0,
     "tool_approval_mode": "ask",
+    # Prompt-injection guard: when on, tools that read private data are
+    # blocked after the run has seen untrusted external content.
+    "external_untrusted_context_gate": False,
     "agent_max_rounds": 20,  # per-message agent step cap (clamped 1..200)
     # Soft input-token budget for the agent loop. The DEFAULT value (6000) is the
     # "auto" sentinel: it means "scale the budget to the model's context window"

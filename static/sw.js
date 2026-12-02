@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1292-notesold1';
+const CACHE_NAME = 'odysseus-v1297-extgate1';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -62,7 +62,7 @@ const PRECACHE = [
   '/static/css/documents-gallery-editor.css?v=20261104searchcardui1',
   '/static/css/email-calendar-notes-tasks.css?v=20261202notesold1',
   '/static/css/cookbook-research-memory-settings.css?v=20261104searchcardui1',
-  '/static/app.js?v=20261202notesold1',
+  '/static/app.js?v=20261202extgate1',
   '/static/js/storage.js',
   '/static/js/appConfig.js',
   '/static/js/authStatus.js',
@@ -169,7 +169,7 @@ const PRECACHE = [
   '/static/js/theme.js?v=20261119appicon1',
   '/static/js/bgEffectClock.js',
   '/static/js/censor.js',
-  '/static/js/settings.js?v=20261202settingsgallery3',
+  '/static/js/settings.js?v=20261202extgate1',
   // Static import graph of settings.js. A module graph fails to load if any
   // member is absent, so offline Settings needs every module listed here, at
   // the exact URL the importing module requests.
@@ -177,7 +177,7 @@ const PRECACHE = [
   '/static/js/searchProviderIcons.js',
   '/static/js/settings/access.js',
   '/static/js/settings/account.js',
-  '/static/js/settings/agent.js',
+  '/static/js/settings/agent.js?v=20261202extgate1',
   '/static/js/settings/api.js',
   '/static/js/settings/apiTokens.js',
   '/static/js/settings/appearance.js',

@@ -18,7 +18,7 @@ import spinnerModule from './spinner.js';
 import themeModule from './theme.js?v=20261119appicon1';
 import documentModule from './document.js?v=20261201emailbackright1';
 import workspaceModule from './workspace.js?v=20261130wsdefault1';
-import settingsModule from './settings.js?v=20261128adblock1';
+import settingsModule from './settings.js?v=20261202extgate1';
 import cookbookModule from './cookbook.js';
 import { EVAL_PROMPTS } from './compare/index.js?v=20260909mobilepaneaddscroll1';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
