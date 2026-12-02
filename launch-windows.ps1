@@ -149,12 +149,39 @@ if (-not (Test-Path $venvPy)) {
     Write-Host "venv already exists - skipping creation."
 }
 
-# 3. Install / update dependencies
-Write-Step "Installing dependencies (first run can take a few minutes)"
-& $venvPy -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
-if ($LASTEXITCODE -ne 0) { Fail "TLS dependency bootstrap failed." }
-& $venvPy -m pip install -r requirements.txt
-if ($LASTEXITCODE -ne 0) { Fail "Dependency install failed. Scroll up for the pip error." }
+# 3. Install / update dependencies, but only when requirements.txt /
+#    requirements-bootstrap.txt actually changed since the last successful
+#    install. pip still spends real time resolving/verifying an already-satisfied
+#    environment, so re-running it unconditionally (the old behavior) made every
+#    normal startup as slow as a first install. This mirrors the requirements-hash
+#    skip that start-macos.sh already uses.
+function Get-RequirementsHash {
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $allBytes = New-Object System.Collections.Generic.List[byte]
+        foreach ($name in @("requirements.txt", "requirements-bootstrap.txt")) {
+            $allBytes.AddRange([System.IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $name)))
+        }
+        return ([BitConverter]::ToString($hasher.ComputeHash($allBytes.ToArray())) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $hasher.Dispose()
+    }
+}
+
+$reqHashFile = Join-Path $PSScriptRoot "venv\.requirements_hash"
+$reqHash = Get-RequirementsHash
+$installedHash = if (Test-Path $reqHashFile) { (Get-Content $reqHashFile -Raw).Trim() } else { $null }
+
+if ($installedHash -eq $reqHash) {
+    Write-Host "Dependencies already up to date - skipping install."
+} else {
+    Write-Step "Installing dependencies (first run can take a few minutes)"
+    & $venvPy -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
+    if ($LASTEXITCODE -ne 0) { Fail "TLS dependency bootstrap failed." }
+    & $venvPy -m pip install -r requirements.txt
+    if ($LASTEXITCODE -ne 0) { Fail "Dependency install failed. Scroll up for the pip error." }
+    Set-Content -Path $reqHashFile -Value $reqHash -NoNewline
+}
 
 # 4. First-time setup (creates data dirs, DB, .env, admin user)
 Write-Step "Running first-time setup"
