@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text()
 WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text()
+FILTER_COMMANDS = (ROOT / "static/js/editor/filters/filter-commands.js").read_text()
 EFFECTS = (ROOT / "static/js/editor/filters/effects.js").read_text()
 
 
@@ -66,7 +68,7 @@ def test_new_filter_apply_deps_are_threaded():
 
 def test_gallery_defines_new_apply_wrappers():
     for name in ("Diffuse", "OceanRipple", "Glass", "MosaicTiles", "Wind"):
-        assert f"function _apply{name}(" in EDITOR, name
+        assert f"function _apply{name}(" in FILTER_COMMANDS, name
 
 
 def test_effects_module_exports_new_renderers():
@@ -76,24 +78,24 @@ def test_effects_module_exports_new_renderers():
 
 def test_gallery_imports_new_renderers():
     for alias in ("_diffuse", "_oceanRipple", "_glass", "_mosaicTiles", "_wind"):
-        assert alias in EDITOR, alias
+        assert alias in FILTER_COMMANDS, alias
 
 
 def test_new_filter_aliases_registered():
-    assert "diffuse: 'stylize-diffuse'" in EDITOR
-    assert "'ocean-ripple': 'distort-ocean-ripple'" in EDITOR
-    assert "ocean: 'distort-ocean-ripple'" in EDITOR
-    assert "glass: 'distort-glass'" in EDITOR
-    assert "'mosaic-tiles': 'pixelate-mosaic-tiles'" in EDITOR
-    assert "wind: 'stylize-wind'" in EDITOR
+    assert "diffuse: 'stylize-diffuse'" in CONTROL_COMMANDS
+    assert "'ocean-ripple': 'distort-ocean-ripple'" in CONTROL_COMMANDS
+    assert "ocean: 'distort-ocean-ripple'" in CONTROL_COMMANDS
+    assert "glass: 'distort-glass'" in CONTROL_COMMANDS
+    assert "'mosaic-tiles': 'pixelate-mosaic-tiles'" in CONTROL_COMMANDS
+    assert "wind: 'stylize-wind'" in CONTROL_COMMANDS
 
 
 def test_new_renderers_reuse_live_filter_dialog():
-    assert "renderer: _diffuse," in EDITOR
-    assert "renderer: _oceanRipple," in EDITOR
-    assert "renderer: _glass," in EDITOR
-    assert "renderer: _mosaicTiles," in EDITOR
-    assert "renderer: _wind," in EDITOR
+    assert "renderer: _diffuse," in FILTER_COMMANDS
+    assert "renderer: _oceanRipple," in FILTER_COMMANDS
+    assert "renderer: _glass," in FILTER_COMMANDS
+    assert "renderer: _mosaicTiles," in FILTER_COMMANDS
+    assert "renderer: _wind," in FILTER_COMMANDS
 
 
 def test_diffuse_is_seeded_deterministic_displacement():
@@ -188,7 +190,7 @@ def test_more6_filter_apply_deps_are_threaded():
 
 def test_more6_gallery_defines_apply_wrappers():
     for name in ("TraceContour", "HalftonePattern", "Reticulation", "Shear", "NotePaper"):
-        assert f"function _apply{name}(" in EDITOR, name
+        assert f"function _apply{name}(" in FILTER_COMMANDS, name
 
 
 def test_more6_effects_module_exports_renderers():
@@ -198,22 +200,22 @@ def test_more6_effects_module_exports_renderers():
 
 def test_more6_gallery_imports_renderers():
     for alias in ("_traceContour", "_halftonePattern", "_reticulation", "_shear", "_notePaper"):
-        assert alias in EDITOR, alias
+        assert alias in FILTER_COMMANDS, alias
 
 
 def test_more6_filter_aliases_registered():
-    assert "'trace-contour': 'stylize-trace-contour'" in EDITOR
-    assert "'halftone-pattern': 'sketch-halftone-pattern'" in EDITOR
-    assert "halftone: 'sketch-halftone-pattern'" in EDITOR
-    assert "reticulation: 'sketch-reticulation'" in EDITOR
-    assert "shear: 'distort-shear'" in EDITOR
-    assert "'note-paper': 'sketch-note-paper'" in EDITOR
-    assert "notepaper: 'sketch-note-paper'" in EDITOR
+    assert "'trace-contour': 'stylize-trace-contour'" in CONTROL_COMMANDS
+    assert "'halftone-pattern': 'sketch-halftone-pattern'" in CONTROL_COMMANDS
+    assert "halftone: 'sketch-halftone-pattern'" in CONTROL_COMMANDS
+    assert "reticulation: 'sketch-reticulation'" in CONTROL_COMMANDS
+    assert "shear: 'distort-shear'" in CONTROL_COMMANDS
+    assert "'note-paper': 'sketch-note-paper'" in CONTROL_COMMANDS
+    assert "notepaper: 'sketch-note-paper'" in CONTROL_COMMANDS
 
 
 def test_more6_renderers_reuse_live_filter_dialog():
     for renderer in ("_traceContour", "_halftonePattern", "_reticulation", "_shear", "_notePaper"):
-        assert f"renderer: {renderer}," in EDITOR, renderer
+        assert f"renderer: {renderer}," in FILTER_COMMANDS, renderer
 
 
 def test_more6_trace_contour_is_luminance_threshold():
