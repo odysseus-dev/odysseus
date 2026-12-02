@@ -401,8 +401,10 @@ def setup_session_routes(
             from datetime import timedelta as _td
             _cutoff = utcnow_naive() - _td(minutes=10)
             _purge_db = SessionLocal()
+            _purged_ids = []
             try:
                 from core.database import ChatMessage as _DbMsg
+                from src.session_image_cleanup import preserve_session_images
                 _ghosts = _purge_db.query(DbSession).filter(
                     DbSession.name.in_(("Nobody", "Incognito")),
                     DbSession.created_at < _cutoff,
@@ -410,17 +412,26 @@ def setup_session_routes(
                 for _g in _ghosts:
                     if active_incognito_id and _g.id == active_incognito_id:
                         continue
+                    # Do all cleanup on this connection. Calling
+                    # session_manager.delete_session() here opens a second
+                    # connection while this one already holds the write lock,
+                    # so the inner call waits 30s for SQLite and then fails.
+                    try:
+                        preserve_session_images(_g.id, db=_purge_db)
+                    except Exception:
+                        pass
+                    _purge_db.query(Document).filter(
+                        Document.session_id == _g.id
+                    ).update({Document.session_id: None}, synchronize_session=False)
                     _purge_db.query(_DbMsg).filter(_DbMsg.session_id == _g.id).delete()
                     _purge_db.delete(_g)
-                    if hasattr(session_manager, "delete_session"):
-                        try:
-                            session_manager.delete_session(_g.id)
-                        except Exception:
-                            pass
+                    _purged_ids.append(_g.id)
                 if _ghosts:
                     _purge_db.commit()
             finally:
                 _purge_db.close()
+            for _sid in _purged_ids:
+                session_manager.sessions.pop(_sid, None)
         except Exception:
             pass
         user_sessions = session_manager.get_sessions_for_user(user)

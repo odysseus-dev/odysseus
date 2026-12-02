@@ -612,11 +612,29 @@ def setup_upload_routes(upload_handler):
             except Exception as e:
                 logger.warning(f"Vision cache read failed for {file_id}: {e}")
         from src.document_processor import analyze_image_with_vl
+        analysis_error = None
         try:
             text = analyze_image_with_vl(path, owner=current_user) or ""
         except Exception as e:
-            logger.error(f"Vision analysis failed for {file_id}: {e}")
-            raise HTTPException(500, f"Vision analysis failed: {e}")
+            analysis_error = e
+            text = ""
+        if not text.strip() or text.lstrip().startswith("["):
+            try:
+                from src.agent_tools.ocr_engine import extract_image_text
+                import asyncio as _asyncio
+
+                _ocr = await _asyncio.to_thread(extract_image_text, path)
+                _ocr_text = str((_ocr or {}).get("text") or "").strip()
+                if _ocr_text:
+                    text = (
+                        "[Local OCR text — vision model unavailable. "
+                        "Text extracted from the image:]\n" + _ocr_text
+                    )
+            except Exception as ocr_exc:
+                logger.warning(f"Local OCR fallback failed for {file_id}: {ocr_exc}")
+        if not text.strip() and analysis_error is not None:
+            logger.error(f"Vision analysis failed for {file_id}: {analysis_error}")
+            raise HTTPException(500, f"Vision analysis failed: {analysis_error}")
         try:
             with open(cache_path, "w", encoding="utf-8") as f:
                 f.write(text)

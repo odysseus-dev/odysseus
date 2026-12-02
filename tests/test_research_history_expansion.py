@@ -62,6 +62,22 @@ def test_expanded_history_report_owns_and_scrolls_the_available_height():
     ) in css
 
 
+def test_history_report_renders_inline_in_the_sidebar():
+    panel = (ROOT / "static/js/research/panel.js").read_text(encoding="utf-8")
+    css = app_css()
+
+    assert "_expandedHistoryJobId" in panel
+    assert 'data-action="read" title="Read report here"' in panel
+    assert "async function _expandHistoryCard(card, job" in panel
+    assert "await _ensureResult(job)" in panel
+    assert "result.innerHTML = job.result" in panel
+    assert "_renderResult(job)" in panel
+    assert "card.classList.add('doclib-card-expanded')" in panel
+    assert "card.addEventListener('click'" in panel
+    assert "flex-direction: column;" in css
+    assert ".doclib-card-expanded .research-job-summary" in css
+
+
 def test_history_tab_replays_shared_domino_entrance():
     panel = (ROOT / "static/js/research/panel.js").read_text(encoding="utf-8")
 

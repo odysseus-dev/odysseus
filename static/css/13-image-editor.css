@@ -700,9 +700,11 @@
   position: relative;
 }
 .ge-editor-footer {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
   align-items: center;
-  justify-content: flex-start;
   gap: 10px;
   min-height: 34px;
   padding: 3px 10px;
@@ -745,13 +747,25 @@
   align-items: center;
   gap: 4px;
   margin-right: 8px;
+  grid-column: 1;
+  justify-self: start;
+}
+.ge-footer-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  grid-column: 2;
+  transform: translateY(2px);
 }
 .ge-footer-history > .ge-btn { min-width: 28px; min-height: 26px; }
 .ge-footer-zoom {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin-left: auto;
+  margin-left: 0;
+  grid-column: 3;
+  justify-self: end;
   white-space: nowrap;
 }
 .ge-footer-zoom > .ge-btn { min-width: 28px; min-height: 26px; }
@@ -1328,6 +1342,91 @@
   text-transform: uppercase;
 }
 .ge-ai-settings-body .ge-ai-command-model { flex: 0 0 auto; width: 100%; height: 30px; }
+.ge-model-field { position: relative; width: 100%; }
+.ge-model-native { display: none !important; }
+.ge-model-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg) 76%, #000 24%);
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+}
+.ge-model-trigger:hover { border-color: color-mix(in srgb, var(--fg-muted) 45%, var(--border)); }
+.ge-model-trigger:focus-visible { outline: none; border-color: var(--accent, var(--red)); }
+.ge-model-trigger-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ge-model-trigger svg { flex: 0 0 auto; opacity: .6; }
+.ge-model-menu {
+  position: fixed;
+  z-index: 10060;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel, #232323);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, .5);
+  font-size: 12px;
+}
+.ge-model-search { padding: 6px; border-bottom: 1px solid var(--border); }
+.ge-model-search input {
+  width: 100%;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg) 70%, #000 30%);
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+}
+.ge-model-search input:focus { outline: none; border-color: var(--accent, var(--red)); }
+.ge-model-list { flex: 1 1 auto; overflow-y: auto; padding: 4px; }
+.ge-model-item {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.ge-model-item:hover { background: rgba(255, 255, 255, .06); }
+.ge-model-item.is-selected { background: color-mix(in srgb, var(--accent, var(--red)) 18%, transparent); }
+.ge-model-item.is-extra { color: var(--fg-muted); }
+.ge-model-empty { padding: 12px 8px; color: var(--fg-muted); text-align: center; font-size: 11px; }
+.ge-model-foot { border-top: 1px solid var(--border); padding: 4px; }
+.ge-model-showall {
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.ge-model-showall:hover { background: rgba(255, 255, 255, .06); color: var(--fg); }
+.ge-model-showall.is-on { color: var(--accent, var(--red)); }
 .ge-ai-settings-note { margin: 2px 0 0; color: var(--fg-muted); font-size: 11px; line-height: 1.4; }
 .ge-ai-settings-opt {
   display: flex;
@@ -1343,6 +1442,20 @@
 .ge-ai-settings-strength { display: flex; align-items: center; gap: 8px; }
 .ge-ai-settings-strength input[type="range"] { flex: 1 1 auto; min-width: 0; accent-color: var(--accent, var(--red)); }
 .ge-ai-settings-strength-val { flex: 0 0 auto; min-width: 30px; text-align: right; font-size: 11px; color: var(--fg-muted); }
+.ge-ai-settings-strength.is-locked { opacity: .45; }
+.ge-ai-settings-strength.is-locked input[type="range"] { cursor: not-allowed; }
+.ge-ai-settings-lock {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--border, #3a3a3a);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+  color: var(--fg-muted);
+  vertical-align: middle;
+}
 .ge-ai-settings-foot { display: flex; justify-content: flex-end; }
 .ge-ai-settings-done {
   height: 30px;
@@ -2319,6 +2432,19 @@ body.ge-editor-open textarea.ge-direct-text-editor {
    suffix AND the custom spinner so they don't sit on top of each other.
    The suffix renders inside that reserved zone. */
 .ge-transform-popup-input-rot { width: 76px; padding-right: 30px; }
+/* Angled fields only carry short values (rotation, skew, perspective), so
+   keep them compact and let the whole transform strip fit without the popup
+   growing. The rotation field keeps a little extra room for ° + spinner. */
+#ge-transform-rot.ge-transform-popup-input {
+  width: 56px;
+  padding-right: 24px;
+}
+#ge-transform-skew-x.ge-transform-popup-input,
+#ge-transform-skew-y.ge-transform-popup-input,
+#ge-transform-persp-x.ge-transform-popup-input,
+#ge-transform-persp-y.ge-transform-popup-input {
+  width: 50px;
+}
 .ge-transform-popup-input:focus { outline: none; border-color: var(--red); }
 /* Custom themed spinner — two slim chevron buttons stacked to the right
    of the input. Tight stack so the pair reads as one control instead of
@@ -4682,17 +4808,80 @@ body.ge-editor-open textarea.ge-direct-text-editor {
   font-weight: 600;
   opacity: 0.85;
 }
+.ge-filter-check-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ge-filter-check-label {
+  font-size: 10px;
+  opacity: 0.7;
+}
+.ge-filter-check {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 5px;
+  width: auto !important;
+  font-size: 10px;
+  opacity: 0.8;
+  cursor: pointer;
+}
+.ge-filter-check input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent, var(--red));
+}
 .ge-filter-row input[type="range"] {
   width: 100%;
 }
 .ge-filter-row input[type="color"] {
-  width: 100%;
+  width: 24px;
   height: 24px;
-  padding: 1px;
+  flex: 0 0 24px;
+  padding: 0;
   border: 1px solid var(--border, #333);
-  border-radius: 4px;
+  border-radius: 50%;
   background: transparent;
   cursor: pointer;
+  overflow: hidden;
+  align-self: flex-start;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.ge-filter-row input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 0;
+  border-radius: 50%;
+}
+.ge-filter-row input[type="color"]::-webkit-color-swatch {
+  border: 0;
+  border-radius: 50%;
+}
+.ge-filter-row input[type="color"]::-moz-color-swatch {
+  border: 0;
+  border-radius: 50%;
+}
+.ge-filter-select-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.ge-filter-select-line .ge-ctl-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ge-filter-inline-swatch {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  border: 1px solid var(--border, #333);
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bg) 40%, transparent);
+}
+.ge-filter-inline-swatch.is-gradient {
+  background-size: cover;
 }
 .ge-filter-modal-actions {
   display: flex;
@@ -4701,11 +4890,12 @@ body.ge-editor-open textarea.ge-direct-text-editor {
   margin-top: 4px;
 }
 
-/* Controlled image export. */
+/* Controlled image export. Modes/popups inside the editor use fixed
+   z-indexes up to 10060; the export dialog must always be the top layer. */
 .ge-export-overlay {
   position: fixed;
   inset: 0;
-  z-index: 10020;
+  z-index: 1000000;
   display: grid;
   place-items: center;
   padding: 16px;
@@ -5152,9 +5342,10 @@ button .spinner-whirlpool {
 
 /* Layers panel */
 .ge-layers {
-  /* Natural height now that the whole right panel scrolls — flex:1
-     would collapse the list inside a scrolling parent. */
-  flex: 0 0 auto;
+  /* Fill the panel's leftover height so the list can grow and the
+     action footer stays pinned to the bottom edge. */
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -5595,6 +5786,8 @@ button .spinner-whirlpool {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  flex: 0 0 auto;
+  margin-top: auto;
   padding: 4px 8px;
   border-top: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg-secondary, var(--panel)) 40%, var(--panel));
@@ -5667,9 +5860,9 @@ button .spinner-whirlpool {
   margin-right: 0 !important;
 }
 .ge-layers-list {
-  /* Cap the list so a huge layer stack scrolls within its own box
-     rather than pushing the whole panel arbitrarily tall. */
-  max-height: 320px;
+  /* Grow into whatever height the panel has left; the list scrolls
+     inside its own box so the footer never moves. */
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
@@ -7443,7 +7636,42 @@ button .spinner-whirlpool {
 }
 .ge-swatch-body .ge-color-input.cp-swatch-input::selection { background: transparent; }
 .ge-swatch-col { display: flex; flex-direction: column; gap: 3px; flex: 1 1 auto; min-width: 0; }
-.ge-swatch-row-label { font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.78; }
+.ge-swatch-row-label { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.78; }
+.ge-swatch-clear {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: 1;
+  padding: 0 1px;
+  cursor: pointer;
+  opacity: 0.7;
+}
+.ge-swatch-clear:hover { opacity: 1; color: var(--accent, #e06c75); }
+.ge-swatch-clear[hidden] { display: none; }
+.ge-swatch-menu {
+  position: fixed;
+  z-index: 10004;
+  min-width: 190px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--fg) 18%, transparent);
+  background: var(--panel-bg, #202124);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+.ge-swatch-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--fg);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ge-swatch-menu-item:hover { background: color-mix(in srgb, var(--fg) 12%, transparent); }
 .ge-swatch-row { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 4px; scrollbar-width: none; }
 .ge-swatch-row::-webkit-scrollbar { display: none; }
 .ge-mini-swatch {
@@ -7740,11 +7968,17 @@ button .spinner-whirlpool {
    gallery sheet. `#ge-maximize-toggle` flips to a remembered windowed
    mode by adding `.ge-editor-windowed` to #gallery-editor-container. */
 .gallery-modal-content:has(#gallery-editor-container:not(.ge-editor-windowed)) {
-  width: 100vw;
-  max-width: 100vw;
-  height: 100vh;
-  max-height: 100vh;
-  margin: 0;
+  /* !important so the full-viewport box still wins after the user has
+     dragged/resized the window: windowResize.js pins explicit inline
+     left/top/width/height/max-* values that would otherwise beat these
+     class-driven rules and leave the "maximized" editor at its old size. */
+  left: 0 !important;
+  top: 0 !important;
+  width: 100vw !important;
+  max-width: 100vw !important;
+  height: 100vh !important;
+  max-height: 100vh !important;
+  margin: 0 !important;
   border-radius: 0;
 }
 #gallery-modal:has(#gallery-editor-container:not(.ge-editor-windowed)) {
@@ -8029,7 +8263,7 @@ input.ge-ctl-check:focus-visible {
   .ge-topbar .dropdown .dropdown-shortcut { display: none; }
 }
 
-/* Editor landing ("Image Editor" chooser + Saved projects) — keep it
+/* Editor landing ("Photostop" chooser + Saved projects) — keep it
    scrollable at EVERY width, not just <=620px. The base rule centres the
    content vertically (justify-content: center) with no overflow; once the
    saved-project list grows taller than the sheet (worst in list view), flex
@@ -9949,6 +10183,172 @@ body.ge-alt-eyedropper .ge-brush-cursor {
   display: none !important;
 }
 
+/* Filter ▸ Liquify… workspace — a modal warp preview over the editor. */
+.ge-liquify {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, #000 68%, transparent);
+  padding: 18px;
+}
+.ge-liquify-shell {
+  display: flex;
+  flex-direction: column;
+  max-width: min(1440px, 96vw);
+  max-height: 94vh;
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
+.ge-liquify-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--panel) 92%, var(--fg) 8%);
+}
+.ge-liquify-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.ge-liquify-preview-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--fg) 82%, transparent);
+  cursor: pointer;
+  user-select: none;
+}
+.ge-liquify-spacer { flex: 1; }
+.ge-liquify-body {
+  display: flex;
+  align-items: stretch;
+  min-height: 0;
+  flex: 1;
+}
+.ge-liquify-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  min-width: 132px;
+}
+.ge-liquify-tool {
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: none;
+  color: color-mix(in srgb, var(--fg) 88%, transparent);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.ge-liquify-tool:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.ge-liquify-tool[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent, var(--red)) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 55%, var(--border));
+  color: var(--fg);
+}
+.ge-liquify-tool-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
+}
+.ge-liquify-tool-label { white-space: nowrap; }
+.ge-liquify-tool-key {
+  font-size: 10px;
+  color: var(--fg-muted, #8a8f98);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+  line-height: 1.5;
+}
+.ge-liquify-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 14px;
+  background-color: #222;
+  background-image:
+    linear-gradient(45deg, #2c2c2c 25%, transparent 25%),
+    linear-gradient(-45deg, #2c2c2c 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #2c2c2c 75%),
+    linear-gradient(-45deg, transparent 75%, #2c2c2c 75%);
+  background-size: 18px 18px;
+  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+  min-width: 320px;
+}
+.ge-liquify-canvas {
+  display: block;
+  image-rendering: pixelated;
+  box-shadow: 0 6px 26px rgba(0, 0, 0, 0.5);
+  touch-action: none;
+  cursor: crosshair;
+}
+.ge-liquify-cursor {
+  position: absolute;
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  outline: 1px solid rgba(0, 0, 0, 0.65);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  display: none;
+}
+.ge-liquify-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 210px;
+  padding: 12px;
+  border-left: 1px solid var(--border);
+  overflow-y: auto;
+}
+.ge-liquify-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.ge-liquify-field > span {
+  display: flex;
+  justify-content: space-between;
+  color: color-mix(in srgb, var(--fg) 82%, transparent);
+}
+.ge-liquify-field input[type="range"] { width: 100%; }
+.ge-liquify-panel-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 2px 0;
+}
+.ge-liquify-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--fg) 85%, transparent);
+  cursor: pointer;
+  user-select: none;
+}
 .ge-liquify-hint {
   color: var(--fg-muted, #8a8f98);
   font-size: 11px;

@@ -29,6 +29,32 @@ from src.youtube_handler import (
 logger = logging.getLogger(__name__)
 
 
+async def _local_ocr_text(path: str) -> str:
+    """Best-effort local OCR for images when no VL description is usable."""
+    try:
+        from src.agent_tools.ocr_engine import extract_image_text
+
+        timeout = float(os.getenv("ODYSSEUS_OCR_TIMEOUT", "20"))
+        result = await asyncio.wait_for(
+            asyncio.to_thread(extract_image_text, path), timeout=timeout
+        )
+        return str((result or {}).get("text") or "").strip()
+    except Exception as exc:
+        logger.warning("local OCR fallback failed: %s", exc)
+        return ""
+
+
+def _write_vision_cache(att_id: str, text: str) -> None:
+    """Persist OCR/vision text so the attachment editor can show and edit it."""
+    try:
+        cache_dir = os.path.join(UPLOAD_DIR, ".vision")
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(os.path.join(cache_dir, f"{att_id}.txt"), "w", encoding="utf-8") as fh:
+            fh.write(text or "")
+    except Exception as exc:
+        logger.warning("Failed to write vision cache for %s: %s", att_id, exc)
+
+
 def _sync_upload_vision_to_gallery(file_info: Dict[str, Any], owner: Optional[str], text: str) -> None:
     file_hash = (file_info or {}).get("hash")
     if not file_hash or not text:
@@ -222,6 +248,32 @@ class ChatHandler:
                     sess_owner,
                 )
 
+        if effective_att_ids and not vision_enabled:
+            # Vision is off, so no pixels are sent to any model. Local OCR is
+            # still useful: give the text-only model whatever text the image
+            # contains, and be explicit that it is OCR, not a visual read.
+            meta_by_id = {m["id"]: m for m in attachment_meta}
+            for att_id in effective_att_ids:
+                file_info = files_by_id.get(att_id)
+                if file_info and self.upload_handler.is_image_file(
+                    file_info["name"], file_info.get("mime", "")
+                ):
+                    _ocr_text = await _local_ocr_text(file_info["path"])
+                    if _ocr_text:
+                        _desc = (
+                            "[Local OCR text — vision is disabled, so the chat model "
+                            "cannot see this image. Text extracted from the image:]\n"
+                            + _ocr_text
+                        )
+                    else:
+                        _desc = "[Local OCR found no readable text in this image.]"
+                    _write_vision_cache(att_id, _desc)
+                    enhanced_message = f"{enhanced_message}\n\n[Image: {file_info['name']}]\n{_desc}"
+                    _m = meta_by_id.get(att_id)
+                    if _m is not None:
+                        _m["vision"] = _desc
+                        _m["vision_model"] = "local-ocr"
+
         if effective_att_ids and vision_enabled:
             meta_by_id = {m["id"]: m for m in attachment_meta}
             for att_id in effective_att_ids:
@@ -282,13 +334,30 @@ class ChatHandler:
                                     _sync_upload_vision_to_gallery(file_info, owner, vl_desc)
                                 except Exception:
                                     pass
+                        if not vl_desc or vl_desc.startswith("["):
+                            # No usable vision description. Fall back to local
+                            # OCR and label it clearly so the text-only model
+                            # knows it is reading extracted text, not pixels.
+                            _ocr_text = await _local_ocr_text(file_info["path"])
+                            if _ocr_text:
+                                vl_desc = (
+                                    "[Local OCR text — the chat model cannot see this image. "
+                                    "Text extracted from the image:]\n" + _ocr_text
+                                )
+                            else:
+                                vl_desc = "[Local OCR found no readable text in this image.]"
+                            vl_model = "local-ocr"
+                            _write_vision_cache(att_id, vl_desc)
                         enhanced_message = f"{enhanced_message}\n\n[Image: {file_info['name']}]\n"
                         if vl_desc:
-                            # A separate vision call wrote this, but the chat model sees
-                            # one message and answers the prose as if the user wrote it
-                            # (#5573). Label it below the marker line — the client strips
-                            # the block by matching `[Image: <name>]\n`.
-                            enhanced_message += f"[Image description — context only, not part of the user's message]:\n{vl_desc}"
+                            if vl_desc.startswith("["):
+                                enhanced_message += vl_desc
+                            else:
+                                # A separate vision call wrote this, but the chat model sees
+                                # one message and answers the prose as if the user wrote it
+                                # (#5573). Label it below the marker line — the client strips
+                                # the block by matching `[Image: <name>]\n`.
+                                enhanced_message += f"[Image description — context only, not part of the user's message]:\n{vl_desc}"
                         # Surface the description to the client live so it renders as a
                         # collapsible "image description" on the user bubble (not just
                         # after a refresh that re-parses the stored message).
@@ -349,11 +418,29 @@ class ChatHandler:
             message
         )
         if is_memory_cmd and memory_text:
-            mem = self.memory_manager.load()
-            if not self.memory_manager.find_duplicates(memory_text, mem):
-                new_entry = self.memory_manager.add_entry(memory_text)
-                mem.append(new_entry)
-                self.memory_manager.save(mem)
+            # Inline "remember: X" used to write an ownerless row with no
+            # vector and no event. Route it through the canonical write so it
+            # is scoped to this session's owner and stays searchable.
+            from src.ai_interaction import get_memory_vector
+            from src.memory import MemoryStoreUnreadable
+
+            try:
+                _entry, _action = self.memory_manager.remember(
+                    memory_text,
+                    owner=getattr(session, "owner", None),
+                    session_id=getattr(session, "id", None),
+                    source="user",
+                    vector=get_memory_vector(),
+                )
+                if _action != "noop":
+                    try:
+                        from src.event_bus import fire_event
+                        fire_event("memory_added", getattr(session, "owner", None))
+                    except Exception:
+                        logger.debug("memory_added event dispatch failed", exc_info=True)
+            except MemoryStoreUnreadable:
+                logger.error("Refusing inline memory save, store unreadable")
+                return "Memory store is temporarily unreadable — nothing was saved."
 
             session.add_message(ChatMessage("user", message))
             session.add_message(

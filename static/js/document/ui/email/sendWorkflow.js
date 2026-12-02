@@ -3,7 +3,7 @@ import { _visibleDocIdsForCurrentSession } from '../documentFlows.js';
 import { API_BASE, activeDocId, isOpen, docs, setActiveDocId, removeDocument, markDeleted } from "../../application/documentState.js";
 import { closePanel, switchToDoc, renderTabs, _syncDocIndicator } from "../../application/documentCommands.js";
 
-import { _accountCanSend, _ATTACH_RE } from "../../domain/emailMessage.js";
+import { _accountCanSend, _ATTACH_RE, _parseEmailHeader } from "../../domain/emailMessage.js";
 
 import { _emailReplyOwnText } from "./emailBody.js";
 
@@ -118,9 +118,17 @@ export async function _saveDraft() {
     if (_rich) _syncEmailRichbody(_rich);
     const textarea = document.getElementById('doc-editor-textarea');
     const rawBody = (_rich ? (_rich.innerText || _rich.textContent || '') : (textarea?.value || '')).trim();
-    const body = _sanitizeOutgoingEmailBody(rawBody, { plainText: Boolean(_rich) });
+    let body = _sanitizeOutgoingEmailBody(rawBody, { plainText: Boolean(_rich) });
     let bodyHtml = _rich ? _rich.innerHTML : null;
-    if (_rich && body !== rawBody) bodyHtml = _emailPlainTextToHtml(body);
+    const savedFields = (doc && doc.language === 'email') ? _parseEmailHeader(doc.content || '') : {};
+    const savedBody = _sanitizeOutgoingEmailBody(savedFields.body || '', { plainText: Boolean(_rich) });
+    if (!body || (inReplyTo && !_emailReplyOwnText(body))) {
+      if (savedBody.trim() && (!inReplyTo || _emailReplyOwnText(savedBody).trim())) {
+        body = savedBody;
+        bodyHtml = _emailPlainTextToHtml(savedBody);
+      }
+    }
+    if (_rich && body !== rawBody && !bodyHtml) bodyHtml = _emailPlainTextToHtml(body);
     const btn = document.getElementById('doc-email-draft-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
     const controller = new AbortController();
@@ -399,10 +407,18 @@ export async function _sendEmail() {
     if (_rich) _syncEmailRichbody(_rich);
     const textarea = document.getElementById('doc-editor-textarea');
     const rawBody = (_rich ? (_rich.innerText || _rich.textContent || '') : (textarea?.value || '')).trim();
-    const body = _sanitizeOutgoingEmailBody(rawBody, { plainText: Boolean(_rich) });
+    let body = _sanitizeOutgoingEmailBody(rawBody, { plainText: Boolean(_rich) });
     let bodyHtml = _rich ? _rich.innerHTML : null;
-    if (_rich && body !== rawBody) bodyHtml = _emailPlainTextToHtml(body);
     const doc = docs.get(activeDocId);
+    const savedFields = (doc && doc.language === 'email') ? _parseEmailHeader(doc.content || '') : {};
+    const savedBody = _sanitizeOutgoingEmailBody(savedFields.body || '', { plainText: Boolean(_rich) });
+    if (!body || (inReplyTo && !_emailReplyOwnText(body))) {
+      if (savedBody.trim() && (!inReplyTo || _emailReplyOwnText(savedBody).trim())) {
+        body = savedBody;
+        bodyHtml = _emailPlainTextToHtml(savedBody);
+      }
+    }
+    if (_rich && body !== rawBody && !bodyHtml) bodyHtml = _emailPlainTextToHtml(body);
     const attachments = (doc?._composeAtts || []).map(a => a.token);
     if (!to || !body) {
       if (uiModule) uiModule.showError('To and body are required');

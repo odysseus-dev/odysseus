@@ -23,14 +23,19 @@ def test_brush_strip_has_a_caret_more_dropdown():
 
 def test_secondary_brush_controls_live_after_the_menu_open():
     i = CONTROLS.index('id="ge-brush-more-menu"')
-    j = CONTROLS.index('ge-brush-preset-row', i)
+    # Softness is a primary control directly after the Size row, so it marks
+    # the end of the caret menu's markup.
+    j = CONTROLS.index('id="ge-brush-softness-row"')
     block = CONTROLS[i:j]
     for marker in ('id="ge-brush-spacing"', 'id="ge-brush-smoothing"',
                    'id="ge-brush-blend"', 'ge-brush-pressure-row',
                    'id="ge-brush-flow-row"'):
         assert marker in block, marker
+    assert 'ge-brush-preset-row' not in block
     assert 'id="ge-brush-softness-row"' not in block
-    assert CONTROLS.index('id="ge-brush-softness-row"') < i
+    # ...and it sits below Size, above the dodge/burn row.
+    assert j > CONTROLS.index('class="ge-control-row ge-brush-size-row"')
+    assert j < CONTROLS.index('id="ge-dodgeburn-intensity-row"')
 
 
 def test_brush_size_label_drops_the_redundant_word():

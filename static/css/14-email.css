@@ -821,10 +821,28 @@
   min-width: 0;
 }
 .recipient-chip-popover-name {
+  display: block;
+  max-width: 100%;
   font-weight: 650;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+button.recipient-chip-popover-name {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+button.recipient-chip-popover-name:hover,
+button.recipient-chip-popover-name:focus-visible {
+  color: var(--accent, var(--red));
+  text-decoration: underline;
 }
 .recipient-chip-popover-detail {
   overflow-wrap: anywhere;
@@ -3720,10 +3738,121 @@ body:not(.doc-find-active) .doc-code-syntax:not(.diff-mode) .doc-editor-textarea
 /* Select + Refresh sit slightly lower than Compose on desktop. */
 #email-lib-select-btn, #email-lib-refresh-btn, #email-lib-settings-btn { top: -2px; }
 
+.email-lib-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 6px 4px;
+  flex-shrink: 0;
+}
+.email-lib-load-more.hidden { display: none !important; }
+.email-lib-load-more #email-lib-load-more-count {
+  font-size: 11px;
+  opacity: 0.6;
+}
+
+.email-organize-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10060;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.55);
+}
+.email-organize-card {
+  width: min(420px, 100%);
+  background: var(--panel, var(--bg));
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4);
+}
+.email-organize-title {
+  font-size: 15px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+.email-organize-headline {
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+.email-organize-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0 12px;
+}
+.email-organize-spinner {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+.email-organize-status {
+  font-size: 12px;
+  opacity: 0.78;
+}
+.email-organize-folders {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+.email-organize-folder-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 9px;
+  font-size: 12px;
+}
+.email-organize-folder-row + .email-organize-folder-row {
+  border-top: 1px solid var(--border);
+}
+.email-organize-folder-row span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.email-organize-hint {
+  font-size: 11px;
+  line-height: 1.45;
+  opacity: 0.68;
+  margin-bottom: 14px;
+}
+.email-organize-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.email-organize-run {
+  border-color: var(--accent, var(--red));
+  color: var(--accent, var(--red));
+}
+.email-organize-undo {
+  all: unset;
+  cursor: pointer;
+  font-size: 11px;
+  opacity: 0.7;
+  margin-right: auto;
+  padding: 4px 2px;
+}
+.email-organize-undo:hover,
+.email-organize-undo:focus-visible {
+  opacity: 1;
+  text-decoration: underline;
+}
+
 #email-lib-modal.email-settings-mode .email-accounts-row,
 #email-lib-modal.email-settings-mode .admin-card > .memory-toolbar,
 #email-lib-modal.email-settings-mode #email-lib-bulk,
 #email-lib-modal.email-settings-mode #email-lib-grid,
+#email-lib-modal.email-settings-mode #email-lib-load-more,
 #email-lib-modal.email-settings-mode #email-lib-sync-status,
 #email-lib-modal.email-settings-mode #email-lib-fab {
   display: none !important;
@@ -3791,7 +3920,7 @@ body:not(.doc-find-active) .doc-code-syntax:not(.diff-mode) .doc-editor-textarea
 }
 .settings-email-default-card .cookbook-srv-default-label {
   position: relative;
-  top: 2px;
+  top: 4px;
 }
 .settings-email-default-card .cookbook-srv-default-icon > svg {
   position: relative;
@@ -3836,6 +3965,7 @@ body:not(.doc-find-active) .doc-code-syntax:not(.diff-mode) .doc-editor-textarea
   top: -2px;
 }
 .email-settings-header-back {
+  display: inline-flex;
   background: transparent;
   color: color-mix(in srgb, var(--fg) 58%, transparent);
   border: 1px solid transparent;
@@ -4308,11 +4438,6 @@ body:not(.doc-find-active) .doc-code-syntax:not(.diff-mode) .doc-editor-textarea
   gap: 3px;
   flex: 0 0 auto;
   padding: 3px 6px;
-  position: relative;
-  top: -6px;
-}
-.email-unsub-card-details .email-unsub-done-btn {
-  top: 0;
 }
 .email-unsub-done-btn > svg {
   color: var(--accent, var(--red));
@@ -4332,6 +4457,8 @@ body:not(.doc-find-active) .doc-code-syntax:not(.diff-mode) .doc-editor-textarea
 }
 .email-unsub-card-details .email-unsub-ignore-btn {
   position: static;
+  top: auto;
+  right: auto;
 }
 .email-unsub-ignore-btn:hover {
   color: var(--accent, var(--red));
@@ -4346,15 +4473,26 @@ body:not(.doc-find-active) .doc-code-syntax:not(.diff-mode) .doc-editor-textarea
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  position: relative;
-  top: -2px;
 }
 .email-unsub-remaining-actions svg {
   flex: 0 0 auto;
 }
 .email-unsub-link-btn {
+  display: inline-flex;
+  align-items: center;
   position: relative;
   top: 2px;
+}
+.email-unsub-card .email-unsub-actions-row {
+  width: 100%;
+  row-gap: 7px;
+}
+.email-unsub-card .email-unsub-actions-row .memory-toolbar-btn,
+.email-unsub-card .email-unsub-detail-head .memory-toolbar-btn {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  text-align: left;
 }
 .email-unsub-status.is-error {
   color: var(--accent, var(--red)) !important;
@@ -4750,4 +4888,516 @@ body.notes-mobile-mode .note-card {
 body.notes-drag-mode .notes-pane-body {
   overflow: hidden;
   touch-action: none;
+}
+
+/* Select-all checkbox beside date section headers (Today, Yesterday, …) */
+#email-lib-grid .email-date-section-header .email-date-select-cb {
+  margin: 0 2px 0 0;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+#email-lib-grid .email-date-section-header .email-date-section-label {
+  flex: 0 0 auto;
+}
+
+/* In select mode the whole date header toggles that day's selection. */
+#email-lib-grid .email-date-section-header.email-date-selectable {
+  cursor: pointer;
+}
+#email-lib-grid .email-date-section-header.email-date-selectable:hover {
+  color: var(--accent, var(--red));
+}
+
+.email-followup-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, var(--red)) 16%, transparent);
+  color: var(--accent, var(--red));
+  font-size: 9px;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+/* Done is a tag-style pill, not a lone check icon. */
+.email-card-done.email-tag-done {
+  opacity: 0.55;
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  color: var(--fg);
+}
+.email-card-done.email-tag-done:not(.active):not(.just-unchecked) .email-done-check-icon {
+  display: none;
+}
+.email-card-done.email-tag-done.active {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent, var(--red)) 18%, transparent);
+  color: var(--accent, var(--red));
+}
+@media (max-width: 768px) {
+  #email-lib-modal .email-card-done.email-tag-done {
+    padding: 6px 8px !important;
+    margin: -6px -2px !important;
+  }
+  #email-lib-modal .email-card-expanded .email-card-done.email-tag-done {
+    top: -2px;
+  }
+}
+
+.email-card-done.email-tag-done .email-done-check-icon {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+}
+.email-card-done.email-tag-done {
+  gap: 3px;
+  position: relative;
+  top: 0px;
+}
+.email-card-expanded .email-card-done.email-tag-done {
+  top: 2px;
+}
+
+.email-settings-account-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(520px, 60vw);
+}
+.email-settings-account-chips .email-account-chip {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+@media (max-width: 768px) {
+  .email-settings-account-chips {
+    max-width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    scrollbar-width: none;
+  }
+}
+
+.email-settings-account-picker .cookbook-srv-default-label {
+  position: relative;
+  top: 0;
+}
+
+/* Cleanup & Admin integration card */
+.email-cleanup-integration {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.email-cleanup-hero {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.email-cleanup-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent, var(--red)) 28%, var(--border));
+  background: color-mix(in srgb, var(--accent, var(--red)) 10%, transparent);
+  color: var(--accent, var(--red));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+.email-cleanup-heading {
+  min-width: 0;
+  flex: 1;
+}
+.email-cleanup-heading .intg-name {
+  font-size: 13px;
+  font-weight: 700;
+}
+.email-cleanup-heading .intg-cat {
+  font-size: 10px;
+  opacity: 0.55;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.email-cleanup-status {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  opacity: 0.8;
+  white-space: nowrap;
+}
+.email-cleanup-status.is-automated {
+  color: var(--accent, var(--red));
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent, var(--red)) 10%, transparent);
+  opacity: 1;
+}
+.email-cleanup-desc {
+  font-size: 11px;
+  line-height: 1.5;
+  opacity: 0.72;
+  max-width: 680px;
+}
+.email-cleanup-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 0 0 auto;
+  margin-left: auto;
+  position: relative;
+  top: -4px;
+}
+
+.email-cleanup-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  opacity: 0.72;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.email-cleanup-type select {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--fg) 5%, var(--bg));
+  color: var(--fg);
+  font: inherit;
+  font-size: 10.5px;
+  padding: 4px 18px 4px 7px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 10px) 50%, calc(100% - 6px) 50%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+
+/* Keep the default toggle and account chips on one row. */
+.email-settings-title .email-settings-account-picker {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+.email-settings-title .email-settings-account-chips {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+
+/* Keep the unsubscribe action buttons on one straight baseline. */
+.email-unsub-card .email-unsub-actions-row {
+  align-items: center;
+}
+.email-unsub-card .email-unsub-actions-row > .memory-toolbar-btn {
+  box-sizing: border-box;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  line-height: 1;
+  white-space: nowrap;
+  text-align: center;
+  vertical-align: middle;
+}
+.email-unsub-card .email-unsub-actions-row > .email-unsub-link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  min-height: 26px;
+}
+.email-unsub-card .email-unsub-actions-row .memory-toolbar-btn > svg {
+  flex: 0 0 auto;
+}
+
+/* Guided newsletter cleanup: one clear action per step. */
+.email-unsub-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.email-unsub-flow[hidden] {
+  display: none;
+}
+.email-unsub-flow-steps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 10px;
+  line-height: 1;
+  color: color-mix(in srgb, var(--fg) 55%, transparent);
+}
+.email-unsub-flow-steps > span:not(.email-unsub-flow-arrow) {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.email-unsub-flow-steps .is-current {
+  color: var(--accent, var(--red));
+  font-weight: 700;
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent, var(--red)) 9%, transparent);
+}
+.email-unsub-flow-steps .is-done {
+  opacity: 0.6;
+}
+.email-unsub-flow-check {
+  font-size: 9px;
+}
+.email-unsub-flow-arrow {
+  opacity: 0.35;
+}
+.email-unsub-flow-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+}
+.email-unsub-flow-kicker {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent, var(--red));
+}
+.email-unsub-flow-title {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.email-unsub-flow-desc {
+  max-width: 560px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--fg) 68%, transparent);
+}
+.email-unsub-flow-senders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 124px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.email-unsub-flow-senders > span {
+  max-width: 100%;
+  padding: 2px 7px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  font-size: 10px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.email-unsub-flow-sender {
+  max-width: 100%;
+  padding: 3px 9px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.email-unsub-flow-sender.is-selected {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 48%, var(--border));
+  background: color-mix(in srgb, var(--accent, var(--red)) 14%, transparent);
+  color: color-mix(in srgb, var(--accent, var(--red)) 66%, var(--fg));
+}
+.email-unsub-flow-sender:hover {
+  opacity: 1;
+}
+.email-unsub-flow-sender:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent, var(--red)) 60%, transparent);
+  outline-offset: 1px;
+}
+.email-unsub-flow-hint {
+  margin-top: -2px;
+  font-size: 10px;
+  color: color-mix(in srgb, var(--fg) 48%, transparent);
+}
+.email-unsub-flow-progress {
+  font-size: 11px;
+  color: color-mix(in srgb, var(--fg) 65%, transparent);
+}
+.email-unsub-flow-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+.email-unsub-flow-actions > .memory-toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.email-unsub-flow-primary {
+  color: var(--bg) !important;
+  border-color: var(--accent, var(--red)) !important;
+  background: var(--accent, var(--red)) !important;
+}
+.email-unsub-flow-primary:hover {
+  filter: brightness(1.08);
+}
+.email-unsub-flow-primary > svg {
+  color: currentColor;
+}
+.email-unsub-flow-danger {
+  color: var(--red, #e57373) !important;
+  border-color: color-mix(in srgb, var(--red, #e57373) 45%, var(--border)) !important;
+}
+.email-unsub-flow-danger > svg {
+  color: currentColor;
+}
+.email-library-settings-home-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.email-library-settings-home-head h2 {
+  margin: 0;
+}
+.email-cleanup-logo svg {
+  position: relative;
+  top: 0;
+  left: 0;
+}
+.email-settings-auto-reply-section .email-settings-section-title > svg {
+  position: relative;
+  top: -2px;
+  left: -1px;
+}
+
+/* ── Sidebar email view ───────────────────────────────────────────────────
+   Opt-in layout: list stays on the left, the selected email renders in a
+   persistent pane on the right. The default (full-width) layout is untouched —
+   every rule below is scoped to #email-lib-modal.email-lib-sidebar. */
+.email-lib-sidebar-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  top: -4px;
+}
+.email-lib-sidebar-toggle.active {
+  color: var(--accent, var(--red));
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent, var(--red)) 12%, transparent);
+}
+.email-lib-sidebar-reader {
+  display: none;
+}
+#email-lib-modal.email-lib-sidebar .email-lib-sidebar-reader {
+  grid-area: reader;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+#email-lib-modal.email-lib-sidebar .email-lib-sidebar-reader .email-card-reader {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.email-lib-sidebar-empty {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 180px;
+  padding: 24px;
+  font-size: 12px;
+  text-align: center;
+  color: var(--fg);
+  opacity: 0.55;
+}
+#email-lib-modal.email-lib-sidebar .admin-card {
+  display: grid !important;
+  grid-template-columns: minmax(240px, 32%) minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto auto;
+  grid-template-areas:
+    "accounts accounts"
+    "toolbar toolbar"
+    "bulk bulk"
+    "list reader"
+    "loadmore reader"
+    "sync reader"
+    "settings reader";
+  gap: 8px;
+}
+#email-lib-modal.email-lib-sidebar .email-accounts-row { grid-area: accounts; }
+#email-lib-modal.email-lib-sidebar .admin-card > .memory-toolbar { grid-area: toolbar; }
+#email-lib-modal.email-lib-sidebar #email-lib-bulk { grid-area: bulk; }
+#email-lib-modal.email-lib-sidebar #email-lib-grid {
+  grid-area: list;
+  min-height: 0;
+  max-height: none;
+  height: auto;
+  overflow-y: auto;
+  align-content: start;
+}
+#email-lib-modal.email-lib-sidebar #email-lib-load-more { grid-area: loadmore; }
+#email-lib-modal.email-lib-sidebar #email-lib-sync-status { grid-area: sync; }
+#email-lib-modal.email-lib-sidebar #email-lib-settings-page { grid-area: settings; }
+#email-lib-modal.email-lib-sidebar .doclib-card.email-card-sidebar-active {
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 55%, var(--border)) !important;
+  background: color-mix(in srgb, var(--accent, var(--red)) 10%, var(--bg)) !important;
+  box-shadow: inset 3px 0 0 var(--accent, var(--red));
+}
+#email-lib-modal.email-lib-sidebar .doclib-card:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent, var(--red)) 55%, transparent);
+  outline-offset: 1px;
+}
+#email-lib-modal.email-lib-sidebar.email-settings-mode .admin-card {
+  display: flex !important;
+  flex-direction: column !important;
+}
+#email-lib-modal.email-settings-mode .email-lib-sidebar-reader {
+  display: none !important;
+}
+@media (max-width: 768px) {
+  .email-lib-sidebar-toggle { display: none !important; }
 }

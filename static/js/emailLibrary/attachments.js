@@ -10,10 +10,10 @@
 
 import spinnerModule from '../spinner.js';
 import * as Modals from '../modalManager.js';
-import { state } from './state.js';
-import { _esc } from './utils.js';
-import { _acct, _openCalendarEventFromEmail, _prepareEmailWindowForDocument } from './index.js';
-import { _openEmailAsTab, _openEmailWindow } from './reader.js';
+import { state } from './state.js?v=20261130emailsidebarup2';
+import { _esc } from './utils.js?v=20261130emailsidebarup2';
+import { _acct, _openCalendarEventFromEmail, _prepareEmailWindowForDocument } from './index.js?v=20261130emailsidebarup2';
+import { _openEmailAsTab, _openEmailWindow } from './reader.js?v=20261130emailsidebarup2';
 
 const API_BASE = window.location.origin;
 
@@ -55,6 +55,17 @@ function _wireAttachmentHandlers(reader, folder) {
       }
       try {
         const url = `${API_BASE}/api/email/attachments-download/${encodeURIComponent(uid)}?folder=${encodeURIComponent(sourceFolder)}${_acct()}`;
+        if (_isMobileUA) {
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `email-${uid}-attachments.zip`;
+          a.rel = 'noopener';
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          return;
+        }
         const res = await fetch(url, { credentials: 'same-origin' });
         if (!res.ok) {
           const msg = await res.text().catch(() => '');
@@ -74,7 +85,7 @@ function _wireAttachmentHandlers(reader, folder) {
         try { uiModule.showToast && uiModule.showToast(`Downloading ${count || 'all'} attachments`); } catch (_) {}
       } catch (e) {
         console.error('attachments zip download error', e);
-        try { const { showError } = await import('../ui.js?v=20260916largetoolscroll1'); showError('Could not download attachments'); } catch (_) {}
+        try { const { showError } = await import('../ui.js?v=20261121spacefix1'); showError('Could not download attachments'); } catch (_) {}
       } finally {
         delete btn.dataset.downloading;
         btn.classList.remove('is-loading');
@@ -126,7 +137,7 @@ function _wireAttachmentHandlers(reader, folder) {
       } catch (e) {
         console.error('calendar attachment import failed', e);
         try {
-          const { showError } = await import('../ui.js?v=20260916largetoolscroll1');
+          const { showError } = await import('../ui.js?v=20261121spacefix1');
           showError(`Couldn't add ${name} to calendar: ${e?.message || 'Import failed'}`);
         } catch (_) {}
       } finally {
@@ -171,7 +182,7 @@ function _wireAttachmentHandlers(reader, folder) {
         const json = await res.json().catch(() => ({}));
         if (!res.ok || !json.doc_id) {
           const msg = (json && json.error) || `HTTP ${res.status}`;
-          try { const { showError } = await import('../ui.js?v=20260916largetoolscroll1'); showError(`Couldn't open ${name}: ${msg}`); } catch (_) { alert(`Couldn't open ${name}: ${msg}`); }
+          try { const { showError } = await import('../ui.js?v=20261121spacefix1'); showError(`Couldn't open ${name}: ${msg}`); } catch (_) { alert(`Couldn't open ${name}: ${msg}`); }
           return;
         }
         try {
@@ -187,7 +198,7 @@ function _wireAttachmentHandlers(reader, folder) {
               ownerModal.classList.add('hidden');
             }
           }
-          const docMod = await import('../document.js?v=20260916docctx2');
+          const docMod = await import('../document.js?v=20261201emailbackright1');
           const load = (docMod && docMod.loadDocument) || (docMod && docMod.default && docMod.default.loadDocument);
           if (typeof load === 'function') {
             await load(json.doc_id);
@@ -196,14 +207,14 @@ function _wireAttachmentHandlers(reader, folder) {
           }
         } catch (e) {
           console.error('Open document failed:', e);
-          try { const { showError } = await import('../ui.js?v=20260916largetoolscroll1'); showError('Document opened but panel could not mount'); } catch (_) {}
+          try { const { showError } = await import('../ui.js?v=20261121spacefix1'); showError('Document opened but panel could not mount'); } catch (_) {}
         }
       } catch (e) {
         console.error('attachment-as-doc error', e);
         const msg = e && e.name === 'AbortError'
           ? `Opening ${name} timed out. Try downloading it instead.`
           : `Couldn't open ${name}`;
-        try { const { showError } = await import('../ui.js?v=20260916largetoolscroll1'); showError(msg); } catch (_) {}
+        try { const { showError } = await import('../ui.js?v=20261121spacefix1'); showError(msg); } catch (_) {}
       } finally {
         delete openBtn.dataset.opening;
         openBtn.classList.remove('is-loading');
@@ -255,7 +266,18 @@ function _wireAttachmentHandlers(reader, folder) {
       const url = `${API_BASE}/api/email/attachment/${encodeURIComponent(uid)}/${encodeURIComponent(index)}?folder=${encodeURIComponent(sourceFolder)}${_acct()}`;
       if (_isMobileUA) {
         delete chip.dataset.downloadTrigger;
-        window.open(url, '_blank');
+        // iOS Safari leaves a blank tab when a download URL is opened with
+        // window.open. A same-tab <a download> hands the response (which is
+        // served with Content-Disposition: attachment) to the download
+        // manager without creating an empty page.
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.rel = 'noopener';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
         return;
       }
       // Swap the paperclip icon for a whirlpool spinner while the

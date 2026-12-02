@@ -644,8 +644,9 @@ def _q(name: str) -> str:
 def _attach_compose_uploads(outer: MIMEMultipart, tokens) -> None:
     """Read each staged upload token, build a MIMEBase part, and attach to
     `outer`. Tokens are sanitized via Path(token).name to prevent traversal.
-    Missing files are skipped silently. Used by /send, scheduled delivery,
-    and the agent send pipeline."""
+    A missing staged file raises instead of being skipped: sending a mail
+    without the attachment the user attached is worse than failing the send.
+    Used by /send, scheduled delivery, and the agent send pipeline."""
     if not tokens:
         return
     for token in tokens:
@@ -653,7 +654,8 @@ def _attach_compose_uploads(outer: MIMEMultipart, tokens) -> None:
         path = COMPOSE_UPLOADS_DIR / safe_token
         if not path.exists():
             logger.warning(f"Attachment token not found: {safe_token}")
-            continue
+            original_name = safe_token.split("_", 1)[1] if "_" in safe_token else safe_token
+            raise FileNotFoundError(f"Attachment is no longer available: {original_name}")
         ctype, encoding = mimetypes.guess_type(str(path))
         if ctype is None or encoding is not None:
             ctype = "application/octet-stream"

@@ -27,6 +27,29 @@ def test_native_generation_uses_configured_model_and_multiline_prompt(image_tran
     assert result['image_id']
 
 
+def test_openrouter_gpt_5_4_image_uses_images_endpoint(image_transport, monkeypatch):
+    configure, source, requests, rows = image_transport
+    monkeypatch.setattr('src.custom_image_api.config_for_url', lambda *args, **kwargs: None)
+    configure('https://openrouter.ai/api/v1')
+    monkeypatch.setattr(ai_interaction, '_resolve_model', lambda *args, **kwargs: (
+        'https://openrouter.ai/api/v1/chat/completions', 'openai/gpt-5.4-image-2',
+        {'Authorization': 'Bearer test'},
+    ))
+    result = asyncio.run(ai_interaction.do_generate_image(
+        json.dumps({'prompt': 'A cat', 'model': 'openai/gpt-5.4-image-2'}),
+        owner='alice', session_id='session-1'))
+    assert 'error' not in result
+    posts = [r for r in requests if r.method == 'POST']
+    assert len(posts) == 1
+    assert str(posts[0].url) == 'https://openrouter.ai/api/v1/images'
+    payload = json.loads(posts[0].content)
+    assert payload['model'] == 'openai/gpt-5.4-image-2'
+    assert payload['prompt'] == 'A cat'
+    assert payload['aspect_ratio'] == '1:1'
+    assert 'messages' not in payload and 'modalities' not in payload
+    assert len(rows) == 1
+
+
 def test_native_generation_respects_admin_disable(monkeypatch):
     monkeypatch.setattr(settings, 'load_settings', lambda: {'image_gen_enabled': False})
     result = asyncio.run(ai_interaction.do_generate_image(json.dumps({'prompt': 'A city'})))

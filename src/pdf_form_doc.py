@@ -12,6 +12,7 @@ The export route reads that pointer to find the source PDF + sidecar JSON,
 then asks an LLM to map markdown values back to AcroForm field names.
 """
 
+import html
 import json
 import logging
 import os
@@ -179,7 +180,11 @@ def find_source_upload_id(content: str) -> Optional[str]:
     """
     from src.upload_handler import is_valid_upload_id
 
-    m = _FRONT_MATTER_RE.search(content or "") or _PLAIN_FRONT_MATTER_RE.search(content or "")
+    # Older imports could pass the front matter through rich-text/HTML
+    # rendering, storing it as `&lt;!-- pdf_source ... --&gt;`. Decode entities
+    # so those documents keep their PDF source instead of looking orphaned.
+    text = html.unescape(content or "")
+    m = _FRONT_MATTER_RE.search(text) or _PLAIN_FRONT_MATTER_RE.search(text)
     if not m:
         return None
     upload_id = m.group("upload_id")

@@ -39,12 +39,14 @@ async function _aiReply(opts = {}) {
     const splitCurrent = _splitEmailReplyQuote(currentBody);
     const ownBodyHtml = String(splitCurrent.body || '');
     const ownText = _htmlToPlainText(ownBodyHtml).trim();
-    const hasRichElement = _hasRichHtmlElement(ownBodyHtml);
-    const isReplaceableDraft = (!ownText && !hasRichElement) || /^(\[AI reply draft will appear here\]|Drafting AI reply)/i.test(ownText);
-    if (!isReplaceableDraft) {
-      if (uiModule) uiModule.showToast('Reply already has text');
-      return;
+    const existingDraftText = /^(\[AI reply draft will appear here\]|Drafting AI reply)/i.test(ownText) ? '' : ownText;
+    const baseHint = String(noteHint || '').trim();
+    const hintParts = [];
+    if (baseHint) hintParts.push(baseHint);
+    if (existingDraftText) {
+      hintParts.push(`Rewrite and improve the user's existing draft below. Preserve all facts, names, dates, amounts, and intent. Existing draft:\n${existingDraftText}`);
     }
+    const combinedHint = hintParts.join('\n\n');
 
     // Keep the request tied to the exact draft state that the user approved.
     // AI generation is asynchronous; a late response must never replace text
@@ -95,7 +97,11 @@ async function _aiReply(opts = {}) {
       // Empty-compose path: if there's no original body, send a placeholder
       // so the backend's "no body" guard doesn't fail. The user_hint carries
       // the user's compose intent; the model uses To/Subject + that hint.
-      const bodyForApi = opts.originalBody || splitCurrent.quote || currentBody || (noteHint ? '(no prior email -- compose from the user instructions)' : '');
+      const bodyForApi = opts.originalBody
+        || splitCurrent.quote
+        || (existingDraftText
+          ? '(no prior email -- rewrite the existing draft from the user instructions)'
+          : currentBody || (baseHint ? '(no prior email -- compose from the user instructions)' : ''));
       const res = await fetch(`${API_BASE}/api/email/ai-reply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -111,7 +117,7 @@ async function _aiReply(opts = {}) {
           folder: sourceFolder,
           account_id: sourceAccountId,
           fast: mode !== 'ai-reply-full',
-          user_hint: noteHint || '',
+          user_hint: combinedHint,
         }),
       });
       const data = await readEmailReplyResponse(res, text => {

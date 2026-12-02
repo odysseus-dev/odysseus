@@ -488,6 +488,43 @@ body.notes-drag-mode .note-card {
     border-color: color-mix(in srgb, var(--fg) 18%, transparent);
   }
 }
+/* Mobile note cards swap the two corner actions: Copy moves up to the old
+   Done slot, and the bottom-right slot becomes an explicit Edit pencil.
+   Done is replaced by Edit on phones (tap-to-edit still works everywhere). */
+body.notes-mobile-mode .note-card-copy-corner {
+  top: 6px;
+  right: 6px;
+  bottom: auto;
+}
+.note-card-mobile-edit {
+  display: none;
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  background: var(--panel);
+  border: 1px solid color-mix(in srgb, var(--fg) 18%, transparent);
+  border-radius: 50%;
+  cursor: pointer;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg);
+  opacity: 0.65;
+  touch-action: manipulation;
+  transition: opacity 0.15s, background 0.15s, border-color 0.15s;
+  z-index: 2;
+}
+body.notes-mobile-mode .note-card-mobile-edit {
+  display: inline-flex;
+}
+.note-card-mobile-edit:active,
+.note-card-mobile-edit:focus-visible {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent, var(--red)) 18%, var(--panel));
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 50%, var(--border));
+}
 /* Unarchive corner reuses the pencil's spot in archive view. */
 .note-card-unarchive-corner:hover,
 .note-card-unarchive-corner:focus-visible {
@@ -2683,6 +2720,41 @@ button.cal-add-btn.cal-add-btn-text.cal-add-btn-sm:hover .cal-add-label {
   background: color-mix(in srgb, var(--accent, var(--red)) 14%, transparent) !important;
   color: var(--accent, var(--red)) !important;
 }
+.email-search-date-btn {
+  position: absolute !important;
+  right: 34px !important;
+  top: 50% !important;
+  transform: translateY(calc(-50% - 5px));
+  width: 26px !important;
+  height: 26px !important;
+  min-width: 26px !important;
+  padding: 0 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  border-radius: 999px !important;
+  background: transparent !important;
+  border: 0 !important;
+  color: inherit !important;
+  opacity: 0.7;
+  z-index: 2;
+}
+#email-lib-chip-bar .email-search-date-btn,
+#email-lib-chip-bar .email-search-options-btn {
+  position: static !important;
+  top: auto !important;
+  right: auto !important;
+  transform: none !important;
+  flex: 0 0 auto;
+  z-index: 3;
+  pointer-events: auto;
+}
+.email-search-date-btn:hover,
+.email-search-date-btn.active {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent, var(--red)) 14%, transparent) !important;
+  color: var(--accent, var(--red)) !important;
+}
 .email-search-options-menu {
   position: absolute;
   top: calc(100% + 2px);
@@ -2756,6 +2828,27 @@ button.cal-add-btn.cal-add-btn-text.cal-add-btn-sm:hover .cal-add-label {
   font: inherit;
 }
 .email-search-date-panel input:focus { border-color: var(--accent, var(--red)); }
+.email-search-date-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 0 6px;
+}
+.email-search-options-menu .email-search-date-presets button {
+  width: auto !important;
+  min-width: 0 !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 999px !important;
+  padding: 3px 7px !important;
+  font-size: 10px !important;
+  background: transparent !important;
+  color: var(--fg) !important;
+}
+.email-search-options-menu .email-search-date-presets button:hover {
+  border-color: var(--accent, var(--red)) !important;
+  color: var(--accent, var(--red)) !important;
+  background: color-mix(in srgb, var(--accent, var(--red)) 10%, transparent) !important;
+}
 .email-search-date-actions { display: flex; justify-content: flex-end; gap: 5px; }
 .email-search-options-menu .email-search-date-actions [data-email-date-apply] {
   color: var(--accent, var(--red));
@@ -2817,7 +2910,7 @@ button.cal-add-btn.cal-add-btn-text.cal-add-btn-sm:hover .cal-add-label {
   }
 
   #email-lib-chip-bar {
-    padding-right: 42px !important;
+    padding-right: 8px !important;
     padding-left: 30px !important;
     gap: 5px !important;
   }
@@ -3673,3 +3766,130 @@ div.md-island { display: block; }
 .note-image-missing > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-window-body[contenteditable="true"] .note-image-missing { cursor: pointer; }
 .note-card .note-image-missing { display: flex; margin: 4px 0; }
+
+/* Date-range dropdown anchored to the calendar icon in the email search bar */
+.email-date-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 34px;
+  z-index: 80;
+  width: 240px;
+  max-width: calc(100vw - 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel, var(--bg));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+.email-date-menu[hidden] { display: none !important; }
+.email-date-menu-title {
+  padding: 5px 9px 4px;
+  color: var(--fg-muted, var(--fg));
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.65;
+  white-space: nowrap;
+}
+.email-date-menu-item {
+  all: unset;
+  display: flex;
+  align-items: center;
+  padding: 6px 9px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--fg);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.email-date-menu-item:hover,
+.email-date-menu-item:focus-visible {
+  background: color-mix(in srgb, var(--accent, var(--red)) 12%, transparent);
+  color: var(--accent, var(--red));
+}
+.email-date-menu-divider {
+  height: 1px;
+  margin: 4px 3px;
+  background: color-mix(in srgb, var(--border) 70%, transparent);
+}
+.email-date-menu-field {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 4px;
+  font-size: 11px;
+  color: var(--fg);
+}
+.email-date-menu-field span {
+  width: 30px;
+  flex: none;
+  opacity: 0.7;
+}
+.email-date-menu-field input {
+  flex: 1;
+  min-width: 0;
+  height: 25px;
+  box-sizing: border-box;
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  outline: none;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+}
+.email-date-menu-field input:focus { border-color: var(--accent, var(--red)); }
+.email-date-menu-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 5px;
+  padding-top: 4px;
+}
+.email-date-menu-actions button {
+  border: 0;
+  border-radius: 5px;
+  padding: 5px 9px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  background: transparent;
+  color: var(--fg);
+}
+.email-date-menu-actions button:hover {
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.email-date-menu-actions .email-date-menu-apply {
+  color: var(--accent, var(--red));
+  background: color-mix(in srgb, var(--accent, var(--red)) 12%, transparent);
+}
+@media (max-width: 768px) {
+  .email-date-menu { right: 8px; }
+}
+
+/* "Hide tags" exclusions inside the email search options menu */
+.email-search-options-title.email-search-hide-tags-title {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.email-exclude-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+.email-exclude-check input {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+  accent-color: var(--accent, var(--red));
+  pointer-events: none;
+}
+.email-exclude-tag-item.active .email-exclude-check input {
+  accent-color: var(--accent, var(--red));
+}

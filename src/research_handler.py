@@ -259,7 +259,7 @@ class ResearchHandler:
         query: str,
         llm_endpoint: str,
         llm_model: str,
-        max_time: int = 300,
+        max_time: int = None,
         hard_timeout: int = None,
         llm_headers: dict = None,
         on_complete: callable = None,
@@ -280,6 +280,23 @@ class ResearchHandler:
         """
         if _research_json_path(session_id) is None:
             raise ValueError("Invalid research session_id")
+
+        # Resolve the soft round budget from the same Timeout setting the UI
+        # exposes unless a caller pinned one. Previously this defaulted to
+        # 300s while the hard timeout used the setting, so a configured
+        # 30-minute run still stopped starting new rounds after five minutes.
+        if max_time is None:
+            from src.settings import get_setting
+            try:
+                raw_max_time = int(get_setting("research_run_timeout_seconds", 1800))
+            except (TypeError, ValueError):
+                raw_max_time = 1800
+            max_time = 0 if raw_max_time <= 0 else _bounded_int(
+                raw_max_time,
+                default=1800,
+                minimum=60,
+                maximum=86400,
+            )
 
         # Resolve the hard wall-clock timeout from settings when the caller
         # didn't pin one. Local / edge models routinely need more than the
@@ -1047,7 +1064,7 @@ class ResearchHandler:
                 llm_model=llm_model,
                 llm_headers=llm_headers,
                 max_rounds=max_rounds,
-                min_rounds=max(2, max_rounds - 2),
+                min_rounds=min(2, max_rounds),
                 max_time=max_time,
                 max_report_tokens=_max_report_tokens,
                 extraction_timeout=_extraction_timeout,

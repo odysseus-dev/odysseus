@@ -29,7 +29,7 @@ import argparse, json, logging, os, sys
 from pathlib import Path
 
 try:
-    from services.memory.memory import MemoryManager
+    from services.memory.memory import MemoryManager, MemoryStoreUnreadable
     quiet_logs()
 except ModuleNotFoundError as e:
     sys.stderr.write(f"error: {e}\nhint: run from repo root with venv active.\n")
@@ -81,23 +81,23 @@ def cmd_show(args):
 
 
 def cmd_add(args):
-    entry = _manager().add_entry(
-        args.text,
-        source="cli",
-        category=args.category,
-        owner=args.owner,
-    )
-    # add_entry doesn't save by default — the call in chat does it
-    # after dedup checks. Persist here so a one-shot CLI add sticks.
-    all_entries = _manager().load_all()
-    if not any(isinstance(e, dict) and e.get("id") == entry.get("id") for e in all_entries):
-        all_entries.append(entry)
-        _manager().save(all_entries)
-    emit(entry, args)
+    try:
+        entry, action = _manager().remember(
+            args.text,
+            owner=args.owner,
+            source="cli",
+            category=args.category,
+        )
+    except MemoryStoreUnreadable as e:
+        fail(f"memory store is unreadable; nothing was saved: {e}")
+    emit({"action": action, "memory": entry}, args)
 
 
 def cmd_delete(args):
-    entries = _memory_entries(_manager().load_all())
+    try:
+        entries = _memory_entries(_manager().load_all_for_update())
+    except MemoryStoreUnreadable as e:
+        fail(f"memory store is unreadable; nothing was deleted: {e}")
     target = next((e for e in entries if e.get("id") == args.id), None)
     if not target:
         fail(f"no memory with id {args.id!r}")

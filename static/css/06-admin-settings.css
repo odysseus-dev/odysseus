@@ -532,6 +532,50 @@ span[id$="-logo"] svg:not([width]) {
 .adm-provider-item:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
 .adm-provider-item.active { background: color-mix(in srgb, var(--accent, var(--red)) 14%, transparent); }
 
+.adm-provider-label {
+  font-size: 10px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: 0.5px; opacity: 0.55; margin: 0 0 6px 2px;
+}
+.adm-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.adm-provider-card {
+  display: flex; align-items: center; gap: 8px;
+  min-width: 0; padding: 8px 9px;
+  background: color-mix(in srgb, var(--fg) 4%, var(--bg));
+  color: var(--fg);
+  border: 1px solid var(--border); border-radius: 7px;
+  font-family: inherit; font-size: 12px; text-align: left;
+  cursor: pointer; transition: border-color 0.15s, background 0.15s;
+}
+.adm-provider-card:hover {
+  border-color: color-mix(in srgb, var(--fg) 30%, var(--border));
+  background: color-mix(in srgb, var(--fg) 7%, var(--bg));
+}
+.adm-provider-card.active {
+  border-color: var(--accent, var(--red));
+  background: color-mix(in srgb, var(--accent, var(--red)) 12%, transparent);
+}
+.adm-provider-card:focus-visible {
+  outline: 2px solid var(--accent, var(--red));
+  outline-offset: 2px;
+}
+.adm-provider-card-logo {
+  width: 20px; height: 20px;
+  display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0; opacity: 0.9;
+}
+.adm-provider-card-logo svg { width: 100%; height: 100%; }
+.adm-provider-card-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .adm-provider-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 /* When the Appearance tab is open, the #settings-modal-opacity slider (in
    the header) fades the modal so the user can see the rest of the UI react
    as toggles flip. The fade is applied as a background color-mix in JS
@@ -781,6 +825,301 @@ span[id$="-logo"] svg:not([width]) {
    header buttons (Test, kebab, etc.) are untouched. Each title icon uses
    stroke="currentColor", so setting color propagates; existing inline
    opacity:0.6 stays so the tint reads soft. */
+.intg-gallery-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 14px;
+  flex-wrap: wrap;
+}
+.intg-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 100%;
+  min-width: 0;
+  max-width: none;
+  min-height: 30px;
+  padding: 4px 9px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+  color: color-mix(in srgb, var(--fg) 48%, transparent);
+}
+.intg-search:focus-within {
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 55%, var(--border));
+  color: var(--accent, var(--red));
+}
+.intg-search input {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 20px;
+}
+.intg-search input::placeholder { color: color-mix(in srgb, var(--fg) 38%, transparent); }
+.intg-search input::-webkit-search-cancel-button { filter: invert(0.55); }
+.intg-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.intg-filter {
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: color-mix(in srgb, var(--fg) 52%, transparent);
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+  white-space: nowrap;
+}
+.intg-filter:hover {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+.intg-filter.active {
+  color: var(--accent, var(--red));
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 35%, transparent);
+  background: color-mix(in srgb, var(--accent, var(--red)) 10%, transparent);
+}
+.intg-section { margin-top: 14px; }
+.intg-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 7px;
+}
+.intg-section-head h3 {
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--fg) 55%, transparent);
+}
+.intg-section-head span {
+  font-size: 10px;
+  color: color-mix(in srgb, var(--fg) 35%, transparent);
+}
+.intg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
+  gap: 8px;
+}
+.intg-tile {
+  display: flex;
+  flex-direction: column;
+  min-height: 128px;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, transform 0.15s;
+}
+.intg-tile:hover {
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 38%, var(--border));
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  transform: translateY(-1px);
+}
+.intg-tile:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent, var(--red)) 70%, transparent);
+  outline-offset: 2px;
+}
+.intg-tile[hidden] { display: none !important; }
+.intg-tile-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+.intg-logo {
+  display: block;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.intg-logo svg { display: block; width: 100%; height: 100%; }
+.intg-tile-title { flex: 1; min-width: 0; }
+.intg-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.intg-cat {
+  margin-top: 3px;
+  font-size: 9.5px;
+  letter-spacing: 0.35px;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--fg) 38%, transparent);
+}
+.intg-summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 9px 0 11px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--fg) 58%, transparent);
+}
+.intg-tile-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  min-height: 17px;
+}
+.intg-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.intg-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 6px;
+}
+.intg-status-ok { color: var(--green, #50fa7b); }
+.intg-status-muted { color: color-mix(in srgb, var(--fg) 38%, transparent); }
+.intg-status-warn { color: var(--warn, #f0ad4e); }
+.intg-status-error { color: var(--red); }
+.intg-manage,
+.intg-connect {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent, var(--red));
+  opacity: 0.72;
+  white-space: nowrap;
+}
+.intg-tile:hover .intg-manage,
+.intg-tile:hover .intg-connect { opacity: 1; }
+.intg-del-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 3px;
+  margin: -3px -3px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--red);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+.intg-tile:hover .intg-del-btn,
+.intg-del-btn:focus-visible { opacity: 0.66; }
+.intg-del-btn:hover { opacity: 1; }
+.intg-tile-available:hover {
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 55%, var(--border));
+}
+.intg-tile-locked { cursor: default; opacity: 0.58; }
+.intg-tile-locked:hover { transform: none; }
+.intg-section-empty {
+  grid-column: 1 / -1;
+  padding: 16px 12px;
+  border: 1px dashed color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 9px;
+  text-align: center;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--fg) 42%, transparent);
+}
+.intg-no-results {
+  padding: 16px 8px;
+  text-align: center;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--fg) 42%, transparent);
+}
+@media (hover: none) {
+  .intg-del-btn { opacity: 0.55; }
+}
+@media (max-width: 540px) {
+  .intg-gallery-toolbar { align-items: stretch; }
+  .intg-search { max-width: none; flex-basis: 100%; }
+  .intg-filter-row { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+  .intg-grid { grid-template-columns: 1fr; }
+}
+
+.ai-defaults-home { margin-bottom: 12px; }
+.ai-defaults-home[hidden],
+.ai-default-role[hidden] { display: none !important; }
+.ai-defaults-home .intg-grid { margin-top: 10px; }
+.ai-default-tile .intg-summary { margin-bottom: 9px; }
+.ai-default-back { margin: 0 0 10px; }
+.email-settings-home { margin-bottom: 12px; }
+.email-settings-home[hidden],
+.email-settings-role[hidden] { display: none !important; }
+.email-settings-home .intg-grid { margin-top: 10px; }
+.email-settings-tile .intg-summary { margin-bottom: 9px; }
+.email-settings-back { margin: 0 0 10px; }
+.settings-gallery-home { margin-bottom: 12px; }
+.settings-gallery-home[hidden],
+.settings-gallery-role[hidden] { display: none !important; }
+.settings-gallery-home .intg-grid { margin-top: 10px; }
+.settings-gallery-tile .intg-summary { margin-bottom: 9px; }
+.settings-gallery-back { margin: 0 0 10px; }
+.gallery-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: color-mix(in srgb, var(--fg) 55%, transparent);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.gallery-back-btn:hover {
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+}
+.gallery-back-btn svg { width: 12px; height: 12px; }
+#adm-ep-gallery { margin-top: 2px; }
+.adm-ep-gallery-section { margin-top: 12px; }
+.adm-ep-gallery-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  color: var(--fg);
+}
+.adm-ep-gallery-logo svg { width: 24px; height: 24px; }
+#adm-ep-gallery .intg-summary { word-break: break-word; }
+#adm-epBackBtn { margin-right: 4px; }
+
 /* Selected integration card — class beats inline borderColor reset */
 .intg-card.intg-card-active { border-color: var(--accent, var(--red)) !important; }
 
@@ -1101,7 +1440,7 @@ span[id$="-logo"] svg:not([width]) {
 /* Tasks list domino-in cascade on open — mirrors gallery / doclib. Applied to
    #tasks-list in tasks.js on the first render after each open, removed after
    the longest delay so re-renders feel instant. */
-.tasks-just-opened > .task-card {
+.tasks-just-opened .task-card {
   animation: section-domino-in 0.36s cubic-bezier(0.22, 1.61, 0.36, 1) backwards;
 }
 .tasks-just-opened > :nth-child(1)  { animation-delay: 0.02s; }
@@ -1482,4 +1821,50 @@ body.right-dock-active:not(.email-doc-split-active) .doc-editor-pane {
   border-left: 1px solid var(--border);
   box-shadow: -4px 0 14px rgba(0, 0, 0, 0.18);
   border-radius: 0;
+}
+
+/* Readable hint popovers for the small ? markers in settings forms. */
+.eaf-hint,
+.uf-hint {
+  position: relative;
+}
+.eaf-hint:hover,
+.eaf-hint:focus-visible,
+.uf-hint:hover,
+.uf-hint:focus-visible {
+  opacity: 1 !important;
+}
+.eaf-hint::after,
+.uf-hint::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translate(-50%, 4px);
+  width: max-content;
+  max-width: min(340px, 70vw);
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--fg) 24%, transparent);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 5000;
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.eaf-hint:hover::after,
+.eaf-hint:focus-visible::after,
+.uf-hint:hover::after,
+.uf-hint:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
 }

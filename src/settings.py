@@ -66,6 +66,11 @@ DEFAULT_SETTINGS = {
     "tts_model": "tts-1",
     "tts_voice": "alloy",
     "tts_speed": "1",
+    # Custom TTS endpoint URL. Only used when tts_provider is "custom";
+    # configured ModelEndpoints use endpoint:<id>. OpenAI-compatible servers
+    # use /audio/speech; xAI/Grok URLs use native /v1/tts.
+    "tts_endpoint_url": "",
+    "tts_api_key": "",
     "stt_enabled": False,
     "stt_provider": "disabled",
     "stt_model": "base",
@@ -97,6 +102,9 @@ DEFAULT_SETTINGS = {
     # niche search instances.
     # You.com honors safesearch=off|moderate|strict on both free and keyed paths.
     "search_safesearch": "strict",
+    # Admin-global URL for a plain-text custom blocklist used by Private
+    # Browser for every user. Empty disables the remote list.
+    "browser_blocklist_url": "",
     "brave_api_key": "",
     "google_pse_key": "",
     "google_pse_cx": "",

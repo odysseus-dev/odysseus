@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" color="#e06c75" fill="none" role="img" aria-labelledby="title">
+  <title id="title">Original Odysseus ship</title>
+  <path d="M16 4L16 22L6 22Z" fill="currentColor"/>
+  <path d="M16 8L16 22L24 22Z" fill="currentColor" opacity=".6"/>
+  <path d="M4 24Q10 20 16 24Q22 28 28 24" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+</svg>

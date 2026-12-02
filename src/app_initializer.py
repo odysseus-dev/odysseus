@@ -9,7 +9,7 @@ from src.constants import (
     DATA_DIR, PERSONAL_DIR, RUNBOOK_DIR, UPLOAD_DIR, AGENT_WORKSPACE_DIR,
     SESSIONS_FILE, DEFAULT_HOST, OPENAI_API_KEY
 )
-from src.memory import MemoryManager
+from src.memory import MemoryManager, MemoryStoreUnreadable
 from src.memory_provider import MemoryProviderRegistry, NativeMemoryProvider
 from services.memory.skills import SkillsManager
 from core.session_manager import SessionManager
@@ -92,12 +92,25 @@ def initialize_managers(base_dir: str, rag_manager=None) -> Dict[str, Any]:
         embedding_model = getattr(rag_manager, '_model', None) if rag_manager else None
         memory_vector = MemoryVectorStore(DATA_DIR, embedding_model=embedding_model)
         if memory_vector.healthy:
-            # Rebuild index from existing memories if empty
-            if memory_vector.count() == 0:
-                existing = memory_manager.load()
-                if existing:
-                    memory_vector.rebuild(existing)
-                    logger.info(f"Rebuilt memory vector index from {len(existing)} existing entries")
+            # Reconcile on startup so writes from the CLI, imports, or an admin
+            # wipe between app runs cannot leave the vector index out of step
+            # with the canonical JSON store. Never reconcile from a lenient
+            # read: an unreadable store must not clear a healthy index.
+            try:
+                startup_entries = memory_manager.load_all_for_update()
+            except MemoryStoreUnreadable as e:
+                logger.error("Skipping memory vector reconcile, store unreadable: %s", e)
+            else:
+                active_entries = [
+                    entry for entry in startup_entries
+                    if memory_manager.is_active(entry)
+                ]
+                if memory_vector.count() != len(active_entries):
+                    memory_vector.reconcile(active_entries)
+                    logger.info(
+                        "Reconciled memory vector index with %d active entries",
+                        len(active_entries),
+                    )
             logger.info("MemoryVectorStore initialized")
         else:
             # Keep the unhealthy object (do NOT reset to None): consumers gate on

@@ -329,3 +329,23 @@ test('terminal cleanup removes transient rounds introduced after a structured sn
   });
   assert.deepEqual(result, { same: true, transient: false, markers: 0 });
 });
+
+test('generated image bubbles survive structured turn replacement', async () => {
+  const result = await run('<div class="msg-ai"><div class="body">Draft</div></div><div class="msg-ai generated-image-wrap" data-image-url="/api/generated-image/live.png"><div class="body"><img class="generated-image" src="/api/generated-image/live.png"></div></div>', () => {
+    const body = document.querySelector('.msg-ai:not(.generated-image-wrap) .body');
+    const image = document.querySelector('.generated-image-wrap');
+    owner.render({ body, html: '<p>Canonical answer</p>', raw: 'Canonical answer', render_owner: 'structured' });
+    return { sameImage: image === document.querySelector('.generated-image-wrap'), src: document.querySelector('.generated-image')?.getAttribute('src'), text: body.innerText };
+  });
+  assert.deepEqual(result, { sameImage: true, src: '/api/generated-image/live.png', text: 'Canonical answer' });
+});
+
+test('turn replacement preserves a persisted SearXNG preview', async () => {
+  const result = await run('<div class="msg-ai searxng-search-preview"><div class="body">SearXNG results</div></div><div class="agent-thread">Tools</div><div class="msg-ai"><div class="body">Draft</div></div>', () => {
+    const body = document.querySelector('.msg-ai:not(.searxng-search-preview) .body');
+    owner.render({ body, html: '<p>Final answer</p>', raw: 'Final answer', render_owner: 'streamed', replacement_scope: 'turn' });
+    const preview = document.querySelector('.searxng-search-preview');
+    return { preview: !!preview, previewText: preview?.innerText, answer: body.innerText, thread: !!document.querySelector('.agent-thread') };
+  });
+  assert.deepEqual(result, { preview: true, previewText: 'SearXNG results', answer: 'Final answer', thread: true });
+});

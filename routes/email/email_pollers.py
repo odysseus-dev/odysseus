@@ -330,6 +330,65 @@ def _sender_is_automated(msg, sender_addr: str) -> bool:
     }
 
 
+_CALENDAR_EVENT_INTENT_RE = re.compile(
+    r"\b(?:appointment|reservation|booking|itinerary|flight|check[- ]?in|check[- ]?out|"
+    r"boarding pass|train|departure|arrival|meeting|invite|invitation|rsvp|interview|"
+    r"dinner|lunch|breakfast|concert|conference|call with|zoom|teams|meet\.google)\b",
+    re.IGNORECASE,
+)
+_CALENDAR_COMMERCIAL_RE = re.compile(
+    r"\b(?:unsubscribe|view (?:this|in) (?:email|browser)|newsletter|sale|discount|offer|"
+    r"limited time|coupon|promo(?:tion)?|shop now|buy now|deal|free shipping|exclusive|"
+    r"sponsored|advertisement|membership|rewards?)\b",
+    re.IGNORECASE,
+)
+
+
+def _calendar_extraction_noise_reason(msg, body: str, subject: str,
+                                     sender_addr: str = "",
+                                     has_calendar_attachment: bool = False) -> str:
+    """Return why a message should be skipped by AI calendar extraction.
+
+    Marketing blasts and spam often contain dates and word "event", which made
+    the calendar LLM invent appointments. Real booking/meeting mail still has a
+    concrete event-intent term, and a structured calendar attachment is always
+    trusted over the heuristic.
+    """
+    x_spam_flag = str(msg.get("X-Spam-Flag") or "").strip().lower()
+    x_spam_status = str(msg.get("X-Spam-Status") or "").strip().lower()
+    if x_spam_flag in {"yes", "true", "1"} or re.match(r"(?:yes|true)\b", x_spam_status):
+        return "spam header"
+    if has_calendar_attachment:
+        return ""
+
+    headers_blob = "\n".join(
+        f"{name}: {msg.get(name) or ''}"
+        for name in (
+            "List-Unsubscribe", "List-Id", "Precedence",
+            "X-Mailchimp-Campaign-Id", "Feedback-ID", "Auto-Submitted",
+        )
+    )
+    text = f"{subject}\n{body[:4000]}\n{headers_blob}"
+    has_event_intent = bool(_CALENDAR_EVENT_INTENT_RE.search(text))
+    if has_event_intent:
+        return ""
+
+    precedence = str(msg.get("Precedence") or "").strip().lower()
+    bulkish = bool(
+        msg.get("List-Unsubscribe")
+        or msg.get("List-Id")
+        or msg.get("X-Mailchimp-Campaign-Id")
+        or precedence in {"bulk", "junk", "list"}
+    )
+    if bulkish:
+        return "bulk/list mail without event intent"
+    if _CALENDAR_COMMERCIAL_RE.search(text):
+        return "commercial mail without event intent"
+    if _sender_is_automated(msg, sender_addr):
+        return "automated mail without event intent"
+    return ""
+
+
 def _remove_urgent_tag_from_cache(message_id: str, owner: str, account_id: str) -> None:
     """Remove stale urgent tags from messages identified as automated."""
     import sqlite3 as _sql3
@@ -896,6 +955,17 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                         _detail_lines.append(f"away reply failed · {_folder}#{_uid_text} · {subject or '(no subject)'}")
                         logger.warning(f"Away reply {uid} failed: {e}")
                 body = _extract_text(msg)
+                if need_cal:
+                    _cal_noise_reason = _calendar_extraction_noise_reason(
+                        msg, body, subject, _from_addr_only, has_calendar_attachment,
+                    )
+                    if _cal_noise_reason:
+                        need_cal = False
+                        _uid_text = uid.decode() if isinstance(uid, bytes) else str(uid)
+                        logger.info(
+                            f"[cal-extract] skipped {_folder}#{_uid_text} "
+                            f"({subject[:60]!r}): {_cal_noise_reason}"
+                        )
                 # Pull text out of any PDFs / text attachments and append to
                 # the body so summaries / replies can actually reason about
                 # the contents (e.g. "your invoice arrived" produces a

@@ -4,11 +4,11 @@
 import { formatArchiveAge } from './shared/domain/relativeTime.js';
 import { withClipboardTextarea } from './shared/platform/clipboard.js';
 import Storage from './storage.js';
-import uiModule, { autoResize, styledPrompt } from './ui.js?v=20260916largetoolscroll1';
-import chatRenderer from './chatRenderer.js?v=20260914metricssummary1';
+import uiModule, { autoResize, styledPrompt } from './ui.js?v=20261121spacefix1';
+import chatRenderer from './chatRenderer.js?v=20261130pbopenurl1';
 import { providerLogo } from './providers.js';
-import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20260909routeidentity1';
-import themeModule from './theme.js?v=20260911organsrain1';
+import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20261103imagefix1';
+import themeModule from './theme.js?v=20261119appicon1';
 import spinnerModule from './spinner.js';
 import { actionMenuRank, orderActionMenuItems, SELECT_MENU_ICON } from './actionMenuOrder.js';
 import { registerEscapeLayer, bindMenuDismiss } from './escMenuStack.js';
@@ -27,6 +27,7 @@ const HISTORY_PAGE_LIMIT_MOBILE = 8;
 const HISTORY_PAGE_LIMIT_DESKTOP = 24;
 
 const SIDEBAR_MAX_VISIBLE = 10;
+const SIDEBAR_SHOW_ALL_LIMIT = 100;
 const FOLDER_MAX_VISIBLE = 5;
 let _showAllSessions = false;
 let _expandedFolders = {};  // folderName -> true if "show more" clicked
@@ -392,6 +393,10 @@ function _installHistoryPager(id, pageInfo, modelName) {
       }
       const heightDelta = box.scrollHeight - beforeHeight;
       box.scrollTop += heightDelta;
+      import('./inlineCompare.js?v=20261119inlinepersist1').then(m => {
+        const beforeRestore = box.scrollHeight;
+        if (m.restoreInlineCompares(id)) box.scrollTop += box.scrollHeight - beforeRestore;
+      }).catch(() => {});
     } catch (e) {
       console.warn('Failed to load older chat history:', e);
     } finally {
@@ -1504,7 +1509,9 @@ function _renderSessionListImpl() {
       ...orderedSessions.filter(s => !s.is_important),
     ];
 
-    const limit = _showAllSessions ? allFlat.length : SIDEBAR_MAX_VISIBLE;
+    const limit = _showAllSessions
+      ? Math.min(allFlat.length, SIDEBAR_SHOW_ALL_LIMIT)
+      : SIDEBAR_MAX_VISIBLE;
     const visible = allFlat.slice(0, limit);
 
     const visibleFavorites = visible.filter(s => s.is_important);
@@ -1655,7 +1662,9 @@ function _renderSessionListImpl() {
       content.className = 'session-folder-content';
       const folderSessions = folders[folderName];
       const folderExpanded = _expandedFolders[folderName];
-      const folderLimit = folderExpanded ? folderSessions.length : FOLDER_MAX_VISIBLE;
+      const folderLimit = folderExpanded
+        ? Math.min(folderSessions.length, SIDEBAR_SHOW_ALL_LIMIT)
+        : FOLDER_MAX_VISIBLE;
       const visibleFolder = folderSessions.slice(0, folderLimit);
 
       _appendSessionItemsWithDateHeaders(content, visibleFolder);
@@ -1681,7 +1690,9 @@ function _renderSessionListImpl() {
 
   // Render unfiled sessions below folders (capped unless expanded)
   const hasFolders = orderedFolderNames.length > 0;
-  const limit = _showAllSessions ? unfiled.length : SIDEBAR_MAX_VISIBLE;
+  const limit = _showAllSessions
+    ? Math.min(unfiled.length, SIDEBAR_SHOW_ALL_LIMIT)
+    : SIDEBAR_MAX_VISIBLE;
   const visibleUnfiled = unfiled.slice(0, limit);
 
   // Wrap in "Unsorted" folder if real folders exist
@@ -2434,6 +2445,9 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     uiModule.scrollHistoryInstant();
     if (!isOC && msgHistory.length) {
       _installHistoryPager(id, pageInfo, modelName);
+      import('./inlineCompare.js?v=20261119inlinepersist1').then(m => {
+        if (m.restoreInlineCompares(id)) uiModule.scrollHistoryInstant();
+      }).catch(() => {});
     }
 
     // Fade in and re-enable message animations
@@ -2829,7 +2843,7 @@ async function _confirmSessionDeletion(ids, message = 'Delete this chat?') {
       ? `${message} ${uniqueIds.length === 1 ? 'This chat has' : 'These chats have'} images in Gallery. Delete those images as well? Keeping them also keeps them in their albums.`
       : message,
     hasImages
-      ? { title: 'Delete chat', confirmText: 'Delete chat only', alternateText: 'Delete chat and images', danger: true }
+                        ? { title: 'Delete chat', confirmText: 'Delete Chat', alternateText: 'Delete Images', danger: true }
       : { confirmText: 'Delete', danger: true },
   );
   if (!answer) return false;

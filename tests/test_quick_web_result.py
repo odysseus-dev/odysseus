@@ -1,0 +1,307 @@
+"""Fast top-result lookup for navigational queries (no page fetch, no LLM)."""
+
+import asyncio
+from pathlib import Path
+
+from routes.search import search_routes
+
+
+class _FakeRequest:
+    def __init__(self, payload):
+        self._payload = payload
+        self.query_params = {}
+        self.headers = {"content-type": "application/json"}
+
+    async def json(self):
+        return self._payload
+
+
+def _endpoint(path="/api/search/top", domain_store=None):
+    router = search_routes.setup_search_routes(None, domain_store=domain_store)
+    return next(route for route in router.routes if getattr(route, "path", "") == path)
+
+
+def test_top_search_returns_provider_results_without_page_fetch(monkeypatch):
+    captured = {}
+
+    def fake_search(query, count=10):
+        captured["query"] = query
+        captured["count"] = count
+        return [
+            {
+                "title": "Grok",
+                "url": "https://grok.com/",
+                "snippet": "Grok is xAI's chatbot.",
+                "provider": "searxng",
+                "engines": ["google"],
+            },
+            {
+                "title": "Unsafe",
+                "url": "javascript:alert(1)",
+                "snippet": "not a web result",
+            },
+            {
+                "title": "Grok on Wikipedia",
+                "url": "https://en.wikipedia.org/wiki/Grok",
+                "snippet": "Encyclopedia article.",
+                "provider": "searxng",
+            },
+        ]
+
+    monkeypatch.setattr(search_routes, "searxng_search_results", fake_search)
+
+    payload = asyncio.run(_endpoint().endpoint(_FakeRequest({"query": "  grok.com ", "limit": 3})))
+
+    assert captured == {"query": "grok.com", "count": 3}
+    assert payload["query"] == "grok.com"
+    assert payload["top"]["url"] == "https://grok.com/"
+    assert [row["url"] for row in payload["results"]] == [
+        "https://grok.com/",
+        "https://en.wikipedia.org/wiki/Grok",
+    ]
+    assert all("engines" not in row for row in payload["results"])
+
+
+def test_top_search_clamps_limit_and_requires_query(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        search_routes,
+        "searxng_search_results",
+        lambda query, count=10: calls.append((query, count)) or [],
+    )
+    route = _endpoint()
+
+    empty = asyncio.run(route.endpoint(_FakeRequest({"query": "   "})))
+    assert empty["error"] == "query is required"
+    assert calls == []
+
+    clamped = asyncio.run(route.endpoint(_FakeRequest({"query": "google maps", "limit": 99})))
+    assert clamped["results"] == []
+    assert calls == [("google maps", 10)]
+
+
+def test_top_search_fails_open(monkeypatch):
+    def fail(query, count=10):
+        raise RuntimeError("SearXNG down")
+
+    monkeypatch.setattr(search_routes, "searxng_search_results", fail)
+
+    payload = asyncio.run(_endpoint().endpoint(_FakeRequest({"query": "grok.com"})))
+
+    assert payload["results"] == []
+    assert payload["top"] is None
+    assert payload["error"] == "SearXNG down"
+
+
+def test_top_search_skip_domain_does_not_lookup_or_learn(monkeypatch):
+    class Store:
+        def __init__(self):
+            self.lookups = []
+            self.remembers = []
+
+        def lookup(self, query):
+            self.lookups.append(query)
+            return {"query": "expanded", "name": "Example", "url": "https://example.com/"}
+
+        def remember(self, *args):
+            self.remembers.append(args)
+
+    store = Store()
+    monkeypatch.setattr(
+        search_routes,
+        "searxng_search_results",
+        lambda query, count=10: [
+            {"title": "Result", "url": "https://example.com/", "snippet": "x"},
+        ],
+    )
+
+    payload = asyncio.run(
+        _endpoint(domain_store=store).endpoint(
+            _FakeRequest({"query": "agent search", "limit": 10, "skip_domain": True})
+        )
+    )
+
+    assert store.lookups == []
+    assert store.remembers == []
+    assert "domain" not in payload["results"][0]
+    assert payload["top"]["url"] == "https://example.com/"
+
+
+def test_top_search_require_domain_skips_provider_without_rag_hit(monkeypatch):
+    calls = []
+
+    class Store:
+        def lookup(self, query):
+            return None
+
+        def remember(self, *args):
+            pass
+
+    monkeypatch.setattr(
+        search_routes,
+        "searxng_search_results",
+        lambda query, count=10: calls.append((query, count)) or [],
+    )
+
+    payload = asyncio.run(
+        _endpoint(domain_store=Store()).endpoint(
+            _FakeRequest({"query": "try again", "require_domain": True})
+        )
+    )
+
+    assert calls == []
+    assert payload["top"] is None
+    assert payload["domain"] is None
+    assert payload["skipped"] == "no_domain_match"
+
+
+def test_top_search_require_domain_searches_after_rag_hit(monkeypatch):
+    captured = {}
+
+    class Store:
+        def lookup(self, query):
+            return {
+                "query": "Try Again Aaliyah",
+                "name": "Try Again",
+                "url": "https://en.wikipedia.org/wiki/Try_Again_(Aaliyah_song)",
+            }
+
+        def remember(self, *args):
+            pass
+
+    def fake_search(query, count=10):
+        captured["query"] = query
+        captured["count"] = count
+        return [
+            {
+                "title": "Try Again (Aaliyah song) - Wikipedia",
+                "url": "https://en.wikipedia.org/wiki/Try_Again_(Aaliyah_song)",
+                "snippet": "Aaliyah song.",
+            },
+        ]
+
+    monkeypatch.setattr(search_routes, "searxng_search_results", fake_search)
+
+    payload = asyncio.run(
+        _endpoint(domain_store=Store()).endpoint(
+            _FakeRequest({"query": "try again", "require_domain": True})
+        )
+    )
+
+    assert captured == {"query": "Try Again Aaliyah", "count": 3}
+    assert payload["domain"]["name"] == "Try Again"
+    assert payload["top"]["url"] == "https://en.wikipedia.org/wiki/Try_Again_(Aaliyah_song)"
+
+
+def test_instant_lookup_is_first_message_and_rag_gated():
+    slash = Path("static/js/slashCommands.js").read_text(encoding="utf-8")
+    chat = Path("static/js/chat.js").read_text(encoding="utf-8")
+    routes = Path("routes/search/search_routes.py").read_text(encoding="utf-8")
+
+    assert "const _hasPriorUserMessage = !!document.querySelector('#chat-history .msg-user')" in chat
+    assert "Number(_currentSession?.message_count || 0) > 0" in chat
+    assert "if (!_hasPriorUserMessage && !approvalForSend" in chat
+    assert "requireDomain: true" in slash
+    assert "body.require_domain = true" in slash
+    assert 'require_domain = bool(values.get("require_domain"))' in routes
+
+
+def test_quick_lookup_wiring_is_present():
+    slash = Path("static/js/slashCommands.js").read_text(encoding="utf-8")
+    chat = Path("static/js/chat.js").read_text(encoding="utf-8")
+
+    assert "/api/search/top" in slash
+    assert "async function _cmdGo(" in slash
+    assert "const data = await _fetchSearchPayload(query, 10, 8000);" in slash
+    assert "go: {" in slash
+    assert "_persistMsg('assistant', finalText, { source: 'slash' })" in slash
+    assert "export async function autoQuickLookup(" in slash
+    assert "function _autoLookupTarget(" in slash
+    assert "function _autoLookupMatches(" in slash
+    assert "result?.domain" in slash
+    assert "baseLabel" not in slash
+    assert "const label = domainName" not in slash
+    assert "_stripSearchPreviewChrome" in slash
+    assert "data-quick-lookup-more" in slash
+    assert "data-quick-lookup-results" in slash
+    assert "data-quick-lookup-images" in slash
+    assert "data-quick-lookup-image-results" in slash
+    assert "data-quick-lookup-images-more" in slash
+    assert 'class="chat-image-skeleton"' in slash
+    assert "<span>More Results</span>" in slash
+    assert "const BATCH_SIZE = 9;" in slash
+    assert "images.length + BATCH_SIZE" in slash
+    assert "items.slice(0, -1)" in slash
+    assert "targetCountForPage" not in slash
+    assert "images.slice(start, start + PAGE_SIZE)" not in slash
+    assert "/api/search/images?q=" in slash
+    assert "function _imageResultMarkup(" in slash
+    assert "function _imageGridMarkup(" in slash
+    assert "loadingRow.style.marginTop = '8px';" not in slash
+    assert "setImagesLabel('Loading images…')" not in slash
+    assert "showLoading('Loading images…')" not in slash
+    assert "border-top:1px solid color-mix(in srgb,var(--fg) 10%,transparent);" not in slash
+    assert "spinnerModule.createLoadingRow('Loading more results…', 16)" not in slash
+    assert "function _wireQuickLookupImages(" in slash
+    assert "spinnerModule.createLoadingRow(" not in slash
+    assert "const setImagesBusy = (busy) => {" in slash
+    assert "const setMoreBusy = (busy) => {" in slash
+    assert "data-summarize-url" in slash
+    assert "function _summarizeButtonMarkup(" in slash
+    assert "function _wireQuickLookupSummarize(" in slash
+    assert "Open this page in the private_browser, take a screenshot, and summarize it:" in slash
+    assert "window.__odysseusQueueComposerText?.(prompt)" in slash
+    assert 'title="Summarize in Private Browser"' in slash
+    assert "ctx.esc(host)}</a>" not in slash
+    assert "function _resultLinkButtonMarkup(" in slash
+    assert "_resultLinkButtonMarkup(url, ctx)" in slash
+    assert "_resultLinkButtonMarkup(topUrl, ctx)" in slash
+    assert "padding:6px 0" in slash
+    assert "padding:6px 0;font-size:0.95em" in slash
+    assert slash.index("_resultLinkButtonMarkup(topUrl, ctx)") < slash.index("data-quick-lookup-more")
+    assert "options.kind || 'whirlpool'" in slash
+    assert "options.elapsed" in slash
+    assert "Searching ${trimmed}" in slash
+    assert "Searching ${query}" in slash
+    assert slash.count("text-overflow:ellipsis;white-space:nowrap") >= 2
+    assert slash.index("data-quick-lookup-results") < slash.index("data-quick-lookup-more")
+    assert slash.index("data-quick-lookup-image-results") < slash.index("data-quick-lookup-more")
+    assert "data-quick-lookup-images-label" in slash
+    assert "function _imagesButtonMarkup(" in slash
+    assert "Search Images" in slash
+    assert "setImagesLabel('Search Images')" in slash
+    assert "_scrollQuickLookupToBottom(reply)" in slash
+    assert "behavior: 'smooth'" in slash
+    assert "Show more ↓" not in slash
+    assert "Images ↓" not in slash
+    css = Path("static/css/17-research.css").read_text(encoding="utf-8")
+    assert "#chat-history .msg .body { font-size: 16px !important; }" in css
+    assert "showQuickLookupCard(" in slash
+    assert "_wireQuickLookupMore(reply, result.query, result.top)" in slash
+    assert "_wireQuickLookupImages(reply, result.query)" in slash
+    assert "_wireQuickLookupSummarize(reply)" in slash
+    assert "See all results" not in slash
+    assert "slashCommands.autoQuickLookup(autoLookupText)" in chat
+    assert "slashCommands.showQuickLookupCard(_pendingQuickLookup, { persist: true })" in chat
+    assert "_looksLikeBareWebTarget" not in chat
+
+
+def test_quick_lookup_images_do_not_force_scroll_to_bottom():
+    from pathlib import Path
+
+    src = Path("static/js/slashCommands.js").read_text(encoding="utf-8")
+    block = src.split("function _wireQuickLookupImages", 1)[1].split(
+        "function _scrollQuickLookupToBottom", 1
+    )[0]
+    assert "uiModule.scrollHistory()" not in block
+    assert "uiModule.setAutoScroll?.(false)" in block
+
+
+def test_saved_search_cards_do_not_render_message_action_footers():
+    from pathlib import Path
+    source = Path('static/js/chatRenderer.js').read_text()
+    assert "metadata?.quick_lookup || metadata?.source === 'slash'" in source
+    assert 'if (!hasSearchChrome) wrap.appendChild(createMsgFooter(wrap));' in source
+
+    slash = Path('static/js/slashCommands.js').read_text()
+    assert "slashReply('', { persist: false, showFooter: false })" in slash

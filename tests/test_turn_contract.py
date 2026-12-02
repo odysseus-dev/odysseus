@@ -1656,14 +1656,20 @@ def test_negated_output_file_clause_does_not_grant_shell_tools_to_transcription(
     assert requested_capabilities(message, workspace=True) == {"transcription"}
 
 
-def test_unknown_capability_requires_explicit_clarification():
+def test_unknown_capability_keeps_the_core_search_surface():
     capabilities = requested_capabilities("Do something")
     assert capabilities == {"unknown"}
-    for capabilities in (capabilities, {"unrecognized_family"}):
-        contract = resolve(capabilities)
-        assert contract.unavailable == {f"capability:{f}" for f in capabilities}
-        assert not contract.offered
-        assert contract.audit()["unavailable"]
+    contract = resolve(capabilities)
+    assert not contract.unavailable
+    assert {"web_search", "web_fetch", "ask_user"} <= contract.offered
+    assert contract.audit()["capabilities"] == []
+
+
+def test_unrecognized_capability_requires_explicit_clarification():
+    contract = resolve({"unrecognized_family"})
+    assert contract.unavailable == {"capability:unrecognized_family"}
+    assert not contract.offered
+    assert contract.audit()["unavailable"]
 
 
 @pytest.mark.parametrize("family", ["research", "contacts", "sessions", "ui"])
@@ -1908,6 +1914,16 @@ def test_media_combined_requests_and_referential_repeat():
     }
     history = [{"role": "user", "content": "Upscale this image"}]
     assert requested_capabilities("Do that again", history) == {"image_editing"}
+
+
+@pytest.mark.parametrize("message", [
+    "in my email", "from my email", "my email", "in email",
+    "inside my inbox", "the mailbox", "just email", "email", "emial",
+    "just emial", "all email", "all my email", "any email",
+])
+def test_short_mailbox_location_reply_selects_email_family(message):
+    assert requested_capabilities(message) == {"email"}
+    assert selected_tools_for_request(message) is None
 
 
 @pytest.mark.parametrize("message", [
@@ -4413,3 +4429,24 @@ def test_chinese_video_to_image_artifact_keeps_media_and_workspace_tools():
         "请完整浏览 /workspace/input/video.mp4，为每款零食截图并拼成清单图，"
         "输出到 /workspace/snack_checklist.jpg，交付前打开成品图检查。"
     ) == {"media_inspection", "shell_files"}
+
+
+def test_named_shell_selects_shell_family_even_for_a_bare_command():
+    # An explicitly named shell is a request to use the shell even when the
+    # rest of the message is a bare/typo'd command; admission must match the
+    # always-offered bash tool.
+    assert requested_capabilities("Bash commabd Ls la") == {"shell_files"}
+    assert requested_capabilities("bash ls") == {"shell_files"}
+    assert requested_capabilities("use the terminal to show me the files") == {"shell_files"}
+
+
+def test_named_private_browser_seals_the_contract_tool():
+    # The Private Browser agent bar prefixes instructions with the exact tool
+    # name, so the contract must keep private_browser even when the wording
+    # would not otherwise match a navigation phrase.
+    assert selected_tools_for_request(
+        "Use private_browser: go to amazon.jp find best telescopes"
+    ) == {"private_browser"}
+    assert selected_tools_for_request(
+        "Use private_browser: click the first result"
+    ) == {"private_browser"}

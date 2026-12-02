@@ -33,6 +33,24 @@ def test_options_bar_is_hidden_on_phones():
     assert ".ge-options-empty .ge-options-sep" in css
 
 
+def test_auto_select_preference_is_remembered_across_documents():
+    src = SRC.read_text(encoding="utf-8")
+    assert "export function applyStoredAutoSelectPrefs" in src
+    assert "ge-auto-select-layer" in src
+    assert "ge-auto-select-target" in src
+    assert "writeStoredPreference(AUTO_SELECT_LAYER_KEY" in src
+    assert "writeStoredPreference(AUTO_SELECT_TARGET_KEY" in src
+    # Building the bar applies the stored preference, and restoring a draft
+    # re-applies it after the saved view is merged into state.
+    assert "applyStoredAutoSelectPrefs();" in src
+
+    gallery = GALLERY.read_text(encoding="utf-8")
+    assert "applyStoredAutoSelectPrefs as _applyStoredAutoSelectPrefs" in gallery
+    assert "syncOptionsBar as _syncOptionsBar" in gallery
+    assert "_applyStoredAutoSelectPrefs();" in gallery
+    assert "_syncOptionsBar(optionsBar)" in gallery
+
+
 def test_gallery_wires_options_bar():
     src = GALLERY.read_text(encoding="utf-8")
     assert "buildOptionsBar as _buildOptionsBar" in src

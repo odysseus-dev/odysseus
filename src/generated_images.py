@@ -1,3 +1,4 @@
+import os
 import re
 import threading
 import time
@@ -11,6 +12,9 @@ from src.path_confinement import confine
 
 
 GENERATED_IMAGE_DIR = Path(GENERATED_IMAGES_DIR)
+THUMBNAIL_MIN_WIDTH = 64
+THUMBNAIL_MAX_WIDTH = 1600
+_THUMBNAIL_SLOTS = threading.BoundedSemaphore(2)
 GENERATED_IMAGE_RE = re.compile(
     r"^[a-f0-9]{8,64}\.(png|jpg|jpeg|webp|gif|mp4|mov|webm|mkv|m4v)$"
 )
@@ -68,3 +72,48 @@ def resolve_generated_image_path(filename: str) -> Path:
         raise HTTPException(status_code=404, detail="Image not found")
     return path
 
+
+def build_generated_image_thumbnail(source: Path, width: int = 600) -> Path:
+    """Return a cached, downscaled WebP preview for a generated image.
+
+    Gallery grids render hundreds of photos in small tiles. Serving the
+    original camera-sized file for every tile forces mobile browsers to decode
+    tens of megapixels per card and can crash the tab. Thumbnails are content
+    addressed by the source filename, so the cache never needs invalidation.
+    """
+    source = Path(source)
+    width = max(THUMBNAIL_MIN_WIDTH, min(int(width), THUMBNAIL_MAX_WIDTH))
+    thumb_dir = source.parent / ".thumbs"
+    thumb_dir.mkdir(parents=True, exist_ok=True)
+    target = thumb_dir / f"{source.stem}_{width}.webp"
+    if target.is_file() and target.stat().st_size > 0:
+        return target
+
+    from PIL import Image, ImageOps
+
+    # A gallery page can request a couple dozen previews at once. Decoding
+    # full-resolution originals in parallel spikes memory on the server (and
+    # was part of the mobile crash), so let at most two builds run at a time.
+    with _THUMBNAIL_SLOTS:
+        if target.is_file() and target.stat().st_size > 0:
+            return target
+        with Image.open(source) as image:
+            if image.format == "JPEG":
+                image.draft("RGB", (width, width))
+            image = ImageOps.exif_transpose(image)
+            if getattr(image, "is_animated", False):
+                image.seek(0)
+            image.thumbnail((width, width), Image.Resampling.LANCZOS)
+            if image.mode not in ("RGB", "RGBA"):
+                image = image.convert("RGBA")
+            tmp = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            try:
+                image.save(tmp, "WEBP", quality=78, method=4)
+                os.replace(tmp, target)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+    return target

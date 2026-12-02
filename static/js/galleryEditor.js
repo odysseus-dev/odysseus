@@ -2,7 +2,7 @@
  * Gallery Editor — canvas-based image editor with layers, brush, eraser, text, crop, inpaint mask.
  */
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261121spacefix1';
 import dragSortModule from './dragSort.js';
 import spinnerModule from './spinner.js';
 import { attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
@@ -130,12 +130,12 @@ import {
   normalizeAdjustmentData as _normalizeAdjustmentData,
 } from './editor/adjustment-layer.js';
 import { buildToolbar as _buildToolbar, TOOLS as _TOOLS } from './editor/build/toolbar.js?v=20261010brushpresets';
-import { buildOptionsBar as _buildOptionsBar, renderOptionsBar as _renderOptionsBar } from './editor/build/options-bar.js?v=20261009autoselect';
+import { applyStoredAutoSelectPrefs as _applyStoredAutoSelectPrefs, buildOptionsBar as _buildOptionsBar, renderOptionsBar as _renderOptionsBar, syncOptionsBar as _syncOptionsBar } from './editor/build/options-bar.js?v=20261104autoselectsave';
 import { buildTopbar as _buildTopbar, buildZoomFooter as _buildZoomFooter } from './editor/build/topbar.js';
 import {
   controlsHTML as _controlsHTML,
   layerPanelHTML as _layerPanelHTML,
-} from './editor/build/controls.js?v=20260830editor2';
+} from './editor/build/controls.js?v=20261118brushorder1';
 import {
   transformPopupHTML as _transformPopupHTML,
   attachSpinRepeat as _attachSpinRepeat,
@@ -180,7 +180,7 @@ import {
   availableEditorFonts as _availableEditorFonts,
   pathTextPadding as _pathTextPadding,
 } from './editor/text-layer.js';
-import { createTextEditOverlay } from './editor/text-edit-overlay.js';
+import { createTextEditOverlay } from './editor/text-edit-overlay.js?v=20261130textpreview1';
 import {
   normalizeGradientStops as _normalizeGradientStops,
   normalizeShapeData as _normalizeShapeData,
@@ -223,6 +223,7 @@ import { createObjectSelectTool } from './editor/tools/object-select.js';
 import { createPatchTool } from './editor/tools/patch.js';
 import { createPerspectiveCropTool } from './editor/tools/perspective-crop.js';
 import { perspectiveCropSize as _perspectiveCropSize, perspectiveCropCanvas as _perspectiveCropCanvas } from './editor/perspective-crop.js';
+import { createLiquifyDialog } from './editor/liquify-dialog.js';
 import { patchRegion as _patchRegion, contentAwareMove as _contentAwareMove } from './editor/patch-ops.js';
 import { colorRangeMask as _colorRangeMask, hexToRgb as _hexToRgb } from './editor/tools/color-range.js';
 import { computeSubjectMask as _computeSubjectMask } from './editor/select-subject.js';
@@ -258,7 +259,7 @@ import { createAdjPopupSystem } from './editor/fx/adj-popup.js';
 import { parseCubeLut as _parseCubeLut, generateCubeLut as _generateCubeLut } from './editor/fx/cube-lut.js';
 import { createHistoryPanel } from './editor/history-panel.js';
 import { createTransformSession } from './editor/tools/transform-session.js';
-import { wireCanvasEvents } from './editor/canvas-events.js';
+import { wireCanvasEvents } from './editor/canvas-events.js?v=20261130transformzoom2';
 import { buildRightPanel } from './editor/build/right-panel.js';
 import * as panelVisibility from './editor/panel-visibility.js';
 import { createColorPanels } from './editor/panels/panels.js';
@@ -276,8 +277,8 @@ import { createEditorAgent as _createEditorAgent } from './editor/editor-agent.j
 import { alphaBounds as _maskAlphaBounds, featherMaskCanvas as _featherMaskCanvas, bakeMaskIntoLayer as _bakeMaskIntoLayer } from './editor/mask-ops.js';
 import { analyzeAutoTone as _analyzeAutoTone, applyAutoTone as _applyAutoTone, boxBlurRGB as _boxBlurRGB, skinMaskFromData as _skinMaskFromData, frequencySeparationSmooth as _frequencySeparationSmooth, blemishRemoval as _blemishRemoval, teethWhitening as _teethWhitening, featureExclusionMask as _featureExclusionMask, dilateAlpha as _dilateAlpha, subtractMask as _subtractMask, guidedClarity as _guidedClarity } from './editor/retouch.js';
 import { wireClipboardAndDrop } from './editor/clipboard-and-drop.js';
-import { wireAIModelSelectors, resolveInpaintModel, resolveQuickEditModel, resolveQuickEditAgentModel } from './editor/ai-models.js';
-import { createAiSettings } from './editor/ai-settings.js';
+import { wireAIModelSelectors, resolveInpaintModel, resolveQuickEditModel, resolveQuickEditAgentModel } from './editor/ai-models.js?v=20261119customapi2';
+import { createAiSettings } from './editor/ai-settings.js?v=20261125adultblock2';
 import { waitForImagePreferences } from './settings/imagePreferences.js';
 import { createImageGenerationAction } from './editor/image-generation.js';
 import { finishQuickEditJob } from './editor/quick-edit-job.js';
@@ -1035,7 +1036,7 @@ function _buildAiCommandBox() {
       </button>
     </div>
     <form class="ge-ai-command-form" id="ge-ai-command-form">
-      <input type="text" class="ge-ai-command-input" id="ge-ai-command-input" autocomplete="off" aria-label="Describe the image edit" placeholder="Describe an edit, or choose an action" title="Tip: press Tab to switch routing mode" />
+      <input type="text" class="ge-ai-command-input" id="ge-ai-command-input" autocomplete="off" aria-label="Describe the image edit" placeholder="Describe an edit, or press ↑ for your last prompt" title="Tip: press ↑ to reuse your last prompt, Tab to switch routing mode" />
       <button type="button" class="ge-ai-command-clear" id="ge-ai-command-clear" title="Clear command" aria-label="Clear command" hidden>
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
       </button>
@@ -1081,18 +1082,6 @@ const _AI_COMMAND_SUGGESTIONS = [
   { label: 'Style edit', insert: 'style: ', hint: 'Run a full-image prompt edit', kind: 'AI', aliases: ['style', 'paint', 'anime', 'photo', 'prompt'] },
 ];
 
-// Curated starter prompts shown the moment Quick Edit opens with an empty field
-// and no history yet — Photoshop's generative box likewise offers example
-// prompts so an empty box is never a dead end. Each maps to a real route.
-const _AI_EXAMPLE_PROMPTS = [
-  { label: 'Remove the background', insert: 'remove background', hint: 'Cut out the subject' },
-  { label: 'Make it cinematic', insert: 'make it cinematic', hint: 'Teal-and-orange film grade' },
-  { label: 'Replace the sky with a sunset', insert: 'replace the sky with a sunset', hint: 'Generative sky swap' },
-  { label: 'Warm golden-hour light', insert: 'warm golden-hour light', hint: 'Sunlit amber tone' },
-  { label: 'Enhance face', insert: 'enhance face', hint: 'Restore portrait detail' },
-  { label: 'Turn it black and white', insert: 'turn it black and white', hint: 'Classic monochrome' },
-];
-
 // Every toolbar tool is available from Quick Edit too, carrying its SVG icon so
 // the command list matches the toolbar. Selecting one switches the active tool.
 const _QUICK_EDIT_TOOL_SUGGESTIONS = Object.entries(_TOOLS).map(([id, t]) => ({
@@ -1102,7 +1091,7 @@ const _QUICK_EDIT_TOOL_SUGGESTIONS = Object.entries(_TOOLS).map(([id, t]) => ({
   kind: 'Tool',
   icon: t.icon || '',
   toolId: id,
-  runPrompt: id === 'rembg' ? 'remove background' : null,
+  toolAction: id === 'rembg' ? '#ge-rembg-run' : null,
   aliases: [id],
 }));
 const _QUICK_EDIT_CATALOG = [..._QUICK_EDIT_TOOL_SUGGESTIONS, ..._AI_COMMAND_SUGGESTIONS];
@@ -1269,6 +1258,37 @@ function _wireAiCommandBox() {
   }
   let suggestionItems = [];
   let suggestionIndex = 0;
+  let historyIndex = -1;
+  let historyDraft = '';
+  // Terminal-style prompt recall: ArrowUp walks back through the recent
+  // prompts, ArrowDown walks forward, and stepping past the newest prompt
+  // restores whatever was half-typed.
+  const recallPromptHistory = (dir) => {
+    const recents = _getRecentPrompts();
+    if (!recents.length) return false;
+    if (historyIndex === -1) {
+      if (dir > 0) return false;
+      historyDraft = input.value;
+      historyIndex = 0;
+    } else {
+      const next = historyIndex + (dir < 0 ? 1 : -1);
+      if (next >= recents.length) return true;
+      if (next < 0) {
+        historyIndex = -1;
+        input.value = historyDraft;
+        syncClearButton();
+        hideSuggestions();
+        renderSuggestions();
+        return true;
+      }
+      historyIndex = next;
+    }
+    input.value = recents[historyIndex];
+    syncClearButton();
+    hideSuggestions();
+    try { input.setSelectionRange(input.value.length, input.value.length); } catch (_) {}
+    return true;
+  };
   const syncClearButton = () => {
     if (clearBtn) clearBtn.hidden = !input.value;
   };
@@ -1283,13 +1303,12 @@ function _wireAiCommandBox() {
   const renderSuggestions = () => {
     if (!suggestions || wrap.classList.contains('ge-ai-command-collapsed')) return;
     if (!input.value.trim()) {
-      const recents = _getRecentPrompts();
-      suggestionItems = recents.length
-        ? recents.map((p) => ({ label: p, insert: p, hint: 'Recent prompt', kind: 'Recent' }))
-        : _AI_EXAMPLE_PROMPTS.map((e) => ({ label: e.label, insert: e.insert, hint: e.hint, kind: 'Example' }));
-    } else {
-      suggestionItems = _matchAiCommandSuggestions(input.value);
+      // Keep the empty box clean: recent prompts stay recallable with
+      // ArrowUp, but they are not dumped as a list.
+      hideSuggestions();
+      return;
     }
+    suggestionItems = _matchAiCommandSuggestions(input.value);
     suggestionIndex = Math.min(suggestionIndex, Math.max(0, suggestionItems.length - 1));
     if (!suggestionItems.length) {
       hideSuggestions();
@@ -1310,14 +1329,20 @@ function _wireAiCommandBox() {
     if (!item) return false;
     if (item.toolId) {
       _clickToolButton(item.toolId);
-      _setAiCommandStatus(`${item.label} tool`, 'done');
-      if (item.runPrompt) {
-        input.value = item.runPrompt;
-        syncClearButton();
-      }
       hideSuggestions();
+      input.value = '';
+      syncClearButton();
       input.focus();
-      if (run && item.runPrompt) form.requestSubmit();
+      if (run && item.toolAction) {
+        const action = document.querySelector(item.toolAction);
+        const runRow = action?.closest('#ge-rembg-run-row');
+        const unavailable = runRow && runRow.style.display === 'none';
+        if (action && !unavailable && !action.disabled) {
+          requestAnimationFrame(() => action.click());
+          return true;
+        }
+      }
+      _setAiCommandStatus(`${item.label} tool`, 'done');
       return true;
     }
     input.value = item.insert;
@@ -1368,6 +1393,8 @@ function _wireAiCommandBox() {
   closeBtn?.addEventListener('click', () => setOpen(false));
   clearBtn?.addEventListener('click', () => {
     input.value = '';
+    historyIndex = -1;
+    historyDraft = '';
     syncClearButton();
     _setAiCommandStatus('', '');
     hideSuggestions();
@@ -1375,10 +1402,17 @@ function _wireAiCommandBox() {
     renderSuggestions();
   });
   input.addEventListener('input', () => {
+    historyIndex = -1;
     syncClearButton();
     renderSuggestions();
   });
   input.addEventListener('keydown', (e) => {
+    if ((historyIndex !== -1 || !input.value.trim()) && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      if (recallPromptHistory(e.key === 'ArrowUp' ? -1 : 1)) {
+        e.preventDefault();
+        return;
+      }
+    }
     const open = suggestions && !suggestions.hidden && suggestionItems.length;
     if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       e.preventDefault();
@@ -3180,6 +3214,8 @@ function _wireAiCommandBox() {
     e.preventDefault();
     hideSuggestions();
     _pushRecentPrompt(input.value);
+    historyIndex = -1;
+    historyDraft = '';
     enqueueQuickEditJob(input.value, false);
   });
   syncClearButton();
@@ -4879,6 +4915,14 @@ async function _restoreDraft(draft) {
     autoSelectTarget: state.autoSelectTarget,
     guides: { vertical: [], horizontal: [] },
   }));
+  // Auto-select is a workspace preference: a draft's saved view must not
+  // switch it back off behind the user's back, and the options-bar mirror
+  // has to catch up after the restore.
+  _applyStoredAutoSelectPrefs();
+  {
+    const optionsBar = document.getElementById('ge-options-bar');
+    if (optionsBar) _syncOptionsBar(optionsBar);
+  }
 
   const decodeInto = (dataUrl, canvas, ctx, failure) => new Promise(resolve => {
     if (!dataUrl) { resolve(null); return; }
@@ -6038,6 +6082,11 @@ function _activeShapeLayer() {
 let _textEditor = null;
 let _shapeDraft = null;
 
+function _fontFamilyCss(family) {
+  const name = String(family || 'Inter').replace(/["\\]/g, '');
+  return `"${name}", Arial, sans-serif`;
+}
+
 function _syncTextControls() {
   const section = document.getElementById('ge-text-section');
   if (!section) return;
@@ -6051,6 +6100,8 @@ function _syncTextControls() {
   };
   setValue('ge-text-content', text.content);
   setValue('ge-text-font', text.fontFamily);
+  const fontSelect = document.getElementById('ge-text-font');
+  if (fontSelect) fontSelect.style.fontFamily = _fontFamilyCss(text.fontFamily);
   setValue('ge-text-size', text.fontSize);
   setValue('ge-text-color', text.color);
   setValue('ge-text-line-height', text.lineHeight);
@@ -6403,6 +6454,9 @@ function _wireTextControls(controls) {
       const allow = new Set(_availableEditorFonts());
       Array.from(_fontSel.options).forEach((opt) => { if (!allow.has(opt.value)) opt.remove(); });
       if (!_fontSel.options.length) _availableEditorFonts().forEach((f) => _fontSel.appendChild(new Option(f, f)));
+      Array.from(_fontSel.options).forEach((opt) => { opt.style.fontFamily = _fontFamilyCss(opt.value); });
+      _fontSel.style.fontFamily = _fontFamilyCss(_fontSel.value);
+      _fontSel.addEventListener('change', () => { _fontSel.style.fontFamily = _fontFamilyCss(_fontSel.value); });
       let redrew = false;
       (state.layers || []).forEach((layer) => { if (layer && layer.kind === 'text') { _renderTextLayer(layer); redrew = true; } });
       if (redrew) { try { composite(); } catch (_) {} }
@@ -6423,6 +6477,14 @@ function _wireTextControls(controls) {
       _rerenderTextLayer(layer, _textDataFromControls(layer.text));
     });
     input.addEventListener('change', () => {
+      const layer = _activeTextLayer();
+      // A select change may not emit an input event on every browser/device.
+      // Re-rasterize explicitly so a new font (or alignment/warp) previews
+      // immediately instead of waiting for the next unrelated edit.
+      if (layer && input.tagName === 'SELECT') {
+        _rerenderTextLayer(layer, _textDataFromControls(layer.text));
+        _syncTextControls();
+      }
       input.dataset.geHistorySaved = 'false';
       _renderLayerPanel();
     });
@@ -6940,6 +7002,18 @@ function _openPerspectiveCrop() {
   _perspectiveCropTool.open();
 }
 
+const _liquifyDialog = createLiquifyDialog({
+  getLayer: () => activeLayer(),
+  rasterize: (layer) => _rasterizePlacedLayer(layer),
+  saveState: (label) => _saveState(label),
+  composite,
+  renderLayerPanel: () => _renderLayerPanel(),
+});
+
+function _openLiquifyDialog() {
+  _liquifyDialog.open();
+}
+
 function _patchCreateCanvas(w, h) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(w));
@@ -7305,7 +7379,10 @@ function _commitSelectionMask(mask, layer, mode = 'replace', source = 'wand', so
   const documentSized = mask.width === state.imgWidth && mask.height === state.imgHeight;
   // A document-sized mask already sitting at offset 0 (the pen builds exactly
   // that) needs no copy at all; only layer-space masks with an offset do.
-  const incoming = documentSized && incomingOffset.x === 0 && incomingOffset.y === 0
+  // A document-sized mask is already in document space; shifting it by the
+  // active layer's offset would move the selection (and every copy/paste made
+  // from it) off the area the user actually drew.
+  const incoming = documentSized
     ? mask
     : _selectionMaskToDocument(mask, 'layer', incomingOffset, state.imgWidth, state.imgHeight);
   let result = incoming;
@@ -8170,12 +8247,43 @@ function _captureSelectedPixels(target) {
   return canvas;
 }
 
+function _trimCanvasToAlpha(canvas) {
+  const w = canvas.width, h = canvas.height;
+  if (!w || !h) return { canvas, x: 0, y: 0 };
+  let data;
+  try { data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data; }
+  catch (_) { return { canvas, x: 0, y: 0 }; }
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (data[(y * w + x) * 4 + 3] > 0) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return { canvas, x: 0, y: 0 };
+  const tw = maxX - minX + 1, th = maxY - minY + 1;
+  if (tw === w && th === h) return { canvas, x: 0, y: 0 };
+  const out = document.createElement('canvas');
+  out.width = tw;
+  out.height = th;
+  out.getContext('2d').drawImage(canvas, -minX, -minY);
+  return { canvas: out, x: minX, y: minY };
+}
+
 async function _copyPixelsToClipboard({ cut = false } = {}) {
   const target = cut ? await _preparePixelTarget('cutting pixels', { erase: true }) : _readPixelTarget();
   if (!target) return;
-  const canvas = _captureSelectedPixels(target);
+  // Snug copy: keep only the selected pixels' bounding box so pasting a
+  // selection no longer produces a layer the size of the whole source layer.
+  const trimmed = _trimCanvasToAlpha(_captureSelectedPixels(target));
+  const canvas = trimmed.canvas;
   state.internalClipboard = canvas;
-  state.internalClipboardOffset = { ...target.offset };
+  state.internalClipboardOffset = { x: target.offset.x + trimmed.x, y: target.offset.y + trimmed.y };
+  state.internalClipboardFresh = true;
   if (cut) {
     if (state.wandMask) await _wandDeleteSelection({ message: 'Selection cut' });
     else {
@@ -8222,10 +8330,10 @@ function _wandCopyToNewLayer({ saveHistory = true, activate = true, announce = t
   const src = _readPixelTarget();
   if (!src) return;
   if (saveHistory) _saveState();
-  const tmp = _captureSelectedPixels(src);
-  const newLayer = createLayer(name, src.canvas.width, src.canvas.height);
-  newLayer.ctx.drawImage(tmp, 0, 0);
-  state.layerOffsets.set(newLayer.id, { ...src.offset });
+  const trimmed = _trimCanvasToAlpha(_captureSelectedPixels(src));
+  const newLayer = createLayer(name, trimmed.canvas.width, trimmed.canvas.height);
+  newLayer.ctx.drawImage(trimmed.canvas, 0, 0);
+  state.layerOffsets.set(newLayer.id, { x: src.offset.x + trimmed.x, y: src.offset.y + trimmed.y });
   const idx = state.layers.findIndex(l => l.id === src.parent?.id);
   state.layers.splice(idx + 1, 0, newLayer);
   if (activate) {
@@ -8298,7 +8406,7 @@ function _lassoToMask() {
 // restore the layer's pixels).
 let _activeFilterPrompt = null;
 
-function _filterSliderPrompt(title, params, onPreview, onCancel) {
+function _filterSliderPrompt(title, params, onPreview, onCancel, options = {}) {
   _activeFilterPrompt?.cancel();
   return new Promise((resolve) => {
     if (!state.container) { resolve(null); return; }
@@ -8319,11 +8427,24 @@ function _filterSliderPrompt(title, params, onPreview, onCancel) {
       // default. Value chip on the same line as the label.
       const isColor = p.type === 'color';
       const isSelect = p.type === 'select';
+      const isCheck = p.type === 'checkbox';
+      if (isCheck) {
+        rows += `
+          <div class="ge-filter-row ge-eraser-row ge-filter-check-row" data-filter-row="${p.key}">
+            <span class="ge-filter-check-label">${p.label}</span>
+            <label class="ge-filter-check">
+              <input type="checkbox" data-key="${p.key}" aria-label="${p.label}" ${p.value ? 'checked' : ''} ${p.disabled ? 'disabled' : ''} />
+              ${p.checkLabel || ''}
+            </label>
+          </div>
+        `;
+        continue;
+      }
       rows += `
-        <div class="ge-filter-row ge-eraser-row">
+        <div class="ge-filter-row ge-eraser-row" data-filter-row="${p.key}">
           <label>${p.label}${isColor || isSelect ? '' : ` <span class="ge-filter-row-value" data-val-for="${p.key}">${p.value}${p.suffix || ''}</span>`}</label>
           ${isSelect
-            ? `<select data-key="${p.key}" class="ge-ctl-select" aria-label="${p.label}">${p.options.map(option => `<option value="${option.value}"${String(option.value) === String(p.value) ? ' selected' : ''}>${option.label}</option>`).join('')}</select>`
+            ? `<div class="ge-filter-select-line"><select data-key="${p.key}" class="ge-ctl-select" aria-label="${p.label}">${p.options.map(option => `<option value="${option.value}"${String(option.value) === String(p.value) ? ' selected' : ''}>${option.label}</option>`).join('')}</select>${typeof p.swatch === 'function' ? `<span class="ge-filter-inline-swatch" data-swatch-for="${p.key}" aria-hidden="true"></span>` : ''}</div>`
             : isColor
             ? `<input type="color" data-key="${p.key}" value="${p.value}" aria-label="${p.label}" />`
             : `<input type="range" data-key="${p.key}" min="${p.min}" max="${p.max}" step="${p.step || 1}" value="${p.value}" />`}
@@ -8336,13 +8457,38 @@ function _filterSliderPrompt(title, params, onPreview, onCancel) {
         ${rows}
         <div class="ge-filter-modal-actions">
           <button type="button" class="ge-btn ge-btn-sm" data-action="cancel">Cancel</button>
-          <button type="button" class="ge-btn ge-btn-sm ge-btn-primary" data-action="apply">Apply</button>
+          <button type="button" class="ge-btn ge-btn-sm ge-btn-primary" data-action="apply">${options.applyLabel || 'Apply'}</button>
         </div>
       </div>
     `;
     state.container.appendChild(overlay);
     const values = {};
     for (const p of params) values[p.key] = p.value;
+    const syncRowVisibility = () => {
+      for (const p of params) {
+        if (typeof p.visibleWhen !== 'function') continue;
+        const row = overlay.querySelector(`[data-filter-row="${p.key}"]`);
+        if (!row) continue;
+        const show = !!p.visibleWhen(values);
+        row.hidden = !show;
+        row.style.display = show ? '' : 'none';
+      }
+    };
+    const syncSwatches = () => {
+      for (const p of params) {
+        if (typeof p.swatch !== 'function') continue;
+        const el = overlay.querySelector(`[data-swatch-for="${p.key}"]`);
+        if (!el) continue;
+        let swatch = '';
+        try { swatch = p.swatch(values) || ''; } catch {}
+        el.style.background = swatch;
+        el.classList.toggle('is-gradient', /gradient\(/i.test(swatch));
+      }
+    };
+    const focusableFields = () => [...overlay.querySelectorAll('input, select, button')]
+      .filter(el => !el.disabled && el.offsetParent !== null);
+    syncRowVisibility();
+    syncSwatches();
     // Initial preview render.
     try { onPreview(values); } catch {}
     overlay.querySelectorAll('input[data-key], select[data-key]').forEach(inp => {
@@ -8350,8 +8496,16 @@ function _filterSliderPrompt(title, params, onPreview, onCancel) {
         if (!isCurrent()) { cleanup(null); return; }
         const k = e.target.dataset.key;
         const param = params.find(p => p.key === k);
-        const v = param?.type === 'color' ? e.target.value : parseFloat(e.target.value);
+        let v;
+        if (param?.type === 'checkbox') v = e.target.checked;
+        else if (param?.type === 'select') {
+          const option = param.options?.find(opt => String(opt.value) === String(e.target.value));
+          v = option ? option.value : e.target.value;
+        } else if (param?.type === 'color') v = e.target.value;
+        else v = parseFloat(e.target.value);
         values[k] = v;
+        syncRowVisibility();
+        syncSwatches();
         const lbl = overlay.querySelector(`[data-val-for="${k}"]`);
         if (lbl) lbl.textContent = v + (param && param.suffix ? param.suffix : '');
         try { onPreview(values); } catch {}
@@ -8376,7 +8530,7 @@ function _filterSliderPrompt(title, params, onPreview, onCancel) {
         e.preventDefault();
         cleanup(e.target?.dataset.action === 'cancel' ? null : values);
       } else if (e.key === 'Tab') {
-        const fields = [...overlay.querySelectorAll('input, select, button')];
+        const fields = focusableFields();
         const index = fields.indexOf(document.activeElement);
         e.preventDefault();
         fields[(index + (e.shiftKey ? -1 : 1) + fields.length) % fields.length]?.focus();
@@ -8388,7 +8542,7 @@ function _filterSliderPrompt(title, params, onPreview, onCancel) {
       if (!overlay.isConnected || !isCurrent()) cleanup(null);
     });
     observer.observe(state.container, { childList: true, subtree: true });
-    overlay.querySelector('input, select, button')?.focus({ preventScroll: true });
+    focusableFields()[0]?.focus({ preventScroll: true });
     overlay.querySelector('[data-action="apply"]').addEventListener('click', () => cleanup(values));
     overlay.querySelector('[data-action="cancel"]').addEventListener('click', () => cleanup(null));
     // Click outside the modal (on the dim backdrop) = cancel.
@@ -9713,8 +9867,6 @@ function _applyZoom({ resetPan = false } = {}) {
   const area = state.container && state.container.querySelector('.ge-canvas-area');
   if (resetPan && area && area._resetPan) area._resetPan();
   _syncSelectionOverlay();
-  // The transform overlay is sized and placed for the zoom it was drawn at;
-  // a refit (e.g. the phone Layers sheet collapsing) must redraw it.
   if (state.transformActive) _drawTransformHandles();
   _precisionGuides?.redrawRulers();
 }
@@ -10485,6 +10637,12 @@ function _buildEditor(container) {
   canvasArea.appendChild(state.mainCanvas);
   _textEditor = createTextEditOverlay({
     state,
+    keepOpenWhen: (active) => {
+      const tag = active?.tagName;
+      const type = String(active?.type || '').toLowerCase();
+      return !!active?.closest?.('#ge-text-section')
+        && (tag === 'SELECT' || (tag === 'INPUT' && type !== 'checkbox'));
+    },
     onInput: (layer, value, input, frameWidth) => {
       if (!layer?.text) return;
       _rerenderTextLayer(layer, {
@@ -10551,6 +10709,26 @@ function _buildEditor(container) {
     if (state.transformActive) _drawTransformHandles();
   }, { passive: true });
 
+  // Cancel the active gesture. Multi-touch (pinch/pan) preserves a
+  // transform frame — it only reverts an in-progress handle drag, so
+  // zooming does not dismiss the selection the user is transforming.
+  const cancelActiveGesture = (preserveTransform = false) => {
+    if (_cursorLoupeVisible) _setCursorLoupe(false);
+    if (state.tool === 'pen') { _penTool.cancel(); return; }
+    if (state.tool === 'path') { _pathTool.cancel(); return; }
+    if (state.transformActive) {
+      if (preserveTransform) _transformDragTool.cancel('multi-touch');
+      else _cancelTransform();
+      return;
+    }
+    if (state.drawing) _strokeTool.cancel();
+    else if (state.gradientActive) _gradientTool.cancel();
+    else if (state.marqueeActive || state.selectionMoving) _marqueeTool.cancel('pointercancel');
+    else if (state.lassoActive || state.lassoPoints.length) _cancelLasso();
+    else if (state.cropRect || state.cropping || state.cropMoving) _cancelCrop('pointercancel');
+    else if (_shapeDraft) _cancelShapeDraft();
+  };
+
   // Canvas events (mouse + touch + pinch-zoom + pan) — full
   // implementation in editor/canvas-events.js.
   canvasNavigation = wireCanvasEvents({
@@ -10559,18 +10737,8 @@ function _buildEditor(container) {
     beginDraw: _beginDraw,
     continueDraw: _continueDraw,
     endDraw: _endDraw,
-    cancelDraw: () => {
-      if (_cursorLoupeVisible) _setCursorLoupe(false);
-      if (state.tool === 'pen') { _penTool.cancel(); return; }
-      if (state.tool === 'path') { _pathTool.cancel(); return; }
-      if (state.transformActive) _cancelTransform();
-      else if (state.drawing) _strokeTool.cancel();
-      else if (state.gradientActive) _gradientTool.cancel();
-      else if (state.marqueeActive || state.selectionMoving) _marqueeTool.cancel('pointercancel');
-      else if (state.lassoActive || state.lassoPoints.length) _cancelLasso();
-      else if (state.cropRect || state.cropping || state.cropMoving) _cancelCrop('pointercancel');
-      else if (_shapeDraft) _cancelShapeDraft();
-    },
+    cancelDraw: () => cancelActiveGesture(),
+    cancelMultiTouch: () => cancelActiveGesture(true),
     updateBrushCursor: (e) => _updateBrushCursor(e),
     updateEyedropperPreview: (e, leaving = false) => {
       if (leaving) return _eyedropperTool.clearPreview();
@@ -10578,8 +10746,9 @@ function _buildEditor(container) {
     },
     syncZoomControls: () => _syncZoomControls(),
     onViewportChange: () => {
-      _precisionGuides?.redrawRulers();
+      _syncSelectionOverlay();
       if (state.transformActive) _drawTransformHandles();
+      _precisionGuides?.redrawRulers();
     },
     onTwoFingerTap: () => undo(),
     onThreeFingerTap: () => redo(),
@@ -10692,7 +10861,6 @@ function _buildEditor(container) {
       const restoreWorkspace = () => _applyWorkspace(savedWorkspace, {
         dock,
         rightPanel: window.innerWidth > 700 ? rightPanel : null,
-        setPanelVisible: (id, visible) => panelVisibility.setVisible(id, visible),
       });
       requestAnimationFrame(() => { try { restoreWorkspace(); panelVisibility.apply(); } catch (_) {} });
     }
@@ -10734,7 +10902,10 @@ function _buildEditor(container) {
       aiBtn.title = 'AI settings — image edit and agent models';
       aiBtn.textContent = 'AI settings';
       aiBtn.addEventListener('click', () => _aiSettings?.open());
-      footer.appendChild(aiBtn);
+      // Stay inside the zoom cluster so the footer keeps its single row: the
+      // footer is a 3-column grid (history / status / zoom) and a 4th direct
+      // child would wrap onto a second row.
+      (footer.querySelector('.ge-footer-zoom') || footer).appendChild(aiBtn);
     }
   } catch (_) {}
   try { _initControlKit(container); } catch (_) {}
@@ -10937,13 +11108,21 @@ function _buildEditor(container) {
       });
       try { attachColorPicker(fgSwatch); } catch (_) {}
     }
-    if (bgSwatch) { try { attachColorPicker(bgSwatch); } catch (_) {} }
+    if (bgSwatch) {
+      bgSwatch.value = state.bgColor || bgSwatch.value || '#ffffff';
+      state.bgColor = bgSwatch.value;
+      try { attachColorPicker(bgSwatch); } catch (_) {}
+      bgSwatch.addEventListener('input', (e) => { state.bgColor = e.target.value; });
+    } else if (!state.bgColor) {
+      state.bgColor = '#ffffff';
+    }
     const _swapColors = () => {
       if (!fgSwatch || !bgSwatch) return;
       const tmp = fgSwatch.value;
       fgSwatch.value = bgSwatch.value;
       bgSwatch.value = tmp;
       state.color = fgSwatch.value;
+      state.bgColor = bgSwatch.value;
       _syncMainPicker(fgSwatch.value);
     };
     document.getElementById('ge-swap-colors')?.addEventListener('click', _swapColors);
@@ -10953,6 +11132,7 @@ function _buildEditor(container) {
       if (fgSwatch) fgSwatch.value = '#000000';
       if (bgSwatch) bgSwatch.value = '#ffffff';
       state.color = '#000000';
+      state.bgColor = '#ffffff';
       _syncMainPicker('#000000');
     };
   }
@@ -11164,22 +11344,78 @@ function _buildEditor(container) {
     composite,
     schedulePersist: _schedulePersist,
   });
-  // Fill — visible only when a selection or active mask exists. Pours
-  // the current colour into whichever target is live:
+  // Fill opens the Photoshop-style dialog for whichever target is live:
   //   - active mask sub-layer → fills the layer's pixels clipped by
   //     the mask (uses mask alpha as a stencil).
   //   - lasso closed → fills the polygon area on the active layer.
   //   - wand selection → fills the wand mask area on the active layer.
-  // Fill — invoked from the Image menu's "Fill selection / mask" item.
-  // Pours the current colour into whichever target is live:
-  //   - active mask sub-layer → fills the layer's pixels clipped by
-  //     the mask (uses mask alpha as a stencil).
-  //   - lasso closed → fills the polygon area on the active layer.
-  //   - wand selection → fills the wand mask area on the active layer.
-  async function _doFillSelection() {
-    const selection = _selectionMaskAsDocument({ materializeLasso: true });
-    const layer = await _preparePixelTarget('filling pixels');
-    if (!layer) return;
+  const _FILL_CONTENTS = [
+    { value: 'foreground', label: 'Foreground' },
+    { value: 'background', label: 'Background' },
+    { value: 'white', label: 'White' },
+    { value: 'black', label: 'Black' },
+    { value: 'gray', label: '50% Gray' },
+    { value: 'custom', label: 'Custom Color' },
+    { value: 'gradient', label: 'Gradient' },
+  ];
+  const _FILL_MODES = [
+    { value: 'source-over', label: 'Normal' },
+    { value: 'multiply', label: 'Multiply' },
+    { value: 'screen', label: 'Screen' },
+    { value: 'overlay', label: 'Overlay' },
+    { value: 'darken', label: 'Darken' },
+    { value: 'lighten', label: 'Lighten' },
+    { value: 'color-dodge', label: 'Color Dodge' },
+    { value: 'color-burn', label: 'Color Burn' },
+    { value: 'hard-light', label: 'Hard Light' },
+    { value: 'soft-light', label: 'Soft Light' },
+    { value: 'difference', label: 'Difference' },
+    { value: 'exclusion', label: 'Exclusion' },
+    { value: 'hue', label: 'Hue' },
+    { value: 'saturation', label: 'Saturation' },
+    { value: 'color', label: 'Color' },
+    { value: 'luminosity', label: 'Luminosity' },
+  ];
+  function _fillColor(contents, custom) {
+    if (contents === 'background') {
+      return state.bgColor || document.getElementById('ge-bg-color')?.value || '#ffffff';
+    }
+    if (contents === 'white') return '#ffffff';
+    if (contents === 'black') return '#000000';
+    if (contents === 'gray') return '#808080';
+    if (contents === 'custom') return custom || state.color || '#000000';
+    return state.color || '#000000';
+  }
+  function _fillGradientStyle(ctx, w, h, options) {
+    const start = options.gradientStart || state.gradientStart || state.color || '#000000';
+    const end = options.gradientEnd || state.gradientEnd || state.bgColor || '#ffffff';
+    const radius = Math.max(1, Math.hypot(w, h) / 2);
+    if (options.gradientType === 'radial') {
+      const gradient = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, radius);
+      gradient.addColorStop(0, start);
+      gradient.addColorStop(1, end);
+      return gradient;
+    }
+    const angle = (Number(options.gradientAngle) || 0) * Math.PI / 180;
+    const dx = Math.cos(angle) * radius;
+    const dy = Math.sin(angle) * radius;
+    const gradient = ctx.createLinearGradient(w / 2 - dx, h / 2 - dy, w / 2 + dx, h / 2 + dy);
+    gradient.addColorStop(0, start);
+    gradient.addColorStop(1, end);
+    return gradient;
+  }
+  function _fillSwatch(options) {
+    if (options.contents === 'gradient') {
+      const start = options.gradientStart || state.gradientStart || state.color || '#000000';
+      const end = options.gradientEnd || state.gradientEnd || state.bgColor || '#ffffff';
+      const angle = Number(options.gradientAngle) || 0;
+      return options.gradientType === 'radial'
+        ? `radial-gradient(circle, ${start}, ${end})`
+        : `linear-gradient(${angle}deg, ${start}, ${end})`;
+    }
+    return _fillColor(options.contents, options.color);
+  }
+  function _fillSelectionWithOptions(layer, selection, options) {
     const off = layer.offset;
     const w = layer.canvas.width;
     const h = layer.canvas.height;
@@ -11200,17 +11436,64 @@ function _buildEditor(container) {
     }
     _saveState(selection ? 'Fill selection' : 'Fill layer');
     sctx.globalCompositeOperation = 'source-in';
-    sctx.fillStyle = state.color;
+    sctx.fillStyle = options.contents === 'gradient'
+      ? _fillGradientStyle(sctx, w, h, options)
+      : _fillColor(options.contents, options.color);
     sctx.fillRect(0, 0, w, h);
     sctx.globalCompositeOperation = 'source-over';
+    const patch = document.createElement('canvas');
+    patch.width = w; patch.height = h;
+    patch.getContext('2d').drawImage(stencil, 0, 0);
+
+    let original = null;
+    if (options.preserve) {
+      try { original = layer.ctx.getImageData(0, 0, w, h).data; } catch (_) { original = null; }
+    }
+    const opacityValue = Number(options.opacity);
+    const alpha = Number.isFinite(opacityValue) ? Math.max(0, Math.min(1, opacityValue / 100)) : 1;
     layer.ctx.save();
-    if (!layer.mask && _isLayerTransparencyLocked(state, layer.parent)) layer.ctx.globalCompositeOperation = 'source-atop';
-    layer.ctx.drawImage(stencil, 0, 0);
+    layer.ctx.globalAlpha = alpha;
+    layer.ctx.globalCompositeOperation = options.mode || 'source-over';
+    layer.ctx.drawImage(patch, 0, 0);
     layer.ctx.restore();
+    if (original) {
+      try {
+        const after = layer.ctx.getImageData(0, 0, w, h);
+        for (let i = 3; i < original.length; i += 4) after.data[i] = original[i];
+        layer.ctx.putImageData(after, 0, 0);
+      } catch (_) {}
+    }
     composite();
     _renderLayerPanel();
     if (uiModule) uiModule.showToast('Filled');
     _schedulePersist();
+    // Fill is a one-shot action. If the Gradient tool was active, leave it so
+    // the next canvas drag edits the filled layer instead of starting another
+    // gradient effect that changes the fill.
+    if (state.tool === 'gradient') _clickToolButton('move');
+  }
+  function _promptFillOptions(layer, selection) {
+    const locked = !!(layer.parent && _isLayerTransparencyLocked(state, layer.parent));
+    _filterSliderPrompt('Fill', [
+      { key: 'contents', type: 'select', label: 'Contents', value: 'foreground', options: _FILL_CONTENTS, swatch: (v) => _fillSwatch(v) },
+      { key: 'color', type: 'color', label: 'Custom color', value: state.color || '#000000', visibleWhen: v => v.contents === 'custom' },
+      { key: 'gradientStart', type: 'color', label: 'Gradient start', value: state.gradientStart || state.color || '#000000', visibleWhen: v => v.contents === 'gradient' },
+      { key: 'gradientEnd', type: 'color', label: 'Gradient end', value: state.gradientEnd || state.bgColor || '#ffffff', visibleWhen: v => v.contents === 'gradient' },
+      { key: 'gradientType', type: 'select', label: 'Gradient type', value: state.gradientType === 'radial' ? 'radial' : 'linear', options: [{ value: 'linear', label: 'Linear' }, { value: 'radial', label: 'Radial' }], visibleWhen: v => v.contents === 'gradient' },
+      { key: 'gradientAngle', type: 'range', label: 'Angle', min: 0, max: 360, step: 1, value: 0, suffix: '\u00b0', visibleWhen: v => v.contents === 'gradient' },
+      { key: 'mode', type: 'select', label: 'Blending mode', value: 'source-over', options: _FILL_MODES },
+      { key: 'opacity', type: 'range', label: 'Opacity', min: 0, max: 100, step: 1, value: 100, suffix: '%' },
+      { key: 'preserve', type: 'checkbox', label: 'Preserve Transparency', value: locked, disabled: locked },
+    ], () => {}, null, { applyLabel: 'OK' }).then((options) => {
+      if (!options) return;
+      _fillSelectionWithOptions(layer, selection, options);
+    });
+  }
+  async function _doFillSelection() {
+    const selection = _selectionMaskAsDocument({ materializeLasso: true });
+    const layer = await _preparePixelTarget('filling pixels');
+    if (!layer) return;
+    _promptFillOptions(layer, selection);
   }
   document.getElementById('ge-layer-fill')?.addEventListener('click', () => _doFillSelection());
   document.getElementById('ge-pen-commit')?.addEventListener('click', () => _penTool.commit());
@@ -11364,6 +11647,7 @@ function _buildEditor(container) {
     rotateAllLayers: (deg) => _rotateAllLayers(deg),
     rotateAllLayersArbitrary: (deg) => _rotateAllLayersArbitrary(deg),
     openPerspectiveCrop: () => _openPerspectiveCrop(),
+    openLiquify: () => _openLiquifyDialog(),
     flipAllLayers: (axis) => _flipAllLayers(axis),
     rotateActiveLayer: (deg) => _rotateActiveLayer(deg),
     flipActiveLayer: (axis) => _flipActiveLayer(axis),
@@ -11866,6 +12150,14 @@ function _buildEditor(container) {
         uiModule?.showToast('Select an image layer first');
         return;
       }
+      // A per-layer adjustment on an empty layer (the blank "Edit" layer that
+      // new documents start on) has no pixels to change, which reads as "the
+      // adjustment did nothing". Fall back to a real adjustment layer above
+      // the active layer so it grades everything visible below it.
+      if (_isLayerEmpty(layer)) {
+        _addAdjustmentLayer(type, document.getElementById('ge-image-menu-btn'));
+        return;
+      }
       _openAdjPopup(layer, type, document.getElementById('ge-image-menu-btn'));
     },
     fillSelection: _doFillSelection,
@@ -11878,9 +12170,18 @@ function _buildEditor(container) {
     startTransform: _enterTransform,
     nudgeTransform: _nudgeTransform,
     resizeCustomPrompt: _resizeCustomPrompt,
+    openLiquify: _openLiquifyDialog,
     addEmptyLayer: _addEmptyLayer,
     brushSizeSync: _brushSizeSync,
     invertSelection: _invertSelection,
+    invertLayer: () => {
+      const layer = activeLayer();
+      if (!layer || !layer.canvas || layer.kind === 'adjustment') {
+        uiModule?.showToast('Select an image layer first');
+        return false;
+      }
+      return window.geEditorControl?.invoke?.('adjustments.apply', { type: 'invert' });
+    },
     wandDeleteSelection: _wandDeleteSelection,
     wandCopyToNewLayer: _wandCopyToNewLayer,
     lassoDeleteSelection: _lassoDeleteSelection,
@@ -12676,6 +12977,7 @@ function _buildEditor(container) {
           'document.perspectiveCrop': { description: 'Straighten an arbitrary quadrilateral {corners:[{x,y},{x,y},{x,y},{x,y}]} (TL,TR,BR,BL in document coords) to a resized rectangle (Perspective Crop); flattens to a single raster layer.', run: (p = {}) => { const corners = Array.isArray(p.corners) ? p.corners : null; if (!corners || corners.length < 4) throw new Error('corners required (4 points)'); return _applyPerspectiveCrop(corners); } },
           'selection.polygon': { description: 'Polygon selection {points:[[x,y],...]} (>=3).', run: (p) => { const pts = Array.isArray(p.points) ? p.points : null; if (!pts || pts.length < 3) throw new Error('points[] required (>=3)'); const w = state.imgWidth, h = state.imgHeight; const c = document.createElement('canvas'); c.width = w; c.height = h; const cx = c.getContext('2d'); cx.fillStyle = '#fff'; cx.beginPath(); pts.forEach((pt, i) => { const x = Number(Array.isArray(pt) ? pt[0] : pt.x) || 0; const y = Number(Array.isArray(pt) ? pt[1] : pt.y) || 0; if (i === 0) cx.moveTo(x, y); else cx.lineTo(x, y); }); cx.closePath(); cx.fill(); _saveState('Polygon selection'); _commitSelectionMask(c, activeLayer(), p.mode || 'replace', 'polygon'); composite(); _syncToolClearIndicators(); return { points: pts.length }; } },
           'selection.fill': { description: 'Fill the current selection with a color on the active pixel layer {color}.', run: (p) => { const layer = activeLayer(); if (!layer || !layer.canvas || layer.kind === 'adjustment') throw new Error('select a pixel layer'); if (!state.wandMask) throw new Error('no selection'); _saveState('Fill selection'); const tmp = document.createElement('canvas'); tmp.width = layer.canvas.width; tmp.height = layer.canvas.height; const tctx = tmp.getContext('2d'); tctx.fillStyle = p.color || state.color || '#000000'; tctx.fillRect(0, 0, tmp.width, tmp.height); const mask = _maskCanvasForLayer(layer, false, 0); const eff = document.createElement('canvas'); eff.width = tmp.width; eff.height = tmp.height; const ectx = eff.getContext('2d'); ectx.drawImage(tmp, 0, 0); ectx.globalCompositeOperation = 'destination-in'; ectx.drawImage(mask, 0, 0); layer.ctx.drawImage(eff, 0, 0); composite(); _renderLayerPanel(); return true; } },
+          'selection.fillPrompt': { description: 'Open the Fill dialog for the current selection or active layer.', run: () => _doFillSelection() },
           'fill.flood': { description: 'Paint-bucket flood-fill a pixel layer {x, y, color, tolerance, id|index|name}.', run: (p = {}) => { const l = _controlFindLayer(p) || activeLayer(); if (!l || !l.canvas) throw new Error('layer not found'); const off = state.layerOffsets.get(l.id) || { x: 0, y: 0 }; const count = _bucketTool.fillAtPoint(l, Number(p.x) - off.x, Number(p.y) - off.y, { color: p.color, tolerance: p.tolerance }); if (!count) throw new Error('nothing to fill at that point'); return { layerId: l.id, count }; } },
           'selection.delete': { description: 'Delete the pixels inside the current selection.', run: async () => { if (!state.wandMask) throw new Error('no selection'); await _wandDeleteSelection({ saveHistory: true, message: 'Selection deleted' }); return true; } },
           'selection.copy': { description: 'Copy (or cut with cut:true) the selection pixels to the internal clipboard.', run: async (p) => { if (!state.wandMask) throw new Error('no selection'); await _copyPixelsToClipboard({ cut: !!(p && p.cut) }); return true; } },

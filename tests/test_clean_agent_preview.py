@@ -3910,8 +3910,13 @@ def test_history_drops_large_older_turn_without_losing_recent_note_evidence():
         {'role': 'assistant', 'content': 'Today', 'metadata': {'clean_v3_turn': saved}},
     ])
     result = conversation(session, [{'role': 'user', 'content': 'Delete that note'}])
-    assert result[0]['content'] == 'Notes'
-    assert result[1:4] == saved
+    users = [m['content'] for m in result if m.get('role') == 'user']
+    assert users[:2] == ['Calendar', 'Notes']
+    assert any(
+        message.get('role') == 'assistant' and message.get('content') == 'Today'
+        for message in result
+    )
+    assert len(json.dumps(result)) < 60000
 
 
 def test_history_character_limit_drops_whole_oversized_reference_turn():
@@ -3927,7 +3932,11 @@ def test_history_character_limit_drops_whole_oversized_reference_turn():
         {'role': 'assistant', 'content': 'Notes', 'metadata': {'clean_v3_turn': saved}},
     ])
     result = conversation(session, [{'role': 'user', 'content': 'Read the second one'}])
-    assert result == [{'role': 'user', 'content': 'Read the second one'}]
+    users = [m['content'] for m in result if m.get('role') == 'user']
+    assert users == ['Notes', 'Read the second one']
+    tool_outputs = [m['content'] for m in result if m.get('role') == 'tool']
+    assert tool_outputs and all(len(text) < 2000 for text in tool_outputs)
+    assert tool_outputs[0].endswith('[Earlier tool output shortened for context.]')
 
 
 def test_history_rehydrates_most_recent_owner_checked_image_for_followup(monkeypatch, tmp_path):
@@ -5496,7 +5505,9 @@ async def test_model_choice_budget_preserves_evidence_for_final_answer_without_e
 
 
 @pytest.mark.asyncio
-async def test_failed_static_fetch_recovers_once_through_rendered_browser(monkeypatch):
+@pytest.mark.parametrize('thinking_mode', ['auto', 'off', 'on'])
+@pytest.mark.parametrize('token_limit', [None, 0, 1024])
+async def test_failed_static_fetch_recovers_once_through_rendered_browser(monkeypatch, thinking_mode, token_limit):
     from dataclasses import replace
     import src.clean_agent_preview as module
 
@@ -5565,6 +5576,13 @@ async def test_failed_static_fetch_recovers_once_through_rendered_browser(monkey
     )]
 
     assert executions == ['web_fetch', 'private_browser', 'web_fetch']
+    thinking = [r['chat_template_kwargs']['enable_thinking'] for r in requests]
+    # Compact owns the protocol, including for old sessions with On/Off saved.
+    assert thinking == [False, True, True, False]
+    if token_limit in (None, 0):
+        assert all('max_tokens' not in request for request in requests)
+    else:
+        assert requests[1]['max_tokens'] == token_limit
     assert all(
         schema['function']['name'] != 'web_fetch'
         for schema in requests[1].get('tools', [])
@@ -5574,6 +5592,11 @@ async def test_failed_static_fetch_recovers_once_through_rendered_browser(monkey
     events = [json.loads(chunk[6:]) for chunk in raw if '[DONE]' not in chunk]
     assert any(event.get('type') == 'tool_loop_recovery' for event in events)
     assert any('blocked both access methods' in event.get('delta', '') for event in events)
+    metrics = next(event for event in events if event.get('type') == 'metrics')
+    if token_limit in (None, 0):
+        assert metrics['data']['max_output_tokens'] == 0
+    else:
+        assert metrics['data']['max_output_tokens'] == 768
 
 
 @pytest.mark.asyncio
@@ -7566,3 +7589,103 @@ async def test_direct_feedback_advice_is_not_replaced_with_preview_denial(monkey
     assert ''.join(event.get('delta', '') for event in events) == answer
     assert not any(event.get('type') == 'final_response' and event.get('content') == denied_response()
                    for event in events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('max_output', [None, 0])
+async def test_reasoning_only_turn_retries_with_larger_budget_and_no_tools(monkeypatch, max_output):
+    import src.clean_agent_preview as module
+
+    requests = []
+
+    class Response:
+        def __init__(self, payload): self.payload = payload
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def raise_for_status(self): pass
+        async def aiter_lines(self):
+            yield 'data: ' + json.dumps(self.payload)
+            yield 'data: [DONE]'
+
+    packets = iter([
+        {'choices': [{'delta': {'reasoning_content': 'private reasoning ' * 200}}]},
+        {'choices': [{'delta': {'content': 'Visible answer after retry.'}}]},
+    ])
+
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def stream(self, *args, **kwargs):
+            requests.append(kwargs['json'])
+            return Response(next(packets))
+
+    monkeypatch.setattr(module.httpx, 'AsyncClient', Client)
+    contract = resolve_full_inventory_contract(schemas=[], policy=ToolPolicy())
+    request_options = {} if max_output is None else {'max_tokens': max_output}
+    raw = [chunk async for chunk in stream_preview(
+        endpoint_url='http://test', model='deepseek-flash',
+        messages=[{'role': 'user', 'content': 'What is the answer?'}],
+        headers={}, turn_contract=contract, session_id='test', owner='test',
+        disabled_tools=set(), tool_policy=ToolPolicy(), max_rounds=4,
+        **request_options,
+    )]
+    events = [json.loads(chunk[6:]) for chunk in raw if '[DONE]' not in chunk]
+
+    assert len(requests) == 2
+    if max_output is None:
+        assert requests[0]['max_tokens'] < 4096
+        assert requests[1]['max_tokens'] >= 4096
+    else:
+        assert all('max_tokens' not in request for request in requests)
+        metrics = next(event for event in events if event.get('type') == 'metrics')
+        assert metrics['data']['max_output_tokens'] == 0
+    assert requests[1].get('tools') in (None, [])
+    assert any(
+        event.get('type') == 'completion_recovery'
+        and event.get('reason') == 'reasoning_only_answer'
+        for event in events
+    )
+    assert any(
+        event.get('type') == 'final_response'
+        and event.get('content') == 'Visible answer after retry.'
+        for event in events
+    )
+    assert 'The test model returned no answer.' not in ''.join(raw)
+
+
+@pytest.mark.asyncio
+async def test_empty_turn_without_reasoning_still_uses_no_answer_fallback(monkeypatch):
+    import src.clean_agent_preview as module
+
+    requests = []
+
+    class Response:
+        def __init__(self, payload): self.payload = payload
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def raise_for_status(self): pass
+        async def aiter_lines(self):
+            yield 'data: ' + json.dumps(self.payload)
+            yield 'data: [DONE]'
+
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def stream(self, *args, **kwargs):
+            requests.append(kwargs['json'])
+            return Response({'choices': [{'delta': {'content': ''}}]})
+
+    monkeypatch.setattr(module.httpx, 'AsyncClient', Client)
+    contract = resolve_full_inventory_contract(schemas=[], policy=ToolPolicy())
+    raw = [chunk async for chunk in stream_preview(
+        endpoint_url='http://test', model='test',
+        messages=[{'role': 'user', 'content': 'What is the answer?'}],
+        headers={}, turn_contract=contract, session_id='test', owner='test',
+        disabled_tools=set(), tool_policy=ToolPolicy(), max_rounds=4,
+    )]
+
+    assert len(requests) == 1
+    assert any('The test model returned no answer.' in chunk for chunk in raw)
+    assert not any('reasoning_only_answer' in chunk for chunk in raw)

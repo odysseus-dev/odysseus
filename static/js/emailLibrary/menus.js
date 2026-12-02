@@ -13,13 +13,13 @@ import spinnerModule from '../spinner.js';
 import { SELECT_MENU_ICON, actionMenuRank, orderActionMenuItems } from '../actionMenuOrder.js';
 import { bindMenuDismiss, dismissOrRemove } from '../escMenuStack.js';
 import { topPortalZ } from '../toolWindowZOrder.js';
-import { showError as showEmailMoveError, showToast, styledConfirm } from '../ui.js?v=20260916largetoolscroll1';
-import { state } from './state.js';
+import { showError as showEmailMoveError, showToast, styledConfirm } from '../ui.js?v=20261121spacefix1';
+import { state } from './state.js?v=20261130emailsidebarup2';
 import {
   _handleAiReplyButton,
   _showEmailTranslateSubmenu,
   _showLibRemindSubmenu,
-} from './aiReply.js';
+} from './aiReply.js?v=20261130emailsidebarup2';
 import {
   _acct,
   _animateEmailCardRemoval,
@@ -32,15 +32,164 @@ import {
   _fitEmailDropdown,
   _libCacheWriteBack,
   _loadEmailsFresh,
+  _monitorEmailWithAgent,
+  _rememberEmailOptimisticFlag,
   _renderGrid,
   _requireSuccessfulEmailMutation,
   _showEmailDeleteOverlay,
+  _syncEmailDoneState,
   _syncEmailReadState,
   _toggleCardPreview,
-} from './index.js';
-import { _openEmailAsTab } from './reader.js';
+} from './index.js?v=20261130emailsidebarup2';
+import { _openEmailAsTab } from './reader.js?v=20261130emailsidebarup2';
 
 const API_BASE = window.location.origin;
+const _MONITOR_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg>';
+
+async function _applyEmailDoneAction(em, newState) {
+  const beforeRead = !!em.is_read;
+  em.is_answered = newState;
+  em.is_done = newState;
+  _syncEmailDoneState(em.uid, newState);
+  if (newState) {
+    _clearDoneResponseTagsLocal(em);
+    _syncEmailReadState(em.uid, true);
+  }
+  _libCacheWriteBack();
+  try {
+    const res = await fetch(
+      newState
+        ? `${API_BASE}/api/email/mark-answered/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`
+        : `${API_BASE}/api/email/clear-answered/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`,
+      { method: 'POST' },
+    );
+    await _requireSuccessfulEmailMutation(res, newState ? 'Failed to mark done' : 'Failed to clear done');
+    _libCacheWriteBack();
+  } catch (err) {
+    em.is_answered = !newState;
+    em.is_done = !newState;
+    _syncEmailDoneState(em.uid, !newState);
+    if (newState) _syncEmailReadState(em.uid, beforeRead);
+    _libCacheWriteBack();
+    showToast?.(err?.message || 'Could not update done state');
+    throw err;
+  }
+}
+
+async function _applyEmailReadAction(em, newRead) {
+  const before = !!em.is_read;
+  if (before === !!newRead) return;
+  em.is_read = !!newRead;
+  _syncEmailReadState(em.uid, !!newRead);
+  _libCacheWriteBack();
+  try {
+    const res = await fetch(`${API_BASE}/api/email/${newRead ? 'mark-read' : 'mark-unread'}/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+    await _requireSuccessfulEmailMutation(res, newRead ? 'Failed to mark read' : 'Failed to mark unread');
+    _libCacheWriteBack();
+  } catch (err) {
+    em.is_read = before;
+    _syncEmailReadState(em.uid, before);
+    _libCacheWriteBack();
+    showToast?.(err?.message || 'Could not update read state');
+    throw err;
+  }
+}
+
+async function _applyEmailFlagAction(em, next) {
+  const before = !!em.is_flagged;
+  em.is_flagged = !!next;
+  _rememberEmailOptimisticFlag(em.uid, !!next);
+  _renderGrid();
+  _libCacheWriteBack();
+  try {
+    const res = await fetch(`${API_BASE}/api/email/flag/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}&on=${next ? 'true' : 'false'}`, { method: 'POST' });
+    await _requireSuccessfulEmailMutation(res, 'Failed to update favorite');
+    _libCacheWriteBack();
+  } catch (err) {
+    em.is_flagged = before;
+    _rememberEmailOptimisticFlag(em.uid, before);
+    _renderGrid();
+    _libCacheWriteBack();
+    showToast?.(err?.message || 'Could not update favorite');
+    throw err;
+  }
+}
+
+async function _applyArchiveAction(em) {
+  const res = await fetch(`${API_BASE}/api/email/archive/${em.uid}?${_emailMutationQuery(em)}`, { method: 'POST' });
+  await _requireSuccessfulEmailMutation(res, 'Failed to archive email');
+  _libCacheWriteBack();
+}
+
+function _sameSenderEmailItems(em) {
+  const key = String(em?.from_address || '').trim().toLowerCase();
+  if (!key) return [em];
+  const matches = (state._libEmails || []).filter(item => (
+    String(item?.from_address || '').trim().toLowerCase() === key
+  ));
+  return matches.length ? matches : [em];
+}
+
+async function _askSpamTargets(em) {
+  const items = _sameSenderEmailItems(em);
+  if (items.length <= 1) return [em];
+  const sender = String(em?.from_address || em?.from_name || 'this sender').trim();
+  const extra = items.length - 1;
+  const moveAll = await styledConfirm(
+    `You have ${extra} more email${extra === 1 ? '' : 's'} from ${sender}. Move all ${items.length} to Spam?`,
+    { confirmText: `Move all ${items.length}`, cancelText: 'Just this one', danger: true },
+  );
+  return moveAll ? items : [em];
+}
+
+async function _moveItemsToSpam(items, card = null) {
+  const moved = [];
+  let lastError = null;
+  const busy = card ? _showEmailDeleteOverlay(card) : null;
+  await busy?.ready;
+  try {
+    for (const item of items) {
+      try {
+        const response = await fetch(`${API_BASE}/api/email/move/${item.uid}?${_emailMutationQuery(item)}&dest=Junk`, { method: 'POST' });
+        await _requireSuccessfulEmailMutation(response, 'Failed to move email to Spam');
+        moved.push(String(item.uid));
+      } catch (e) {
+        lastError = e;
+      }
+    }
+  } finally {
+    busy?.remove?.();
+  }
+  return { moved, lastError };
+}
+
+async function _blockSpamSender(sender) {
+  const address = String(sender || '').trim();
+  if (!address) return false;
+  try {
+    const res = await fetch(`${API_BASE}/api/email/block-sender?sender=${encodeURIComponent(address)}${_acct()}`, { method: 'POST' });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function _removeSpamMovedFromList(movedUids, sender = '', hideSender = false) {
+  if (!movedUids.length) return;
+  const moved = new Set(movedUids.map(String));
+  const senderKey = String(sender || '').trim().toLowerCase();
+  await _animateEmailCardRemoval(movedUids);
+  const before = (state._libEmails || []).length;
+  state._libEmails = (state._libEmails || []).filter(item => {
+    if (moved.has(String(item.uid))) return false;
+    if (hideSender && senderKey && String(item.from_address || '').trim().toLowerCase() === senderKey) return false;
+    return true;
+  });
+  const removed = before - state._libEmails.length;
+  state._libTotal = Math.max(0, Number(state._libTotal || 0) - removed);
+  _renderGrid();
+  _libCacheWriteBack();
+}
 
 export function _showReaderMoreMenu(em, card, reader, anchor, data) {
   // Toggle: if a dropdown for THIS anchor is already open, close it.
@@ -139,15 +288,8 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
       label: em.is_read ? 'Mark as Unread' : 'Mark as Read',
       icon: _unreadIcon,
       action: async () => {
-        const newRead = !em.is_read;
-        _syncEmailReadState(em.uid, newRead);
-        try {
-          if (newRead) {
-            await fetch(`${API_BASE}/api/email/mark-read/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-          } else {
-            await fetch(`${API_BASE}/api/email/mark-unread/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-          }
-        } catch (e) { console.error(e); }
+        try { await _applyEmailReadAction(em, !em.is_read); }
+        catch (e) { console.error(e); }
         _renderGrid();
       },
     },
@@ -159,17 +301,8 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
       label: em.is_flagged ? 'Unfavorite' : 'Favorite (pin to top)',
       icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="' + (em.is_flagged ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
       action: async () => {
-        const next = !em.is_flagged;
-        em.is_flagged = next;
-        _renderGrid();
-        try {
-          await fetch(`${API_BASE}/api/email/flag/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}&on=${next ? 'true' : 'false'}`, { method: 'POST' });
-        } catch (e) {
-          // Roll back the optimistic flip if the server didn't take it.
-          em.is_flagged = !next;
-          _renderGrid();
-          console.error('Failed to toggle favorite:', e);
-        }
+        try { await _applyEmailFlagAction(em, !em.is_flagged); }
+        catch (e) { console.error('Failed to toggle favorite:', e); }
       },
     },
     {
@@ -177,29 +310,44 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
       icon: _checkIcon,
       action: async () => {
         const newState = !em.is_answered;
-        em.is_answered = newState;
-        if (newState) {
-          _clearDoneResponseTagsLocal(em);
-          _syncEmailReadState(em.uid, true);
-        }
-        try {
-          if (newState) {
-            await fetch(`${API_BASE}/api/email/mark-answered/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-            await fetch(`${API_BASE}/api/email/mark-read/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-          } else {
-            await fetch(`${API_BASE}/api/email/clear-answered/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-          }
-        } catch (e) { console.error('Failed to toggle done:', e); }
+        try { await _applyEmailDoneAction(em, newState); }
+        catch (e) { console.error('Failed to toggle done:', e); }
         _renderGrid();
+      },
+    },
+    {
+      label: 'Monitor sender with agent',
+      icon: _MONITOR_ICON,
+      action: () => _monitorEmailWithAgent('sender', em.from_address, em.from_name || em.from_address),
+    },
+    {
+      label: 'Move to Spam',
+      icon: _spamIcon,
+      action: async () => {
+        const targets = await _askSpamTargets(em);
+        const { moved, lastError } = await _moveItemsToSpam(targets, card);
+        if (!moved.length) {
+          showToast(lastError?.message || 'Could not move email to Spam');
+          return;
+        }
+        const sender = String(em?.from_address || '').trim();
+        const blocked = await _blockSpamSender(sender);
+        await _removeSpamMovedFromList(moved, sender, blocked);
+        if (moved.length < targets.length) {
+          showToast(`Moved ${moved.length} of ${targets.length} to Spam`);
+        } else {
+          showToast(blocked
+            ? `Moved to Spam — future emails from ${sender || 'this sender'} will be hidden`
+            : 'Moved to Spam');
+        }
       },
     },
     {
       label: 'Move to Archive',
       icon: _archIcon,
       action: async () => {
-        try {
-          await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-        } catch (e) { console.error(e); }
+        try { await _applyArchiveAction(em); }
+        catch (e) { showToast?.(e?.message || 'Could not archive email'); return; }
         await closeAndRemove();
       },
     },
@@ -211,7 +359,7 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
       action: async () => {
         const email = (em.from_address || em.from || '').trim();
         if (!email) {
-          import('../ui.js?v=20260916largetoolscroll1').then(m => m.showError && m.showError('No sender address')).catch(() => {});
+          import('../ui.js?v=20261121spacefix1').then(m => m.showError && m.showError('No sender address')).catch(() => {});
           return;
         }
         const name = (em.from_name || '').trim() || email.split('@')[0];
@@ -222,14 +370,14 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
             body: JSON.stringify({ name, email }),
           });
           const d = await r.json();
-          import('../ui.js?v=20260916largetoolscroll1').then(m => {
+          import('../ui.js?v=20261121spacefix1').then(m => {
             if (!m.showToast) return;
             if (d.success && d.message === 'Already exists') m.showToast('Already in contacts');
             else if (d.success) m.showToast('Saved to contacts');
             else m.showError && m.showError('Failed to save contact');
           }).catch(() => {});
         } catch (_) {
-          import('../ui.js?v=20260916largetoolscroll1').then(m => m.showError && m.showError('Failed to save contact')).catch(() => {});
+          import('../ui.js?v=20261121spacefix1').then(m => m.showError && m.showError('Failed to save contact')).catch(() => {});
         }
       },
     },
@@ -375,6 +523,7 @@ export function _showCardMenu(em, anchor) {
   const _icon = (svg) => `<span class="dropdown-icon">${svg}</span>`;
   const _replyIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>';
   const _archIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>';
+  const _spamIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
   const _delIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>';
   const _unreadIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>';
   const _checkIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
@@ -416,25 +565,14 @@ export function _showCardMenu(em, anchor) {
         const check = card ? card.querySelector('.email-card-done') : null;
         const wasActive = check ? check.classList.contains('active') : !!em.is_answered;
         const newState = !wasActive;
-        em.is_answered = newState;
-        if (newState) {
-          _clearDoneResponseTagsLocal(em);
-          _syncEmailReadState(em.uid, true); // mark-done implies mark-read
+        if (check) check.classList.toggle('active', newState);
+        try { await _applyEmailDoneAction(em, newState); }
+        catch (e) {
+          if (check) check.classList.toggle('active', wasActive);
+          console.error('Failed to toggle done:', e);
         }
-        try {
-          if (newState) {
-            await fetch(`${API_BASE}/api/email/mark-answered/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-            await fetch(`${API_BASE}/api/email/mark-read/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-          } else {
-            await fetch(`${API_BASE}/api/email/clear-answered/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-          }
-        } catch (e) { console.error('Failed to toggle done:', e); }
-        if (card) {
-          if (check) check.classList.toggle('active', newState);
-          if (newState) {
-            _syncEmailReadState(em.uid, true);
-            card.querySelectorAll('.email-tag-urgent, .email-tag-reply-soon, .email-tag-action-needed').forEach(n => n.remove());
-          }
+        if (newState) {
+          card?.querySelectorAll('.email-tag-urgent, .email-tag-reply-soon, .email-tag-action-needed').forEach(n => n.remove());
         }
       },
     });
@@ -442,15 +580,34 @@ export function _showCardMenu(em, anchor) {
       label: em.is_flagged ? 'Unfavorite' : 'Favorite (pin to top)',
       icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="' + (em.is_flagged ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
       action: async () => {
-        const next = !em.is_flagged;
-        em.is_flagged = next;
-        _renderGrid();
-        try {
-          await fetch(`${API_BASE}/api/email/flag/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}&on=${next ? 'true' : 'false'}`, { method: 'POST' });
-        } catch (e) {
-          em.is_flagged = !next;
-          _renderGrid();
-          console.error('Failed to toggle favorite:', e);
+        try { await _applyEmailFlagAction(em, !em.is_flagged); }
+        catch (e) { console.error('Failed to toggle favorite:', e); }
+      },
+    });
+    actions.push({
+      label: 'Monitor sender with agent',
+      icon: _MONITOR_ICON,
+      action: () => _monitorEmailWithAgent('sender', em.from_address, em.from_name || em.from_address),
+    });
+    actions.push({
+      label: 'Move to Spam',
+      icon: _spamIcon,
+      action: async () => {
+        const targets = await _askSpamTargets(em);
+        const { moved, lastError } = await _moveItemsToSpam(targets, anchor.closest('.doclib-card'));
+        if (!moved.length) {
+          showToast(lastError?.message || 'Could not move email to Spam');
+          return;
+        }
+        const sender = String(em?.from_address || '').trim();
+        const blocked = await _blockSpamSender(sender);
+        await _removeSpamMovedFromList(moved, sender, blocked);
+        if (moved.length < targets.length) {
+          showToast(`Moved ${moved.length} of ${targets.length} to Spam`);
+        } else {
+          showToast(blocked
+            ? `Moved to Spam — future emails from ${sender || 'this sender'} will be hidden`
+            : 'Moved to Spam');
         }
       },
     });
@@ -458,7 +615,8 @@ export function _showCardMenu(em, anchor) {
       label: 'Archive',
       icon: _archIcon,
       action: async () => {
-        await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+        try { await _applyArchiveAction(em); }
+        catch (e) { showToast?.(e?.message || 'Could not archive email'); return; }
         await _animateEmailCardRemoval([em.uid]);
         state._libEmails = state._libEmails.filter(e => String(e.uid) !== String(em.uid));
         _renderGrid();
@@ -470,23 +628,16 @@ export function _showCardMenu(em, anchor) {
       label: em.is_flagged ? 'Unfavorite' : 'Favorite (pin to top)',
       icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="' + (em.is_flagged ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
       action: async () => {
-        const next = !em.is_flagged;
-        em.is_flagged = next;
-        _renderGrid();
-        try {
-          await fetch(`${API_BASE}/api/email/flag/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}&on=${next ? 'true' : 'false'}`, { method: 'POST' });
-        } catch (e) {
-          em.is_flagged = !next;
-          _renderGrid();
-          console.error('Failed to toggle favorite:', e);
-        }
+        try { await _applyEmailFlagAction(em, !em.is_flagged); }
+        catch (e) { console.error('Failed to toggle favorite:', e); }
       },
     });
     actions.push({
       label: 'Archive',
       icon: _archIcon,
       action: async () => {
-        await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+        try { await _applyArchiveAction(em); }
+        catch (e) { showToast?.(e?.message || 'Could not archive email'); return; }
         await _animateEmailCardRemoval([em.uid]);
         state._libEmails = state._libEmails.filter(e => String(e.uid) !== String(em.uid));
         _renderGrid();
@@ -714,7 +865,7 @@ export async function _bulkAction(action) {
     fetch(`${API_BASE}/api/email/delete-bulk`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ uids, folder: state._libFolder, account_id: state._libAccountId || null }),
+      body: JSON.stringify({ uids, messages: uids.map(uid => { const em = state._libEmails.find(e => String(e.uid) === String(uid)); return { uid, message_id: em?.message_id || '' }; }), folder: state._libFolder, account_id: state._libAccountId || null }),
     }).then(async (res) => {
       const data = await res.json().catch(() => null);
       if (!res.ok || data?.success === false || (data?.failed_uids || []).length) {
@@ -780,14 +931,16 @@ export async function _bulkAction(action) {
   const handleOne = async (uid) => {
     try {
       if (action === 'archive') {
-        const res = await fetch(`${API_BASE}/api/email/archive/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+        const em = state._libEmails.find(e => String(e.uid) === String(uid));
+        const res = await fetch(`${API_BASE}/api/email/archive/${uid}?${_emailMutationQuery(em || {})}`, { method: 'POST' });
         const data = await res.json().catch(() => null);
         if (!res.ok || data?.success === false) throw new Error(data?.error || `HTTP ${res.status}`);
       } else if (action === 'delete') {
         // Bulk Delete matches the permanent-delete behavior used by the
         // library and albums. Moving a batch through provider Trash folders
         // is unreliable on several IMAP implementations.
-        const res = await fetch(`${API_BASE}/api/email/delete-permanent/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'DELETE' });
+        const em = state._libEmails.find(e => String(e.uid) === String(uid));
+        const res = await fetch(`${API_BASE}/api/email/delete-permanent/${uid}?${_emailMutationQuery(em || {})}`, { method: 'DELETE' });
         const data = await res.json().catch(() => null);
         if (!res.ok || data?.success === false) throw new Error(data?.error || `HTTP ${res.status}`);
       } else if (action === 'done') {
@@ -801,18 +954,22 @@ export async function _bulkAction(action) {
           em.is_read = true;
           _clearDoneResponseTagsLocal(em);
         }
+        _syncEmailDoneState(uid, true);
+        _syncEmailReadState(uid, true);
         const ansRes = await fetch(`${API_BASE}/api/email/mark-answered/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-        const readRes = await fetch(`${API_BASE}/api/email/mark-read/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-        if (!ansRes.ok || !readRes.ok) throw new Error(`mark-done HTTP ${ansRes.status}/${readRes.status}`);
+        await _requireSuccessfulEmailMutation(ansRes, 'Failed to mark done');
       } else if (action === 'read' || action === 'unread') {
         const endpoint = action === 'read' ? 'mark-read' : 'mark-unread';
-        const res = await fetch(`${API_BASE}/api/email/${endpoint}/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-        let data = null;
-        try { data = await res.json(); } catch (_) {}
-        if (!res.ok || data?.success === false) {
-          throw new Error(data?.error || `HTTP ${res.status}`);
-        }
+        const em = state._libEmails.find(e => String(e.uid) === String(uid));
+        const beforeRead = em ? !!em.is_read : null;
         _syncEmailReadState(uid, action === 'read');
+        try {
+          const res = await fetch(`${API_BASE}/api/email/${endpoint}/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+          await _requireSuccessfulEmailMutation(res, action === 'read' ? 'Failed to mark read' : 'Failed to mark unread');
+        } catch (err) {
+          if (beforeRead !== null) _syncEmailReadState(uid, beforeRead);
+          throw err;
+        }
       }
     } catch (e) {
       if (action === 'read' || action === 'unread') failedReadSync += 1;
@@ -835,7 +992,7 @@ export async function _bulkAction(action) {
       const res = await fetch(`${API_BASE}/api/email/delete-bulk`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uids, folder: state._libFolder, account_id: state._libAccountId || null }),
+        body: JSON.stringify({ uids, messages: uids.map(uid => { const em = state._libEmails.find(e => String(e.uid) === String(uid)); return { uid, message_id: em?.message_id || '' }; }), folder: state._libFolder, account_id: state._libAccountId || null }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || data?.success === false) throw new Error(data?.error || `HTTP ${res.status}`);

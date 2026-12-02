@@ -299,6 +299,108 @@ button.cal-btn.cal-btn-primary:hover { opacity:0.9; background:var(--accent, var
 .research-controls-row {
   display:flex; align-items:center; gap:8px; margin-top:10px;
 }
+.research-demos {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.research-demos-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-bottom: 8px;
+}
+.research-demos-head > div { min-width: 0; }
+.research-demos-head h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+.research-demos-note {
+  font-size: 9px;
+  line-height: 1.2;
+  opacity: 0.42;
+  white-space: nowrap;
+}
+.research-demos-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.research-demo-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.16s ease, transform 0.16s ease, background 0.16s ease;
+}
+.research-demo-card:hover,
+.research-demo-card:focus-visible {
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 48%, var(--border));
+  transform: translateY(-1px);
+  outline: none;
+}
+.research-demo-shot {
+  display: block;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: var(--bg);
+}
+.research-demo-shot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  transition: transform 0.35s ease;
+}
+.research-demo-card:hover .research-demo-shot img,
+.research-demo-card:focus-visible .research-demo-shot img {
+  transform: scale(1.03);
+}
+.research-demo-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 7px 7px;
+}
+.research-demo-style {
+  font-size: 8px;
+  line-height: 1.2;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  opacity: 0.55;
+}
+.research-demo-title {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.research-demos-foot {
+  margin: 7px 0 0;
+  font-size: 9px;
+  line-height: 1.4;
+  opacity: 0.4;
+}
+@media (max-width: 600px) {
+  .research-demos-grid { gap: 5px; }
+  .research-demo-title { font-size: 9.5px; }
+}
 .research-start-btn {
   margin-left:auto;
   display:flex; align-items:center; gap:5px;
@@ -1671,6 +1773,8 @@ body.theme-frosted .modal {
      can't beat. Each is matched at equal-or-higher specificity and, being
      later in the file, wins the tie. */
   #message { font-size: 16px !important; }                                  /* chat composer (was 13px !important) */
+  #chat-history .msg,
+  #chat-history .msg .body { font-size: 16px !important; }                  /* match composer text on iOS touch */
   .cookbook-dl-repo,
   .hwfit-search { font-size: 16px !important; }                             /* cookbook repo path + hardware search */
   .ge-topbar input { font-size: 16px !important; }                          /* image-editor topbar input */
@@ -2930,11 +3034,18 @@ body.theme-frosted .modal {
 }
 #research-pane #research-past-list .research-job-card.doclib-card-expanded {
   display: flex !important;
+  flex-direction: column;
   flex: 1 1 auto !important;
   min-height: 0 !important;
   height: 100%;
   max-height: none;
   overflow: hidden;
+}
+#research-pane #research-past-list .research-job-card.doclib-card-expanded .research-job-header {
+  flex: 0 0 auto;
+}
+#research-pane #research-past-list .research-job-card.doclib-card-expanded .research-job-summary {
+  display: none;
 }
 #research-pane #research-past-list .research-job-card.research-job-failed:not(.doclib-card-expanded) {
   height: 67px;
@@ -3063,6 +3174,17 @@ body.theme-frosted .modal {
   width: 10px;
   height: 10px;
 }
+#research-pane #research-past-list .research-job-read-badge {
+  color: color-mix(in srgb, var(--fg) 72%, transparent);
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  border-color: color-mix(in srgb, var(--fg) 18%, transparent);
+}
+#research-pane #research-past-list .research-job-read-badge:hover,
+#research-pane #research-past-list .research-job-read-badge.active {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--accent, var(--red)) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 40%, var(--border));
+}
 #research-pane #research-past-list .research-job-report-badge {
   color: var(--cat-color, var(--accent, var(--red)));
   background: color-mix(in srgb, var(--cat-color, var(--accent, var(--red))) 16%, transparent);
@@ -3157,6 +3279,7 @@ body.theme-frosted .modal {
   #research-pane #research-past-list .research-job-header {
     gap: 4px;
   }
+  #research-pane #research-past-list .research-job-read-badge,
   #research-pane #research-past-list .research-job-report-badge,
   #research-pane #research-past-list .research-job-discuss-badge {
     width: auto;
@@ -3168,6 +3291,7 @@ body.theme-frosted .modal {
     justify-content: center;
     gap: 4px;
   }
+  #research-pane #research-past-list .research-job-read-badge > svg,
   #research-pane #research-past-list .research-job-report-badge > svg,
   #research-pane #research-past-list .research-job-discuss-badge > svg {
     width: 13px;

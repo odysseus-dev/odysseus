@@ -11,7 +11,7 @@ import {
   resolveQuickEditModel,
   resolveQuickEditAgentModel,
   getAIModelsStatus,
-} from './ai-models.js';
+} from './ai-models.js?v=20261117looklock1';
 import { escapeHtmlDoubleQuoted } from '../shared/domain/html.js';
 
 const DISMISS_KEY = 'ge-preflight-dismissed';

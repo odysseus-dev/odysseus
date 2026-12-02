@@ -60,4 +60,5 @@ def test_pointer_and_touch_cancel_use_rollback_path_instead_of_committing():
     touch_cancel = CANVAS_EVENTS.index("state.mainCanvas.addEventListener('touchcancel'")
     assert CANVAS_EVENTS.index("cancelDraw?.();", touch_cancel) < CANVAS_EVENTS.index("// Direct pan gestures", touch_cancel)
     assert "if (e?.type === 'pointercancel') cancelDraw?.();" in CANVAS_EVENTS
-    assert "if (state.transformActive) _cancelTransform();" in EDITOR
+    assert "if (e.key === 'Escape' && state.transformActive) {" in EDITOR
+    assert "_cancelTransform();" in EDITOR

@@ -12,10 +12,10 @@
 
 import spinnerModule from '../spinner.js';
 import { emailApiUrl } from '../emailShared.js';
-import { showToast, styledConfirm } from '../ui.js?v=20260916largetoolscroll1';
-import { state } from './state.js';
-import { _esc } from './utils.js';
-import { _libCacheWriteBack, _renderGrid, isOpen, refreshEmailLibrary } from './index.js';
+import { showToast, styledConfirm } from '../ui.js?v=20261121spacefix1';
+import { state } from './state.js?v=20261130emailsidebarup2';
+import { _esc } from './utils.js?v=20261130emailsidebarup2';
+import { _libCacheWriteBack, _renderGrid, isOpen, refreshEmailLibrary } from './index.js?v=20261130emailsidebarup2';
 
 function _unsubscribeMethodLabel(method) {
   if (!method) return 'No unsubscribe method';
@@ -109,7 +109,7 @@ function _setUnsubStatusBusy(statusEl, label) {
   };
 }
 
-function _askAgentToUnsubscribe(candidate) {
+async function _askAgentToUnsubscribe(candidate) {
   const methods = Array.isArray(candidate?.methods) ? candidate.methods : [];
   const recommended = candidate?.recommended_method;
   const method = (recommended && typeof recommended === 'object')
@@ -124,12 +124,45 @@ function _askAgentToUnsubscribe(candidate) {
   const folder = candidate?.folder || state._libFolder || 'INBOX';
   const account = state._libAccountId || '';
   const prompt = url
-    ? `The user explicitly clicked Agent Unsubscribe for this reviewed email. Use the private_browser tool to open this exact unsubscribe URL and complete only the unsubscribe flow. Do not use web_search, web_fetch, bash, or scan_email_unsubscribes. After the page confirms a successful unsubscribe, use bulk_email action=delete on these exact reviewed UID(s) so they are not rediscovered. If the page is ambiguous or unsubscribe fails, stop and report that clearly so the user can choose Spam + delete; do not delete a different message.\n\nEmail UID(s): ${reviewedUids.join(', ') || uid}\nFolder: ${folder}\nAccount: ${account || '(default)'}\nExact unsubscribe URL: ${url}`
+    ? `The user explicitly clicked Agent Unsubscribe for this reviewed email. Use the private_browser tool to open this exact unsubscribe URL, click the unsubscribe control, fill any required fields, and press the submit or confirm button to complete only the unsubscribe flow. Do not use web_search, web_fetch, bash, or scan_email_unsubscribes. After the page confirms a successful unsubscribe, use bulk_email action=delete on these exact reviewed UID(s) so they are not rediscovered. If the page is ambiguous or unsubscribe fails, stop and report that clearly so the user can choose Spam + delete; do not delete a different message.\n\nEmail UID(s): ${reviewedUids.join(', ') || uid}\nFolder: ${folder}\nAccount: ${account || '(default)'}\nExact unsubscribe URL: ${url}`
     : `The user explicitly clicked Agent Unsubscribe for this reviewed email. Use unsubscribe_email directly for the already-reviewed candidate below. Do not call scan_email_unsubscribes again.\n\nEmail UID: ${uid}\nFolder: ${folder}\nAccount: ${account || '(default)'}\nReviewed method_index: ${methodIndex}`;
   return _submitAgentUnsubscribePrompt(prompt);
 }
 
-function _submitAgentUnsubscribePrompt(prompt) {
+async function _submitAgentUnsubscribePrompt(prompt) {
+  // Agent unsubscribe needs a clean conversation with agent authority: a
+  // regular chat turn exposes no browser/email tools, and reusing the current
+  // chat can leave a document/email context that changes tool routing.
+  try {
+    if (typeof window.__odysseusStartNewChat === 'function') {
+      await window.__odysseusStartNewChat({ focus: false });
+    } else {
+      const newChatBtn = document.getElementById('sidebar-new-chat-btn')
+        || document.getElementById('rail-new-session');
+      if (!newChatBtn) {
+        showToast?.('New chat button not found');
+        return false;
+      }
+      newChatBtn.click();
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    if (typeof window.__odysseusSetChatMode === 'function') {
+      window.__odysseusSetChatMode('agent');
+    } else {
+      const agentBtn = document.getElementById('mode-agent-btn');
+      if (agentBtn && !agentBtn.classList.contains('active')) agentBtn.click();
+    }
+    // private_browser is gated by the web toggle in agent mode.
+    const webToggle = document.getElementById('web-toggle');
+    if (webToggle && !webToggle.checked) {
+      document.getElementById('web-toggle-btn')?.click();
+    }
+  } catch (err) {
+    console.error('agent unsubscribe chat setup failed', err);
+    showToast?.('Could not start agent unsubscribe');
+    return false;
+  }
+  await new Promise(resolve => setTimeout(resolve, 50));
   const input = document.getElementById('message') || document.getElementById('message-input');
   const form = document.getElementById('chat-form');
   if (!input || !form) {
@@ -180,7 +213,7 @@ function _agentUnsubscribeGroups(candidates) {
   return Array.from(groups.values());
 }
 
-function _askAgentToUnsubscribeAll(candidates) {
+async function _askAgentToUnsubscribeAll(candidates) {
   const reviewed = _agentUnsubscribeGroups(candidates)
     .filter(item => item.uids.length || item.url);
   if (!reviewed.length) {
@@ -191,7 +224,7 @@ function _askAgentToUnsubscribeAll(candidates) {
   const lines = reviewed.map((item, index) => (
     `${index + 1}. ${item.sender || '(unknown sender)'} | ${item.subjects.slice(0, 3).join(' / ') || item.subject} | UID(s): ${item.uids.join(', ') || '(none)'} | URL: ${item.url || '(none)'}`
   )).join('\n');
-  const prompt = `The user explicitly chose Agent Unsubscribe All for these already-reviewed unsubscribe candidates. They are grouped by sender: open at most one unsubscribe flow per sender and never repeat an unsubscribe attempt for the same sender. Use the private_browser tool for each exact unsubscribe URL. Do not use web_search, web_fetch, bash, or scan_email_unsubscribes. If a page is ambiguous or unsubscribe fails, skip that sender and report it. After a successful unsubscribe, use bulk_email action=delete only for that sender group's exact reviewed UID(s), so those messages are not rediscovered. Do not delete any other messages. Report successful, skipped, and failed senders clearly.\n\nFolder: ${state._libFolder || 'INBOX'}\nAccount: ${account || '(default)'}\n\nReviewed sender groups (${reviewed.length}):\n${lines}`;
+  const prompt = `The user explicitly chose Agent Unsubscribe All for these already-reviewed unsubscribe candidates. They are grouped by sender: open at most one unsubscribe flow per sender and never repeat an unsubscribe attempt for the same sender. Use the private_browser tool for each exact unsubscribe URL: open the page, click the unsubscribe control, fill any required fields, and press the submit or confirm button. Do not use web_search, web_fetch, bash, or scan_email_unsubscribes. If a page is ambiguous or unsubscribe fails, skip that sender and report it. After a successful unsubscribe, use bulk_email action=delete only for that sender group's exact reviewed UID(s), so those messages are not rediscovered. Do not delete any other messages. Report successful, skipped, and failed senders clearly.\n\nFolder: ${state._libFolder || 'INBOX'}\nAccount: ${account || '(default)'}\n\nReviewed sender groups (${reviewed.length}):\n${lines}`;
   return _submitAgentUnsubscribePrompt(prompt);
 }
 
@@ -396,8 +429,9 @@ function _agentBrowserCandidate(run, args) {
 
 function _trackAgentBrowserUnsubscribe(data) {
   const modal = document.getElementById('email-unsubscribe-review-modal');
-  const run = modal?._agentUnsubscribeRun;
-  if (!run) return;
+  const run = modal?._agentUnsubscribeRun || _activeAgentUnsubRun;
+  if (!modal || !run || run.finished) return;
+  if (!modal._agentUnsubscribeRun) modal._agentUnsubscribeRun = run;
   const args = _agentToolArgs(data);
   const action = String(args.action || data?.action || '').toLowerCase();
   const candidate = _agentBrowserCandidate(run, args);
@@ -455,6 +489,81 @@ function _agentDeletedEmailUids(data) {
   return Array.from(new Set(values.map(uid => String(uid || '').trim()).filter(Boolean)));
 }
 
+let _activeAgentUnsubRun = null;
+
+function _unsubRunModal(run) {
+  return document.getElementById(run?.modalId || 'email-unsubscribe-review-modal');
+}
+
+function _clearAgentUnsubWatchdog(run) {
+  if (run?.watchdog) clearInterval(run.watchdog);
+  if (run) run.watchdog = null;
+}
+
+function _startAgentUnsubWatchdog(run) {
+  if (!run) return;
+  run.sawWorking = false;
+  run.idleTicks = 0;
+  _clearAgentUnsubWatchdog(run);
+  run.watchdog = setInterval(() => {
+    if (run.finished) {
+      _clearAgentUnsubWatchdog(run);
+      return;
+    }
+    const modal = _unsubRunModal(run);
+    if (!modal) {
+      _clearAgentUnsubWatchdog(run);
+      if (_activeAgentUnsubRun === run) _activeAgentUnsubRun = null;
+      return;
+    }
+    const working = document.body.classList.contains('chat-agent-working');
+    if (working) {
+      run.sawWorking = true;
+      run.idleTicks = 0;
+      return;
+    }
+    if (!run.sawWorking) return;
+    run.idleTicks += 1;
+    if (run.idleTicks >= 2) {
+      _clearAgentUnsubWatchdog(run);
+      _finishAgentUnsubscribeRun(modal, run, null);
+    }
+  }, 1000);
+}
+
+function _finishAgentUnsubscribeRun(modal, run, failure) {
+  if (!modal || !run || run.finished) return;
+  run.finished = true;
+  _clearAgentUnsubWatchdog(run);
+  if (_activeAgentUnsubRun === run) _activeAgentUnsubRun = null;
+  const completed = run.completed.size;
+  const remaining = Math.max(0, run.total - completed);
+  run.restoreBusy?.();
+  if (modal._agentUnsubscribeRun === run) modal._agentUnsubscribeRun = null;
+  modal.querySelector('.email-unsub-status')?.replaceChildren(document.createTextNode(
+    failure
+      ? `Agent unsubscribe failed: ${completed} / ${run.total} completed. ${remaining} still need review. ${failure.message || ''}`.trim()
+      : remaining
+        ? `Agent unsubscribe finished: ${completed} / ${run.total} completed. ${remaining} still need review.`
+        : `Agent unsubscribe finished: ${completed} / ${run.total} completed.`,
+  ));
+  if (modal._unsubFlowContext?.inline) {
+    const flowCandidates = Array.isArray(run.candidates) ? run.candidates : [];
+    const remainingCandidates = flowCandidates.filter(candidate => !run.completed.has(candidate));
+    _renderInlineUnsubFlow(modal, remainingCandidates.length ? 'remaining' : 'done', {
+      ...modal._unsubFlowContext,
+      candidates: flowCandidates,
+      total: run.total,
+      completedCount: completed,
+      remaining: remainingCandidates,
+      error: failure ? 'The agent could not finish removing the rest.' : '',
+    });
+  }
+  if (!failure && typeof refreshEmailLibrary === 'function') {
+    setTimeout(() => refreshEmailLibrary().catch(() => {}), 0);
+  }
+}
+
 function _handleAgentEmailToolOutput(event) {
   const data = event?.detail || {};
   _trackAgentBrowserUnsubscribe(data);
@@ -482,7 +591,8 @@ function _handleAgentEmailToolOutput(event) {
     candidate.duplicate_uids = remaining.slice(1);
     candidate.duplicate_count = remaining.length;
   });
-  const run = modal?._agentUnsubscribeRun;
+  const run = modal?._agentUnsubscribeRun || _activeAgentUnsubRun;
+  if (run && !modal._agentUnsubscribeRun) modal._agentUnsubscribeRun = run;
   if (run && completed.length) {
     completed.forEach(candidate => run.completed.add(candidate));
     run.restoreBusy?.setLabel?.(`Unsubscribed ${run.completed.size} / ${run.total}`);
@@ -495,7 +605,19 @@ function _handleAgentEmailToolOutput(event) {
     if (run) {
       run.restoreBusy?.setLabel?.(`Unsubscribed ${run.total} / ${run.total}`);
       run.restoreBusy = null;
+      run.finished = true;
+      _clearAgentUnsubWatchdog(run);
+      if (_activeAgentUnsubRun === run) _activeAgentUnsubRun = null;
       modal._agentUnsubscribeRun = null;
+      if (modal._unsubFlowContext?.inline) {
+        _renderInlineUnsubFlow(modal, 'done', {
+          ...modal._unsubFlowContext,
+          candidates: run.candidates || [],
+          total: run.total,
+          completedCount: run.completed.size,
+          remaining: [],
+        });
+      }
     }
     modal.querySelector('.email-unsub-list')?.style.setProperty('display', 'none');
     modal.querySelector('.email-unsub-followup')?.remove();
@@ -507,33 +629,18 @@ window.addEventListener('odysseus:agent-tool-output', _handleAgentEmailToolOutpu
 
 function _handleAgentUnsubscribeTerminal(event) {
   const modal = document.getElementById('email-unsubscribe-review-modal');
-  const run = modal?._agentUnsubscribeRun;
-  if (!run) return;
+  const run = modal?._agentUnsubscribeRun || _activeAgentUnsubRun;
+  if (!modal || !run) return;
+  if (!modal._agentUnsubscribeRun) modal._agentUnsubscribeRun = run;
   const detail = event?.detail?.data || {};
   (Array.isArray(detail.tool_events) ? detail.tool_events : []).forEach(_trackAgentBrowserUnsubscribe);
-  const completed = run.completed.size;
-  const remaining = Math.max(0, run.total - completed);
   const failure = detail.failure || (detail.failed ? { message: 'The agent run failed before all unsubscribe flows completed.' } : null);
-  run.restoreBusy?.();
-  modal._agentUnsubscribeRun = null;
-  modal.querySelector('.email-unsub-status')?.replaceChildren(document.createTextNode(
-    failure
-      ? `Agent unsubscribe failed: ${completed} / ${run.total} completed. ${remaining} still need review. ${failure.message || ''}`.trim()
-      : remaining
-        ? `Agent unsubscribe finished: ${completed} / ${run.total} completed. ${remaining} still need review.`
-        : `Agent unsubscribe finished: ${completed} / ${run.total} completed.`,
-  ));
-  // A tool result can arrive just after the final browser step. Re-fetch once
-  // the run is over so an old mailbox page or server-side list cache cannot
-  // leave deleted messages visible until the next manual refresh.
-  if (!failure && typeof refreshEmailLibrary === 'function') {
-    setTimeout(() => refreshEmailLibrary().catch(() => {}), 0);
-  }
+  _finishAgentUnsubscribeRun(modal, run, failure);
 }
 
 window.addEventListener('odysseus:agent-terminal', _handleAgentUnsubscribeTerminal);
 
-async function _runUnsubscribeCleanup(modal, candidates, action, btn) {
+async function _runUnsubscribeCleanup(modal, candidates, action, btn, options = {}) {
   const uids = [];
   const seen = new Set();
   (candidates || []).forEach(c => {
@@ -547,43 +654,168 @@ async function _runUnsubscribeCleanup(modal, candidates, action, btn) {
     showToast?.('No emails to update');
     return;
   }
+  const cleanupFolder = String(
+    (candidates || []).map(c => c?.folder).find(Boolean)
+    || modal?._unsubCleanupFolder
+    || state._libFolder
+    || 'INBOX',
+  );
+  const skipHandledMemory = modal?._unsubCleanupCategory === 'spam';
+  const background = !!options.background;
   const busyLabel = action === 'junk'
     ? 'Marking spam'
     : action === 'junk_delete' ? 'Spam + delete' : 'Deleting';
-  const restoreBusy = _setUnsubButtonBusy(btn, busyLabel);
-  try {
-    const r = await fetch(emailApiUrl('/api/email/unsubscribe/cleanup', {
-      account_id: state._libAccountId || undefined,
-    }), {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action,
-        uids,
-        folder: state._libFolder || 'INBOX',
-        account_id: state._libAccountId || '',
-      }),
-    });
-    const d = await r.json().catch(() => ({}));
-    if (!d.success) throw new Error(d.error || 'Cleanup failed');
-    const removed = new Set(uids.map(uid => String(uid)));
+  const total = uids.length;
+  const restoreBusy = background ? null : _setUnsubButtonBusy(btn, `${busyLabel} 0/${total}`);
+  const statusEl = background ? null : modal?.querySelector?.('.email-unsub-panel-status');
+  const previousStatus = statusEl?.textContent || '';
+  const updateProgress = (done) => {
+    const label = `${busyLabel} ${done}/${total}`;
+    restoreBusy?.setLabel?.(label);
+    if (statusEl) statusEl.textContent = label;
+    options.onProgress?.(done, total, label);
+  };
+  const applyCleaned = (cleanedUids) => {
+    const removed = new Set((cleanedUids || []).map(uid => String(uid)));
+    if (!removed.size) return;
     state._libEmails = state._libEmails.filter(e => !removed.has(String(e.uid)));
     try { _libCacheWriteBack(); } catch (_) {}
     try { _renderGrid(); } catch (_) {}
-    _rememberUnsubscribeHandled(candidates);
+  };
+  // The app proxy gives a request about 45 seconds. Keep each cleanup request
+  // small so a large "remaining" batch reports progress instead of timing out.
+  const batchSize = 20;
+  const result = { changed: 0, failed: 0, cleaned_uids: [] };
+  updateProgress(0);
+  try {
+    for (let offset = 0; offset < uids.length; offset += batchSize) {
+      const batch = uids.slice(offset, offset + batchSize);
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 35000);
+      let r;
+      try {
+        r = await fetch(emailApiUrl('/api/email/unsubscribe/cleanup', {
+          account_id: state._libAccountId || undefined,
+        }), {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            action,
+            uids: batch,
+            folder: cleanupFolder,
+            account_id: state._libAccountId || '',
+          }),
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        throw new Error(r.status === 504
+          ? 'Mail server timed out. Some emails may already be updated; try again.'
+          : `Cleanup failed (HTTP ${r.status})`);
+      }
+      if (!d.success) throw new Error(d.error || 'Cleanup failed');
+      result.changed += Number(d.changed || 0);
+      result.failed += Number(d.failed || 0);
+      result.cleaned_uids.push(...(d.cleaned_uids || []));
+      updateProgress(Math.min(offset + batch.length, total));
+    }
+    applyCleaned(result.cleaned_uids);
+    if (result.failed) {
+      const partial = `Updated ${result.changed} email${result.changed === 1 ? '' : 's'}, but ${result.failed} could not be changed`;
+      showToast?.(background ? `Background cleanup: ${partial}` : partial);
+      return result;
+    }
+    if (!skipHandledMemory) _rememberUnsubscribeHandled(candidates);
     modal.querySelector('.email-unsub-followup')?.remove();
-    showToast?.(action === 'junk'
-      ? `Marked ${d.changed || 0} email${Number(d.changed || 0) === 1 ? '' : 's'} as spam`
+    const cleanedMessage = action === 'junk'
+      ? `Marked ${result.changed} email${result.changed === 1 ? '' : 's'} as spam`
       : action === 'junk_delete'
-        ? `Marked ${d.changed || 0} email${Number(d.changed || 0) === 1 ? '' : 's'} as spam and deleted ${d.changed || 0}`
-        : `Deleted ${d.changed || 0} email${Number(d.changed || 0) === 1 ? '' : 's'}`);
+        ? `Marked ${result.changed} email${result.changed === 1 ? '' : 's'} as spam and deleted ${result.changed}`
+        : `Deleted ${result.changed} email${result.changed === 1 ? '' : 's'}`;
+    showToast?.(background ? `Background cleanup finished: ${cleanedMessage}` : cleanedMessage);
+    return result;
   } catch (err) {
+    applyCleaned(result.cleaned_uids);
     console.error(err);
-    showToast?.(err?.message || 'Cleanup failed');
+    const message = err?.name === 'AbortError'
+      ? 'Mail server timed out. Some emails may already be updated; try again.'
+      : err?.message || 'Cleanup failed';
+    showToast?.(background ? `Background cleanup failed: ${message}` : message);
+    if (background) {
+      result.error = message;
+      return result;
+    }
   } finally {
     restoreBusy?.();
+    if (statusEl) statusEl.textContent = previousStatus;
   }
+}
+
+
+function _renderBackgroundCleanupResult(modal, result, toDelete, keptCount, context, category) {
+  if (!modal || !modal.isConnected) return;
+  const spam = category === 'spam';
+  const retryPhase = spam ? 'found-spam' : 'remaining';
+  if (!result || result.error) {
+    _renderInlineUnsubFlow(modal, retryPhase, {
+      ...context,
+      ...(spam ? { candidates: toDelete } : {}),
+      remaining: toDelete,
+      ...(spam ? {} : { selectedKeys: toDelete.map(_unsubFlowCandidateKey) }),
+      error: `Delete failed${result?.error ? `: ${result.error}` : '. Try again.'}`,
+    });
+    return;
+  }
+  if (Number(result.failed || 0) > 0) {
+    const cleaned = new Set((result.cleaned_uids || []).map(uid => String(uid)));
+    const left = toDelete.map(candidate => {
+      const uids = _unsubscribeCandidateUids(candidate).filter(uid => !cleaned.has(String(uid)));
+      if (!uids.length) return null;
+      return {
+        ...candidate,
+        uid: uids[0],
+        duplicate_uids: uids.slice(1),
+        duplicate_count: uids.length,
+      };
+    }).filter(Boolean);
+    _renderInlineUnsubFlow(modal, left.length ? retryPhase : 'done', {
+      ...context,
+      ...(spam ? { candidates: left } : {}),
+      remaining: left,
+      ...(spam ? {} : { selectedKeys: left.map(_unsubFlowCandidateKey) }),
+      deleted: Number(result.changed || 0),
+      kept: keptCount,
+      error: left.length ? `Deleted ${result.changed}, but ${result.failed} could not be deleted.` : '',
+    });
+    return;
+  }
+  _renderInlineUnsubFlow(modal, 'done', {
+    ...context,
+    remaining: [],
+    deleted: Number(result.changed || 0),
+    kept: keptCount,
+  });
+}
+
+function _startBackgroundCleanup(modal, toDelete, keptCount, context, category) {
+  _renderInlineUnsubFlow(modal, 'background', { ...context, remaining: toDelete });
+  const task = _runUnsubscribeCleanup(modal, toDelete, 'delete', null, {
+    background: true,
+    onProgress: (done, total, label) => {
+      const progress = modal?.querySelector?.('[data-flow-delete-progress]');
+      if (progress) progress.textContent = label;
+    },
+  });
+  Promise.resolve(task).then(result => {
+    _renderBackgroundCleanupResult(modal, result, toDelete, keptCount, context, category);
+  }).catch(err => {
+    if (!modal || !modal.isConnected) return;
+    _renderBackgroundCleanupResult(modal, { error: err?.message || 'Cleanup failed' }, toDelete, keptCount, context, category);
+  });
 }
 
 async function _deleteAfterUnsubscribe(candidates) {
@@ -664,8 +896,8 @@ function _showUnsubscribeCleanupPrompt(modal, candidates, options = {}) {
   box.className = 'email-unsub-followup';
   box.style.cssText = 'border:1px solid color-mix(in srgb,var(--accent,var(--red)) 35%,var(--border));border-radius:8px;padding:10px;background:color-mix(in srgb,var(--accent,var(--red)) 8%,transparent);display:flex;flex-direction:column;gap:8px;';
   box.innerHTML = `
-    <div style="display:flex;gap:8px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;">
-      <div style="font-size:12px;font-weight:700;">${_esc(heading)}</div>
+    <div style="display:flex;flex-direction:column;gap:8px;align-items:stretch;">
+      <div style="font-size:12px;font-weight:700;line-height:1.35;">${_esc(heading)}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button type="button" class="memory-toolbar-btn email-unsub-clean-spam" style="display:inline-flex;align-items:center;gap:4px;">${_UNSUB_CHECK_ICON}<span>Mark as spam</span></button>
         <button type="button" class="memory-toolbar-btn email-unsub-clean-junk-delete" style="display:inline-flex;align-items:center;gap:4px;color:var(--red);">${_UNSUB_TRASH_ICON}<span>Spam + delete</span></button>
@@ -682,20 +914,22 @@ function _showUnsubscribeCleanupPrompt(modal, candidates, options = {}) {
     _runUnsubscribeCleanup(modal, candidates, 'junk', e.currentTarget);
   });
   box.querySelector('.email-unsub-clean-junk-delete')?.addEventListener('click', async (e) => {
+    const button = e.currentTarget;
     const ok = await styledConfirm(`Mark ${count} reviewed email${count === 1 ? '' : 's'} as spam and delete ${count === 1 ? 'it' : 'them'}?`, {
       confirmText: 'Spam + delete',
       cancelText: 'Cancel',
       danger: true,
     });
-    if (ok) _runUnsubscribeCleanup(modal, candidates, 'junk_delete', e.currentTarget);
+    if (ok) _runUnsubscribeCleanup(modal, candidates, 'junk_delete', button);
   });
   box.querySelector('.email-unsub-clean-delete')?.addEventListener('click', async (e) => {
+    const button = e.currentTarget;
     const ok = await styledConfirm(`Delete ${count} reviewed email${count === 1 ? '' : 's'}?`, {
       confirmText: 'Delete',
       cancelText: 'Cancel',
       danger: true,
     });
-    if (ok) _runUnsubscribeCleanup(modal, candidates, 'delete', e.currentTarget);
+    if (ok) _runUnsubscribeCleanup(modal, candidates, 'delete', button);
   });
   box.querySelector('.email-unsub-clean-keep')?.addEventListener('click', () => box.remove());
   box.querySelector('.email-unsub-scan-further')?.addEventListener('click', () => {
@@ -710,8 +944,8 @@ function _showUnsubscribeScanFurtherPrompt(modal, anchor, heading) {
   modal.querySelector('.email-unsub-followup')?.remove();
   const box = document.createElement('div');
   box.className = 'email-unsub-followup';
-  box.style.cssText = 'border:1px solid color-mix(in srgb,var(--accent,var(--red)) 35%,var(--border));border-radius:8px;padding:10px;background:color-mix(in srgb,var(--accent,var(--red)) 8%,transparent);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
-  box.innerHTML = `<span style="font-size:12px;font-weight:700;">${_esc(heading)}</span><button type="button" class="memory-toolbar-btn email-unsub-scan-further">Scan further</button>`;
+  box.style.cssText = 'border:1px solid color-mix(in srgb,var(--accent,var(--red)) 35%,var(--border));border-radius:8px;padding:10px;background:color-mix(in srgb,var(--accent,var(--red)) 8%,transparent);display:flex;flex-direction:column;align-items:flex-start;gap:8px;';
+  box.innerHTML = `<span style="font-size:12px;font-weight:700;line-height:1.35;">${_esc(heading)}</span><button type="button" class="memory-toolbar-btn email-unsub-scan-further">Scan further</button>`;
   const body = modal.querySelector('.modal-body');
   const list = modal.querySelector('.email-unsub-list');
   body?.insertBefore(box, list || null);
@@ -731,9 +965,9 @@ function _showUnsubscribeRemainingPrompt(modal, candidates) {
   });
   const box = document.createElement('div');
   box.className = 'email-unsub-followup email-unsub-remaining-followup';
-  box.style.cssText = 'border:1px solid color-mix(in srgb,var(--accent,var(--red)) 35%,var(--border));border-radius:8px;padding:10px;background:color-mix(in srgb,var(--accent,var(--red)) 8%,transparent);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+  box.style.cssText = 'border:1px solid color-mix(in srgb,var(--accent,var(--red)) 35%,var(--border));border-radius:8px;padding:10px;background:color-mix(in srgb,var(--accent,var(--red)) 8%,transparent);display:flex;flex-direction:column;align-items:stretch;gap:8px;';
   box.innerHTML = `
-    <span style="font-size:12px;font-weight:700;">${candidates.length} unsubscribe${candidates.length === 1 ? '' : 's'} still need review</span>
+    <span style="font-size:12px;font-weight:700;line-height:1.35;">${candidates.length} unsubscribe${candidates.length === 1 ? '' : 's'} still need review</span>
     <span class="email-unsub-remaining-actions">
       <button type="button" class="memory-toolbar-btn email-unsub-clean-remaining-btn">${_UNSUB_TRASH_ICON}<span>Spam + delete remaining</span></button>
       <button type="button" class="memory-toolbar-btn email-unsub-agent-all-btn">${_UNSUB_AGENT_ICON}<span>Agent Unsubscribe All</span></button>
@@ -742,14 +976,15 @@ function _showUnsubscribeRemainingPrompt(modal, candidates) {
   const list = modal.querySelector('.email-unsub-list');
   body?.insertBefore(box, list || null);
   box.querySelector('.email-unsub-clean-remaining-btn')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
     const count = candidates.reduce((sum, candidate) => sum + _unsubscribeCandidateUids(candidate).length, 0);
     const ok = await styledConfirm(
       `Mark ${count} remaining email${count === 1 ? '' : 's'} as spam and delete ${count === 1 ? 'it' : 'them'}?`,
       { confirmText: 'Spam + delete', cancelText: 'Cancel', danger: true },
     );
-    if (ok) _runUnsubscribeCleanup(modal, candidates, 'junk_delete', event.currentTarget);
+    if (ok) _runUnsubscribeCleanup(modal, candidates, 'junk_delete', button);
   });
-  box.querySelector('.email-unsub-agent-all-btn')?.addEventListener('click', (event) => {
+  box.querySelector('.email-unsub-agent-all-btn')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
     if (modal._agentUnsubscribeRun) return;
     const total = candidates.length;
@@ -761,11 +996,425 @@ function _showUnsubscribeRemainingPrompt(modal, candidates) {
       cleanupInFlight: new Set(),
       restoreBusy,
     };
-    if (!_askAgentToUnsubscribeAll(candidates)) {
+    if (!(await _askAgentToUnsubscribeAll(candidates))) {
       restoreBusy?.();
       modal._agentUnsubscribeRun = null;
     }
   });
+}
+
+const _UNSUB_FLOW_STEPS = ['Scan', 'Remove', 'Delete', 'Done'];
+
+function _unsubFlowSteps(current, category = 'newsletters') {
+  const steps = category === 'spam' ? ['Scan', 'Delete', 'Done'] : _UNSUB_FLOW_STEPS;
+  return steps.map((label, idx) => {
+    const cls = idx < current ? 'is-done' : idx === current ? 'is-current' : '';
+    const mark = idx < current ? '<span class="email-unsub-flow-check" aria-hidden="true">✓</span>' : '';
+    return `<span class="${cls}">${mark}${label}</span>`;
+  }).join('<span class="email-unsub-flow-arrow" aria-hidden="true">›</span>');
+}
+
+function _unsubFlowShell(modal, step, body) {
+  const flow = modal?.querySelector?.('.email-unsub-flow');
+  if (!flow) return null;
+  flow.hidden = false;
+  const category = modal?._unsubFlowCategory || 'newsletters';
+  flow.innerHTML = `<div class="email-unsub-flow-steps" aria-hidden="true">${_unsubFlowSteps(step, category)}</div>${body}`;
+  return flow;
+}
+
+function _unsubFlowSenders(candidates) {
+  const groups = _agentUnsubscribeGroups(candidates);
+  const names = groups.map(group => String(group.sender || group.subject || 'Unknown sender').trim()).filter(Boolean);
+  const shown = names.slice(0, 6);
+  return `<div class="email-unsub-flow-senders">${shown.map(name => `<span>${_esc(name)}</span>`).join('')}${names.length > shown.length ? `<span>+${names.length - shown.length} more</span>` : ''}</div>`;
+}
+
+function _unsubFlowGroupKey(group) {
+  const sender = String(group?.sender || '').trim();
+  return sender ? `sender:${sender.toLowerCase()}` : `uids:${(group?.uids || []).join(',')}`;
+}
+
+function _unsubFlowCandidateKey(candidate) {
+  const sender = String(candidate?.from_address || '').trim();
+  return sender ? `sender:${sender.toLowerCase()}` : `uids:${_unsubscribeCandidateUids(candidate).join(',')}`;
+}
+
+function _unsubFlowSenderPills(groups, selected, hint = 'Click a newsletter to exclude it.') {
+  return `<div class="email-unsub-flow-senders" role="group" aria-label="Senders">${groups.map((group, index) => {
+    const name = String(group.sender || group.subject || 'Unknown sender').trim() || 'Unknown sender';
+    const on = selected.has(_unsubFlowGroupKey(group));
+    return `<button type="button" class="email-unsub-flow-sender${on ? ' is-selected' : ''}" data-flow-sender="${index}" aria-pressed="${on ? 'true' : 'false'}">${_esc(name)}</button>`;
+  }).join('')}</div>
+  <div class="email-unsub-flow-hint">${_esc(hint)}</div>`;
+}
+
+function _unsubFlowPlural(count, singular, plural) {
+  return count === 1 ? singular : plural;
+}
+
+function _unsubFlowRescan(modal, context) {
+  const anchor = context?.anchor || modal._unsubFlowContext?.anchor;
+  const category = context?.category || modal._unsubFlowContext?.category || modal._unsubCleanupCategory || 'newsletters';
+  modal.remove();
+  if (anchor) setTimeout(() => _openUnsubscribeReviewModal(anchor, { forceRescan: true, category }), 0);
+}
+
+function _unsubFlowDismiss(modal) {
+  modal.remove();
+}
+
+function _renderInlineUnsubFlow(modal, phase, context = {}) {
+  if (!modal) return;
+  const prev = modal._unsubFlowContext || {};
+  const category = context.category || prev.category || modal._unsubCleanupCategory || 'newsletters';
+  modal._unsubFlowCategory = category;
+  const candidates = Array.isArray(context.candidates) ? context.candidates : (prev.candidates || []);
+  const anchor = context.anchor || prev.anchor;
+  const total = Number(context.total ?? prev.total ?? candidates.length);
+  const completedCount = Number(context.completedCount ?? prev.completedCount ?? 0);
+  const remaining = Array.isArray(context.remaining) ? context.remaining : (prev.remaining || []);
+  const deleted = Number(context.deleted ?? prev.deleted ?? 0);
+  const kept = Number(context.kept ?? prev.kept ?? 0);
+  modal._unsubFlowContext = {
+    inline: true,
+    phase,
+    category,
+    candidates,
+    anchor,
+    total,
+    completedCount,
+    remaining,
+    deleted,
+    kept,
+  };
+  const statusEl = modal.querySelector('.email-unsub-status');
+  modal.querySelector('.email-unsub-actions')?.style.setProperty('display', 'none');
+  modal.querySelector('.email-unsub-list')?.style.setProperty('display', 'none');
+
+  if (phase === 'empty') {
+    if (statusEl) statusEl.textContent = 'Scan complete.';
+    const isSpam = category === 'spam';
+    const flow = _unsubFlowShell(modal, 0, `
+      <div class="email-unsub-flow-card">
+        <div class="email-unsub-flow-kicker">Nothing to clean</div>
+        <div class="email-unsub-flow-title">${isSpam ? 'No spam found' : 'No newsletters found'}</div>
+        <div class="email-unsub-flow-desc">Odysseus checked ${Number(context.scanned || 0)} recent ${isSpam ? 'messages' : 'emails'} and found nothing that needs ${isSpam ? 'deleting' : 'unsubscribing'}.</div>
+        <div class="email-unsub-flow-actions">
+          <button type="button" class="memory-toolbar-btn email-unsub-flow-primary" data-flow-action="rescan">${_UNSUB_REFRESH_ICON}<span>Scan again</span></button>
+          <button type="button" class="memory-toolbar-btn" data-flow-action="dismiss">Close</button>
+        </div>
+      </div>`);
+    if (!flow) return;
+    flow.querySelector('[data-flow-action="rescan"]')?.addEventListener('click', () => _unsubFlowRescan(modal, context));
+    flow.querySelector('[data-flow-action="dismiss"]')?.addEventListener('click', () => _unsubFlowDismiss(modal));
+    return;
+  }
+
+  if (phase === 'error') {
+    if (statusEl) statusEl.textContent = 'Scan failed.';
+    const flow = _unsubFlowShell(modal, 0, `
+      <div class="email-unsub-flow-card">
+        <div class="email-unsub-flow-kicker">Scan failed</div>
+        <div class="email-unsub-flow-title">Could not scan ${category === 'spam' ? 'Spam' : 'your inbox'}</div>
+        <div class="email-unsub-flow-desc">${_esc(context.error || 'Try again in a moment.')}</div>
+        <div class="email-unsub-flow-actions">
+          <button type="button" class="memory-toolbar-btn email-unsub-flow-primary" data-flow-action="rescan">${_UNSUB_REFRESH_ICON}<span>Try again</span></button>
+          <button type="button" class="memory-toolbar-btn" data-flow-action="dismiss">Close</button>
+        </div>
+      </div>`);
+    if (!flow) return;
+    flow.querySelector('[data-flow-action="rescan"]')?.addEventListener('click', () => _unsubFlowRescan(modal, context));
+    flow.querySelector('[data-flow-action="dismiss"]')?.addEventListener('click', () => _unsubFlowDismiss(modal));
+    return;
+  }
+
+  if (phase === 'found') {
+    if (statusEl) statusEl.textContent = 'Scan complete.';
+    const groups = _agentUnsubscribeGroups(candidates);
+    const allKeys = groups.map(_unsubFlowGroupKey);
+    if (!(modal._unsubFlowSelectedGroups instanceof Set)) {
+      modal._unsubFlowSelectedGroups = new Set(allKeys);
+    } else {
+      const valid = new Set(allKeys);
+      Array.from(modal._unsubFlowSelectedGroups).forEach(key => {
+        if (!valid.has(key)) modal._unsubFlowSelectedGroups.delete(key);
+      });
+    }
+    const selected = modal._unsubFlowSelectedGroups;
+    const selectedCandidates = () => candidates.filter(candidate => selected.has(_unsubFlowCandidateKey(candidate)));
+    const count = selectedCandidates().length;
+    const flow = _unsubFlowShell(modal, 1, `
+      <div class="email-unsub-flow-card">
+        <div class="email-unsub-flow-kicker">Found</div>
+        <div class="email-unsub-flow-title" data-flow-title>${count} ${_unsubFlowPlural(count, 'newsletter', 'newsletters')} can be removed</div>
+        <div class="email-unsub-flow-desc">Next, the agent opens each unsubscribe page and removes you from the list.</div>
+        ${_unsubFlowSenderPills(groups, selected)}
+        <div class="email-unsub-flow-actions">
+          <button type="button" class="memory-toolbar-btn email-unsub-flow-primary" data-flow-action="agent"${count ? '' : ' disabled'}>${_UNSUB_AGENT_ICON}<span>Remove with Agent</span></button>
+          <button type="button" class="memory-toolbar-btn" data-flow-action="dismiss">Not now</button>
+        </div>
+      </div>`);
+    if (!flow) return;
+    const updateSelection = () => {
+      const nextCount = selectedCandidates().length;
+      const title = flow.querySelector('[data-flow-title]');
+      if (title) title.textContent = `${nextCount} ${_unsubFlowPlural(nextCount, 'newsletter', 'newsletters')} can be removed`;
+      const agentButton = flow.querySelector('[data-flow-action="agent"]');
+      if (agentButton) agentButton.disabled = nextCount === 0;
+    };
+    flow.querySelectorAll('[data-flow-sender]').forEach(pill => {
+      pill.addEventListener('click', () => {
+        const group = groups[Number(pill.dataset.flowSender)];
+        if (!group) return;
+        const key = _unsubFlowGroupKey(group);
+        if (selected.has(key)) selected.delete(key); else selected.add(key);
+        const on = selected.has(key);
+        pill.classList.toggle('is-selected', on);
+        pill.setAttribute('aria-pressed', on ? 'true' : 'false');
+        updateSelection();
+      });
+    });
+    flow.querySelector('[data-flow-action="agent"]')?.addEventListener('click', async () => {
+      if (modal._agentUnsubscribeRun) return;
+      const runCandidates = selectedCandidates();
+      if (!runCandidates.length) {
+        showToast?.('Select at least one newsletter first');
+        return;
+      }
+      _renderInlineUnsubFlow(modal, 'running', { ...context, candidates: runCandidates, total: runCandidates.length });
+      const button = modal.querySelector('.email-unsub-flow [data-flow-action="working"]');
+      const baseRestore = _setUnsubButtonBusy(button, `Removing 0/${runCandidates.length}`);
+      const restoreBusy = () => { try { baseRestore?.(); } catch (_) {} };
+      restoreBusy.setLabel = (label) => {
+        baseRestore?.setLabel?.(label);
+        const progress = modal.querySelector('.email-unsub-flow-progress');
+        if (progress) progress.textContent = label;
+      };
+      const run = {
+        total: runCandidates.length,
+        candidates: runCandidates,
+        completed: new Set(),
+        cleanupInFlight: new Set(),
+        restoreBusy,
+        modalId: 'email-unsubscribe-review-modal',
+      };
+      modal._agentUnsubscribeRun = run;
+      _activeAgentUnsubRun = run;
+      _startAgentUnsubWatchdog(run);
+      if (!(await _askAgentToUnsubscribeAll(runCandidates))) {
+        run.finished = true;
+        _clearAgentUnsubWatchdog(run);
+        if (_activeAgentUnsubRun === run) _activeAgentUnsubRun = null;
+        restoreBusy();
+        modal._agentUnsubscribeRun = null;
+        _renderInlineUnsubFlow(modal, 'found', { ...context, candidates });
+      }
+    });
+    flow.querySelector('[data-flow-action="dismiss"]')?.addEventListener('click', () => _unsubFlowDismiss(modal));
+    return;
+  }
+
+  if (phase === 'found-spam') {
+    if (statusEl) statusEl.textContent = 'Scan complete.';
+    const groups = _agentUnsubscribeGroups(candidates);
+    const allKeys = groups.map(_unsubFlowGroupKey);
+    const selected = new Set(allKeys);
+    if (Array.isArray(context.selectedKeys)) {
+      selected.clear();
+      const valid = new Set(allKeys);
+      context.selectedKeys.forEach(key => { if (valid.has(key)) selected.add(key); });
+    }
+    const selectedCandidates = () => candidates.filter(candidate => selected.has(_unsubFlowCandidateKey(candidate)));
+    const selectedUidCount = () => selectedCandidates().reduce((sum, candidate) => sum + _unsubscribeCandidateUids(candidate).length, 0);
+    const totalUidCount = candidates.reduce((sum, candidate) => sum + _unsubscribeCandidateUids(candidate).length, 0);
+    const error = String(context.error || '').trim();
+    const flow = _unsubFlowShell(modal, 1, `
+      <div class="email-unsub-flow-card">
+        <div class="email-unsub-flow-kicker">${error ? 'Action needed' : 'Found'}</div>
+        <div class="email-unsub-flow-title">${totalUidCount} spam email${totalUidCount === 1 ? '' : 's'} found</div>
+        <div class="email-unsub-flow-desc">${error ? `${_esc(error)} ` : ''}Spam is deleted directly. Select the senders you want to keep. <span data-flow-selected>${selectedUidCount()} of ${totalUidCount} selected for deletion.</span></div>
+        ${_unsubFlowSenderPills(groups, selected, 'Click a sender to keep their spam.')}
+        <div class="email-unsub-flow-actions">
+          <button type="button" class="memory-toolbar-btn email-unsub-flow-danger" data-flow-action="delete-spam"${selectedUidCount() ? '' : ' disabled'}>${_UNSUB_TRASH_ICON}<span>Delete spam</span></button>
+          <button type="button" class="memory-toolbar-btn" data-flow-action="dismiss">Not now</button>
+        </div>
+      </div>`);
+    if (!flow) return;
+    const updateSelection = () => {
+      const nextCount = selectedUidCount();
+      const label = flow.querySelector('[data-flow-selected]');
+      if (label) label.textContent = `${nextCount} of ${totalUidCount} selected for deletion.`;
+      const deleteButton = flow.querySelector('[data-flow-action="delete-spam"]');
+      if (deleteButton) deleteButton.disabled = nextCount === 0;
+    };
+    flow.querySelectorAll('[data-flow-sender]').forEach(pill => {
+      pill.addEventListener('click', () => {
+        const group = groups[Number(pill.dataset.flowSender)];
+        if (!group) return;
+        const key = _unsubFlowGroupKey(group);
+        if (selected.has(key)) selected.delete(key); else selected.add(key);
+        const on = selected.has(key);
+        pill.classList.toggle('is-selected', on);
+        pill.setAttribute('aria-pressed', on ? 'true' : 'false');
+        updateSelection();
+      });
+    });
+    flow.querySelector('[data-flow-action="delete-spam"]')?.addEventListener('click', async () => {
+      const toDelete = selectedCandidates();
+      if (!toDelete.length) return;
+      const uidCount = selectedUidCount();
+      const ok = await styledConfirm(
+        `Delete ${uidCount} spam email${uidCount === 1 ? '' : 's'}?`,
+        { confirmText: 'Delete', cancelText: 'Cancel', danger: true },
+      );
+      if (!ok) return;
+      const keptCount = candidates.reduce((sum, candidate) => sum + _unsubscribeCandidateUids(candidate).length, 0) - uidCount;
+      _startBackgroundCleanup(modal, toDelete, keptCount, modal._unsubFlowContext, 'spam');
+    });
+    flow.querySelector('[data-flow-action="dismiss"]')?.addEventListener('click', () => _unsubFlowDismiss(modal));
+    return;
+  }
+
+  if (phase === 'running') {
+    if (statusEl) statusEl.textContent = 'Agent is removing newsletters…';
+    const flow = _unsubFlowShell(modal, 1, `
+      <div class="email-unsub-flow-card">
+        <div class="email-unsub-flow-kicker">Working</div>
+        <div class="email-unsub-flow-title">Removing ${total} ${_unsubFlowPlural(total, 'newsletter', 'newsletters')}</div>
+        <div class="email-unsub-flow-desc">Odysseus is working in a new agent chat. This panel updates when it finishes.</div>
+        <div class="email-unsub-flow-progress" aria-live="polite">Removing 0/${total}</div>
+        <div class="email-unsub-flow-actions">
+          <button type="button" class="memory-toolbar-btn email-unsub-flow-primary" data-flow-action="working" disabled>${_UNSUB_AGENT_ICON}<span>Removing…</span></button>
+        </div>
+      </div>`);
+    return flow;
+  }
+
+  if (phase === 'background') {
+    const isSpam = category === 'spam';
+    const emailCount = remaining.reduce((sum, c) => sum + _unsubscribeCandidateUids(c).length, 0);
+    if (statusEl) statusEl.textContent = isSpam ? 'Deleting spam in the background…' : 'Deleting in the background…';
+    const flow = _unsubFlowShell(modal, isSpam ? 1 : 2, `
+      <div class="email-unsub-flow-card">
+        <div class="email-unsub-flow-kicker">In background</div>
+        <div class="email-unsub-flow-title">Deleting ${emailCount} email${emailCount === 1 ? '' : 's'}</div>
+        <div class="email-unsub-flow-desc">This is running in the background. You can close this panel and keep working; we will let you know when it finishes.</div>
+        <div class="email-unsub-flow-progress" data-flow-delete-progress aria-live="polite">Deleting 0/${emailCount}</div>
+        <div class="email-unsub-flow-actions">
+          <button type="button" class="memory-toolbar-btn email-unsub-flow-primary" data-flow-action="dismiss">Continue in background</button>
+        </div>
+      </div>`);
+    if (!flow) return;
+    flow.querySelector('[data-flow-action="dismiss"]')?.addEventListener('click', () => _unsubFlowDismiss(modal));
+    return;
+  }
+
+  if (phase === 'deleting') {
+    const isSpam = category === 'spam';
+    if (statusEl) statusEl.textContent = isSpam ? 'Deleting spam…' : 'Deleting remaining emails…';
+    return _unsubFlowShell(modal, isSpam ? 1 : 2, `
+      <div class="email-unsub-flow-card">
+        <div class="email-unsub-flow-kicker">Deleting</div>
+        <div class="email-unsub-flow-title">${isSpam ? 'Deleting spam' : 'Deleting remaining emails'}</div>
+        <div class="email-unsub-flow-desc">Moving the selected emails to Trash. This stays on this panel.</div>
+        <div class="email-unsub-flow-progress" aria-live="polite">Deleting 0/${remaining.reduce((sum, c) => sum + _unsubscribeCandidateUids(c).length, 0)}</div>
+        <div class="email-unsub-flow-actions">
+          <button type="button" class="memory-toolbar-btn email-unsub-flow-danger" data-flow-action="working" disabled>${_UNSUB_TRASH_ICON}<span>Deleting…</span></button>
+        </div>
+      </div>`);
+  }
+
+  if (phase === 'remaining') {
+    if (statusEl) statusEl.textContent = 'Some newsletters still need attention.';
+    const count = remaining.length;
+    const error = String(context.error || '').trim();
+    const groups = _agentUnsubscribeGroups(remaining);
+    const allKeys = groups.map(_unsubFlowGroupKey);
+    const selected = new Set(allKeys);
+    if (Array.isArray(context.selectedKeys)) {
+      selected.clear();
+      const valid = new Set(allKeys);
+      context.selectedKeys.forEach(key => { if (valid.has(key)) selected.add(key); });
+    }
+    const selectedCandidates = () => remaining.filter(candidate => selected.has(_unsubFlowCandidateKey(candidate)));
+    const selectedUidCount = () => selectedCandidates().reduce((sum, candidate) => sum + _unsubscribeCandidateUids(candidate).length, 0);
+    const initialCount = selectedCandidates().length;
+    const flow = _unsubFlowShell(modal, 2, `
+      <div class="email-unsub-flow-card">
+        <div class="email-unsub-flow-kicker">${error ? 'Action needed' : 'Remaining'}</div>
+        <div class="email-unsub-flow-title">${count} ${_unsubFlowPlural(count, 'newsletter', 'newsletters')} ${count === 1 ? 'needs' : 'need'} attention</div>
+        <div class="email-unsub-flow-desc">${error ? `${_esc(error)} ` : ''}The agent removed ${completedCount} of ${total}. <span data-flow-selected>${initialCount} of ${count} selected for deletion.</span></div>
+        ${_unsubFlowSenderPills(groups, selected, 'Click a newsletter to keep it.')}
+        <div class="email-unsub-flow-actions">
+          <button type="button" class="memory-toolbar-btn email-unsub-flow-danger" data-flow-action="delete"${initialCount ? '' : ' disabled'}>${_UNSUB_TRASH_ICON}<span>Delete remaining</span></button>
+          <button type="button" class="memory-toolbar-btn" data-flow-action="keep">Keep them</button>
+        </div>
+      </div>`);
+    if (!flow) return;
+    const updateSelection = () => {
+      const nextCount = selectedCandidates().length;
+      const label = flow.querySelector('[data-flow-selected]');
+      if (label) label.textContent = `${nextCount} of ${count} selected for deletion.`;
+      const deleteButton = flow.querySelector('[data-flow-action="delete"]');
+      if (deleteButton) deleteButton.disabled = nextCount === 0;
+    };
+    flow.querySelectorAll('[data-flow-sender]').forEach(pill => {
+      pill.addEventListener('click', () => {
+        const group = groups[Number(pill.dataset.flowSender)];
+        if (!group) return;
+        const key = _unsubFlowGroupKey(group);
+        if (selected.has(key)) selected.delete(key); else selected.add(key);
+        const on = selected.has(key);
+        pill.classList.toggle('is-selected', on);
+        pill.setAttribute('aria-pressed', on ? 'true' : 'false');
+        updateSelection();
+      });
+    });
+    flow.querySelector('[data-flow-action="delete"]')?.addEventListener('click', async () => {
+      const toDelete = selectedCandidates();
+      if (!toDelete.length) return;
+      const uidCount = selectedUidCount();
+      const ok = await styledConfirm(
+        `Delete ${uidCount} remaining email${uidCount === 1 ? '' : 's'}?`,
+        { confirmText: 'Delete', cancelText: 'Cancel', danger: true },
+      );
+      if (!ok) return;
+      const keptCount = remaining.length - toDelete.length;
+      _startBackgroundCleanup(modal, toDelete, keptCount, modal._unsubFlowContext, 'newsletters');
+    });
+    flow.querySelector('[data-flow-action="keep"]')?.addEventListener('click', () => {
+      _renderInlineUnsubFlow(modal, 'done', { ...modal._unsubFlowContext, remaining, kept: remaining.length });
+    });
+    return;
+  }
+
+  if (phase === 'done') {
+    if (statusEl) statusEl.textContent = 'Cleanup complete.';
+    const isSpam = category === 'spam';
+    const bits = [];
+    if (isSpam) {
+      if (deleted) bits.push(`${deleted} spam email${deleted === 1 ? '' : 's'} deleted`);
+    } else if (completedCount) {
+      bits.push(`${completedCount} ${_unsubFlowPlural(completedCount, 'newsletter', 'newsletters')} removed`);
+      if (deleted) bits.push(`${deleted} remaining email${deleted === 1 ? '' : 's'} deleted`);
+    }
+    if (kept) bits.push(`${kept} kept`);
+    const summary = bits.length ? `${bits.join(' · ')}.` : 'Nothing left to clean.';
+    const flow = _unsubFlowShell(modal, isSpam ? 2 : 3, `
+      <div class="email-unsub-flow-card">
+        <div class="email-unsub-flow-kicker">Done</div>
+        <div class="email-unsub-flow-title">Cleanup complete</div>
+        <div class="email-unsub-flow-desc">${_esc(summary)}</div>
+        <div class="email-unsub-flow-actions">
+          <button type="button" class="memory-toolbar-btn email-unsub-flow-primary" data-flow-action="rescan">${_UNSUB_REFRESH_ICON}<span>Scan again</span></button>
+          <button type="button" class="memory-toolbar-btn" data-flow-action="dismiss">Close</button>
+        </div>
+      </div>`);
+    if (!flow) return;
+    flow.querySelector('[data-flow-action="rescan"]')?.addEventListener('click', () => _unsubFlowRescan(modal, context));
+    flow.querySelector('[data-flow-action="dismiss"]')?.addEventListener('click', () => _unsubFlowDismiss(modal));
+  }
 }
 
 export async function _openUnsubscribeReviewModal(anchor, options = {}) {
@@ -776,7 +1425,9 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
     return;
   }
   const modal = document.createElement('div');
-  const scanFolderLabel = _unsubscribeFolderLabel(state._libFolder);
+  const cleanupCategory = options.category === 'spam' ? 'spam' : 'newsletters';
+  const scanFolderLabel = cleanupCategory === 'spam' ? 'Spam' : _unsubscribeFolderLabel(state._libFolder);
+  modal._unsubCleanupCategory = cleanupCategory;
   modal.className = 'modal';
   modal.id = 'email-unsubscribe-review-modal';
   const settingsPage = anchor?.closest?.('#email-lib-settings-page, .email-settings-page-host');
@@ -784,9 +1435,11 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
   const inlineMode = !!inlineHost;
   if (inlineMode) {
     modal.className = 'email-unsubscribe-inline-panel';
-    modal.style.cssText = 'display:none;margin-top:10px;';
+    modal.style.cssText = 'display:block;margin-top:10px;';
     modal.innerHTML = `
       <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;overflow:visible;">
+          <div class="email-unsub-status" style="font-size:10.5px;color:color-mix(in srgb,var(--fg) 68%,transparent);">Scanning ${_esc(scanFolderLabel)} headers…</div>
+          <div class="email-unsub-flow" hidden></div>
           <div class="email-unsub-actions" style="display:none;gap:7px;justify-content:flex-end;align-items:center;flex-wrap:wrap;">
             <span class="email-unsub-panel-status" aria-live="polite"></span>
             <button type="button" class="memory-toolbar-btn email-unsub-rescan-btn" style="display:inline-flex;align-items:center;gap:4px;">${_UNSUB_REFRESH_ICON}<span>Rescan</span></button>
@@ -822,11 +1475,11 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
   const close = () => modal.remove();
   if (!inlineMode) modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
   const statusEl = inlineMode
-    ? inlineHost.querySelector('.email-settings-clean-status')
+    ? (modal.querySelector('.email-unsub-status') || inlineHost.querySelector('.email-settings-cleanup-status') || inlineHost.querySelector('.email-settings-clean-status'))
     : modal.querySelector('.email-unsub-status');
   const panelStatusEl = modal.querySelector('.email-unsub-panel-status');
   const listEl = modal.querySelector('.email-unsub-list');
-  const cachedScan = options.forceRescan ? null : _readUnsubscribeScanCache();
+  const cachedScan = options.forceRescan || cleanupCategory === 'spam' ? null : _readUnsubscribeScanCache();
   const usingCachedScan = !!cachedScan;
   let finishScanStatus = _setUnsubStatusBusy(
     statusEl,
@@ -847,12 +1500,16 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
   };
   const finishScanError = (message) => {
     showFinalStatus(message || 'Failed to scan email headers', true);
+    if (inlineMode) {
+      _renderInlineUnsubFlow(modal, 'error', { error: message || 'Failed to scan email headers', anchor });
+    }
   };
   try {
     const scanUnsubscribeHeaders = (maxScan) => fetch(emailApiUrl('/api/email/unsubscribe/scan', {
       folder: state._libFolder || 'INBOX',
       limit: 500,
       max_scan: maxScan,
+      category: cleanupCategory,
       account_id: state._libAccountId || undefined,
     }), { credentials: 'same-origin' });
     const readScanResponse = async (response) => {
@@ -879,12 +1536,16 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
       finishScanError(data?.error || 'Failed to scan email headers');
       return;
     }
-    let candidates = _filterHandledUnsubscribeCandidates(
-      _dedupeUnsubscribeCandidatesForDisplay(data.candidates || []),
-    );
+    const prepareCandidates = (items) => {
+      const deduped = _dedupeUnsubscribeCandidatesForDisplay(items);
+      return cleanupCategory === 'spam' ? deduped : _filterHandledUnsubscribeCandidates(deduped);
+    };
+    let candidates = prepareCandidates(data.candidates || []);
     if (!usingCachedScan && !candidates.length && scanLimit > 0 && Number(data.scanned || 0) >= scanLimit) {
       const searchMore = await styledConfirm(
-        `No unsubscribe candidates found in ${scanLimit} recent emails. Search more?`,
+        cleanupCategory === 'spam'
+          ? `No spam found in ${scanLimit} recent messages. Search more?`
+          : `No unsubscribe candidates found in ${scanLimit} recent emails. Search more?`,
         { title: 'Search more?', confirmText: 'Search more', cancelText: 'No' },
       );
       if (searchMore) {
@@ -896,19 +1557,22 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
           finishScanError(data.error || 'Failed to scan email headers');
           return;
         }
-        candidates = _filterHandledUnsubscribeCandidates(
-          _dedupeUnsubscribeCandidatesForDisplay(data.candidates || []),
-        );
+        candidates = prepareCandidates(data.candidates || []);
       }
     }
-    if (!usingCachedScan) _writeUnsubscribeScanCache(data, scanLimit);
+    if (!usingCachedScan && cleanupCategory !== 'spam') _writeUnsubscribeScanCache(data, scanLimit);
+    modal._unsubCleanupFolder = String(data.folder || '').trim() || modal._unsubCleanupFolder || '';
     const rawTotal = Number(data.raw_total || candidates.length || 0);
     const scanPrefix = usingCachedScan ? 'Last scan: ' : '';
     const scanSuffix = usingCachedScan ? ' Rescan for fresh results.' : '';
     const scanScope = scanLimit > 0 ? `${data.scanned || 0} recent emails` : `all ${data.scanned || 0} emails`;
     const finalStatus = candidates.length
-      ? `${scanPrefix}Found ${candidates.length} unsubscribe target${candidates.length === 1 ? '' : 's'} from ${scanScope}${rawTotal > candidates.length ? `, collapsed from ${rawTotal} matching emails` : ''}.${scanSuffix} Review before sending unsubscribe.`
-      : `${scanPrefix}No unsubscribe candidates found in ${scanScope}.${scanSuffix}`;
+      ? cleanupCategory === 'spam'
+        ? `${scanPrefix}Found ${candidates.length} spam sender${candidates.length === 1 ? '' : 's'} from ${data.scanned || 0} recent messages${rawTotal > candidates.length ? `, ${rawTotal} messages total` : ''}.${scanSuffix}`
+        : `${scanPrefix}Found ${candidates.length} unsubscribe target${candidates.length === 1 ? '' : 's'} from ${scanScope}${rawTotal > candidates.length ? `, collapsed from ${rawTotal} matching emails` : ''}.${scanSuffix} Review before sending unsubscribe.`
+      : cleanupCategory === 'spam'
+        ? `${scanPrefix}No spam found in ${scanScope}.${scanSuffix}`
+        : `${scanPrefix}No unsubscribe candidates found in ${scanScope}.${scanSuffix}`;
     showFinalStatus(finalStatus);
     modal.querySelector('.email-unsub-actions').style.display = 'flex';
     modal.querySelector('.email-unsub-delete-all-btn').style.display = candidates.length ? 'inline-flex' : 'none';
@@ -933,17 +1597,13 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
               </div>
               <div class="email-unsub-card-subtitle" style="font-size:11px;color:color-mix(in srgb,var(--fg) 62%,transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${_esc(c.from_name || c.from_address || '')} · ${_esc(c.from_address || '')}</div>
             </div>
-            <button type="button" class="email-unsub-card-toggle" data-idx="${idx}" aria-expanded="false" aria-controls="email-unsub-details-${idx}" title="Show unsubscribe details" aria-label="Show unsubscribe details">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
-            </button>
+            <button type="button" class="memory-toolbar-btn email-unsub-done-btn" data-idx="${idx}" title="${deleteTitle}" aria-label="${deleteLabel} unsubscribe emails">${_UNSUB_TRASH_ICON}<span>Delete</span></button>
+            <button type="button" class="memory-toolbar-btn email-unsub-ignore-btn" data-idx="${idx}" title="Ignore this unsubscribe candidate" aria-label="Ignore this unsubscribe candidate">${_UNSUB_CLOSE_ICON}</button>
           </div>
-          <div id="email-unsub-details-${idx}" class="email-unsub-card-details" hidden>
+          <div id="email-unsub-details-${idx}" class="email-unsub-card-details">
             <div class="email-unsub-detail-head" style="display:flex;gap:7px;align-items:center;flex-wrap:wrap;">
               <span class="email-tag email-tag-spam" style="flex:0 0 auto;">score ${_esc(c.score || 0)}</span>
               ${duplicateBadge}
-              <span style="flex:1 1 auto;min-width:8px;"></span>
-              <button type="button" class="memory-toolbar-btn email-unsub-done-btn" data-idx="${idx}" title="${deleteTitle}" aria-label="${deleteLabel} unsubscribe emails">${_UNSUB_TRASH_ICON}<span>${deleteLabel}</span></button>
-              <button type="button" class="memory-toolbar-btn email-unsub-ignore-btn" data-idx="${idx}" title="Ignore this unsubscribe candidate" aria-label="Ignore this unsubscribe candidate">${_UNSUB_CLOSE_ICON}</button>
             </div>
             <div class="email-unsub-reasons" style="display:flex;flex-wrap:wrap;gap:4px;">${reasons}</div>
             <div class="email-unsub-actions-row" style="display:flex;gap:7px;align-items:center;justify-content:flex-end;flex-wrap:wrap;">
@@ -955,24 +1615,24 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
         </div>`;
     }).join('');
     modal._unsubscribeCandidates = candidates;
-    listEl.querySelectorAll('.email-unsub-card-toggle').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const card = btn.closest('.email-unsub-card');
-        const details = card?.querySelector('.email-unsub-card-details');
-        if (!details) return;
-        const isOpen = !details.hidden;
-        details.hidden = isOpen;
-        card.classList.toggle('is-expanded', !isOpen);
-        btn.setAttribute('aria-expanded', isOpen ? 'false' : 'true');
-        btn.setAttribute('aria-label', isOpen ? 'Show unsubscribe details' : 'Hide unsubscribe details');
-        btn.title = isOpen ? 'Show unsubscribe details' : 'Hide unsubscribe details';
+    if (inlineMode) {
+      const phase = candidates.length
+        ? (cleanupCategory === 'spam' ? 'found-spam' : 'found')
+        : 'empty';
+      _renderInlineUnsubFlow(modal, phase, {
+        candidates,
+        anchor,
+        scanned: data.scanned || 0,
+        category: cleanupCategory,
       });
-    });
+      return;
+    }
     modal.querySelector('.email-unsub-rescan-btn')?.addEventListener('click', () => {
       modal.remove();
       setTimeout(() => _openUnsubscribeReviewModal(anchor, { forceRescan: true }), 0);
     });
     modal.querySelector('.email-unsub-delete-all-btn')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget;
       const allCandidates = modal._unsubscribeCandidates || [];
       const count = allCandidates.reduce((sum, candidate) => sum + _unsubscribeCandidateUids(candidate).length, 0);
       if (!count) {
@@ -984,7 +1644,7 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
         { confirmText: 'Delete all', cancelText: 'Cancel', danger: true },
       );
       if (!ok) return;
-      const restoreBusy = _setUnsubButtonBusy(event.currentTarget, 'Deleting all');
+      const restoreBusy = _setUnsubButtonBusy(button, 'Deleting all');
       try {
         const result = await _deleteAfterUnsubscribe(allCandidates);
         if (Number(result?.failed || 0) > 0 || Number(result?.changed || 0) <= 0) {
@@ -1060,9 +1720,25 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
       } finally {
         restoreBusy?.();
       }
+      if (sentCandidates.length) {
+        const sentSenders = new Set(sentCandidates.map(c => String(c.from_address || '').trim().toLowerCase()).filter(Boolean));
+        const related = (modal._unsubscribeCandidates || []).filter(c => sentSenders.has(String(c.from_address || '').trim().toLowerCase()));
+        _rememberUnsubscribeHandled(related.length ? related : sentCandidates);
+        related.forEach(other => {
+          const relatedIdx = (modal._unsubscribeCandidates || []).indexOf(other);
+          if (relatedIdx >= 0) _markUnsubscribeCardDone(modal, relatedIdx);
+        });
+      }
       let deleteFailed = false;
       let cleanupResult = { success: true, changed: 0, failed: 0, cleaned_uids: [] };
-      if (sentCandidates.length) {
+      const shouldDeleteAll = sentCandidates.length
+        ? await styledConfirm(`Unsubscribed ${sent}. Delete these email${sent === 1 ? '' : 's'}?`, {
+            confirmText: 'Delete',
+            cancelText: 'Keep',
+            danger: true,
+          })
+        : false;
+      if (sentCandidates.length && shouldDeleteAll) {
         try {
           cleanupResult = await _deleteAfterUnsubscribe(sentCandidates);
           deleteFailed = Number(cleanupResult.failed || 0) > 0;
@@ -1086,12 +1762,12 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
       finishScanStatus?.(
         `Auto unsubscribe finished: ${sent} unsubscribed${failed ? `, ${failed} failed` : ''}${remainingCandidates.length ? `, ${remainingCandidates.length} still need review` : ''}.`,
       );
-      if (sent && !failed && !deleteFailed) {
+      if (sent && !failed && shouldDeleteAll && !deleteFailed) {
         showToast?.(`Unsubscribed and deleted ${sent} email${sent === 1 ? '' : 's'}`);
       } else if (sent || failed) {
         showToast?.(deleteFailed
           ? `Unsubscribed ${sent}, but some emails could not be deleted`
-          : `Sent ${sent}, failed ${failed}`);
+          : `Unsubscribed ${sent}${failed ? `, ${failed} failed` : ''}`);
       }
       if (remainingCandidates.length) {
         _showUnsubscribeRemainingPrompt(modal, remainingCandidates);
@@ -1144,7 +1820,7 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
       });
     });
     listEl.querySelectorAll('.email-unsub-agent-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const idx = Number(btn.dataset.idx || 0);
         const c = modal._unsubscribeCandidates?.[idx];
         if (!c) return;
@@ -1157,7 +1833,7 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
           cleanupInFlight: new Set(),
           restoreBusy,
         };
-        if (!_askAgentToUnsubscribe(c)) {
+        if (!(await _askAgentToUnsubscribe(c))) {
           restoreBusy?.();
           modal._agentUnsubscribeRun = null;
         }
@@ -1197,15 +1873,35 @@ export async function _openUnsubscribeReviewModal(anchor, options = {}) {
             btn.style.alignItems = 'center';
             btn.style.gap = '4px';
             _markUnsubscribeCardDone(modal, idx);
-          try {
-            await _deleteAfterUnsubscribe([c]);
-            showToast('Unsubscribed and deleted email');
-          } catch (deleteErr) {
-            console.error(deleteErr);
-            showToast('Unsubscribed, but email could not be deleted');
-            _showUnsubscribeCleanupPrompt(modal, [c], {
-              heading: 'The unsubscribe request was sent. Mark this email as spam and delete it?',
-            });
+          const senderKey = String(c.from_address || '').trim().toLowerCase();
+          const related = senderKey
+            ? (modal._unsubscribeCandidates || []).filter(other => (
+                String(other?.from_address || '').trim().toLowerCase() === senderKey
+              ))
+            : [c];
+          _rememberUnsubscribeHandled(related.length ? related : [c]);
+          (related.length ? related : [c]).forEach(other => {
+            const relatedIdx = (modal._unsubscribeCandidates || []).indexOf(other);
+            if (relatedIdx >= 0) _markUnsubscribeCardDone(modal, relatedIdx);
+          });
+          const shouldDelete = await styledConfirm('Unsubscribed. Delete this email?', {
+            confirmText: 'Delete',
+            cancelText: 'Keep',
+            danger: true,
+          });
+          if (shouldDelete) {
+            try {
+              await _deleteAfterUnsubscribe([c]);
+              showToast('Unsubscribed and deleted email');
+            } catch (deleteErr) {
+              console.error(deleteErr);
+              showToast('Unsubscribed, but email could not be deleted');
+              _showUnsubscribeCleanupPrompt(modal, [c], {
+                heading: 'The unsubscribe request was sent. Mark this email as spam and delete it?',
+              });
+            }
+          } else {
+            showToast('Unsubscribed');
           }
         } catch (err) {
           console.error(err);

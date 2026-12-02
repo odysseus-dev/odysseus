@@ -55,6 +55,7 @@ from src.prompt_security import untrusted_context_message
 from src.model_profiles import (
     model_id_leaf,
     is_odysseus_merged_tools_model,
+    supports_user_thinking_toggle,
     uses_odysseus_progressive_thinking,
 )
 
@@ -1438,12 +1439,11 @@ def incomplete_broad_web_answer(content, user_text, *, recovery_attempts=0):
     return len(words) < 80 or not re.search(r'https?://\S+', str(content or ''))
 
 
-def progressive_thinking_for_turn(model, offered_schemas, thinking_mode=None):
-    """Use Qwen reasoning only when this turn has no Odysseus tool surface."""
-
-    if str(thinking_mode or '').lower() == 'off':
-        return False
-    return uses_odysseus_progressive_thinking(model) and not bool(offered_schemas)
+def progressive_thinking_for_turn(model, offered_schemas, thinking_mode=None, *, tool_failed=False, deliberate=False):
+    """Ajax Compact owns reasoning; recovery rounds may still ask for it."""
+    if not uses_odysseus_progressive_thinking(model):
+        return bool(tool_failed or deliberate)
+    return tool_failed or deliberate or not bool(offered_schemas)
 
 
 def spec_router_thinking_decision(endpoint_url, model, owner, headers, direct_user_text):
@@ -2931,17 +2931,28 @@ def compact_schemas(schemas, *, model=None):
             if isinstance(properties.get('code'), dict):
                 properties['code']['description'] = 'Valid Python source code to execute once.'
         elif function.get('name') == 'private_browser':
-            function['description'] = (
-                'Registered session_info metadata only. Page/document reads and effects are '
-                'unavailable because the producer cannot atomically bind a captured page. '
-                'No batch, raw commands, flags, labels or current-tab selectors.'
-            )
-            for name in ('target', 'selector'):
-                if isinstance(properties.get(name), dict):
-                    properties[name]['description'] = (
-                        'Disabled page operation: ref such as @e2 or CSS selector, not visible text.'
-                    )
-            properties.pop('commands', None)
+            if os.getenv('ODYSSEUS_PRIVATE_BROWSER_LEGACY', '0').strip().lower() in {
+                '0', 'false', 'no', 'off',
+            }:
+                function['description'] = (
+                    'Registered session_info metadata only. Page/document reads and effects are '
+                    'unavailable because the producer cannot atomically bind a captured page. '
+                    'No batch, raw commands, flags, labels or current-tab selectors.'
+                )
+                for name in ('target', 'selector'):
+                    if isinstance(properties.get(name), dict):
+                        properties[name]['description'] = (
+                            'Disabled page operation: ref such as @e2 or CSS selector, not visible text.'
+                        )
+                properties.pop('commands', None)
+            else:
+                function['description'] = (
+                    'Private browser automation through Odysseus agent-browser. Use for explicit '
+                    'browser/verification requests, Google Maps/place lookups, rendered pages, '
+                    'JavaScript, login/session state, clicks, forms, and screenshots. Start with '
+                    'action=open, then snapshot or interact with returned element refs such as '
+                    '@e12; never guess visible labels. If offered, the browser is available.'
+                )
         elif function.get('name') == 'ui_control':
             function['description'] = (
                 'Control the UI. Themes: get_theme reads current saved colors and available names; '
@@ -3982,6 +3993,15 @@ def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
         blocked_effects.remove(ToolEffect.EXTERNAL_SIDE_EFFECT)
         allowed_effects.add(ToolEffect.EXTERNAL_SIDE_EFFECT)
     if (
+        bare == 'bulk_email'
+        and family in (authorized_write_families(user_text) | frozenset(turn_authorized_families))
+        and str(args.get('action') or '').casefold() in {'delete', 'remove', 'trash', 'archive', 'junk'}
+        and mutation_action_requested(user_text)
+        and re.search(r'\bbulk_email\b', str(user_text or ''), re.I)
+    ):
+        blocked_effects.discard(ToolEffect.EXTERNAL_SIDE_EFFECT)
+        allowed_effects.add(ToolEffect.EXTERNAL_SIDE_EFFECT)
+    if (
         bare == 'ui_control'
         and str(args.get('action') or '').casefold() in SAFE_ACTIONS['ui_control']
     ):
@@ -4187,19 +4207,25 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
     from src.turn_contract import result_reference_followup
     source_context = (recent_source_reference_context(groups[-2])
                       if len(groups) > 1 and result_reference_followup(current_text) else None)
-    # Tool output can dwarf the dialogue (especially a web search). Keep the
-    # visible exchange before enforcing the history cap, so one search-heavy
-    # turn cannot erase the subject of the next follow-up.
+    # Older tool output can dwarf the dialogue and push the turns that carry
+    # the user's actual constraints (dates, names, booking details) out of the
+    # retained window. Keep visible answers intact but cap historical tool
+    # payloads. The current turn (groups[-1]) is never truncated.
+    for group in groups[:-1]:
+        for message in group:
+            if message.get('role') != 'tool':
+                continue
+            content = message.get('content')
+            if isinstance(content, str) and len(content) > 1600:
+                message['content'] = (
+                    content[:1600] + '\n[Earlier tool output shortened for context.]'
+                )
+    # Tool output can dwarf the dialogue (especially search or email turns).
+    # For completed turns keep the user's constraint plus the visible answer,
+    # and drop the bulky native trace. This preserves dates/names/identifiers
+    # from the answer instead of letting tool payloads evict whole turns.
     for index, group in enumerate(groups[:-1]):
         if len(json.dumps(group)) <= 5000 or len(group) < 2:
-            continue
-        # Keep non-web tool evidence intact: a note/list follow-up may need
-        # exact result identifiers, and shortening it would be misleading.
-        if not any(
-            canonical((call.get('function') or {}).get('name', '')) in {'web_search', 'web_fetch'}
-            for message in group if message.get('role') == 'assistant'
-            for call in message.get('tool_calls') or ()
-        ):
             continue
         answer = next((message.get('content') for message in reversed(group)
                        if message.get('role') == 'assistant'
@@ -4211,8 +4237,8 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
             answer_text = answer_text[:3500] + '\n[Earlier answer shortened for context.]'
         groups[index] = [group[0], {'role': 'assistant', 'content': answer_text}]
     # Drop whole turns only, never orphan tool results from their native calls.
-    groups = groups[-8:]
-    while len(groups) > 1 and len(json.dumps(groups)) > 22000:
+    groups = groups[-12:]
+    while len(groups) > 1 and len(json.dumps(groups)) > 60000:
         groups.pop(0)
     # Rehydrate only the most recent referenced image turn. Older images remain
     # readable attachment markers and do not repeatedly consume model context.
@@ -4227,7 +4253,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
     for group in groups:
         group[0].pop('_attachment_metadata', None)
     if source_context:
-        groups[-1].insert(0, source_context)
+        groups[-1].append(source_context)
     return memory_context + [m for group in groups for m in group]
 
 
@@ -5524,7 +5550,10 @@ def record_tool_execution(executions, tool_event):
 
 
 @asynccontextmanager
-async def preview_model_response(client, endpoint_url, headers, request, recovery):
+async def preview_model_response(
+    client, endpoint_url, headers, request, recovery,
+    omit_max_tokens=False,
+):
     """Recover only provider-proven, pre-content context rejection.
 
     Share the regular runtime's budgeting and native-call sanitization. Never
@@ -5553,6 +5582,8 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
             'messages': provider_wire_messages(request['messages']),
         }
         apply_sampling(provider_request, endpoint_url, request.get('model'))
+        if omit_max_tokens:
+            provider_request.pop('max_tokens', None)
         response_started = False
         try:
             async with client.stream(
@@ -5577,6 +5608,7 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
                         # rejections without a window need the reduced allowance.
                         if not plan.context_limit:
                             request['max_tokens'] = plan.max_tokens
+                            omit_max_tokens = False
                         continue
                 response.raise_for_status()
                 response_started = True
@@ -5817,14 +5849,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                       (active_email or {}).get('account_id') or (active_email or {}).get('account') or '')
         style_context = email_style_context(load_settings(), account=account)
         if style_context:
-            history.insert(max(1, len(history) - 1), style_context)
+            history.append(style_context)
     if email_context:
-        history.insert(max(1, len(history) - 1), email_context)
+        history.append(email_context)
     editor_context = active_document_context_message(active_document)
     if editor_context:
-        # Keep the direct request last so source data cannot masquerade as the
-        # instruction that owns this turn.
-        history.insert(max(1, len(history) - 1), editor_context)
+        history.append(editor_context)
     image_context_count = multimodal_image_count(history)
     attachment_refs = attachment_reference_count(history_session)
     needs_subject_clarification = unbound_lookup_reference(
@@ -5935,6 +5965,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     search_completion_attempted = False
     budget_completion_attempted = False
     answer_recovery_attempts = 0
+    reasoning_only_recovery_attempts = 0
+    reasoning_only_recovery_pending = False
+    recovery_thinking_pending = False
+    recovery_thinking_rounds = []
+    operation_thinking_pending = ''
+    deliberated_operations = set()
+    operation_thinking_rounds = []
     action_promise_recovery_attempts = 0
     citation_recovery_attempted = False
     force_no_tools_next_round = False
@@ -5967,14 +6004,19 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     first_request_tokens = last_request_tokens = 0
     rounds_used = 0
     request_max_tokens = 768
-    if active_editor_target:
+    try:
+        requested_max_tokens = int(max_tokens or 0)
+    except (TypeError, ValueError):
+        requested_max_tokens = 0
+    unbounded_output = requested_max_tokens <= 0
+    if active_editor_target and not unbounded_output:
         # Editor payloads include exact source and replacement text. The chat
         # default truncated valid edits mid-JSON and caused repeated retries.
         request_max_tokens = min(int(max_tokens), 8192) if max_tokens and int(max_tokens) > 0 else 4096
     from src.turn_contract import standalone_code_request
     if standalone_code_request(direct_user_text) and any(
         canonical(s['function']['name']) == 'create_document' for s in offered
-    ):
+    ) and not unbounded_output:
         # Code-bearing tool arguments need more room than short routing calls.
         request_max_tokens = min(int(max_tokens), 8192) if max_tokens and int(max_tokens) > 0 else 4096
     prior_summary_answer = (
@@ -6002,16 +6044,56 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         ),
     )
     if native_workspace_enabled:
-        try:
-            request_max_tokens = max(256, min(int(max_tokens), 8192))
-        except (TypeError, ValueError):
-            request_max_tokens = 768
+        if not unbounded_output:
+            try:
+                request_max_tokens = max(256, min(int(max_tokens), 8192))
+            except (TypeError, ValueError):
+                request_max_tokens = 768
         round_limit, tool_call_limit = native_execution_limits(max_rounds)
+    if unbounded_output:
+        request_max_tokens = 8192
     required_artifacts = runtime_required_artifacts(
         direct_user_text, client_runtime_context,
     ) if native_workspace_enabled else tuple()
     if required_artifacts:
         web_briefing_target = False
+    # Editor/artifact tasks have their own completion checks and reserved write
+    # budget. Do not reopen general briefing research after producing the output.
+    web_briefing_target = (
+        not active_editor_target and not required_artifacts
+        and broad_current_web_request(direct_user_text)
+    )
+    private_browser_offered = any(
+        canonical(schema['function']['name']) == 'private_browser'
+        for schema in offered
+    )
+    explicit_private_browser = bool(
+        re.search(r'private[_ -]?browser', direct_user_text, re.I)
+    )
+    if private_browser_offered and explicit_private_browser:
+        _required = frozenset(
+            name for name in (turn_contract.required or ())
+            if canonical(name) != 'web_search'
+        )
+        _required_read = getattr(turn_contract, 'required_read_operation', None)
+        if _required_read is not None and canonical(_required_read.tool) == 'web_search':
+            _required_read = None
+        if (_required != (turn_contract.required or ())
+                or _required_read is not getattr(turn_contract, 'required_read_operation', None)):
+            turn_contract = replace(
+                turn_contract, required=_required, required_read_operation=_required_read,
+            )
+            logging.getLogger(__name__).info(
+                'cleared forced web_search for explicit private_browser request'
+            )
+    force_web_search_next_round = (
+        web_briefing_target and not native_workspace_enabled
+        and not (private_browser_offered and explicit_private_browser)
+    )
+    if web_briefing_target and private_browser_offered and explicit_private_browser:
+        logging.getLogger(__name__).info(
+            'not forcing web_search: explicit private_browser request'
+        )
     yield event({'type': 'turn_contract', **turn_contract.audit(), 'schema_mode': 'compact_contract_v5',
                  'native_workspace': native_workspace_enabled,
                  'required_artifacts': list(required_artifacts),
@@ -6338,6 +6420,57 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 # budget avoids a reasoning-only response that leaves the
                 # required artifact unwritten.
                 round_max_tokens = request_max_tokens
+                editor_write_complete = (
+                    active_editor_target and successful_write
+                    and not editor_partial_pending and not editor_batch_pending
+                )
+                deliberate = operation_thinking_pending or (
+                    'document_edit' if active_editor_target and not editor_write_complete else
+                    'code' if standalone_code_request(direct_user_text) and not successful_write else
+                    'research_synthesis' if web_briefing_target and successful_web_retrievals >= 2 else ''
+                )
+                if not deliberate:
+                    deliberate = spec_router_think_reason(
+                        round_number, _spec_route_think, deliberate)
+                progressive_thinking = progressive_thinking_for_turn(
+                    model, offered, ignored.get('thinking_mode'),
+                    tool_failed=recovery_thinking_pending,
+                    deliberate=bool(deliberate),
+                )
+                if progressive_thinking and deliberate:
+                    deliberated_operations.add(deliberate)
+                    operation_thinking_rounds.append({'round': round_number, 'reason': deliberate})
+                operation_thinking_pending = ''
+                if progressive_thinking and recovery_thinking_pending:
+                    recovery_thinking_rounds.append(round_number)
+                    yield event({'type': 'tool_loop_recovery',
+                                 'reason': 'progressive_thinking', 'round': round_number})
+                # Reserve room for a private reasoning trace. Progressive Qwen
+                # asks for it explicitly; reasoning-capable providers such as
+                # DeepSeek V4 stream reasoning_content against max_tokens, so the
+                # default 768-token budget can starve the visible answer.
+                if progressive_thinking:
+                    # Reserve room for reasoning and repair, honoring explicit limits.
+                    round_max_tokens = max(round_max_tokens, 4096)
+                    if max_tokens and int(max_tokens) > 0:
+                        round_max_tokens = min(round_max_tokens, int(max_tokens))
+                elif (
+                    supports_user_thinking_toggle(model)
+                    and str(ignored.get('thinking_mode') or '').strip().lower() != 'off'
+                ):
+                    # Reasoning is on by default for these providers and its
+                    # tokens count against max_tokens, so raise the ceiling above
+                    # the 768-token chat default. An explicit larger cap still
+                    # wins; the model stops early, so this is a ceiling only.
+                    floor = 4096
+                    if max_tokens and int(max_tokens) > floor:
+                        floor = min(int(max_tokens), 8192)
+                    round_max_tokens = max(round_max_tokens, floor)
+                if reasoning_only_recovery_pending:
+                    round_max_tokens = max(round_max_tokens, 4096)
+                    reasoning_only_recovery_pending = False
+                recovery_thinking_pending = False
+                omit_max_tokens_this_round = unbounded_output
                 request = {'model': model, 'messages': request_messages, 'temperature': temperature,
                            'max_tokens': round_max_tokens, 'stream': True,
                            'stream_options': {'include_usage': True},
@@ -6351,6 +6484,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 )
                 if editor_write_complete:
                     request['max_tokens'] = min(round_max_tokens, 256)
+                    omit_max_tokens_this_round = False
                     request['messages'] = [*request['messages'], {
                         'role': 'user', 'content':
                         'The editor operation has returned its result. Briefly confirm only '
@@ -6689,7 +6823,21 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     # established budget/error semantics.
                     round_offered = list(request.get('tools') or [])
                 finish_during_stream = False
-                async with preview_model_response(client, endpoint_url, headers, request, context_recovery) as response:
+                # stream_preview talks to the provider directly and therefore
+                # bypasses the llm_core request pipeline. Apply the DeepSeek V4
+                # reasoning toggle here too, otherwise a user's thinking_mode
+                # choice is silently ignored for these sessions.
+                from src.llm_core import _apply_deepseek_v4_reasoning_defaults
+                _apply_deepseek_v4_reasoning_defaults(
+                    request, endpoint_url, model, ignored.get('thinking_mode'),
+                )
+                think_split_state = {'think_emitted': 0, 'answer_emitted': 0, 'closed': False}
+                round_reasoning_seen = False
+                think_answer_streamed = False
+                async with preview_model_response(
+                    client, endpoint_url, headers, request, context_recovery,
+                    omit_max_tokens=omit_max_tokens_this_round,
+                ) as response:
                     response.raise_for_status()
                     finish_event = (
                         agent_runs.get_finish_event(session_id)
@@ -6739,6 +6887,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 and not progressive_thinking
                                 and not source_lookup_pending
                                 and not tool_call_requested
+                                and not delta.get('tool_calls')
                                 and not _spec_direct_empty_menu
                             ):
                                 text_event = {'delta': text}
@@ -6790,7 +6939,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     break
                 if progressive_thinking:
                     content = visible_content_after_qwen_thinking(content)
-                    if content and not prior_summary_answer and not source_lookup_pending:
+                    if think_answer_streamed:
+                        # The answer already went out as live deltas during the
+                        # split; never dump it a second time.
+                        streamed_round_text = True
+                    elif (content and not prior_summary_answer and not source_lookup_pending
+                            and not pending):
                         yield event({'delta': content})
                         streamed_round_text = True
                 if _spec_direct_empty_menu and pending:
@@ -6997,6 +7151,34 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'reason': 'tool_markup_during_final_synthesis',
                         })
                         continue
+                    if (
+                        not content
+                        and round_reasoning.strip()
+                        and reasoning_only_recovery_attempts < 1
+                        and round_number < round_limit
+                    ):
+                        reasoning_only_recovery_attempts += 1
+                        reasoning_only_recovery_pending = True
+                        force_no_tools_next_round = True
+                        replace_streamed_draft_on_finish = True
+                        request_max_tokens = min(8192, max(request_max_tokens, 4096))
+                        history.pop()
+                        history.append({
+                            'role': 'user',
+                            '_harness_control': True,
+                            'content': (
+                                'Your previous response spent its entire output budget on '
+                                'private reasoning and returned no visible answer. Provide the '
+                                'final answer to the user now in plain text only. Do not call a '
+                                'tool, do not restate the question, and do not include reasoning '
+                                'or analysis.'
+                            ),
+                        })
+                        yield event({
+                            'type': 'completion_recovery',
+                            'reason': 'reasoning_only_answer',
+                        })
+                        continue
                     if prior_summary_answer:
                         content = prior_summary_answer
                         history[-1]['content'] = content
@@ -7181,6 +7363,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     result.get('error')
                                     or result.get('exit_code') not in (None, 0)
                                 )
+                                recovery_thinking_pending |= failed
                                 output = result.get('output') or result.get('error') or result
                                 output = output if isinstance(output, str) else json.dumps(
                                     output, ensure_ascii=False,
@@ -7533,13 +7716,24 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             requested_url = private_browser_open_url(args)
                             if requested_url.rstrip('/') in browser_transport_failed_urls:
                                 calls += 1
-                                force_web_search_next_round = True
+                                if not explicit_private_browser:
+                                    force_web_search_next_round = True
                                 round_recovery_messages.append(
                                     'This exact browser URL already failed transport in this turn. '
-                                    'Use site-scoped search to discover another relevant exact page; '
-                                    'do not repeat navigation or fetch already-read homepage content.'
+                                    + (
+                                        'Skip this sender and continue with the next distinct '
+                                        'unsubscribe URL; do not use web_search and do not repeat '
+                                        'this exact URL.'
+                                        if explicit_private_browser else
+                                        'Use site-scoped search to discover another relevant exact page; '
+                                        'do not repeat navigation or fetch already-read homepage content.'
+                                    )
                                 )
-                                raise ValueError('Browser navigation already failed for this exact URL; use another source page.')
+                                raise ValueError(
+                                    'Browser navigation already failed for this exact URL; use another '
+                                    + ('distinct unsubscribe URL.' if explicit_private_browser
+                                       else 'source page.')
+                                )
                             prior_outcome = browser_navigation_outcomes.get(requested_url)
                             if requested_url and prior_outcome and prior_outcome[1] >= 2:
                                 calls += 1
@@ -8111,6 +8305,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'type': 'tool_loop_recovery',
                             'reason': 'web_fetch_boilerplate_fallback',
                         })
+                    recovery_thinking_pending |= failed
                     if not failed and canonical(actual_tool) == 'web_search':
                         embedded_urls = search_embedded_article_urls(output)
                         if embedded_urls:
@@ -8139,23 +8334,38 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 'then answer every requested fact, comparison, and caveat with source URLs.')
                             )
                     if failed and canonical(actual_tool) == 'private_browser':
-                        recovery = browser_transport_recovery(
-                            args, output,
-                            {canonical(schema['function']['name']) for schema in offered},
-                            static_fetch_failed_urls,
-                        )
-                        if recovery:
-                            browser_transport_failed_urls.add(private_browser_open_url(args).rstrip('/'))
-                            suppressed_tool_until_round['private_browser'] = round_number + 1
-                            if 'Use web_fetch once' in recovery:
-                                force_web_fetch_next_round = True
-                            elif 'Use web_search' in recovery:
-                                force_web_search_next_round = True
-                            round_recovery_messages.append(recovery)
+                        if explicit_private_browser:
+                            failed_url = private_browser_open_url(args).rstrip('/')
+                            if failed_url:
+                                browser_transport_failed_urls.add(failed_url)
+                            round_recovery_messages.append(
+                                'The browser could not open this exact unsubscribe URL. '
+                                'Skip this sender and continue with the next distinct '
+                                'unsubscribe URL; do not use web_search and do not retry '
+                                'this URL.'
+                            )
                             yield event({
                                 'type': 'tool_loop_recovery',
-                                'reason': 'browser_transport_fallback',
+                                'reason': 'browser_unsubscribe_skip_url',
                             })
+                        else:
+                            recovery = browser_transport_recovery(
+                                args, output,
+                                {canonical(schema['function']['name']) for schema in offered},
+                                static_fetch_failed_urls,
+                            )
+                            if recovery:
+                                browser_transport_failed_urls.add(private_browser_open_url(args).rstrip('/'))
+                                suppressed_tool_until_round['private_browser'] = round_number + 1
+                                if 'Use web_fetch once' in recovery:
+                                    force_web_fetch_next_round = True
+                                elif 'Use web_search' in recovery:
+                                    force_web_search_next_round = True
+                                round_recovery_messages.append(recovery)
+                                yield event({
+                                    'type': 'tool_loop_recovery',
+                                    'reason': 'browser_transport_fallback',
+                                })
                     browser_access_blocked = (
                         canonical(actual_tool) == 'private_browser'
                         and not failed
@@ -8166,6 +8376,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         and not failed
                         and browser_observation_page_missing(output)
                     )
+                    recovery_thinking_pending |= browser_access_blocked or browser_page_missing
                     if browser_page_missing:
                         round_recovery_messages.append(
                             'The browser displayed a missing-page error, not article evidence. '
@@ -9021,7 +9232,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         'tool_schema_names': [schema['function']['name'] for schema in offered],
         'agent_rounds': rounds_used,
         'temperature': temperature,
-        'max_output_tokens': request_max_tokens,
+        'max_output_tokens': 0 if unbounded_output else request_max_tokens,
         'tool_calls': calls,
         'needs_subject_clarification': needs_subject_clarification,
         'tool_execution_timings': tool_execution_timings,

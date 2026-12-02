@@ -102,6 +102,17 @@ export function makeWindowDraggable(modal, options = {}) {
   // their fixed drawer geometry.
   header.addEventListener('dblclick', (event) => {
     if (mobileSkip > 0 && window.innerWidth <= mobileSkip) return;
+    const icon = event.target.closest('svg');
+    if (icon && header.contains(icon)
+        && !icon.closest('button, a, input, select, textarea, [role="button"], [contenteditable="true"]')) {
+      const closeBtn = header.querySelector('.close-btn, .modal-close, [data-close]');
+      if (closeBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeBtn.click();
+        return;
+      }
+    }
     if (skipSelector && event.target.closest(skipSelector)) return;
     if (event.target.closest('button, input, select, textarea, a, [contenteditable="true"]')) return;
     if (typeof content._resetWindowGeometry !== 'function') return;

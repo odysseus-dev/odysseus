@@ -245,8 +245,33 @@ def setup_prefs_routes():
     @router.put("/{key}")
     async def set_pref(request: Request, key: str, body: dict):
         user = get_current_user(request)
-        val = body.get("value") if isinstance(body, dict) else None
-        prefs = await _update_off_loop(user, {key: val})
+        if key == "browser_block_adult":
+            from src.tool_security import owner_is_admin_or_single_user
+            if not owner_is_admin_or_single_user(user):
+                raise HTTPException(403, "Only administrators can change browser content blocking")
+        value = body.get("value") if isinstance(body, dict) else None
+        if key == "browser_home_url":
+            from src.live_browser import LiveBrowserError, normalize_home_url
+            try:
+                value = normalize_home_url(value)
+            except LiveBrowserError as exc:
+                raise HTTPException(400, str(exc)) from exc
+        elif key in {"browser_clear_on_close", "browser_block_ads"}:
+            value = bool(value)
+        prefs = await _update_off_loop(user, {key: value})
+        if key in {"browser_block_adult", "browser_block_ads", "browser_home_url", "browser_clear_on_close"}:
+            from src.live_browser import live_browser
+            try:
+                if key == "browser_block_adult":
+                    await live_browser.apply_adult_block(bool(prefs.get(key)))
+                elif key == "browser_block_ads":
+                    await live_browser.apply_ad_block(bool(prefs.get(key)))
+                elif key == "browser_home_url":
+                    live_browser.set_home_url(prefs.get(key))
+                else:
+                    live_browser.set_clear_on_close(prefs.get(key))
+            except Exception:
+                pass
         return {"key": key, "value": prefs.get(key)}
 
     @router.patch("")

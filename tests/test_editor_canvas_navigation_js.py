@@ -12,7 +12,8 @@ def run_node(body: str):
     script = textwrap.dedent(
         f"""
         import {{
-          applyCanvasPan, isDirectPanIntent, nextPanOffset, syncPanCursor,
+          applyCanvasPan, canPanEmptyWorkspace, isDirectPanIntent,
+          nextPanOffset, syncPanCursor,
         }} from {json.dumps(MODULE)};
         {body}
         """
@@ -39,6 +40,31 @@ def test_pan_intent_covers_hand_space_and_middle_mouse():
         """
     )
     assert result == {"hand": True, "space": True, "middle": True, "brush": False}
+
+
+def test_empty_workspace_pan_needs_direct_intent_on_mouse():
+    result = run_node(
+        """
+        console.log(JSON.stringify({
+          move:canPanEmptyWorkspace('move',false,0,'mouse'),
+          brush:canPanEmptyWorkspace('brush',false,0,'mouse'),
+          hand:canPanEmptyWorkspace('hand',false,0,'mouse'),
+          space:canPanEmptyWorkspace('move',true,0,'mouse'),
+          middle:canPanEmptyWorkspace('move',false,1,'mouse'),
+          touch:canPanEmptyWorkspace('move',false,0,'touch'),
+          pen:canPanEmptyWorkspace('move',false,0,'pen'),
+        }));
+        """
+    )
+    assert result == {
+        "move": False,
+        "brush": False,
+        "hand": True,
+        "space": True,
+        "middle": True,
+        "touch": True,
+        "pen": True,
+    }
 
 
 def test_pan_math_uses_drag_origin_instead_of_accumulating_deltas():
@@ -104,6 +130,7 @@ def test_hand_navigation_is_wired_to_toolbar_keyboard_and_offline_graph():
     assert "e.code === 'Space'" in keyboard
     assert "setTemporaryPan?.(true)" in keyboard
     assert "isDirectPanIntent(state.tool, state.spacePanActive" in events
+    assert "canPanEmptyWorkspace(state.tool, state.spacePanActive" in events
     assert "transformPointerId = e.pointerId" in events
     assert "canvasArea.setPointerCapture(transformPointerId)" in events
     assert "continueDraw(e)" in events

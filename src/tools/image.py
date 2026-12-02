@@ -8,6 +8,7 @@ function-locally here.
 """
 import hashlib
 import io
+import json
 import uuid
 import re
 from pathlib import Path
@@ -16,7 +17,13 @@ from typing import Dict, Optional
 from src.tools._common import _parse_tool_args
 
 
-async def do_edit_image(content: str, owner: Optional[str] = None, *, incognito: bool = False) -> Dict:
+async def do_edit_image(
+    content: str,
+    owner: Optional[str] = None,
+    *,
+    incognito: bool = False,
+    session_id: Optional[str] = None,
+) -> Dict:
     """Create an owner-scoped edited copy of a gallery image."""
     try:
         args = _parse_tool_args(content)
@@ -32,6 +39,117 @@ async def do_edit_image(content: str, owner: Optional[str] = None, *, incognito:
             "exit_code": 1,
         }
 
+    reference_ids = [
+        str(item) for item in (args.get("reference_image_ids") or []) if str(item).strip()
+    ][:4]
+
+    def _auto_reference_ids(source_ref: str, prompt_text: str, chat_session_id: str):
+        """Attach the other images from the same chat message.
+
+        The model frequently sends only the first of two pasted images even
+        when the prompt is "swap her face". When no reference_image_ids were
+        supplied, reuse the source message's other image attachments so the
+        combination actually reaches the provider.
+        """
+        if not re.search(
+            r"\b(?:swap|combine|merge|composite|replace|face|outfit|clothes|hair|background|style)\b",
+            prompt_text or "",
+            re.I,
+        ):
+            return []
+        own = re.fullmatch(
+            r"odysseus://attachment/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9]+)?)", source_ref
+        )
+        if not own:
+            return []
+        try:
+            from core.database import SessionLocal
+            from sqlalchemy import text as _sql_text
+
+            db = SessionLocal()
+            try:
+                rows = db.execute(
+                    _sql_text(
+                        "SELECT metadata FROM chat_messages "
+                        "WHERE session_id = :sid AND role = 'user' "
+                        "ORDER BY timestamp DESC LIMIT 5"
+                    ),
+                    {"sid": chat_session_id},
+                ).fetchall()
+            finally:
+                db.close()
+        except Exception:
+            return []
+        for (meta,) in rows:
+            try:
+                data = json.loads(meta or "{}")
+            except (TypeError, ValueError):
+                continue
+            attachments = data.get("attachments") or []
+            ids = [
+                str(item.get("id"))
+                for item in attachments
+                if item.get("id") and str(item.get("mime") or "").startswith("image/")
+            ]
+            if len(ids) < 2:
+                continue
+            others = [item for item in ids if item != own.group(1)]
+            if others:
+                return [f"odysseus://attachment/{item}" for item in others[:4]]
+        return []
+
+    if not reference_ids and session_id and str(image_id).startswith("odysseus://attachment/"):
+        reference_ids = _auto_reference_ids(
+            str(image_id), str(args.get("prompt") or ""), str(session_id)
+        )
+
+    def _resolve_reference_path(reference_id: str):
+        if str(reference_id).startswith("odysseus://attachment/"):
+            from src.tool_utils import get_upload_handler
+
+            match = re.fullmatch(
+                r"odysseus://attachment/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9]+)?)",
+                str(reference_id),
+            )
+            handler = get_upload_handler()
+            info = (
+                handler.resolve_upload(match[1], owner=owner, allow_admin=False)
+                if match and owner and handler
+                else None
+            )
+            return info.get("path") if info else None
+
+        from core.database import GalleryImage, SessionLocal
+        from src.constants import GENERATED_IMAGES_DIR
+
+        if not owner:
+            return None
+        db = SessionLocal()
+        try:
+            row = (
+                db.query(GalleryImage)
+                .filter(
+                    GalleryImage.id == reference_id,
+                    GalleryImage.is_active == True,  # noqa: E712
+                    GalleryImage.owner == owner,
+                )
+                .first()
+            )
+            if not row:
+                return None
+            root = Path(GENERATED_IMAGES_DIR).resolve()
+            name = Path(str(row.filename or "")).name
+            candidate = (root / name).resolve()
+            if name != row.filename or candidate.parent != root or not candidate.is_file():
+                return None
+            return str(candidate)
+        finally:
+            db.close()
+
+    reference_paths = [
+        path for path in (_resolve_reference_path(ref_id) for ref_id in reference_ids) if path
+    ]
+
     if str(image_id).startswith('odysseus://attachment/'):
         from src.tool_utils import get_upload_handler
         from src.settings import load_settings
@@ -45,7 +163,7 @@ async def do_edit_image(content: str, owner: Optional[str] = None, *, incognito:
         if not load_settings().get('image_gen_enabled', True):
             return {'error': 'Image generation is disabled by the administrator.', 'exit_code': 1}
         from src.ai_interaction import do_edit_image as edit_with_model
-        return await edit_with_model(str(args.get('prompt') or '').strip(), info['path'], owner=owner, size='auto', incognito=incognito)
+        return await edit_with_model(str(args.get('prompt') or '').strip(), info['path'], owner=owner, size='auto', reference_paths=reference_paths, incognito=incognito)
 
     from core.database import GalleryImage, SessionLocal
     from src.constants import GENERATED_IMAGES_DIR
@@ -79,7 +197,7 @@ async def do_edit_image(content: str, owner: Optional[str] = None, *, incognito:
             session_id = source.session_id
             db.close()
             from src.ai_interaction import do_edit_image as edit_with_model
-            return await edit_with_model(prompt, str(source_path), session_id=session_id, owner=owner, size='auto', incognito=incognito)
+            return await edit_with_model(prompt, str(source_path), session_id=session_id, owner=owner, size='auto', reference_paths=reference_paths, incognito=incognito)
 
         from PIL import Image
 
@@ -160,3 +278,96 @@ async def do_edit_image(content: str, owner: Optional[str] = None, *, incognito:
         return {"error": str(e), "exit_code": 1}
     finally:
         db.close()
+
+
+def _resolve_video_source_path(image_id: str, owner: Optional[str]) -> Optional[str]:
+    """Resolve a gallery id or attachment ref to a local file path."""
+    image_id = str(image_id or "").strip()
+    if not image_id:
+        return None
+    if image_id.startswith("odysseus://attachment/"):
+        from src.tool_utils import get_upload_handler
+
+        match = re.fullmatch(
+            r"odysseus://attachment/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9]+)?)", image_id
+        )
+        handler = get_upload_handler()
+        info = (
+            handler.resolve_upload(match[1], owner=owner, allow_admin=False)
+            if match and owner and handler
+            else None
+        )
+        path = info.get("path") if info else None
+        return str(path) if path and Path(path).is_file() else None
+    from core.database import GalleryImage, SessionLocal
+    from src.constants import GENERATED_IMAGES_DIR
+
+    if not owner:
+        return None
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(GalleryImage)
+            .filter(
+                GalleryImage.id == image_id,
+                GalleryImage.is_active == True,  # noqa: E712
+                GalleryImage.owner == owner,
+            )
+            .first()
+        )
+        if not row:
+            return None
+        root = Path(GENERATED_IMAGES_DIR).resolve()
+        name = Path(str(row.filename or "")).name
+        candidate = (root / name).resolve()
+        if name != row.filename or candidate.parent != root or not candidate.is_file():
+            return None
+        return str(candidate)
+    finally:
+        db.close()
+
+
+async def do_generate_video(
+    content: str,
+    owner: Optional[str] = None,
+    *,
+    session_id: Optional[str] = None,
+    incognito: bool = False,
+) -> Dict:
+    """Generate a video from a text prompt, optionally animating an image."""
+    try:
+        args = _parse_tool_args(content)
+    except ValueError:
+        return {"error": "Invalid JSON arguments", "exit_code": 1}
+
+    prompt = str(args.get("prompt") or "").strip()
+    image_id = str(args.get("image_id") or "").strip()
+    if not prompt and not image_id:
+        return {"error": "prompt or image_id is required", "exit_code": 1}
+
+    image_path = None
+    if image_id:
+        image_path = _resolve_video_source_path(image_id, owner)
+        if not image_path:
+            return {"error": "Image not found or not accessible", "exit_code": 1}
+
+    from src.settings import load_settings
+
+    if not load_settings().get("image_gen_enabled", True):
+        return {"error": "Image generation is disabled by the administrator.", "exit_code": 1}
+
+    from src.ai_interaction import do_generate_video as generate_video
+
+    result = await generate_video(
+        prompt,
+        image_path=image_path,
+        session_id=session_id,
+        owner=owner,
+        duration=args.get("duration", 8),
+        aspect_ratio=args.get("aspect_ratio") or None,
+        resolution=args.get("resolution") or None,
+        incognito=incognito,
+    )
+    if isinstance(result, dict) and "error" in result:
+        result.setdefault("exit_code", 1)
+    return result
