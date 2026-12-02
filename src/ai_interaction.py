@@ -834,21 +834,28 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
             custom_label = f" | Custom: {', '.join(sorted(custom_themes.keys()))}" if custom_themes else ""
             return {"error": f"Unknown theme '{theme_name}'. Available: {', '.join(sorted(known_presets))}{custom_label}"}
         try:
-            from routes.prefs_routes import _load_for_user, _save_for_user
-            prefs = _load_for_user(owner)
-            previous = prefs.get("theme") if isinstance(prefs.get("theme"), dict) else {}
-            stored = {"name": theme_name}
-            if previous.get("name") == theme_name and isinstance(previous.get("colors"), dict):
-                stored["colors"] = previous["colors"]
-            elif isinstance(custom_themes.get(theme_name), dict):
-                stored["colors"] = custom_themes[theme_name]
-            theme_source = custom_themes.get(theme_name)
-            if not theme_source and previous.get('name') == theme_name:
-                theme_source = previous
-            if isinstance(theme_source, dict):
-                stored.update({k: v for k, v in theme_source.items() if k.startswith('bgEffect') or k in ('bgPattern', 'frosted')})
-            prefs["theme"] = stored
-            _save_for_user(owner, prefs)
+            from routes.prefs_routes import _mutate_for_user
+
+            # Derive the stored theme from the record as it is under the store
+            # lock and change only "theme", so a Settings save that lands while
+            # the agent runs is not reverted by a stale copy of the record.
+            def _apply_theme(prefs: dict) -> None:
+                previous = prefs.get("theme") if isinstance(prefs.get("theme"), dict) else {}
+                current_custom = prefs.get("custom-themes")
+                current_custom = current_custom if isinstance(current_custom, dict) else {}
+                stored = {"name": theme_name}
+                if previous.get("name") == theme_name and isinstance(previous.get("colors"), dict):
+                    stored["colors"] = previous["colors"]
+                elif isinstance(current_custom.get(theme_name), dict):
+                    stored["colors"] = current_custom[theme_name]
+                theme_source = current_custom.get(theme_name)
+                if not theme_source and previous.get('name') == theme_name:
+                    theme_source = previous
+                if isinstance(theme_source, dict):
+                    stored.update({k: v for k, v in theme_source.items() if k.startswith('bgEffect') or k in ('bgPattern', 'frosted')})
+                prefs["theme"] = stored
+
+            _mutate_for_user(owner, _apply_theme)
         except Exception:
             pass
         return {
@@ -926,18 +933,24 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
         if advanced:
             colors["advanced"] = advanced
         try:
-            from routes.prefs_routes import _load_for_user, _save_for_user
-            prefs = _load_for_user(owner)
-            custom_themes = prefs.get("custom-themes")
-            custom_themes = dict(custom_themes) if isinstance(custom_themes, dict) else {}
-            custom_themes[name] = dict(colors)
-            prefs["custom-themes"] = custom_themes
-            prefs["theme"] = {"name": name, "colors": dict(colors)}
-            for key, value in bg.items():
-                stored_key = 'frosted' if key == 'frosted' else 'bg' + key[0].upper() + key[1:]
-                custom_themes[name][stored_key] = value
-                prefs['theme'][stored_key] = value
-            _save_for_user(owner, prefs)
+            from routes.prefs_routes import _mutate_for_user
+
+            # Add the theme to the custom-themes map as it is under the store
+            # lock, so neither a concurrent Settings save nor another
+            # create_theme is lost to a stale copy of the record.
+            def _store_custom_theme(prefs: dict) -> None:
+                custom_themes = prefs.get("custom-themes")
+                custom_themes = dict(custom_themes) if isinstance(custom_themes, dict) else {}
+                custom_themes[name] = dict(colors)
+                theme = {"name": name, "colors": dict(colors)}
+                for key, value in bg.items():
+                    stored_key = 'frosted' if key == 'frosted' else 'bg' + key[0].upper() + key[1:]
+                    custom_themes[name][stored_key] = value
+                    theme[stored_key] = value
+                prefs["custom-themes"] = custom_themes
+                prefs["theme"] = theme
+
+            _mutate_for_user(owner, _store_custom_theme)
         except Exception:
             return {"error": "Could not save the theme. No theme change was applied; retry when preferences storage is available."}
         return {
