@@ -1,22 +1,18 @@
 """User preferences API — per-user key/value store backed by a JSON file."""
 import json
-import threading
-from typing import Iterable, Optional
-from fastapi import APIRouter, Request
-from core.atomic_io import atomic_write_json
+from typing import Any, Optional
+from fastapi import APIRouter, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
+from core.atomic_io import atomic_write_json, store_transaction
 from src.auth_helpers import get_current_user
 from src.constants import USER_PREFS_FILE
 
 PREFS_FILE = USER_PREFS_FILE
+_MAX_PATCH_KEYS = 32
 _FOREGROUND_POLICY_KEYS = (
     "foreground_fallback_enabled",
     "foreground_model_fallbacks",
 )
-
-# Serializes the read-modify-write in _update_for_user against itself and
-# against a whole-map _save_for_user. Reentrant because _update_for_user
-# calls _save_for_user while already holding it.
-_PREFS_LOCK = threading.RLock()
 
 
 def _load():
@@ -34,17 +30,7 @@ def _save(prefs):
 
 
 def _load_for_user(user: Optional[str] = None) -> dict:
-    """Load preferences for a specific user.
-
-    Reads take the lock so they cannot observe a write in progress. That
-    matters on Windows, where os.replace onto a path another thread currently
-    holds open raises PermissionError rather than swapping the file silently.
-    """
-    with _PREFS_LOCK:
-        return _load_for_user_locked(user)
-
-
-def _load_for_user_locked(user: Optional[str] = None) -> dict:
+    """Load preferences for a specific user."""
     all_prefs = _load()
     users = all_prefs.get("_users")
     if isinstance(users, dict):
@@ -69,17 +55,134 @@ def _load_for_user_locked(user: Optional[str] = None) -> dict:
     return dict(all_prefs) if user is None else {}
 
 
-def _save_for_user(user: Optional[str], prefs: dict):
-    """Replace a user's stored preferences with `prefs`.
+@store_transaction(lambda: PREFS_FILE)
+def _update_for_user(user: Optional[str], updates: dict) -> dict:
+    """Transactionally update a subset of preferences for a user."""
+    all_prefs = _load()
+    if user is None:
+        users = all_prefs.get("_users")
+        if isinstance(users, dict):
+            first_key = next(iter(users), None)
+            if first_key is not None:
+                existing_named = users.get(first_key)
+                existing_named = (
+                    dict(existing_named)
+                    if isinstance(existing_named, dict)
+                    else {}
+                )
+                for key, val in updates.items():
+                    if key in _FOREGROUND_POLICY_KEYS:
+                        if val is None:
+                            all_prefs.pop(key, None)
+                        else:
+                            all_prefs[key] = val
+                    else:
+                        if val is None:
+                            existing_named.pop(key, None)
+                        else:
+                            existing_named[key] = val
+                users[first_key] = existing_named
+                _save(all_prefs)
+                res = dict(existing_named)
+                for key in _FOREGROUND_POLICY_KEYS:
+                    res.pop(key, None)
+                    if key in all_prefs:
+                        res[key] = all_prefs[key]
+                return res
+        all_prefs = dict(all_prefs)
+        for key, val in updates.items():
+            if val is None:
+                all_prefs.pop(key, None)
+            else:
+                all_prefs[key] = val
+        _save(all_prefs)
+        return dict(all_prefs)
 
-    This publishes the caller's map wholesale. Prefer _update_for_user when
-    you only mean to change some of the keys.
+    if not isinstance(all_prefs.get("_users"), dict):
+        all_prefs = dict(all_prefs)
+        all_prefs["_users"] = {}
+    users = all_prefs["_users"]
+    user_prefs = users.get(user)
+    user_prefs = dict(user_prefs) if isinstance(user_prefs, dict) else {}
+    for key, val in updates.items():
+        if val is None:
+            user_prefs.pop(key, None)
+        else:
+            user_prefs[key] = val
+    users[user] = user_prefs
+    _save(all_prefs)
+    return dict(user_prefs)
+
+
+async def _update_off_loop(user: Optional[str], updates: dict) -> dict:
+    """Run the whole locked read-modify-write on a worker thread.
+
+    ``_update_for_user`` blocks on a cross-process file lock, which must not
+    happen on the event-loop thread. The entire transaction runs in one worker
+    call, so the lock still covers the read, merge, and atomic replace.
+
+    A worker thread cannot be interrupted. If the awaiting request is
+    cancelled, the request stops waiting but the queued transaction still
+    runs to completion exactly once and releases the lock, so the store is
+    never left locked or half written. The write may therefore be applied
+    even though no response is delivered to the cancelled caller.
     """
-    with _PREFS_LOCK:
-        _save_for_user_locked(user, prefs)
+    return await run_in_threadpool(_update_for_user, user, updates)
 
 
-def _save_for_user_locked(user: Optional[str], prefs: dict):
+@store_transaction(lambda: PREFS_FILE)
+def _mutate_for_user(user: Optional[str], mutator) -> Any:
+    """Transactionally mutate preferences for a user under the store lock.
+
+    ``mutator`` receives the user's mutable preference dictionary. Any
+    modifications made to the dictionary are persisted to the store.
+    If ``mutator`` raises an exception, the transaction is aborted and
+    nothing is written.
+    """
+    all_prefs = _load()
+    if user is None:
+        users = all_prefs.get("_users")
+        if isinstance(users, dict):
+            first_key = next(iter(users), None)
+            if first_key is not None:
+                existing_named = users.get(first_key)
+                target = (
+                    dict(existing_named)
+                    if isinstance(existing_named, dict)
+                    else {}
+                )
+                res = mutator(target)
+                for key in _FOREGROUND_POLICY_KEYS:
+                    if key in target:
+                        all_prefs[key] = target.pop(key)
+                users[first_key] = target
+                _save(all_prefs)
+                return res
+        all_prefs = dict(all_prefs)
+        res = mutator(all_prefs)
+        _save(all_prefs)
+        return res
+
+    if not isinstance(all_prefs.get("_users"), dict):
+        all_prefs = dict(all_prefs)
+        all_prefs["_users"] = {}
+    users = all_prefs["_users"]
+    user_prefs = users.get(user)
+    target = dict(user_prefs) if isinstance(user_prefs, dict) else {}
+    res = mutator(target)
+    users[user] = target
+    _save(all_prefs)
+    return res
+
+
+async def _mutate_off_loop(user: Optional[str], mutator) -> Any:
+    """Run a transactional mutation on a worker thread off the event loop."""
+    return await run_in_threadpool(_mutate_for_user, user, mutator)
+
+
+@store_transaction(lambda: PREFS_FILE)
+def _save_for_user(user: Optional[str], prefs: dict):
+    """Save preferences for a specific user."""
     all_prefs = _load()
     if user is None:
         # Auth disabled. If the store is already multi-user (e.g. auth was
@@ -125,34 +228,6 @@ def _save_for_user_locked(user: Optional[str], prefs: dict):
     _save(all_prefs)
 
 
-def _update_for_user(
-    user: Optional[str],
-    patch: Optional[dict] = None,
-    *,
-    remove: Iterable[str] = (),
-) -> dict:
-    """Merge `patch` into a user's stored preferences and return the result.
-
-    Callers used to load a snapshot, change one key in it, and hand the whole
-    map back to _save_for_user. Two overlapping updates to different keys then
-    raced: the second save republished a snapshot taken before the first one
-    landed, so a write that had reported success disappeared. The file stayed
-    valid JSON and nothing was logged, which is what made it silent.
-
-    Re-reading and merging inside the lock means an update only ever publishes
-    its own keys against whatever is persisted at that moment, so independent
-    changes survive each other regardless of ordering.
-    """
-    with _PREFS_LOCK:
-        current = _load_for_user_locked(user)
-        for key in remove:
-            current.pop(key, None)
-        if patch:
-            current.update(patch)
-        _save_for_user_locked(user, current)
-        return current
-
-
 def setup_prefs_routes():
     router = APIRouter(prefix="/api/prefs", tags=["preferences"])
 
@@ -170,11 +245,28 @@ def setup_prefs_routes():
     @router.put("/{key}")
     async def set_pref(request: Request, key: str, body: dict):
         user = get_current_user(request)
-        val = body.get("value")
-        if val is None:
-            prefs = _update_for_user(user, remove=(key,))
-        else:
-            prefs = _update_for_user(user, {key: val})
+        val = body.get("value") if isinstance(body, dict) else None
+        prefs = await _update_off_loop(user, {key: val})
         return {"key": key, "value": prefs.get(key)}
+
+    @router.patch("")
+    async def set_prefs(request: Request, body: dict):
+        """Write several preferences for the caller in one store write.
+
+        Body: ``{"values": {key: value, ...}}``. A ``None`` value removes the
+        key, matching ``PUT /api/prefs/{key}``. Related keys such as an
+        endpoint and its model are applied together, so a failed request
+        cannot leave half of a pair saved.
+        """
+        values = body.get("values") if isinstance(body, dict) else None
+        if not isinstance(values, dict) or not values:
+            raise HTTPException(400, "values must be a non-empty object")
+        if len(values) > _MAX_PATCH_KEYS:
+            raise HTTPException(400, f"at most {_MAX_PATCH_KEYS} preferences per request")
+        if not all(isinstance(key, str) and key.strip() for key in values):
+            raise HTTPException(400, "preference keys must be non-empty strings")
+        user = get_current_user(request)
+        prefs = await _update_off_loop(user, values)
+        return {"values": {key: prefs.get(key) for key in values}}
 
     return router

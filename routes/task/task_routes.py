@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from core.database import SessionLocal, ScheduledTask, TaskRun, NotificationLog
 from core.constants import internal_api_base
-from src.auth_helpers import get_current_user
+from src.auth_helpers import get_current_user, storage_owner_for_request
 from src.constants import DATA_DIR, EMAIL_URGENCY_CACHE_DIR
 from src.endpoint_resolver import resolve_owner_registered_endpoint_url
 from src.task_action_policy import (
@@ -21,7 +21,7 @@ from src.task_action_policy import (
     owner_has_admin_task_privileges,
 )
 from src.task_scheduler import compute_next_run, is_valid_cron, HOUSEKEEPING_DEFAULTS
-from routes.prefs_routes import _load_for_user, _update_for_user
+from routes.prefs_routes import _load_for_user, _update_off_loop
 
 logger = logging.getLogger(__name__)
 
@@ -310,6 +310,11 @@ def setup_task_routes(task_scheduler) -> APIRouter:
     def _owner(request: Request):
         return get_current_user(request)
 
+    def _notification_owner(request: Request):
+        # With AUTH_ENABLED=false no request carries a user, so fall back to
+        # the reserved local owner instead of rejecting every toast.
+        return _owner(request) or storage_owner_for_request(request)
+
     async def _generate_task_name(prompt: str, owner: Optional[str] = None) -> str:
         """Use LLM to generate a short task name from the prompt."""
         try:
@@ -393,10 +398,13 @@ def setup_task_routes(task_scheduler) -> APIRouter:
     async def update_tasks_onboarding(request: Request, body: dict):
         user = _owner(request)
         enable = bool(body.get("enabled"))
-        patch = {"tasks_opened": True}
+        # Onboarding owns only these keys. Writing them as a locked partial
+        # update keeps a concurrent Settings save from being overwritten by
+        # a stale copy of the whole record.
+        onboarding_updates = {"tasks_opened": True}
         if enable:
-            patch["tasks_enabled"] = True
-        prefs = _update_for_user(user, patch)
+            onboarding_updates["tasks_enabled"] = True
+        prefs = await _update_off_loop(user, onboarding_updates)
         if user:
             await task_scheduler.ensure_defaults(user)
 
@@ -586,7 +594,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
     @router.get("/notification-logs")
     async def get_notification_logs(request: Request, limit: int = 200):
         """Return persisted task notifications without consuming them."""
-        user = _owner(request)
+        user = _notification_owner(request)
         if not user:
             return {"notifications": []}
         limit = max(1, min(int(limit or 200), 1000))
@@ -614,7 +622,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
     @router.post("/notification-logs")
     async def create_notification_log(request: Request):
         """Persist an in-app toast so Settings can show notification history."""
-        user = _owner(request)
+        user = _notification_owner(request)
         if not user:
             raise HTTPException(401, "Authentication required")
         body = await request.json()
