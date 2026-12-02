@@ -3,10 +3,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 JS = ROOT / "static/js/galleryEditor.js"
+QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 
 
 def _js():
-    return JS.read_text(encoding="utf-8")
+    return QUICK_EDIT.read_text(encoding="utf-8")
 
 
 def test_quick_edit_bar_lifts_clear_of_mobile_layers_sheet():
