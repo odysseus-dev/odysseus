@@ -497,9 +497,19 @@ function _formatSize(bytes) {
   return (bytes / 1048576).toFixed(1) + ' MB';
 }
 
-// Build the `.attach-cards` element for a message's attachment list. Shared by
-// addMessage and updateMessageAttachments so a live (optimistic) user bubble
-// can be re-rendered with real upload ids once the upload resolves.
+// A turn sent to a vision model is saved as its text plus reference lines
+// ("[1 inline media payload omitted]", "[Attachment: name | id=… | …]") in
+// place of the image bytes. The photo card already shows the attachment, so
+// the lines are hidden from the bubble and never sent back as the user's
+// words by Edit or Resend.
+export function stripAttachmentRefText(text) {
+  return String(text || '')
+    .replace(/\s*\[Attachment description: [\s\S]*?\](?=\s*(?:\[Attachment: |\[\d+ inline media payloads? omitted\]|$))/g, '')
+    .replace(/\s*\[Attachment: [^\]\r\n]*\|\s*id=[^\]\r\n]*\]/g, '')
+    .replace(/\s*\[\d+ inline media payloads? omitted\]/g, '')
+    .trim();
+}
+
 const CONTEXT_NOTE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>';
 
 /** A sent message's context notes, as attachment cards. A click opens the note in the note window. */
@@ -525,6 +535,9 @@ export function buildContextNoteCards(notes) {
   return wrap;
 }
 
+// Build the `.attach-cards` element for a message's attachment list. Shared by
+// addMessage and updateMessageAttachments so a live (optimistic) user bubble
+// can be re-rendered with real upload ids once the upload resolves.
 export function buildAttachCards(attachments) {
   const attachWrap = document.createElement('div');
   attachWrap.className = 'attach-cards';
@@ -575,7 +588,7 @@ export function buildAttachCards(attachments) {
         // full-resolution photo. Click still opens the full image.
         img.alt = att.name || 'Image';
         img.loading = 'lazy';
-        img.style.cssText = 'max-width:300px;max-height:200px;border-radius:6px;display:' + (att.previewUrl ? 'block' : 'none') + ';';
+        img.style.cssText = 'max-width:100%;max-height:200px;border-radius:6px;display:' + (att.previewUrl ? 'block' : 'none') + ';';
         let _revealed = false;
         let _revealTimer = null;
         const _reveal = () => {
@@ -3639,6 +3652,7 @@ export function addMessage(role, content, modelName, metadata) {
         .replace(/\n*\[Image attached: [^\]]+\]/g, '')
         .replace(/\n*\[Attached (?:document|non-text) file\]/g, '')
         .trim();
+      text = stripAttachmentRefText(text);
     }
 
     // A note run's message carries notices meant for the model; the chat
@@ -3942,6 +3956,7 @@ const chatRenderer = {
   displayMetrics,
   addMessage,
   buildAttachCards,
+  stripAttachmentRefText,
   updateMessageAttachments,
 };
 
