@@ -3923,6 +3923,7 @@ def setup_chat_routes(
                 active_document=bool(active_doc),
                 image_attachment=any(str(a.get('mime') or '').startswith('image/')
                                      for a in (ctx.preprocessed.attachment_meta or [])),
+                spec_surface=_spec_surface,
                 capabilities=(({"photo_editor"} if _photo_editor_active else set()) | ({'search_browser'} if (
                     _explicit_browser_intent or _external_discovery_intent
                 ) else set())),
