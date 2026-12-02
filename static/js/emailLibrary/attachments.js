@@ -10,10 +10,10 @@
 
 import spinnerModule from '../spinner.js';
 import * as Modals from '../modalManager.js';
-import { state } from './state.js?v=20261130emailsidebarup2';
-import { _esc } from './utils.js?v=20261130emailsidebarup2';
-import { _acct, _openCalendarEventFromEmail, _prepareEmailWindowForDocument } from './index.js?v=20261130emailsidebarup2';
-import { _openEmailAsTab, _openEmailWindow } from './reader.js?v=20261130emailsidebarup2';
+import { state } from './state.js?v=20261202sidebartagshort1';
+import { _esc } from './utils.js?v=20261202sidebartagshort1';
+import { _acct, _openCalendarEventFromEmail, _prepareEmailWindowForDocument } from './index.js?v=20261202sidebartagshort1';
+import { _openEmailAsTab, _openEmailWindow } from './reader.js?v=20261202sidebartagshort1';
 
 const API_BASE = window.location.origin;
 

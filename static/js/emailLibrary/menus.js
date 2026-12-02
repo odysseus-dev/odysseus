@@ -14,12 +14,12 @@ import { SELECT_MENU_ICON, actionMenuRank, orderActionMenuItems } from '../actio
 import { bindMenuDismiss, dismissOrRemove } from '../escMenuStack.js';
 import { topPortalZ } from '../toolWindowZOrder.js';
 import { showError as showEmailMoveError, showToast, styledConfirm } from '../ui.js?v=20261121spacefix1';
-import { state } from './state.js?v=20261130emailsidebarup2';
+import { state } from './state.js?v=20261202sidebartagshort1';
 import {
   _handleAiReplyButton,
   _showEmailTranslateSubmenu,
   _showLibRemindSubmenu,
-} from './aiReply.js?v=20261130emailsidebarup2';
+} from './aiReply.js?v=20261202sidebartagshort1';
 import {
   _acct,
   _animateEmailCardRemoval,
@@ -40,8 +40,8 @@ import {
   _syncEmailDoneState,
   _syncEmailReadState,
   _toggleCardPreview,
-} from './index.js?v=20261130emailsidebarup2';
-import { _openEmailAsTab } from './reader.js?v=20261130emailsidebarup2';
+} from './index.js?v=20261202sidebartagshort1';
+import { _openEmailAsTab } from './reader.js?v=20261202sidebartagshort1';
 
 const API_BASE = window.location.origin;
 const _MONITOR_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg>';

@@ -5356,16 +5356,16 @@ body.notes-drag-mode .notes-pane-body {
 }
 #email-lib-modal.email-lib-sidebar .admin-card {
   display: grid !important;
-  grid-template-columns: minmax(240px, 32%) minmax(0, 1fr);
+  grid-template-columns: clamp(180px, var(--email-sidebar-width, 32%), calc(100% - 240px)) 7px minmax(0, 1fr);
   grid-template-rows: auto auto auto minmax(0, 1fr) auto auto auto;
   grid-template-areas:
-    "accounts accounts"
-    "toolbar toolbar"
-    "bulk bulk"
-    "list reader"
-    "loadmore reader"
-    "sync reader"
-    "settings reader";
+    "accounts accounts accounts"
+    "toolbar toolbar toolbar"
+    "bulk bulk bulk"
+    "list resizer reader"
+    "loadmore resizer reader"
+    "sync resizer reader"
+    "settings resizer reader";
   gap: 8px;
 }
 #email-lib-modal.email-lib-sidebar .email-accounts-row { grid-area: accounts; }
@@ -5400,4 +5400,61 @@ body.notes-drag-mode .notes-pane-body {
 }
 @media (max-width: 768px) {
   .email-lib-sidebar-toggle { display: none !important; }
+}
+
+/* In Sidebar view, multiple tags collapse to their initial so the subject
+   keeps the available width; the full label stays in the pill title. */
+.email-tag-short { display: none; }
+#email-lib-modal.email-lib-sidebar .email-card-tags.email-tags-multi .email-tag-full {
+  display: none;
+}
+#email-lib-modal.email-lib-sidebar .email-card-tags.email-tags-multi .email-tag-short {
+  display: inline;
+}
+#email-lib-modal.email-lib-sidebar .email-card-tags.email-tags-multi .email-tag-extra {
+  display: inline-flex;
+  align-items: center;
+}
+#email-lib-modal.email-lib-sidebar .email-card-tags.email-tags-multi .email-tags-more {
+  display: none !important;
+}
+
+
+/* Draggable divider between the Sidebar list and reader. */
+.email-lib-sidebar-resizer { display: none; }
+#email-lib-modal.email-lib-sidebar .email-lib-sidebar-resizer {
+  display: flex;
+  grid-area: resizer;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  cursor: col-resize;
+  touch-action: none;
+  border-radius: 999px;
+  outline: none;
+  color: color-mix(in srgb, var(--fg) 35%, transparent);
+}
+#email-lib-modal.email-lib-sidebar .email-lib-sidebar-resizer::before {
+  content: '';
+  width: 2px;
+  height: 42px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.55;
+  transition: width 0.12s ease, opacity 0.12s ease;
+}
+#email-lib-modal.email-lib-sidebar .email-lib-sidebar-resizer:hover::before,
+#email-lib-modal.email-lib-sidebar .email-lib-sidebar-resizer.active::before,
+#email-lib-modal.email-lib-sidebar .email-lib-sidebar-resizer:focus-visible::before {
+  width: 3px;
+  opacity: 1;
+  color: var(--accent, var(--red));
+}
+#email-lib-modal.email-lib-sidebar .email-lib-sidebar-resizer:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, var(--red)) 35%, transparent);
+}
+body.email-lib-sidebar-resizing,
+body.email-lib-sidebar-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }

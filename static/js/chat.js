@@ -19,7 +19,7 @@ import presetsModule from './presets.js?v=20260908personaname1';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import searchModule from './search.js';
 import documentModule from './document.js?v=20261201emailbackright1';
-import * as emailInbox from './emailInbox.js?v=20261130emailsidebarup2';
+import * as emailInbox from './emailInbox.js?v=20261202sidebartagshort1';
 import codeRunnerModule from './codeRunner.js?v=20260831richtexttools91';
 import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261130wsdefault1';
 import createResearchSynapse from './researchSynapse.js?v=20260910roundlabels2';
@@ -5724,7 +5724,7 @@ import { invalidateSettings } from './appConfig.js';
 
               } else if (json.type === 'email_open') {
                 if (_isBg) continue;
-                import('./emailLibrary.js?v=20261130emailsidebarup2').then(mod =>
+                import('./emailLibrary.js?v=20261202sidebartagshort1').then(mod =>
                   mod.openEmailFromTool(json, () => sessionModule.getCurrentSessionId() === streamSessionId)
                 ).catch(err => uiModule.showToast(`Could not open email: ${err.message}`));
 

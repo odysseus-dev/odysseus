@@ -12,7 +12,7 @@ import { withClipboardTextarea } from '../shared/platform/clipboard.js';
 import { escapeHtmlText } from '../shared/domain/html.js';
 import { formatRecentAge } from '../shared/domain/relativeTime.js';
 import { styledConfirm, showToast, emptyStateIcon } from '../ui.js?v=20261121spacefix1';
-import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261130emailsidebarup2';
+import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261202sidebartagshort1';
 import settingsModule from '../settings.js?v=20261128adblock1';
 import * as Modals from '../modalManager.js';
 import { makeWindowDraggable } from '../windowDrag.js';
@@ -23,8 +23,8 @@ import {
   _formatRecipients,
   _senderColor,
   _sanitizeHtml,
-} from './utils.js?v=20261130emailsidebarup2';
-import { state } from './state.js?v=20261130emailsidebarup2';
+} from './utils.js?v=20261202sidebartagshort1';
+import { state } from './state.js?v=20261202sidebartagshort1';
 import { getSettings } from '../appConfig.js';
 import { clampWindowLeft, collapseSidebarToRail, leftNavRight, safeInsetPx } from '../modalSnap.js';
 import { emailApiUrl } from '../emailShared.js';
@@ -34,21 +34,21 @@ import {
   bindExpandedCardDismiss,
   unbindExpandedCardDismiss,
 } from '../escMenuStack.js';
-import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js?v=20261130emailsidebarup2';
+import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js?v=20261202sidebartagshort1';
 import {
   _buildAttsHtmlFor,
   _loadDeferredAttachmentsIntoReader,
   _wireEmailAttachmentWrap,
-} from './attachments.js?v=20261130emailsidebarup2';
-import { _safeRenderEmailBody, _wireEmailInlineImages } from './bodyRender.js?v=20261130emailsidebarup2';
+} from './attachments.js?v=20261202sidebartagshort1';
+import { _safeRenderEmailBody, _wireEmailInlineImages } from './bodyRender.js?v=20261202sidebartagshort1';
 import {
   _bulkAction,
   _showBulkActionsMenu,
   _showCardMenu,
   _showReaderMoreMenu,
   _updateBulkBar,
-} from './menus.js?v=20261130emailsidebarup2';
-import { _emailBodyTextForTranslate, _openEmailAsTab, _summarizeEmail } from './reader.js?v=20261130emailsidebarup2';
+} from './menus.js?v=20261202sidebartagshort1';
+import { _emailBodyTextForTranslate, _openEmailAsTab, _summarizeEmail } from './reader.js?v=20261202sidebartagshort1';
 import {
   _EMAIL_SETTINGS_ICON,
   _bindEmailSettingsPageControls,
@@ -299,11 +299,13 @@ function _emailTagPillHtml(tag, em) {
   const eventUid = normalized === 'calendar' && Array.isArray(em?.calendar_event_uids)
     ? String(em.calendar_event_uids[0] || '').trim()
     : '';
+  const shortLabel = _esc(String(normalized).charAt(0).toUpperCase());
+  const fullLabel = `<span class="email-tag-full">${_esc(normalized)}</span><span class="email-tag-short">${shortLabel}</span>`;
   if (normalized === 'calendar') {
     if (!eventUid) return '';
-    return `<button type="button" class="email-tag email-tag-${_esc(normalized)} email-tag-clickable" data-calendar-event-uid="${_esc(eventUid)}" title="Open calendar event">${_esc(normalized)}</button>`;
+    return `<button type="button" class="email-tag email-tag-${_esc(normalized)} email-tag-clickable" data-calendar-event-uid="${_esc(eventUid)}" title="calendar — open calendar event">${fullLabel}</button>`;
   }
-  return `<button type="button" class="email-tag email-tag-${_esc(normalized)} email-tag-clickable" data-email-filter-tag="${_esc(normalized)}" title="Show ${_esc(normalized)} emails">${_esc(normalized)}</button>`;
+  return `<button type="button" class="email-tag email-tag-${_esc(normalized)} email-tag-clickable" data-email-filter-tag="${_esc(normalized)}" title="${_esc(normalized)} — show matching emails">${fullLabel}</button>`;
 }
 
 function _emailTagGroupHtml(tags, em) {
@@ -2962,6 +2964,27 @@ function _emailSidebarViewPref() {
   } catch { return false; }
 }
 
+const _EMAIL_SIDEBAR_WIDTH_KEY = 'odysseus.email.sidebarWidth';
+
+function _readEmailSidebarWidth() {
+  try {
+    const value = parseInt(localStorage.getItem(_EMAIL_SIDEBAR_WIDTH_KEY) || '', 10);
+    return Number.isFinite(value) ? Math.max(180, Math.min(900, value)) : 0;
+  } catch { return 0; }
+}
+
+function _applyEmailSidebarWidth(modal) {
+  const width = _readEmailSidebarWidth();
+  if (modal && width) modal.style.setProperty('--email-sidebar-width', `${width}px`);
+}
+
+function _storeEmailSidebarWidth(modal) {
+  const width = parseInt(modal?.style.getPropertyValue('--email-sidebar-width') || '', 10);
+  if (Number.isFinite(width) && width > 0) {
+    try { localStorage.setItem(_EMAIL_SIDEBAR_WIDTH_KEY, String(width)); } catch {}
+  }
+}
+
 function _setEmailSidebarViewPref(enabled) {
   try { localStorage.setItem(_EMAIL_SIDEBAR_VIEW_KEY, enabled ? '1' : '0'); } catch {}
 }
@@ -3129,6 +3152,7 @@ function _moveEmailInlineReaderToSidebar(modal) {
 
 function _applyEmailSidebarView(modal, enabled) {
   if (!modal) return;
+  _applyEmailSidebarWidth(modal);
   const active = !!enabled
     && window.innerWidth >= _EMAIL_SIDEBAR_MIN_WIDTH
     && !state._libSidebarAutoSuppressed;
@@ -3147,6 +3171,8 @@ function _applyEmailSidebarView(modal, enabled) {
   } else if (pane) {
     pane.hidden = !active;
   }
+  const resizer = modal.querySelector('#email-lib-sidebar-resizer');
+  if (resizer) resizer.hidden = !active;
   if (active) _ensureEmailSidebarSelection();
   _updateEmailSidebarToggle(modal, active);
 }
@@ -3439,6 +3465,7 @@ export function openEmailLibrary(opts = {}) {
             <button class="memory-toolbar-btn" id="email-lib-bulk-cancel" title="Cancel (Esc)" style="margin-left:4px;padding:3px 6px;position:relative;top:-2px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
           </div>
           <div id="email-lib-grid" class="doclib-grid"></div>
+          <div id="email-lib-sidebar-resizer" class="email-lib-sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize email list" tabindex="0" hidden></div>
           <div id="email-lib-sidebar-reader" class="email-lib-sidebar-reader" hidden>
             <div class="email-lib-sidebar-empty">Select an email to read</div>
           </div>
@@ -3572,6 +3599,65 @@ export function openEmailLibrary(opts = {}) {
     closeEmailLibrary();
   });
   document.getElementById('email-settings-header-back')?.addEventListener('click', _handleEmailSettingsHeaderBack);
+  {
+    const resizer = modal.querySelector('#email-lib-sidebar-resizer');
+    if (resizer && !resizer.dataset.bound) {
+      resizer.dataset.bound = '1';
+      let drag = null;
+      const onMove = (ev) => {
+        if (!drag) return;
+        const max = Math.max(220, drag.cardWidth - 260);
+        const next = Math.max(180, Math.min(max, drag.startWidth + ev.clientX - drag.startX));
+        modal.style.setProperty('--email-sidebar-width', `${Math.round(next)}px`);
+      };
+      const stop = (ev) => {
+        if (!drag) return;
+        drag = null;
+        resizer.classList.remove('active');
+        modal.classList.remove('email-lib-sidebar-resizing');
+        document.removeEventListener('pointermove', onMove);
+        document.removeEventListener('pointerup', stop);
+        document.removeEventListener('pointercancel', stop);
+        try { resizer.releasePointerCapture?.(ev.pointerId); } catch {}
+        _storeEmailSidebarWidth(modal);
+      };
+      resizer.addEventListener('pointerdown', (ev) => {
+        if (!_isEmailSidebarView(modal)) return;
+        const grid = modal.querySelector('.admin-card');
+        const list = modal.querySelector('#email-lib-grid');
+        if (!grid || !list) return;
+        ev.preventDefault();
+        drag = {
+          cardWidth: grid.getBoundingClientRect().width,
+          startWidth: list.getBoundingClientRect().width,
+          startX: ev.clientX,
+        };
+        resizer.classList.add('active');
+        modal.classList.add('email-lib-sidebar-resizing');
+        try { resizer.setPointerCapture?.(ev.pointerId); } catch {}
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', stop);
+        document.addEventListener('pointercancel', stop);
+      });
+      const nudge = (delta) => {
+        const list = modal.querySelector('#email-lib-grid');
+        const grid = modal.querySelector('.admin-card');
+        if (!list || !grid) return;
+        const current = parseInt(modal.style.getPropertyValue('--email-sidebar-width'), 10)
+          || list.getBoundingClientRect().width;
+        const max = Math.max(220, grid.getBoundingClientRect().width - 260);
+        const next = Math.max(180, Math.min(max, current + delta));
+        modal.style.setProperty('--email-sidebar-width', `${Math.round(next)}px`);
+        _storeEmailSidebarWidth(modal);
+      };
+      resizer.addEventListener('keydown', (ev) => {
+        if (!_isEmailSidebarView(modal)) return;
+        if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+        ev.preventDefault();
+        nudge(ev.key === 'ArrowLeft' ? -16 : 16);
+      });
+    }
+  }
   document.getElementById('email-lib-sidebar-toggle')?.addEventListener('click', (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
@@ -6785,11 +6871,15 @@ function _createCard(em) {
   const tags = state._libShowTags ? _visibleEmailTagsForRender(em) : [];
   if (state._libShowTags && (tags.length || em.is_spam_verdict)) {
     const tagWrap = document.createElement('span');
-    tagWrap.className = 'email-tags email-card-tags' + (tags.length > 2 ? ' email-tags-collapsed' : '');
+    const spamTag = !!em.is_spam_verdict;
+    const tagCount = tags.length + (spamTag ? 1 : 0);
+    tagWrap.className = 'email-tags email-card-tags'
+      + (tagCount > 1 ? ' email-tags-multi' : '')
+      + (tags.length > 2 ? ' email-tags-collapsed' : '');
     tagWrap.innerHTML = _emailTagGroupHtml(tags, em);
-    if (em.is_spam_verdict) {
+    if (spamTag) {
       const senderRaw = String(em.from_address || em.from || '').trim();
-      tagWrap.insertAdjacentHTML('beforeend', `<span class="email-tag email-tag-spam email-tag-clickable" data-email-hide-sender="${_esc(senderRaw)}" title="Hide mail from this sender">spam</span>`);
+      tagWrap.insertAdjacentHTML('beforeend', `<span class="email-tag email-tag-spam email-tag-clickable" data-email-hide-sender="${_esc(senderRaw)}" title="spam — hide mail from this sender"><span class="email-tag-full">spam</span><span class="email-tag-short">S</span></span>`);
     }
     let moreBtn = tagWrap.querySelector('[data-email-tags-more]');
     if (moreBtn) {

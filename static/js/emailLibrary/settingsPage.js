@@ -13,9 +13,9 @@
 import spinnerModule from '../spinner.js';
 import { emailApiUrl } from '../emailShared.js';
 import { showToast } from '../ui.js?v=20261121spacefix1';
-import { state } from './state.js?v=20261130emailsidebarup2';
-import { _esc } from './utils.js?v=20261130emailsidebarup2';
-import { _wireEmailInlineImages } from './bodyRender.js?v=20261130emailsidebarup2';
+import { state } from './state.js?v=20261202sidebartagshort1';
+import { _esc } from './utils.js?v=20261202sidebartagshort1';
+import { _wireEmailInlineImages } from './bodyRender.js?v=20261202sidebartagshort1';
 import {
   _loadAccounts,
   _loadEmails,
@@ -28,8 +28,8 @@ import {
   _renderAccountsStrip,
   _renderGrid,
   _resetEmailListForFreshLoad,
-} from './index.js?v=20261130emailsidebarup2';
-import { _openUnsubscribeReviewModal } from './unsubscribe.js?v=20261130emailsidebarup2';
+} from './index.js?v=20261202sidebartagshort1';
+import { _openUnsubscribeReviewModal } from './unsubscribe.js?v=20261202sidebartagshort1';
 
 const API_BASE = window.location.origin;
 

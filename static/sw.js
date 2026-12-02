@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1282-previewfollowups1';
+const CACHE_NAME = 'odysseus-v1283-sidebartagshort1';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -55,7 +55,7 @@ const PRECACHE = [
   '/static/css/11-tasks.css?v=20261128tasksgallery15',
   '/static/css/12-gallery.css?v=20261104searchcardui1',
   '/static/css/13-image-editor.css?v=20261130fillswatch1',
-  '/static/css/14-email.css?v=20261130emailsidebarup2',
+  '/static/css/14-email.css?v=20261202sidebartagshort1',
   '/static/css/15-notes.css?v=20261124notesmobiledit1',
   '/static/css/16-calendar.css?v=20261104searchcardui1',
   '/static/css/17-research.css?v=20261104searchcardui1',
@@ -226,8 +226,8 @@ const PRECACHE = [
   '/static/js/init.js?v=20260829chatstyle12',
   '/static/js/slashCommands.js?v=20261130wsdefault1',
   '/static/js/research/jobs.js?v=20260910researcherrorpersist1',
-  '/static/js/emailInbox.js?v=20261130emailsidebarup2',
-  '/static/js/emailLibrary/index.js',
+  '/static/js/emailInbox.js?v=20261202sidebartagshort1',
+  '/static/js/emailLibrary/index.js?v=20261202sidebartagshort1',
   '/static/js/emailLibrary/aiReply.js',
   '/static/js/emailLibrary/attachments.js',
   '/static/js/emailLibrary/bodyRender.js',

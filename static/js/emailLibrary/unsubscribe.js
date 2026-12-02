@@ -13,9 +13,9 @@
 import spinnerModule from '../spinner.js';
 import { emailApiUrl } from '../emailShared.js';
 import { showToast, styledConfirm } from '../ui.js?v=20261121spacefix1';
-import { state } from './state.js?v=20261130emailsidebarup2';
-import { _esc } from './utils.js?v=20261130emailsidebarup2';
-import { _libCacheWriteBack, _renderGrid, isOpen, refreshEmailLibrary } from './index.js?v=20261130emailsidebarup2';
+import { state } from './state.js?v=20261202sidebartagshort1';
+import { _esc } from './utils.js?v=20261202sidebartagshort1';
+import { _libCacheWriteBack, _renderGrid, isOpen, refreshEmailLibrary } from './index.js?v=20261202sidebartagshort1';
 
 function _unsubscribeMethodLabel(method) {
   if (!method) return 'No unsubscribe method';

@@ -20,8 +20,8 @@ import {
   _harvestAttribution,
   _isBloatedSig,
   _looksLikeSignature,
-} from './signatureFold.js?v=20261130emailsidebarup2';
-import { state } from './state.js?v=20261130emailsidebarup2';
+} from './signatureFold.js?v=20261202sidebartagshort1';
+import { state } from './state.js?v=20261202sidebartagshort1';
 import {
   _SIG_BLOAT_MIN_CHARS,
   _TALON_ORIG_RE,
@@ -34,7 +34,7 @@ import {
   _parseTurnMeta,
   _sanitizeHtml,
   _senderColor,
-} from './utils.js?v=20261130emailsidebarup2';
+} from './utils.js?v=20261202sidebartagshort1';
 
 const API_BASE = window.location.origin;
 
