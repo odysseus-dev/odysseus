@@ -15,6 +15,7 @@ TOPBAR = ROOT / "static/js/editor/build/topbar.js"
 VIEW_WIRE = ROOT / "static/js/editor/wire-view-menu.js"
 EXTRA_WIRE = ROOT / "static/js/editor/wire-extra-menus.js"
 GALLERY = ROOT / "static/js/galleryEditor.js"
+CONTROL_COMMANDS = ROOT / "static/js/editor/control-commands.js"
 
 
 def _read(path):
@@ -111,11 +112,12 @@ def test_window_menu_wiring_targets_existing_surfaces():
 
 def test_gallery_editor_mounts_and_exposes_control_ops():
     src = _read(GALLERY)
+    control_commands = _read(CONTROL_COMMANDS)
     assert "import * as panelVisibility from './editor/panel-visibility.js';" in src
     assert "panelVisibility.apply();" in src
     assert "window.gePanelVisibility = panelVisibility;" in src
     for op in ["panels.list", "panels.setVisible", "panels.toggle",
                "panels.showAll", "panels.hideAll", "panels.reset"]:
-        assert f"'{op}':" in src, op
-    assert "panelVisibility.setVisible(p.id, p.visible !== false)" in src
-    assert "panelVisibility.toggle(p.id)" in src
+        assert f"'{op}':" in control_commands, op
+    assert "panelVisibility.setVisible(p.id, p.visible !== false)" in control_commands
+    assert "panelVisibility.toggle(p.id)" in control_commands

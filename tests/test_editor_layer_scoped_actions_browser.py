@@ -141,10 +141,16 @@ def test_inner_shadow_clips_inside_and_reverses_direction(page):
 
 def test_cut_placed_image_rasterizes_once_without_confirmation(page):
     page.route('http://editor.test/api/**', lambda route: route.fulfill(json={}))
+    # Import in one evaluate, act in a second, synchronous one: a GC right after
+    # an async evaluate settles can drop its result ("Resulting promise was
+    # garbage collected"), and opening the editor makes one likely.
     page.evaluate("""async () => {
       document.body.innerHTML='<div id="toast"></div><div id="gallery-editor-container"></div>';
-      const editor=await import('/static/js/galleryEditor.js');
-      const {state}=await import('/static/js/editor/state.js');
+      window.__editor=await import('/static/js/galleryEditor.js');
+      window.__editorState=(await import('/static/js/editor/state.js')).state;
+    }""")
+    page.evaluate("""() => {
+      const editor=window.__editor,state=window.__editorState;
       editor.openEditor(null,null,{w:32,h:32},'Cut test');
       const layer=state.layers.at(-1);
       layer.ctx.fillStyle='red';layer.ctx.fillRect(0,0,32,32);
@@ -329,14 +335,14 @@ def test_quick_edit_planner_uses_background_tool(prompt):
 
 
 def test_quick_edit_background_removal_precedes_creative_routing():
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
+    source = (ROOT / 'static/js/editor/quick-edit/quick-edit.js').read_text()
     local = source.split('const _executeQuickEditLocal = async (prompt) => {', 1)[1]
     assert local.index('if (_looksBackgroundRemoval(p))') < local.index('if (_looksRecolor(p))')
 
 
 @pytest.mark.parametrize('run', [False, True])
 def test_background_tool_suggestion_prepares_command_and_enter_submits(page, run):
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
+    source = (ROOT / 'static/js/editor/quick-edit/quick-edit.js').read_text()
     picker = 'const pickSuggestion = ' + source.split('const pickSuggestion = ', 1)[1].split("  wrap.addEventListener('pointerdown'", 1)[0]
     assert "runPrompt: id === 'rembg' ? 'remove background' : null" in source
     result = page.evaluate("""({picker, run}) => {
@@ -384,7 +390,7 @@ def test_retouch_invalidates_adjustment_preview_and_stops_before_undo(page, tool
 
 
 def test_undo_finishes_active_stroke_before_restoring_history():
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
+    source = (ROOT / 'static/js/editor/history.js').read_text()
     undo = source.split('function undo() {', 1)[1].split('function redo()', 1)[0]
     assert undo.index('if (state.drawing) _strokeTool.tryEnd();') < undo.index('state.undoStack.pop()')
 
@@ -663,7 +669,7 @@ def test_generation_provider_error_is_not_retried_and_next_request_can_succeed(p
 
 
 def test_late_progress_response_cannot_restore_working_after_completion(page):
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
+    source = (ROOT / 'static/js/editor/quick-edit/quick-edit.js').read_text()
     functions = source.split('function _startAiProgress(requestId) {',1)[1].split('function _setAiCommandStatus(',1)[0]
     functions = 'function _startAiProgress(requestId) {' + functions
     result = page.evaluate("""async functions => {
@@ -684,7 +690,7 @@ def test_late_progress_response_cannot_restore_working_after_completion(page):
 
 @pytest.mark.parametrize('success', [True,False])
 def test_quick_edit_queue_clears_working_on_completion(page, success):
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
+    source = (ROOT / 'static/js/editor/quick-edit/quick-edit.js').read_text()
     pump = 'const pumpQuickEdit = ' + source.split('const pumpQuickEdit = ',1)[1].split('  const enqueueQuickEditJob',1)[0]
     result = page.evaluate("""async ({pump,success}) => {
       const {finishQuickEditJob} = await import('/static/js/editor/quick-edit-job.js');
@@ -707,9 +713,9 @@ def test_quick_edit_queue_clears_working_on_completion(page, success):
 @pytest.mark.parametrize('instruction', [False,True])
 @pytest.mark.parametrize('matching_ratio', [False,True])
 def test_generated_layer_can_keep_pixels_outside_document_bounds(page, bridge, instruction, matching_ratio):
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
-    placement = 'const _placeResultLayer = ' + source.split('const _placeResultLayer = ',1)[1].split('  const _generateImage',1)[0]
-    bridge_line = next(line for line in source.splitlines() if "'layers.placeImage':" in line)
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text()
+    placement = 'const _placeResultLayer = ' + control_commands.split('const _placeResultLayer = ',1)[1].split('  const _generateImage',1)[0]
+    bridge_line = next(line for line in control_commands.splitlines() if "'layers.placeImage':" in line)
     result = page.evaluate("""async ({placement,bridgeLine,bridge,instruction,matchingRatio}) => {
       const {imageResultGeometry} = await import('/static/js/editor/image-result-geometry.js');
       const state = {imgWidth:matchingRatio ? 1280 : 40,imgHeight:matchingRatio ? 720 : 40,layers:[],layerOffsets:new Map()};
@@ -739,8 +745,8 @@ def test_generated_layer_can_keep_pixels_outside_document_bounds(page, bridge, i
 
 
 def test_whole_image_edit_does_not_clip_native_result_to_select_all(page):
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
-    operation = 'const _aiInpaintSelection = ' + source.split('const _aiInpaintSelection = ',1)[1].split('  // Replace the background/scene',1)[0]
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text()
+    operation = 'const _aiInpaintSelection = ' + control_commands.split('const _aiInpaintSelection = ',1)[1].split('  // Replace the background/scene',1)[0]
     result = page.evaluate("""async operation => {
       const mask = document.createElement('canvas'); mask.width=40;mask.height=40;
       const canvas = document.createElement('canvas'); canvas.width=80;canvas.height=20;
@@ -909,7 +915,7 @@ def test_new_project_create_initializes_canvas(page, fail_once):
 
 
 def test_undo_clears_rembg_live_layer_and_edge_tuner_cannot_corrupt(page):
-    source = (ROOT / 'static/js/galleryEditor.js').read_text()
+    source = (ROOT / 'static/js/editor/history.js').read_text()
     restore_fn = source.split('function _restoreState(snap) {', 1)[1].split('function undo() {', 1)[0]
     assert 'state.rembgLiveLayer = null;' in restore_fn
     assert 'state.rembgLiveSnap = null;' in restore_fn

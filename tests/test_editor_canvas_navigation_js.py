@@ -95,6 +95,7 @@ def test_hand_navigation_is_wired_to_toolbar_keyboard_and_offline_graph():
     keyboard = (ROOT / "static/js/editor/keyboard-shortcuts.js").read_text(encoding="utf-8")
     events = (ROOT / "static/js/editor/canvas-events.js").read_text(encoding="utf-8")
     editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    wire_toolbar = (ROOT / "static/js/editor/wire-toolbar.js").read_text(encoding="utf-8")
     service_worker = (ROOT / "static/sw.js").read_text(encoding="utf-8")
 
     assert "hand: { label: 'Hand'" in toolbar
@@ -107,5 +108,6 @@ def test_hand_navigation_is_wired_to_toolbar_keyboard_and_offline_graph():
     assert "transformPointerId = e.pointerId" in events
     assert "canvasArea.setPointerCapture(transformPointerId)" in events
     assert "continueDraw(e)" in events
-    assert "canvasNavigation?.updateCursor()" in editor
+    assert "getCanvasNavigation()?.updateCursor()" in wire_toolbar
+    assert "getCanvasNavigation: () => canvasNavigation," in editor
     assert "/static/js/editor/canvas-navigation.js" in service_worker
