@@ -63,16 +63,33 @@ def route(surface="compact", is_api=True, router=False):
             "is_api_model": is_api, "ody_qwen_finetune_model": False}
 
 
-def schema_function(force_answer=False, keep_artifacts=False, guide_only=False):
+def schema_function(force_answer=False, keep_artifacts=False, guide_only=False, active_document=None):
+    tool_names = ["manage_calendar", "bash"]
+    if active_document is not None:
+        tool_names += ["edit_document", "update_document", "suggest_document"]
+    tool_schemas = [
+        {"type": "function", "function": {"name": name}}
+        for name in tool_names
+    ]
+    document_tools = {"edit_document", "update_document", "suggest_document"}
+
+    def missing_document_tools(schemas, **_):
+        present = {
+            schema.get("function", {}).get("name")
+            for schema in (schemas or ())
+        }
+        return [
+            schema for schema in tool_schemas
+            if schema["function"]["name"] in document_tools
+            and schema["function"]["name"] not in present
+        ]
+
     namespace = {
-        "FUNCTION_TOOL_SCHEMAS": [
-            {"type": "function", "function": {"name": name}}
-            for name in ("manage_calendar", "bash")
-        ],
+        "FUNCTION_TOOL_SCHEMAS": tool_schemas,
         "normalized_external_tool_schemas": [], "disabled_tools": set(),
         "_pure_web_turn": False, "_native_artifact_runtime": False,
         "_drop_legacy_email_alias_schemas_when_mcp_available": lambda schemas: schemas,
-        "_filter_route_tool_schemas": lambda schemas: schemas,
+        "_filter_route_tool_schemas": lambda schemas, *a, **kw: schemas,
         "turn_contract": contract("calendar"), "guide_only": guide_only,
         "_force_answer": force_answer, "_artifact_recovery_enabled": False,
         "_artifact_creation_requested": False, "_artifact_finish_nudge_sent": False,
@@ -87,6 +104,9 @@ def schema_function(force_answer=False, keep_artifacts=False, guide_only=False):
         "_retrieval_query": "", "_last_user": "", "workspace": None,
         "client_runtime_context": None,
         "_apply_tool_surface_to_schemas": lambda schemas, surface: schemas,
+        "active_document": active_document,
+        "tool_policy": None,
+        "_missing_active_document_edit_schemas": missing_document_tools,
     }
     return load_function("_tool_schemas_for_route", namespace)
 
@@ -95,6 +115,37 @@ def test_synthesis_preserves_existing_artifact_exception():
     assert schema_function(force_answer=True)(route()) == []
     assert schema_function(force_answer=True, keep_artifacts=True)(route())
     assert schema_function(guide_only=True)(route()) == []
+
+
+def test_open_document_keeps_edit_tools_in_forced_final_round():
+    fn = schema_function(force_answer=True, active_document=object())
+    names = [schema["function"]["name"] for schema in fn(route())]
+    assert names == ["edit_document", "update_document", "suggest_document"]
+
+
+def test_open_document_edit_tools_respect_explicit_disable():
+    namespace = {
+        "active_document": object(),
+        "disabled_tools": {"edit_document"},
+        "tool_policy": None,
+        "FUNCTION_TOOL_SCHEMAS": [
+            {"type": "function", "function": {"name": name}}
+            for name in ("edit_document", "update_document", "suggest_document")
+        ],
+        "_ACTIVE_DOCUMENT_EDIT_TOOL_NAMES": {
+            "edit_document", "update_document", "suggest_document",
+        },
+        "_schema_tool_name": lambda schema: schema["function"]["name"],
+    }
+    helper = load_function("_missing_active_document_edit_schemas", namespace)
+    helper.__globals__.update(namespace)
+    names = [schema["function"]["name"] for schema in helper(
+        [],
+        active_document=namespace["active_document"],
+        disabled_tools=namespace["disabled_tools"],
+        tool_policy=None,
+    )]
+    assert names == ["update_document", "suggest_document"]
 
 
 def test_early_shortcuts_are_guarded_in_the_loop():

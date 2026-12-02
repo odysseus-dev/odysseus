@@ -1,0 +1,682 @@
+"""Monthly inbox organization: category mapping, lazy folders, and tag moves."""
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime
+from email.message import EmailMessage
+from pathlib import Path
+
+import pytest
+
+
+def _message(*, subject, date="Mon, 03 Nov 2026 10:00:00 +0000", **headers):
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = "Sender <sender@example.com>"
+    msg["To"] = "alice@example.com"
+    msg["Date"] = date
+    msg["Message-ID"] = headers.pop("message_id", f"<{abs(hash(subject))}@example.com>")
+    for key, value in headers.items():
+        msg[key.replace("_", "-")] = value
+    return msg.as_bytes()
+
+
+class FakeImap:
+    def __init__(self, messages, folders=None):
+        self.messages = dict(messages)
+        self.folders = list(folders or ["INBOX", "Junk", "Archive"])
+        self.created = []
+        self.moved = []
+        self.deleted = []
+        self.commands = []
+
+    def select(self, mailbox, readonly=False):
+        self.commands.append(("SELECT", mailbox, readonly))
+        return "OK", [b"1"]
+
+    def list(self):
+        return "OK", [b'(\\HasNoChildren) "/" "' + f.encode() + b'"' for f in self.folders]
+
+    def create(self, name):
+        self.created.append(name)
+        clean = str(name).strip('"')
+        if clean not in self.folders:
+            self.folders.append(clean)
+        return "OK", [b"CREATE completed"]
+
+    def delete(self, name):
+        clean = str(name).strip('"')
+        self.deleted.append(clean)
+        if clean in self.folders:
+            self.folders.remove(clean)
+        return "OK", [b"DELETE completed"]
+
+    def expunge(self):
+        return "OK", [b"1"]
+
+    def uid(self, command, uid, *args):
+        self.commands.append((command, uid, *args))
+        uid_text = uid.decode() if isinstance(uid, bytes) else str(uid)
+        if command == "SEARCH":
+            if args and str(args[-1]).startswith("UID "):
+                return "OK", [uid_text.encode()]
+            return "OK", [b" ".join(
+                (u.encode() if isinstance(u, str) else u) for u in sorted(self.messages)
+            )]
+        if command == "FETCH":
+            query = str(args[0]) if args else ""
+            if "BODY.PEEK[HEADER]" in query:
+                parts = []
+                for idx, one_uid in enumerate(uid_text.split(","), start=1):
+                    raw = self.messages.get(one_uid, b"")
+                    parts.append((
+                        b"%d (UID %s BODY[HEADER] {%d}" % (idx, one_uid.encode(), len(raw)),
+                        raw,
+                    ))
+                    parts.append(b")")
+                return "OK", parts
+            return "OK", [(b"1 (UID %s)" % uid_text.encode(), b"")]
+        if command == "MOVE":
+            self.moved.append((uid_text, args[0]))
+            for one_uid in uid_text.split(","):
+                self.messages.pop(one_uid, None)
+            return "OK", [b"Moved"]
+        return "OK", []
+
+
+def _setup_db(monkeypatch, tmp_path):
+    import routes.email_helpers as email_helpers
+    import routes.email_routes as email_routes
+
+    db_path = tmp_path / "email.db"
+    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
+    monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
+    email_helpers._init_scheduled_db()
+    return email_routes, db_path
+
+
+def _insert_tag(db_path, *, uid, message_id, tags, folder="INBOX", spam=0):
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO email_tags "
+            "(message_id, owner, account_id, uid, folder, subject, sender, tags, "
+            " spam_verdict, spam_reason, moved_to, model_used, created_at) "
+            "VALUES (?, 'alice', 'acct-a', ?, ?, 'Subject', 'Sender', ?, ?, '', '', '', 'now')",
+            (message_id, uid, folder, json.dumps(tags), spam),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _insert_index_row(db_path, *, uid, message_id, subject,
+                       from_address="sender@example.com", folder="INBOX",
+                       owner="alice", account_key="acct-a"):
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO email_message_index "
+            "(owner, account_key, folder, uid, message_id, subject, from_name, "
+            " from_address, to_text, cc_text, date_iso, date_display, date_epoch, "
+            " size, flags, has_attachments, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'Sender', ?, 'alice@example.com', '', "
+            " '2026-11-03T10:00:00+00:00', 'Nov 3', 1793700000, 10, '', 0, 'now')",
+            (owner, account_key, folder, uid, message_id, subject, from_address),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _tag_rows(db_path):
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute(
+            "SELECT message_id, uid, folder, tags FROM email_tags ORDER BY message_id"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def _install_fake_imap(monkeypatch, email_routes, messages, folders=None):
+    conns = []
+
+    @contextmanager
+    def fake_imap(account_id=None, owner=""):
+        conn = FakeImap(messages, folders)
+        conns.append(conn)
+        yield conn
+
+    monkeypatch.setattr(email_routes, "_imap", fake_imap)
+    monkeypatch.setattr(email_routes, "_assert_owns_account", lambda *args, **kwargs: None)
+    monkeypatch.setattr(email_routes, "_email_tag_owner_aliases", lambda account_id, owner="": [owner or ""])
+    return conns
+
+
+def test_month_and_destination_mapping():
+    email_routes = __import__("routes.email_routes", fromlist=["email_routes"])
+    assert email_routes._email_organize_month("Mon, 03 Nov 2026 10:00:00 +0000") == "2026-11"
+    assert email_routes._email_organize_month("") == datetime.utcnow().strftime("%Y-%m")
+
+    newsletter = EmailMessage()
+    newsletter["Subject"] = "Weekly digest"
+    assert email_routes._email_organize_destination(
+        ["newsletter"], newsletter,
+    ) == ("Promotions", "tag newsletter")
+    assert email_routes._email_organize_destination(
+        ["urgent", "receipt"], newsletter,
+    ) == ("", "action tag")
+    assert email_routes._email_organize_destination(
+        [], newsletter, spam_verdict=True,
+    ) == ("Spam", "spam verdict")
+    assert email_routes._email_organize_folder_name("Bills", "2026-11") == "Bills/2026-11"
+
+
+def test_organize_files_categories_and_keeps_action_mail(monkeypatch, tmp_path):
+    email_routes, db_path = _setup_db(monkeypatch, tmp_path)
+    messages = {
+        "1": _message(
+            subject="Weekly sale", message_id="<m1@example.com>",
+            List_Unsubscribe="<mailto:unsubscribe@example.com>",
+        ),
+        "2": _message(subject="Your receipt for order 123", message_id="<m2@example.com>"),
+        "3": _message(subject="Action needed: sign the contract", message_id="<m3@example.com>"),
+        "4": _message(subject="Monthly bill", message_id="<m4@example.com>"),
+        "5": _message(subject="Flight itinerary", message_id="<m5@example.com>"),
+        "6": _message(subject="Random note", message_id="<m6@example.com>"),
+    }
+    for uid, subject in {
+        "1": "Weekly sale", "2": "Your receipt for order 123",
+        "3": "Action needed: sign the contract", "4": "Monthly bill",
+        "5": "Flight itinerary", "6": "Random note",
+    }.items():
+        _insert_index_row(
+            db_path, uid=uid, message_id=f"<m{uid}@example.com>", subject=subject,
+            from_address="unsubscribe@example.com" if uid == "1" else "sender@example.com",
+        )
+    _insert_tag(db_path, uid="3", message_id="<m3@example.com>", tags=["urgent"])
+    _insert_tag(db_path, uid="4", message_id="<m4@example.com>", tags=["bills"])
+    conns = _install_fake_imap(monkeypatch, email_routes, messages)
+
+    routes = email_routes.setup_email_routes().routes
+    endpoint = next(
+        route.endpoint for route in routes
+        if route.path == "/api/email/organize" and "POST" in route.methods
+    )
+    result = endpoint(folder="INBOX", account_id="acct-a", limit=10, max_scan=100, dry_run=0, owner="alice")
+
+    assert result["success"] is True
+    assert result["filed"] == 4
+    assert result["kept"] == 1
+    moved = {uid: dest.strip('"') for uid, dest in conns[0].moved}
+    assert moved["1"] == "Promotions/2026-11"
+    assert moved["2"] == "Receipts/2026-11"
+    assert moved["4"] == "Bills/2026-11"
+    assert moved["5"] == "Calendar/2026-11"
+    assert "3" not in moved
+    assert "6" not in moved
+    created = [name.strip('"') for name in conns[0].created]
+    assert "Promotions" in created
+    assert "Promotions/2026-11" in created
+    assert "Receipts/2026-11" in created
+
+    rows = {row[0]: row for row in _tag_rows(db_path)}
+    assert rows["<m3@example.com>"][2] == "INBOX"
+    assert rows["<m4@example.com>"][2] == "Bills/2026-11"
+    assert rows["<m4@example.com>"][1] == ""
+
+
+def test_organize_dry_run_does_not_move(monkeypatch, tmp_path):
+    email_routes, db_path = _setup_db(monkeypatch, tmp_path)
+    messages = {
+        "1": _message(subject="Your receipt for order 9", message_id="<m1@example.com>"),
+    }
+    _insert_index_row(
+        db_path, uid="1", message_id="<m1@example.com>",
+        subject="Your receipt for order 9",
+    )
+    conns = _install_fake_imap(monkeypatch, email_routes, messages)
+    routes = email_routes.setup_email_routes().routes
+    endpoint = next(
+        route.endpoint for route in routes
+        if route.path == "/api/email/organize" and "POST" in route.methods
+    )
+
+    result = endpoint(folder="INBOX", account_id="acct-a", limit=10, max_scan=100, dry_run=1, owner="alice")
+
+    assert result["success"] is True
+    assert result["filed"] == 1
+    assert conns == []
+    assert result["folders"] == {"Receipts/2026-11": 1}
+
+
+def test_email_library_exposes_organize_and_load_more_controls():
+    from tests.helpers.js_modules import email_library_source, js_function_source
+
+    source = email_library_source()
+    assert 'id="email-lib-organize-btn"' not in source
+    assert "/api/email/organize" in source
+    assert 'id="email-lib-load-more-btn"' in source
+    assert "offsetAtStart > 0" in js_function_source("_loadEmails", source)
+    assert "state._libLoadMoreExhausted" in js_function_source("_loadEmails", source)
+    assert "_syncLoadMore()" in js_function_source("_renderGrid", source)
+
+
+def test_organize_button_opens_preview_dialog():
+    from tests.helpers.js_modules import email_library_source
+
+    source = email_library_source()
+    assert "function _openOrganizeDialog()" in source
+    assert "email-organize-overlay" in source
+    assert "dry_run', '1'" in source or 'dry_run", "1"' in source or "dry_run: 1" in source
+    assert "document.addEventListener('click'" in source
+    assert "'#email-lib-organize-btn'" in source
+
+
+def test_organize_dialog_has_loading_whirlpool():
+    from tests.helpers.js_modules import email_library_source
+
+    source = email_library_source()
+    assert "function _mountOrganizeSpinner(host)" in source
+    assert "createWhirlpool(28)" in source
+    assert "email-organize-spinner" in source
+    assert "Scanning this folder" in source
+    assert "Moving messages into monthly folders" in source
+
+
+def test_folder_picker_renders_tree_with_children():
+    from tests.helpers.js_modules import email_library_source
+
+    source = email_library_source()
+    assert "function _folderTree(folders, delimiter = '/')" in source
+    assert "function _renderFolderTreeRows(" in source
+    assert "email-folder-tree-row" in source
+    assert "email-folder-toggle" in source
+    assert "_libFolderCollapsed" in source
+    assert "data-value=\"${esc(node.value)}\"" in source
+
+
+def test_undo_organize_moves_mail_back_and_deletes_empty_folders(monkeypatch, tmp_path):
+    email_routes, db_path = _setup_db(monkeypatch, tmp_path)
+    messages = {
+        "5": _message(subject="Weekly sale", message_id="<m5@example.com>"),
+    }
+    _insert_index_row(
+        db_path, uid="5", message_id="<m5@example.com>",
+        subject="Weekly sale", folder="INBOX",
+    )
+    _insert_tag(db_path, uid="", message_id="<m5@example.com>", tags=["newsletter"],
+                folder="Promotions/2026-11")
+    conns = _install_fake_imap(
+        monkeypatch, email_routes, messages,
+        folders=["INBOX", "Promotions", "Promotions/2026-11"],
+    )
+    routes = email_routes.setup_email_routes().routes
+    endpoint = next(
+        route.endpoint for route in routes
+        if route.path == "/api/email/organize/undo" and "POST" in route.methods
+    )
+
+    result = endpoint(account_id="acct-a", owner="alice")
+
+    assert result["success"] is True
+    assert result["moved"] == 1
+    assert dict(conns[0].moved)["5"].strip('"') == "INBOX"
+    assert "Promotions/2026-11" in conns[0].deleted
+    rows = _tag_rows(db_path)
+    assert rows[0][2] == "INBOX"
+
+
+def test_organize_dialog_exposes_undo():
+    from tests.helpers.js_modules import email_library_source
+
+    source = email_library_source()
+    assert "/api/email/organize/undo" in source
+    assert "function _bindOrganizeUndo(overlay)" in source
+    assert "data-organize-undo" in source
+
+
+def test_promotions_visible_tag_and_date_filter_control():
+    import routes.email_routes as email_routes
+    from tests.helpers.js_modules import email_library_source
+
+    assert email_routes._sanitize_visible_email_tags(
+        ["newsletter", "marketing", "promo", "bills"]
+    ) == ["promotions", "bills"]
+    source = email_library_source()
+    assert 'value="tag:promotions"' in source
+    assert 'data-email-exclude-tag="promotions"' in source
+    assert "Hide tags" in source
+    assert "_libExcludeTags" in source
+    assert "email-lib-category-header" not in source
+    assert "_renderCategoryHeader" not in source
+
+
+def test_date_headers_expose_select_all_checkbox_in_select_mode():
+    from tests.helpers.js_modules import email_library_source, js_function_source
+
+    source = email_library_source()
+    header = js_function_source("_createEmailDateHeader", source)
+    assert "email-date-select-cb" in header
+    assert "memory-select-cb" in header
+    assert "state._selectedUids.add(em.uid)" in header
+    assert "state._selectedUids.delete(em.uid)" in header
+    assert "_updateBulkBar();" in header
+    assert "email-date-section-label" in header
+    grid = js_function_source("_renderGrid", source)
+    assert "dateGroups.push" in grid
+    assert "_createEmailDateHeader(group.label, timelineBreak, group.emails)" in grid
+
+
+def test_date_header_click_toggles_whole_day():
+    from tests.helpers.js_modules import email_library_source, js_function_source
+
+    header = js_function_source("_createEmailDateHeader", email_library_source())
+    assert "el.addEventListener('click'" in header
+    assert "cb.checked = !cb.checked" in header
+    assert "email-date-selectable" in header
+
+
+def test_hide_tags_filter_control():
+    from tests.helpers.js_modules import email_library_source
+
+    source = email_library_source()
+    assert "data-email-exclude-tag=\"urgent\"" in source
+    assert "data-email-exclude-tag=\"promotions\"" in source
+    assert "excludedTags" in source
+    assert "state._libExcludeTags = [...next]" in source
+    assert "Hiding ${n} tag" in source
+
+def test_card_menu_has_move_to_spam():
+    from tests.helpers.js_modules import email_library_source, js_function_source
+
+    source = email_library_source()
+    card_menu = js_function_source("_showCardMenu", source)
+    assert "label: 'Move to Spam'" in card_menu
+    assert "function _askSpamTargets(em)" in source
+    assert "function _moveItemsToSpam(items, card = null)" in source
+    assert "_showEmailDeleteOverlay(card)" in source
+    assert "busy?.remove?.()" in source
+    assert "dest=Junk" in source
+    assert "Move all ${items.length} to Spam?" in source
+    assert "Failed to move email to Spam" in source
+
+
+def test_inline_image_setting_controls_auto_load_and_dismiss_is_local():
+    from tests.helpers.js_modules import email_library_source, js_function_source
+
+    source = email_library_source()
+    wire = js_function_source("_wireEmailInlineImages", source)
+    assert "manualPlaceholders = autoLoadInlineImages ? [] : visiblePlaceholders" in wire
+    assert "autoLoadInlineImages && (cid || src)" in wire
+    assert "_disableInlineImages()" not in wire
+    assert "Dismiss only clears this message" in wire
+    assert "Show Inline Images" in source
+    assert "cfg.viewInlineImages !== false ? 'checked'" in source
+    assert "const enabled = !!ev.target.checked" in source
+
+
+def test_email_search_tool_rows_expose_result_links():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    renderer = (root / "static/js/chatRenderer.js").read_text(encoding="utf-8")
+    chat = (root / "static/js/chat.js").read_text(encoding="utf-8")
+    for source in (renderer, chat):
+        assert "function _emailSearchResults(args = {}, data = null)" in source
+        assert "agent-thread-email-results" in source
+        assert "UID ${uiModule.esc(result.uid)}" in source
+    assert "function _toolHasEmailResults(tool, command, data = null)" in renderer
+    assert "_emailAutoOpen" in chat
+    assert "browser-preview-node" in renderer
+    css = (root / "static/css/03-agent-chat.css").read_text(encoding="utf-8")
+    assert ".agent-thread-email-results" in css
+
+
+def test_assistant_email_reference_text_is_linkified():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    renderer = (root / "static/js/chatRenderer.js").read_text(encoding="utf-8")
+    chat = (root / "static/js/chat.js").read_text(encoding="utf-8")
+    assert "function _linkifyEmailReferencesInHtml(html)" in renderer
+    assert "export function linkifyEmailReferences(html)" in renderer
+    assert "email-inline-link" in renderer
+    assert "linkifyEmailReferences(markdownModule" in chat
+
+
+def test_done_action_is_single_request_and_optimistic_state_survives_refresh():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    routes = (root / "routes/email/email_routes.py").read_text(encoding="utf-8")
+    index = (root / "static/js/emailLibrary/index.js").read_text(encoding="utf-8")
+    menus = (root / "static/js/emailLibrary/menus.js").read_text(encoding="utf-8")
+    assert '"(\\\\Answered \\\\Seen)"' in routes
+    assert "function _rememberEmailOptimisticDone" in index
+    assert "function _applyEmailOptimisticDone" in index
+    assert "_applyEmailOptimisticDone(filtered)" in index
+    assert "doneCheck.dataset.busy" in index
+    assert "email-done-check-icon" in index
+    assert "email-tag-done" in index
+    assert "_requireSuccessfulEmailMutation(res" in index
+    assert "async function _applyEmailDoneAction" in menus
+    from tests.helpers.js_modules import js_function_source
+    assert "/api/email/mark-read/" not in js_function_source("_applyEmailDoneAction", menus)
+
+
+def test_other_email_mutations_check_server_and_cache():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    menus = (root / "static/js/emailLibrary/menus.js").read_text(encoding="utf-8")
+    index = (root / "static/js/emailLibrary/index.js").read_text(encoding="utf-8")
+    for name in ("_applyEmailReadAction", "_applyEmailFlagAction", "_applyArchiveAction"):
+        assert f"async function {name}" in menus
+    assert "_rememberEmailOptimisticRead" in index
+    assert "_rememberEmailOptimisticFlag" in index
+    assert "_applyEmailOptimisticRead(filtered)" in index
+    assert "_applyEmailOptimisticFlag(filtered)" in index
+    assert "await _requireSuccessfulEmailMutation(res, 'Failed to archive email')" in menus
+
+
+def test_opening_email_does_not_jump_list_to_the_top():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    index = (root / "static/js/emailLibrary/index.js").read_text(encoding="utf-8")
+    assert "card.scrollIntoView({ behavior: 'smooth', block: 'nearest' })" in index
+    assert "card.scrollIntoView({ behavior: 'smooth', block: 'start' })" not in index
+
+
+def test_awaiting_reply_followup_detection(monkeypatch, tmp_path):
+    import sqlite3
+    import time
+    import routes.email_helpers as email_helpers
+    import routes.email_routes as email_routes
+
+    db_path = tmp_path / "email.db"
+    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
+    monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
+    email_helpers._init_scheduled_db()
+    now = time.time()
+    conn = sqlite3.connect(db_path)
+    try:
+        def add(folder, uid, subject, from_address, to_text, epoch):
+            conn.execute(
+                "INSERT OR REPLACE INTO email_message_index "
+                "(owner, account_key, folder, uid, message_id, subject, from_name, from_address, "
+                " to_text, cc_text, date_iso, date_display, date_epoch, size, flags, has_attachments, updated_at) "
+                "VALUES ('alice','acct-a',?,?,?,?, 'Name', ?, ?, '', '', '', ?, 10, '', 0, 'now')",
+                (folder, uid, f"<{uid}@example.com>", subject, from_address, to_text, epoch),
+            )
+        add("Sent", "1", "Project update", "alice@example.com", "Bob <bob@example.com>", now - 4 * 86400)
+        add("Sent", "2", "Invoice", "alice@example.com", "Carl <carl@example.com>", now - 5 * 86400)
+        add("INBOX", "3", "Re: Invoice", "carl@example.com", "Alice <alice@example.com>", now - 2 * 86400)
+        add("Sent", "4", "Recent ping", "alice@example.com", "Dan <dan@example.com>", now - 1 * 86400)
+        conn.commit()
+    finally:
+        conn.close()
+
+    rows, total = email_routes._email_followup_rows("alice", "acct-a", limit=50, offset=0, days=3)
+    assert total == 1
+    assert rows[0]["subject"] == "Project update"
+    assert rows[0]["days_waiting"] >= 4
+    assert rows[0]["folder"] == "Sent"
+
+
+def test_awaiting_reply_filter_is_wired():
+    from tests.helpers.js_modules import email_library_source
+
+    source = email_library_source()
+    assert 'value="awaiting_reply"' in source
+    assert "Awaiting reply" in source
+    assert "email-followup-chip" in source
+    assert "filter_ == \"awaiting_reply\"" in (__import__("pathlib").Path("routes/email/email_routes.py").read_text(encoding="utf-8"))
+
+
+def test_spam_tag_offers_to_hide_sender():
+    from tests.helpers.js_modules import email_library_source
+
+    source = email_library_source()
+    assert "data-email-hide-sender" in source
+    assert "function _confirmHideSender" in source
+    assert "/api/email/block-sender" in source
+    assert "Hide all future emails from" in source
+
+
+def test_monitor_email_view_opens_prefilled_task_draft():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    index = (root / "static/js/emailLibrary/index.js").read_text(encoding="utf-8")
+    menus = (root / "static/js/emailLibrary/menus.js").read_text(encoding="utf-8")
+    tasks = (root / "static/js/tasks.js").read_text(encoding="utf-8")
+    assert "export async function _monitorEmailWithAgent" in index
+    assert "Monitor this view" in index
+    assert "Monitor sender with agent" in menus
+    assert "export function openTaskDraft" in tasks
+    assert "_pendingTaskDraft" in tasks
+
+
+def test_ai_reply_uses_email_reply_writing_style_setting():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    routes = (root / "routes/email/email_routes.py").read_text(encoding="utf-8")
+    helpers = (root / "routes/email/email_helpers.py").read_text(encoding="utf-8")
+    assert "_get_email_writing_style_for_account(settings, account_id)" in routes
+    assert "EMAIL CONVENTIONS:" in routes
+    assert "_fetch_recipient_sent_context" not in helpers
+    assert "_fetch_recipient_sent_context" not in routes
+
+
+def test_extract_style_button_has_loading_state():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/settingsPage.js").read_text(encoding="utf-8")
+    assert "origExtractHtml" in src
+    assert "Extracting…" in src
+    assert "extractBtn.appendChild(wp.element)" in src
+
+
+def test_done_pill_uses_delegated_toggle_and_text_checkmark():
+    from tests.helpers.js_modules import email_library_source
+
+    source = email_library_source()
+    assert "async function _toggleEmailDonePill(doneCheck, em, cardFolder)" in source
+    assert "email-done-check-icon" in source
+    assert "polyline points=\"20 6 9 17 4 12\"" in source
+    assert "pill.closest('#email-lib-grid')" in source
+
+
+def test_email_settings_uses_account_chips_not_select():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    settings = (root / "static/js/emailLibrary/settingsPage.js").read_text(encoding="utf-8")
+    index = (root / "static/js/emailLibrary/index.js").read_text(encoding="utf-8")
+    assert "email-settings-account-chips" in settings
+    assert "data-acc-id" in settings
+    assert "#email-settings-account-select" not in settings
+    assert ".email-settings-account-chips .email-account-chip[data-acc-id]" in index
+
+
+def test_email_settings_uses_header_back_and_no_section_back():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    settings = (root / "static/js/emailLibrary/settingsPage.js").read_text(encoding="utf-8")
+    index = (root / "static/js/emailLibrary/index.js").read_text(encoding="utf-8")
+    assert "gallery-back-btn email-settings-back" not in settings
+    assert "email-settings-inline-back" not in settings
+    assert "export function _handleEmailSettingsHeaderBack" in settings
+    assert "_handleEmailSettingsHeaderBack" in index
+
+
+def test_cleanup_admin_integration_card_and_automation():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/settingsPage.js").read_text(encoding="utf-8")
+    assert "email-cleanup-integration" in src
+    assert "Cleanup &amp; Admin" in src
+    assert "email-cleanup-automate-btn" not in src
+    assert "Automated email cleanup" not in src
+
+
+def test_cleanup_asks_before_deleting_mail():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/unsubscribe.js").read_text(encoding="utf-8")
+    assert "Unsubscribed. Delete this email?" in src
+    assert "Delete these email" in src
+    assert "shouldDeleteAll" in src
+
+
+def test_done_undo_keeps_check_visible_for_unpop_animation():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    js = (root / "static/js/emailLibrary/index.js").read_text(encoding="utf-8")
+    assert ":not(.active):not(.just-unchecked) .email-done-check-icon" in css
+    assert "just-unchecked" in js
+
+
+def test_review_now_inline_status_and_section_back():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    unsub = (root / "static/js/emailLibrary/unsubscribe.js").read_text(encoding="utf-8")
+    settings = (root / "static/js/emailLibrary/settingsPage.js").read_text(encoding="utf-8")
+    assert "display:block;margin-top:10px" in unsub
+    assert "modal.querySelector('.email-unsub-status')" in unsub
+    assert "email-settings-inline-back" not in settings
+    assert "picker.style.display = selected ? 'none' : ''" in settings
+
+
+def test_unsubscribe_cards_use_title_actions_without_chevron():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/unsubscribe.js").read_text(encoding="utf-8")
+    assert "email-unsub-card-toggle" not in src
+    assert "email-unsub-done-btn" in src
+    assert "email-unsub-ignore-btn" in src
+    assert "email-unsub-card-details\" hidden" not in src
+
+
+def test_unsubscribed_candidates_are_not_rediscovered():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/unsubscribe.js").read_text(encoding="utf-8")
+    assert "_rememberUnsubscribeHandled(related.length ? related : [c])" in src
+    assert "_rememberUnsubscribeHandled(related.length ? related : sentCandidates)" in src
+
+
+def test_unsubscribe_marks_all_messages_from_same_sender():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/unsubscribe.js").read_text(encoding="utf-8")
+    assert "const related = senderKey" in src
+    assert "sentSenders" in src
+    assert "_rememberUnsubscribeHandled(related.length ? related : [c])" in src
+
+
+def test_recipient_popover_name_opens_sender_search():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/index.js").read_text(encoding="utf-8")
+    assert '<button type="button" class="recipient-chip-popover-name"' in src
+    assert "querySelector('.recipient-chip-popover-name')" in src
+    assert "_addSearchPill({ type: 'contact', name, email });" in src

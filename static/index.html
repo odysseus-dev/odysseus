@@ -4,8 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content, viewport-fit=cover" />
   <title>Odysseus Chat</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 4L16 22L6 22Z' fill='%23e06c75'/%3E%3Cpath d='M16 8L16 22L24 22Z' fill='%23e06c75' opacity='0.6'/%3E%3Cpath d='M4 24Q10 20 16 24Q22 28 28 24' stroke='%23e06c75' stroke-width='2.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
-  <link rel="manifest" href="/static/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/static/icons/odysseus-original-square-sail.svg">
+  <link rel="manifest" href="/static/manifest.json?v=20261104brand1">
+  <link rel="search" type="application/opensearchdescription+xml" title="SearxNG" href="/opensearch.xml">
   <meta name="theme-color" content="#282c34">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -13,7 +14,11 @@
        in email bodies — was wrapping random digits in <a href="tel:..."> with
        browser-default styling that didn't match the Odysseus theme. -->
   <meta name="format-detection" content="telephone=no, date=no, address=no, email=no">
-  <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
+  <!-- iOS ignores manifest icons for "Add to Home Screen" and cannot use SVG
+       or transparent PNGs, so point it at an opaque 180px PNG the route icon
+       script must not overwrite. -->
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon-180.png?v=20261119appicon1">
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192-opaque.png?v=20261119appicon1">
   <script nonce="{{CSP_NONCE}}">
   window._odysseusLoadTime = Date.now();
   (function(){
@@ -41,7 +46,7 @@
         // Update favicon to match accent color
         var ac = c.red || '#e06c75';
         var fav = document.querySelector("link[rel='icon']");
-        if (fav) fav.href = 'data:image/svg+xml,' + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 4L16 22L6 22Z' fill='" + ac + "'/><path d='M16 8L16 22L24 22Z' fill='" + ac + "' opacity='0.6'/><path d='M4 24Q10 20 16 24Q22 28 28 24' stroke='" + ac + "' stroke-width='2.5' fill='none' stroke-linecap='round'/></svg>");
+        if (fav) fav.href = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M16 4v18" stroke="${ac}" stroke-width="1.5" stroke-linecap="round"/><path d="M8 8C13.3 7.3 18.7 7.3 24 8c-2.5 3.3-4.4 7.7-3.2 12.2-5.2-.1-10.5-.1-15.6 0C4.5 15.7 5.9 11.2 8 8Z" fill="${ac}"/><path d="M16 7.5c2.7-.2 5.3 0 8 .5-2.5 3.3-4.4 7.7-3.2 12.2-2.6-.1-5.2.1-7.8.5-.8-4.7.8-9.2 3-13.2Z" fill="#fff" opacity=".18"/><path d="M4 24Q10 20 16 24" stroke="${ac}" stroke-width="2.5" stroke-linecap="round"/><path d="M16 22.75Q22 27.2 28 23.6Q28.6 24 28 24.4Q22 28.8 16 25.25Z" fill="${ac}"/></svg>`);
         // Derive syntax highlighting colors from theme
         function h2hsl(hex) {
           hex = hex.replace('#','');
@@ -165,9 +170,8 @@
       var fav = document.querySelector("link[rel='icon']");
       if (!fav) { fav = document.createElement('link'); fav.rel = 'icon'; fav.type = 'image/svg+xml'; document.head.appendChild(fav); }
       fav.href = href;
-      var apple = document.querySelector("link[rel='apple-touch-icon']");
-      if (!apple) { apple = document.createElement('link'); apple.rel = 'apple-touch-icon'; document.head.appendChild(apple); }
-      apple.href = href;
+      // iOS cannot use SVG apple-touch-icons; leave the opaque PNG link in
+      // place so "Add to Home Screen" never falls back to a blank icon.
       // Also customize the page title so the bookmark inherits a useful name.
       var titles = {
         '/calendar': 'Calendar — Odysseus',
@@ -247,36 +251,37 @@
        real request is discarded and the font fetched a second time. -->
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/static/fonts/FiraCode-Regular.woff2">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/static/fonts/FiraCode-SemiBold.woff2">
-  <link rel="stylesheet" href="/static/css/00-tokens.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/02-compare.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/04-memory.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/05-documents.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/07-documents.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/08-skills.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/09-gallery.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/10-cookbook.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/11-tasks.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/12-gallery.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/13-image-editor.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/14-email.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/15-notes.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/16-calendar.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/17-research.css?v=20261117settingssearch1">
+  <link rel="stylesheet" href="/static/css/00-tokens.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20261129wsicon1">
+  <link rel="stylesheet" href="/static/css/02-compare.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261129docpreview2">
+  <link rel="stylesheet" href="/static/css/04-memory.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/05-documents.css?v=20261129docpreview2">
+  <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20261105hinttooltip1">
+  <link rel="stylesheet" href="/static/css/07-documents.css?v=20261105emailscroll1">
+  <link rel="stylesheet" href="/static/css/08-skills.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/09-gallery.css?v=20261127gallerysquare2">
+  <link rel="stylesheet" href="/static/css/10-cookbook.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/11-tasks.css?v=20261128tasksgallery15">
+  <link rel="stylesheet" href="/static/css/12-gallery.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/13-image-editor.css?v=20261130fillswatch1">
+  <link rel="stylesheet" href="/static/css/14-email.css?v=20261202sidebartagshort1">
+  <link rel="stylesheet" href="/static/css/15-notes.css?v=20261202notesold1">
+  <link rel="stylesheet" href="/static/css/16-calendar.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/17-research.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/18-whatsapp.css?v=20261128lbcontrols1">
   <!-- Panel stylesheets split out of style.css for maintainability. They are
        eager and their order is load-bearing: the cascade is the concatenation of
        these files in this order, so they must stay in this order here and in the
        PRECACHE list in sw.js. None of them is lazy-loaded. -->
-  <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20261117settingssearch1">
-  <link rel="modulepreload" href="/static/app.js?v=20261117settingssearch1">
-<link rel="modulepreload" href="/static/js/chat.js?v=20260917toolttft1">
-  <link rel="modulepreload" href="/static/js/ui.js?v=20260916largetoolscroll1">
+  <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261202notesold1">
+  <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20261104searchcardui1">
+  <link rel="modulepreload" href="/static/app.js?v=20261202notesold1">
+<link rel="modulepreload" href="/static/js/chat.js?v=20261130pbopenurl1">
+  <link rel="modulepreload" href="/static/js/ui.js?v=20261121spacefix1">
   <link rel="modulepreload" href="/static/js/sessions.js">
-  <link rel="modulepreload" href="/static/js/markdown.js">
+  <link rel="modulepreload" href="/static/js/markdown.js?v=20261129docpreview2">
 </head>
 <body>
   <!-- Loading overlay — hides all flashing until app is ready -->
@@ -804,7 +809,7 @@
     <div class="sidebar-header">
       <button class="sidebar-hamburger" id="sidebar-toggle-btn" title="Toggle sidebar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
       <div class="sidebar-brand" id="sidebar-brand-btn" style="cursor:pointer;" title="New chat">
-        <span class="sidebar-brand-title">Odysseus</span>
+        <span class="sidebar-brand-title brand-wordmark" role="img" aria-label="Odysseus"></span>
       </div>
     </div>
     <div class="sidebar-inner">
@@ -895,9 +900,22 @@
         </div>
       </div>
 
+      <div class="section" id="whatsapp-section" style="display:none">
+        <div class="section-header-flex">
+          <span class="section-title" id="tool-whatsapp-btn" role="button" tabindex="0">
+            <svg class="section-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+            <span>WhatsApp</span>
+          </span>
+        </div>
+      </div>
+
       <div class="section" id="tools-section">
         <div class="section-header-flex">
           <span class="section-title"><svg class="section-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>Tools</span>
+        </div>
+        <div class="list-item" id="tool-live-browser-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:0.5;"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20"/><circle cx="6" cy="6.5" r="0.7" fill="currentColor"/><circle cx="9" cy="6.5" r="0.7" fill="currentColor"/></svg>
+          <span class="grow">Private Browser</span>
         </div>
         <div class="list-item" id="tool-calendar-btn">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -1032,7 +1050,7 @@
       <button type="button" class="incognito-indicator" id="incognito-indicator" title="Nobody mode active — click to deactivate" style="display:none;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><line x1="8" y1="16" x2="16" y2="8"/><line x1="8" y1="8" x2="16" y2="16"/></svg></button>
       <div class="chat-meta-overlay"><span id="current-meta">Odysseus Chat</span><span id="current-meta-count" class="chat-meta-count" aria-hidden="true"></span><span id="session-cost-display" class="session-cost-display" style="display:none;"></span><button type="button" class="chat-context-pill" id="chat-context-pill" title="Chat context" hidden><span class="chat-context-dot"></span><span id="chat-context-pill-label">0%</span></button><span class="export-dropdown-wrap" id="export-dropdown-wrap"><button type="button" class="export-dl-btn" id="export-dl-btn" title="More"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></button><div class="export-dropdown-menu" id="export-dropdown-menu"><div class="export-dropdown-item" id="export-rename-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></span><span>Rename</span></div><div class="export-dropdown-item" id="export-compact-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M7 12h10"/><path d="M10 17h4"/></svg></span><span class="export-compact-pill">Compact</span></div><div class="export-dropdown-item" id="export-copy-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></span><span>Copy Chat</span></div><div class="export-dropdown-item" id="export-pdf-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15v-2h2a1.5 1.5 0 0 1 0 3H9z"/></svg></span><span>PDF</span></div><div class="export-dropdown-item dropdown-item-danger" id="export-delete-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg></span><span>Delete Chat</span></div></div></span></div>    </div>
     <div id="welcome-screen">
-      <div class="welcome-name"><svg class="welcome-boat" viewBox="0 0 32 32"><path d="M16 4L16 22L6 22Z" fill="currentColor"/><path d="M16 8L16 22L24 22Z" fill="currentColor" opacity="0.6"/><path d="M4 24Q10 20 16 24Q22 28 28 24" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>Odysseus</div>
+      <div class="welcome-name"><span class="welcome-brand" role="img" aria-label="Odysseus"><svg class="brand-ship" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 4v18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M8 8C13.3 7.3 18.7 7.3 24 8c-2.5 3.3-4.4 7.7-3.2 12.2-5.2-.1-10.5-.1-15.6 0C4.5 15.7 5.9 11.2 8 8Z" fill="currentColor"/><path d="M16 7.5c2.7-.2 5.3 0 8 .5-2.5 3.3-4.4 7.7-3.2 12.2-2.6-.1-5.2.1-7.8.5-.8-4.7.8-9.2 3-13.2Z" fill="#fff" opacity=".18"/><path d="M4 24Q10 20 16 24" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M16 22.75Q22 27.2 28 23.6Q28.6 24 28 24.4Q22 28.8 16 25.25Z" fill="currentColor"/></svg><span class="brand-wordmark" aria-hidden="true"></span></span></div>
       <div class="welcome-sub" id="welcome-sub">A voyage begins.</div>
       <div class="welcome-tip" id="welcome-tip" role="note"></div>
       <button type="button" class="incognito-btn" id="incognito-btn" title="Enable Nobody mode — no memory or skill injection, no history saved">
@@ -1072,7 +1090,6 @@
     })();
     </script>
     <div id="chat-history" class="chat-history" role="log" aria-live="polite"></div>
-
     <!-- Attachments strip -->
     <div id="attach-strip" class="attach-strip"></div>
 
@@ -1092,9 +1109,6 @@
         <textarea id="message" placeholder="Message Odysseus..." required autocomplete="off" aria-label="Message input" rows="1" autofocus></textarea>
         <div id="plan-mode-status" class="plan-mode-status" hidden>
           <span class="plan-mode-status-label">Plan mode</span>
-          <button type="button" id="plan-mode-status-toggle" class="plan-mode-status-toggle" aria-label="Turn off plan mode" aria-pressed="true">
-            <span></span>
-          </button>
         </div>
         <!-- Model picker (inside chatbox, top-right) -->
         <div class="model-picker-wrap" id="model-picker-wrap">
@@ -1107,8 +1121,8 @@
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                 </button>
               </div>
-              <button type="button" class="model-picker-action-btn primary" id="model-picker-add-models-btn" title="Add model endpoints" aria-label="Add model endpoints">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+              <button type="button" class="model-picker-action-btn primary" id="model-picker-add-models-btn" title="Model settings" aria-label="Model settings">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
               </button>
             </div>
             <div class="model-picker-list" id="model-picker-list"></div>
@@ -1155,6 +1169,10 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
                 <span>Attach files</span>
               </button>
+              <button type="button" class="overflow-menu-item" id="overflow-compare-btn">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/><path d="M10 8h4"/><path d="M10 16h4"/></svg>
+                <span>Compare</span>
+              </button>
               <button type="button" class="overflow-menu-item" id="overflow-doc-btn">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/>
@@ -1173,8 +1191,9 @@
                    #research-toggle checkbox is kept inert so existing JS refs
                    don't break; without this entry point it can't be enabled. -->
               <!-- Group Chat moved to Characters modal Group tab -->
-              <!-- TTS Mode hidden — read-aloud feature is off in this build. -->
-              <button type="button" class="overflow-menu-item" id="overflow-tts-btn" hidden style="display:none">
+              <!-- TTS Mode toggle. Hidden until settings load, then shown when
+                   a TTS provider is configured. -->
+              <button type="button" class="overflow-menu-item" id="overflow-tts-btn" style="display:none">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
                 <span>TTS Mode</span>
                 <span class="overflow-active-dot"></span>
@@ -1222,10 +1241,9 @@
             </svg>
           </button>
           <!-- Workspace indicator (hidden until a folder is set) -->
-          <button type="button" class="input-icon-btn tool-indicator" title="Workspace - click to clear" id="workspace-indicator-btn" aria-label="Clear workspace" style="display:none;">
+          <button type="button" class="input-icon-btn tool-indicator" title="Workspace" id="workspace-indicator-btn" aria-label="Open workspace picker" style="display:none;">
             <svg class="workspace-indicator-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
             <span style="font-size:11px;margin-left:2px;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" id="workspace-indicator-name"></span>
-            <svg class="tool-indicator-x" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
           </button>
           <!-- RAG toolbar indicator (hidden until active) -->
           <button type="button" class="input-icon-btn tool-indicator" title="RAG active — click to deactivate" id="rag-indicator-btn" style="display:none;">
@@ -1383,16 +1401,73 @@
       bottomBtn.style.right = (window.innerWidth - barRect.right + 8) + 'px';
     }
 
+    const TTS_PAUSE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+    const TTS_PLAY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+    const SCROLL_DOWN_ICON = '<span class="scroll-nav-caret" aria-hidden="true">▾</span>';
+    let _lastBtnMode = 'hidden';
+
+    function spinBottomBtn() {
+      bottomBtn.classList.remove('tts-icon-spin');
+      // Restart the animation even when a previous transition is still playing.
+      void bottomBtn.offsetWidth;
+      bottomBtn.classList.add('tts-icon-spin');
+      clearTimeout(bottomBtn._ttsSpinTimer);
+      bottomBtn._ttsSpinTimer = setTimeout(() => bottomBtn.classList.remove('tts-icon-spin'), 380);
+    }
+
+    function applyButtonMode(mode) {
+      let html = '';
+      let title = 'Scroll to bottom';
+      if (mode === 'pause') {
+        html = TTS_PAUSE_ICON;
+        title = 'Pause reading';
+      } else if (mode === 'play') {
+        html = TTS_PLAY_ICON;
+        title = 'Resume reading';
+      } else if (mode === 'down') {
+        html = SCROLL_DOWN_ICON;
+      }
+      if (!html) {
+        _lastBtnMode = mode;
+        return;
+      }
+      const changed = bottomBtn.innerHTML !== html;
+      if (changed) bottomBtn.innerHTML = html;
+      bottomBtn.title = title;
+      bottomBtn.setAttribute('aria-label', title);
+      if ((mode !== _lastBtnMode || changed) && mode !== 'hidden') spinBottomBtn();
+      _lastBtnMode = mode;
+    }
+
     function update() {
       reposition();
+      const ttsState = bottomBtn.dataset.ttsPause;
       const scrollable = container.scrollHeight > container.clientHeight + 10;
       const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 300;
-      if (scrollable && !atBottom) {
+      const readingVisible = (ttsState === 'playing' || ttsState === 'paused')
+        && (!window.aiTTSManager || typeof window.aiTTSManager.isReadingPositionVisible !== 'function'
+          || window.aiTTSManager.isReadingPositionVisible());
+      let mode = 'hidden';
+      if (ttsState === 'playing') mode = readingVisible ? 'pause' : 'down';
+      else if (ttsState === 'paused') mode = readingVisible ? 'play' : 'down';
+      else if (scrollable && !atBottom) mode = 'down';
+
+      if (mode === 'down' && (ttsState === 'playing' || ttsState === 'paused')) {
+        bottomBtn.dataset.ttsScrollMode = '1';
+      } else {
+        delete bottomBtn.dataset.ttsScrollMode;
+      }
+
+      applyButtonMode(mode);
+
+      if (mode === 'hidden') {
+        if (bottomBtn.classList.contains('show')) {
+          bottomBtn.classList.add('slide-out');
+          bottomBtn.classList.remove('show');
+        }
+      } else {
         bottomBtn.classList.remove('slide-out');
         bottomBtn.classList.add('show');
-      } else if (bottomBtn.classList.contains('show')) {
-        bottomBtn.classList.add('slide-out');
-        bottomBtn.classList.remove('show');
       }
     }
 
@@ -1410,7 +1485,7 @@
     container.addEventListener('wheel', () => { if (_scrollingToBottom) cancelAutoScroll(); }, {passive:true});
     container.addEventListener('touchstart', () => { if (_scrollingToBottom) cancelAutoScroll(); }, {passive:true});
 
-    bottomBtn.addEventListener('click', () => {
+    function scrollToBottom() {
       cancelAutoScroll();
       const target = container.scrollHeight - container.clientHeight;
       _scrollingToBottom = true;
@@ -1423,10 +1498,26 @@
       }
       step();
       _scrollTimeout = setTimeout(() => { if (_scrollingToBottom) { container.scrollTop = target; _scrollingToBottom = false; } }, 1500);
+    }
+
+    bottomBtn.addEventListener('click', () => {
+      if (bottomBtn.dataset.ttsScrollMode) {
+        scrollToBottom();
+        return;
+      }
+      if (bottomBtn.dataset.ttsPause) {
+        if (window.aiTTSManager && typeof window.aiTTSManager.pause === 'function') {
+          window.aiTTSManager.pause();
+        }
+        return;
+      }
+      scrollToBottom();
     });
-    new ResizeObserver(reposition).observe(chatBar);
-    new MutationObserver(update).observe(container, {childList:true, subtree:true});
-    window.addEventListener('resize', reposition);
+    new ResizeObserver(() => { reposition(); update(); }).observe(chatBar);
+    new MutationObserver(update).observe(container, {childList:true, subtree:true, characterData:true});
+    window.addEventListener('resize', () => { reposition(); update(); });
+    window.addEventListener('odysseus-tts-state-change', update);
+    window.addEventListener('odysseus-agent-working-change', update);
     update();
   })();
   </script>
@@ -1558,6 +1649,10 @@
           <button class="settings-nav-item" data-settings-tab="email">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
             <span>Email</span>
+          </button>
+          <button class="settings-nav-item" data-settings-tab="browser">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 0 20a15.3 15.3 0 0 1 0-20z"/></svg>
+            <span>Browser</span>
           </button>
           <button class="settings-nav-item" data-settings-tab="reminders">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
@@ -1741,20 +1836,31 @@
               <div id="set-imgSettingsMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
-          <!-- TTS panel hidden — user opted out of read-aloud entirely. Kept
-               in DOM so the JS that wires set-ttsProviderSelect etc. doesn't
-               throw on missing nodes; not visible to anyone. -->
-          <div data-settings-section="text-to-speech" class="admin-card" hidden style="display:none">
+          <!-- Text to Speech settings: provider/model/voice/speed for read-aloud. -->
+          <div data-settings-section="text-to-speech" class="admin-card">
             <h2 style="display:flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>Text to Speech<span style="flex:1"></span><label class="admin-switch"><input type="checkbox" id="set-ttsEnabledToggle" checked><span class="admin-slider"></span></label></h2>
             <div class="admin-toggle-sub" style="margin-bottom:8px">Configure TTS provider for assistant message read-aloud.</div>
+            <div class="admin-toggle-sub" style="margin-bottom:8px;color:color-mix(in srgb, var(--fg) 55%, transparent);">Only TTS-capable providers/models are listed.</div>
+            <div id="set-ttsEmptyState" class="admin-toggle-sub" style="display:none;margin-bottom:8px;color:var(--red, #e55);line-height:1.4;">No TTS-capable endpoints found. Use Browser or Custom / OpenAI-compatible API, or add an OpenAI, xAI, or OpenRouter GPT Audio endpoint.</div>
             <div style="display:flex;flex-direction:column;gap:0.5rem;">
               <div style="display:flex;align-items:center;gap:0.75rem;">
                 <label class="settings-label">Provider</label>
                 <select id="set-ttsProviderSelect" class="settings-select">
                   <option value="disabled">Disabled</option>
                   <option value="browser">Browser (built-in)</option>
-                  <option value="local">Local (Kokoro-82M)</option>
+                  <option value="custom">Custom / OpenAI-compatible API</option>
                 </select>
+              </div>
+              <div id="set-ttsEndpointUrlRow" style="display:none;align-items:center;gap:0.75rem;">
+                <label class="settings-label">Endpoint URL</label>
+                <input id="set-ttsEndpointUrlInput" type="url" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false" style="flex:1;padding:5px;">
+              </div>
+              <div id="set-ttsApiKeyRow" style="display:none;align-items:center;gap:0.75rem;">
+                <label class="settings-label">API key</label>
+                <input id="set-ttsApiKeyInput" type="password" placeholder="Optional API key" autocomplete="new-password" style="flex:1;padding:5px;">
+              </div>
+              <div id="set-ttsEndpointHint" style="display:none;font-size:11px;line-height:1.35;color:color-mix(in srgb, var(--fg) 45%, transparent);">
+                Uses an OpenAI-compatible POST /audio/speech. xAI/Grok endpoints are detected automatically and use their native POST /v1/tts.
               </div>
               <div id="set-ttsModelRow" style="display:flex;align-items:center;gap:0.75rem;">
                 <label class="settings-label">Model</label>
@@ -1778,7 +1884,7 @@
                   <option value="sage">Sage</option>
                   <option value="shimmer">Shimmer</option>
                 </select>
-                <input id="set-ttsVoiceInput" type="text" placeholder="af_heart" style="flex:1;padding:5px;display:none;">
+                <input id="set-ttsVoiceInput" type="text" placeholder="voice id (provider-specific)" style="flex:1;padding:5px;display:none;">
               </div>
               <div id="set-ttsSpeedRow" style="display:flex;align-items:center;gap:0.75rem;">
                 <label class="settings-label">Speed</label>
@@ -1829,12 +1935,9 @@
                 <!-- Custom picker (with logos). Hidden native <select> mirrors
                      its value so the existing JS that reads
                      set-searchProvider keeps working unchanged. -->
-                <div class="adm-provider-picker search-provider-picker" id="search-provider-picker" style="flex:1;position:relative;top:5px;">
-                  <button type="button" class="adm-provider-btn" id="search-provider-btn">
-                    <span class="adm-provider-current"><span class="adm-provider-logo"></span><span class="adm-provider-name">SearXNG</span></span>
-                    <svg class="adm-provider-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-                  </button>
-                  <div class="adm-provider-menu hidden" id="search-provider-menu"></div>
+                <div class="adm-provider-picker search-provider-picker" id="search-provider-picker" style="flex:1;position:relative;">
+                  <div class="adm-provider-label">Choose a search provider</div>
+                  <div class="adm-provider-grid" id="search-provider-grid" role="listbox" aria-label="Choose search provider"></div>
                 </div>
                 <select id="set-searchProvider" class="settings-select" style="display:none;">
                   <option value="searxng" data-search-logo="searxng">SearXNG (self-hosted)</option>
@@ -2251,6 +2354,75 @@
 
         </div>
 
+        <!-- ═══ BROWSER TAB ═══ -->
+        <div data-settings-panel="browser" class="hidden">
+          <div class="admin-card" style="padding-bottom:10px;">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>Home page</h2>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <input id="settings-browser-home" class="settings-select" type="url" placeholder="Default search page" style="flex:1;min-width:200px;">
+              <button class="admin-btn-sm" id="settings-browser-home-save" type="button">Save</button>
+              <button class="admin-btn-sm" id="settings-browser-home-reset" type="button">Reset</button>
+            </div>
+            <div class="vis-hint" id="settings-browser-home-msg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);margin-top:6px;min-height:14px;">Leave blank to open the default search page.</div>
+          </div>
+
+          <div class="admin-card" style="padding-bottom:8px;">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 9l6 6"/><path d="M15 9l-6 6"/></svg>Ad blocking</h2>
+            <div class="vis-toggles">
+              <label class="vis-row">
+                <span class="vis-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 9l6 6"/><path d="M15 9l-6 6"/></svg></span>
+                <span class="vis-label">Block ads and trackers <span class="vis-hint">Blocks common ad, tracking, and analytics domains in Private Browser</span></span>
+                <input type="checkbox" id="settings-block-ads" checked><span class="vis-switch"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="admin-card" style="padding-bottom:8px;">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5"/><path d="M14 11v5"/></svg>Browsing data</h2>
+            <div class="vis-toggles">
+              <label class="vis-row">
+                <span class="vis-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg></span>
+                <span class="vis-label">Clear when browser closes <span class="vis-hint">Deletes cookies, history, cache, and logins when Private Browser stops</span></span>
+                <input type="checkbox" id="settings-browser-clear-close"><span class="vis-switch"></span>
+              </label>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;">
+              <button class="admin-btn-sm" id="settings-browser-clear-now" type="button">Clear now</button>
+              <span class="vis-hint" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);">Stops Private Browser and wipes its profile.</span>
+            </div>
+          </div>
+
+          <div class="admin-card" style="padding-bottom:8px;">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>Browser controls</h2>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button class="admin-btn-sm" id="settings-browser-restart" type="button">Restart browser</button>
+              <span class="vis-hint" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);">Closes open tabs, keeps logins.</span>
+            </div>
+            <div class="vis-hint" id="settings-browser-restart-msg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);margin-top:6px;min-height:14px;"></div>
+          </div>
+
+          <div class="admin-card" style="display:none;padding-bottom:6px;">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M8 12l3 3 5-6"/></svg>Private Browser</h2>
+            <div class="vis-toggles">
+              <label class="vis-row">
+                <span class="vis-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M8 12l3 3 5-6"/></svg></span>
+                <span class="vis-label">Block Adult &amp; Gambling Sites <span class="vis-hint">Admin only. Block known adult and gambling domains in Private Browser</span></span>
+                <input type="checkbox" id="settings-block-adult"><span class="vis-switch"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="admin-card" id="settings-browser-blocklist-card" style="display:none;padding-bottom:10px;">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M4 4h16v16H4z"/><path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h5"/></svg>Custom blocklist (admin)</h2>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <input id="settings-browser-blocklist-url" class="settings-select" type="url" placeholder="https://example.com/blocklist.txt" style="flex:1;min-width:220px;">
+              <button class="admin-btn-sm" id="settings-browser-blocklist-save" type="button">Save</button>
+              <button class="admin-btn-sm" id="settings-browser-blocklist-reset" type="button">Reset</button>
+            </div>
+            <div class="vis-hint" id="settings-browser-blocklist-msg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);margin-top:6px;min-height:14px;">Admin only. Applies to every user's Private Browser. Plain text: one domain per line.</div>
+          </div>
+        </div>
+
         <!-- ═══ REMINDERS TAB ═══ -->
         <div data-settings-panel="reminders" class="hidden">
           <div data-settings-section="delivery" class="admin-card">
@@ -2438,13 +2610,10 @@
             <div class="adm-add-section">
               <div class="admin-model-form">
                 <div class="admin-model-form-row">
-                  <div class="adm-provider-picker adm-provider-combo" id="adm-provider-picker" style="flex:1 1 220px;min-width:0;margin-bottom:0;">
-                    <button type="button" class="adm-provider-btn" id="adm-provider-btn" title="Pick provider" style="border-top-right-radius:0;border-bottom-right-radius:0;border-top-left-radius:6px;border-bottom-left-radius:6px;border-left:1px solid var(--border);border-right:1px solid var(--border);">
-                      <span class="adm-provider-current"><span class="adm-provider-logo"></span><span class="adm-provider-name">Provider</span></span>
-                      <svg class="adm-provider-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-                    </button>
-                    <input id="adm-epUrl" type="text" placeholder="Base URL or pick provider" autocomplete="off" style="border-left:0;border-top-left-radius:0;border-bottom-left-radius:0;border-top-right-radius:6px;border-bottom-right-radius:6px;">
-                    <div class="adm-provider-menu hidden" id="adm-provider-menu"></div>
+                  <div class="adm-provider-picker" id="adm-provider-picker" style="flex:1 1 220px;min-width:0;margin-bottom:0;">
+                    <div class="adm-provider-label">Choose a provider</div>
+                    <div class="adm-provider-grid" id="adm-provider-grid" role="listbox" aria-label="Choose API provider"></div>
+                    <input id="adm-epUrl" type="text" placeholder="Endpoint URL — choose a provider or paste a custom URL" autocomplete="off">
                   </div>
                 </div>
                 <select id="adm-epKind" style="display:none">
@@ -2482,6 +2651,9 @@
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>Add
                   </button>
                 </div>
+                <div class="admin-model-form-row" id="adm-epImageApi-row" style="align-items:flex-start;gap:8px;">
+                  <textarea id="adm-epImageApi" rows="3" spellcheck="false" placeholder='Optional custom image API JSON: {"path":"/generate","method":"GET","response":"image","model":"<model-id>"}' style="flex:1;min-width:0;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.45;border-radius:7px;border:1px solid var(--border,#333);background:var(--bg-secondary,#171717);color:inherit;resize:vertical;"></textarea>
+                </div>
                 <div id="adm-epApiMsg" class="adm-ep-inline-msg"></div>
                 <div id="adm-deviceAuthStatus" class="adm-ep-inline-msg" style="min-height:0;margin-top:0;"></div>
               </div>
@@ -2495,14 +2667,11 @@
           <div data-settings-section="endpoints" class="admin-card">
             <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><polyline points="20 6 9 17 4 12"/></svg>Added Models <span style="opacity:0.45;font-weight:normal;font-size:0.82em">(Endpoints)</span>
               <span style="flex:1"></span>
-              <button class="admin-btn-sm" id="adm-epProbeAllBtn" title="Re-test every endpoint and refresh online status" style="font-size:11px;font-weight:normal;display:inline-flex;align-items:center;gap:4px;">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>Probe
-              </button>
               <button class="admin-btn-sm" id="adm-epClearOfflineBtn" title="Remove all endpoints currently marked offline" style="font-size:11px;font-weight:normal;display:inline-flex;align-items:center;gap:4px;opacity:0.85;">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>Clear offline <span id="adm-epOfflineCount" style="opacity:0.6;margin-left:2px;"></span>
               </button>
             </h2>
-            <div class="admin-toggle-sub" style="margin-bottom:12px">Endpoints you've connected. Probe re-tests them all; Clear offline removes the dead ones.</div>
+            <div class="admin-toggle-sub" style="margin-bottom:12px">Endpoints you've connected. Clear offline removes the dead ones.</div>
             <div class="adm-ep-section">
               <div class="adm-ep-section-head" style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;opacity:0.7;margin-bottom:6px;display:inline-flex;align-items:center;gap:5px;">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>Local
@@ -2516,7 +2685,7 @@
               <div id="adm-epList-api"><div class="admin-empty">No API endpoints yet.</div></div>
             </div>
           </div>
-          <div data-settings-section="per-model-settings" class="admin-card adm-mc-card admin-only" id="adm-modelCustomCard" style="margin-top:12px;">
+          <div data-settings-section="per-model-settings" class="admin-card adm-mc-card admin-only" id="adm-modelCustomCard" hidden style="margin-top:12px;display:none;">
             <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>Per-Model Settings</h2>
             <div class="admin-toggle-sub" style="margin-bottom:8px">Generation defaults for one model on one endpoint. Leave a field blank to keep the provider default. The context window is the budget Odysseus plans with; on non-Ollama servers it does not change the loaded window.</div>
             <div class="settings-col">
@@ -2808,6 +2977,14 @@
   <div class="search-overlay hidden" id="search-overlay">
     <div class="search-popup">
       <input type="text" id="search-input" placeholder="Search conversations..." autocomplete="off" />
+      <div class="search-controls" id="search-controls" hidden>
+        <label for="search-sort">Sort</label>
+        <select id="search-sort">
+          <option value="relevance">Best match</option>
+          <option value="newest">Recent first</option>
+          <option value="oldest">Oldest first</option>
+        </select>
+      </div>
       <div class="search-results" id="search-results"></div>
     </div>
   </div>
@@ -2819,8 +2996,8 @@
 
 <!-- Load modules in this order -->
 <script type="module" src="/static/js/storage.js"></script>
-<script type="module" src="/static/js/ui.js?v=20260916largetoolscroll1"></script>
-<script type="module" src="/static/js/markdown.js"></script>
+<script type="module" src="/static/js/ui.js?v=20261121spacefix1"></script>
+<script type="module" src="/static/js/markdown.js?v=20261129docpreview2"></script>
 <script type="module" src="/static/js/dragSort.js"></script>
 <script type="module" src="/static/js/sessions.js"></script>
 <script type="module" src="/static/js/memory.js"></script>
@@ -2834,23 +3011,24 @@
 <script type="module" src="/static/js/presets.js?v=20260908personaname1"></script>
 <script type="module" src="/static/js/search.js"></script>
 <script type="module" src="/static/js/spinner.js"></script>
-<script type="module" src="/static/js/tts-ai.js"></script>
-<script type="module" src="/static/js/document.js?v=20260916docctx2"></script>
-<script type="module" src="/static/js/gallery.js?v=20260910promptcopy1"></script>
-<script type="module" src="/static/js/chatRenderer.js?v=20260914metricssummary1"></script>
+<script type="module" src="/static/js/tts-ai.js?v=20261105ttsscroll1"></script>
+<script type="module" src="/static/js/document.js?v=20261201emailbackright1"></script>
+<script type="module" src="/static/js/gallery.js?v=20261123gallerymobile2"></script>
+<script type="module" src="/static/js/chatRenderer.js?v=20261130pbopenurl1"></script>
 <script type="module" src="/static/js/codeRunner.js?v=20260831richtexttools91"></script>
-<script type="module" src="/static/js/chatStream.js?v=20261026devsync1"></script>
-<script type="module" src="/static/js/chat.js?v=20260917toolttft1"></script>
+<script type="module" src="/static/js/chatStream.js?v=20261103imagefix1"></script>
+<script type="module" src="/static/js/chat.js?v=20261130pbopenurl1"></script>
 <script type="module" src="/static/js/cookbook.js"></script>
 <script type="module" src="/static/js/cookbookSchedule.js"></script>
 <script type="module" src="/static/js/search-chat.js"></script>
-<script type="module" src="/static/js/theme.js?v=20260911organsrain1"></script>
+<script type="module" src="/static/js/theme.js?v=20261119appicon1"></script>
 <script type="module" src="/static/js/censor.js"></script>
-<script type="module" src="/static/js/settings.js?v=20260912writingstyle3"></script>
+<script type="module" src="/static/js/settings.js?v=20261202settingsgallery3"></script>
 <script type="module" src="/static/js/assistant.js?v=20260912firefoxjscleanup1"></script>
-<script type="module" src="/static/app.js?v=20261117settingssearch1"></script>  <!-- app.js must be LAST -->
+<script type="module" src="/static/js/liveBrowser.js?v=20261130lbstatusanim1"></script>
+<script type="module" src="/static/app.js?v=20261202notesold1"></script>  <!-- app.js must be LAST -->
   <script type="module" src="/static/js/init.js?v=20260829chatstyle12"></script>
 <script type="module" src="/static/js/a11y.js"></script>
-<script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20260916autoscroll1').catch(()=>{});}</script>
+<script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261202notesold1').catch(()=>{});}</script>
 </body>
 </html>

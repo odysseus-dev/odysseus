@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Odysseus — logo studies</title>
+<link rel="icon" type="image/svg+xml" href="/static/icons/odysseus-viking.svg">
+<style>
+@font-face {
+  font-family: 'Hisyam';
+  src: url('/static/fonts/prototype/HisyamPersonalUseOnly.otf') format('opentype');
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Sardin';
+  src: url('/static/fonts/prototype/Sardin-Regular.woff2') format('woff2');
+  font-display: swap;
+}
+:root {
+  --bg: #0c0e13;
+  --panel: #141821;
+  --panel-2: #181d28;
+  --ink: #f4efe4;
+  --muted: #9c968a;
+  --line: rgba(244, 239, 228, 0.12);
+  --red: #c8452d;
+  --gold: #d8a24a;
+  --sea: #5a9a94;
+}
+* { box-sizing: border-box; }
+html, body { min-height: 100%; }
+body {
+  margin: 0;
+  color: var(--ink);
+  background:
+    radial-gradient(900px 500px at 12% -10%, rgba(200, 69, 45, 0.14), transparent 60%),
+    radial-gradient(700px 500px at 90% 0%, rgba(90, 154, 148, 0.10), transparent 60%),
+    var(--bg);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+a { color: inherit; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 48px 24px 80px; }
+.top { display: flex; align-items: baseline; justify-content: space-between; gap: 24px; flex-wrap: wrap; margin-bottom: 42px; }
+.top h1 { margin: 0; font-size: clamp(28px, 4vw, 46px); letter-spacing: -0.03em; font-weight: 680; }
+.top p { margin: 6px 0 0; color: var(--muted); font-size: 14px; max-width: 560px; line-height: 1.55; }
+.pill { border: 1px solid var(--line); border-radius: 999px; padding: 7px 12px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.section-label { display: flex; align-items: center; gap: 10px; margin: 34px 0 14px; color: var(--muted); font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; }
+.section-label::after { content: ""; height: 1px; flex: 1; background: var(--line); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.card {
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  border-radius: 18px;
+  padding: 22px;
+  min-height: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.eyebrow { color: var(--muted); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; }
+.mark-row { display: flex; align-items: center; gap: 22px; margin-top: 6px; }
+.mark { width: 112px; height: 112px; color: var(--red); flex: 0 0 auto; }
+.mark.small { width: 42px; height: 42px; color: var(--gold); }
+.mark.sea { color: var(--sea); }
+.mark.gold { color: var(--gold); }
+.note { color: var(--muted); font-size: 13px; line-height: 1.55; margin: 0; }
+.wordmark {
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0.012));
+  padding: 28px 26px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+  min-height: 160px;
+}
+.wordmark .mark { width: 74px; height: 74px; }
+.wordmark-text { min-width: 0; }
+.wordmark-text .name { font-size: clamp(40px, 6.5vw, 86px); line-height: 0.95; letter-spacing: -0.02em; }
+.wordmark-text .sub { color: var(--muted); font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; margin-top: 9px; }
+.hisyam .name { font-family: 'Hisyam', 'Bungee', 'Syne', cursive; }
+.sardin .name { font-family: 'Sardin', 'Lobster', 'Fraunces', cursive; }
+.fallback .name { font-family: 'Bungee', 'Syne', sans-serif; }
+.stack { display: grid; gap: 12px; }
+.lockup-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.lockup-line .mark { width: 34px; height: 34px; }
+.lockup-line .name { font-size: 30px; letter-spacing: -0.02em; }
+.lockup-line .name.hisyam { font-family: 'Hisyam', 'Bungee', cursive; }
+.lockup-line .name.sardin { font-family: 'Sardin', 'Lobster', cursive; }
+.license { color: var(--muted); font-size: 12px; line-height: 1.6; border-top: 1px solid var(--line); margin-top: 30px; padding-top: 18px; }
+.license strong { color: var(--ink); font-weight: 600; }
+.swatches { display: flex; gap: 8px; flex-wrap: wrap; }
+.swatch { width: 46px; height: 46px; border-radius: 12px; border: 1px solid var(--line); }
+.swatch.red { background: var(--red); }
+.swatch.gold { background: var(--gold); }
+.swatch.sea { background: var(--sea); }
+.swatch.ink { background: var(--ink); }
+.swatch.bg { background: var(--bg); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>Odysseus — logo studies</h1>
+      <p>Original studies plus a new square-sail ship and fully vector Odysseus wordmark. Prototype only.</p>
+    </div>
+    <div class="pill">/logo · 2026-11-02</div>
+  </header>
+
+  <div class="section-label">01 — Marks</div>
+  <div class="grid">
+    <article class="card">
+      <div class="eyebrow">A — Drakkar</div>
+      <div class="mark-row">
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M16 3.5v19.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          <path d="M7.6 8.8h16.8l-1.9 11.4H9.5L7.6 8.8Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M12.1 9.6 11.3 19.5M16 9.3v10.5M19.9 9.6l.8 9.9" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".5" stroke-linecap="round"/>
+          <path d="M3.9 22.1c3.2 2.9 7.5 4.3 12.1 4.3s8.9-1.4 12.1-4.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <path d="M3.9 22.1c-2-1.9-1.8-5.3.5-7M28.1 22.1c2-1.9 1.8-5.3-.5-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="10.8" cy="23.6" r="1" fill="currentColor"/>
+          <circle cx="16" cy="24.4" r="1" fill="currentColor"/>
+          <circle cx="21.2" cy="23.6" r="1" fill="currentColor"/>
+        </svg>
+        <svg class="mark small" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M16 3.5v19.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          <path d="M7.6 8.8h16.8l-1.9 11.4H9.5L7.6 8.8Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M3.9 22.1c3.2 2.9 7.5 4.3 12.1 4.3s8.9-1.4 12.1-4.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <path d="M3.9 22.1c-2-1.9-1.8-5.3.5-7M28.1 22.1c2-1.9 1.8-5.3-.5-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <p class="note">The baseline. Square sail with stripes, shield row, curled prow and stern. Works at 32 px.</p>
+    </article>
+
+    <article class="card">
+      <div class="eyebrow">B — Shield sail</div>
+      <div class="mark-row">
+        <svg class="mark gold" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M16 3.5v19.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          <path d="M7.6 8.8h16.8l-1.9 11.4H9.5L7.6 8.8Z" fill="currentColor" fill-opacity=".9" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+          <circle cx="16" cy="14.5" r="3.6" fill="var(--bg)" stroke="currentColor" stroke-width="1.2"/>
+          <path d="M16 11.4v6.2M13.4 14.5h5.2" fill="none" stroke="currentColor" stroke-width="1.1"/>
+          <path d="M3.9 22.1c3.2 2.9 7.5 4.3 12.1 4.3s8.9-1.4 12.1-4.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <path d="M3.9 22.1c-2-1.9-1.8-5.3.5-7M28.1 22.1c2-1.9 1.8-5.3-.5-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <svg class="mark small sea" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M16 3.5v19.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          <path d="M7.6 8.8h16.8l-1.9 11.4H9.5L7.6 8.8Z" fill="currentColor" fill-opacity=".9" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+          <circle cx="16" cy="14.5" r="3.6" fill="var(--bg)" stroke="currentColor" stroke-width="1.2"/>
+          <path d="M3.9 22.1c3.2 2.9 7.5 4.3 12.1 4.3s8.9-1.4 12.1-4.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <p class="note">A round shield replaces the mast stripes. Bolder, more heraldic, a little less legible small.</p>
+    </article>
+
+    <article class="card">
+      <div class="eyebrow">C — Minimal</div>
+      <div class="mark-row">
+        <svg class="mark sea" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M16 4v18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <path d="M8.5 9h15l-1.6 10H10L8.5 9Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M4 21.5c3 3 7.6 4.5 12 4.5s9-1.5 12-4.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+        <svg class="mark small" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M16 4v18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <path d="M8.5 9h15l-1.6 10H10L8.5 9Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M4 21.5c3 3 7.6 4.5 12 4.5s9-1.5 12-4.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <p class="note">The quiet option: no fill, no shields, no curls. Closest to a modern app mark.</p>
+    </article>
+  </div>
+
+  <div class="section-label">02 — Wordmarks</div>
+  <div class="stack">
+    <div class="wordmark hisyam">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 3.5v19.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M7.6 8.8h16.8l-1.9 11.4H9.5L7.6 8.8Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+        <path d="M12.1 9.6 11.3 19.5M16 9.3v10.5M19.9 9.6l.8 9.9" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".5" stroke-linecap="round"/>
+        <path d="M3.9 22.1c3.2 2.9 7.5 4.3 12.1 4.3s8.9-1.4 12.1-4.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        <path d="M3.9 22.1c-2-1.9-1.8-5.3.5-7M28.1 22.1c2-1.9 1.8-5.3-.5-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <div class="wordmark-text">
+        <div class="name">Odysseus</div>
+        <div class="sub">Hisyam — display wordmark</div>
+      </div>
+    </div>
+
+    <div class="wordmark sardin">
+      <svg class="mark gold" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 3.5v19.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M7.6 8.8h16.8l-1.9 11.4H9.5L7.6 8.8Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+        <path d="M12.1 9.6 11.3 19.5M16 9.3v10.5M19.9 9.6l.8 9.9" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".5" stroke-linecap="round"/>
+        <path d="M3.9 22.1c3.2 2.9 7.5 4.3 12.1 4.3s8.9-1.4 12.1-4.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        <path d="M3.9 22.1c-2-1.9-1.8-5.3.5-7M28.1 22.1c2-1.9 1.8-5.3-.5-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <div class="wordmark-text">
+        <div class="name">Odysseus</div>
+        <div class="sub">Sardin — decorative wordmark</div>
+      </div>
+    </div>
+
+    <div class="wordmark fallback">
+      <svg class="mark sea" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 4v18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        <path d="M8.5 9h15l-1.6 10H10L8.5 9Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+        <path d="M4 21.5c3 3 7.6 4.5 12 4.5s9-1.5 12-4.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+      </svg>
+      <div class="wordmark-text">
+        <div class="name">Odysseus</div>
+        <div class="sub">Bungee — shipping fallback</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section-label">03 — Lockups + palette</div>
+  <div class="grid">
+    <article class="card">
+      <div class="eyebrow">Inline / sidebar</div>
+      <div class="stack">
+        <div class="lockup-line">
+          <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M16 3.5v19.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            <path d="M7.6 8.8h16.8l-1.9 11.4H9.5L7.6 8.8Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            <path d="M12.1 9.6 11.3 19.5M16 9.3v10.5M19.9 9.6l.8 9.9" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".5" stroke-linecap="round"/>
+            <path d="M3.9 22.1c3.2 2.9 7.5 4.3 12.1 4.3s8.9-1.4 12.1-4.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <path d="M3.9 22.1c-2-1.9-1.8-5.3.5-7M28.1 22.1c2-1.9 1.8-5.3-.5-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span class="name hisyam">Odysseus</span>
+        </div>
+        <div class="lockup-line">
+          <svg class="mark gold" viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M16 3.5v19.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            <path d="M7.6 8.8h16.8l-1.9 11.4H9.5L7.6 8.8Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            <path d="M3.9 22.1c3.2 2.9 7.5 4.3 12.1 4.3s8.9-1.4 12.1-4.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <path d="M3.9 22.1c-2-1.9-1.8-5.3.5-7M28.1 22.1c2-1.9 1.8-5.3-.5-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span class="name sardin">Odysseus</span>
+        </div>
+      </div>
+      <p class="note">Lightweight lockups for the sidebar and mobile header.</p>
+    </article>
+
+    <article class="card">
+      <div class="eyebrow">Palette</div>
+      <div class="swatches">
+        <span class="swatch red" title="Viking red"></span>
+        <span class="swatch gold" title="Ship gold"></span>
+        <span class="swatch sea" title="Sea teal"></span>
+        <span class="swatch ink" title="Parchment"></span>
+        <span class="swatch bg" title="Night sea"></span>
+      </div>
+      <p class="note">Red for the default mark, gold for special/editorial, sea for quiet contexts, parchment on dark.</p>
+      <div class="mark-row">
+        <svg class="mark sea" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M16 3.5v19.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          <path d="M7.6 8.8h16.8l-1.9 11.4H9.5L7.6 8.8Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M12.1 9.6 11.3 19.5M16 9.3v10.5M19.9 9.6l.8 9.9" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".5" stroke-linecap="round"/>
+          <path d="M3.9 22.1c3.2 2.9 7.5 4.3 12.1 4.3s8.9-1.4 12.1-4.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <path d="M3.9 22.1c-2-1.9-1.8-5.3.5-7M28.1 22.1c2-1.9 1.8-5.3-.5-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </div>
+    </article>
+  </div>
+
+  <section style="margin-top:34px;">
+    <div class="eyebrow" style="margin-bottom:10px;">Round 2 — Sardin-forward marks</div>
+    <div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
+      <article class="card">
+        <div class="eyebrow">D · Wordmark only</div>
+        <div style="padding:18px 0 24px;font-family:Sardin,cursive;font-size:clamp(38px,4.4vw,58px);line-height:.95;letter-spacing:-.02em;color:var(--ink);">Odysseus</div>
+        <p class="note">No mark. The Sardin wordmark does all the work.</p>
+      </article>
+      <article class="card">
+        <div class="eyebrow">E · Sardin O monogram</div>
+        <div style="display:flex;align-items:center;justify-content:center;min-height:160px;">
+          <div style="width:140px;height:140px;border-radius:50%;display:grid;place-items:center;overflow:hidden;border:1px solid color-mix(in srgb,var(--ink) 24%,transparent);background:radial-gradient(circle at 50% 32%,color-mix(in srgb,var(--red) 20%,transparent),transparent 70%);">
+            <span style="font-family:Sardin,cursive;font-size:104px;line-height:1;color:var(--ink);transform:translateY(-7px);">O</span>
+          </div>
+        </div>
+        <p class="note">The capital O as the app icon. The swash has to survive 32px.</p>
+      </article>
+      <article class="card">
+        <div class="eyebrow">F · Refined longship</div>
+        <div class="mark-row">
+          <svg style="width:84px;height:auto;flex:0 0 auto;color:var(--red);" viewBox="0 0 64 40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M32 4.5v25" />
+            <path d="M14 11.5C20 9 44 9 50 11.5C48.6 16.9 48.6 22.3 50 27.7C44 30.2 20 30.2 14 27.7C15.4 22.3 15.4 16.9 14 11.5Z" fill="currentColor" fill-opacity=".12" />
+            <path d="M6 28.5C10 34.5 19 38 32 38s22-3.5 26-9.5c-8 3-16.5 4.5-26 4.5S14 31.5 6 28.5Z" fill="currentColor" fill-opacity=".12" />
+            <path d="M6 28.5c-3.2-1-5.4-4.2-4.3-7.7 3 1 5.4 3.3 6.6 5.8" />
+            <path d="M58 28.5c3.2-1 5.4-4.2 4.3-7.7-3 1-5.4 3.3-6.6 5.8" />
+          </svg>
+          <span style="font-family:Sardin,cursive;font-size:clamp(28px,3.2vw,34px);line-height:1;color:var(--ink);">Odysseus</span>
+        </div>
+        <p class="note">One billowing sail, a low hull, curled prow. No stripes, no shields.</p>
+      </article>
+      <article class="card">
+        <div class="eyebrow">G · Othala shield</div>
+        <div class="mark-row">
+          <svg style="width:72px;height:auto;flex:0 0 auto;color:var(--red);" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="16" cy="16" r="12.5" />
+            <path d="M16 7.5 22 13.5 16 19.5 10 13.5Z" />
+            <path d="M10 13.5v8M22 13.5v8" />
+          </svg>
+          <span style="font-family:Sardin,cursive;font-size:clamp(28px,3.2vw,34px);line-height:1;color:var(--ink);">Odysseus</span>
+        </div>
+        <p class="note">An Othala rune inside a shield — the most abstract direction.</p>
+      </article>
+    </div>
+  </section>
+
+
+  <div class="section-label">04 — Round 3 · original ship + splash lettering</div>
+  <div class="stack">
+    <article class="card" style="min-height:0;gap:20px;">
+      <div class="eyebrow">Full SVG lockup</div>
+      <img src="/static/icons/odysseus-lockup-splash.svg?v=20261104brand3" alt="Odysseus: square-sail ship and wordmark with a clean tilted O in the same color as the lettering" style="display:block;width:min(100%,625px);height:auto;max-height:150px;object-fit:contain;object-position:left center;">
+      <p class="note">The splash screen’s bold monospace lettering is outlined as vector paths with tighter spacing. The O is a clean, thicker tilted oval in the same color as the lettering.</p>
+      <a href="/static/icons/odysseus-lockup-splash.svg?v=20261104brand3" download style="font-size:13px;color:var(--gold);">Download full SVG →</a>
+    </article>
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(270px,1fr));">
+      <article class="card" style="min-height:260px;">
+        <div class="eyebrow">Sail study · original / revised</div>
+        <div class="mark-row" style="gap:30px;align-items:end;">
+          <div style="display:grid;gap:9px;justify-items:center;"><img src="/static/icons/odysseus-original-live.svg" alt="Original live ship icon with triangular sails" width="94" height="94"><span class="note">Original</span></div>
+          <div style="display:grid;gap:9px;justify-items:center;"><img src="/static/icons/odysseus-original-square-sail.svg" alt="Original ship with a square sail blown left by wind from the right" width="94" height="94"><span class="note">Revised</span></div>
+          <div style="display:grid;gap:9px;justify-items:center;"><img src="/static/icons/odysseus-original-square-sail.svg" alt="Revised ship at small size" width="32" height="32"><span class="note">32 px</span></div>
+        </div>
+        <p class="note">The original wave now tapers to a finer line at its right tip. The sail bows left as wind pushes from the right, with the mast mostly hidden behind it.</p>
+        <a href="/static/icons/odysseus-original-square-sail.svg" download style="font-size:13px;color:var(--gold);">Download ship SVG →</a>
+      </article>
+      <article class="card" style="min-height:260px;">
+        <div class="eyebrow">Wordmark · vector paths</div>
+        <img src="/static/icons/odysseus-wordmark-splash.svg?v=20261104brand3" alt="Odysseus wordmark with a clean tilted O" style="display:block;width:100%;height:auto;max-height:100px;object-fit:contain;object-position:left center;">
+        <p class="note">The letters match the splash screen on this machine. The O is thicker and moved slightly right, with a clean open center; the remaining letters stay tightly spaced. No installed font is needed to view the SVG.</p>
+        <a href="/static/icons/odysseus-wordmark-splash.svg?v=20261104brand3" download style="font-size:13px;color:var(--gold);">Download wordmark SVG →</a>
+      </article>
+    </div>
+  </div>
+
+  <p class="license">
+    <strong>Prototype notes.</strong> Hisyam is free for personal use only (Zeenesia Studio). Sardin is a paid/decorative face; both are bundled here only for this internal preview, not for production redistribution. The shipping wordmark uses Bungee. Replace or license before public release.
+  </p>
+</div>
+</body>
+</html>

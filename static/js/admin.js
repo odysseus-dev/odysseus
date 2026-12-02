@@ -1,8 +1,8 @@
 // static/js/admin.js — Admin panel module (ES6)
 // Admin-only: users, endpoints, MCP, RAG, embeddings, tokens, webhooks, features
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
-import settingsModule from './settings.js?v=20260912writingstyle3';
+import uiModule from './ui.js?v=20261121spacefix1';
+import settingsModule from './settings.js?v=20261202settingsgallery3';
 import { providerLogo, providerLogoFromUrl } from './providers.js';
 import { sortModelObjects } from './modelSort.js';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
@@ -13,7 +13,7 @@ import {
   renderUsageCardHtml as renderChatgptUsageCardHtml,
 } from './chatgptSubscriptionUsage.js';
 import { getSettings, getTools, invalidateSettings, invalidateTools } from './appConfig.js';
-import { initModelCustomization } from './settings/modelCustomization.js';
+import { initModelCustomization, openModelCustomization } from './settings/modelCustomization.js';
 import { withClipboardTextarea } from './shared/platform/clipboard.js';
 
 let initialized = false;
@@ -25,6 +25,8 @@ let _recentlyAddedEpId = null;
 let _authPolicy = { password_min_length: 8, reserved_usernames: [] };
 let _endpointSelectMode = false;
 const _selectedEndpointIds = new Set();
+let _endpointGallerySelectedId = null;
+let _endpointGalleryQuery = '';
 
 function el(id) { return document.getElementById(id); }
 function esc(s) { return uiModule.esc(s); }
@@ -536,7 +538,6 @@ async function _selectAddedModelInChat(endpoint) {
 
 function _updateEndpointBulkControls() {
   const selectBtn = el('adm-epSelectBtn');
-  const probeBtn = el('adm-epProbeAllBtn');
   const bulk = el('adm-epBulkActions');
   const count = el('adm-epSelectedCount');
   if (selectBtn) {
@@ -544,7 +545,6 @@ function _updateEndpointBulkControls() {
     selectBtn.setAttribute('aria-pressed', _endpointSelectMode ? 'true' : 'false');
     selectBtn.style.display = _endpointSelectMode ? 'none' : 'inline-flex';
   }
-  if (probeBtn) probeBtn.style.display = _endpointSelectMode ? 'none' : 'inline-flex';
   if (bulk) bulk.style.display = _endpointSelectMode ? 'inline-flex' : 'none';
   if (count) count.textContent = `${_selectedEndpointIds.size} selected`;
   const deleteBtn = el('adm-epDeleteSelectedBtn');
@@ -552,8 +552,8 @@ function _updateEndpointBulkControls() {
 }
 
 function _ensureEndpointBulkControls() {
-  const probeBtn = el('adm-epProbeAllBtn');
-  if (!probeBtn || el('adm-epSelectBtn')) {
+  const anchor = el('adm-epClearOfflineBtn');
+  if (!anchor || el('adm-epSelectBtn')) {
     _updateEndpointBulkControls();
     return;
   }
@@ -574,7 +574,7 @@ function _ensureEndpointBulkControls() {
     <button type="button" class="admin-btn-sm" id="adm-epSelectAllBtn" style="font-size:11px;font-weight:normal;">All</button>
     <button type="button" class="admin-btn-delete" id="adm-epDeleteSelectedBtn" disabled style="font-size:11px;display:inline-flex;align-items:center;gap:4px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>Delete</button>
     <button type="button" class="admin-btn-sm" id="adm-epCancelSelectBtn" style="font-size:11px;font-weight:normal;display:inline-flex;align-items:center;gap:4px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>Cancel</button>`;
-  probeBtn.before(selectBtn, bulk);
+  anchor.before(selectBtn, bulk);
 
   selectBtn.addEventListener('click', () => {
     _endpointSelectMode = true;
@@ -1011,6 +1011,198 @@ function _setChatgptUsageExpanded(endpointId, providerAuthSessionId, expanded) {
   _saveExpandedUsageEndpoints(set);
 }
 
+const _ADM_EP_GENERIC_LOGO = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
+
+function endpointDisplayTitle(ep) {
+  if (!ep) return 'Endpoint';
+  const isChatgptAccount = isChatgptSubscriptionEndpoint(ep);
+  const isFeatherless = isFeatherlessEndpoint(ep);
+  if (isChatgptAccount) return chatgptAccountTitle(ep);
+  if (isFeatherless && (!ep.name || ep.name === 'api.featherless.ai')) return 'Featherless.ai';
+  return ep.name || 'Endpoint';
+}
+
+function endpointModelTotal(ep) {
+  const models = Array.isArray(ep.models) ? ep.models : [];
+  const pinned = Array.isArray(ep.pinned_models) ? ep.pinned_models : [];
+  const visible = ep.picker_requires_pinning ? pinned.length : models.length;
+  const total = Number.isFinite(Number(ep.model_count)) ? Number(ep.model_count) : visible + (ep.hidden_count || 0);
+  return Math.max(0, total);
+}
+
+function ensureEndpointGallery() {
+  const panel = document.querySelector('[data-settings-panel="added-models"]');
+  if (!panel) return null;
+  let gallery = el('adm-ep-gallery');
+  if (gallery) return gallery;
+  const firstSection = panel.querySelector('.adm-ep-section');
+  if (!firstSection) return null;
+  gallery = document.createElement('div');
+  gallery.id = 'adm-ep-gallery';
+  gallery.innerHTML = `<div class="intg-gallery-toolbar"><div class="intg-search"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg><input id="adm-ep-gallery-search" type="search" placeholder="Search endpoints" autocomplete="off"></div></div><div class="intg-section adm-ep-gallery-section" data-adm-ep-gallery-section="local"><div class="intg-section-head"><h3>Local</h3><span></span></div><div class="intg-grid" id="adm-ep-gallery-local"></div></div><div class="intg-section adm-ep-gallery-section" data-adm-ep-gallery-section="api"><div class="intg-section-head"><h3>API</h3><span></span></div><div class="intg-grid" id="adm-ep-gallery-api"></div></div><div id="adm-ep-gallery-empty" class="intg-section-empty" hidden>No endpoints yet. Use Add Models to connect one.</div><div id="adm-ep-gallery-no-results" class="intg-no-results" hidden>No endpoints match.</div>`;
+  firstSection.parentElement.insertBefore(gallery, firstSection);
+  const search = gallery.querySelector('#adm-ep-gallery-search');
+  if (search) search.value = _endpointGalleryQuery;
+  const headerAnchor = el('adm-epClearOfflineBtn');
+  if (headerAnchor) {
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.id = 'adm-epBackBtn';
+    back.className = 'gallery-back-btn';
+    back.style.display = 'none';
+    back.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>All endpoints';
+    const backAnchor = el('adm-epSelectBtn') || headerAnchor;
+    backAnchor.before(back);
+    back.addEventListener('click', () => {
+      _endpointGallerySelectedId = null;
+      applyEndpointGalleryView();
+    });
+  }
+  gallery.addEventListener('input', event => {
+    if (event.target.id !== 'adm-ep-gallery-search') return;
+    _endpointGalleryQuery = event.target.value;
+    applyEndpointGalleryFilter();
+  });
+  const openTile = tile => {
+    if (!tile) return;
+    _endpointGallerySelectedId = tile.dataset.admEpGalleryId;
+    applyEndpointGalleryView();
+    setTimeout(() => {
+      const row = document.querySelector(`[data-adm-ep-id="${CSS.escape(String(_endpointGallerySelectedId))}"]`);
+      if (!row) return;
+      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const panel = row.querySelector('[data-adm-ep-models-panel]');
+      if (panel && panel.classList.contains('hidden')) {
+        const header = row.querySelector('[data-adm-ep-header]') || row;
+        header.click();
+      }
+    }, 120);
+  };
+  gallery.addEventListener('click', event => openTile(event.target.closest('[data-adm-ep-gallery-id]')));
+  gallery.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const tile = event.target.closest('[data-adm-ep-gallery-id]');
+    if (!tile) return;
+    event.preventDefault();
+    openTile(tile);
+  });
+  return gallery;
+}
+
+function endpointTileHtml(ep) {
+  const title = endpointDisplayTitle(ep);
+  const category = ep.category || (_isLocalEndpoint(ep.base_url) ? 'local' : 'api');
+  const total = endpointModelTotal(ep);
+  const enabled = ep.is_enabled !== false && ep.is_enabled !== 0;
+  const online = !!ep.online;
+  let status = 'Online';
+  let tone = 'ok';
+  if (!enabled) {
+    status = 'Disabled';
+    tone = 'muted';
+  } else if (!online) {
+    status = 'Offline';
+    tone = 'error';
+  } else if (!total) {
+    status = 'No models';
+    tone = 'warn';
+  }
+  const logo = providerLogoFromUrl(ep.base_url) || _ADM_EP_GENERIC_LOGO;
+  const base = shouldDisplayEndpointBaseUrl(ep)
+    ? ep.base_url
+    : (isChatgptSubscriptionEndpoint(ep) ? 'ChatGPT subscription' : (isFeatherlessEndpoint(ep) ? 'Featherless.ai' : ''));
+  const summary = base || (category === 'local' ? 'Local endpoint' : 'API endpoint');
+  const search = `${title} ${base || ''} ${category} ${ep.provider || ''}`.toLowerCase();
+  return `<article class="intg-card intg-tile" role="button" tabindex="0" data-adm-ep-gallery-id="${esc(String(ep.id))}" data-search="${esc(search)}" aria-label="Manage ${esc(title)}">
+    <div class="intg-tile-top"><span class="intg-logo adm-ep-gallery-logo">${logo}</span><div class="intg-tile-title"><div class="intg-name">${esc(title)}</div><div class="intg-cat">${category === 'local' ? 'Local' : 'API'} · ${total} model${total === 1 ? '' : 's'}</div></div></div>
+    <div class="intg-summary" title="${esc(summary)}">${esc(summary)}</div>
+    <div class="intg-tile-foot"><span class="intg-status intg-status-${tone}"><span class="intg-status-dot"></span>${status}</span><span class="intg-manage">Manage <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></span></div>
+  </article>`;
+}
+
+function renderEndpointGallery(data) {
+  const gallery = ensureEndpointGallery();
+  if (!gallery) return;
+  const localList = el('adm-ep-gallery-local');
+  const apiList = el('adm-ep-gallery-api');
+  const local = [];
+  const api = [];
+  data.forEach(ep => ((ep.category || (_isLocalEndpoint(ep.base_url) ? 'local' : 'api')) === 'local' ? local : api).push(ep));
+  const render = (list, entries, category) => {
+    if (!list) return;
+    const section = list.closest('[data-adm-ep-gallery-section]');
+    if (!entries.length) {
+      list.innerHTML = '';
+      if (section) section.style.display = 'none';
+      return;
+    }
+    if (section) section.style.display = '';
+    entries.sort((a, b) => Number(!!b.is_enabled) - Number(!!a.is_enabled));
+    list.innerHTML = entries.map(endpointTileHtml).join('');
+  };
+  render(localList, local, 'local');
+  render(apiList, api, 'api');
+  applyEndpointGalleryFilter();
+}
+
+function applyEndpointGalleryFilter() {
+  const gallery = el('adm-ep-gallery');
+  if (!gallery) return;
+  const query = _endpointGalleryQuery.trim().toLowerCase();
+  let visible = 0;
+  gallery.querySelectorAll('[data-adm-ep-gallery-id]').forEach(tile => {
+    const match = !query || (tile.dataset.search || '').includes(query);
+    tile.hidden = !match;
+    if (match) visible += 1;
+  });
+  gallery.querySelectorAll('[data-adm-ep-gallery-section]').forEach(section => {
+    const any = Array.from(section.querySelectorAll('[data-adm-ep-gallery-id]')).some(tile => !tile.hidden);
+    section.style.display = any ? '' : 'none';
+  });
+  const empty = el('adm-ep-gallery-empty');
+  if (empty) empty.hidden = visible > 0 || !!query;
+  const noResults = el('adm-ep-gallery-no-results');
+  if (noResults) noResults.hidden = !query || visible > 0;
+}
+
+function applyEndpointGalleryView() {
+  const gallery = ensureEndpointGallery();
+  const panel = document.querySelector('[data-settings-panel="added-models"]');
+  if (!gallery || !panel) return;
+  const sections = Array.from(panel.querySelectorAll('.adm-ep-section'));
+  const rows = Array.from(panel.querySelectorAll('[data-adm-ep-id]'));
+  const back = el('adm-epBackBtn');
+  if (_endpointSelectMode) {
+    gallery.hidden = true;
+    if (back) back.style.display = 'none';
+    sections.forEach(section => {
+      section.style.display = section.querySelector('[data-adm-ep-id]') ? '' : 'none';
+    });
+    rows.forEach(row => { row.style.display = ''; });
+    return;
+  }
+  if (_endpointGallerySelectedId) {
+    const selected = rows.find(row => String(row.dataset.admEpId) === String(_endpointGallerySelectedId));
+    if (selected) {
+      gallery.hidden = true;
+      if (back) back.style.display = 'inline-flex';
+      sections.forEach(section => {
+        section.style.display = section.contains(selected) ? '' : 'none';
+      });
+      rows.forEach(row => {
+        row.style.display = row === selected ? '' : 'none';
+      });
+      return;
+    }
+    _endpointGallerySelectedId = null;
+  }
+  gallery.hidden = false;
+  if (back) back.style.display = 'none';
+  sections.forEach(section => { section.style.display = 'none'; });
+  rows.forEach(row => { row.style.display = ''; });
+  applyEndpointGalleryFilter();
+}
+
 async function loadEndpoints() {
   const listLocal = el('adm-epList-local');
   const listApi = el('adm-epList-api');
@@ -1045,6 +1237,8 @@ async function loadEndpoints() {
       const empty = '<div class="admin-empty">None</div>';
       if (listLocal) listLocal.innerHTML = empty;
       if (listApi) listApi.innerHTML = '<div class="admin-empty">None</div>';
+      renderEndpointGallery([]);
+      applyEndpointGalleryView();
       refreshDependentModelUi();
       return res.ok;
     }
@@ -1073,9 +1267,7 @@ async function loadEndpoints() {
       const category = ep.category || (_isLocalEndpoint(ep.base_url) ? 'local' : 'api');
       const kindLabel = ep.endpoint_kind && ep.endpoint_kind !== 'auto' ? ep.endpoint_kind.toUpperCase() : '';
       const isUsageExpanded = isChatgptAccount && _isChatgptUsageExpanded(ep.id, ep.provider_auth_id);
-      const epTitle = isChatgptAccount
-        ? chatgptAccountTitle(ep)
-        : (isFeatherless && (!ep.name || ep.name === 'api.featherless.ai') ? 'Featherless.ai' : ep.name);
+      const epTitle = endpointDisplayTitle(ep);
       return `
         <div class="admin-user-row${ep.is_enabled ? '' : ' admin-ep-disabled'}${justAddedClass}" data-adm-ep-id="${ep.id}">
           <div style="display:flex;align-items:center;justify-content:space-between;${hasModels ? 'cursor:pointer;' : ''}padding:4px 0;" data-adm-ep-header="${ep.id}">
@@ -1141,6 +1333,8 @@ async function loadEndpoints() {
       if (!availableIds.has(String(id))) _selectedEndpointIds.delete(id);
     });
     _updateEndpointBulkControls();
+    renderEndpointGallery(data);
+    applyEndpointGalleryView();
     // Iterate matching nodes across both containers.
     const queryAll = (sel) => {
       const out = [];
@@ -1555,6 +1749,14 @@ async function loadEndpoints() {
             panel.querySelectorAll('input[type=checkbox]').forEach(cb => {
               cb.addEventListener('change', () => _saveEpModelState(epId, panel));
             });
+            panel.querySelectorAll('[data-ep-model-row]').forEach(row => {
+              row.style.cursor = 'pointer';
+              row.addEventListener('click', (e) => {
+                if (e.target.closest('input, select, button, a')) return;
+                e.preventDefault();
+                openModelCustomization(epId, row.dataset.modelId);
+              });
+            });
             panel.querySelectorAll('.adm-model-tool-mode').forEach(sel => {
               sel.addEventListener('change', () => {
                 sel.dataset.toolModeTouched = '1';
@@ -1760,9 +1962,7 @@ function initEndpointForm() {
   // so the rest of this function (which reads provider.value and dispatches
   // change events) keeps working unchanged.
   const picker = el('adm-provider-picker');
-  const pickerBtn = el('adm-provider-btn');
-  const pickerMenu = el('adm-provider-menu');
-  const pickerCurrent = picker ? picker.querySelector('.adm-provider-current') : null;
+  const pickerGrid = el('adm-provider-grid');
   const DEVICE_AUTH_PROVIDER_VALUES = new Set(Object.keys(PROVIDER_DEVICE_FLOWS));
   let deviceAuthPolling = false;
   // True while the URL box is repurposed as the ChatGPT account-label input.
@@ -1854,65 +2054,42 @@ function initEndpointForm() {
       if (!deviceAuthPolling && status) status.textContent = '';
     }
   }
-  function _renderPickerMenu() {
-    if (!pickerMenu) return;
-    pickerMenu.innerHTML = Array.from(provider.options).map(o => {
+  const PROVIDER_FALLBACK_LOGO = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6"/><path d="M15 2v6"/><path d="M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/></svg>';
+  function _renderPickerGrid() {
+    if (!pickerGrid) return;
+    const options = Array.from(provider.options);
+    const ordered = options.filter(o => o.value).concat(options.filter(o => !o.value));
+    pickerGrid.innerHTML = ordered.map(o => {
       const logo = o.dataset.logo ? (providerLogo(o.dataset.logo) || '') : '';
-      const active = o.value === provider.value ? ' active' : '';
-      return `<div class="adm-provider-item${active}" role="option" data-value="${o.value.replace(/"/g, '&quot;')}">
-        <span class="adm-provider-logo">${logo}</span>
-        <span>${o.textContent}</span>
-      </div>`;
+      const active = o.value === provider.value;
+      return `<button type="button" class="adm-provider-card${active ? ' active' : ''}" role="option" aria-selected="${active}" data-value="${o.value.replace(/"/g, '&quot;')}" title="${esc(o.textContent.trim())}">
+        <span class="adm-provider-card-logo">${logo || PROVIDER_FALLBACK_LOGO}</span>
+        <span class="adm-provider-card-name">${esc(o.textContent.trim())}</span>
+      </button>`;
     }).join('');
   }
-  function _syncPickerCurrent() {
-    if (!pickerCurrent) return;
-    const opt = provider.selectedOptions[0] || provider.options[0];
-    const logo = opt.dataset.logo ? (providerLogo(opt.dataset.logo) || '') : '';
-    pickerCurrent.querySelector('.adm-provider-logo').innerHTML = logo;
-    pickerCurrent.querySelector('.adm-provider-name').textContent = opt.textContent;
-  }
-  if (picker && pickerBtn && pickerMenu && pickerCurrent) {
-    _renderPickerMenu();
-    _syncPickerCurrent();
+  if (picker && pickerGrid) {
+    _renderPickerGrid();
     if (provider.value && !urlInput.value) urlInput.value = provider.value;
-    pickerBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      pickerMenu.classList.toggle('hidden');
-    });
-    pickerMenu.addEventListener('click', (e) => {
-      const item = e.target.closest('.adm-provider-item');
-      if (!item) return;
-      provider.value = item.dataset.value;
+    pickerGrid.addEventListener('click', (e) => {
+      const tile = e.target.closest('.adm-provider-card');
+      if (!tile) return;
+      provider.value = tile.dataset.value;
       provider.dispatchEvent(new Event('change', { bubbles: true }));
-      pickerMenu.classList.add('hidden');
-      _renderPickerMenu();
-      _syncPickerCurrent();
     });
-    document.addEventListener('click', (e) => {
-      if (!picker.contains(e.target)) pickerMenu.classList.add('hidden');
-    });
-    // Capture-phase Esc: dismiss the picker menu without bubbling to the
-    // settings-modal handler that would otherwise close the whole modal.
-    document.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape') return;
-      if (pickerMenu.classList.contains('hidden')) return;
-      e.stopPropagation();
-      pickerMenu.classList.add('hidden');
-    }, { capture: true });
   }
 
   provider.addEventListener('change', () => {
     if (_isDeviceAuthSelected()) {
       _setApiFormForProvider();
-      _renderPickerMenu();
-      _syncPickerCurrent();
+      _renderPickerGrid();
       return;
     }
     if (provider.value) urlInput.value = provider.value;
     else urlInput.value = '';
     if (kindSel) kindSel.value = provider.value ? 'api' : 'proxy';
     _setApiFormForProvider();
+    _renderPickerGrid();
   });
   urlInput.addEventListener('input', () => {
     // Typing an account label must not flip the picker back to "Custom URL".
@@ -1920,8 +2097,7 @@ function initEndpointForm() {
     if (provider.value && urlInput.value.trim() !== provider.value) {
       provider.value = '';
       if (kindSel) kindSel.value = 'api';
-      _renderPickerMenu();
-      _syncPickerCurrent();
+      _renderPickerGrid();
     }
   });
   if (kindSel) kindSel.value = kindSel.value || 'api';
@@ -2082,7 +2258,20 @@ function initEndpointForm() {
     // Normalize URL (fix typos, add /v1, strip wrong paths)
     const url = provider.value && rawUrl === provider.value ? rawUrl : _normalizeBaseUrl(rawUrl);
     const btn = el('adm-epAddBtn');
-    btn.disabled = true; btn.textContent = 'Adding...';
+    // Show the shared whirlpool spinner instead of swapping in an
+    // "Adding..." label: the button is a fixed 55px wide icon+label, so
+    // longer text spilled outside its border. Original markup is restored
+    // afterwards so the + icon survives.
+    const addOrigHtml = btn.innerHTML;
+    let addSpin = null;
+    btn.disabled = true;
+    try {
+      const sp = window.spinnerModule || (await import('./spinner.js')).default;
+      addSpin = sp.createWhirlpool(12);
+      addSpin.element.style.cssText = 'display:inline-block;width:12px;height:12px;margin:0;';
+      btn.textContent = '';
+      btn.appendChild(addSpin.element);
+    } catch (_) { btn.textContent = 'Adding...'; }
     try {
       const fd = new FormData();
       fd.append('base_url', url);
@@ -2092,6 +2281,8 @@ function initEndpointForm() {
       if (refreshMode) fd.append('model_refresh_mode', refreshMode);
       fd.append('model_refresh_timeout', '30');
       if (apiKey) fd.append('api_key', apiKey);
+      const imageApiEl = el('adm-epImageApi');
+      if (imageApiEl && imageApiEl.value.trim()) fd.append('image_api', imageApiEl.value.trim());
       if (provider.value && provider.selectedOptions && provider.selectedOptions[0]) {
         fd.append('name', provider.selectedOptions[0].textContent.trim());
       }
@@ -2104,7 +2295,7 @@ function initEndpointForm() {
       if (res.ok) {
         const count = d.models ? d.models.length : 0;
         urlInput.value = ''; urlInput.style.display = '';
-        el('adm-epApiKey').value = ''; provider.value = '';
+        el('adm-epApiKey').value = ''; if (imageApiEl) imageApiEl.value = ''; provider.value = '';
         if (kindSel) kindSel.value = 'proxy';
         if (epType) epType.value = 'llm';
         if (d.id) _recentlyAddedEpId = String(d.id);
@@ -2127,7 +2318,9 @@ function initEndpointForm() {
         }
       } else { msg.textContent = d.detail || 'Failed'; msg.className = 'admin-error'; }
     } catch (e) { msg.textContent = 'Request failed'; msg.className = 'admin-error'; }
-    btn.disabled = false; btn.textContent = 'Add';
+    try { addSpin && addSpin.stop(); } catch (_) {}
+    btn.disabled = false;
+    btn.innerHTML = addOrigHtml || 'Add';
   });
 
   async function _startProviderDeviceAuth(providerKey, triggerEl = null) {
@@ -2571,7 +2764,16 @@ function initEndpointForm() {
       const keyEl = el('adm-epLocalApiKey');
       const apiKey = keyEl ? keyEl.value.trim() : '';
       localAddBtn.disabled = true;
-      localAddBtn.innerHTML = addOriginalHtml.replace(/>Add\s*$/, '>Adding...');
+      // Same treatment as the API-key Add button: whirlpool, not a longer
+      // "Adding..." label (it clipped outside the fixed-width button).
+      let localSpin = null;
+      try {
+        const sp = window.spinnerModule || (await import('./spinner.js')).default;
+        localSpin = sp.createWhirlpool(12);
+        localSpin.element.style.cssText = 'display:inline-block;width:12px;height:12px;margin:0;';
+        localAddBtn.textContent = '';
+        localAddBtn.appendChild(localSpin.element);
+      } catch (_) { localAddBtn.innerHTML = addOriginalHtml.replace(/>Add\s*$/, '>Adding...'); }
       try {
         const fd = new FormData();
         fd.append('base_url', url);
@@ -2600,6 +2802,7 @@ function initEndpointForm() {
           msg.className = d.online ? 'admin-success' : 'admin-error';
         } else { msg.textContent = d.detail || 'Failed'; msg.className = 'admin-error'; }
       } catch (e) { msg.textContent = 'Request failed'; msg.className = 'admin-error'; }
+      try { localSpin && localSpin.stop(); } catch (_) {}
       localAddBtn.disabled = false;
       localAddBtn.innerHTML = addOriginalHtml;
     });

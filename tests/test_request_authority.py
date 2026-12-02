@@ -64,6 +64,61 @@ def test_explicit_request_classes_remain_narrow(user_text, allowed, denied):
     assert not grant.permits(ExactOperation.normalize(denied, '{}'))
 
 
+def test_search_selection_keeps_the_sibling_web_reader_authorized():
+    # "Search the web ..." narrows selection to web_search alone, but the turn
+    # must be able to read a URL the search surfaces; otherwise every result is
+    # a dead end and the turn fails closed with request_authority_denied.
+    grant = create_request_authority(
+        "Search the web for the latest 2025 consumer EEG headset prices "
+        "under $500 and cite sources")
+    assert grant.permits(ExactOperation.normalize("web_search", '{"query":"eeg"}'))
+    assert grant.permits(
+        ExactOperation.normalize("web_fetch", '{"url":"https://example.com/report"}'))
+
+
+def test_fetch_only_selection_does_not_grant_search():
+    grant = create_request_authority("Fetch https://example.com and summarize it")
+    assert grant.permits(
+        ExactOperation.normalize("web_fetch", '{"url":"https://example.com"}'))
+    assert not grant.permits(ExactOperation.normalize("web_search", '{"query":"x"}'))
+
+
+def test_implicit_editor_revision_authority_requires_active_document():
+    prompt = ('ga mer ut pa att vi tanker pa framtid for bjorn och att vi faktist '
+              'trivs sa bra har med framtid planerad')
+    edit = ExactOperation.normalize("edit_document", '{"edits":[]}')
+
+    with_editor = create_request_authority(prompt, active_document=True)
+    without_editor = create_request_authority(prompt, active_document=False)
+
+    assert with_editor.permits(edit)
+    assert not without_editor.permits(edit)
+
+
+def test_open_document_grants_editor_tools_even_without_editor_wording():
+    prompt = "try again"
+    grant = create_request_authority(prompt, active_document=True)
+
+    for tool in ("edit_document", "update_document", "suggest_document"):
+        assert grant.permits(ExactOperation.normalize(tool, "{}"))
+
+    without_editor = create_request_authority(prompt, active_document=False)
+    assert not without_editor.permits(
+        ExactOperation.normalize("edit_document", "{}")
+    )
+
+
+def test_open_document_editor_grant_still_respects_policy():
+    grant = create_request_authority(
+        "try again",
+        active_document=True,
+        policy=ToolPolicy(disabled_tools=frozenset({"edit_document"})),
+    )
+
+    assert not grant.permits(ExactOperation.normalize("edit_document", "{}"))
+    assert grant.permits(ExactOperation.normalize("update_document", "{}"))
+
+
 def test_safe_task_read_does_not_authorize_same_tool_mutation():
     grant = create_request_authority("List my tasks")
     assert grant.permits(ExactOperation.normalize("manage_tasks", '{"action":"list"}'))

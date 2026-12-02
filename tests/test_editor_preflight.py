@@ -63,7 +63,7 @@ def test_preflight_is_precached_and_styled():
 def test_ai_settings_dialog_is_wired_and_precached():
     editor = _read("static/js/galleryEditor.js")
     settings = _read("static/js/editor/ai-settings.js")
-    assert "import { createAiSettings } from './editor/ai-settings.js';" in editor
+    assert "import { createAiSettings } from './editor/ai-settings.js" in editor
     assert "createAiSettings({ container })" in editor
     assert "window.geEditorAiSettings = _aiSettings;" in editor
     assert "_aiSettings?.destroy();" in editor

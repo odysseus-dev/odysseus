@@ -1,0 +1,1909 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Odysseus · Tasks &amp; Runs</title>
+<style>
+@font-face{font-family:'Inter';src:url('/static/fonts/Inter-Regular.woff2') format('woff2');font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:'Inter';src:url('/static/fonts/Inter-Medium.woff2') format('woff2');font-weight:500;font-style:normal;font-display:swap}
+@font-face{font-family:'Inter';src:url('/static/fonts/Inter-SemiBold.woff2') format('woff2');font-weight:600;font-style:normal;font-display:swap}
+@font-face{font-family:'Fraunces';src:url('/static/fonts/Fraunces-Regular.woff2') format('woff2');font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:'Fira Code';src:url('/static/fonts/FiraCode-Regular.woff2') format('woff2');font-weight:400;font-style:normal;font-display:swap}
+:root{
+  --bg:#09090b;
+  --panel:#101012;
+  --panel-2:#151517;
+  --cream:#f3ead9;
+  --cream-2:#d9d0c1;
+  --muted:#a39b8d;
+  --faint:#706a61;
+  --border:rgba(243,234,217,.09);
+  --border-2:rgba(243,234,217,.17);
+  --red:#e06c75;
+  --red-bright:#ee858d;
+  --red-soft:rgba(224,108,117,.12);
+  --gold:#d8a84e;
+  --gold-soft:rgba(216,168,78,.12);
+  --sea:#62b8ab;
+  --sea-soft:rgba(98,184,171,.12);
+  --green:#83c98b;
+  --green-soft:rgba(131,201,139,.12);
+  --violet:#b7a2da;
+  --violet-soft:rgba(183,162,218,.12);
+  --font:'Inter',ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  --serif:'Fraunces','Iowan Old Style',Georgia,serif;
+  --mono:'Fira Code',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;
+  background:
+    radial-gradient(1100px 720px at 10% -12%,rgba(224,108,117,.10),transparent 58%),
+    radial-gradient(900px 700px at 102% 0%,rgba(98,184,171,.075),transparent 55%),
+    radial-gradient(1000px 760px at 50% 112%,rgba(216,168,78,.055),transparent 62%),
+    var(--bg);
+  color:var(--cream);
+  font-family:var(--font);
+  font-size:14px;
+  line-height:1.5;
+  overflow:hidden;
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+}
+body::before{
+  content:'';
+  position:fixed;
+  inset:0;
+  pointer-events:none;
+  z-index:0;
+  background:
+    linear-gradient(rgba(255,255,255,.012) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(255,255,255,.012) 1px,transparent 1px);
+  background-size:72px 72px;
+  mask-image:radial-gradient(ellipse 70% 60% at 50% 0%,#000 20%,transparent 75%);
+}
+::selection{background:rgba(224,108,117,.32);color:#fff}
+button,input,textarea{font:inherit;color:inherit}
+button{background:none;border:0}
+a{color:inherit;text-decoration:none}
+label{cursor:pointer}
+.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.ic.fill{fill:currentColor;stroke:none}
+.state-input{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;opacity:0}
+body{counter-reset:pending 2}
+#ap1-approve:checked,#ap1-deny:checked,#ap2-approve:checked,#ap2-deny:checked{counter-increment:pending -1}
+.js-pending-count::after{content:counter(pending)}
+.app{position:relative;z-index:1;display:flex;height:100dvh;overflow:hidden}
+.sidebar{
+  width:238px;
+  flex:0 0 238px;
+  display:flex;
+  flex-direction:column;
+  padding:22px 14px 16px;
+  border-right:1px solid var(--border);
+  background:
+    radial-gradient(280px 200px at 50% -5%,rgba(224,108,117,.07),transparent 70%),
+    linear-gradient(180deg,rgba(18,18,20,.94),rgba(9,9,11,.98));
+  position:relative;
+  z-index:20;
+}
+.brand{display:flex;align-items:center;gap:11px;padding:3px 8px 27px;user-select:none}
+.logo-mark{width:34px;height:34px;flex:none;filter:drop-shadow(0 0 18px rgba(224,108,117,.28))}
+.brand-name{display:block;font-size:12.5px;font-weight:700;letter-spacing:.19em;line-height:1.2;color:var(--cream)}
+.brand-sub{display:block;font-size:9px;font-weight:500;letter-spacing:.17em;text-transform:uppercase;color:var(--faint);margin-top:4px}
+.nav-label{font-size:9.5px;font-weight:600;letter-spacing:.17em;text-transform:uppercase;color:var(--faint);padding:0 11px;margin:3px 0 8px}
+.nav{display:flex;flex-direction:column;gap:4px}
+.nav-item{
+  position:relative;
+  display:flex;
+  align-items:center;
+  gap:11px;
+  width:100%;
+  height:42px;
+  padding:0 11px;
+  border-radius:11px;
+  border:1px solid transparent;
+  color:var(--muted);
+  font-size:13.5px;
+  font-weight:500;
+  transition:background .16s,border-color .16s,color .16s;
+  user-select:none;
+}
+.nav-item:hover{color:var(--cream);background:rgba(255,255,255,.035)}
+.nav-item .ic{width:18px;height:18px;opacity:.78}
+.nav-count{
+  margin-left:auto;
+  min-width:20px;
+  height:20px;
+  padding:0 6px;
+  border-radius:999px;
+  background:rgba(255,255,255,.05);
+  color:var(--muted);
+  font-size:10.5px;
+  font-weight:600;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  line-height:1;
+}
+.nav-item.is-active{color:var(--cream);background:linear-gradient(90deg,rgba(224,108,117,.15),rgba(224,108,117,.025));border-color:rgba(224,108,117,.19)}
+.nav-item.is-active::before{content:'';position:absolute;left:-14px;top:11px;bottom:11px;width:2px;border-radius:3px;background:var(--red);box-shadow:0 0 16px var(--red)}
+.nav-item.is-active .ic{color:var(--red-bright);opacity:1}
+.nav-item.is-active .nav-count{background:rgba(224,108,117,.2);color:var(--red-bright)}
+.nav-sep{height:1px;background:var(--border);margin:20px 10px 17px}
+.rail-note{
+  margin-top:auto;
+  display:flex;
+  gap:10px;
+  padding:12px;
+  border:1px dashed rgba(216,168,78,.22);
+  border-radius:12px;
+  background:rgba(216,168,78,.045);
+}
+.rail-note .ic{width:15px;height:15px;color:var(--gold);margin-top:2px}
+.rail-note strong{display:block;font-size:10.5px;font-weight:600;color:var(--gold);letter-spacing:.02em}
+.rail-note p{margin:3px 0 0;font-size:10px;line-height:1.45;color:var(--muted)}
+.user-row{display:flex;align-items:center;gap:10px;margin-top:14px;padding:10px 8px 2px;border-top:1px solid var(--border)}
+.avatar{width:32px;height:32px;flex:none;border-radius:50%;border:1px solid var(--border-2);background:linear-gradient(135deg,#3b2c2e,#211b1c);display:flex;align-items:center;justify-content:center;font-size:10.5px;font-weight:700;letter-spacing:.03em;color:var(--cream)}
+.user-copy{min-width:0;flex:1}
+.user-copy strong{display:block;font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.user-copy span{display:block;font-size:9.5px;color:var(--faint);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.user-more{color:var(--faint);display:inline-flex}
+.user-more .ic{width:16px;height:16px}
+.shell{display:flex;flex-direction:column;min-width:0;flex:1;height:100dvh}
+.topbar{
+  height:72px;
+  flex:0 0 72px;
+  display:flex;
+  align-items:center;
+  gap:16px;
+  padding:0 30px;
+  border-bottom:1px solid var(--border);
+  background:rgba(9,9,11,.68);
+  backdrop-filter:blur(18px);
+  position:relative;
+  z-index:10;
+}
+.topbar-title{min-width:0}
+.topbar-kicker{display:block;font-size:9.5px;font-weight:600;letter-spacing:.17em;text-transform:uppercase;color:var(--faint);margin-bottom:3px}
+.topbar-heading{display:none;font-size:17px;font-weight:600;letter-spacing:-.015em;color:var(--cream);line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.topbar-actions{margin-left:auto;display:flex;align-items:center;gap:9px;min-width:0}
+.mock-badge{
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  height:28px;
+  padding:0 10px;
+  border-radius:999px;
+  border:1px solid rgba(216,168,78,.24);
+  background:rgba(216,168,78,.07);
+  color:var(--gold);
+  font-size:10.5px;
+  font-weight:600;
+  letter-spacing:.025em;
+  white-space:nowrap;
+}
+.mock-badge i{width:5px;height:5px;border-radius:50%;background:var(--gold);box-shadow:0 0 9px var(--gold);animation:pulseGold 2.6s ease-in-out infinite}
+.btn{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:7px;
+  height:34px;
+  padding:0 13px;
+  border-radius:10px;
+  border:1px solid var(--border);
+  background:rgba(255,255,255,.03);
+  color:var(--cream);
+  font-size:12.5px;
+  font-weight:600;
+  letter-spacing:.005em;
+  white-space:nowrap;
+  cursor:pointer;
+  transition:background .16s,border-color .16s,transform .16s,box-shadow .16s;
+  user-select:none;
+}
+.btn .ic{width:14px;height:14px}
+.btn:hover{background:rgba(255,255,255,.065);border-color:var(--border-2)}
+.btn:active{transform:translateY(1px)}
+.btn-primary{background:linear-gradient(180deg,var(--red-bright),var(--red));border-color:rgba(255,255,255,.09);color:#1b0f11;box-shadow:0 10px 28px rgba(224,108,117,.23)}
+.btn-primary:hover{background:linear-gradient(180deg,#f28d96,#e2737c);border-color:rgba(255,255,255,.14);box-shadow:0 12px 34px rgba(224,108,117,.3)}
+.btn-gold{background:linear-gradient(180deg,#e7bd6a,var(--gold));border-color:rgba(255,255,255,.1);color:#1b1408;box-shadow:0 10px 26px rgba(216,168,78,.17)}
+.btn-gold:hover{background:linear-gradient(180deg,#edc77b,#dfb25b);border-color:rgba(255,255,255,.16)}
+.btn-danger{color:var(--red-bright);border-color:rgba(224,108,117,.28);background:rgba(224,108,117,.07)}
+.btn-danger:hover{background:rgba(224,108,117,.14);border-color:rgba(224,108,117,.46)}
+.btn-ghost{background:transparent}
+.btn-sm{height:30px;padding:0 10px;font-size:11.5px;border-radius:9px}
+.btn-sm .ic{width:13px;height:13px}
+.main{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:30px 30px 58px;scroll-behavior:smooth}
+.main::-webkit-scrollbar{width:10px}
+.main::-webkit-scrollbar-track{background:transparent}
+.main::-webkit-scrollbar-thumb{background:rgba(243,234,217,.13);border-radius:99px;border:3px solid var(--bg)}
+.main::-webkit-scrollbar-thumb:hover{background:rgba(243,234,217,.22)}
+.view{display:none;max-width:1240px;margin:0 auto;animation:viewIn .34s cubic-bezier(.2,.6,.3,1) both}
+body:has(#nav-today:checked) .view[data-view="today"],
+body:has(input[id^="nav-tpl-"]:checked) .view[data-view="today"]{display:block}
+body:has(#nav-runs:checked) .view[data-view="runs"]{display:block}
+body:has(#nav-approvals:checked) .view[data-view="approvals"]{display:block}
+body:has(#nav-templates:checked) .view[data-view="templates"]{display:block}
+body:has(#nav-schedules:checked) .view[data-view="schedules"]{display:block}
+body:has(input[id^="nav-detail-"]:checked) .view[data-view="run-detail"]{display:block}
+body:has(#nav-today:checked) .topbar-heading.title-today,
+body:has(input[id^="nav-tpl-"]:checked) .topbar-heading.title-today{display:block}
+body:has(#nav-runs:checked) .topbar-heading.title-runs{display:block}
+body:has(#nav-approvals:checked) .topbar-heading.title-approvals{display:block}
+body:has(#nav-templates:checked) .topbar-heading.title-templates{display:block}
+body:has(#nav-schedules:checked) .topbar-heading.title-schedules{display:block}
+body:has(input[id^="nav-detail-"]:checked) .topbar-heading.title-run-detail{display:block}
+body:has(#nav-today:checked) .nav-item[for="nav-today"],
+body:has(input[id^="nav-tpl-"]:checked) .nav-item[for="nav-today"],
+body:has(#nav-runs:checked) .nav-item[for="nav-runs"],
+body:has(input[id^="nav-detail-"]:checked) .nav-item[for="nav-runs"],
+body:has(#nav-approvals:checked) .nav-item[for="nav-approvals"],
+body:has(#nav-templates:checked) .nav-item[for="nav-templates"],
+body:has(#nav-schedules:checked) .nav-item[for="nav-schedules"]{
+  color:var(--cream);
+  background:linear-gradient(90deg,rgba(224,108,117,.15),rgba(224,108,117,.025));
+  border-color:rgba(224,108,117,.19);
+}
+body:has(#nav-today:checked) .nav-item[for="nav-today"]::before,
+body:has(input[id^="nav-tpl-"]:checked) .nav-item[for="nav-today"]::before,
+body:has(#nav-runs:checked) .nav-item[for="nav-runs"]::before,
+body:has(input[id^="nav-detail-"]:checked) .nav-item[for="nav-runs"]::before,
+body:has(#nav-approvals:checked) .nav-item[for="nav-approvals"]::before,
+body:has(#nav-templates:checked) .nav-item[for="nav-templates"]::before,
+body:has(#nav-schedules:checked) .nav-item[for="nav-schedules"]::before{
+  content:'';position:absolute;left:-14px;top:11px;bottom:11px;width:2px;border-radius:3px;background:var(--red);box-shadow:0 0 16px var(--red);
+}
+body:has(#nav-today:checked) .nav-item[for="nav-today"] .ic,
+body:has(input[id^="nav-tpl-"]:checked) .nav-item[for="nav-today"] .ic,
+body:has(#nav-runs:checked) .nav-item[for="nav-runs"] .ic,
+body:has(input[id^="nav-detail-"]:checked) .nav-item[for="nav-runs"] .ic,
+body:has(#nav-approvals:checked) .nav-item[for="nav-approvals"] .ic,
+body:has(#nav-templates:checked) .nav-item[for="nav-templates"] .ic,
+body:has(#nav-schedules:checked) .nav-item[for="nav-schedules"] .ic{color:var(--red-bright);opacity:1}
+body:has(#nav-today:checked) .nav-item[for="nav-today"] .nav-count,
+body:has(input[id^="nav-tpl-"]:checked) .nav-item[for="nav-today"] .nav-count,
+body:has(#nav-runs:checked) .nav-item[for="nav-runs"] .nav-count,
+body:has(input[id^="nav-detail-"]:checked) .nav-item[for="nav-runs"] .nav-count,
+body:has(#nav-approvals:checked) .nav-item[for="nav-approvals"] .nav-count,
+body:has(#nav-templates:checked) .nav-item[for="nav-templates"] .nav-count,
+body:has(#nav-schedules:checked) .nav-item[for="nav-schedules"] .nav-count{background:rgba(224,108,117,.2);color:var(--red-bright)}
+.today-grid{display:grid;grid-template-columns:minmax(0,1fr) 336px;gap:26px;align-items:start}
+.stack{display:flex;flex-direction:column;gap:24px;min-width:0}
+.rail-col{display:flex;flex-direction:column;gap:18px;min-width:0}
+.greeting{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;padding:4px 2px 0}
+.eyebrow{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:10.5px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}
+.live-dot{width:5px;height:5px;border-radius:50%;background:var(--sea);box-shadow:0 0 10px var(--sea)}
+.greeting h1{margin:0;font-family:var(--serif);font-size:clamp(31px,3vw,42px);font-weight:400;line-height:1.04;letter-spacing:-.028em;color:var(--cream)}
+.greeting h1 em{font-style:italic;color:var(--gold)}
+.greeting .sub{margin:10px 0 0;max-width:570px;font-size:13.5px;line-height:1.55;color:var(--muted)}
+.greeting .sub b{color:var(--cream);font-weight:600}
+.greeting-side{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.quiet-chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--border);border-radius:999px;background:rgba(255,255,255,.025);font-size:10.5px;font-weight:500;color:var(--muted);white-space:nowrap}
+.quiet-chip .ic{width:13px;height:13px;color:var(--sea)}
+.stat-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;border:1px solid var(--border);border-radius:16px;overflow:hidden;background:var(--border)}
+.stat{display:flex;align-items:center;gap:11px;min-width:0;padding:14px 16px;background:linear-gradient(180deg,rgba(255,255,255,.032),rgba(255,255,255,.012)),var(--panel)}
+.stat-ic{width:31px;height:31px;flex:0 0 31px;display:flex;align-items:center;justify-content:center;border:1px solid;border-radius:9px}
+.stat-ic .ic{width:15px;height:15px}
+.stat-ic.sea{color:var(--sea);background:var(--sea-soft);border-color:rgba(98,184,171,.22)}
+.stat-ic.gold{color:var(--gold);background:var(--gold-soft);border-color:rgba(216,168,78,.22)}
+.stat-ic.red{color:var(--red-bright);background:var(--red-soft);border-color:rgba(224,108,117,.22)}
+.stat-ic.green{color:var(--green);background:var(--green-soft);border-color:rgba(131,201,139,.22)}
+.stat-copy{min-width:0}
+.stat strong{display:block;font-family:var(--serif);font-size:23px;font-weight:400;line-height:1;letter-spacing:-.01em;color:var(--cream)}
+.stat span{display:block;margin-top:4px;font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.composer{position:relative;border-radius:20px;padding:1px;background:linear-gradient(135deg,rgba(224,108,117,.55),rgba(216,168,78,.12) 43%,rgba(98,184,171,.32));box-shadow:0 22px 60px rgba(0,0,0,.34)}
+.composer-inner{border-radius:19px;padding:18px 20px 16px;background:radial-gradient(120% 160% at 0% 0%,rgba(224,108,117,.075),transparent 45%),linear-gradient(180deg,#131315,#0f0f11)}
+.composer-head{display:flex;align-items:flex-start;gap:12px}
+.orb{position:relative;width:38px;height:38px;flex:0 0 38px;border-radius:12px;background:conic-gradient(from 210deg,rgba(224,108,117,.9),rgba(216,168,78,.72),rgba(98,184,171,.82),rgba(224,108,117,.9));box-shadow:0 0 26px rgba(224,108,117,.2)}
+.orb::after{content:'';position:absolute;inset:1px;border-radius:11px;background:#101012}
+.orb .ic{position:relative;z-index:1;width:18px;height:18px;margin:10px;color:var(--cream)}
+.composer-title{min-width:0;flex:1}
+.composer-title h2{margin:0;font-size:15.5px;font-weight:600;letter-spacing:-.012em;color:var(--cream)}
+.composer-title p{margin:3px 0 0;font-size:11.5px;line-height:1.45;color:var(--muted)}
+.shortcut{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--faint);border:1px solid var(--border);border-radius:6px;padding:3px 7px;white-space:nowrap}
+.composer-field{display:flex;align-items:center;gap:9px;height:50px;margin:15px 0 12px;padding:0 13px;border:1px solid var(--border);border-radius:13px;background:#0a0a0c;transition:border-color .16s,box-shadow .16s}
+.composer-field:focus-within{border-color:rgba(224,108,117,.42);box-shadow:0 0 0 3px rgba(224,108,117,.08)}
+.composer-field>.ic{width:16px;height:16px;color:var(--faint)}
+.prompt-field{display:none;align-items:center;gap:9px;flex:1;min-width:0}
+body:has(#nav-today:checked) .prompt-field[data-prompt="default"]{display:flex}
+body:has(#nav-tpl-competitor:checked) .prompt-field[data-prompt="competitor"]{display:flex}
+body:has(#nav-tpl-inbox:checked) .prompt-field[data-prompt="inbox"]{display:flex}
+body:has(#nav-tpl-weekly:checked) .prompt-field[data-prompt="weekly"]{display:flex}
+body:has(#nav-tpl-code:checked) .prompt-field[data-prompt="code"]{display:flex}
+body:has(#nav-tpl-travel:checked) .prompt-field[data-prompt="travel"]{display:flex}
+body:has(#nav-tpl-podcast:checked) .prompt-field[data-prompt="podcast"]{display:flex}
+.prompt-input{flex:1;min-width:0;background:none;border:0;outline:0;padding:0;color:var(--cream);font-family:var(--font);font-size:13.5px;line-height:1.4}
+.prompt-input::placeholder{color:var(--faint)}
+.run-queued{display:none;align-items:center;gap:9px;margin:-3px 0 12px;padding:9px 11px;border:1px solid rgba(98,184,171,.22);border-radius:10px;background:rgba(98,184,171,.07);font-size:11.5px;color:var(--cream-2)}
+body:has(#run-queued:checked) .run-queued{display:flex}
+.run-queued .spin{width:12px;height:12px;border-radius:50%;border:1.5px solid rgba(98,184,171,.28);border-top-color:var(--sea);animation:spin .85s linear infinite}
+.run-queued strong{color:var(--sea);font-weight:600}
+.run-queued .dismiss{margin-left:auto;font-size:10.5px;color:var(--muted);text-decoration:underline;text-underline-offset:2px}
+.composer-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--border);border-radius:999px;background:rgba(255,255,255,.025);color:var(--muted);font-size:11.5px;font-weight:500;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}
+.chip:hover{background:rgba(255,255,255,.06);border-color:var(--border-2);color:var(--cream)}
+.chip .ic{width:13px;height:13px;color:var(--sea)}
+.composer-actions{display:flex;gap:8px;align-items:center}
+.section-block{display:flex;flex-direction:column;gap:12px}
+.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 2px}
+.section-head h2{margin:0;font-size:15px;font-weight:600;letter-spacing:-.01em}
+.section-head .sub{margin-left:8px;font-size:10.5px;font-weight:400;color:var(--faint)}
+.link-btn{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:500;color:var(--muted);transition:color .15s}
+.link-btn:hover{color:var(--cream)}
+.link-btn .ic{width:14px;height:14px}
+.run-list{display:flex;flex-direction:column;gap:10px}
+.run-card{position:relative;display:flex;gap:14px;width:100%;padding:15px 16px;border:1px solid var(--border);border-radius:16px;background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.012));text-align:left;color:inherit;overflow:hidden;transition:transform .18s,border-color .18s,box-shadow .18s}
+.run-card::before{content:'';position:absolute;left:0;top:18px;bottom:18px;width:2px;border-radius:3px;background:rgba(243,234,217,.2)}
+.run-card:hover{transform:translateY(-2px);border-color:var(--border-2);box-shadow:0 20px 45px rgba(0,0,0,.3)}
+.run-card.tone-running::before{background:var(--sea);box-shadow:0 0 16px rgba(98,184,171,.6)}
+.run-card.tone-approval::before{background:var(--gold);box-shadow:0 0 16px rgba(216,168,78,.55)}
+.run-card.tone-completed::before{background:var(--green)}
+.run-card.tone-scheduled::before{background:rgba(243,234,217,.28)}
+.run-icon{width:42px;height:42px;flex:0 0 42px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:12px;background:rgba(255,255,255,.035);color:var(--muted)}
+.run-icon .ic{width:19px;height:19px}
+.tone-running .run-icon{color:var(--sea);background:var(--sea-soft);border-color:rgba(98,184,171,.22)}
+.tone-approval .run-icon{color:var(--gold);background:var(--gold-soft);border-color:rgba(216,168,78,.22)}
+.tone-completed .run-icon{color:var(--green);background:var(--green-soft);border-color:rgba(131,201,139,.2)}
+.tone-scheduled .run-icon{color:var(--cream-2);background:rgba(255,255,255,.035)}
+.run-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.run-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.run-owner{font-size:11px;color:var(--faint)}
+.run-time{margin-left:auto;font-size:11px;color:var(--faint);font-variant-numeric:tabular-nums}
+.run-title{display:block;margin-top:5px;font-size:14px;font-weight:600;letter-spacing:-.012em;color:var(--cream)}
+.run-desc{display:block;margin-top:3px;font-size:12px;line-height:1.45;color:var(--muted)}
+.progress{position:relative;display:block;height:4px;margin-top:11px;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden}
+.progress i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,var(--sea),#8ed2c8);position:relative;overflow:hidden}
+.progress i::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.45),transparent);animation:shimmer 2.2s linear infinite;transform:translateX(-100%)}
+.tone-approval .progress i{background:linear-gradient(90deg,var(--gold),#ecc77a)}
+.tone-completed .progress i{background:linear-gradient(90deg,var(--green),#b5e2ba)}
+.tone-scheduled .progress i{background:rgba(243,234,217,.22)}
+.run-foot{display:flex;align-items:center;gap:10px;margin-top:9px;font-size:10.5px;color:var(--faint)}
+.tool-stack{display:flex;gap:4px}
+.tool-ic{width:20px;height:20px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:6px;background:rgba(255,255,255,.03);color:var(--muted)}
+.tool-ic .ic{width:11px;height:11px}
+.run-foot .open{margin-left:auto;display:inline-flex;align-items:center;gap:4px;color:var(--cream-2);font-weight:500}
+.run-card:hover .open{color:var(--cream)}
+.run-foot .open .ic{width:13px;height:13px}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border:1px solid;border-radius:999px;font-size:10.5px;font-weight:600;letter-spacing:.015em;white-space:nowrap}
+.pill .dot{width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
+.pill.running{color:var(--sea);background:var(--sea-soft);border-color:rgba(98,184,171,.25)}
+.pill.running .dot{animation:pulseSea 1.6s ease-in-out infinite}
+.pill.approval{color:var(--gold);background:var(--gold-soft);border-color:rgba(216,168,78,.27)}
+.pill.approval .dot{animation:pulseGold 2s ease-in-out infinite}
+.pill.scheduled{color:var(--cream-2);background:rgba(255,255,255,.035);border-color:var(--border-2)}
+.pill.completed{color:var(--green);background:var(--green-soft);border-color:rgba(131,201,139,.25)}
+.pill.failed{color:var(--red-bright);background:var(--red-soft);border-color:rgba(224,108,117,.28)}
+.pill.review{color:var(--violet);background:var(--violet-soft);border-color:rgba(183,162,218,.27)}
+.side-card{border:1px solid var(--border);border-radius:16px;background:linear-gradient(180deg,rgba(255,255,255,.03),rgba(255,255,255,.01));overflow:hidden}
+.side-head{display:flex;align-items:center;gap:8px;padding:13px 14px 10px;border-bottom:1px solid transparent}
+.side-head h3{margin:0;font-size:12.5px;font-weight:600}
+.side-head .side-count{margin-left:auto;min-width:20px;height:20px;padding:0 6px;display:inline-flex;align-items:center;justify-content:center;border:1px solid rgba(216,168,78,.22);border-radius:999px;background:var(--gold-soft);color:var(--gold);font-size:10px;font-weight:600;line-height:1}
+.side-head .link-btn{margin-left:auto;font-size:10.5px}
+.side-body{padding:0 10px 10px}
+.approval-mini{padding:11px;margin-bottom:8px;border:1px solid rgba(216,168,78,.16);border-radius:12px;background:rgba(216,168,78,.045)}
+.approval-mini:last-child{margin-bottom:0}
+.approval-mini .row{display:flex;align-items:center;gap:6px}
+.action-code{font-family:var(--mono);font-size:9.5px;line-height:1.2;color:var(--gold);background:rgba(216,168,78,.095);border:1px solid rgba(216,168,78,.2);padding:2px 6px;border-radius:5px;white-space:nowrap}
+.approval-mini h4{margin:7px 0 3px;font-size:12px;font-weight:600;line-height:1.35}
+.approval-mini p{margin:0;font-size:10.5px;line-height:1.45;color:var(--muted)}
+.approval-mini .mini-foot{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:9.5px;color:var(--faint)}
+.approval-mini .mini-foot .link-btn{margin-left:auto;font-size:10px;color:var(--gold)}
+.approval-mini .resolved{padding:0;gap:7px;font-size:10px}
+.approval-mini .resolved .ic{width:13px;height:13px}
+.approval-mini .resolved strong{font-size:10.5px}
+.sched-row{display:flex;align-items:flex-start;gap:10px;padding:10px 4px;border-top:1px solid var(--border)}
+.sched-row:first-child{border-top:0}
+.sched-ic{width:27px;height:27px;flex:0 0 27px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,.03);color:var(--muted)}
+.sched-ic .ic{width:13px;height:13px}
+.sched-copy{min-width:0;flex:1}
+.sched-copy strong{display:block;font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sched-copy span{display:block;margin-top:2px;font-size:10px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sched-when{margin-left:auto;text-align:right;font-size:9.5px;color:var(--muted);white-space:nowrap;line-height:1.4}
+.sched-when b{display:block;color:var(--cream-2);font-weight:600}
+.recent-row{display:flex;align-items:flex-start;gap:9px;padding:9px 4px;border-top:1px solid var(--border)}
+.recent-row:first-child{border-top:0}
+.recent-check{width:20px;height:20px;flex:0 0 20px;margin-top:1px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:var(--green-soft);color:var(--green);border:1px solid rgba(131,201,139,.2)}
+.recent-check .ic{width:11px;height:11px}
+.recent-copy{min-width:0;flex:1}
+.recent-copy strong{display:block;font-size:11.5px;font-weight:600}
+.recent-copy span{display:block;margin-top:2px;font-size:10px;color:var(--faint)}
+.recent-meta{font-size:9.5px;color:var(--faint);white-space:nowrap;margin-top:2px}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:22px}
+.page-head h1{margin:0;font-family:var(--serif);font-size:38px;font-weight:400;line-height:1.04;letter-spacing:-.03em}
+.page-head .page-sub{margin:7px 0 0;max-width:620px;font-size:12.5px;line-height:1.5;color:var(--muted)}
+.head-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:18px 0 12px}
+.filter-chips{display:flex;gap:6px;flex-wrap:wrap}
+.filter-chip{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 10px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,.022);color:var(--muted);font-size:11px;font-weight:500;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}
+.filter-chip:hover{color:var(--cream);border-color:var(--border-2);background:rgba(255,255,255,.05)}
+.filter-chip .n{font-size:9.5px;color:var(--faint)}
+.filter-chip.is-active,.filter-chip.is-active:hover{background:var(--cream);border-color:var(--cream);color:#141416}
+.filter-chip.is-active .n{color:rgba(20,20,22,.55)}
+body:has(#rf-all:checked) .filter-chip[for="rf-all"],
+body:has(#rf-running:checked) .filter-chip[for="rf-running"],
+body:has(#rf-approval:checked) .filter-chip[for="rf-approval"],
+body:has(#rf-scheduled:checked) .filter-chip[for="rf-scheduled"],
+body:has(#rf-completed:checked) .filter-chip[for="rf-completed"],
+body:has(#rf-failed:checked) .filter-chip[for="rf-failed"]{background:var(--cream);border-color:var(--cream);color:#141416}
+body:has(#rf-all:checked) .filter-chip[for="rf-all"] .n,
+body:has(#rf-running:checked) .filter-chip[for="rf-running"] .n,
+body:has(#rf-approval:checked) .filter-chip[for="rf-approval"] .n,
+body:has(#rf-scheduled:checked) .filter-chip[for="rf-scheduled"] .n,
+body:has(#rf-completed:checked) .filter-chip[for="rf-completed"] .n,
+body:has(#rf-failed:checked) .filter-chip[for="rf-failed"] .n{color:rgba(20,20,22,.55)}
+body:has(#rf-running:checked) .run-row:not([data-status="running"]),
+body:has(#rf-approval:checked) .run-row:not([data-status="approval"]),
+body:has(#rf-scheduled:checked) .run-row:not([data-status="scheduled"]),
+body:has(#rf-completed:checked) .run-row:not([data-status="completed"]),
+body:has(#rf-failed:checked) .run-row:not([data-status="failed"]){display:none}
+.toolbar-note{margin-left:auto;font-size:10.5px;color:var(--faint);white-space:nowrap}
+.run-table{border:1px solid var(--border);border-radius:16px;overflow:hidden;background:linear-gradient(180deg,rgba(255,255,255,.026),rgba(255,255,255,.008))}
+.run-table-head,.run-row{display:grid;grid-template-columns:30px minmax(0,1.7fr) minmax(116px,.8fr) 90px 72px 64px 76px 18px;gap:12px;align-items:center;padding:0 16px}
+.run-table-head{height:38px;border-bottom:1px solid var(--border);background:rgba(255,255,255,.018);font-size:9.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
+.run-row{height:60px;border-bottom:1px solid var(--border);color:inherit;text-align:left;transition:background .15s;user-select:none}
+.run-row:last-child{border-bottom:0}
+.run-row:hover{background:rgba(255,255,255,.032)}
+.status-mark{width:8px;height:8px;border-radius:50%;background:rgba(243,234,217,.3)}
+.status-mark.running{background:var(--sea);box-shadow:0 0 10px var(--sea);animation:pulseSea 1.6s ease-in-out infinite}
+.status-mark.approval{background:var(--gold);box-shadow:0 0 10px rgba(216,168,78,.7)}
+.status-mark.scheduled{background:rgba(243,234,217,.32)}
+.status-mark.completed{background:var(--green);box-shadow:0 0 9px rgba(131,201,139,.55)}
+.status-mark.failed{background:var(--red);box-shadow:0 0 10px rgba(224,108,117,.6)}
+.run-row-title{min-width:0;display:flex;flex-direction:column;gap:2px}
+.run-row-title strong{font-size:12.5px;font-weight:600;color:var(--cream);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.run-row-title small{font-size:10px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row-state{font-weight:600}
+.row-state.running{color:var(--sea)}
+.row-state.approval{color:var(--gold)}
+.row-state.scheduled{color:var(--cream-2)}
+.row-state.completed{color:var(--green)}
+.row-state.failed{color:var(--red-bright)}
+.owner{display:flex;align-items:center;gap:6px;min-width:0;font-size:11px;color:var(--muted)}
+.mini-avatar{width:20px;height:20px;flex:0 0 20px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid var(--border);background:#1d1d20;font-size:7.5px;font-weight:700;color:var(--cream-2)}
+.mini-avatar.sea{background:rgba(98,184,171,.15);color:var(--sea);border-color:rgba(98,184,171,.25)}
+.mini-avatar.gold{background:rgba(216,168,78,.14);color:var(--gold);border-color:rgba(216,168,78,.24)}
+.mini-avatar.violet{background:rgba(183,162,218,.14);color:var(--violet);border-color:rgba(183,162,218,.24)}
+.mini-avatar.red{background:rgba(224,108,117,.14);color:var(--red-bright);border-color:rgba(224,108,117,.24)}
+.run-step-cell{display:flex;align-items:center;gap:7px;font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.step-bar{display:inline-block;width:42px;height:3px;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden}
+.step-bar i{display:block;height:100%;border-radius:inherit;background:var(--sea)}
+.run-row[data-status="approval"] .step-bar i{background:var(--gold)}
+.run-row[data-status="completed"] .step-bar i{background:var(--green)}
+.run-row[data-status="failed"] .step-bar i{background:var(--red)}
+.run-dur-cell{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.run-art-cell{display:flex;align-items:center;gap:4px;font-size:10.5px;color:var(--muted)}
+.run-art-cell .ic{width:12px;height:12px;color:var(--faint)}
+.run-when-cell{font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+.chev{display:flex;justify-content:flex-end;color:var(--faint)}
+.chev .ic{width:14px;height:14px}
+.run-row:hover .chev{color:var(--cream)}
+.detail-back-row{display:flex;align-items:center;gap:10px;margin-bottom:16px}
+.back-link{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--muted);font-weight:500;transition:color .15s}
+.back-link:hover{color:var(--cream)}
+.back-link .ic{width:14px;height:14px}
+.back-sep{color:var(--faint);font-size:10px}
+.back-context{font-size:10.5px;color:var(--faint)}
+.run-scenario{display:none}
+body:has(#nav-detail-competitor:checked) .run-scenario[data-run="competitor"],
+body:has(#nav-detail-q4:checked) .run-scenario[data-run="q4"],
+body:has(#nav-detail-daily:checked) .run-scenario[data-run="daily"],
+body:has(#nav-detail-code:checked) .run-scenario[data-run="code"],
+body:has(#nav-detail-podcast:checked) .run-scenario[data-run="podcast"]{display:block}
+.detail-head{position:relative;display:flex;align-items:flex-start;gap:24px;padding:22px 24px;margin-bottom:16px;border:1px solid var(--border);border-radius:20px;overflow:hidden;background:radial-gradient(100% 180% at 0% 0%,rgba(224,108,117,.06),transparent 45%),linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.01))}
+.detail-head::after{content:'';position:absolute;right:-80px;top:-120px;width:280px;height:280px;border-radius:50%;background:radial-gradient(circle,rgba(98,184,171,.08),transparent 65%);pointer-events:none}
+.detail-head-main{min-width:0;flex:1}
+.detail-topline{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.detail-context{font-size:10.5px;color:var(--faint);letter-spacing:.01em}
+.detail-head h1{margin:0;font-family:var(--serif);font-size:30px;font-weight:400;line-height:1.1;letter-spacing:-.025em;color:var(--cream)}
+.detail-sub{max-width:640px;margin:7px 0 0;font-size:12.5px;line-height:1.55;color:var(--muted)}
+.goal-tag{display:inline-flex;align-items:center;height:17px;padding:0 5px;margin-right:6px;border:1px solid rgba(98,184,171,.22);border-radius:4px;background:rgba(98,184,171,.08);color:var(--sea);font-size:8px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;vertical-align:1px;white-space:nowrap}
+.detail-meta{display:flex;gap:7px;flex-wrap:wrap;margin-top:13px}
+.meta-pill{display:inline-flex;align-items:center;gap:5px;height:25px;padding:0 8px;border:1px solid var(--border);border-radius:7px;background:rgba(255,255,255,.025);font-size:10px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.meta-pill .ic{width:12px;height:12px;color:var(--faint)}
+.detail-side{display:flex;flex-direction:column;align-items:flex-end;gap:13px;flex:none}
+.ring{--p:62;--ring-color:var(--sea);position:relative;width:76px;height:76px;flex:none;border-radius:50%;background:conic-gradient(var(--ring-color) calc(var(--p)*1%),rgba(255,255,255,.065) 0);display:grid;place-items:center}
+.ring::before{content:'';position:absolute;inset:5px;border-radius:50%;background:#101012}
+.ring-in{position:relative;z-index:1;text-align:center}
+.ring-in strong{display:block;font-family:var(--serif);font-size:18px;font-weight:400;line-height:1;color:var(--cream)}
+.ring-in span{display:block;margin-top:3px;font-size:8px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);white-space:nowrap}
+.detail-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.banner{display:flex;align-items:center;gap:10px;padding:11px 13px;margin-bottom:16px;border:1px solid;border-radius:12px;font-size:11.5px;line-height:1.45}
+.banner .ic{width:16px;height:16px}
+.banner strong{font-weight:600}
+.banner-live{color:var(--sea);border-color:rgba(98,184,171,.22);background:rgba(98,184,171,.06)}
+.banner-live strong{color:#8ed2c8}
+.banner-approval{color:var(--gold);border-color:rgba(216,168,78,.26);background:rgba(216,168,78,.07)}
+.banner-approval strong{color:#e9c47f}
+.banner-done{color:var(--green);border-color:rgba(131,201,139,.22);background:rgba(131,201,139,.055)}
+.banner-done strong{color:#a9dfaf}
+.banner-fail{color:var(--red-bright);border-color:rgba(224,108,117,.26);background:rgba(224,108,117,.065)}
+.banner-fail strong{color:#f09aa1}
+.banner-text{min-width:0;flex:1}
+.banner-text p{margin:1px 0 0;color:var(--muted);font-size:10.5px}
+.banner-action{margin-left:auto;flex:none}
+.spinner{width:13px;height:13px;flex:none;border-radius:50%;border:1.6px solid rgba(98,184,171,.28);border-top-color:var(--sea);animation:spin .85s linear infinite}
+.detail-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(292px,.83fr);gap:18px;align-items:start}
+.detail-col{display:flex;flex-direction:column;gap:18px;min-width:0}
+.panel{border:1px solid var(--border);border-radius:16px;overflow:hidden;background:linear-gradient(180deg,rgba(255,255,255,.03),rgba(255,255,255,.009))}
+.panel-head{display:flex;align-items:center;gap:8px;padding:14px 16px 11px;border-bottom:1px solid var(--border)}
+.panel-head h3,.panel-head .panel-title{margin:0;font-size:12.5px;font-weight:600;letter-spacing:.005em;color:var(--cream)}
+.panel-head .panel-kicker{display:inline-flex;align-items:center;gap:6px;color:var(--gold);font-size:11.5px;font-weight:600}
+.panel-head .panel-kicker .ic{width:14px;height:14px}
+.panel-head .panel-right{margin-left:auto;font-size:10px;color:var(--faint)}
+.panel-body{padding:14px 16px}
+.panel-body.tight{padding:10px 14px}
+.panel-foot{padding:11px 16px 14px;border-top:1px solid var(--border);display:flex;align-items:center;gap:8px;font-size:10px;color:var(--faint)}
+.plan-step{position:relative;display:flex;gap:11px;padding-bottom:15px}
+.plan-step:last-child{padding-bottom:0}
+.plan-step::before{content:'';position:absolute;left:11px;top:25px;bottom:2px;width:1px;background:var(--border)}
+.plan-step:last-child::before{display:none}
+.plan-dot{position:relative;z-index:1;width:23px;height:23px;flex:0 0 23px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:50%;background:#0e0e10;color:var(--faint);font-size:9px;font-weight:600}
+.plan-dot .ic{width:11px;height:11px}
+.plan-step.done .plan-dot{color:var(--green);border-color:rgba(131,201,139,.28);background:rgba(131,201,139,.09)}
+.plan-step.current .plan-dot{color:var(--sea);border-color:rgba(98,184,171,.4);background:rgba(98,184,171,.1);box-shadow:0 0 0 4px rgba(98,184,171,.055)}
+.plan-step.waiting .plan-dot{color:var(--gold);border-color:rgba(216,168,78,.4);background:rgba(216,168,78,.1);box-shadow:0 0 0 4px rgba(216,168,78,.055)}
+.plan-step.failed .plan-dot{color:var(--red-bright);border-color:rgba(224,108,117,.4);background:rgba(224,108,117,.1)}
+.plan-copy{min-width:0;padding-top:2px}
+.plan-copy strong{display:block;font-size:11.5px;font-weight:600;color:var(--cream-2)}
+.plan-copy span{display:block;margin-top:2px;font-size:10px;line-height:1.4;color:var(--faint)}
+.plan-step.current .plan-copy strong{color:var(--cream)}
+.plan-step.waiting .plan-copy strong{color:#e8c379}
+.timeline{position:relative}
+.timeline::before{content:'';position:absolute;left:13px;top:8px;bottom:8px;width:1px;background:linear-gradient(180deg,rgba(98,184,171,.42),rgba(243,234,217,.1) 62%,transparent)}
+.tl-item{position:relative;display:flex;gap:12px;padding-bottom:16px}
+.tl-item:last-child{padding-bottom:0}
+.tl-node{position:relative;z-index:1;width:27px;height:27px;flex:0 0 27px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:8px;background:#0e0e10;color:var(--muted)}
+.tl-node .ic{width:13px;height:13px}
+.tl-node.ok{color:var(--green);border-color:rgba(131,201,139,.22);background:rgba(131,201,139,.06)}
+.tl-node.now{color:var(--sea);border-color:rgba(98,184,171,.3);background:rgba(98,184,171,.08);box-shadow:0 0 0 4px rgba(98,184,171,.045)}
+.tl-node.fail{color:var(--red-bright);border-color:rgba(224,108,117,.3);background:rgba(224,108,117,.08)}
+.tl-node.wait{color:var(--gold);border-color:rgba(216,168,78,.3);background:rgba(216,168,78,.07)}
+.tl-body{flex:1;min-width:0;padding-top:2px}
+.tl-head{display:flex;align-items:flex-start;gap:10px}
+.tl-head strong{font-size:11.5px;font-weight:600;line-height:1.35;color:var(--cream-2)}
+.tl-time{margin-left:auto;font-size:9.5px;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tl-meta{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:4px;font-size:9.5px;color:var(--faint)}
+.tl-tool{font-family:var(--mono);font-size:9px;line-height:1.2;color:var(--muted);background:rgba(255,255,255,.035);border:1px solid var(--border);padding:1px 5px;border-radius:4px}
+.tl-body p{margin:5px 0 0;font-size:10.5px;line-height:1.45;color:var(--muted)}
+.tl-details{margin-top:7px;border:1px solid var(--border);border-radius:8px;background:rgba(0,0,0,.22);overflow:hidden}
+.tl-details summary{padding:6px 9px;font-size:9.5px;color:var(--faint);cursor:pointer;list-style:none;display:flex;align-items:center;gap:5px;user-select:none}
+.tl-details summary::-webkit-details-marker{display:none}
+.tl-details summary::before{content:'+';font-family:var(--mono);font-size:10px;color:var(--sea)}
+.tl-details[open] summary::before{content:'−'}
+.tl-details pre{margin:0;padding:0 9px 9px;font-family:var(--mono);font-size:9px;line-height:1.6;color:var(--muted);white-space:pre-wrap;word-break:break-word}
+.tl-details .k{color:var(--gold)}
+.tl-details .s{color:var(--sea)}
+.result-box{padding:12px;border:1px solid rgba(131,201,139,.18);border-radius:11px;background:rgba(131,201,139,.045);font-size:11.5px;line-height:1.55;color:var(--cream-2)}
+.result-box b{color:var(--cream)}
+.artifact{display:flex;align-items:center;gap:10px;padding:9px;margin-bottom:8px;border:1px solid var(--border);border-radius:11px;background:rgba(255,255,255,.022);transition:background .15s,border-color .15s}
+.artifact:last-child{margin-bottom:0}
+.artifact:hover{background:rgba(255,255,255,.045);border-color:var(--border-2)}
+.artifact-thumb{width:35px;height:42px;flex:0 0 35px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:5px;background:linear-gradient(160deg,#202024,#121215);color:var(--sea)}
+.artifact-thumb .ic{width:15px;height:15px}
+.artifact-thumb.gold{color:var(--gold)}
+.artifact-thumb.violet{color:var(--violet)}
+.artifact-copy{min-width:0;flex:1}
+.artifact-copy strong{display:block;font-size:10.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.artifact-copy span{display:block;margin-top:2px;font-size:9.5px;color:var(--faint)}
+.artifact-dl{width:26px;height:26px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:7px;color:var(--muted)}
+.artifact-dl .ic{width:12px;height:12px}
+.artifact:hover .artifact-dl{color:var(--cream);border-color:var(--border-2)}
+.evidence-row{display:flex;align-items:center;gap:9px;padding:8px 0;border-top:1px solid var(--border)}
+.evidence-row:first-child{border-top:0}
+.source-fav{width:25px;height:25px;flex:0 0 25px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:7px;background:#1b1b1e;font-size:8.5px;font-weight:700;color:var(--cream-2)}
+.source-fav.sea{color:var(--sea);background:rgba(98,184,171,.1);border-color:rgba(98,184,171,.2)}
+.source-fav.gold{color:var(--gold);background:rgba(216,168,78,.1);border-color:rgba(216,168,78,.2)}
+.source-fav.violet{color:var(--violet);background:rgba(183,162,218,.1);border-color:rgba(183,162,218,.2)}
+.evidence-copy{min-width:0;flex:1}
+.evidence-copy strong{display:block;font-size:10.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.evidence-copy span{display:block;margin-top:1px;font-size:9.5px;color:var(--faint)}
+.evidence-open{color:var(--faint)}
+.evidence-open .ic{width:12px;height:12px}
+.detail-list{display:flex;flex-direction:column;gap:0}
+.detail-list .row{display:flex;align-items:baseline;gap:10px;padding:7px 0;border-top:1px solid var(--border);font-size:10.5px}
+.detail-list .row:first-child{border-top:0;padding-top:0}
+.detail-list .row:last-child{padding-bottom:0}
+.detail-list .k{color:var(--faint);min-width:66px}
+.detail-list .v{color:var(--cream-2);font-family:var(--mono);font-size:9.5px;overflow-wrap:anywhere}
+.detail-footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:18px;padding:13px 15px;border:1px solid var(--border);border-radius:13px;background:rgba(255,255,255,.02)}
+.detail-footer .foot-note{font-size:10px;color:var(--faint)}
+.detail-footer .foot-actions{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.approval-panel{border-color:rgba(216,168,78,.31);background:linear-gradient(180deg,rgba(216,168,78,.12),rgba(216,168,78,.028));box-shadow:0 16px 40px rgba(216,168,78,.045)}
+.approval-panel .panel-head{border-bottom-color:rgba(216,168,78,.16)}
+.approval-title{margin:0;font-size:15px;font-weight:600;letter-spacing:-.01em;color:var(--cream)}
+.approval-desc{margin:5px 0 12px;font-size:11px;line-height:1.5;color:var(--muted)}
+.approval-action-row{display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:10px;color:var(--faint)}
+.approval-recipients{display:flex;align-items:center;gap:7px;margin-bottom:10px;font-size:10.5px;color:var(--cream-2)}
+.recipient-stack{display:flex}
+.recipient{width:24px;height:24px;display:flex;align-items:center;justify-content:center;border:2px solid #17130e;border-radius:50%;background:linear-gradient(135deg,#4a3831,#2a211c);font-size:7.5px;font-weight:700;color:var(--cream);margin-left:-6px}
+.recipient:first-child{margin-left:0}
+.recipient.sea{background:linear-gradient(135deg,#24433f,#172a27);color:#a9ded6}
+.recipient.gold{background:linear-gradient(135deg,#4a3a1e,#2d2412);color:#efd194}
+.args-preview{margin:0 0 10px;padding:9px 10px;border:1px solid rgba(216,168,78,.14);border-radius:9px;background:rgba(0,0,0,.28);font-family:var(--mono);font-size:9px;line-height:1.65;color:var(--cream-2);white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:auto}
+.args-preview .k{color:var(--gold)}
+.args-preview .v{color:var(--muted)}
+.args-preview .s{color:var(--sea)}
+.blast{display:flex;align-items:flex-start;gap:6px;margin-bottom:12px;font-size:9.5px;line-height:1.45;color:var(--muted)}
+.blast .ic{width:12px;height:12px;flex:none;margin-top:1px;color:var(--gold)}
+.approval-actions{display:flex;gap:6px;flex-wrap:wrap}
+.approval-edit{display:none;padding:0 16px 14px}
+body:has(#ap1-edit:checked) .approval-surface[data-approval="1"] .approval-edit,
+body:has(#ap2-edit:checked) .approval-surface[data-approval="2"] .approval-edit{display:block}
+body:has(#ap1-edit:checked) .approval-surface[data-approval="1"] .args-preview,
+body:has(#ap2-edit:checked) .approval-surface[data-approval="2"] .args-preview{display:none}
+.approval-edit textarea{width:100%;min-height:110px;resize:vertical;padding:10px;border:1px solid rgba(216,168,78,.26);border-radius:9px;background:rgba(0,0,0,.3);color:var(--cream-2);font-family:var(--mono);font-size:9.5px;line-height:1.6;outline:none}
+.approval-edit-actions{display:flex;gap:6px;margin-top:8px}
+.approval-surface .resolved{display:none;align-items:flex-start;gap:9px;padding:13px 14px;font-size:10.5px;line-height:1.5;color:var(--cream-2)}
+.approval-surface .resolved .ic{width:16px;height:16px;flex:none;margin-top:1px}
+.approval-surface .resolved strong{display:block;font-size:11.5px;font-weight:600;color:var(--cream);margin-bottom:1px}
+.approval-surface .resolved-approved .ic{color:var(--green)}
+.approval-surface .resolved-denied .ic{color:var(--red-bright)}
+body:has(#ap1-approve:checked) .approval-surface[data-approval="1"] .live,
+body:has(#ap1-deny:checked) .approval-surface[data-approval="1"] .live,
+body:has(#ap2-approve:checked) .approval-surface[data-approval="2"] .live,
+body:has(#ap2-deny:checked) .approval-surface[data-approval="2"] .live{display:none}
+body:has(#ap1-approve:checked) .approval-surface[data-approval="1"] .resolved-approved,
+body:has(#ap2-approve:checked) .approval-surface[data-approval="2"] .resolved-approved,
+body:has(#ap1-deny:checked) .approval-surface[data-approval="1"] .resolved-denied,
+body:has(#ap2-deny:checked) .approval-surface[data-approval="2"] .resolved-denied{display:flex}
+body:has(#ap1-approve:checked) .approval-card[data-approval="1"],
+body:has(#ap2-approve:checked) .approval-card[data-approval="2"]{border-color:rgba(131,201,139,.26);background:linear-gradient(180deg,rgba(131,201,139,.075),rgba(131,201,139,.02))}
+body:has(#ap1-deny:checked) .approval-card[data-approval="1"],
+body:has(#ap2-deny:checked) .approval-card[data-approval="2"]{border-color:rgba(224,108,117,.24);background:linear-gradient(180deg,rgba(224,108,117,.07),rgba(224,108,117,.015))}
+.approval-card{border:1px solid rgba(216,168,78,.2);border-radius:16px;overflow:hidden;background:linear-gradient(180deg,rgba(216,168,78,.065),rgba(216,168,78,.012));box-shadow:0 16px 38px rgba(0,0,0,.16)}
+.approval-card-head{display:flex;align-items:center;gap:8px;padding:13px 15px;border-bottom:1px solid rgba(216,168,78,.13);flex-wrap:wrap}
+.approval-context{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:10px;color:var(--faint)}
+.risk{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;font-size:9px;font-weight:600;letter-spacing:.03em;text-transform:uppercase}
+.risk.medium{color:var(--gold);background:rgba(216,168,78,.11);border:1px solid rgba(216,168,78,.24)}
+.risk.low{color:var(--sea);background:rgba(98,184,171,.1);border:1px solid rgba(98,184,171,.22)}
+.risk.high{color:var(--red-bright);background:rgba(224,108,117,.1);border:1px solid rgba(224,108,117,.24)}
+.run-ref{color:var(--muted)}
+.approval-time{color:var(--faint)}
+.approval-card .action-code{margin-left:auto}
+.approval-card-body{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(230px,.8fr);gap:18px;padding:16px 15px 12px}
+.approval-copy h2{margin:0;font-size:17px;font-weight:600;line-height:1.3;letter-spacing:-.015em;color:var(--cream)}
+.approval-copy p{margin:6px 0 0;font-size:11.5px;line-height:1.55;color:var(--muted)}
+.recipient-line{display:flex;align-items:center;gap:7px;margin-top:12px;font-size:10.5px;color:var(--cream-2)}
+.approval-card .args-preview{margin:0}
+.approval-card .approval-edit{padding:0 15px 13px}
+.approval-card-foot{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:11px 15px;border-top:1px solid rgba(216,168,78,.13)}
+.approval-card-foot .blast{margin:0;flex:1;min-width:200px}
+.approval-card-foot .approval-actions{margin-left:auto}
+.approval-list{display:flex;flex-direction:column;gap:14px;margin-top:16px}
+.approvals-empty{display:none;align-items:center;gap:16px;padding:26px;border:1px dashed var(--border-2);border-radius:16px;background:rgba(255,255,255,.018)}
+body:has(#ap1-approve:checked, #ap1-deny:checked):has(#ap2-approve:checked, #ap2-deny:checked) .approval-list{display:none}
+body:has(#ap1-approve:checked, #ap1-deny:checked):has(#ap2-approve:checked, #ap2-deny:checked) .approvals-empty{display:flex}
+.approvals-empty .empty-ic{width:44px;height:44px;flex:none;display:flex;align-items:center;justify-content:center;border:1px solid rgba(131,201,139,.24);border-radius:12px;background:rgba(131,201,139,.08);color:var(--green)}
+.approvals-empty h3{margin:0;font-size:16px;font-weight:600}
+.approvals-empty p{margin:4px 0 0;font-size:11.5px;color:var(--muted)}
+.approvals-empty .btn{margin-left:auto}
+.template-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}
+.template-card{--tone:var(--sea);position:relative;display:flex;flex-direction:column;min-height:236px;padding:17px;border:1px solid var(--border);border-radius:17px;overflow:hidden;background:linear-gradient(180deg,rgba(255,255,255,.032),rgba(255,255,255,.009));transition:transform .18s,border-color .18s,box-shadow .18s}
+.template-card::after{content:'';position:absolute;right:-60px;top:-70px;width:190px;height:190px;border-radius:50%;background:radial-gradient(circle,color-mix(in srgb,var(--tone) 13%,transparent),transparent 70%);pointer-events:none;opacity:.8}
+.template-card:hover{transform:translateY(-3px);border-color:color-mix(in srgb,var(--tone) 35%,var(--border));box-shadow:0 24px 52px rgba(0,0,0,.28)}
+.template-card.tone-competitor{--tone:var(--sea)}
+.template-card.tone-inbox{--tone:var(--red)}
+.template-card.tone-weekly{--tone:var(--gold)}
+.template-card.tone-code{--tone:var(--violet)}
+.template-card.tone-travel{--tone:#7fc8bf}
+.template-card.tone-podcast{--tone:#dc8d78}
+.template-icon{position:relative;z-index:1;width:45px;height:45px;display:flex;align-items:center;justify-content:center;margin-bottom:14px;border:1px solid color-mix(in srgb,var(--tone) 30%,transparent);border-radius:13px;background:color-mix(in srgb,var(--tone) 12%,transparent);color:var(--tone);box-shadow:0 0 28px color-mix(in srgb,var(--tone) 10%,transparent)}
+.template-icon .ic{width:21px;height:21px}
+.template-card h3{position:relative;z-index:1;margin:0;font-size:15px;font-weight:600;letter-spacing:-.012em;color:var(--cream)}
+.template-card p{position:relative;z-index:1;margin:5px 0 0;font-size:11.5px;line-height:1.55;color:var(--muted)}
+.template-tags{position:relative;z-index:1;display:flex;gap:5px;flex-wrap:wrap;margin-top:12px}
+.tag{display:inline-flex;align-items:center;height:21px;padding:0 6px;border:1px solid var(--border);border-radius:5px;background:rgba(255,255,255,.025);font-size:9px;color:var(--faint);white-space:nowrap}
+.template-foot{position:relative;z-index:1;display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:14px}
+.template-runs{font-size:9.5px;color:var(--faint)}
+.template-foot .btn{margin-left:auto;height:29px;padding:0 10px;font-size:11px;border-color:color-mix(in srgb,var(--tone) 30%,var(--border));color:var(--tone);background:color-mix(in srgb,var(--tone) 7%,transparent)}
+.template-foot .btn:hover{background:color-mix(in srgb,var(--tone) 14%,transparent);color:var(--cream)}
+.schedule-wrap{display:flex;flex-direction:column;gap:16px}
+.week-card{padding:15px 16px;border:1px solid var(--border);border-radius:16px;background:linear-gradient(180deg,rgba(255,255,255,.028),rgba(255,255,255,.009))}
+.week-head{display:flex;align-items:center;gap:8px;margin-bottom:11px}
+.week-head h2{margin:0;font-size:12.5px;font-weight:600}
+.week-head .week-sub{font-size:10px;color:var(--faint);margin-left:2px}
+.week-head .link-btn{margin-left:auto;font-size:10.5px}
+.week-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:7px}
+.week-day{min-width:0;min-height:112px;padding:8px;border:1px solid var(--border);border-radius:9px;background:rgba(255,255,255,.018)}
+.week-day.today{border-color:rgba(224,108,117,.28);background:rgba(224,108,117,.045)}
+.week-day .dow{display:block;font-size:8.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
+.week-day .dnum{display:block;margin:2px 0 7px;font-family:var(--serif);font-size:16px;line-height:1;color:var(--cream)}
+.week-day.today .dnum{color:var(--red-bright)}
+.week-event{display:block;margin-bottom:4px;padding:3px 5px;border:1px solid;border-radius:4px;font-size:8.5px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.week-event.sea{color:var(--sea);border-color:rgba(98,184,171,.2);background:rgba(98,184,171,.07)}
+.week-event.gold{color:var(--gold);border-color:rgba(216,168,78,.2);background:rgba(216,168,78,.07)}
+.week-event.red{color:var(--red-bright);border-color:rgba(224,108,117,.2);background:rgba(224,108,117,.06)}
+.schedule-row{display:grid;grid-template-columns:42px minmax(0,1.55fr) 150px 132px 110px 44px;gap:12px;align-items:center;padding:13px 15px;margin-bottom:9px;border:1px solid var(--border);border-radius:14px;background:linear-gradient(180deg,rgba(255,255,255,.028),rgba(255,255,255,.008));transition:border-color .16s,background .16s}
+.schedule-row:hover{border-color:var(--border-2);background:rgba(255,255,255,.028)}
+.schedule-icon{width:42px;height:42px;display:flex;align-items:center;justify-content:center;border:1px solid rgba(98,184,171,.2);border-radius:12px;background:rgba(98,184,171,.07);color:var(--sea)}
+.schedule-icon .ic{width:18px;height:18px}
+.schedule-copy{min-width:0}
+.schedule-copy strong{display:block;font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.schedule-copy span{display:block;margin-top:2px;font-size:10px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.schedule-cadence{font-size:10.5px;color:var(--cream-2);white-space:nowrap}
+.schedule-cadence span{display:block;font-size:9.5px;color:var(--faint);margin-top:2px}
+.schedule-next{font-size:10px;color:var(--muted);white-space:nowrap}
+.schedule-next b{display:block;font-size:10.5px;color:var(--cream-2);font-weight:600;margin-bottom:2px}
+.schedule-last{font-size:9.5px;color:var(--faint);white-space:nowrap}
+.schedule-last .ok{color:var(--green)}
+.schedule-last .partial{color:var(--gold)}
+.schedule-toggle{display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+.switch{position:relative;display:inline-block;width:36px;height:20px;border:1px solid var(--border);border-radius:999px;background:rgba(255,255,255,.07);transition:background .16s,border-color .16s;flex:none}
+.switch::after{content:'';position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:var(--faint);transition:transform .16s,background .16s,box-shadow .16s}
+.schedule-state{font-size:8.5px;color:var(--faint);white-space:nowrap}
+.schedule-state .on{display:none}
+.schedule-state .off{display:inline}
+body:has(#sch1:checked) .schedule-row[data-schedule="1"] .switch,
+body:has(#sch2:checked) .schedule-row[data-schedule="2"] .switch,
+body:has(#sch3:checked) .schedule-row[data-schedule="3"] .switch,
+body:has(#sch4:checked) .schedule-row[data-schedule="4"] .switch{background:rgba(98,184,171,.16);border-color:rgba(98,184,171,.38)}
+body:has(#sch1:checked) .schedule-row[data-schedule="1"] .switch::after,
+body:has(#sch2:checked) .schedule-row[data-schedule="2"] .switch::after,
+body:has(#sch3:checked) .schedule-row[data-schedule="3"] .switch::after,
+body:has(#sch4:checked) .schedule-row[data-schedule="4"] .switch::after{transform:translateX(16px);background:var(--sea);box-shadow:0 0 10px var(--sea)}
+body:has(#sch1:checked) .schedule-row[data-schedule="1"] .schedule-state .on,
+body:has(#sch2:checked) .schedule-row[data-schedule="2"] .schedule-state .on,
+body:has(#sch3:checked) .schedule-row[data-schedule="3"] .schedule-state .on,
+body:has(#sch4:checked) .schedule-row[data-schedule="4"] .schedule-state .on{display:inline;color:var(--sea)}
+body:has(#sch1:checked) .schedule-row[data-schedule="1"] .schedule-state .off,
+body:has(#sch2:checked) .schedule-row[data-schedule="2"] .schedule-state .off,
+body:has(#sch3:checked) .schedule-row[data-schedule="3"] .schedule-state .off,
+body:has(#sch4:checked) .schedule-row[data-schedule="4"] .schedule-state .off{display:none}
+body:has(#sch1:checked) .schedule-row[data-schedule="1"]{border-color:rgba(243,234,217,.11)}
+body:has(#sch1:checked) .schedule-row[data-schedule="1"] .schedule-icon,
+body:has(#sch2:checked) .schedule-row[data-schedule="2"] .schedule-icon,
+body:has(#sch3:checked) .schedule-row[data-schedule="3"] .schedule-icon,
+body:has(#sch4:checked) .schedule-row[data-schedule="4"] .schedule-icon{color:var(--sea);border-color:rgba(98,184,171,.2);background:rgba(98,184,171,.07)}
+body:has(#sch1:checked) .schedule-row[data-schedule="1"] .schedule-icon .ic,
+body:has(#sch2:checked) .schedule-row[data-schedule="2"] .schedule-icon .ic,
+body:has(#sch3:checked) .schedule-row[data-schedule="3"] .schedule-icon .ic,
+body:has(#sch4:checked) .schedule-row[data-schedule="4"] .schedule-icon .ic{opacity:1}
+body:has(#sch1:checked) .schedule-row[data-schedule="1"] .schedule-copy strong,
+body:has(#sch2:checked) .schedule-row[data-schedule="2"] .schedule-copy strong,
+body:has(#sch3:checked) .schedule-row[data-schedule="3"] .schedule-copy strong,
+body:has(#sch4:checked) .schedule-row[data-schedule="4"] .schedule-copy strong{color:var(--cream)}
+.schedule-row[data-schedule="5"] .schedule-icon{color:var(--faint);border-color:var(--border);background:rgba(255,255,255,.025)}
+.schedule-row[data-schedule="5"] .schedule-copy strong{color:var(--muted)}
+.capture-overlay{position:fixed;inset:0;z-index:70;display:none;align-items:flex-start;justify-content:center;padding-top:12vh}
+body:has(#capture-open:checked) .capture-overlay{display:flex}
+.capture-scrim{position:absolute;inset:0;background:rgba(0,0,0,.62);backdrop-filter:blur(6px)}
+.capture-modal{position:relative;width:min(520px,calc(100vw - 32px));padding:20px;border:1px solid var(--border-2);border-radius:18px;background:radial-gradient(100% 130% at 0% 0%,rgba(224,108,117,.08),transparent 45%),#111113;box-shadow:0 44px 110px rgba(0,0,0,.65);animation:modalIn .22s cubic-bezier(.2,.6,.3,1) both}
+.capture-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:16px}
+.capture-head .orb{width:36px;height:36px;flex-basis:36px;border-radius:11px}
+.capture-head .orb .ic{width:17px;height:17px;margin:9px}
+.capture-head h2{margin:0;font-size:16px;font-weight:600;letter-spacing:-.012em}
+.capture-head p{margin:3px 0 0;font-size:11px;color:var(--muted)}
+.modal-x{margin-left:auto;width:30px;height:30px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:8px;color:var(--muted)}
+.modal-x:hover{color:var(--cream);border-color:var(--border-2)}
+.modal-x .ic{width:14px;height:14px}
+.capture-input{width:100%;height:48px;padding:0 13px;border:1px solid var(--border);border-radius:11px;background:#0a0a0c;color:var(--cream);font-size:13px;outline:none}
+.capture-input:focus{border-color:rgba(224,108,117,.42);box-shadow:0 0 0 3px rgba(224,108,117,.08)}
+.capture-input::placeholder{color:var(--faint)}
+.capture-meta{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0 18px}
+.capture-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.capture-foot .btn:last-child{margin-left:auto}
+.toast-stack{position:fixed;left:50%;bottom:24px;z-index:80;display:flex;flex-direction:column;align-items:center;gap:8px;transform:translateX(-50%);pointer-events:none}
+.toast{display:none;align-items:center;gap:10px;min-height:44px;max-width:min(520px,calc(100vw - 32px));padding:10px 11px 10px 14px;border:1px solid var(--border-2);border-radius:12px;background:rgba(20,20,22,.97);box-shadow:0 22px 55px rgba(0,0,0,.5);backdrop-filter:blur(12px);font-size:11.5px;line-height:1.4;color:var(--cream-2);pointer-events:auto}
+.toast .toast-ic{width:16px;height:16px;flex:none;color:var(--sea)}
+.toast strong{color:var(--cream);font-weight:600}
+.toast-x{width:26px;height:26px;margin-left:8px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:7px;color:var(--faint)}
+.toast-x:hover{color:var(--cream);border-color:var(--border-2)}
+.toast-x .ic{width:12px;height:12px}
+body:has(#toast-rerun:checked) .toast[data-toast="rerun"],
+body:has(#toast-chat:checked) .toast[data-toast="chat"],
+body:has(#toast-template:checked) .toast[data-toast="template"],
+body:has(#toast-retry:checked) .toast[data-toast="retry"],
+body:has(#toast-stop:checked) .toast[data-toast="stop"]{display:flex}
+.status-approved,.status-denied{display:none}
+body:has(#ap1-approve:checked) .status-pending{display:none}
+body:has(#ap1-approve:checked) .status-approved{display:inline-flex}
+body:has(#ap1-deny:checked) .status-pending{display:none}
+body:has(#ap1-deny:checked) .status-denied{display:inline-flex}
+.banner-after-approval,.banner-after-denial{display:none}
+body:has(#ap1-approve:checked) .banner-pending{display:none}
+body:has(#ap1-approve:checked) .banner-after-approval{display:flex}
+body:has(#ap1-deny:checked) .banner-pending{display:none}
+body:has(#ap1-deny:checked) .banner-after-denial{display:flex}
+@media (max-width:1180px){
+  .today-grid{grid-template-columns:minmax(0,1fr)}
+  .rail-col{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
+  .detail-grid{grid-template-columns:minmax(0,1fr)}
+  .template-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .run-table-head,.run-row{grid-template-columns:30px minmax(0,1.6fr) 102px 84px 64px 72px 18px}
+  .run-owner,.owner{display:none}
+}
+@media (max-width:1100px){
+  .sidebar{width:74px;flex-basis:74px;padding:20px 11px 14px;align-items:center}
+  .brand{padding:3px 0 24px}
+  .brand-text,.nav-label,.nav-item>span:not(.nav-count),.rail-note,.user-copy,.user-more{display:none}
+  .nav-item{width:44px;height:44px;justify-content:center;padding:0}
+  .nav-count{position:absolute;top:5px;right:4px;min-width:15px;height:15px;padding:0 4px;font-size:8.5px;border:1px solid #0b0b0d}
+  .nav-item::before{left:-11px!important;top:12px!important;bottom:12px!important}
+  .nav-sep{margin:18px 0 15px;width:40px}
+  .user-row{justify-content:center;padding:12px 0 0;width:100%}
+  .topbar{padding:0 22px}
+  .main{padding:24px 22px 48px}
+}
+@media (max-width:980px){
+  .rail-col{grid-template-columns:minmax(0,1fr)}
+  .stat-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .approval-card-body{grid-template-columns:minmax(0,1fr)}
+  .approval-card .args-preview{margin-top:2px}
+}
+@media (max-width:900px){
+  .greeting{flex-direction:column;align-items:flex-start}
+  .greeting-side{justify-content:flex-start}
+  .run-table-head,.run-row{grid-template-columns:24px minmax(0,1fr) 18px;gap:10px;padding:0 13px}
+  .run-owner,.owner,.run-step-cell,.run-dur-cell,.run-art-cell,.run-when-cell{display:none}
+  .run-table-head .run-owner,.run-table-head .run-step-cell,.run-table-head .run-dur-cell,.run-table-head .run-art-cell,.run-table-head .run-when-cell{display:none}
+  .run-row{height:57px}
+  .page-head h1{font-size:34px}
+  .detail-head{flex-direction:column;gap:16px}
+  .detail-side{flex-direction:row;align-items:center;justify-content:space-between;width:100%}
+  .detail-actions{justify-content:flex-start}
+  .schedule-row{grid-template-columns:38px minmax(0,1.5fr) 128px 42px}
+  .schedule-cadence,.schedule-last{display:none}
+  .week-grid{gap:5px}
+  .week-day{padding:6px;min-height:104px}
+  .week-event{font-size:7.5px}
+  .stats-4{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:760px){
+  .topbar{height:64px;flex-basis:64px;padding:0 15px;gap:10px}
+  .main{padding:20px 15px 42px}
+  .mock-badge{display:none}
+  .topbar-heading{font-size:15px}
+  .btn-new-label{display:none}
+  .btn-new{padding:0 10px}
+  .today-grid,.stack{gap:18px}
+  .stat-strip{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .stat{padding:12px}
+  .stat strong{font-size:20px}
+  .composer-inner{padding:15px 14px 13px}
+  .composer-foot{flex-direction:column;align-items:flex-start}
+  .composer-actions{width:100%}
+  .composer-actions .btn{flex:1}
+  .template-grid{grid-template-columns:minmax(0,1fr)}
+  .page-head{flex-direction:column;align-items:flex-start}
+  .head-actions{justify-content:flex-start}
+  .toolbar-note{margin-left:0;width:100%}
+  .approval-card-head{align-items:flex-start}
+  .approval-card .action-code{margin-left:0}
+  .approval-card-body{padding:13px}
+  .approval-card-foot{padding:10px 13px}
+  .approval-card-foot .approval-actions{margin-left:0;width:100%}
+  .approval-card-foot .approval-actions .btn{flex:1}
+  .approvals-empty{flex-direction:column;align-items:flex-start}
+  .approvals-empty .btn{margin-left:0}
+  .detail-head{padding:17px}
+  .detail-head h1{font-size:25px}
+  .ring{width:68px;height:68px}
+  .detail-side{flex-wrap:wrap}
+  .detail-actions{width:100%}
+  .detail-actions .btn{flex:1}
+  .detail-footer .foot-actions{width:100%;margin-left:0}
+  .detail-footer .foot-actions .btn{flex:1}
+  .week-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .week-day:last-child{display:none}
+  .schedule-row{grid-template-columns:36px minmax(0,1fr) 40px;padding:11px;gap:9px}
+  .schedule-next{display:none}
+}
+@media (max-width:520px){
+  .sidebar{width:64px;flex-basis:64px;padding-left:8px;padding-right:8px}
+  .nav-item{width:40px;height:42px}
+  .nav-item.is-active::before{left:-8px}
+  .chips{gap:5px}
+  .chip{font-size:10.5px;padding:0 8px}
+  .detail-meta{gap:5px}
+  .meta-pill{font-size:9px}
+  .stat-copy span{font-size:9.5px}
+  .stat-ic{display:none}
+  .week-grid{grid-template-columns:minmax(0,1fr)}
+  .week-day:last-child{display:block}
+}
+@keyframes viewIn{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+@keyframes modalIn{from{opacity:0;transform:translateY(-8px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes shimmer{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulseSea{0%,100%{opacity:1;box-shadow:0 0 10px rgba(98,184,171,.65)}50%{opacity:.55;box-shadow:0 0 18px rgba(98,184,171,.9)}}
+@keyframes pulseGold{0%,100%{opacity:1;box-shadow:0 0 9px rgba(216,168,78,.7)}50%{opacity:.55;box-shadow:0 0 17px rgba(216,168,78,.9)}}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;scroll-behavior:auto!important}
+}
+</style>
+</head>
+<body>
+<div class="state-inputs">
+  <input class="state-input" type="radio" name="nav" id="nav-today" checked aria-label="Today">
+  <input class="state-input" type="radio" name="nav" id="nav-runs" aria-label="Runs">
+  <input class="state-input" type="radio" name="nav" id="nav-approvals" aria-label="Approvals">
+  <input class="state-input" type="radio" name="nav" id="nav-templates" aria-label="Templates">
+  <input class="state-input" type="radio" name="nav" id="nav-schedules" aria-label="Schedules">
+  <input class="state-input" type="radio" name="nav" id="nav-tpl-competitor" aria-label="Use competitor scan template">
+  <input class="state-input" type="radio" name="nav" id="nav-tpl-inbox" aria-label="Use inbox triage template">
+  <input class="state-input" type="radio" name="nav" id="nav-tpl-weekly" aria-label="Use weekly report template">
+  <input class="state-input" type="radio" name="nav" id="nav-tpl-code" aria-label="Use code review template">
+  <input class="state-input" type="radio" name="nav" id="nav-tpl-travel" aria-label="Use travel plan template">
+  <input class="state-input" type="radio" name="nav" id="nav-tpl-podcast" aria-label="Use podcast brief template">
+  <input class="state-input" type="radio" name="nav" id="nav-detail-competitor" aria-label="Open competitor scan run">
+  <input class="state-input" type="radio" name="nav" id="nav-detail-q4" aria-label="Open Q4 recap run">
+  <input class="state-input" type="radio" name="nav" id="nav-detail-daily" aria-label="Open daily brief run">
+  <input class="state-input" type="radio" name="nav" id="nav-detail-code" aria-label="Open code review run">
+  <input class="state-input" type="radio" name="nav" id="nav-detail-podcast" aria-label="Open podcast brief run">
+  <input class="state-input" type="radio" name="ap1" id="ap1-pending" checked aria-label="Q4 recap approval pending">
+  <input class="state-input" type="radio" name="ap1" id="ap1-approve" aria-label="Approve Q4 recap email">
+  <input class="state-input" type="radio" name="ap1" id="ap1-deny" aria-label="Reject Q4 recap email">
+  <input class="state-input" type="checkbox" id="ap1-edit" aria-label="Edit Q4 recap email arguments">
+  <input class="state-input" type="radio" name="ap2" id="ap2-pending" checked aria-label="Inbox triage approval pending">
+  <input class="state-input" type="radio" name="ap2" id="ap2-approve" aria-label="Approve inbox triage tasks">
+  <input class="state-input" type="radio" name="ap2" id="ap2-deny" aria-label="Reject inbox triage tasks">
+  <input class="state-input" type="checkbox" id="ap2-edit" aria-label="Edit inbox triage arguments">
+  <input class="state-input" type="checkbox" id="sch1" checked aria-label="Daily brief schedule active">
+  <input class="state-input" type="checkbox" id="sch2" checked aria-label="Inbox sweep schedule active">
+  <input class="state-input" type="checkbox" id="sch3" checked aria-label="Weekly report schedule active">
+  <input class="state-input" type="checkbox" id="sch4" checked aria-label="Competitor scan schedule active">
+  <input class="state-input" type="checkbox" id="sch5" aria-label="Nightly cleanup schedule active">
+  <input class="state-input" type="radio" name="rf" id="rf-all" checked aria-label="All runs">
+  <input class="state-input" type="radio" name="rf" id="rf-running" aria-label="Running runs">
+  <input class="state-input" type="radio" name="rf" id="rf-approval" aria-label="Runs needing approval">
+  <input class="state-input" type="radio" name="rf" id="rf-scheduled" aria-label="Scheduled runs">
+  <input class="state-input" type="radio" name="rf" id="rf-completed" aria-label="Completed runs">
+  <input class="state-input" type="radio" name="rf" id="rf-failed" aria-label="Failed runs">
+  <input class="state-input" type="checkbox" id="capture-open" aria-label="Open quick capture">
+  <input class="state-input" type="checkbox" id="run-queued" aria-label="Run queued state">
+  <input class="state-input" type="radio" name="toast" id="toast-none" checked aria-label="No notification">
+  <input class="state-input" type="radio" name="toast" id="toast-rerun" aria-label="Run again notification">
+  <input class="state-input" type="radio" name="toast" id="toast-chat" aria-label="Open chat notification">
+  <input class="state-input" type="radio" name="toast" id="toast-template" aria-label="Template saved notification">
+  <input class="state-input" type="radio" name="toast" id="toast-retry" aria-label="Retry notification">
+  <input class="state-input" type="radio" name="toast" id="toast-stop" aria-label="Stop run notification">
+</div>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10h18"/></symbol>
+  <symbol id="i-calendar-check" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10h18M9 15l2 2 4-4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h16M14 6l6 6-6 6"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M20 12H4M10 6l-6 6 6 6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-4L3 10M3 4v6h6M4 13a8 8 0 0 0 14 4l3-3M21 20v-6h-6"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.7 4.3L18 9l-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.6 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.6-3.8-9S9.5 5.5 12 3z"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 7l9 6 9-6"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M13 15h4"/></symbol>
+  <symbol id="i-git" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M6 8v3a4 4 0 0 0 4 4h2M18 8v3a5 5 0 0 1-5 5h-1"/></symbol>
+  <symbol id="i-plane" viewBox="0 0 24 24"><path d="M21 3L3 10l7 3 3 7 8-17z"/><path d="M10 13l4-4"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 5h16l2 7v5a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-5z"/><path d="M2 12h6l2 3h4l2-3h6"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20h16"/><rect x="5" y="13" width="3" height="5" rx="1"/><rect x="11" y="9" width="3" height="9" rx="1"/><rect x="17" y="5" width="3" height="13" rx="1"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 8l-4 4 4 4M16 8l4 4-4 4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 2v3M14 2v3M10 19v3M14 19v3M2 10h3M2 14h3M19 10h3M19 14h3"/></symbol>
+  <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M9 9h6M9 15h6M12 7v10"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/></symbol>
+  <symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3"/><circle cx="9" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="13" r="1" fill="currentColor" stroke="none"/><path d="M12 4v4M8 20v2M16 20v2"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5M3 16l9 5 9-5"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2L3 14h8l-1 8 11-13h-8z"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-1 4 3 4H5"/></symbol>
+</svg>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 3L16 23L4 23Z" fill="#e06c75" opacity=".95"/>
+        <path d="M16 8L16 23L27 23Z" fill="#d8a84e" opacity=".72"/>
+        <path d="M3 26q6.5-4 13 0t13 0" fill="none" stroke="#62b8ab" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <div class="brand-text">
+        <span class="brand-name">ODYSSEUS</span>
+        <span class="brand-sub">Tasks &amp; runs</span>
+      </div>
+    </div>
+    <div class="nav-label">Workspace</div>
+    <nav class="nav" aria-label="Primary">
+      <label class="nav-item" for="nav-today"><svg class="ic"><use href="#i-sun"/></svg><span>Today</span><span class="nav-count">4</span></label>
+      <label class="nav-item" for="nav-runs"><svg class="ic"><use href="#i-activity"/></svg><span>Runs</span><span class="nav-count">8</span></label>
+      <label class="nav-item" for="nav-approvals"><svg class="ic"><use href="#i-shield"/></svg><span>Approvals</span><span class="nav-count js-pending-count"></span></label>
+      <label class="nav-item" for="nav-templates"><svg class="ic"><use href="#i-grid"/></svg><span>Templates</span></label>
+      <label class="nav-item" for="nav-schedules"><svg class="ic"><use href="#i-calendar"/></svg><span>Schedules</span><span class="nav-count">4</span></label>
+    </nav>
+    <div class="nav-sep"></div>
+    <div class="nav-label">Capture</div>
+    <nav class="nav" aria-label="Capture">
+      <label class="nav-item" for="capture-open"><svg class="ic"><use href="#i-plus"/></svg><span>Quick capture</span></label>
+      <label class="nav-item" for="nav-tpl-inbox"><svg class="ic"><use href="#i-inbox"/></svg><span>Triage inbox</span></label>
+    </nav>
+    <div class="rail-note">
+      <svg class="ic"><use href="#i-sparkles"/></svg>
+      <div>
+        <strong>Mockup / demo data</strong>
+        <p>Static preview. No backend calls or writes.</p>
+      </div>
+    </div>
+    <div class="user-row">
+      <span class="avatar">AR</span>
+      <div class="user-copy"><strong>Alex Rivera</strong><span>Personal workspace</span></div>
+      <span class="user-more"><svg class="ic"><use href="#i-more"/></svg></span>
+    </div>
+  </aside>
+  <div class="shell">
+    <header class="topbar">
+      <div class="topbar-title">
+        <span class="topbar-kicker">Odysseus · Workspace</span>
+        <span class="topbar-heading title-today">Today</span>
+        <span class="topbar-heading title-runs">Runs</span>
+        <span class="topbar-heading title-run-detail">Run detail</span>
+        <span class="topbar-heading title-approvals">Approvals</span>
+        <span class="topbar-heading title-templates">Templates</span>
+        <span class="topbar-heading title-schedules">Schedules</span>
+      </div>
+      <div class="topbar-actions">
+        <span class="mock-badge"><i></i>Mockup / demo data</span>
+        <label class="btn btn-primary btn-new" for="capture-open"><svg class="ic"><use href="#i-plus"/></svg><span class="btn-new-label">New task</span></label>
+        <span class="avatar" aria-hidden="true">AR</span>
+      </div>
+    </header>
+    <main class="main">
+      <section class="view" data-view="today" aria-labelledby="today-title">
+        <div class="today-grid">
+          <div class="stack">
+            <header class="greeting">
+              <div>
+                <p class="eyebrow"><span class="live-dot"></span>Tuesday, 03 November · local time</p>
+                <h1 id="today-title">Good afternoon, <em>Alex</em>.</h1>
+                <p class="sub">Odysseus is working on <b>three things</b>. Two runs are waiting on your judgment before they can finish.</p>
+              </div>
+              <div class="greeting-side">
+                <span class="quiet-chip"><svg class="ic"><use href="#i-lock"/></svg>Local-first</span>
+                <span class="quiet-chip"><svg class="ic"><use href="#i-cpu"/></svg>3 workers warm</span>
+              </div>
+            </header>
+            <div class="stat-strip" aria-label="Today at a glance">
+              <div class="stat"><span class="stat-ic sea"><svg class="ic"><use href="#i-activity"/></svg></span><div class="stat-copy"><strong>3</strong><span>Active runs</span></div></div>
+              <div class="stat"><span class="stat-ic gold"><svg class="ic"><use href="#i-shield"/></svg></span><div class="stat-copy"><strong class="js-pending-count"></strong><span>Waiting on you</span></div></div>
+              <div class="stat"><span class="stat-ic red"><svg class="ic"><use href="#i-calendar"/></svg></span><div class="stat-copy"><strong>4</strong><span>Scheduled today</span></div></div>
+              <div class="stat"><span class="stat-ic green"><svg class="ic"><use href="#i-check"/></svg></span><div class="stat-copy"><strong>94%</strong><span>Success, 30 days</span></div></div>
+            </div>
+            <section class="composer" aria-labelledby="composer-title">
+              <div class="composer-inner">
+                <div class="composer-head">
+                  <div class="orb" aria-hidden="true"><svg class="ic"><use href="#i-sparkles"/></svg></div>
+                  <div class="composer-title">
+                    <h2 id="composer-title">What should Odysseus run?</h2>
+                    <p>Describe an outcome. Odysseus plans the steps, uses tools, and asks before risky moves.</p>
+                  </div>
+                  <span class="shortcut">⌘ ↵</span>
+                </div>
+                <div class="composer-field">
+                  <svg class="ic"><use href="#i-sparkles"/></svg>
+                  <div class="prompt-field" data-prompt="default"><input class="prompt-input" type="text" placeholder="e.g. Scan competitor pricing changes and brief what matters" aria-label="Describe a run"></div>
+                  <div class="prompt-field" data-prompt="competitor"><input class="prompt-input" type="text" value="Scan competitor pricing and positioning changes since last week; brief the three moves that matter." aria-label="Competitor scan prompt"></div>
+                  <div class="prompt-field" data-prompt="inbox"><input class="prompt-input" type="text" value="Triage my unread inbox: propose tasks for anything that needs action, draft replies, and ask before sending." aria-label="Inbox triage prompt"></div>
+                  <div class="prompt-field" data-prompt="weekly"><input class="prompt-input" type="text" value="Write my weekly report from completed tasks, open risks, and shipped work. Keep it under 250 words." aria-label="Weekly report prompt"></div>
+                  <div class="prompt-field" data-prompt="code"><input class="prompt-input" type="text" value="Review PR #482 for correctness, tests, and security. Post a concise review with blocking issues first." aria-label="Code review prompt"></div>
+                  <div class="prompt-field" data-prompt="travel"><input class="prompt-input" type="text" value="Plan the Lisbon offsite: compare flights, hotels near the venue, and build a day-by-day checklist." aria-label="Travel plan prompt"></div>
+                  <div class="prompt-field" data-prompt="podcast"><input class="prompt-input" type="text" value="Turn episode 118 into a 5-minute brief with thesis, best quotes, counterpoints, and follow-ups." aria-label="Podcast brief prompt"></div>
+                </div>
+                <div class="run-queued"><span class="spin"></span><span><strong>Queued.</strong> Odysseus is reading context and planning the steps.</span><label class="dismiss" for="run-queued">Dismiss</label></div>
+                <div class="composer-foot">
+                  <div class="chips" aria-label="Example runs">
+                    <label class="chip" for="nav-tpl-competitor"><svg class="ic"><use href="#i-globe"/></svg>Scan competitors</label>
+                    <label class="chip" for="nav-tpl-inbox"><svg class="ic"><use href="#i-inbox"/></svg>Triage inbox</label>
+                    <label class="chip" for="nav-tpl-weekly"><svg class="ic"><use href="#i-chart"/></svg>Weekly report</label>
+                    <label class="chip" for="nav-tpl-code"><svg class="ic"><use href="#i-code"/></svg>Review a PR</label>
+                    <label class="chip" for="nav-tpl-travel"><svg class="ic"><use href="#i-plane"/></svg>Plan a trip</label>
+                    <label class="chip" for="nav-tpl-podcast"><svg class="ic"><use href="#i-mic"/></svg>Podcast brief</label>
+                  </div>
+                  <div class="composer-actions">
+                    <label class="btn btn-ghost" for="nav-schedules"><svg class="ic"><use href="#i-calendar"/></svg>Schedule</label>
+                    <label class="btn btn-primary" for="run-queued"><svg class="ic"><use href="#i-play"/></svg>Run now</label>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <section class="section-block" aria-labelledby="active-title">
+              <div class="section-head">
+                <h2 id="active-title">Active now <span class="sub">live and recent</span></h2>
+                <label class="link-btn" for="nav-runs">All runs <svg class="ic"><use href="#i-arrow-right"/></svg></label>
+              </div>
+              <div class="run-list">
+                <label class="run-card tone-running" for="nav-detail-competitor">
+                  <span class="run-icon"><svg class="ic"><use href="#i-globe"/></svg></span>
+                  <span class="run-main">
+                    <span class="run-top"><span class="pill running"><i class="dot"></i>Running</span><span class="run-owner">Research agent</span><span class="run-time">2m 14s</span></span>
+                    <span class="run-title">Competitor scan</span>
+                    <span class="run-desc">Comparing six pricing pages against last week · step 5 of 8</span>
+                    <span class="progress"><i style="width:62%"></i></span>
+                    <span class="run-foot"><span class="tool-stack"><span class="tool-ic"><svg class="ic"><use href="#i-globe"/></svg></span><span class="tool-ic"><svg class="ic"><use href="#i-search"/></svg></span><span class="tool-ic"><svg class="ic"><use href="#i-file"/></svg></span></span><span>3 artifacts</span><span class="open">Open run <svg class="ic"><use href="#i-arrow-right"/></svg></span></span>
+                  </span>
+                </label>
+                <label class="run-card tone-approval" for="nav-detail-q4">
+                  <span class="run-icon"><svg class="ic"><use href="#i-mail"/></svg></span>
+                  <span class="run-main">
+                    <span class="run-top"><span class="pill approval"><i class="dot"></i>Needs approval</span><span class="run-owner">You + agent</span><span class="run-time">1m 12s</span></span>
+                    <span class="run-title">Send Q4 recap</span>
+                    <span class="run-desc">Draft is ready. Waiting to send to four people and post to #leadership.</span>
+                    <span class="progress"><i style="width:60%"></i></span>
+                    <span class="run-foot"><span class="tool-stack"><span class="tool-ic"><svg class="ic"><use href="#i-file"/></svg></span><span class="tool-ic"><svg class="ic"><use href="#i-chart"/></svg></span><span class="tool-ic"><svg class="ic"><use href="#i-send"/></svg></span></span><span>2 artifacts</span><span class="open">Review <svg class="ic"><use href="#i-arrow-right"/></svg></span></span>
+                  </span>
+                </label>
+                <label class="run-card tone-scheduled" for="nav-schedules">
+                  <span class="run-icon"><svg class="ic"><use href="#i-calendar"/></svg></span>
+                  <span class="run-main">
+                    <span class="run-top"><span class="pill scheduled"><i class="dot"></i>Scheduled</span><span class="run-owner">Automation</span><span class="run-time">Fri 16:00</span></span>
+                    <span class="run-title">Weekly report</span>
+                    <span class="run-desc">Will compile completed work, open risks, and next week's commitments.</span>
+                    <span class="progress"><i style="width:0%"></i></span>
+                    <span class="run-foot"><span class="tool-stack"><span class="tool-ic"><svg class="ic"><use href="#i-chart"/></svg></span><span class="tool-ic"><svg class="ic"><use href="#i-file"/></svg></span></span><span>Next in 3 days</span><span class="open">View schedule <svg class="ic"><use href="#i-arrow-right"/></svg></span></span>
+                  </span>
+                </label>
+                <label class="run-card tone-completed" for="nav-detail-daily">
+                  <span class="run-icon"><svg class="ic"><use href="#i-sun"/></svg></span>
+                  <span class="run-main">
+                    <span class="run-top"><span class="pill completed"><i class="dot"></i>Completed</span><span class="run-owner">Odysseus</span><span class="run-time">07:00 · 48s</span></span>
+                    <span class="run-title">Daily brief</span>
+                    <span class="run-desc">3 meetings, 2 urgent emails, and 1 task due today. One artifact saved.</span>
+                    <span class="progress"><i style="width:100%"></i></span>
+                    <span class="run-foot"><span class="tool-stack"><span class="tool-ic"><svg class="ic"><use href="#i-calendar"/></svg></span><span class="tool-ic"><svg class="ic"><use href="#i-mail"/></svg></span><span class="tool-ic"><svg class="ic"><use href="#i-file"/></svg></span></span><span>1 artifact</span><span class="open">Open result <svg class="ic"><use href="#i-arrow-right"/></svg></span></span>
+                  </span>
+                </label>
+              </div>
+            </section>
+          </div>
+          <aside class="rail-col" aria-label="Today sidebar">
+            <section class="side-card" aria-labelledby="approvals-side-title">
+              <div class="side-head"><h3 id="approvals-side-title">Approvals</h3><span class="side-count js-pending-count"></span></div>
+              <div class="side-body">
+                <div class="approval-mini approval-surface" data-approval="1">
+                  <div class="live">
+                    <div class="row"><span class="action-code">email.send</span><span class="run-time">2m</span></div>
+                    <h4>Send the Q4 recap?</h4>
+                    <p>4 recipients · external email · cannot be unsent</p>
+                    <div class="mini-foot"><span>Run #41</span><label class="link-btn" for="nav-approvals">Review <svg class="ic"><use href="#i-arrow-right"/></svg></label></div>
+                  </div>
+                  <div class="resolved resolved-approved"><svg class="ic"><use href="#i-check"/></svg><div><strong>Approved</strong>Sending the recap now.</div></div>
+                  <div class="resolved resolved-denied"><svg class="ic"><use href="#i-x"/></svg><div><strong>Rejected</strong>Run stopped and recorded.</div></div>
+                </div>
+                <div class="approval-mini approval-surface" data-approval="2">
+                  <div class="live">
+                    <div class="row"><span class="action-code">task.create</span><span class="run-time">9m</span></div>
+                    <h4>Create 4 tasks from inbox?</h4>
+                    <p>Internal · reversible · 12 threads scanned</p>
+                    <div class="mini-foot"><span>Run #39</span><label class="link-btn" for="nav-approvals">Review <svg class="ic"><use href="#i-arrow-right"/></svg></label></div>
+                  </div>
+                  <div class="resolved resolved-approved"><svg class="ic"><use href="#i-check"/></svg><div><strong>Approved</strong>4 tasks created.</div></div>
+                  <div class="resolved resolved-denied"><svg class="ic"><use href="#i-x"/></svg><div><strong>Rejected</strong>No tasks created.</div></div>
+                </div>
+                <label class="link-btn" for="nav-approvals" style="display:flex;justify-content:center;margin-top:10px">Open approval inbox <svg class="ic"><use href="#i-arrow-right"/></svg></label>
+              </div>
+            </section>
+            <section class="side-card" aria-labelledby="scheduled-side-title">
+              <div class="side-head"><h3 id="scheduled-side-title">Next up</h3><label class="link-btn" for="nav-schedules">Schedules <svg class="ic"><use href="#i-arrow-right"/></svg></label></div>
+              <div class="side-body">
+                <div class="sched-row"><span class="sched-ic"><svg class="ic"><use href="#i-sun"/></svg></span><div class="sched-copy"><strong>Daily brief</strong><span>Weekdays · 07:00</span></div><div class="sched-when"><b>Tomorrow</b>07:00</div></div>
+                <div class="sched-row"><span class="sched-ic"><svg class="ic"><use href="#i-plane"/></svg></span><div class="sched-copy"><strong>Lisbon offsite prep</strong><span>Thursday · 09:00</span></div><div class="sched-when"><b>Thu</b>09:00</div></div>
+                <div class="sched-row"><span class="sched-ic"><svg class="ic"><use href="#i-globe"/></svg></span><div class="sched-copy"><strong>Competitor scan</strong><span>Fridays · 09:00</span></div><div class="sched-when"><b>Fri</b>09:00</div></div>
+                <div class="sched-row"><span class="sched-ic"><svg class="ic"><use href="#i-chart"/></svg></span><div class="sched-copy"><strong>Weekly report</strong><span>Fridays · 16:00</span></div><div class="sched-when"><b>Fri</b>16:00</div></div>
+              </div>
+            </section>
+            <section class="side-card" aria-labelledby="recent-side-title">
+              <div class="side-head"><h3 id="recent-side-title">Recent results</h3><label class="link-btn" for="nav-runs">Runs <svg class="ic"><use href="#i-arrow-right"/></svg></label></div>
+              <div class="side-body">
+                <div class="recent-row"><span class="recent-check"><svg class="ic"><use href="#i-check"/></svg></span><div class="recent-copy"><strong>Daily brief</strong><span>07:00 · 48s · 1 artifact</span></div><span class="recent-meta">today</span></div>
+                <div class="recent-row"><span class="recent-check"><svg class="ic"><use href="#i-check"/></svg></span><div class="recent-copy"><strong>Code review · PR #482</strong><span>2 blockers found · 4 artifacts</span></div><span class="recent-meta">12m</span></div>
+                <div class="recent-row"><span class="recent-check"><svg class="ic"><use href="#i-check"/></svg></span><div class="recent-copy"><strong>Meeting prep · Board sync</strong><span>08:30 · 54s · 2 artifacts</span></div><span class="recent-meta">today</span></div>
+              </div>
+            </section>
+          </aside>
+        </div>
+      </section>
+      <section class="view" data-view="runs" aria-labelledby="runs-title">
+        <div class="page-head">
+          <div>
+            <p class="eyebrow"><span class="live-dot"></span>Evidence layer</p>
+            <h1 id="runs-title">Runs</h1>
+            <p class="page-sub">Every attempt, newest first. Open a run to inspect its plan, tool calls, artifacts, and sources.</p>
+          </div>
+          <div class="head-actions">
+            <label class="btn btn-ghost" for="nav-templates"><svg class="ic"><use href="#i-grid"/></svg>Templates</label>
+            <label class="btn btn-primary" for="nav-today"><svg class="ic"><use href="#i-play"/></svg>Start a run</label>
+          </div>
+        </div>
+        <div class="stat-strip" aria-label="Run summary">
+          <div class="stat"><span class="stat-ic sea"><svg class="ic"><use href="#i-activity"/></svg></span><div class="stat-copy"><strong>8</strong><span>Recent attempts</span></div></div>
+          <div class="stat"><span class="stat-ic gold"><svg class="ic"><use href="#i-shield"/></svg></span><div class="stat-copy"><strong>2</strong><span>Waiting on you</span></div></div>
+          <div class="stat"><span class="stat-ic green"><svg class="ic"><use href="#i-check"/></svg></span><div class="stat-copy"><strong>94%</strong><span>Success, 30 days</span></div></div>
+          <div class="stat"><span class="stat-ic red"><svg class="ic"><use href="#i-clock"/></svg></span><div class="stat-copy"><strong>1m 14s</strong><span>Median duration</span></div></div>
+        </div>
+        <div class="toolbar">
+          <div class="filter-chips" aria-label="Filter runs">
+            <label class="filter-chip" for="rf-all">All <span class="n">8</span></label>
+            <label class="filter-chip" for="rf-running">Running <span class="n">1</span></label>
+            <label class="filter-chip" for="rf-approval">Needs approval <span class="n">2</span></label>
+            <label class="filter-chip" for="rf-scheduled">Scheduled <span class="n">2</span></label>
+            <label class="filter-chip" for="rf-completed">Completed <span class="n">2</span></label>
+            <label class="filter-chip" for="rf-failed">Failed <span class="n">1</span></label>
+          </div>
+          <span class="toolbar-note">Newest first · demo data</span>
+        </div>
+        <div class="run-table" role="list">
+          <div class="run-table-head" aria-hidden="true">
+            <span></span><span>Run</span><span class="run-owner">Owner</span><span class="run-step-cell">Progress</span><span class="run-dur-cell">Duration</span><span class="run-art-cell">Artifacts</span><span class="run-when-cell">When</span><span></span>
+          </div>
+          <label class="run-row" for="nav-detail-competitor" data-status="running">
+            <span class="status-mark running"></span>
+            <span class="run-row-title"><strong>Competitor scan</strong><small><span class="row-state running">Running</span> · Research · manual · 3 artifacts</small></span>
+            <span class="owner"><span class="mini-avatar sea">RA</span>Research agent</span>
+            <span class="run-step-cell"><span class="step-bar"><i style="width:62%"></i></span>5/8</span>
+            <span class="run-dur-cell">2m 14s</span>
+            <span class="run-art-cell"><svg class="ic"><use href="#i-file"/></svg>3</span>
+            <span class="run-when-cell">now</span>
+            <span class="chev"><svg class="ic"><use href="#i-chevron-right"/></svg></span>
+          </label>
+          <label class="run-row" for="nav-detail-q4" data-status="approval">
+            <span class="status-mark approval"></span>
+            <span class="run-row-title"><strong>Send Q4 recap</strong><small><span class="row-state approval">Needs approval</span> · You + agent · email.send pending</small></span>
+            <span class="owner"><span class="mini-avatar gold">AR</span>You + agent</span>
+            <span class="run-step-cell"><span class="step-bar"><i style="width:60%"></i></span>3/5</span>
+            <span class="run-dur-cell">1m 12s</span>
+            <span class="run-art-cell"><svg class="ic"><use href="#i-file"/></svg>2</span>
+            <span class="run-when-cell">2m ago</span>
+            <span class="chev"><svg class="ic"><use href="#i-chevron-right"/></svg></span>
+          </label>
+          <label class="run-row" for="nav-approvals" data-status="approval">
+            <span class="status-mark approval"></span>
+            <span class="run-row-title"><strong>Inbox triage</strong><small><span class="row-state approval">Needs approval</span> · Mail agent · task.create pending</small></span>
+            <span class="owner"><span class="mini-avatar red">MA</span>Mail agent</span>
+            <span class="run-step-cell"><span class="step-bar"><i style="width:75%"></i></span>3/4</span>
+            <span class="run-dur-cell">38s</span>
+            <span class="run-art-cell"><svg class="ic"><use href="#i-file"/></svg>1</span>
+            <span class="run-when-cell">9m ago</span>
+            <span class="chev"><svg class="ic"><use href="#i-chevron-right"/></svg></span>
+          </label>
+          <label class="run-row" for="nav-detail-daily" data-status="completed">
+            <span class="status-mark completed"></span>
+            <span class="run-row-title"><strong>Daily brief</strong><small><span class="row-state completed">Completed</span> · Odysseus · schedule · 1 artifact</small></span>
+            <span class="owner"><span class="mini-avatar sea">OD</span>Odysseus</span>
+            <span class="run-step-cell"><span class="step-bar"><i style="width:100%"></i></span>4/4</span>
+            <span class="run-dur-cell">48s</span>
+            <span class="run-art-cell"><svg class="ic"><use href="#i-file"/></svg>1</span>
+            <span class="run-when-cell">07:00</span>
+            <span class="chev"><svg class="ic"><use href="#i-chevron-right"/></svg></span>
+          </label>
+          <label class="run-row" for="nav-schedules" data-status="scheduled">
+            <span class="status-mark scheduled"></span>
+            <span class="run-row-title"><strong>Weekly report</strong><small><span class="row-state scheduled">Scheduled</span> · Odysseus · next Fri 16:00</small></span>
+            <span class="owner"><span class="mini-avatar gold">OD</span>Odysseus</span>
+            <span class="run-step-cell"><span class="step-bar"><i style="width:0%"></i></span>queued</span>
+            <span class="run-dur-cell">—</span>
+            <span class="run-art-cell"><svg class="ic"><use href="#i-file"/></svg>0</span>
+            <span class="run-when-cell">Fri</span>
+            <span class="chev"><svg class="ic"><use href="#i-chevron-right"/></svg></span>
+          </label>
+          <label class="run-row" for="nav-detail-code" data-status="completed">
+            <span class="status-mark completed"></span>
+            <span class="run-row-title"><strong>Code review · PR #482</strong><small><span class="row-state completed">Completed</span> · Code agent · 4 artifacts</small></span>
+            <span class="owner"><span class="mini-avatar violet">CA</span>Code agent</span>
+            <span class="run-step-cell"><span class="step-bar"><i style="width:100%"></i></span>7/7</span>
+            <span class="run-dur-cell">6m 40s</span>
+            <span class="run-art-cell"><svg class="ic"><use href="#i-file"/></svg>4</span>
+            <span class="run-when-cell">12m ago</span>
+            <span class="chev"><svg class="ic"><use href="#i-chevron-right"/></svg></span>
+          </label>
+          <label class="run-row" for="nav-schedules" data-status="scheduled">
+            <span class="status-mark scheduled"></span>
+            <span class="run-row-title"><strong>Lisbon offsite prep</strong><small><span class="row-state scheduled">Scheduled</span> · Travel agent · next Thu 09:00</small></span>
+            <span class="owner"><span class="mini-avatar sea">TA</span>Travel agent</span>
+            <span class="run-step-cell"><span class="step-bar"><i style="width:0%"></i></span>queued</span>
+            <span class="run-dur-cell">—</span>
+            <span class="run-art-cell"><svg class="ic"><use href="#i-file"/></svg>0</span>
+            <span class="run-when-cell">Thu</span>
+            <span class="chev"><svg class="ic"><use href="#i-chevron-right"/></svg></span>
+          </label>
+          <label class="run-row" for="nav-detail-podcast" data-status="failed">
+            <span class="status-mark failed"></span>
+            <span class="run-row-title"><strong>Podcast brief · Ep. 118</strong><small><span class="row-state failed">Failed</span> · Research agent · rate_limit</small></span>
+            <span class="owner"><span class="mini-avatar red">RA</span>Research agent</span>
+            <span class="run-step-cell"><span class="step-bar"><i style="width:40%"></i></span>2/5</span>
+            <span class="run-dur-cell">1m 08s</span>
+            <span class="run-art-cell"><svg class="ic"><use href="#i-file"/></svg>0</span>
+            <span class="run-when-cell">18m ago</span>
+            <span class="chev"><svg class="ic"><use href="#i-chevron-right"/></svg></span>
+          </label>
+        </div>
+      </section>
+      <section class="view" data-view="run-detail" aria-label="Run workbench">
+        <div class="detail-back-row"><label class="back-link" for="nav-runs"><svg class="ic"><use href="#i-arrow-left"/></svg>All runs</label><span class="back-sep">·</span><span class="back-context">Run workbench</span></div>
+        <div class="run-scenario" data-run="competitor">
+          <header class="detail-head">
+            <div class="detail-head-main">
+              <div class="detail-topline"><span class="pill running"><i class="dot"></i>Running</span><span class="detail-context">Research agent · manual trigger · 03 Nov 14:06</span></div>
+              <h1>Competitor scan</h1>
+              <p class="detail-sub"><span class="goal-tag">Goal</span> Compare pricing and positioning across six competitors, then write a one-page brief with the three changes that matter.</p>
+              <div class="detail-meta"><span class="meta-pill"><svg class="ic"><use href="#i-clock"/></svg>2m 14s</span><span class="meta-pill"><svg class="ic"><use href="#i-cpu"/></svg>gpt-5-mini</span><span class="meta-pill"><svg class="ic"><use href="#i-coin"/></svg>$0.09</span><span class="meta-pill"><svg class="ic"><use href="#i-file"/></svg>3 artifacts</span></div>
+            </div>
+            <div class="detail-side">
+              <div class="ring" style="--p:62;--ring-color:var(--sea)"><div class="ring-in"><strong>62%</strong><span>5 of 8</span></div></div>
+              <div class="detail-actions"><label class="btn btn-sm" for="toast-rerun"><svg class="ic"><use href="#i-refresh"/></svg>Run again</label><label class="btn btn-sm" for="toast-chat"><svg class="ic"><use href="#i-sparkles"/></svg>Open in chat</label></div>
+            </div>
+          </header>
+          <div class="banner banner-live"><span class="spinner"></span><div class="banner-text"><strong>Live run</strong><p>Working in the background. Foreground chat will not preempt this run.</p></div><label class="btn btn-sm banner-action" for="toast-stop">Stop run</label></div>
+          <div class="detail-grid">
+            <div class="detail-col">
+              <section class="panel">
+                <div class="panel-head"><h3>Plan &amp; checkpoints</h3><span class="panel-right">5 of 8 complete</span></div>
+                <div class="panel-body">
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Load competitor watchlist</strong><span>6 sources pulled from the market area</span></div></div>
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Open pricing pages</strong><span>Linear, Notion, Asana, ClickUp, Height, Reclaim</span></div></div>
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Extract plan changes</strong><span>11 changed rows found across 4 competitors</span></div></div>
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Compare with last snapshot</strong><span>Baseline from 27 Oct, stored in run evidence</span></div></div>
+                  <div class="plan-step current"><span class="plan-dot"><span class="spinner"></span></span><div class="plan-copy"><strong>Rank changes by impact</strong><span>Scoring pricing moves and packaging changes</span></div></div>
+                  <div class="plan-step"><span class="plan-dot">6</span><div class="plan-copy"><strong>Draft the one-page brief</strong><span>Three moves, one chart, direct quotes</span></div></div>
+                  <div class="plan-step"><span class="plan-dot">7</span><div class="plan-copy"><strong>Write artifact</strong><span>Markdown and CSV diff</span></div></div>
+                  <div class="plan-step"><span class="plan-dot">8</span><div class="plan-copy"><strong>Queue delivery</strong><span>Save to Documents, notify in chat</span></div></div>
+                </div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Live activity</h3><span class="panel-right">4 tool calls · 24.8k tokens</span></div>
+                <div class="panel-body">
+                  <div class="timeline">
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-globe"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Opened six pricing pages</strong><span class="tl-time">14:06:12</span></div><div class="tl-meta"><code class="tl-tool">browser.open</code><span>1.2s</span><span>6 tabs</span></div><p>Loaded plans and pricing for all six watchlist entries.</p></div></div>
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-search"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Extracted price and packaging changes</strong><span class="tl-time">14:06:29</span></div><div class="tl-meta"><code class="tl-tool">web.extract</code><span>18s</span><span>11 rows</span></div><p>Changed rows: 4 pricing, 5 packaging, 2 trial limits.</p><details class="tl-details"><summary>Raw call</summary><pre>{
+  <span class="k">"tool"</span>: <span class="s">"web.extract"</span>,
+  <span class="k">"args"</span>: { <span class="k">"urls"</span>: 6, <span class="k">"schema"</span>: <span class="s">"pricing_v3"</span> },
+  <span class="k">"result"</span>: { <span class="k">"rows"</span>: 11, <span class="k">"changed"</span>: true }
+}</pre></details></div></div>
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-layers"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Compared with the 27 Oct snapshot</strong><span class="tl-time">14:06:48</span></div><div class="tl-meta"><code class="tl-tool">notes.read</code><span>0.4s</span><span>evidence #a8f2</span></div><p>Baseline loaded from the previous run instead of a fresh scrape.</p></div></div>
+                    <div class="tl-item"><span class="tl-node now"><span class="spinner"></span></span><div class="tl-body"><div class="tl-head"><strong>Ranking changes by impact</strong><span class="tl-time">14:08:15</span></div><div class="tl-meta"><code class="tl-tool">llm.analyze</code><span>22s so far</span><span>working</span></div><p>Weighing price moves against packaging and trial changes.</p></div></div>
+                  </div>
+                </div>
+                <div class="panel-foot"><svg class="ic" style="width:13px;height:13px"><use href="#i-lock"/></svg>Read-only tools · shell disabled for this run</div>
+              </section>
+            </div>
+            <div class="detail-col">
+              <section class="panel">
+                <div class="panel-head"><h3>Artifacts</h3><span class="panel-right">3 files</span></div>
+                <div class="panel-body tight">
+                  <div class="artifact"><span class="artifact-thumb"><svg class="ic"><use href="#i-file"/></svg></span><div class="artifact-copy"><strong>competitor-pricing-2026-11-03.md</strong><span>Markdown · in progress · 4.2 KB</span></div><span class="artifact-dl"><svg class="ic"><use href="#i-download"/></svg></span></div>
+                  <div class="artifact"><span class="artifact-thumb gold"><svg class="ic"><use href="#i-chart"/></svg></span><div class="artifact-copy"><strong>pricing-diff.csv</strong><span>CSV · 11 changed rows</span></div><span class="artifact-dl"><svg class="ic"><use href="#i-download"/></svg></span></div>
+                  <div class="artifact"><span class="artifact-thumb violet"><svg class="ic"><use href="#i-file"/></svg></span><div class="artifact-copy"><strong>snapshot-27-oct.json</strong><span>Evidence · baseline for comparison</span></div><span class="artifact-dl"><svg class="ic"><use href="#i-download"/></svg></span></div>
+                </div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Evidence &amp; sources</h3><span class="panel-right">6 sources</span></div>
+                <div class="panel-body tight">
+                  <div class="evidence-row"><span class="source-fav">L</span><div class="evidence-copy"><strong>linear.app/pricing</strong><span>2 snapshots · changed 14:06</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                  <div class="evidence-row"><span class="source-fav sea">N</span><div class="evidence-copy"><strong>notion.so/pricing</strong><span>1 snapshot · changed 14:06</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                  <div class="evidence-row"><span class="source-fav gold">S</span><div class="evidence-copy"><strong>stripe.com/pricing</strong><span>3 snapshots · no change</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                  <div class="evidence-row"><span class="source-fav violet">C</span><div class="evidence-copy"><strong>clickup.com/pricing</strong><span>1 snapshot · packaging changed</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                </div>
+                <div class="panel-foot"><span class="muted" style="font-size:9.5px;color:var(--faint)">Evidence is append-only · recorded per step</span></div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Run details</h3></div>
+                <div class="panel-body">
+                  <div class="detail-list">
+                    <div class="row"><span class="k">Run</span><span class="v">#38</span></div>
+                    <div class="row"><span class="k">Trigger</span><span class="v">manual</span></div>
+                    <div class="row"><span class="k">Started</span><span class="v">03 Nov 14:06</span></div>
+                    <div class="row"><span class="k">Budget</span><span class="v">$0.09 / $0.50</span></div>
+                    <div class="row"><span class="k">Tools</span><span class="v">read-only allowlist</span></div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+          <footer class="detail-footer"><span class="foot-note">Live run · evidence is recorded as steps complete.</span><div class="foot-actions"><label class="btn btn-sm" for="toast-chat">Open in chat</label><label class="btn btn-sm" for="toast-template">Save as template</label><label class="btn btn-sm btn-primary" for="toast-rerun">Run again</label></div></footer>
+        </div>
+        <div class="run-scenario" data-run="q4">
+          <header class="detail-head">
+            <div class="detail-head-main">
+              <div class="detail-topline"><span class="pill approval status-pending"><i class="dot"></i>Needs approval</span><span class="pill running status-approved"><i class="dot"></i>Running</span><span class="pill failed status-denied"><i class="dot"></i>Stopped</span><span class="detail-context">You + agent · manual trigger · 03 Nov 14:02</span></div>
+              <h1>Send Q4 recap</h1>
+              <p class="detail-sub"><span class="goal-tag">Goal</span> Turn the Q3 board deck, usage export, and customer notes into a short recap, then send it to the leadership group.</p>
+              <div class="detail-meta"><span class="meta-pill"><svg class="ic"><use href="#i-clock"/></svg>1m 12s</span><span class="meta-pill"><svg class="ic"><use href="#i-cpu"/></svg>gpt-5-mini</span><span class="meta-pill"><svg class="ic"><use href="#i-coin"/></svg>$0.07</span><span class="meta-pill"><svg class="ic"><use href="#i-file"/></svg>2 artifacts</span></div>
+            </div>
+            <div class="detail-side">
+              <div class="ring" style="--p:60;--ring-color:var(--gold)"><div class="ring-in"><strong>60%</strong><span>3 of 5</span></div></div>
+              <div class="detail-actions"><label class="btn btn-sm" for="toast-rerun"><svg class="ic"><use href="#i-refresh"/></svg>Run again</label><label class="btn btn-sm" for="toast-chat"><svg class="ic"><use href="#i-sparkles"/></svg>Open in chat</label></div>
+            </div>
+          </header>
+          <div class="banner banner-approval banner-pending"><svg class="ic"><use href="#i-shield"/></svg><div class="banner-text"><strong>Durable pause · waiting on you</strong><p>The draft and artifacts are saved. Odysseus is paused before the external send.</p></div><label class="btn btn-sm btn-gold banner-action" for="nav-approvals">Review approval</label></div>
+          <div class="banner banner-live banner-after-approval"><span class="spinner"></span><div class="banner-text"><strong>Approved · run resumed</strong><p>Sending the recap and posting a copy to #leadership.</p></div><label class="btn btn-sm banner-action" for="toast-chat">Open in chat</label></div>
+          <div class="banner banner-fail banner-after-denial"><svg class="ic"><use href="#i-x"/></svg><div class="banner-text"><strong>Rejected · run stopped</strong><p>Nothing was sent. The decision is recorded in the run history.</p></div></div>
+          <div class="detail-grid">
+            <div class="detail-col">
+              <section class="panel">
+                <div class="panel-head"><h3>Plan &amp; checkpoints</h3><span class="panel-right">paused at step 4</span></div>
+                <div class="panel-body">
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Pull Q3 numbers</strong><span>Board deck and usage export</span></div></div>
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Draft the recap</strong><span>213 words, three themes, one chart</span></div></div>
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Attach the usage chart</strong><span>Rendered as a PNG artifact</span></div></div>
+                  <div class="plan-step waiting"><span class="plan-dot"><svg class="ic"><use href="#i-shield"/></svg></span><div class="plan-copy"><strong>Send to four recipients</strong><span>External email · approval required</span></div></div>
+                  <div class="plan-step"><span class="plan-dot">5</span><div class="plan-copy"><strong>Post to #leadership</strong><span>Internal share after the send succeeds</span></div></div>
+                </div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Activity</h3><span class="panel-right">4 tool calls · 18.2k tokens</span></div>
+                <div class="panel-body">
+                  <div class="timeline">
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-file"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Read the board deck</strong><span class="tl-time">14:02:04</span></div><div class="tl-meta"><code class="tl-tool">documents.read</code><span>1.4s</span><span>18 slides</span></div><p>Extracted revenue, retention, and pipeline sections.</p></div></div>
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-chart"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Pulled the Q3 usage export</strong><span class="tl-time">14:02:11</span></div><div class="tl-meta"><code class="tl-tool">sql.query</code><span>2.2s</span><span>42 rows</span></div><p>Weekly active teams and seat expansion by segment.</p></div></div>
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-edit"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Drafted the recap</strong><span class="tl-time">14:02:47</span></div><div class="tl-meta"><code class="tl-tool">email.draft</code><span>41s</span><span>213 words</span></div><p>Subject: Q4 recap — the short version. One chart attached.</p><details class="tl-details"><summary>Preview draft</summary><pre>Hi team — three things shaped Q3: expansion held at 118%, onboarding time dropped to 4.2 days, and the enterprise pipeline is up 31%. The full deck is linked below.</pre></details></div></div>
+                    <div class="tl-item"><span class="tl-node wait"><svg class="ic"><use href="#i-shield"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Paused before email.send</strong><span class="tl-time">14:03:16</span></div><div class="tl-meta"><code class="tl-tool">email.send</code><span>waiting</span><span>durable interrupt</span></div><p>State is saved. Approve, edit, or reject the action to continue.</p></div></div>
+                  </div>
+                </div>
+                <div class="panel-foot"><svg class="ic" style="width:13px;height:13px"><use href="#i-lock"/></svg>External send is blocked until approval</div>
+              </section>
+            </div>
+            <div class="detail-col">
+              <section class="panel approval-panel approval-surface" data-approval="1">
+                <div class="panel-head"><span class="panel-kicker"><svg class="ic"><use href="#i-shield"/></svg>Waiting on you</span><span class="panel-right">2m ago</span></div>
+                <div class="live">
+                  <div class="panel-body">
+                    <h3 class="approval-title">Send the Q4 recap?</h3>
+                    <p class="approval-desc">Odysseus finished the draft and wants to send it externally, then post a copy to #leadership.</p>
+                    <div class="approval-action-row"><span>Requested action</span><code class="action-code">email.send</code></div>
+                    <div class="approval-recipients"><span class="recipient-stack"><span class="recipient">P</span><span class="recipient sea">M</span><span class="recipient gold">J</span><span class="recipient">+1</span></span><span>Priya, Marcus, Jordan +1</span></div>
+                    <pre class="args-preview"><span class="k">to</span>      <span class="v">priya@northwind.co, marcus@…, jordan@…, +1</span>
+<span class="k">subject</span> <span class="v">"Q4 recap — the short version"</span>
+<span class="k">body</span>    <span class="v">213 words · 1 attachment</span></pre>
+                    <div class="blast"><svg class="ic"><use href="#i-lock"/></svg>Blast radius: external email to 4 people. Cannot be unsent.</div>
+                    <div class="approval-actions"><label class="btn btn-sm btn-gold" for="ap1-approve"><svg class="ic"><use href="#i-check"/></svg>Approve &amp; continue</label><label class="btn btn-sm" for="ap1-edit"><svg class="ic"><use href="#i-edit"/></svg>Edit</label><label class="btn btn-sm btn-danger" for="ap1-deny"><svg class="ic"><use href="#i-x"/></svg>Reject</label></div>
+                  </div>
+                  <div class="approval-edit"><textarea aria-label="Edit email arguments">to: priya@northwind.co, marcus@northwind.co, jordan@northwind.co, sam@northwind.co
+subject: Q4 recap — the short version
+body: 213 words, chart attached.</textarea><div class="approval-edit-actions"><label class="btn btn-sm" for="ap1-edit">Cancel</label><label class="btn btn-sm btn-primary" for="ap1-edit">Save changes</label></div></div>
+                </div>
+                <div class="resolved resolved-approved"><svg class="ic"><use href="#i-check"/></svg><div><strong>Approved · Send Q4 recap</strong>Odysseus resumed the run and is sending the recap.</div></div>
+                <div class="resolved resolved-denied"><svg class="ic"><use href="#i-x"/></svg><div><strong>Rejected · Send Q4 recap</strong>Nothing was sent. The run is stopped and recorded.</div></div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Artifacts</h3><span class="panel-right">2 files</span></div>
+                <div class="panel-body tight">
+                  <div class="artifact"><span class="artifact-thumb"><svg class="ic"><use href="#i-file"/></svg></span><div class="artifact-copy"><strong>q4-recap-draft.md</strong><span>Markdown · 3.8 KB · final</span></div><span class="artifact-dl"><svg class="ic"><use href="#i-download"/></svg></span></div>
+                  <div class="artifact"><span class="artifact-thumb gold"><svg class="ic"><use href="#i-chart"/></svg></span><div class="artifact-copy"><strong>usage-chart.png</strong><span>Image · 1280×720 · attached</span></div><span class="artifact-dl"><svg class="ic"><use href="#i-download"/></svg></span></div>
+                </div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Evidence &amp; sources</h3><span class="panel-right">4 sources</span></div>
+                <div class="panel-body tight">
+                  <div class="evidence-row"><span class="source-fav gold">D</span><div class="evidence-copy"><strong>Q3 board deck.pdf</strong><span>18 slides · read 14:02</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                  <div class="evidence-row"><span class="source-fav sea">U</span><div class="evidence-copy"><strong>usage_export_q3.csv</strong><span>42 rows · queried 14:02</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                  <div class="evidence-row"><span class="source-fav violet">C</span><div class="evidence-copy"><strong>4 customer notes</strong><span>Tagged “q3-retro”</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                </div>
+              </section>
+            </div>
+          </div>
+          <footer class="detail-footer"><span class="foot-note">Approval is a durable pause, not a disabled button.</span><div class="foot-actions"><label class="btn btn-sm" for="toast-chat">Open in chat</label><label class="btn btn-sm" for="toast-template">Save as template</label><label class="btn btn-sm btn-primary" for="toast-rerun">Run again</label></div></footer>
+        </div>
+        <div class="run-scenario" data-run="daily">
+          <header class="detail-head">
+            <div class="detail-head-main">
+              <div class="detail-topline"><span class="pill completed"><i class="dot"></i>Completed</span><span class="detail-context">Odysseus · schedule trigger · 03 Nov 07:00</span></div>
+              <h1>Daily brief</h1>
+              <p class="detail-sub"><span class="goal-tag">Goal</span> Read the calendar, unread email, and active tasks, then write a short digest for the day.</p>
+              <div class="detail-meta"><span class="meta-pill"><svg class="ic"><use href="#i-clock"/></svg>48s</span><span class="meta-pill"><svg class="ic"><use href="#i-cpu"/></svg>gpt-4o-mini</span><span class="meta-pill"><svg class="ic"><use href="#i-coin"/></svg>$0.04</span><span class="meta-pill"><svg class="ic"><use href="#i-file"/></svg>1 artifact</span></div>
+            </div>
+            <div class="detail-side">
+              <div class="ring" style="--p:100;--ring-color:var(--green)"><div class="ring-in"><strong>100%</strong><span>4 of 4</span></div></div>
+              <div class="detail-actions"><label class="btn btn-sm" for="toast-rerun"><svg class="ic"><use href="#i-refresh"/></svg>Run again</label><label class="btn btn-sm" for="toast-chat"><svg class="ic"><use href="#i-sparkles"/></svg>Open in chat</label></div>
+            </div>
+          </header>
+          <div class="banner banner-done"><svg class="ic"><use href="#i-check"/></svg><div class="banner-text"><strong>Finished in 48s</strong><p>Read-only run. No approvals were needed and every source was available.</p></div></div>
+          <div class="detail-grid">
+            <div class="detail-col">
+              <section class="panel">
+                <div class="panel-head"><h3>Plan &amp; checkpoints</h3><span class="panel-right">4 of 4 complete</span></div>
+                <div class="panel-body">
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Read today's calendar</strong><span>6 events, 3 requiring prep</span></div></div>
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Scan unread email</strong><span>12 unread, 2 urgent</span></div></div>
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Load active tasks</strong><span>4 active, 1 due today</span></div></div>
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Write the digest</strong><span>Saved as a Markdown artifact</span></div></div>
+                </div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Activity</h3><span class="panel-right">4 tool calls · 1.9k tokens</span></div>
+                <div class="panel-body">
+                  <div class="timeline">
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-calendar"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Read the calendar</strong><span class="tl-time">07:00:04</span></div><div class="tl-meta"><code class="tl-tool">calendar.list_events</code><span>0.8s</span><span>6 events</span></div><p>Three meetings need prep; the board sync is the longest block.</p></div></div>
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-mail"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Searched unread email</strong><span class="tl-time">07:00:07</span></div><div class="tl-meta"><code class="tl-tool">email.search</code><span>2.1s</span><span>12 unread</span></div><p>Two threads flagged urgent: the vendor renewal and the Q4 intro.</p><details class="tl-details"><summary>Raw call</summary><pre>{
+  <span class="k">"tool"</span>: <span class="s">"email.search"</span>,
+  <span class="k">"args"</span>: { <span class="k">"query"</span>: <span class="s">"is:unread newer_than:1d"</span> },
+  <span class="k">"result"</span>: { <span class="k">"count"</span>: 12 }
+}</pre></details></div></div>
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-check"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Loaded active tasks</strong><span class="tl-time">07:00:11</span></div><div class="tl-meta"><code class="tl-tool">notes.list</code><span>0.2s</span><span>4 active</span></div><p>One task is due today; two are waiting on other people.</p></div></div>
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-sparkles"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Wrote the digest</strong><span class="tl-time">07:00:49</span></div><div class="tl-meta"><code class="tl-tool">llm.summarize</code><span>1.9k tokens</span><span>41s</span></div><p>Three meetings, two urgent emails, one task due today.</p></div></div>
+                  </div>
+                </div>
+                <div class="panel-foot"><span style="font-size:9.5px;color:var(--faint)">Transcript preserved · 4 tool calls</span></div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Result</h3></div>
+                <div class="panel-body"><div class="result-box"><b>Good morning.</b> You have 3 meetings, 2 urgent emails, and 1 task due today. The first meeting is at 09:30 and has a prep note attached. The vendor renewal needs a reply before noon.</div></div>
+              </section>
+            </div>
+            <div class="detail-col">
+              <section class="panel">
+                <div class="panel-head"><h3>Artifacts</h3><span class="panel-right">1 file</span></div>
+                <div class="panel-body tight">
+                  <div class="artifact"><span class="artifact-thumb"><svg class="ic"><use href="#i-file"/></svg></span><div class="artifact-copy"><strong>daily-brief-2026-11-03.md</strong><span>Markdown · 2.1 KB · ready</span></div><span class="artifact-dl"><svg class="ic"><use href="#i-download"/></svg></span></div>
+                </div>
+                <div class="panel-foot"><span>Preview · demo file</span></div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Evidence &amp; sources</h3><span class="panel-right">3 sources</span></div>
+                <div class="panel-body tight">
+                  <div class="evidence-row"><span class="source-fav sea">C</span><div class="evidence-copy"><strong>Calendar · primary</strong><span>6 events · read 07:00</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                  <div class="evidence-row"><span class="source-fav gold">M</span><div class="evidence-copy"><strong>Email · work inbox</strong><span>12 unread · read 07:00</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                  <div class="evidence-row"><span class="source-fav violet">T</span><div class="evidence-copy"><strong>Tasks · active</strong><span>4 items · read 07:00</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                </div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Run details</h3></div>
+                <div class="panel-body"><div class="detail-list"><div class="row"><span class="k">Run</span><span class="v">#42</span></div><div class="row"><span class="k">Trigger</span><span class="v">schedule</span></div><div class="row"><span class="k">Model</span><span class="v">gpt-4o-mini</span></div><div class="row"><span class="k">Cost</span><span class="v">$0.04</span></div></div></div>
+              </section>
+            </div>
+          </div>
+          <footer class="detail-footer"><span class="foot-note">Completed 03 Nov 07:00 · read-only tools.</span><div class="foot-actions"><label class="btn btn-sm" for="toast-chat">Open in chat</label><label class="btn btn-sm" for="toast-template">Save as template</label><label class="btn btn-sm btn-primary" for="toast-rerun">Run again</label></div></footer>
+        </div>
+        <div class="run-scenario" data-run="code">
+          <header class="detail-head">
+            <div class="detail-head-main">
+              <div class="detail-topline"><span class="pill completed"><i class="dot"></i>Completed</span><span class="detail-context">Code agent · manual trigger · 03 Nov 13:54</span></div>
+              <h1>Code review · PR #482</h1>
+              <p class="detail-sub"><span class="goal-tag">Goal</span> Review the pull request for correctness, tests, and security, then post a concise review with blocking issues first.</p>
+              <div class="detail-meta"><span class="meta-pill"><svg class="ic"><use href="#i-clock"/></svg>6m 40s</span><span class="meta-pill"><svg class="ic"><use href="#i-cpu"/></svg>gpt-5</span><span class="meta-pill"><svg class="ic"><use href="#i-coin"/></svg>$0.31</span><span class="meta-pill"><svg class="ic"><use href="#i-file"/></svg>4 artifacts</span></div>
+            </div>
+            <div class="detail-side">
+              <div class="ring" style="--p:100;--ring-color:var(--green)"><div class="ring-in"><strong>100%</strong><span>7 of 7</span></div></div>
+              <div class="detail-actions"><label class="btn btn-sm" for="toast-rerun"><svg class="ic"><use href="#i-refresh"/></svg>Run again</label><label class="btn btn-sm" for="toast-chat"><svg class="ic"><use href="#i-sparkles"/></svg>Open in chat</label></div>
+            </div>
+          </header>
+          <div class="banner banner-done"><svg class="ic"><use href="#i-git"/></svg><div class="banner-text"><strong>Review posted · 2 blockers, 5 suggestions</strong><p>All 128 tests pass. Two blocking comments are pinned to the changed lines.</p></div><label class="btn btn-sm banner-action" for="toast-chat">Open review</label></div>
+          <div class="detail-grid">
+            <div class="detail-col">
+              <section class="panel">
+                <div class="panel-head"><h3>Plan &amp; checkpoints</h3><span class="panel-right">7 of 7 complete</span></div>
+                <div class="panel-body">
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Load the diff</strong><span>3 files changed · 214 insertions</span></div></div>
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Inspect tests</strong><span>2 new tests, 1 edge case missing</span></div></div>
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Run the suite</strong><span>128 passed · 0 failed · 14.2s</span></div></div>
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Security pass</strong><span>No secrets, injection, or unsafe deserialization</span></div></div>
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Post the review</strong><span>2 blockers, 5 suggestions, summary</span></div></div>
+                </div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Activity</h3><span class="panel-right">5 tool calls · 42.1k tokens</span></div>
+                <div class="panel-body">
+                  <div class="timeline">
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-git"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Loaded PR #482</strong><span class="tl-time">13:54:02</span></div><div class="tl-meta"><code class="tl-tool">git.diff</code><span>0.6s</span><span>3 files</span></div><p>Changes touch auth middleware, session storage, and tests.</p></div></div>
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-terminal"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Ran the test suite</strong><span class="tl-time">13:54:19</span></div><div class="tl-meta"><code class="tl-tool">terminal.exec</code><span>14.2s</span><span>128 passed</span></div><p>No failures. One new path is not covered by the added tests.</p><details class="tl-details"><summary>Raw call</summary><pre>$ pytest -q tests/test_auth_session.py
+128 passed in 14.21s</pre></details></div></div>
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-search"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Reviewed the auth change</strong><span class="tl-time">13:56:04</span></div><div class="tl-meta"><code class="tl-tool">llm.review</code><span>2m 08s</span><span>7 findings</span></div><p>Two blocking issues: token rotation race and missing revocation check.</p></div></div>
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-send"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Posted the review</strong><span class="tl-time">13:59:48</span></div><div class="tl-meta"><code class="tl-tool">github.review</code><span>1.1s</span><span>PR #482</span></div><p>Blocking comments first, each with a concrete fix suggestion.</p></div></div>
+                  </div>
+                </div>
+                <div class="panel-foot"><svg class="ic" style="width:13px;height:13px"><use href="#i-check"/></svg>Shell and git allowlist · workspace scoped</div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Result</h3></div>
+                <div class="panel-body"><div class="result-box"><b>2 blocking issues.</b> Token rotation can race when two refreshes land in the same second, and the session revocation check is skipped on a cached path. Five non-blocking suggestions were posted. Tests pass, but the cached-revocation path has no coverage.</div></div>
+              </section>
+            </div>
+            <div class="detail-col">
+              <section class="panel">
+                <div class="panel-head"><h3>Artifacts</h3><span class="panel-right">4 files</span></div>
+                <div class="panel-body tight">
+                  <div class="artifact"><span class="artifact-thumb"><svg class="ic"><use href="#i-file"/></svg></span><div class="artifact-copy"><strong>review-comments.md</strong><span>Markdown · 7 findings</span></div><span class="artifact-dl"><svg class="ic"><use href="#i-download"/></svg></span></div>
+                  <div class="artifact"><span class="artifact-thumb violet"><svg class="ic"><use href="#i-terminal"/></svg></span><div class="artifact-copy"><strong>test-summary.txt</strong><span>Text · 128 passed</span></div><span class="artifact-dl"><svg class="ic"><use href="#i-download"/></svg></span></div>
+                  <div class="artifact"><span class="artifact-thumb gold"><svg class="ic"><use href="#i-code"/></svg></span><div class="artifact-copy"><strong>auth-session.patch</strong><span>Suggested fixes · 2 hunks</span></div><span class="artifact-dl"><svg class="ic"><use href="#i-download"/></svg></span></div>
+                  <div class="artifact"><span class="artifact-thumb"><svg class="ic"><use href="#i-file"/></svg></span><div class="artifact-copy"><strong>review-payload.json</strong><span>JSON · exact API payload</span></div><span class="artifact-dl"><svg class="ic"><use href="#i-download"/></svg></span></div>
+                </div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Evidence &amp; sources</h3><span class="panel-right">3 sources</span></div>
+                <div class="panel-body tight">
+                  <div class="evidence-row"><span class="source-fav violet">#</span><div class="evidence-copy"><strong>PR #482 · auth/session</strong><span>3 files · 214 insertions</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                  <div class="evidence-row"><span class="source-fav sea">CI</span><div class="evidence-copy"><strong>CI run #9912</strong><span>128 passed · 0 failed</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                  <div class="evidence-row"><span class="source-fav gold">T</span><div class="evidence-copy"><strong>tests/test_auth_session.py</strong><span>2 new tests · 1 gap</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                </div>
+              </section>
+            </div>
+          </div>
+          <footer class="detail-footer"><span class="foot-note">Completed 03 Nov 14:00 · 2 blocking comments.</span><div class="foot-actions"><label class="btn btn-sm" for="toast-chat">Open in chat</label><label class="btn btn-sm" for="toast-template">Save as template</label><label class="btn btn-sm btn-primary" for="toast-rerun">Run again</label></div></footer>
+        </div>
+        <div class="run-scenario" data-run="podcast">
+          <header class="detail-head">
+            <div class="detail-head-main">
+              <div class="detail-topline"><span class="pill failed"><i class="dot"></i>Failed</span><span class="detail-context">Research agent · manual trigger · 03 Nov 13:46</span></div>
+              <h1>Podcast brief · Ep. 118</h1>
+              <p class="detail-sub"><span class="goal-tag">Goal</span> Turn episode 118 into a five-minute brief with the thesis, best quotes, counterpoints, and follow-up questions.</p>
+              <div class="detail-meta"><span class="meta-pill"><svg class="ic"><use href="#i-clock"/></svg>1m 08s</span><span class="meta-pill"><svg class="ic"><use href="#i-cpu"/></svg>gpt-5-mini</span><span class="meta-pill"><svg class="ic"><use href="#i-coin"/></svg>$0.03</span><span class="meta-pill"><svg class="ic"><use href="#i-file"/></svg>0 artifacts</span></div>
+            </div>
+            <div class="detail-side">
+              <div class="ring" style="--p:40;--ring-color:var(--red)"><div class="ring-in"><strong>40%</strong><span>2 of 5</span></div></div>
+              <div class="detail-actions"><label class="btn btn-sm btn-danger" for="toast-retry"><svg class="ic"><use href="#i-refresh"/></svg>Retry failed step</label><label class="btn btn-sm" for="toast-chat"><svg class="ic"><use href="#i-sparkles"/></svg>Open in chat</label></div>
+            </div>
+          </header>
+          <div class="banner banner-fail"><svg class="ic"><use href="#i-flag"/></svg><div class="banner-text"><strong>Stopped at step 2 · transcript fetch</strong><p>HTTP 429 after 3 retries. Backoff policy exhausted; no artifacts were written.</p></div><label class="btn btn-sm banner-action" for="toast-retry">Retry</label></div>
+          <div class="detail-grid">
+            <div class="detail-col">
+              <section class="panel">
+                <div class="panel-head"><h3>Plan &amp; checkpoints</h3><span class="panel-right">failed at step 2</span></div>
+                <div class="panel-body">
+                  <div class="plan-step done"><span class="plan-dot"><svg class="ic"><use href="#i-check"/></svg></span><div class="plan-copy"><strong>Resolve the episode</strong><span>Episode 118 · 62 minutes</span></div></div>
+                  <div class="plan-step failed"><span class="plan-dot"><svg class="ic"><use href="#i-x"/></svg></span><div class="plan-copy"><strong>Fetch the transcript</strong><span>HTTP 429 after 3 retries</span></div></div>
+                  <div class="plan-step"><span class="plan-dot">3</span><div class="plan-copy"><strong>Extract quotes and claims</strong><span>Blocked until transcript is available</span></div></div>
+                  <div class="plan-step"><span class="plan-dot">4</span><div class="plan-copy"><strong>Draft the brief</strong><span>5-minute read · thesis, quotes, counterpoints</span></div></div>
+                  <div class="plan-step"><span class="plan-dot">5</span><div class="plan-copy"><strong>Save artifact</strong><span>Markdown in Documents</span></div></div>
+                </div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Activity</h3><span class="panel-right">2 tool calls · 3.2k tokens</span></div>
+                <div class="panel-body">
+                  <div class="timeline">
+                    <div class="tl-item"><span class="tl-node ok"><svg class="ic"><use href="#i-search"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Found the episode page</strong><span class="tl-time">13:46:10</span></div><div class="tl-meta"><code class="tl-tool">web.search</code><span>1.4s</span><span>1 result</span></div><p>Matched the title and release date from the queue.</p></div></div>
+                    <div class="tl-item"><span class="tl-node fail"><svg class="ic"><use href="#i-x"/></svg></span><div class="tl-body"><div class="tl-head"><strong>Transcript fetch failed</strong><span class="tl-time">13:47:18</span></div><div class="tl-meta"><code class="tl-tool">browser.fetch</code><span>1m 02s</span><span>HTTP 429</span></div><p>Retries 1, 2, and 3 all returned 429. The run stopped with a typed error class.</p><details class="tl-details" open><summary>Failure details</summary><pre>{
+  <span class="k">"error_class"</span>: <span class="s">"rate_limit"</span>,
+  <span class="k">"status"</span>: 429,
+  <span class="k">"attempts"</span>: 3,
+  <span class="k">"retry_after"</span>: 120,
+  <span class="k">"artifacts_written"</span>: 0
+}</pre></details></div></div>
+                  </div>
+                </div>
+                <div class="panel-foot"><svg class="ic" style="width:13px;height:13px"><use href="#i-flag"/></svg>Failure evidence preserved · retry is safe</div>
+              </section>
+            </div>
+            <div class="detail-col">
+              <section class="panel">
+                <div class="panel-head"><h3>Artifacts</h3><span class="panel-right">0 files</span></div>
+                <div class="panel-body"><div class="result-box" style="border-color:var(--border);background:rgba(255,255,255,.02);color:var(--muted)">No artifacts yet. The brief is written after the transcript is extracted.</div></div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Evidence &amp; sources</h3><span class="panel-right">2 sources</span></div>
+                <div class="panel-body tight">
+                  <div class="evidence-row"><span class="source-fav sea">E</span><div class="evidence-copy"><strong>episode-118 page</strong><span>Resolved 13:46 · metadata only</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                  <div class="evidence-row"><span class="source-fav gold">R</span><div class="evidence-copy"><strong>podcast RSS feed</strong><span>Transcript URL · 429</span></div><span class="evidence-open"><svg class="ic"><use href="#i-external"/></svg></span></div>
+                </div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h3>Error</h3></div>
+                <div class="panel-body"><div class="detail-list"><div class="row"><span class="k">Class</span><span class="v">rate_limit</span></div><div class="row"><span class="k">Attempts</span><span class="v">3</span></div><div class="row"><span class="k">Retry after</span><span class="v">120s</span></div><div class="row"><span class="k">Safe retry</span><span class="v">yes</span></div></div></div>
+              </section>
+            </div>
+          </div>
+          <footer class="detail-footer"><span class="foot-note">Failed 03 Nov 13:47 · failure evidence preserved.</span><div class="foot-actions"><label class="btn btn-sm" for="toast-chat">Open in chat</label><label class="btn btn-sm btn-danger" for="toast-retry">Retry failed step</label></div></footer>
+        </div>
+      </section>
+      <section class="view" data-view="approvals" aria-labelledby="approvals-title">
+        <div class="page-head">
+          <div>
+            <p class="eyebrow"><span class="live-dot"></span>Human-in-the-loop</p>
+            <h1 id="approvals-title">Approvals</h1>
+            <p class="page-sub">Odysseus paused before doing something it should not do alone. Each pause is durable and scoped to one action.</p>
+          </div>
+          <div class="head-actions"><label class="btn btn-ghost" for="nav-runs"><svg class="ic"><use href="#i-activity"/></svg>View runs</label></div>
+        </div>
+        <div class="stat-strip" aria-label="Approval summary">
+          <div class="stat"><span class="stat-ic gold"><svg class="ic"><use href="#i-shield"/></svg></span><div class="stat-copy"><strong class="js-pending-count"></strong><span>Pending approvals</span></div></div>
+          <div class="stat"><span class="stat-ic sea"><svg class="ic"><use href="#i-clock"/></svg></span><div class="stat-copy"><strong>4m</strong><span>Median response</span></div></div>
+          <div class="stat"><span class="stat-ic green"><svg class="ic"><use href="#i-check"/></svg></span><div class="stat-copy"><strong>3</strong><span>Auto-approved today</span></div></div>
+          <div class="stat"><span class="stat-ic green"><svg class="ic"><use href="#i-check"/></svg></span><div class="stat-copy"><strong>0</strong><span>Overdue</span></div></div>
+        </div>
+        <div class="approval-list">
+          <article class="approval-card approval-surface" data-approval="1">
+            <div class="live">
+              <div class="approval-card-head"><div class="approval-context"><span class="risk medium">Needs review</span><span class="run-ref">Send Q4 recap · Run #41</span><span class="approval-time">2m ago</span></div><code class="action-code">email.send</code></div>
+              <div class="approval-card-body">
+                <div class="approval-copy">
+                  <h2>Send the Q4 recap to four people?</h2>
+                  <p>Odysseus finished the draft and wants to send it externally, then post a copy to #leadership. The draft and chart are saved as artifacts.</p>
+                  <div class="recipient-line"><span class="recipient-stack"><span class="recipient">P</span><span class="recipient sea">M</span><span class="recipient gold">J</span><span class="recipient">+1</span></span><span>Priya, Marcus, Jordan +1</span></div>
+                </div>
+                <pre class="args-preview"><span class="k">to</span>      <span class="v">priya@northwind.co, marcus@…, jordan@…, +1</span>
+<span class="k">subject</span> <span class="v">"Q4 recap — the short version"</span>
+<span class="k">body</span>    <span class="v">213 words · 1 attachment</span></pre>
+              </div>
+              <div class="approval-edit"><textarea aria-label="Edit Q4 email arguments">to: priya@northwind.co, marcus@northwind.co, jordan@northwind.co, sam@northwind.co
+subject: Q4 recap — the short version
+body: 213 words, chart attached.</textarea><div class="approval-edit-actions"><label class="btn btn-sm" for="ap1-edit">Cancel</label><label class="btn btn-sm btn-primary" for="ap1-edit">Save changes</label></div></div>
+              <div class="approval-card-foot"><div class="blast"><svg class="ic"><use href="#i-lock"/></svg>External email to 4 recipients. Cannot be unsent.</div><div class="approval-actions"><label class="btn btn-sm btn-gold" for="ap1-approve"><svg class="ic"><use href="#i-check"/></svg>Approve</label><label class="btn btn-sm" for="ap1-edit"><svg class="ic"><use href="#i-edit"/></svg>Edit</label><label class="btn btn-sm btn-danger" for="ap1-deny"><svg class="ic"><use href="#i-x"/></svg>Reject</label></div></div>
+            </div>
+            <div class="resolved resolved-approved"><svg class="ic"><use href="#i-check"/></svg><div><strong>Approved · Send Q4 recap</strong>Odysseus resumed the run and is sending the recap now.</div></div>
+            <div class="resolved resolved-denied"><svg class="ic"><use href="#i-x"/></svg><div><strong>Rejected · Send Q4 recap</strong>Nothing was sent. The run is stopped and the decision is recorded.</div></div>
+          </article>
+          <article class="approval-card approval-surface" data-approval="2">
+            <div class="live">
+              <div class="approval-card-head"><div class="approval-context"><span class="risk low">Low risk</span><span class="run-ref">Inbox triage · Run #39</span><span class="approval-time">9m ago</span></div><code class="action-code">task.create</code></div>
+              <div class="approval-card-body">
+                <div class="approval-copy">
+                  <h2>Create four tasks from the inbox?</h2>
+                  <p>Twelve unread threads were triaged. Four need action, seven can be archived, and one is waiting on a reply. These tasks stay in Today and are reversible.</p>
+                  <div class="recipient-line"><svg class="ic" style="width:13px;height:13px;color:var(--sea)"><use href="#i-inbox"/></svg><span>Mail agent · 12 threads scanned</span></div>
+                </div>
+                <pre class="args-preview"><span class="k">tasks</span> [
+  <span class="v">"Reply to vendor renewal"</span>,
+  <span class="v">"Review Q4 intro draft"</span>,
+  <span class="v">"Confirm board sync notes"</span>,
+  <span class="v">"Send design feedback"</span>
+]</pre>
+              </div>
+              <div class="approval-edit"><textarea aria-label="Edit inbox triage tasks">tasks:
+- Reply to vendor renewal
+- Review Q4 intro draft
+- Confirm board sync notes
+- Send design feedback</textarea><div class="approval-edit-actions"><label class="btn btn-sm" for="ap2-edit">Cancel</label><label class="btn btn-sm btn-primary" for="ap2-edit">Save changes</label></div></div>
+              <div class="approval-card-foot"><div class="blast"><svg class="ic"><use href="#i-lock"/></svg>Internal only. Creates 4 tasks; nothing is sent.</div><div class="approval-actions"><label class="btn btn-sm btn-gold" for="ap2-approve"><svg class="ic"><use href="#i-check"/></svg>Approve</label><label class="btn btn-sm" for="ap2-edit"><svg class="ic"><use href="#i-edit"/></svg>Edit</label><label class="btn btn-sm btn-danger" for="ap2-deny"><svg class="ic"><use href="#i-x"/></svg>Reject</label></div></div>
+            </div>
+            <div class="resolved resolved-approved"><svg class="ic"><use href="#i-check"/></svg><div><strong>Approved · Inbox triage</strong>Four tasks were created in Today.</div></div>
+            <div class="resolved resolved-denied"><svg class="ic"><use href="#i-x"/></svg><div><strong>Rejected · Inbox triage</strong>No tasks were created. The thread scan is still saved.</div></div>
+          </article>
+        </div>
+        <div class="approvals-empty"><span class="empty-ic"><svg class="ic" style="width:20px;height:20px"><use href="#i-check"/></svg></span><div><h3>Nothing needs you.</h3><p>Both decisions are recorded. The next approval will appear here.</p></div><label class="btn btn-sm" for="nav-today">Back to Today</label></div>
+      </section>
+      <section class="view" data-view="templates" aria-labelledby="templates-title">
+        <div class="page-head">
+          <div>
+            <p class="eyebrow"><span class="live-dot"></span>Proven shapes</p>
+            <h1 id="templates-title">Templates</h1>
+            <p class="page-sub">Start from a shape that already works. Each template declares its tools, cadence, and approval boundary.</p>
+          </div>
+          <div class="head-actions"><label class="btn btn-ghost" for="nav-today"><svg class="ic"><use href="#i-plus"/></svg>Start blank</label></div>
+        </div>
+        <div class="template-grid" style="margin-top:6px">
+          <article class="template-card tone-competitor">
+            <span class="template-icon"><svg class="ic"><use href="#i-globe"/></svg></span>
+            <h3>Competitor scan</h3>
+            <p>Watch pricing and positioning shifts across your market, then brief the three moves that matter.</p>
+            <div class="template-tags"><span class="tag">Research</span><span class="tag">Weekly</span><span class="tag">8 tools</span></div>
+            <div class="template-foot"><span class="template-runs">Used 12 times</span><label class="btn" for="nav-tpl-competitor">Use template <svg class="ic"><use href="#i-arrow-right"/></svg></label></div>
+          </article>
+          <article class="template-card tone-inbox">
+            <span class="template-icon"><svg class="ic"><use href="#i-inbox"/></svg></span>
+            <h3>Inbox triage</h3>
+            <p>Turn twelve noisy threads into four clean tasks, with replies drafted for your approval.</p>
+            <div class="template-tags"><span class="tag">Email</span><span class="tag">Manual</span><span class="tag">Read + propose</span></div>
+            <div class="template-foot"><span class="template-runs">Used 31 times</span><label class="btn" for="nav-tpl-inbox">Use template <svg class="ic"><use href="#i-arrow-right"/></svg></label></div>
+          </article>
+          <article class="template-card tone-weekly">
+            <span class="template-icon"><svg class="ic"><use href="#i-chart"/></svg></span>
+            <h3>Weekly report</h3>
+            <p>Compile shipped work, open risks, and next week's commitments into a review-ready note.</p>
+            <div class="template-tags"><span class="tag">Reporting</span><span class="tag">Fridays</span><span class="tag">Read-only</span></div>
+            <div class="template-foot"><span class="template-runs">Used 18 times</span><label class="btn" for="nav-tpl-weekly">Use template <svg class="ic"><use href="#i-arrow-right"/></svg></label></div>
+          </article>
+          <article class="template-card tone-code">
+            <span class="template-icon"><svg class="ic"><use href="#i-code"/></svg></span>
+            <h3>Code review</h3>
+            <p>Review a pull request for correctness, tests, and security, then post comments with blockers first.</p>
+            <div class="template-tags"><span class="tag">Engineering</span><span class="tag">Manual</span><span class="tag">Git + shell</span></div>
+            <div class="template-foot"><span class="template-runs">Used 9 times</span><label class="btn" for="nav-tpl-code">Use template <svg class="ic"><use href="#i-arrow-right"/></svg></label></div>
+          </article>
+          <article class="template-card tone-travel">
+            <span class="template-icon"><svg class="ic"><use href="#i-plane"/></svg></span>
+            <h3>Travel plan</h3>
+            <p>Research flights and hotels, compare tradeoffs, and build a day-by-day offsite checklist.</p>
+            <div class="template-tags"><span class="tag">Personal</span><span class="tag">Manual</span><span class="tag">Read + propose</span></div>
+            <div class="template-foot"><span class="template-runs">Used 6 times</span><label class="btn" for="nav-tpl-travel">Use template <svg class="ic"><use href="#i-arrow-right"/></svg></label></div>
+          </article>
+          <article class="template-card tone-podcast">
+            <span class="template-icon"><svg class="ic"><use href="#i-mic"/></svg></span>
+            <h3>Podcast brief</h3>
+            <p>Turn an episode into a five-minute brief with thesis, best quotes, counterpoints, and follow-ups.</p>
+            <div class="template-tags"><span class="tag">Research</span><span class="tag">Manual</span><span class="tag">Transcript</span></div>
+            <div class="template-foot"><span class="template-runs">Used 4 times</span><label class="btn" for="nav-tpl-podcast">Use template <svg class="ic"><use href="#i-arrow-right"/></svg></label></div>
+          </article>
+        </div>
+      </section>
+      <section class="view" data-view="schedules" aria-labelledby="schedules-title">
+        <div class="page-head">
+          <div>
+            <p class="eyebrow"><span class="live-dot"></span>Recurrence, separated from the task</p>
+            <h1 id="schedules-title">Schedules</h1>
+            <p class="page-sub">Recurring runs that generate a fresh attempt. Pause one without losing its task, history, or next-run math.</p>
+          </div>
+          <div class="head-actions"><label class="btn btn-primary" for="capture-open"><svg class="ic"><use href="#i-plus"/></svg>New schedule</label></div>
+        </div>
+        <div class="schedule-wrap">
+          <section class="week-card">
+            <div class="week-head"><h2>Next seven days</h2><span class="week-sub">Wed 04 – Tue 10 Nov</span><label class="link-btn" for="nav-runs">Open run history <svg class="ic"><use href="#i-arrow-right"/></svg></label></div>
+            <div class="week-grid">
+              <div class="week-day"><span class="dow">Wed</span><span class="dnum">04</span><span class="week-event sea">Daily brief 07:00</span><span class="week-event gold">Inbox sweep 08:30</span></div>
+              <div class="week-day"><span class="dow">Thu</span><span class="dnum">05</span><span class="week-event red">Lisbon prep 09:00</span><span class="week-event sea">Daily brief 07:00</span></div>
+              <div class="week-day"><span class="dow">Fri</span><span class="dnum">06</span><span class="week-event sea">Daily brief 07:00</span><span class="week-event gold">Competitor scan 09:00</span><span class="week-event gold">Weekly report 16:00</span></div>
+              <div class="week-day"><span class="dow">Sat</span><span class="dnum">07</span><span class="week-event" style="color:var(--faint);border-color:var(--border);background:rgba(255,255,255,.02)">Nothing scheduled</span></div>
+              <div class="week-day"><span class="dow">Sun</span><span class="dnum">08</span><span class="week-event" style="color:var(--faint);border-color:var(--border);background:rgba(255,255,255,.02)">Nothing scheduled</span></div>
+              <div class="week-day"><span class="dow">Mon</span><span class="dnum">09</span><span class="week-event sea">Daily brief 07:00</span><span class="week-event gold">Inbox sweep 08:30</span></div>
+              <div class="week-day"><span class="dow">Tue</span><span class="dnum">10</span><span class="week-event sea">Daily brief 07:00</span></div>
+            </div>
+          </section>
+          <div class="schedule-row" data-schedule="1">
+            <span class="schedule-icon"><svg class="ic"><use href="#i-sun"/></svg></span>
+            <div class="schedule-copy"><strong>Daily brief</strong><span>Linked task · Daily brief · read-only tools</span></div>
+            <div class="schedule-cadence">Weekdays · 07:00<span>America/New_York</span></div>
+            <div class="schedule-next"><b>Tomorrow</b>07:00 · in 17h</div>
+            <div class="schedule-last">Last run <span class="ok">succeeded</span><br>48s · 1 artifact</div>
+            <div class="schedule-toggle"><label class="switch" for="sch1" aria-label="Toggle Daily brief schedule"></label><span class="schedule-state"><span class="on">Active</span><span class="off">Paused</span></span></div>
+          </div>
+          <div class="schedule-row" data-schedule="2">
+            <span class="schedule-icon"><svg class="ic"><use href="#i-inbox"/></svg></span>
+            <div class="schedule-copy"><strong>Inbox sweep</strong><span>Linked task · Inbox triage · read + propose</span></div>
+            <div class="schedule-cadence">Mon &amp; Thu · 08:30<span>America/New_York</span></div>
+            <div class="schedule-next"><b>Thursday</b>08:30 · in 2d</div>
+            <div class="schedule-last">Last run <span class="ok">succeeded</span><br>38s · 1 artifact</div>
+            <div class="schedule-toggle"><label class="switch" for="sch2" aria-label="Toggle Inbox sweep schedule"></label><span class="schedule-state"><span class="on">Active</span><span class="off">Paused</span></span></div>
+          </div>
+          <div class="schedule-row" data-schedule="3">
+            <span class="schedule-icon"><svg class="ic"><use href="#i-chart"/></svg></span>
+            <div class="schedule-copy"><strong>Weekly report</strong><span>Linked task · Weekly report · read-only tools</span></div>
+            <div class="schedule-cadence">Fridays · 16:00<span>America/New_York</span></div>
+            <div class="schedule-next"><b>Friday</b>16:00 · in 3d</div>
+            <div class="schedule-last">Last run <span class="ok">succeeded</span><br>1m 02s · 2 artifacts</div>
+            <div class="schedule-toggle"><label class="switch" for="sch3" aria-label="Toggle Weekly report schedule"></label><span class="schedule-state"><span class="on">Active</span><span class="off">Paused</span></span></div>
+          </div>
+          <div class="schedule-row" data-schedule="4">
+            <span class="schedule-icon"><svg class="ic"><use href="#i-globe"/></svg></span>
+            <div class="schedule-copy"><strong>Competitor scan</strong><span>Linked task · Competitor scan · read-only tools</span></div>
+            <div class="schedule-cadence">Fridays · 09:00<span>America/New_York</span></div>
+            <div class="schedule-next"><b>Friday</b>09:00 · in 3d</div>
+            <div class="schedule-last">Last run <span class="partial">partial</span><br>2m 14s · 3 artifacts</div>
+            <div class="schedule-toggle"><label class="switch" for="sch4" aria-label="Toggle Competitor scan schedule"></label><span class="schedule-state"><span class="on">Active</span><span class="off">Paused</span></span></div>
+          </div>
+          <div class="schedule-row" data-schedule="5">
+            <span class="schedule-icon"><svg class="ic"><use href="#i-inbox"/></svg></span>
+            <div class="schedule-copy"><strong>Nightly inbox cleanup</strong><span>Linked task · Inbox cleanup · paused twice</span></div>
+            <div class="schedule-cadence">Daily · 23:30<span>America/New_York</span></div>
+            <div class="schedule-next"><b>Paused</b>No next run</div>
+            <div class="schedule-last">Last run <span>cancelled</span><br>12 Oct · by you</div>
+            <div class="schedule-toggle"><label class="switch" for="sch5" aria-label="Toggle Nightly inbox cleanup schedule"></label><span class="schedule-state"><span class="on">Active</span><span class="off">Paused</span></span></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+<div class="capture-overlay">
+  <label class="capture-scrim" for="capture-open" aria-label="Close quick capture"></label>
+  <div class="capture-modal" role="dialog" aria-modal="true" aria-labelledby="capture-title">
+    <div class="capture-head">
+      <div class="orb" aria-hidden="true"><svg class="ic"><use href="#i-sparkles"/></svg></div>
+      <div><h2 id="capture-title">Quick capture</h2><p>One line. Odysseus can plan the rest.</p></div>
+      <label class="modal-x" for="capture-open" aria-label="Close"><svg class="ic"><use href="#i-x"/></svg></label>
+    </div>
+    <input class="capture-input" type="text" placeholder="e.g. Call the dentist tomorrow, high priority" aria-label="New task">
+    <div class="capture-meta"><span class="chip"><svg class="ic"><use href="#i-sun"/></svg>Personal</span><span class="chip"><svg class="ic"><use href="#i-calendar"/></svg>Today</span><span class="chip"><svg class="ic"><use href="#i-flag"/></svg>Priority · normal</span><span class="chip"><svg class="ic"><use href="#i-shield"/></svg>No schedule</span></div>
+    <div class="capture-foot"><label class="btn" for="capture-open">Cancel</label><label class="btn btn-primary" for="capture-open"><svg class="ic"><use href="#i-plus"/></svg>Add to Today</label></div>
+  </div>
+</div>
+<div class="toast-stack" aria-live="polite">
+  <div class="toast" data-toast="rerun"><svg class="ic toast-ic"><use href="#i-refresh"/></svg><span><strong>New run queued.</strong> Odysseus will reuse the task config and record a fresh attempt.</span><label class="toast-x" for="toast-none" aria-label="Dismiss"><svg class="ic"><use href="#i-x"/></svg></label></div>
+  <div class="toast" data-toast="chat"><svg class="ic toast-ic"><use href="#i-sparkles"/></svg><span><strong>Opening agent chat.</strong> The run context and transcript would be attached.</span><label class="toast-x" for="toast-none" aria-label="Dismiss"><svg class="ic"><use href="#i-x"/></svg></label></div>
+  <div class="toast" data-toast="template"><svg class="ic toast-ic" style="color:var(--gold)"><use href="#i-grid"/></svg><span><strong>Saved as a template.</strong> The fixed pipeline and per-run budget would be preserved.</span><label class="toast-x" for="toast-none" aria-label="Dismiss"><svg class="ic"><use href="#i-x"/></svg></label></div>
+  <div class="toast" data-toast="retry"><svg class="ic toast-ic" style="color:var(--red-bright)"><use href="#i-refresh"/></svg><span><strong>Retrying from the failed step.</strong> Completed tool calls will be reused.</span><label class="toast-x" for="toast-none" aria-label="Dismiss"><svg class="ic"><use href="#i-x"/></svg></label></div>
+  <div class="toast" data-toast="stop"><svg class="ic toast-ic" style="color:var(--gold)"><use href="#i-flag"/></svg><span><strong>Stop requested.</strong> The current step will finish, then the run will end cleanly.</span><label class="toast-x" for="toast-none" aria-label="Dismiss"><svg class="ic"><use href="#i-x"/></svg></label></div>
+</div>
+</body>
+</html>

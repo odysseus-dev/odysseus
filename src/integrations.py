@@ -157,6 +157,44 @@ INTEGRATION_PRESETS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+_INTEGRATION_GALLERY_META: Dict[str, Dict[str, str]] = {
+    "miniflux": {
+        "category": "Reading",
+        "summary": "Read feeds and articles from your Miniflux instance.",
+    },
+    "gitea": {
+        "category": "Work",
+        "summary": "Browse repos, issues, and pull requests in Gitea.",
+    },
+    "linkding": {
+        "category": "Reading",
+        "summary": "Search and save bookmarks from Linkding.",
+    },
+    "homeassistant": {
+        "category": "Home",
+        "summary": "Control smart-home devices and read sensor state.",
+    },
+    "ntfy": {
+        "category": "Notifications",
+        "summary": "Send push notifications to your phone through ntfy.",
+    },
+    "discord_webhook": {
+        "category": "Notifications",
+        "summary": "Post reminders and alerts to a Discord channel.",
+    },
+    "vaultwarden": {
+        "category": "Security",
+        "summary": "Read vault items from a Vaultwarden server.",
+    },
+    "freshrss": {
+        "category": "Reading",
+        "summary": "Read and manage feeds from your FreshRSS server.",
+    },
+}
+for _preset_key, _gallery_meta in _INTEGRATION_GALLERY_META.items():
+    INTEGRATION_PRESETS[_preset_key].update(_gallery_meta)
+del _preset_key, _gallery_meta
+
 # ---------------------------------------------------------------------------
 # Storage
 # ---------------------------------------------------------------------------

@@ -390,6 +390,41 @@ def test_extract_thinking_blocks_handles_thought_tag(node_available):
     assert result["content"] == "Final answer."
 
 
+def test_saved_answer_starting_with_ill_is_not_moved_into_thinking(node_available):
+    # Regression: an untagged answer often begins conversationally ("I'll open
+    # Google Maps ...").  The old plain-thinking heuristic treated that opener
+    # as reasoning and moved the whole saved answer into the collapsed drawer.
+    answer = (
+        "I'll open Google Maps and look up the best sushi near you in Tokyo."
+        "Maps loaded a short Tokyo list. I\u2019ll open more results and the top places.\n\n"
+        "| Place | Rating | Area |\n"
+        "|---|---|---|\n"
+        "| \u9ba8\u5320 \u4e00\u77f3\u4e09\u9ce5 | 4.9 | \u5186\u5c71\u753a5-11 2F |\n\n"
+        "[Open the same search](https://www.google.com/maps/search/best+sushi+Tokyo)"
+    )
+    result = _run_markdown_case(answer, "mod.extractThinkingBlocks(input)")
+
+    assert result["thinkingBlocks"] == []
+    assert result["content"].startswith("I'll open Google Maps")
+    assert "[Open the same search](https://www.google.com/maps/search/best+sushi+Tokyo)" in result["content"]
+
+
+def test_explicit_thinking_stays_separate_from_conversational_answer(node_available):
+    text = (
+        "<think>Searching Google Maps for the best sushi.</think>\n\n"
+        "I'll open Google Maps and look up the best sushi near you in Tokyo."
+    )
+    result = _run_markdown_case(text, "mod.extractThinkingBlocks(input)")
+
+    assert result["thinkingBlocks"] == ["Searching Google Maps for the best sushi."]
+    assert result["content"] == "I'll open Google Maps and look up the best sushi near you in Tokyo."
+
+    html = _run_markdown_case(text, "mod.processWithThinking(input)")
+    assert "thinking-section" in html
+    assert "Searching Google Maps for the best sushi." in html
+    assert "I'll open Google Maps and look up the best sushi near you in Tokyo." in html
+
+
 def test_url_inside_inline_code_is_not_autolinked(node_available):
     # A URL inside a backtick span is preceded by a space, so the bare-URL
     # autolink used to wrap it in an <a> tag (then swap it for an

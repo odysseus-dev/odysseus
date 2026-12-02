@@ -57,7 +57,7 @@ import {
 } from './layer-helpers.js';
 import { applyAdjustment } from './fx/pixel-pass.js';
 import { normalizeEffect, effectLabel } from './effects.js';
-import { mergeLayerDownAtIndex } from './wire-merge-buttons.js';
+import { mergeLayerDownAtIndex, mergeLayersByIds } from './wire-merge-buttons.js';
 import {
   normalizeLayerSelection,
   selectedLayers,
@@ -626,12 +626,22 @@ export function createLayerPanelRenderer(deps) {
       row.classList.toggle('active-parent', active && maskActive);
       row.classList.toggle('selected', selectedIds.has(id));
     });
+    // Mask sub-rows keep their per-layer activeMaskId, so re-derive their
+    // highlight here; otherwise a mask stayed visually selected after the
+    // user selected a different layer (fast path skips a full re-render).
+    const activeLayer = state.layers.find(item => item.id === state.activeLayerId) || null;
+    document.querySelectorAll('.ge-layers-list .ge-mask-sub-item[data-layer-id]').forEach(row => {
+      row.classList.toggle('active', !!activeLayer
+        && row.dataset.layerId === activeLayer.id
+        && !!activeLayer.activeMaskId
+        && row.dataset.maskId === activeLayer.activeMaskId);
+    });
     const bar = document.getElementById('ge-layer-selection-bar');
     const count = document.getElementById('ge-layer-selection-count');
     if (bar) bar.hidden = selected.length < 2;
     if (count) count.textContent = `${selected.length} layers`;
     const deleteButton = document.getElementById('ge-selected-delete');
-    if (deleteButton) deleteButton.disabled = selected.length >= state.layers.length;
+    if (deleteButton) deleteButton.disabled = false;
     const groupButton = document.getElementById('ge-group-selected');
     if (groupButton) groupButton.disabled = selected.length < 2;
   }
@@ -696,6 +706,104 @@ export function createLayerPanelRenderer(deps) {
       event.preventDefault();
       closeAlignMenu();
       anchor.focus();
+    };
+    setTimeout(() => document.addEventListener('pointerdown', menu._awayHandler, true), 0);
+    document.addEventListener('keydown', menu._escHandler, true);
+    menu.querySelector('button')?.focus();
+  }
+
+  function closeLayerContextMenu() {
+    const menu = document.getElementById('ge-layer-context-menu');
+    if (!menu) return;
+    menu._awayHandler && document.removeEventListener('pointerdown', menu._awayHandler, true);
+    menu._escHandler && document.removeEventListener('keydown', menu._escHandler, true);
+    menu.remove();
+  }
+
+  // Right-click layer options. With a multi-selection the merge/group/delete
+  // entries act on exactly the selected layers, never the rest of the stack.
+  function openLayerContextMenu(clientX, clientY) {
+    closeLayerContextMenu();
+    const selected = selectedLayers(state);
+    const ids = selected.map(layer => layer.id);
+    const menu = document.createElement('div');
+    menu.id = 'ge-layer-context-menu';
+    menu.className = 'ge-layer-lock-menu ge-layer-context-menu ge-frosted';
+    menu.setAttribute('role', 'menu');
+    const addItem = (label, action) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'ge-layer-lock-option';
+      button.textContent = label;
+      button.setAttribute('role', 'menuitem');
+      button.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        closeLayerContextMenu();
+        action();
+      });
+      menu.appendChild(button);
+    };
+    if (ids.length >= 2) {
+      addItem(`Merge ${ids.length} Layers`, () => {
+        saveState(`Merge ${ids.length} layers`);
+        const merged = mergeLayersByIds(ids, renderLayer);
+        if (!merged) { uiModule?.showToast?.('These layers cannot be merged'); return; }
+        composite();
+        render();
+        uiModule?.showToast?.(`Merged ${ids.length} layers`);
+      });
+      addItem(`Group ${ids.length} Layers`, () => {
+        saveState(`Group ${ids.length} layers`);
+        const group = createGroupFromSelection(state);
+        if (!group) return;
+        normalizeLayerClipping(state);
+        composite();
+        render();
+        uiModule?.showToast?.(`${group.name} created`);
+      });
+    }
+    addItem('Merge Down', () => {
+      const idx = state.layers.findIndex(layer => layer.id === state.activeLayerId);
+      if (idx < 1) { uiModule?.showToast?.('No layer below to merge into'); return; }
+      const upper = state.layers[idx];
+      const lower = state.layers[idx - 1];
+      if (lower.clipped || groupsForLayer(state, upper.id)[0]?.id !== groupsForLayer(state, lower.id)[0]?.id) {
+        uiModule?.showToast?.('Keep both layers in the same group before merging');
+        return;
+      }
+      saveState('Merge down');
+      const merged = mergeLayerDownAtIndex(idx, renderLayer);
+      if (!merged) return;
+      composite();
+      render();
+      uiModule?.showToast?.('Layer merged down');
+    });
+    addItem('Duplicate Layer', () => {
+      const button = [...document.querySelectorAll('button[title="Duplicate layer"]')]
+        .find(item => item.closest('.ge-layer-item')?.dataset.layerId === state.activeLayerId);
+      if (button) button.click();
+    });
+    addItem(ids.length > 1 ? `Delete ${ids.length} Layers` : 'Delete Layer', () => deleteLayers(selectedLayers(state)));
+    document.body.appendChild(menu);
+    const mobile = window.matchMedia('(max-width: 700px)').matches;
+    if (mobile) {
+      menu.style.left = '8px';
+      menu.style.right = '8px';
+      menu.style.bottom = '8px';
+    } else {
+      const width = menu.offsetWidth || 200;
+      const height = menu.offsetHeight || 180;
+      menu.style.left = `${Math.max(8, Math.min(window.innerWidth - width - 8, clientX))}px`;
+      menu.style.top = `${Math.max(8, Math.min(window.innerHeight - height - 8, clientY))}px`;
+    }
+    menu._awayHandler = event => {
+      if (!menu.contains(event.target)) closeLayerContextMenu();
+    };
+    menu._escHandler = event => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      closeLayerContextMenu();
     };
     setTimeout(() => document.addEventListener('pointerdown', menu._awayHandler, true), 0);
     document.addEventListener('keydown', menu._escHandler, true);
@@ -1142,6 +1250,7 @@ export function createLayerPanelRenderer(deps) {
     try { syncFxPanelToActiveLayerIfPresent(); } catch {}
     const list = document.getElementById('ge-layers-list');
     if (!list) return;
+    const prevScrollTop = list.scrollTop;
     const sharedTools = document.getElementById('ge-layer-tools');
     if (sharedTools) sharedTools.hidden = true;
     const blendSelect = document.getElementById('ge-layer-blend');
@@ -1233,6 +1342,15 @@ export function createLayerPanelRenderer(deps) {
     }
     list.innerHTML = '';
     const groups = normalizeLayerGroups(state);
+    // Selected layers must stay visible: auto-expand any collapsed group that
+    // holds one, so a multi-selection never hides its own rows.
+    const selectedSet = new Set(Array.isArray(state.selectedLayerIds) ? state.selectedLayerIds : []);
+    if (selectedSet.size) {
+      for (const group of groups) {
+        if (!group.collapsed) continue;
+        if (allLayerIdsInGroup(state, group).some(id => selectedSet.has(id))) group.collapsed = false;
+      }
+    }
     const groupByLayer = new Map();
     const topIndexByGroup = new Map();
     for (const group of groups) {
@@ -1313,6 +1431,21 @@ export function createLayerPanelRenderer(deps) {
         // Preserve the name element across the first click of a double-click
         // so inline renaming can receive the browser's dblclick event.
         if (!e.target.closest('.ge-layer-name')) render();
+      });
+      item.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!state.selectedLayerIds.includes(layer.id)) {
+          selectOnlyLayer(state, layer.id);
+          layer.activeMaskId = null;
+          state.maskInspectMode = false;
+          state.maskCanvas = null;
+          state.maskCtx = null;
+          syncSelectionUi();
+          onSelectLayer?.(layer);
+          composite();
+        }
+        openLayerContextMenu(e.clientX, e.clientY);
       });
       item.addEventListener('keydown', (e) => {
         if (e.target !== item || (e.key !== 'Enter' && e.key !== ' ')) return;
@@ -1789,21 +1922,19 @@ export function createLayerPanelRenderer(deps) {
         controls.appendChild(mergeDownBtn);
       }
 
-      // Delete — shown for every layer except when this is the last
-      // remaining one. Base photo is deletable too; Ctrl+Z brings it
-      // back from history. Extra confirm for the base layer.
-      if (state.layers.length > 1) {
-        const delBtn = document.createElement('button');
-        delBtn.className = 'ge-layer-btn danger';
-        delBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>';
-        delBtn.title = layer.isBase ? 'Delete original layer (Ctrl+Z to undo)' : 'Delete layer';
-        delBtn.setAttribute('aria-label', delBtn.title);
-        delBtn.addEventListener('click', async (e) => {
-          e.stopPropagation();
-          await deleteLayers(rowTargets(layer));
-        });
-        controls.appendChild(delBtn);
-      }
+      // Delete — shown for every layer, including the last remaining one.
+      // The document becomes an empty canvas; Ctrl+Z restores it. Base photo
+      // gets an extra confirm before it is removed.
+      const delBtn = document.createElement('button');
+      delBtn.className = 'ge-layer-btn danger';
+      delBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>';
+      delBtn.title = layer.isBase ? 'Delete original layer (Ctrl+Z to undo)' : 'Delete layer';
+      delBtn.setAttribute('aria-label', delBtn.title);
+      delBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await deleteLayers(rowTargets(layer));
+      });
+      controls.appendChild(delBtn);
 
       const opacityRow = document.createElement('div');
       opacityRow.className = 'ge-layer-opacity-row';
@@ -2066,9 +2197,14 @@ export function createLayerPanelRenderer(deps) {
         for (let mi = 0; mi < layer.masks.length; mi++) {
           const mk = layer.masks[mi];
           const sub = document.createElement('div');
+          // Only highlight the mask row while its parent layer is the
+          // active layer — activeMaskId is remembered per layer, so an
+          // unconditional check left masks looking "always selected"
+          // after the user moved on to another layer.
           sub.className = 'ge-layer-item ge-adj-sub-item ge-mask-sub-item' +
-            (layer.activeMaskId === mk.id ? ' active' : '');
+            (state.activeLayerId === layer.id && layer.activeMaskId === mk.id ? ' active' : '');
           sub.dataset.maskId = mk.id;
+          sub.dataset.layerId = layer.id;
           sub.tabIndex = 0;
           sub.setAttribute('aria-label', `${mk.name || (mk.mode === 'layer' ? 'Layer Mask' : 'AI Mask')} mask`);
           const sVis = document.createElement('button');
@@ -2265,6 +2401,23 @@ export function createLayerPanelRenderer(deps) {
           }
         },
       });
+    }
+    // Selecting a layer that sits below the fold (typically by clicking it on
+    // the canvas or via a command) must scroll its row into view instead of
+    // leaving the list parked at the top. When the row is already visible,
+    // keep the user's scroll position untouched.
+    const activeRow = state.activeLayerId
+      ? list.querySelector(`.ge-layer-item[data-layer-id="${state.activeLayerId}"]`)
+      : null;
+    if (activeRow && list.clientHeight > 0) {
+      const rowTop = activeRow.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+      const rowBottom = rowTop + activeRow.offsetHeight;
+      const visible = rowBottom > prevScrollTop + 4 && rowTop < prevScrollTop + list.clientHeight - 4;
+      list.scrollTop = visible
+        ? prevScrollTop
+        : Math.max(0, rowTop - Math.max(0, (list.clientHeight - activeRow.offsetHeight) / 2));
+    } else {
+      list.scrollTop = prevScrollTop;
     }
     syncSelectionUi();
   }

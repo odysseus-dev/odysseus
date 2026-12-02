@@ -2663,7 +2663,7 @@ class PrivateBrowserTool:
                 for proc in procs:
                     if getattr(proc, "returncode", None) is None:
                         self._terminate_subprocess(proc)
-                if browser.env is not None:
+                if browser.env is not None and not (ctx or {}).get("browser_shared_live"):
                     self._terminate_owned_daemon(browser.env, session_id)
                     browser.discarded("cancelled")
             raise
@@ -2965,12 +2965,21 @@ class PrivateBrowserTool:
         # session before opening a local artifact so verification considers
         # only errors emitted by this page. Opening a URL replaces prior page
         # state anyway; cookies are irrelevant for confined file:// artifacts.
+        override_env = (ctx or {}).get("browser_env_override")
+        if isinstance(override_env, dict):
+            env.update({str(k): str(v) for k, v in override_env.items()})
         session_id = str((ctx or {}).get("session_id") or "").strip()
+        exact_session = bool(str((ctx or {}).get("browser_session_exact") or "").strip())
+        # A shared live session must keep the exact daemon environment. Legacy
+        # defaults (idle timeout, executable path, isolated caches) change the
+        # daemon launch configuration and can restart Chrome onto about:blank.
+        if exact_session and isinstance(override_env, dict):
+            env = {str(k): str(v) for k, v in override_env.items()}
         browser.bind(env, cmd_prefix)
         loop = asyncio.get_running_loop()
         if deadline is None:
             deadline = loop.time() + timeout_s + self._RECOVERY_BUDGET_S
-        warm = self._owned_daemon_exists(env, session_id)
+        warm = False if exact_session else self._owned_daemon_exists(env, session_id)
         if verifies_local_html and warm:
             reset_started = time.monotonic()
             await self._reset_browser_session(cmd_prefix, env, timeout_s)
@@ -3795,6 +3804,13 @@ class PrivateBrowserTool:
         return [*prefix, "batch", "--json"], json.dumps(commands), None
 
     def _with_session_args(self, prefix: list[str], ctx: dict) -> list[str]:
+        exact = str((ctx or {}).get("browser_session_exact") or "").strip()
+        if exact:
+            args = [*prefix, "--session", exact]
+            profile = str((ctx or {}).get("browser_profile") or "").strip()
+            if profile:
+                args += ["--profile", profile]
+            return args
         session_id = str((ctx or {}).get("session_id") or "").strip()
         if not session_id:
             return prefix

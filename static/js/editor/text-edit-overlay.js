@@ -5,7 +5,7 @@ function textFont(text) {
   return `${text.fontStyle} ${text.fontWeight} ${text.fontSize}px/${text.lineHeight} ${family}`;
 }
 
-export function createTextEditOverlay({ state, onInput, onCommit, onCancel }) {
+export function createTextEditOverlay({ state, onInput, onCommit, onCancel, keepOpenWhen }) {
   let input = null;
   let layer = null;
   let resizeObserver = null;
@@ -37,7 +37,11 @@ export function createTextEditOverlay({ state, onInput, onCommit, onCancel }) {
     input.style.font = textFont({ ...text, fontSize: text.fontSize * scaleY });
     input.style.letterSpacing = `${text.letterSpacing * scaleX}px`;
     input.style.textAlign = text.align;
-    input.style.color = text.color;
+    // The layer is already rasterized underneath this textarea. Keep the
+    // textarea text transparent so the canvas paint is the single source of
+    // truth (no doubled/ghosted glyphs); the caret still shows the edit point.
+    input.style.color = 'transparent';
+    input.style.webkitTextFillColor = 'transparent';
     if (handle) {
       const rect = input.getBoundingClientRect();
       handle.style.left = `${rect.right - 8}px`;
@@ -88,7 +92,11 @@ export function createTextEditOverlay({ state, onInput, onCommit, onCancel }) {
     });
     let ready = false;
     input.addEventListener('blur', () => setTimeout(() => {
-      if (ready && input && !resizing && document.activeElement !== input) close(true);
+      if (!ready || !input || resizing || document.activeElement === input) return;
+      // Clicking a formatting control (font, size, colour, alignment) should
+      // keep the on-canvas editor open so the change previews on the text.
+      if (keepOpenWhen?.(document.activeElement)) return;
+      close(true);
     }, 0));
     document.body.appendChild(input);
     // A visible grab square in the corner: the native textarea resize grip is

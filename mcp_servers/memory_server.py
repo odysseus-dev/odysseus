@@ -17,7 +17,7 @@ from mcp.types import Tool, TextContent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.memory import MemoryStoreUnreadable
+from src.memory import MemoryStoreUnreadable, add_memory_vector
 
 server = Server("memory")
 
@@ -179,28 +179,34 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         category = arguments.get("category", "fact")
         if not text:
             return _text_result("Error: Memory text cannot be empty")
-        owner, memories, _visible, scope_error = _scope_entries(for_update=True)
+        owner, _memories, _visible, scope_error = _scope_entries(for_update=True)
         if scope_error:
             return _text_result(scope_error)
-        entry = _memory_manager.add_entry(text, source="ai_agent", category=category, owner=owner)
-        memories.append(entry)
-        _memory_manager.save(memories)
-        if _memory_vector and _memory_vector.healthy:
-            try:
-                _memory_vector.add(entry["id"], text)
-            except Exception:
-                pass
-        return _text_result(f"Memory added: [{category}] {text} (id: {entry['id'][:8]})")
+        try:
+            entry, action_taken = _memory_manager.remember(
+                text,
+                owner=owner,
+                source="ai_agent",
+                category=category,
+                vector=_memory_vector,
+            )
+        except MemoryStoreUnreadable as e:
+            return _text_result(f"{_UNREADABLE_STORE_ERROR} ({e})")
+        verb = "updated" if action_taken == "supersede" else "added"
+        return _text_result(
+            f"Memory {verb}: [{category}] {text} (id: {entry['id'][:8]})"
+        )
 
     elif action == "edit":
         memory_id = arguments.get("memory_id", "")
         new_text = arguments.get("text", "")
         if not memory_id or not new_text:
             return _text_result("Error: edit needs memory_id and text")
-        _owner, memories, visible, scope_error = _scope_entries()
+        _owner, memories, visible, scope_error = _scope_entries(for_update=True)
         if scope_error:
             return _text_result(scope_error)
         full_id = None
+        updated_entry = None
         for m in visible:
             if m.get("id", "").startswith(memory_id):
                 full_id = m["id"]
@@ -211,21 +217,23 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if m.get("id") == full_id:
                 m["text"] = new_text
                 m["timestamp"] = int(time.time())
+                m["last_confirmed_at"] = int(time.time())
+                updated_entry = m
                 break
         _memory_manager.save(memories)
-        if _memory_vector and _memory_vector.healthy and full_id:
+        if _memory_vector and _memory_vector.healthy and updated_entry is not None:
             try:
                 _memory_vector.remove(full_id)
-                _memory_vector.add(full_id, new_text)
             except Exception:
                 pass
+            add_memory_vector(_memory_vector, updated_entry, new_text)
         return _text_result(f"Memory updated: {new_text}")
 
     elif action == "delete":
         memory_id = arguments.get("memory_id", "")
         if not memory_id:
             return _text_result("Error: delete needs memory_id")
-        _owner, memories, visible, scope_error = _scope_entries()
+        _owner, memories, visible, scope_error = _scope_entries(for_update=True)
         if scope_error:
             return _text_result(scope_error)
         full_id = None

@@ -144,6 +144,45 @@ class ChatProcessor:
     MEMORY_CONTEXT_LIMIT = 5
     PINNED_MEMORY_LIMIT = MEMORY_CONTEXT_LIMIT
     CORE_MEMORY_AUTO_INJECT_LIMIT = 5
+    # The item cap above is only a secondary bound. Memory is budgeted by
+    # tokens because a few long manual/agent/import entries can otherwise
+    # dominate the prompt while five short facts fit comfortably.
+    MEMORY_CONTEXT_TOKEN_BUDGET = 1000
+    MEMORY_ITEM_MAX_CHARS = 300
+
+    @staticmethod
+    def _estimate_memory_tokens(text: str) -> int:
+        """Cheap token estimate; intentionally provider-agnostic."""
+        return max(1, (len(text) + 3) // 4)
+
+    def _truncate_memory_text(self, text: str) -> str:
+        text = re.sub(r"\s+", " ", str(text or "")).strip()
+        if len(text) <= self.MEMORY_ITEM_MAX_CHARS:
+            return text
+        cut = text[:self.MEMORY_ITEM_MAX_CHARS]
+        if " " in cut:
+            cut = cut.rsplit(" ", 1)[0]
+        return cut.rstrip(" ,;:.") + "…"
+
+    def _fit_memory_items(self, items, budget: int, used: int = 0, seen=None):
+        """Truncate, de-duplicate, and fit memory items within a token budget."""
+        seen = set() if seen is None else seen
+        fitted = []
+        total = used
+        for item in items:
+            text = self._truncate_memory_text(item.get("text", ""))
+            if not text:
+                continue
+            key = text.casefold()
+            if key in seen:
+                continue
+            tokens = self._estimate_memory_tokens(text)
+            if total + tokens > budget:
+                break
+            seen.add(key)
+            fitted.append((item, text, tokens))
+            total += tokens
+        return fitted, total, seen
 
     def _is_core_memory(self, memory: Dict[str, Any]) -> bool:
         """Return whether a pinned memory is safe to keep globally available."""
@@ -386,9 +425,17 @@ class ChatProcessor:
             extended = [m for m in mem_entries if not m.get("pinned")]
 
             _used_ids: list = []
+            _seen_memory_text = set()
+            _memory_tokens = 0
             selected_pinned = self._select_pinned_memories(message, pinned)
-            if selected_pinned:
-                pinned_text = "\n- ".join([m["text"] for m in selected_pinned])
+            _fitted_pinned, _memory_tokens, _seen_memory_text = self._fit_memory_items(
+                selected_pinned,
+                self.MEMORY_CONTEXT_TOKEN_BUDGET,
+                used=0,
+                seen=_seen_memory_text,
+            )
+            if _fitted_pinned:
+                pinned_text = "\n- ".join([text for _, text, _ in _fitted_pinned])
                 preface.append(untrusted_context_message(
                     "saved memory: pinned context",
                     (
@@ -396,8 +443,13 @@ class ChatProcessor:
                         f"included when relevant:\n- {pinned_text}"
                     ),
                 ))
-                for m in selected_pinned:
-                    self._last_used_memories.append({"text": m["text"], "category": m.get("category", "fact"), "type": "pinned"})
+                for m, text, tokens in _fitted_pinned:
+                    self._last_used_memories.append({
+                        "text": text,
+                        "category": m.get("category", "fact"),
+                        "type": "pinned",
+                        "tokens": tokens,
+                    })
                     if m.get("id"):
                         _used_ids.append(m["id"])
 
@@ -405,18 +457,30 @@ class ChatProcessor:
             if extended and remaining_memory_slots:
                 relevant = self._hybrid_retrieve(message, extended, k=remaining_memory_slots)
                 if relevant:
-                    ext_text = "\n".join([f"- {m['text']}" for m in relevant])
-                    preface.append(untrusted_context_message(
-                        "saved memory: retrieved context",
-                        (
-                            "Memory context. Do not reference unless the user asks "
-                            f"about these topics.\n{ext_text}"
-                        ),
-                    ))
-                    for m in relevant:
-                        self._last_used_memories.append({"text": m["text"], "category": m.get("category", "fact"), "type": "recalled"})
-                        if m.get("id"):
-                            _used_ids.append(m["id"])
+                    _fitted_relevant, _memory_tokens, _seen_memory_text = self._fit_memory_items(
+                        relevant,
+                        self.MEMORY_CONTEXT_TOKEN_BUDGET,
+                        used=_memory_tokens,
+                        seen=_seen_memory_text,
+                    )
+                    if _fitted_relevant:
+                        ext_text = "\n".join([f"- {text}" for _, text, _ in _fitted_relevant])
+                        preface.append(untrusted_context_message(
+                            "saved memory: retrieved context",
+                            (
+                                "Memory context. Do not reference unless the user asks "
+                                f"about these topics.\n{ext_text}"
+                            ),
+                        ))
+                        for m, text, tokens in _fitted_relevant:
+                            self._last_used_memories.append({
+                                "text": text,
+                                "category": m.get("category", "fact"),
+                                "type": "recalled",
+                                "tokens": tokens,
+                            })
+                            if m.get("id"):
+                                _used_ids.append(m["id"])
 
             # Bump usage counters for the memories that were actually injected.
             if _used_ids and hasattr(self.memory_manager, "increment_uses"):

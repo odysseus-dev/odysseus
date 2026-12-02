@@ -4,8 +4,8 @@
 // them from the same places, so load order and init sequence are untouched.
 
 import { byId as el } from './dom.js';
+import { modelCaps } from '../editor/ai-models.js?v=20261117looklock1';
 import { saveImagePreferences as _postSettings, readImagePreferences } from './imagePreferences.js';
-import { modelCaps } from '../editor/ai-models.js';
 import { sortModelIds } from '../modelSort.js';
 let preferencesListener = null;
 

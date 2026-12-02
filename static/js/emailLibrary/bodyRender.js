@@ -20,8 +20,8 @@ import {
   _harvestAttribution,
   _isBloatedSig,
   _looksLikeSignature,
-} from './signatureFold.js';
-import { state } from './state.js';
+} from './signatureFold.js?v=20261202sidebartagshort1';
+import { state } from './state.js?v=20261202sidebartagshort1';
 import {
   _SIG_BLOAT_MIN_CHARS,
   _TALON_ORIG_RE,
@@ -34,8 +34,7 @@ import {
   _parseTurnMeta,
   _sanitizeHtml,
   _senderColor,
-} from './utils.js';
-import { _disableInlineImages } from './settingsPage.js';
+} from './utils.js?v=20261202sidebartagshort1';
 
 const API_BASE = window.location.origin;
 
@@ -242,11 +241,10 @@ export function _wireEmailInlineImages(reader) {
     getComputedStyle(ph).display !== 'none'
   ));
   const autoLoadInlineImages = state._libViewInlineImages !== false;
-  const manualPlaceholders = autoLoadInlineImages
-    ? visiblePlaceholders.filter(ph => !ph.dataset.emailImgCid)
-    : visiblePlaceholders;
-  const existingBulkBar = reader.querySelector('.email-inline-image-load-all');
-  if (!manualPlaceholders.length) existingBulkBar?.remove();
+  // "Show" means load every image automatically; "Hide" means leave
+  // placeholders until the user chooses Load all for this message.
+  const manualPlaceholders = autoLoadInlineImages ? [] : visiblePlaceholders;
+  reader.querySelector('.email-inline-image-load-all')?.remove();
   const loadPlaceholder = (ph) => {
     if (!ph || !ph.isConnected) return;
     const src = (ph.dataset.emailImgSrc || '').trim();
@@ -364,8 +362,7 @@ export function _wireEmailInlineImages(reader) {
       }
     }, 12000);
   };
-  if (manualPlaceholders.length && !reader.querySelector('.email-inline-image-load-all')) {
-    const first = manualPlaceholders[0];
+  if (manualPlaceholders.length) {
     const bar = document.createElement('div');
     bar.className = 'email-inline-image-load-all';
     const label = autoLoadInlineImages
@@ -387,9 +384,12 @@ export function _wireEmailInlineImages(reader) {
       ev.stopPropagation();
       bar.remove();
       manualPlaceholders.forEach(ph => ph.remove());
-      _disableInlineImages().catch(() => {});
+      // Dismiss only clears this message's blocked images. Changing the
+      // account-wide Show Inline Images preference here made the settings
+      // switch flip itself and confused the on/off behaviour.
     });
-    first.parentNode?.insertBefore(bar, first);
+    const bodyHost = reader.querySelector('.email-reader-body') || reader;
+    bodyHost.insertBefore(bar, bodyHost.firstChild);
   }
   placeholders.forEach(ph => {
     if (ph.dataset.wired !== '1') {
@@ -422,7 +422,8 @@ export function _wireEmailInlineImages(reader) {
       });
     }
     const cid = (ph.dataset.emailImgCid || '').trim();
-    if (autoLoadInlineImages && cid && ph.isConnected && ph.dataset.emailImgAutoRequested !== '1') {
+    const src = (ph.dataset.emailImgSrc || '').trim();
+    if (autoLoadInlineImages && (cid || src) && ph.isConnected && ph.dataset.emailImgAutoRequested !== '1') {
       ph.dataset.emailImgAutoRequested = '1';
       loadPlaceholder(ph);
     }

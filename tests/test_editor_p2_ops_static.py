@@ -222,3 +222,12 @@ def test_escape_guard_closes_floating_dialogs():
     assert "document.querySelector('.ge-filter-overlay')" in gallery
     assert ".ge-export-cancel" in gallery
     assert '[data-adj-action="cancel"]' in gallery
+
+
+def test_export_dialog_stacks_above_every_editor_window():
+    css = (ROOT / 'static/css/13-image-editor.css').read_text(encoding='utf-8')
+    rule = css[css.index('.ge-export-overlay {'):]
+    rule = rule[:rule.index('}')]
+    assert 'z-index: 1000000;' in rule
+    index = (ROOT / 'static/index.html').read_text(encoding='utf-8')
+    assert '13-image-editor.css?v=20261130fillswatch1' in index

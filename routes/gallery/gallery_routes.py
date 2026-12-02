@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from core.database import SessionLocal, GalleryImage, GalleryAlbum, ModelEndpoint
 from core.database import Session as DbSession
@@ -347,6 +347,34 @@ def _pil_image_to_b64(img, *, fmt: str = "PNG") -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+_TIFF_IMAGE_EXTS = {"tif", "tiff"}
+
+
+def _convert_tiff_bytes_to_png(content: bytes) -> bytes:
+    """Decode the first frame of a TIFF into PNG bytes.
+
+    Browsers (Chrome/Firefox) cannot decode TIFF in <img> or Image(), so TIFF
+    uploads are normalized to PNG on the way in. Alpha is preserved; CMYK,
+    16-bit and multi-frame TIFFs are flattened to a single 8-bit frame.
+    """
+    try:
+        from PIL import Image
+    except Exception as exc:  # pragma: no cover - Pillow is a hard dependency
+        raise HTTPException(500, "Pillow not installed on server") from exc
+    try:
+        with Image.open(io.BytesIO(content)) as im:
+            im.seek(0)
+            has_alpha = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
+            out = im.convert("RGBA" if has_alpha else "RGB")
+            buf = io.BytesIO()
+            out.save(buf, format="PNG")
+            return buf.getvalue()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, "Could not read that TIFF image") from exc
+
+
 def _prepare_local_edit(src_b64, mask_b64, max_side):
     """Decode/normalize/cap an edit's inputs to PNG bytes at a model-friendly size.
 
@@ -603,6 +631,17 @@ def _is_openai_api_base(url: str) -> bool:
         return False
 
 
+def _is_xai_api_base(url: str) -> bool:
+    """Return True only when url's hostname is x.ai or a subdomain of it."""
+    from urllib.parse import urlsplit
+    try:
+        candidate = url if "://" in url else f"https://{url}"
+        host = (urlsplit(candidate).hostname or "").lower()
+        return host == "x.ai" or host.endswith(".x.ai")
+    except Exception:
+        return False
+
+
 _GALLERY_ENDPOINT_PATHS = frozenset({
     "/chat/completions",
     "/images",
@@ -711,7 +750,11 @@ def _visible_image_endpoint_for_base(db, base: str, owner: str | None, model: st
     query = owner_filter(db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True), ModelEndpoint, owner)
     for ep in query.all():
         if getattr(ep, "model_type", None) != "image":
-            # Mixed providers are eligible only for a configured image model.
+            # Mixed providers stay eligible for image models that are missing
+            # from the cached chat catalog (OpenAI lists gpt-image-1 and
+            # gpt-5-image, but its cached models are chat-only). The model name
+            # must still look image-specific, and the base is already a
+            # registered, owner-visible endpoint.
             configured = set()
             for field in ("cached_models", "pinned_models"):
                 try:
@@ -721,7 +764,7 @@ def _visible_image_endpoint_for_base(db, base: str, owner: str | None, model: st
                 except (TypeError, ValueError):
                     pass
             if model:
-                if model not in configured or not looks_like_image_generation_model(model):
+                if model not in configured and not looks_like_image_generation_model(model):
                     continue
             else:
                 if not any(looks_like_image_generation_model(v) for v in configured):
@@ -870,6 +913,17 @@ def setup_gallery_routes() -> APIRouter:
         album_id = form.get("album_id") or None
         content = await read_upload_limited(file, GALLERY_UPLOAD_MAX_BYTES, "Gallery upload")
 
+        ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else "png"
+        VIDEO_EXTS = {"mp4", "mov", "webm", "mkv", "m4v"}
+        IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "gif", "tif", "tiff"}
+        if ext not in VIDEO_EXTS and ext not in IMAGE_EXTS:
+            raise HTTPException(400, f"Unsupported file type: .{ext}")
+        # Browsers cannot display TIFF, so store it as PNG (original name kept).
+        if ext in _TIFF_IMAGE_EXTS:
+            content = _convert_tiff_bytes_to_png(content)
+            ext = "png"
+        is_video = ext in VIDEO_EXTS
+
         # Duplicate detection via SHA-256
         file_hash = hashlib.sha256(content).hexdigest()
         db = SessionLocal()
@@ -894,12 +948,6 @@ def setup_gallery_routes() -> APIRouter:
             img_dir = Path(GENERATED_IMAGES_DIR)
             img_dir.mkdir(parents=True, exist_ok=True)
 
-            ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else "png"
-            VIDEO_EXTS = {"mp4", "mov", "webm", "mkv", "m4v"}
-            IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "gif"}
-            if ext not in VIDEO_EXTS and ext not in IMAGE_EXTS:
-                raise HTTPException(400, f"Unsupported file type: .{ext}")
-            is_video = ext in VIDEO_EXTS
             filename = f"{uuid.uuid4().hex[:12]}.{ext}"
             img_path = img_dir / filename
             img_path.write_bytes(content)
@@ -935,6 +983,20 @@ def setup_gallery_routes() -> APIRouter:
             return resp
         finally:
             db.close()
+
+    # ---- POST /api/image/convert-to-png ----
+    @router.post("/api/image/convert-to-png")
+    async def image_convert_to_png(request: Request):
+        """Convert a TIFF upload to PNG so the browser can decode it."""
+        form = await request.form()
+        file = form.get("file")
+        if not file or not hasattr(file, "filename"):
+            raise HTTPException(400, "No file provided")
+        ext = (file.filename or "").rsplit(".", 1)[-1].lower()
+        if ext not in _TIFF_IMAGE_EXTS:
+            raise HTTPException(400, "Only .tif/.tiff files need conversion")
+        content = await read_upload_limited(file, GALLERY_UPLOAD_MAX_BYTES, "Image conversion")
+        return Response(content=_convert_tiff_bytes_to_png(content), media_type="image/png")
 
     # ---- POST /api/gallery/{id}/replace ----
     @router.post("/api/gallery/{image_id}/replace")
@@ -1416,6 +1478,7 @@ def setup_gallery_routes() -> APIRouter:
             q = db.query(GalleryImage).filter(
                 GalleryImage.is_active == True,
                 (GalleryImage.ai_tags == None) | (GalleryImage.ai_tags == ""),
+                (GalleryImage.prompt == None) | (GalleryImage.prompt == ""),
             )
             q = _owner_filter(q, user)
             if album_id:
@@ -1797,11 +1860,15 @@ def setup_gallery_routes() -> APIRouter:
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
             requested_base = edit_url.removesuffix("/chat/completions").rstrip("/")
+            resolved_headers = dict(_ or {})
+            trusted_resolved_base = True
         # Optional client-supplied id so GET /api/image/edit-progress can poll the
         # provider's step progress for this op. Ignored by providers that do not
         # implement the progress contract.
         progress_request_id = (body.get("request_id") or "").strip()
         api_key = None
+        resolved_headers = None
+        trusted_resolved_base = False
         if not requested_base:
             db = SessionLocal()
             try:
@@ -1813,18 +1880,23 @@ def setup_gallery_routes() -> APIRouter:
             finally:
                 db.close()
         else:
-            # Resolve the client-supplied base to a registered visible endpoint.
-            # Admins are not exempted — gallery proxy routes must use a DB row
-            # so the outbound URL never depends directly on request-body input.
-            db = SessionLocal()
-            try:
-                ep = _visible_image_endpoint_for_base(db, requested_base, user, chosen_model)
-                if not ep:
-                    raise HTTPException(403, "Choose a registered image endpoint")
-                base = ep.base_url.rstrip("/")
-                api_key = ep.api_key
-            finally:
-                db.close()
+            # `_use_image_settings` bases come from the server-side model
+            # resolver, so they are trusted and already carry auth headers.
+            if trusted_resolved_base:
+                base = requested_base
+            else:
+                # Resolve the client-supplied base to a registered visible endpoint.
+                # Admins are not exempted — gallery proxy routes must use a DB row
+                # so the outbound URL never depends directly on request-body input.
+                db = SessionLocal()
+                try:
+                    ep = _visible_image_endpoint_for_base(db, requested_base, user, chosen_model)
+                    if not ep:
+                        raise HTTPException(403, "Choose a registered image endpoint")
+                    base = ep.base_url.rstrip("/")
+                    api_key = ep.api_key
+                finally:
+                    db.close()
 
         if not base.endswith("/v1"):
             base += "/v1"
@@ -1839,7 +1911,7 @@ def setup_gallery_routes() -> APIRouter:
             #   SD:     white pixels = regenerate, black = keep
             #   OpenAI: transparent alpha = regenerate, opaque = keep
             # So we convert the incoming PNG mask into an alpha-channel PNG.
-            if not api_key:
+            if not api_key and not (resolved_headers or {}).get("Authorization"):
                 raise HTTPException(400, "OpenAI endpoint has no api_key stored — edit it in Endpoints settings.")
             import base64, io
             try:
@@ -1900,7 +1972,7 @@ def setup_gallery_routes() -> APIRouter:
                 "size": size,
                 "n": "1",
             }
-            headers = {"Authorization": f"Bearer {api_key}"}
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else dict(resolved_headers or {})
             try:
                 logger.debug(
                     "inpaint_proxy provider edit -> model=%r size=%r base=%s",
@@ -1994,6 +2066,99 @@ def setup_gallery_routes() -> APIRouter:
             except httpx.TransportError as exc:
                 logger.warning("inpaint_proxy: OpenAI endpoint unreachable: %s", exc)
                 raise HTTPException(502, f"Image server unreachable: {type(exc).__name__}")
+
+        is_xai = _is_xai_api_base(base)
+        is_grok_image = str(chosen_model or "").lower().split("/")[-1].startswith("grok-")
+        if is_xai or is_grok_image:
+            # xAI's /images/edits endpoint takes JSON with a data-URI image
+            # object, not OpenAI's multipart form (multipart gets a 415).
+            # It has no mask argument, so composite the returned image through
+            # the caller's mask locally like the cloud-edit paths do.
+            if not api_key and not (resolved_headers or {}).get("Authorization"):
+                raise HTTPException(400, "xAI endpoint has no api_key stored — edit it in Endpoints settings.")
+            if not chosen_model:
+                raise HTTPException(400, "Choose an image edit model in AI settings")
+            import base64, io
+            from PIL import Image
+            try:
+                source_png = Image.open(io.BytesIO(_b64_bytes(body.get("image")))).convert("RGBA")
+                mask_png = None
+                if body.get("mask"):
+                    mask_png = Image.open(io.BytesIO(_b64_bytes(body.get("mask"), label="mask"))).convert("L")
+            except HTTPException:
+                raise
+            except Exception:
+                logger.exception("inpaint_proxy: failed to prepare xAI request")
+                raise HTTPException(400, "Failed to prepare inpaint request")
+            src_buf = io.BytesIO()
+            source_png.save(src_buf, format="PNG")
+            api_model = chosen_model.split("/")[-1] if is_xai else chosen_model
+            payload = {
+                "model": api_model,
+                "prompt": body.get("prompt", ""),
+                "image": {
+                    "url": "data:image/png;base64," + base64.b64encode(src_buf.getvalue()).decode(),
+                    "type": "image_url",
+                },
+            }
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else dict(resolved_headers or {})
+            try:
+                async with httpx.AsyncClient(timeout=300) as client:
+                    r = await client.post(
+                        _join_checked_gallery_endpoint(base, "/images/edits"),
+                        headers=headers, json=payload,
+                    )
+            except httpx.TimeoutException:
+                raise HTTPException(504, "xAI image edit timed out (300s)")
+            except httpx.TransportError as exc:
+                logger.warning("inpaint_proxy: xAI endpoint unreachable: %s", exc)
+                raise HTTPException(502, f"Image server unreachable: {type(exc).__name__}")
+            if r.status_code != 200:
+                logger.warning("inpaint_proxy xAI edit: status %s", r.status_code)
+                detail = "Image edit request failed"
+                try:
+                    err = r.json()
+                    if isinstance(err, dict):
+                        detail = err.get("error") or err.get("detail") or detail
+                        if isinstance(detail, dict):
+                            detail = detail.get("message") or detail
+                except Exception:
+                    pass
+                raise HTTPException(r.status_code, f"{detail} (provider HTTP {r.status_code})")
+            result = r.json()
+            raw_b64 = None
+            if isinstance(result, dict) and result.get("data"):
+                item = result["data"][0]
+                if item.get("b64_json"):
+                    raw_b64 = item["b64_json"]
+                elif item.get("url"):
+                    raw_b64 = await _fetch_result_image_b64(item["url"])
+            if not raw_b64:
+                raise HTTPException(502, "xAI returned no image")
+            generated = Image.open(io.BytesIO(base64.b64decode(raw_b64))).convert("RGBA")
+            if mask_png is None:
+                out_buf = io.BytesIO()
+                generated.save(out_buf, format="PNG")
+                return {
+                    "image": base64.b64encode(out_buf.getvalue()).decode(),
+                    "model": api_model,
+                    "full_frame": True,
+                }
+            try:
+                blended, full_frame = _compose_cloud_image_edit(
+                    source_png, generated, mask_png,
+                    instruction=body.get("mode") == "instruction",
+                )
+            except Exception as comp_err:
+                logger.warning(f"xAI compose failed: {comp_err}")
+                raise HTTPException(502, "Could not apply the edit within the selected region")
+            out_buf = io.BytesIO()
+            blended.save(out_buf, format="PNG")
+            return {
+                "image": base64.b64encode(out_buf.getvalue()).decode(),
+                "model": api_model,
+                "full_frame": full_frame,
+            }
 
         # Self-hosted diffusion server path. Newer Odysseus image
         # wrappers expose the OpenAI-compatible /v1/images/edits
@@ -3117,6 +3282,11 @@ def setup_gallery_routes() -> APIRouter:
         db = SessionLocal()
         try:
             img = _get_or_404_image(db, image_id, user)
+
+            # Images produced by the image edit/generate tools already carry a
+            # prompt + model; do not spend a vision call captioning them.
+            if getattr(img, "prompt", None) and getattr(img, "model", None):
+                return {"ok": True, "ai_tags": "", "skipped": "tool-generated"}
 
             img_path = _gallery_image_path(img.filename)
             if not img_path.exists():

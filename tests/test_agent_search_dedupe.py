@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from src.agent_loop import (
     _is_tool_preamble,
     _memory_list_summary_from_tool_output,
@@ -6,6 +8,13 @@ from src.agent_loop import (
     _web_search_query_from_block,
 )
 from src.tool_types import ToolBlock
+
+
+def test_duplicate_search_force_answer_allows_pending_document_edit():
+    source = (Path(__file__).parents[1] / "src" / "agent_loop.py").read_text()
+    assert "_force_answer_duplicate_search_round" in source
+    assert '"edit_document", "update_document", "create_document"' in source
+    assert "allowed pending document edit after duplicate-search force-answer" in source
 
 
 def test_near_duplicate_web_search_queries_are_detected():

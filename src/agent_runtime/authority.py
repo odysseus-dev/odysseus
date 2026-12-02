@@ -354,7 +354,12 @@ class RequestAuthority:
 
 
 _BROWSER_READ_ACTIONS = frozenset({"open", "navigate", "snapshot", "text", "read", "find",
-    "screenshot", "scroll", "back", "forward", "wait", "status", "close", "tabs", "session_info"})
+    "screenshot", "scroll", "back", "forward", "wait", "status", "close", "tabs", "session_info",
+    "batch"})
+# Interaction classes are admitted on a strict router (spec) surface whenever
+# the server itself offered private_browser: the router decides the tool set,
+# so requiring the verb in the text would break "browse X then click Y".
+_BROWSER_INTERACTION_ACTIONS = frozenset({"click", "fill", "type", "press", "evaluate", "select"})
 
 
 @dataclass(frozen=True)
@@ -496,7 +501,8 @@ def _trusted_local_mcp_request_tools(request_text: str, intent: SemanticIntent) 
 
 def create_request_authority(request_text, *, owner=None, session_id=None, workspace=None,
                              history=(), policy=None, active_document=False,
-                             image_attachment=False, capabilities=None, client_runtime_context=None):
+                             image_attachment=False, capabilities=None, client_runtime_context=None,
+                             spec_surface=False):
     """Deterministic server policy over semantic facts, never schema inventory."""
     if not isinstance(request_text, str):
         raise TypeError("Authority requires trusted request text")
@@ -505,10 +511,25 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     families = intent.capabilities
     if capabilities is not None:
         families |= frozenset(capabilities)
+    if spec_surface:
+        # Strict router (spec) surface: agent_loop builds the final tool set in
+        # src/spec_router.py AFTER this runs, so turn_contract.offered is still
+        # the compact inventory here. The router already limits schemas to its
+        # picks + sticky prior tools + ask_user/update_plan, and
+        # _resolve_tool_blocks drops calls to unoffered tools, so admit every
+        # family and let the spec surface be the boundary. Selected-tool
+        # narrowing is skipped for the same reason.
+        families |= frozenset(FAMILY_TOOLS)
     tools = set().union(*(FAMILY_TOOLS.get(f, ()) for f in families))
-    selected = intent.selected_tools
+    selected = None if spec_surface else intent.selected_tools
     if selected is not None:
         tools = tools & set(selected) if families else set(selected)
+        if "web_search" in tools:
+            # Search selection narrows to the query tool, but reading a source
+            # it surfaces is the same bounded read operation. Without the
+            # sibling reader every discovered result is a dead end and the
+            # turn fails closed on the first web_fetch of a found URL.
+            tools.add("web_fetch")
         if tools & {"web_search", "web_fetch"}:
             tools.add("private_browser")
     operation = intent.required_read
@@ -517,15 +538,25 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     else:
         operation = None
     tools.update(_trusted_local_mcp_request_tools(request_text, intent))
+    if active_document:
+        # An open editor is an explicit editing surface. The turn contract
+        # already keeps the document family available while a document is open;
+        # authority must admit the same mutation tools even when the wording
+        # ("try again", confirmations, etc.) does not restate the edit.
+        tools.update({"edit_document", "update_document", "suggest_document"})
     grants = []
     for name in sorted(tools | {"ask_user", "update_plan"}):
         name = canonical_tool(name)
         actions = inputs = None
         if name == "private_browser":
             actions = _BROWSER_READ_ACTIONS
-            # Explicit interaction intent admits its operation class. A
-            # browser offered only as static-Web fallback gets no such grant.
-            if re.search(r"\b(?:browser|browse|private_browser)\b", request_text, re.I):
+            if spec_surface:
+                # The strict router itself offered a working browser: admit its
+                # interaction classes too, not only when the verb is in the text.
+                actions |= _BROWSER_INTERACTION_ACTIONS
+            elif re.search(r"\b(?:browser|browse|private_browser)\b", request_text, re.I):
+                # Explicit interaction intent admits its operation class. A
+                # browser offered only as static-Web fallback gets no such grant.
                 actions |= frozenset(action for action in ("click", "fill", "type", "press", "evaluate", "select")
                                      if re.search(r"\b" + action + r"\b", request_text, re.I))
         if operation is not None and name == canonical_tool(operation.tool):
@@ -682,12 +713,64 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
     return _json({"task_input": [prompt, task_type, action], "authority": authority.to_dict()})
 
 
+def _same_mcp_backend_scope(sealed, current):
+    return (
+        getattr(sealed, "namespace", None) == getattr(current, "namespace", None)
+        and getattr(sealed, "endpoint_id", None) == getattr(current, "endpoint_id", None)
+        and getattr(sealed, "server_id", None) == getattr(current, "server_id", None)
+        and getattr(sealed, "tool_id", None) == getattr(current, "tool_id", None)
+    )
+
+
+def _refresh_task_mcp_identities(authority):
+    """Re-bind sealed MCP resources to the current connection incarnation.
+
+    MCP resource identities include a per-connection UUID. A reconnect after
+    the task was sealed therefore changes only that incarnation. Refresh it
+    when server/endpoint/tool/owner still match, so scheduled tasks survive
+    MCP restarts without broadening their authority.
+    """
+    if not authority.backend_resources:
+        return authority
+    try:
+        from src.tool_utils import get_mcp_manager
+        manager = get_mcp_manager()
+    except Exception:
+        return authority
+    if manager is None:
+        return authority
+
+    refreshed = []
+    changed = False
+    for resource in authority.backend_resources:
+        if getattr(resource, "external", False) and getattr(resource, "namespace", "") == "mcp":
+            try:
+                current = manager.resource_identity(resource.tool_id)
+            except Exception:
+                current = None
+            if current is not None and _same_mcp_backend_scope(resource, current):
+                current_owner = str(getattr(current, "owner", "") or "").strip().casefold()
+                task_owner = str(getattr(authority, "owner", "") or "").strip().casefold()
+                if current_owner and task_owner and current_owner != task_owner:
+                    refreshed.append(resource)
+                    continue
+                refreshed.append(current)
+                changed = changed or current != resource
+                continue
+        refreshed.append(resource)
+
+    if not changed:
+        return authority
+    return replace(authority, backend_resources=tuple(refreshed))
+
+
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):
     try:
         value = json.loads(snapshot)
         if value["task_input"] != [prompt, task_type, action]:
             raise ValueError("Scheduled request changed")
-        return RequestAuthority.from_dict(value["authority"]).continuation(owner=owner, session_id=session_id)
+        restored = RequestAuthority.from_dict(value["authority"]).continuation(owner=owner, session_id=session_id)
+        return _refresh_task_mcp_identities(restored)
     except (ValueError, TypeError, KeyError, AttributeError):
         return RequestAuthority.empty(owner=owner, session_id=session_id)
 

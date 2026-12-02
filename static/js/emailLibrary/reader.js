@@ -11,21 +11,21 @@
 
 import spinnerModule from '../spinner.js';
 import * as Modals from '../modalManager.js';
+import { showToast } from '../ui.js?v=20261121spacefix1';
+import { state } from './state.js?v=20261202sidebartagshort1';
+import { _esc, _extractName, _renderEmailSummaryError } from './utils.js?v=20261202sidebartagshort1';
+import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js?v=20261202sidebartagshort1';
 import { clampWindowLeft } from '../modalSnap.js';
-import { showToast } from '../ui.js?v=20260916largetoolscroll1';
-import { state } from './state.js';
-import { _esc, _extractName, _renderEmailSummaryError } from './utils.js';
-import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js';
 import {
   _buildAttsHtmlFor,
   _loadDeferredAttachmentsIntoReader,
   _wireEmailAttachmentWrap,
-} from './attachments.js';
+} from './attachments.js?v=20261202sidebartagshort1';
 import {
   _renderEmailBody,
   _safeRenderEmailBody,
   _wireEmailInlineImages,
-} from './bodyRender.js';
+} from './bodyRender.js?v=20261202sidebartagshort1';
 import {
   _acct,
   _emailReaderSkeletonHtml,
@@ -47,8 +47,8 @@ import {
   _wireMetaToggle,
   _wireReaderActionOverflow,
   _wireRecipientChips,
-} from './index.js';
-import { _showReaderMoreMenu } from './menus.js';
+} from './index.js?v=20261202sidebartagshort1';
+import { _showReaderMoreMenu } from './menus.js?v=20261202sidebartagshort1';
 
 const API_BASE = window.location.origin;
 

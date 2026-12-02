@@ -98,7 +98,7 @@ export function _minimizeNotesForDocumentOpen() {
       }
     } catch (_) {}
     if (!document.getElementById('notes-pane') && !document.getElementById('notes-pane-backdrop')) return;
-    import('/static/js/notes.js?v=20260911notesselectioncancel1')
+    import('/static/js/notes.js?v=20261202notesold1')
       .then(mod => {
         const close = mod.closeNotes || mod.closePanel || mod.default?.closeNotes || mod.default?.closePanel;
         if (typeof close === 'function') close('down');

@@ -13,7 +13,7 @@ def test_quick_edit_has_persistent_expanded_identity_and_labeled_input():
     assert 'class="ge-ai-command-head"' in EDITOR
     assert 'class="ge-ai-command-title">Quick Edit</span>' in EDITOR
     assert 'aria-label="Describe the image edit"' in EDITOR
-    assert 'placeholder="Describe an edit, or choose an action"' in EDITOR
+    assert 'placeholder="Describe an edit, or press ↑ for your last prompt"' in EDITOR
     assert ".ge-ai-command-head" in STYLE
 
 
@@ -251,7 +251,7 @@ def test_tab_cycles_the_routing_mode():
     assert "const opts = Array.from(ms.options).map((o) => o.value);" in EDITOR
     assert "ms.value = opts[(cur + 1) % opts.length];" in EDITOR
     assert "ms.dispatchEvent(new Event('change', { bubbles: true }));" in EDITOR
-    assert 'title="Tip: press Tab to switch routing mode"' in EDITOR
+    assert 'title="Tip: press ↑ to reuse your last prompt, Tab to switch routing mode"' in EDITOR
     assert 'id="ge-ai-command-hint"' not in EDITOR
 
 
@@ -760,3 +760,16 @@ def test_cancel_aborts_the_in_flight_image_request():
     block = css[css.index(".ge-ai-job-cancel {"):]
     block = block[:block.index("}")]
     assert "top: -2px;" in block
+
+
+def test_quick_edit_tool_suggestion_enter_launches_the_tool_action():
+    # A filtered tool row + Enter should switch to the tool and, for tools with
+    # a one-click action (Bg Remove), launch that action directly. It must not
+    # enqueue a Quick Edit AI job for the tool name.
+    assert "toolAction: id === 'rembg' ? '#ge-rembg-run' : null" in EDITOR
+    assert "runPrompt" not in EDITOR
+    branch = EDITOR[EDITOR.index("if (item.toolId) {"):EDITOR.index("input.value = item.insert;")]
+    assert "input.value = '';" in branch
+    assert "if (run && item.toolAction) {" in branch
+    assert "requestAnimationFrame(() => action.click());" in branch
+    assert "form.requestSubmit()" not in branch

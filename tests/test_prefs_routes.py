@@ -40,3 +40,20 @@ def test_named_preference_write_does_not_copy_flat_fallback_consent(tmp_path, mo
     assert raw["_users"] == {"bob": {"theme": "dark"}}
     assert raw["foreground_fallback_enabled"] is True
     assert raw["foreground_model_fallbacks"][0]["endpoint_id"] == "legacy-single-user"
+
+
+def test_browser_block_toggle_is_admin_only(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes.prefs_routes import setup_prefs_routes
+    import src.tool_security as tool_security
+
+    app = FastAPI()
+    app.include_router(setup_prefs_routes())
+    monkeypatch.setattr(prefs_routes, "get_current_user", lambda request: "bob")
+    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: False)
+
+    with TestClient(app) as client:
+        response = client.put("/api/prefs/browser_block_adult", json={"value": True})
+
+    assert response.status_code == 403

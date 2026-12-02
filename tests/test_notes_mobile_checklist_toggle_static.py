@@ -92,3 +92,14 @@ def test_mobile_bulk_select_long_press_is_shared_across_card_types():
     assert len(selectors) == 2
     for selector in selectors:
         assert all(button in selector for button in shared_buttons)
+
+
+def test_mobile_note_cards_swap_copy_for_edit():
+    notes = (ROOT / "static" / "js" / "notes.js").read_text(encoding="utf-8")
+    css = app_css()
+
+    assert "note-card-mobile-edit" in notes
+    assert "if (card) tapToEditOrSelect(card);" in notes
+    assert "body.notes-mobile-mode .note-card-copy-corner {\n  top: 6px;" in css
+    assert "body.notes-mobile-mode .note-card-mobile-edit {" in css
+    assert ".note-card-mobile-edit {\n  display: none;" in css

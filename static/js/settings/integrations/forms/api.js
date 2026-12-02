@@ -6,7 +6,7 @@ import { bindMenuDismiss } from '../../../escMenuStack.js';
 import { notifyIntegrationsChanged } from '../events.js';
 
 // ── API form ──
-export async function showApiForm({ formEl, renderList, closeForm }, editId) {
+export async function showApiForm({ formEl, renderList, closeForm }, editId, presetKey) {
   let presets = {};
   try {
     const r = await fetch('/api/auth/integrations/presets', { credentials: 'same-origin' });
@@ -122,6 +122,7 @@ export async function showApiForm({ formEl, renderList, closeForm }, editId) {
         sel.dispatchEvent(new Event('change', { bubbles: true }));
       });
     });
+    sel.addEventListener('change', () => _setFromKey(sel.value || ''));
     _setFromKey(sel.value || '');
   })();
 
@@ -165,7 +166,12 @@ export async function showApiForm({ formEl, renderList, closeForm }, editId) {
     header.value = p.auth_header || '';
   };
   preset.addEventListener('change', _applyPreset);
-  _applyPreset();
+  if (!_editId && presetKey && presets[presetKey]) {
+    preset.value = presetKey;
+    preset.dispatchEvent(new Event('change', { bubbles: true }));
+  } else {
+    _applyPreset();
+  }
   el('uf-api-cancel').addEventListener('click', () => {
     if (typeof closeForm === 'function') closeForm();
     else { formEl.style.display = 'none'; formEl.innerHTML = ''; }

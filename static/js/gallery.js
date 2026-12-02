@@ -2,11 +2,11 @@
  * Gallery Module — photo backup + AI-generated image library.
  */
 
+import uiModule from './ui.js?v=20261121spacefix1';
+import { loadPanel } from './panels.js?v=20261130wsdefault1';
 import { formatRecentAge } from './shared/domain/relativeTime.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
 import { debounceTrailing } from './shared/platform/debounce.js';
 import { downloadBlob } from './shared/platform/downloads.js';
-import { loadPanel } from './panels.js?v=20260909movepicklayer1';
 import spinnerModule from './spinner.js';
 import { makeWindowDraggable } from './windowDrag.js';
 import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
@@ -18,6 +18,7 @@ const API_BASE = window.location.origin;
 const ACTIVE_EDITOR_SESSION_KEY = 'odysseus-gallery-active-editor-v1';
 let _open = false;
 let _galleryResizeHandler = null;
+let _galleryScrollHandler = null;
 
 // ── Image editor, loaded on first use ──
 // galleryEditor.js plus everything under js/editor/ is 54 modules / 576 KB.
@@ -727,7 +728,7 @@ function _renderAlbumsGrid() {
     // a stale cover from before the album was emptied looks like the
     // album still has photos in it.
     const cover = (a.cover_url && a.count > 0)
-      ? `<img src="${_esc(a.cover_url)}" alt="" loading="lazy" />`
+      ? `<img src="${_esc(_thumbUrl(a.cover_thumb_url || a.cover_url))}" alt="" loading="lazy" decoding="async" />`
       : `<div class="gallery-album-placeholder">
            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
          </div>`;
@@ -839,7 +840,7 @@ function _wireAlbumsEvents(scope) {
       // Spawn an ephemeral file picker scoped to this album.
       const picker = document.createElement('input');
       picker.type = 'file';
-      picker.accept = 'image/*,video/*';
+      picker.accept = 'image/*,video/*,.tif,.tiff';
       picker.multiple = true;
       picker.style.display = 'none';
       picker.addEventListener('change', async () => {
@@ -1277,7 +1278,7 @@ function _renderEditorLanding() {
     <div class="gallery-editor-landing">
       <div class="gallery-editor-heading">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
-        <h3>Image Editor <span class="ge-alpha-tag">Alpha</span></h3>
+        <h3>Photostop <span class="ge-alpha-tag">Alpha</span></h3>
       </div>
       <p>Start a blank canvas, or open a photo from your gallery to edit it.</p>
       <div class="gallery-editor-landing-actions">
@@ -1341,24 +1342,44 @@ function _renderEditorLanding() {
   document.getElementById('gallery-editor-import')?.addEventListener('click', () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'image/*';
-    input.addEventListener('change', () => {
+    input.accept = 'image/*,.tif,.tiff';
+    input.addEventListener('change', async () => {
       const file = input.files && input.files[0];
       if (!file) return;
       const name = (file.name || 'Imported image').replace(/\.[^.]+$/, '') || 'Imported image';
-      const reader = new FileReader();
-      reader.onload = async () => {
-        try {
-          await openEditor(reader.result, null, null, name);
-        } catch (e) {
-          console.error('[gallery] image import failed', e);
-          uiModule?.showError?.('Could not import that image');
-        }
-      };
-      reader.onerror = () => uiModule?.showError?.('Could not read that file');
-      reader.readAsDataURL(file);
+      try {
+        const dataUrl = await readImageFileAsDataUrl(file);
+        await openEditor(dataUrl, null, null, name);
+      } catch (e) {
+        console.error('[gallery] image import failed', e);
+        uiModule?.showError?.(e && e.message ? e.message : 'Could not import that image');
+      }
     });
     input.click();
+  });
+}
+
+// Browsers can't decode TIFF in <img>/Image(), so TIFFs are converted to PNG
+// on the server before the editor (or gallery) ever sees them.
+async function readImageFileAsDataUrl(file) {
+  const isTiff = /\.tiff?$/i.test(file.name || '') || file.type === 'image/tiff';
+  let blob = file;
+  if (isTiff) {
+    const form = new FormData();
+    form.append('file', file, file.name || 'image.tif');
+    const res = await fetch('/api/image/convert-to-png', { method: 'POST', body: form });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try { const body = await res.json(); detail = body.detail || body.error || detail; } catch (_) {}
+      throw new Error(detail || 'Could not convert that TIFF');
+    }
+    blob = await res.blob();
+  }
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Could not read that file'));
+    reader.readAsDataURL(blob);
   });
 }
 
@@ -1370,7 +1391,7 @@ function _wireUploadTile() {
   tile.addEventListener('click', () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'image/*,video/*';
+    input.accept = 'image/*,video/*,.tif,.tiff';
     input.multiple = true;
     input.addEventListener('change', async () => {
       if (!input.files.length) return;
@@ -1393,6 +1414,14 @@ function _wireUploadTile() {
 // Shimmer placeholder tiles shown while the FIRST page loads, so the grid
 // doesn't pop from empty → full (re-opens keep the old photos via
 // stale-while-revalidate, so skeletons only show when there's nothing yet).
+function _thumbUrl(url) {
+  // Gallery tiles must not decode camera-sized originals: on phones that alone
+  // can exhaust memory and crash the tab. The server caches these previews.
+  if (typeof url !== 'string' || !url.startsWith('/api/generated-image/')) return url;
+  if (/\.(mp4|mov|webm|mkv|m4v)(?:$|\?)/i.test(url)) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'thumb=1&w=600';
+}
+
 function _renderSkeletons(n) {
   const grid = document.getElementById('gallery-grid');
   if (!grid) return;
@@ -1463,7 +1492,7 @@ function _renderGrid() {
              <span class="gallery-card-play" aria-hidden="true">
                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
              </span>`
-          : `<img src="${_esc(img.url)}" alt="${_esc(img.prompt)}" loading="lazy" />`}
+          : `<img src="${_esc(img.thumb_url || _thumbUrl(img.url))}" alt="${_esc(img.prompt)}" loading="lazy" decoding="async" fetchpriority="low" />`}
         <div class="gallery-card-overlay" aria-hidden="true">
           ${badges ? `<span class="gallery-card-badges">${badges}</span>` : ''}
         </div>
@@ -2560,8 +2589,10 @@ export function openGallery() {
   });
 
   document.getElementById('gallery-load-more').addEventListener('click', () => {
+    if (_loadingMore) return;
+    _loadingMore = true;
     _offset = _items.length;
-    _fetchLibrary(true);
+    Promise.resolve(_fetchLibrary(true)).finally(() => { _loadingMore = false; });
   });
 
   // Infinite scroll: auto-load the next page when the Load-more button nears the
@@ -2584,7 +2615,7 @@ export function openGallery() {
       Promise.resolve(_fetchLibrary(true)).finally(() => { _loadingMore = false; });
     }
   };
-  document.addEventListener('scroll', () => {
+  document.addEventListener('scroll', _galleryScrollHandler = () => {
     if (_scrollTick) return;
     _scrollTick = true;
     requestAnimationFrame(_maybeAutoLoad);
@@ -2617,7 +2648,7 @@ export function openGallery() {
   if (visionLink) {
     visionLink.addEventListener('click', (e) => {
       e.preventDefault();
-      import('./settings.js?v=20260912writingstyle3').then(m => {
+      import('./settings.js?v=20261128adblock1').then(m => {
         m.open('ai');
         // The gallery modal gets a bumped z-index from modalManager; settings
         // opens with its lower static z-index and lands BEHIND it. Raise it above.
@@ -3309,6 +3340,10 @@ function _doCloseGallery() {
   if (_galleryResizeHandler) {
     window.removeEventListener('resize', _galleryResizeHandler);
     _galleryResizeHandler = null;
+  }
+  if (_galleryScrollHandler) {
+    document.removeEventListener('scroll', _galleryScrollHandler, true);
+    _galleryScrollHandler = null;
   }
   // Detach the face-overlay resize listener so we don't leak a
   // handler past close (v2 review HIGH-9).

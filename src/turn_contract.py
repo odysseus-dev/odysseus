@@ -112,7 +112,7 @@ _FAMILY_WORDS = {
     "skills": r"\bskills?\b",
     "memory": r"\b(?:memory|memories|memores|remember|forget|past\s+chats?|previous\s+conversations?)\b",
     "documents": r"\b(?:documents?|documets?|docs?|editor)\b",
-    "email": r"\b(?:emails?|inbox|mailbox|mail|spam)\b",
+    "email": r"\b(?:emails?|emials?|inbox|mailbox|mail|spam)\b",
     "search_browser": r"\b(?:search\s+(?:the\s+)?web|web|online|browse|browser|websites?|sites?|news|weather|youtube|arxiv|hugging\s*face)\b|https?://|\b\w+\.(?:com|org|net|io)\b",
     "shell_files": r"\b(?:files?|folders?|directory|shell|terminal|workspace|repo|repository|python|hostname|b?ssh|bash)\b",
     "cookbook_admin": r"\b(?:cookbo{1,2}k|endpoints?|models?|servers?|settings|integrations?)\b",
@@ -1060,6 +1060,8 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
         return image_tools
     if standalone_code_request(text):
         return frozenset({'create_document'})
+    if re.search(r"(?<![A-Za-z0-9_])private_browser(?![A-Za-z0-9_])", raw_text, re.I):
+        return frozenset({"private_browser"})
     explicitly_named_web = {
         name
         for name in ("web_search", "web_fetch")
@@ -4429,6 +4431,14 @@ def _clause_capabilities(text: str) -> set[str]:
             mapped = "tasks"
         if mapped in FAMILY_TOOLS:
             return {mapped}
+    if "shell_files" in words and re.search(
+        r"\b(?:bash|shell|terminal|zsh|command\s+line|cmd)\b", text, re.I,
+    ):
+        # An explicitly named shell is a request to use the shell even when the
+        # rest of the message is a bare or typo'd command ("Bash commabd Ls la").
+        # Grant the shell family so the always-offered bash tool is not denied
+        # by request authority (offer/admission alignment).
+        return {"shell_files"}
     # Families absent from action_intents still need a generic action gate;
     # merely discussing a domain must not offer its mutation tools.
     return words if _has_action_signal(text) or personal_lookup else set()
@@ -4768,6 +4778,13 @@ def corrected_browser_target(message: str, history: Iterable = ()) -> dict | Non
     return None
 
 
+_MAILBOX_LOCATION_REPLY = re.compile(
+    r"^(?:(?:just|only|please|in|from|inside|within|all|any|some|my|our|the)\s+)*"
+    r"(?:e-?mails?|emials?|inbox|mailbox|mail)[.!?]*$",
+    re.I,
+)
+
+
 def requested_capabilities(message: str, history: Iterable = (), *, active_document=False, workspace=False, image_attachment=False) -> frozenset[str]:
     """Classify once; inherit a prior capability only for a referential follow-up."""
     message = _routing_email_scope(editor_request_instructions(message))
@@ -4802,6 +4819,8 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
     established_family = immediately_established_family(text, history)
     if established_family and not newly_named_families:
         return frozenset({established_family})
+    if _MAILBOX_LOCATION_REPLY.fullmatch(text):
+        return frozenset({"email"})
     if selected_tools_for_request(raw_text) == frozenset({"manage_settings"}):
         return frozenset({"cookbook_admin"})
     concrete_urls = re.findall(r"\bhttps?://[^\s<>\"']+", raw_text, re.I)
@@ -6395,8 +6414,16 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
     New callers may supply an exact required_read_operation, or message/history
     to resolve one. Omitting both preserves the existing family-only API.
     """
-    families = frozenset(capabilities)
-    required_families = families if required_capabilities is None else frozenset(required_capabilities)
+    # ``unknown`` means "an operation was requested but the classifier could
+    # not name a family". It is a routing signal, not a tool family: treating
+    # it as one produced an empty contract with no web_search at all. Fall
+    # back to the core agent surface (search/fetch/read) for that case, while
+    # still failing closed for genuinely unrecognized family names.
+    families = frozenset(f for f in capabilities if f != "unknown")
+    required_families = (
+        families if required_capabilities is None
+        else frozenset(f for f in required_capabilities if f != "unknown")
+    )
     operation = required_read_operation
     if operation is None and message is not None:
         operation = required_read_operation_for_request(message, history)
@@ -6426,6 +6453,10 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
         selected.intersection_update({canonical_tool(operation.tool)})
     elif not families:
         selected.update(CONTRACT_CORE_TOOLS)
+    if message and not families:
+        _text = str(message).lower()
+        if any(token in _text for token in ("email", "e-mail", "inbox", "mailbox", "gmail", "outlook")):
+            selected.update(FAMILY_TOOLS.get("email", frozenset()))
     if (
         message is not None
         and selected_tools is not None

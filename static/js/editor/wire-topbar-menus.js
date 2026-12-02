@@ -29,6 +29,7 @@
  *   rotateActiveLayer:     (deg: number) => void,
  *   flipActiveLayer:       (axis: 'h' | 'v') => void,
  *   applyGaussianBlur:     () => void,
+ *   openLiquify:           () => void,
  *   applyZoomBlur:         () => void,
  *   addRetainedGaussianBlur: () => void,
  *   addRetainedEffect:     (type: string) => void,
@@ -77,7 +78,7 @@ export function wireTopbarMenus({
   selectAll, deselectSelection, reselectSelection, invertSelection,
   transformSelection, refineSelection, colorRange, selectAndMask,
   saveNamedSelection, loadNamedSelection, deleteNamedSelection,
-  setColorMode, uiModule,
+  setColorMode, openLiquify, uiModule,
 }) {
   function finishGeometryChange(newW, newH, message) {
     const sizeLabel = document.getElementById('ge-canvas-size');
@@ -359,6 +360,7 @@ export function wireTopbarMenus({
         else if (action === 'effect-preset-white-outline') addRetainedEffect?.('stroke', 'white-outline');
         else if (action === 'blur-gaussian') applyGaussianBlur?.();
         else if (action === 'dehaze') applyDehaze?.();
+        else if (action === 'liquify') openLiquify?.();
         else if (action === 'blur-zoom') applyZoomBlur?.();
         else if (action === 'blur-motion') applyMotionBlur?.();
         else if (action === 'radial-blur') applyZoomBlur?.();

@@ -1564,14 +1564,27 @@ def _legacy_private_browser_enabled() -> bool:
 
 async def _legacy_private_browser(operation, transport, *, progress_cb=None, session_id=None, owner=None):
     from src.agent_tools.web_tools_prewave3 import PrivateBrowserTool
+    from src.live_browser import PROFILE_DIR, SESSION_NAME, live_browser
     ctx = {
         "progress_cb": progress_cb,
         "subproc_env": _agent_subprocess_env(),
         "session_id": session_id,
         "owner": owner,
     }
+    shared = await live_browser.ensure_started()
+    if shared:
+        ctx.update({
+            "browser_session_exact": SESSION_NAME,
+            "browser_profile": str(PROFILE_DIR),
+            "browser_env_override": live_browser.command_env(),
+            "browser_shared_live": True,
+        })
     try:
-        result = await PrivateBrowserTool().execute(operation.input, ctx)
+        if shared:
+            async with live_browser.lock:
+                result = await PrivateBrowserTool().execute(operation.input, ctx)
+        else:
+            result = await PrivateBrowserTool().execute(operation.input, ctx)
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -2015,7 +2028,7 @@ async def _execute_tool_block_impl(
         do_list_downloads, do_cancel_download, do_search_hf_models, do_list_cached_models,
         do_list_serve_presets, do_serve_preset, do_adopt_served_model,
         do_list_cookbook_servers,
-        do_edit_image, do_trigger_research, do_manage_research, do_resolve_contact,
+        do_edit_image, do_generate_video, do_trigger_research, do_manage_research, do_resolve_contact,
         do_manage_contact,
         do_vault_search, do_vault_get, do_vault_unlock,
         do_app_api,
@@ -2401,7 +2414,11 @@ async def _execute_tool_block_impl(
     elif tool == "edit_image":
         desc = "edit_image"
         image_privacy = (client_runtime_context or {}).get('web_ui_state', {}).get('incognito') is True
-        result = await dispatched(do_edit_image(content, owner=owner, **({'incognito': True} if image_privacy else {})))
+        result = await dispatched(do_edit_image(content, owner=owner, session_id=session_id, **({'incognito': True} if image_privacy else {})))
+    elif tool == "generate_video":
+        desc = "generate_video"
+        image_privacy = (client_runtime_context or {}).get('web_ui_state', {}).get('incognito') is True
+        result = await dispatched(do_generate_video(content, owner=owner, session_id=session_id, **({'incognito': True} if image_privacy else {})))
     elif tool == "edit_file":
         result = await dispatched(_direct_fallback(tool, content)) or {"error": "edit failed", "exit_code": 1}
         desc = result.get("output") or result.get("error") or "edit_file"

@@ -36,6 +36,7 @@ let _historyFilter = 'all';
 let _historySelectMode = false;
 const _historySelectedIds = new Set();
 let _visibleHistoryIds = [];
+let _expandedHistoryJobId = null;
 let _historyCascadePending = false;
 const _researchPickers = new Map();
 let _researchPickerCleanup = [];
@@ -203,6 +204,13 @@ const _historyIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none
 const _editIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
 const _chatIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
 const _moreIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>';
+
+const _RESEARCH_DEMOS = [
+  { style: 'Editorial', slug: 'demo-editorial-1', cover: 'editorial-cover.png', title: 'The Quiet Return of the Airship' },
+  { style: 'Cinematic', slug: 'demo-cinematic-2', cover: 'cinematic-cover.png', title: 'The New Economics of Nuclear Power' },
+  { style: 'Blueprint', slug: 'demo-blueprint-4', cover: 'blueprint-cover.png', title: 'Why Cities Are Rebuilding the Parking Lot' },
+  { style: 'Paper', slug: 'demo-paper-1', cover: 'paper-cover.png', title: 'What Actually Fixes Sleep' },
+];
 
 export function init(apiBase, markdownMod, sessionMod) {
   _apiBase = apiBase;
@@ -436,6 +444,25 @@ function _buildPanelHTML() {
           <button id="research-start-btn" class="research-start-btn">${_playIcon} Start</button>
         </div>
       </div>
+      <section class="research-demos" aria-labelledby="research-demos-title">
+        <div class="research-demos-head">
+          <div>
+            <h3 id="research-demos-title">Examples</h3>
+          </div>
+          <span class="research-demos-note">Synthetic preview</span>
+        </div>
+        <div class="research-demos-grid">
+          ${_RESEARCH_DEMOS.map(demo => `
+            <a class="research-demo-card" href="/static/research-demos/${demo.slug}.html?present=1" target="_blank" rel="noopener" title="Open the ${demo.style} demo">
+              <span class="research-demo-shot"><img src="/static/research-demos/${demo.cover}" alt="" loading="lazy"></span>
+              <span class="research-demo-copy">
+                <span class="research-demo-style">${demo.style}</span>
+                <span class="research-demo-title">${demo.title}</span>
+              </span>
+            </a>`).join('')}
+        </div>
+        <p class="research-demos-foot">Synthetic content — a preview of the story view.</p>
+      </section>
       </div>
       <div class="memory-tab-panel research-tab-panel hidden" data-research-panel="active" role="tabpanel" hidden>
         <div class="research-tab-heading"><h2>Active</h2><span class="memory-count">Queued and running research</span></div>
@@ -1019,6 +1046,8 @@ function _renderJobs() {
     overflow.querySelector('.research-job-more')?.click();
   });
 
+  const expandedResult = pastList.querySelector('.research-job-card.doclib-card-expanded .research-job-result');
+  const expandedScrollTop = expandedResult?.scrollTop || 0;
   activeList.innerHTML = '';
   pastList.innerHTML = '';
 
@@ -1067,6 +1096,12 @@ function _renderJobs() {
   };
   appendCards(activeList, active, 'No active research.');
   appendCards(pastList, visiblePast, past.length ? 'No research matches your filters.' : 'No research history yet.');
+  if (_expandedHistoryJobId) {
+    const expandedCard = pastList.querySelector(`.research-job-card[data-job-id="${CSS.escape(_expandedHistoryJobId)}"]`);
+    const expandedJob = past.find(job => job.id === _expandedHistoryJobId);
+    if (expandedCard && expandedJob) void _expandHistoryCard(expandedCard, expandedJob, { scrollTop: expandedScrollTop });
+    else _expandedHistoryJobId = null;
+  }
   openActiveOverflowIds.forEach((jobId) => {
     activeList.querySelector(`[data-job-id="${CSS.escape(jobId)}"] .research-job-more`)?.click();
   });
@@ -1125,6 +1160,51 @@ function _promptParallelOrSequential(count, anchorBtn) {
   });
 }
 
+function _collapseHistoryExpansion() {
+  const list = document.getElementById('research-past-list');
+  const card = list?.querySelector('.research-job-card.doclib-card-expanded');
+  _expandedHistoryJobId = null;
+  if (!card) return;
+  card.classList.remove('doclib-card-expanded');
+  card.querySelector('.research-job-result')?.remove();
+  const readBtn = card.querySelector('[data-action="read"]');
+  if (readBtn) {
+    readBtn.classList.remove('active');
+    readBtn.innerHTML = `${_vizExpandIcon}<span class="task-state-label">Read</span>`;
+    readBtn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+async function _expandHistoryCard(card, job, { scrollTop = 0 } = {}) {
+  _collapseHistoryExpansion();
+  _expandedHistoryJobId = job.id;
+  card.classList.add('doclib-card-expanded');
+  const result = document.createElement('div');
+  result.className = 'research-job-result';
+  result.innerHTML = '<div class="research-job-loading">Loading report...</div>';
+  card.appendChild(result);
+  const readBtn = card.querySelector('[data-action="read"]');
+  if (readBtn) {
+    readBtn.classList.add('active');
+    readBtn.innerHTML = `${_vizCollapseIcon}<span class="task-state-label">Collapse</span>`;
+    readBtn.setAttribute('aria-expanded', 'true');
+  }
+  if (!job.result) await _ensureResult(job);
+  if (_expandedHistoryJobId !== job.id || !card.isConnected) return;
+  result.innerHTML = job.result
+    ? _renderResult(job)
+    : '<div class="research-job-error">Could not load this report.</div>';
+  result.scrollTop = scrollTop;
+}
+
+function _toggleHistoryExpansion(card, job) {
+  if (_expandedHistoryJobId === job.id) {
+    _collapseHistoryExpansion();
+    return;
+  }
+  void _expandHistoryCard(card, job);
+}
+
 function _buildJobCard(job) {
   const card = document.createElement('div');
   const standardVariant = !job.category ? _researchVisualVariant(job) : null;
@@ -1166,13 +1246,14 @@ function _buildJobCard(job) {
     });
 
   } else if (job.status === 'running') {
-    // Auto mode (max_rounds=0/undefined) — show round number without total,
-    // and base the progress bar on a heuristic cap of 8 rounds.
+    // Auto mode (max_rounds=0/undefined) resolves to a 20-round safety cap on
+    // the server, so use that as the progress denominator instead of 8.
+    // Otherwise Auto bars hit 100% far too early and look stalled.
     const userMaxR = job.settings?.max_rounds || 0;
     const phaseMaxR = userMaxR || 0;  // 0 = formatPhase shows "Round X" without total
     const phase = jobs.formatPhase(job.progress, phaseMaxR);
     const round = job.progress?.round || 0;
-    const barCap = userMaxR || 8;
+    const barCap = userMaxR || 20;
     const explainOnly = job.mode === 'explain' || job.settings?.max_rounds === -1;
     const pct = explainOnly ? 68 : Math.min(100, Math.round((round / barCap) * 100));
     const hasLiveNavigationTrace = Array.isArray(job.navigation_trace) && job.navigation_trace.length;
@@ -1269,9 +1350,11 @@ function _buildJobCard(job) {
     card.innerHTML = `
       <div class="research-job-header">
         <span class="research-job-query">${_esc(job.query)}</span>${doneBadge}
+        <button type="button" class="task-status-badge task-state-badge research-job-read-badge" data-action="read" title="Read report here" aria-expanded="false">${_vizExpandIcon}<span class="task-state-label">Read</span></button>
         <button type="button" class="task-status-badge task-state-badge research-job-report-badge" data-action="report" title="Open visual report">${_externalIcon}<span class="task-state-label">Visual</span></button>
         <button type="button" class="task-status-badge task-state-badge research-job-discuss-badge" data-action="chat" title="Open follow-up chat with this research as context">${_chatIcon}<span class="task-state-label">Chat</span></button>
         ${_jobOverflowHTML([
+          { action: 'present', icon: _playIcon, label: 'Present story' },
           { action: 'copy', icon: _copyIcon, label: 'Copy report' },
           { action: 'dismiss', icon: _cancelIcon, label: 'Hide from list' },
           { action: 'delete', icon: _trashIcon, label: 'Delete from disk', danger: true },
@@ -1295,12 +1378,21 @@ function _buildJobCard(job) {
       });
     }
     const overflow = _wireJobOverflow(card);
+    card.querySelector('[data-menu-action="present"]').addEventListener('click', (e) => {
+      e.stopPropagation();
+      overflow.close();
+      window.open(`${_apiBase}/api/research/report/${job.id}?present=1`, '_blank');
+    });
     card.querySelector('[data-menu-action="copy"]').addEventListener('click', async (e) => {
       e.stopPropagation();
       const btn = e.currentTarget; // capture before await — currentTarget becomes null after
       if (!job.result) await _ensureResult(job);
       _copyResult(job, btn);
       overflow.close();
+    });
+    card.querySelector('[data-action="read"]').addEventListener('click', (e) => {
+      e.stopPropagation();
+      _toggleHistoryExpansion(card, job);
     });
     card.querySelector('[data-action="report"]').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1309,6 +1401,12 @@ function _buildJobCard(job) {
     card.querySelector('[data-action="chat"]').addEventListener('click', (e) => {
       e.stopPropagation();
       _chatAboutResearch(job.id, e.currentTarget);
+    });
+    card.addEventListener('click', (e) => {
+      if (_historySelectMode) return;
+      if (e.target.closest('button, a, input, label, .research-job-menu, .research-job-result')) return;
+      if (window.getSelection?.().toString()) return;
+      _toggleHistoryExpansion(card, job);
     });
     card.querySelector('[data-menu-action="delete"]').addEventListener('click', async (e) => {
       e.stopPropagation();

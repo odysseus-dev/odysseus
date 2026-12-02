@@ -371,7 +371,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "web_fetch",
-            "description": "Fetch and read one or several known HTTP(S) URLs. Use url for one page or urls for up to 12 pages fetched concurrently (four at a time); batch results remain source-separated and output-bounded. For local file:///workspace HTML, use private_browser instead. For a long page or PDF, pass query with model, metric, or table terms to return matching passages instead of the beginning. NOT for open-ended searches (use web_search) or 'research X' jobs (use trigger_research). Downloads are size-budgeted; a '[partial content: ...]' notice means the body was cut short and you can re-call with full=true.",
+            "description": "Fetch and read one or several known HTTP(S) URLs. For a single URL, opens the page in the private browser, captures a screenshot, and returns the rendered text (with the screenshot attached for multimodal models). Use url for one page or urls for up to 12 pages fetched concurrently (four at a time); batch results remain source-separated and output-bounded. For local file:///workspace HTML, use private_browser instead. For a long page or PDF, pass query with model, metric, or table terms to return matching passages instead of the beginning. NOT for open-ended searches (use web_search) or 'research X' jobs (use trigger_research). Downloads are size-budgeted; a '[partial content: ...]' notice means the body was cut short and you can re-call with full=true.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1525,6 +1525,42 @@ FUNCTION_TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "edit_image",
+            "description": "Edit an existing gallery image, preserving it as the source. For follow-ups such as adding an object or changing colors, use action=prompt with the previous tool result's image_id and the edit instructions. This sends the actual image plus prompt to the configured image model and saves a new copy. Also supports upscale and rembg. Pass reference_image_ids when the user supplies additional images to combine (for example a garment reference plus a person photo). Report a missing optional dependency or unavailable editing directly; do not install packages or substitute a new text-only generation or shell commands.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "image_id": {"type": "string", "description": "Gallery image ID or supplied odysseus://attachment/ID reference for an owned upload"},
+                    "action": {"type": "string", "enum": ["prompt", "upscale", "rembg"], "description": "Edit action"},
+                    "prompt": {"type": "string", "description": "For action=prompt: requested changes, preserving the rest of the source image"},
+                    "scale": {"type": "number", "description": "For upscale: scale factor (default 2)"},
+                    "reference_image_ids": {"type": "array", "items": {"type": "string"}, "description": "Optional additional images (gallery IDs or odysseus://attachment/ID refs, max 4) to combine with the source, e.g. a garment plus a person"},
+                },
+                "required": ["image_id", "action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_video",
+            "description": "Generate a short video with the configured video model (xAI grok-imagine-video). Pass image_id to animate an existing gallery image or attachment (image-to-video), and/or a prompt describing the motion. Use for requests like 'make this photo move', 'animate this', 'jump', 'dance'. Returns a saved .mp4.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "image_id": {"type": "string", "description": "Optional source image: gallery image ID or odysseus://attachment/ID reference"},
+                    "prompt": {"type": "string", "description": "Motion/scene description; optional for image-to-video"},
+                    "duration": {"type": "integer", "description": "Clip length in seconds, 1-15 (default 8)"},
+                    "aspect_ratio": {"type": "string", "enum": ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2"], "description": "Optional output aspect ratio"},
+                    "resolution": {"type": "string", "enum": ["480p", "720p", "1080p"], "description": "Optional output resolution"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "plan_edit",
             "description": "Plan a photo-editing program for the currently open image editor. Returns an ordered list of editor ops to run against the canvas. Route object removal, added content, or replaced content to ai_edit_image/generate_image; use deterministic ops only for tone/colour/filter/crop/text/selection edits. If no image provider is configured for a generative request, say so instead of planning a substitute deterministic edit. Use the canonical adjustment/filter shapes (adjustments.apply/applyMasked params {\"type\", \"params\"}; filters.apply/applyMasked params {\"id\"}); never invent adjustment types or filter ids. New ops: photo.autoTone; retouch.skin/blemish/teeth; selection.face/background. Portrait/look-better ('fix the skin', 'fix my teeth') -> selection.face then retouch.skin (and retouch.teeth for teeth) then ONE gentle photo.autoTone; never a timid single step. Low-key/'fix the lighting' on a dark image: at most ONE global lift (prefer photo.autoTone once or shadows-highlights); never stack autoTone/brightness/exposure/levels, and keep highlights <= 0. Temperature sign: moody/cool/cinematic -> white-balance temperature NEGATIVE; warm/golden/sunset -> POSITIVE. Background softer -> selection.background then filters.applyMasked {id:'blur-gaussian'} (never a plain global blur). A vague prompt with no concrete defect ('clean this up') -> return {\"reply\": <question>, \"steps\": [], \"ask_user\": {\"question\":..., \"options\":[...]}} with 2-3 concrete options instead of guessing.",
             "parameters": {
@@ -1588,23 +1624,6 @@ FUNCTION_TOOL_SCHEMAS = [
                     "session": {"type": "string", "description": "Editor session id when no turn-bound session is available; the bound session takes precedence"}
                 },
                 "required": ["op"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "edit_image",
-            "description": "Edit an existing gallery image, preserving it as the source. For follow-ups such as adding an object or changing colors, use action=prompt with the previous tool result's image_id and the edit instructions. This sends the actual image plus prompt to the configured image model and saves a new copy. Also supports upscale and rembg. Report a missing optional dependency or unavailable editing directly; do not install packages or substitute a new text-only generation or shell commands.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "image_id": {"type": "string", "description": "Gallery image ID or supplied odysseus://attachment/ID reference for an owned upload"},
-                    "action": {"type": "string", "enum": ["prompt", "upscale", "rembg"], "description": "Edit action"},
-                    "prompt": {"type": "string", "description": "For action=prompt: requested changes, preserving the rest of the source image"},
-                    "scale": {"type": "number", "description": "For upscale: scale factor (default 2)"},
-                },
-                "required": ["image_id", "action"]
             }
         }
     },
@@ -1766,7 +1785,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "search_emails",
-            "description": "Search email subjects, senders, and message bodies by topic or person, then use read_email with a returned UID when full message content is needed.",
+            "description": "Search email subjects, senders, message bodies, and attachment filenames by topic or person, then use read_email with a returned UID when full message content is needed. For invoices, receipts, payment instructions, or PDF/document questions, also open the matching email attachments with download_attachment and answer from their extracted text.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1800,7 +1819,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "download_attachment",
-            "description": "Read/download an email attachment using the UID, index, account and folder from read_email. Returns extracted PDF, DOCX, XLSX and text contents inline. Open relevant attachments when the email body does not answer the question. Reports extraction limitations explicitly.",
+            "description": "Read/download an email attachment using the UID, index, account and folder from read_email. Returns extracted PDF, DOCX, XLSX and text contents inline. Use this whenever the answer may be inside an attachment (invoice, receipt, payment instructions, statement, PDF, spreadsheet), even if the email body looks empty. Reports extraction limitations explicitly.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1982,6 +2001,147 @@ FUNCTION_TOOL_SCHEMAS = [
                     "account": {"type": "string", "description": "Account name/email/id from list_email_accounts"},
                 },
                 "required": ["uid"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "whatsapp_status",
+            "description": "Check whether the local personal WhatsApp account is connected.",
+            "parameters": {"type": "object", "properties": {}},
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "whatsapp_list_chats",
+            "description": "List recent WhatsApp chats. Use before reading messages when the user names a person or group but you do not have the chat_jid.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "description": "Max chats to return (default 50)"},
+                    "offset": {"type": "integer", "description": "Pagination offset"},
+                    "search": {"type": "string", "description": "Optional name or phone filter"},
+                },
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "whatsapp_list_messages",
+            "description": "Read messages from one WhatsApp chat in chronological order. Returns text, sender, timestamp, status, and attachment metadata.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "chat_jid": {"type": "string", "description": "Chat JID from whatsapp_list_chats"},
+                    "limit": {"type": "integer", "description": "Max messages (default 100)"},
+                    "before": {"type": "string", "description": "Return messages older than this timestamp"},
+                },
+                "required": ["chat_jid"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "whatsapp_search_messages",
+            "description": "Search WhatsApp message text, attachment filenames, and chat names. Use for finding a conversation or a file/image someone sent.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Text, sender, or attachment filename to find"},
+                    "limit": {"type": "integer", "description": "Max results (default 50)"},
+                    "offset": {"type": "integer", "description": "Pagination offset"},
+                    "chat_jid": {"type": "string", "description": "Optional chat JID to restrict the search"},
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "whatsapp_download_attachment",
+            "description": "Download a WhatsApp attachment by message id into the Odysseus data directory. Returns the local path, filename, size, mimetype, and extracted text for PDF/DOCX/XLSX/text files. Use when a message has_media or an attachment filename the user asks about.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message_id": {"type": "string", "description": "Message id from whatsapp_list_messages/search"},
+                },
+                "required": ["message_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "whatsapp_send_message",
+            "description": "Send a WhatsApp text message. Only use when the user explicitly asks to send it now; for drafting first, use whatsapp_save_draft.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "chat_jid": {"type": "string", "description": "Chat JID from whatsapp_list_chats"},
+                    "text": {"type": "string", "description": "Message text"},
+                },
+                "required": ["chat_jid", "text"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "whatsapp_send_media",
+            "description": "Send an existing local file as a WhatsApp attachment. The path must be inside the Odysseus data directory (uploads, generated images, or whatsapp downloads).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "chat_jid": {"type": "string", "description": "Chat JID from whatsapp_list_chats"},
+                    "path": {"type": "string", "description": "Existing file path under the Odysseus data directory"},
+                    "caption": {"type": "string", "description": "Optional caption"},
+                    "ptt": {"type": "boolean", "description": "Send audio as a voice note"},
+                },
+                "required": ["chat_jid", "path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "whatsapp_save_draft",
+            "description": "Create or update a local WhatsApp draft. Does not send. Use this as the default for write/draft requests.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "chat_jid": {"type": "string", "description": "Chat JID from whatsapp_list_chats"},
+                    "text": {"type": "string", "description": "Draft message text"},
+                    "draft_id": {"type": "string", "description": "Optional existing draft id to update"},
+                },
+                "required": ["chat_jid", "text"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "whatsapp_list_drafts",
+            "description": "List saved WhatsApp drafts, optionally for one chat.",
+            "parameters": {
+                "type": "object",
+                "properties": {"chat_jid": {"type": "string", "description": "Optional chat JID"}},
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "whatsapp_delete_draft",
+            "description": "Delete a saved WhatsApp draft by id.",
+            "parameters": {
+                "type": "object",
+                "properties": {"draft_id": {"type": "string", "description": "Draft id from whatsapp_list_drafts"}},
+                "required": ["draft_id"]
             }
         }
     },

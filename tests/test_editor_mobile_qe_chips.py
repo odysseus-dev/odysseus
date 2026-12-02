@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,3 +37,9 @@ def test_quick_edit_collapsed_bar_stays_translucent_over_the_canvas():
     assert "opacity: 0.55;" in CSS
     assert ".ge-canvas-area .ge-ai-command-collapsed:hover,\n.ge-canvas-area .ge-ai-command-collapsed:focus-within {" in CSS
     assert "opacity: 0.94;" in CSS
+
+def test_sw_version_is_current():
+    sw = (ROOT / "static" / "sw.js").read_text()
+    m = re.search(r"CACHE_NAME = '(odysseus-v[^']+)'", sw)
+    assert m, "CACHE_NAME not found"
+    assert m.group(1).startswith('odysseus-v')

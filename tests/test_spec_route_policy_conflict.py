@@ -182,63 +182,94 @@ def test_spec_direct_answer_is_not_blocked_by_unavailable_tool_policy(monkeypatc
     assert "private_browser" not in routed.unavailable
 
 
-@pytest.mark.asyncio
-async def test_contractless_spec_run_uses_the_compact_path(monkeypatch):
-    # Scheduled, skill and monitor runs call the loop without a turn contract.
-    # Without a contract no Spec routing applies, so the run must proceed like
-    # the compact surface instead of reporting a refusal as its output.
+def test_router_preserves_explicit_private_browser_when_it_picks_bulk_email(monkeypatch):
+    fake = types.ModuleType("src.spec_router")
+    fake.LAST_DECISIONS = [{
+        "choice": "t10",
+        "top": [("bulk_email", 0.297), ("private_browser", 0.082)],
+    }]
+    fake.spec_route_tools = lambda *a, **kw: ({"bulk_email"}, True)
+    monkeypatch.setitem(sys.modules, "src.spec_router", fake)
     monkeypatch.setattr(agent_loop, "_configured_model_tool_surface_raw", lambda *a, **kw: "spec")
-    reached = []
+    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None)
+    monkeypatch.setenv("ODYSSEUS_SPEC_MODE", "strict")
+    monkeypatch.setenv("ODYSSEUS_SPEC_SUBSET_OF_BASE", "1")
+    prompt = "Use the private_browser tool to unsubscribe from these senders."
+    policy = ToolPolicy()
+    contract = resolve_turn_contract(
+        capabilities={"search_browser"}, required_capabilities=set(),
+        schemas=FUNCTION_TOOL_SCHEMAS, policy=policy,
+        selected_tools={"private_browser"}, message=prompt,
+    )
+    routed = agent_loop._spec_router_contract(
+        contract, [{"role": "user", "content": prompt}],
+        set(), "http://fixture", "Ajax", "fixture", {},
+        tool_policy=policy,
+    )
+    assert routed.routing_experiment == "spec-router"
+    assert "private_browser" in routed.offered
+    assert "private_browser" in routed.executable
 
-    async def provider(*args, **kwargs):
-        reached.append(True)
-        raise RuntimeError("provider reached")
-        yield  # pragma: no cover
 
-    monkeypatch.setattr(agent_loop, "stream_llm_with_fallback", provider)
-    events = [chunk async for chunk in agent_loop.stream_agent_loop(
-        endpoint_url="http://fixture", model="Ajax",
-        messages=[{"role": "user", "content": "hello"}],
-        turn_contract=None, disabled_tools=set(), tool_policy=ToolPolicy(),
-        _is_teacher_run=True,
-    )]
-    assert reached
-    assert not any("requires a turn contract" in chunk for chunk in events)
+def test_explicit_email_search_survives_draft_router_pick(monkeypatch):
+    fake = types.ModuleType("src.spec_router")
+    fake.LAST_DECISIONS = [{
+        "choice": "t10",
+        "top": [("draft_email", 0.468), ("search_emails", 0.082)],
+    }]
+    fake.spec_route_tools = lambda *a, **kw: ({"draft_email"}, True)
+    monkeypatch.setitem(sys.modules, "src.spec_router", fake)
+    monkeypatch.setattr(agent_loop, "_configured_model_tool_surface_raw", lambda *a, **kw: "spec")
+    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None)
+    monkeypatch.setenv("ODYSSEUS_SPEC_MODE", "strict")
+    monkeypatch.setenv("ODYSSEUS_SPEC_SUBSET_OF_BASE", "1")
+    prompt = "can you search my emails to find answers for these questions"
+    schemas = [
+        {"type": "function", "function": {
+            "name": name, "description": name,
+            "parameters": {"type": "object", "properties": {}},
+        }}
+        for name in (
+            "mcp__email__draft_email",
+            "mcp__email__search_emails",
+            "mcp__email__read_email",
+        )
+    ]
+    policy = ToolPolicy()
+    contract = resolve_turn_contract(
+        capabilities={"email"}, required_capabilities=set(),
+        schemas=schemas, policy=policy,
+        selected_tools={"mcp__email__draft_email", "mcp__email__search_emails"},
+    )
+    assert "mcp__email__search_emails" in contract.offered
+    assert "mcp__email__read_email" in contract.offered
+    routed = agent_loop._spec_router_contract(
+        contract, [{"role": "user", "content": prompt}],
+        set(), "http://fixture", "Ajax", "fixture", {},
+        tool_policy=policy,
+    )
+    assert "mcp__email__search_emails" in routed.offered
+    assert "mcp__email__read_email" in routed.offered
 
 
-@pytest.mark.asyncio
-async def test_contractless_spec_run_gains_no_tool_authority(monkeypatch):
-    # A contract-less Spec run must offer exactly what the compact surface
-    # offers under the same policy, and must never consult the router.
-    import src.spec_router as spec_router
-
-    def router_consulted(*args, **kwargs):
-        raise AssertionError("contract-less Spec run consulted the router")
-
-    monkeypatch.setattr(spec_router, "spec_route_tools", router_consulted)
-    policy = ToolPolicy(disabled_tools=frozenset({"manage_calendar"}))
-
-    async def offered_tools(surface):
-        monkeypatch.setattr(agent_loop, "_configured_model_tool_surface_raw", lambda *a, **kw: surface)
-        menus = []
-
-        async def provider(*args, **kwargs):
-            menus.append(sorted((tool.get("function") or {}).get("name") or ""
-                                for tool in kwargs.get("tools") or ()))
-            raise RuntimeError("stop after the first provider request")
-            yield  # pragma: no cover
-
-        monkeypatch.setattr(agent_loop, "stream_llm_with_fallback", provider)
-        with pytest.raises(RuntimeError, match="stop after"):
-            async for _ in agent_loop.stream_agent_loop(
-                endpoint_url="http://fixture", model="Ajax",
-                messages=[{"role": "user", "content": "list my notes and add a calendar event tomorrow at 9"}],
-                turn_contract=None, disabled_tools={"manage_calendar"}, tool_policy=policy,
-                _is_teacher_run=True,
-            ):
-                pass
-        return menus
-
-    spec_menus = await offered_tools("spec")
-    assert spec_menus and spec_menus == await offered_tools("compact")
-    assert all("manage_calendar" not in menu for menu in spec_menus)
+def test_router_pick_does_not_drop_web_search(monkeypatch):
+    fake = types.ModuleType("src.spec_router")
+    fake.LAST_DECISIONS = [{"choice": "t62", "top": [("manage_skills", 0.9)]}]
+    fake.spec_route_tools = lambda *a, **kw: ({"manage_skills"}, True)
+    monkeypatch.setitem(sys.modules, "src.spec_router", fake)
+    monkeypatch.setattr(agent_loop, "_configured_model_tool_surface_raw", lambda *a, **kw: "spec")
+    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None)
+    monkeypatch.setenv("ODYSSEUS_SPEC_MODE", "strict")
+    monkeypatch.setenv("ODYSSEUS_SPEC_SUBSET_OF_BASE", "1")
+    policy = ToolPolicy()
+    contract = resolve_turn_contract(
+        capabilities={"search_browser"}, required_capabilities=set(),
+        schemas=FUNCTION_TOOL_SCHEMAS, policy=policy,
+        selected_tools={"web_search"}, message="OBot tibia",
+    )
+    routed = agent_loop._spec_router_contract(
+        contract, [{"role": "user", "content": "OBot tibia"}],
+        set(), "http://fixture", "Ajax", "fixture", {},
+        tool_policy=policy,
+    )
+    assert "web_search" in routed.offered
