@@ -805,6 +805,10 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
 
     # -- Testing, capture and development tooling ---------------------------
+    "ODYSSEUS_TEST_PG_URL": (
+        "Testing, capture and development tooling", INTERNAL,
+        "PostgreSQL connection URL for running concurrent database tests against a live PostgreSQL instance.",
+    ),
     "ODYSSEUS_SKIP_RUN_HINT": (
         "Testing, capture and development tooling", INTERNAL,
         "Any non-empty value suppresses the `start the server with` hint at the end "
@@ -920,6 +924,10 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     "ODYSSEUS_TINY_MODEL_PATH": (
         "Testing, capture and development tooling", INTERNAL,
         "Path to a local compact model GGUF file used in Cookbook serve lifecycle audit flows.",
+    ),
+    "ODYSSEUS_VALIDATION_DIR": (
+        "Testing, capture and development tooling", INTERNAL,
+        "Directory where real application Playwright validation artifacts and reports are written.",
     ),
 
     # -- Build and release metadata ----------------------------------------

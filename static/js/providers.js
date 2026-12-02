@@ -129,6 +129,7 @@ const _ENDPOINT_LABELS = [
   [/(^|\.)nvidia\.com$/i, "NVIDIA"],
   [/(^|\.)x\.ai$/i, "xAI"],
   [/(^|\.)typesafe\.ai$/i, "TypeSafe"],
+  [/(^|\.)conifer\.build$/i, "Conifer"],
 ];
 
 /**
