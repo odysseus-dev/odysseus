@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1283-sidebartagshort1';
+const CACHE_NAME = 'odysseus-v1292-notesold1';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -56,13 +56,13 @@ const PRECACHE = [
   '/static/css/12-gallery.css?v=20261104searchcardui1',
   '/static/css/13-image-editor.css?v=20261130fillswatch1',
   '/static/css/14-email.css?v=20261202sidebartagshort1',
-  '/static/css/15-notes.css?v=20261124notesmobiledit1',
+  '/static/css/15-notes.css?v=20261202notesold1',
   '/static/css/16-calendar.css?v=20261104searchcardui1',
   '/static/css/17-research.css?v=20261104searchcardui1',
   '/static/css/documents-gallery-editor.css?v=20261104searchcardui1',
-  '/static/css/email-calendar-notes-tasks.css?v=20261104searchcardui1',
+  '/static/css/email-calendar-notes-tasks.css?v=20261202notesold1',
   '/static/css/cookbook-research-memory-settings.css?v=20261104searchcardui1',
-  '/static/app.js?v=20261130wsdefault1',
+  '/static/app.js?v=20261202notesold1',
   '/static/js/storage.js',
   '/static/js/appConfig.js',
   '/static/js/authStatus.js',
@@ -169,7 +169,7 @@ const PRECACHE = [
   '/static/js/theme.js?v=20261119appicon1',
   '/static/js/bgEffectClock.js',
   '/static/js/censor.js',
-  '/static/js/settings.js?v=20261128adblock1',
+  '/static/js/settings.js?v=20261202settingsgallery3',
   // Static import graph of settings.js. A module graph fails to load if any
   // member is absent, so offline Settings needs every module listed here, at
   // the exact URL the importing module requests.
@@ -200,7 +200,7 @@ const PRECACHE = [
   '/static/js/settings/integrations/forms/mcp.js',
   '/static/js/settings/integrations/forms/vault.js',
   '/static/js/settings/integrations/legacy.js',
-  '/static/js/settings/integrations/unified.js',
+  '/static/js/settings/integrations/unified.js?v=20261202intggallery1',
   '/static/js/settings/lifecycle.js',
   '/static/js/settings/modelDefaultCards.js',
   '/static/js/settings/modelSelects.js',
@@ -221,7 +221,7 @@ const PRECACHE = [
   '/static/js/settings/visionModel.js',
   '/static/js/settings/writingStyle.js',
   '/static/js/foregroundFallbackSettings.js',
-  '/static/js/admin.js?v=20261119customapi1',
+  '/static/js/admin.js?v=20261202settingsgallery3',
   '/static/js/chatgptSubscriptionUsage.js',
   '/static/js/init.js?v=20260829chatstyle12',
   '/static/js/slashCommands.js?v=20261130wsdefault1',
@@ -240,7 +240,7 @@ const PRECACHE = [
   '/static/js/emailLibrary/state.js',
   // emailInbox.js has always imported this one; it was never precached.
   '/static/js/emailLibrary/replyRecipients.js',
-  '/static/js/notes.js?v=20261124notesmobiledit1',
+  '/static/js/notes.js?v=20261202notesold1',
   '/static/js/features/notes/domain/recurrence.js',
   // Exact legacy URLs still reached by the Notes graph.
   '/static/js/toolWindowZOrder.js',

@@ -53,7 +53,7 @@ def test_private_browser_empty_state_has_no_password_manager_copy():
 def test_private_browser_toolbar_has_settings_shortcut():
     assert 'class="lb-icon lb-settings"' in SCRIPT
     assert "open || mod.default?.open" in SCRIPT
-    assert "settings.js?v=20261128adblock1" in SCRIPT
+    assert "settings.js?v=20261202settingsgallery3" in SCRIPT
 
 
 def test_tab_close_hover_is_compact():

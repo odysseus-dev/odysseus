@@ -2,7 +2,7 @@
 // Admin-only: users, endpoints, MCP, RAG, embeddings, tokens, webhooks, features
 
 import uiModule from './ui.js?v=20261121spacefix1';
-import settingsModule from './settings.js?v=20261128adblock1';
+import settingsModule from './settings.js?v=20261202settingsgallery3';
 import { providerLogo, providerLogoFromUrl } from './providers.js';
 import { sortModelObjects } from './modelSort.js';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
@@ -13,7 +13,7 @@ import {
   renderUsageCardHtml as renderChatgptUsageCardHtml,
 } from './chatgptSubscriptionUsage.js';
 import { getSettings, getTools, invalidateSettings, invalidateTools } from './appConfig.js';
-import { initModelCustomization } from './settings/modelCustomization.js';
+import { initModelCustomization, openModelCustomization } from './settings/modelCustomization.js';
 import { withClipboardTextarea } from './shared/platform/clipboard.js';
 
 let initialized = false;
@@ -1748,6 +1748,14 @@ async function loadEndpoints() {
             });
             panel.querySelectorAll('input[type=checkbox]').forEach(cb => {
               cb.addEventListener('change', () => _saveEpModelState(epId, panel));
+            });
+            panel.querySelectorAll('[data-ep-model-row]').forEach(row => {
+              row.style.cursor = 'pointer';
+              row.addEventListener('click', (e) => {
+                if (e.target.closest('input, select, button, a')) return;
+                e.preventDefault();
+                openModelCustomization(epId, row.dataset.modelId);
+              });
             });
             panel.querySelectorAll('.adm-model-tool-mode').forEach(sel => {
               sel.addEventListener('change', () => {

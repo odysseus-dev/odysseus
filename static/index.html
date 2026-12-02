@@ -266,7 +266,7 @@
   <link rel="stylesheet" href="/static/css/12-gallery.css?v=20261104searchcardui1">
   <link rel="stylesheet" href="/static/css/13-image-editor.css?v=20261130fillswatch1">
   <link rel="stylesheet" href="/static/css/14-email.css?v=20261202sidebartagshort1">
-  <link rel="stylesheet" href="/static/css/15-notes.css?v=20261124notesmobiledit1">
+  <link rel="stylesheet" href="/static/css/15-notes.css?v=20261202notesold1">
   <link rel="stylesheet" href="/static/css/16-calendar.css?v=20261104searchcardui1">
   <link rel="stylesheet" href="/static/css/17-research.css?v=20261104searchcardui1">
   <link rel="stylesheet" href="/static/css/18-whatsapp.css?v=20261128lbcontrols1">
@@ -275,9 +275,9 @@
        these files in this order, so they must stay in this order here and in the
        PRECACHE list in sw.js. None of them is lazy-loaded. -->
   <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20261104searchcardui1">
-  <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261202notesold1">
   <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20261104searchcardui1">
-  <link rel="modulepreload" href="/static/app.js?v=20261130wsdefault1">
+  <link rel="modulepreload" href="/static/app.js?v=20261202notesold1">
 <link rel="modulepreload" href="/static/js/chat.js?v=20261130pbopenurl1">
   <link rel="modulepreload" href="/static/js/ui.js?v=20261121spacefix1">
   <link rel="modulepreload" href="/static/js/sessions.js">
@@ -2685,7 +2685,7 @@
               <div id="adm-epList-api"><div class="admin-empty">No API endpoints yet.</div></div>
             </div>
           </div>
-          <div data-settings-section="per-model-settings" class="admin-card adm-mc-card admin-only" id="adm-modelCustomCard" style="margin-top:12px;">
+          <div data-settings-section="per-model-settings" class="admin-card adm-mc-card admin-only" id="adm-modelCustomCard" hidden style="margin-top:12px;display:none;">
             <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>Per-Model Settings</h2>
             <div class="admin-toggle-sub" style="margin-bottom:8px">Generation defaults for one model on one endpoint. Leave a field blank to keep the provider default. The context window is the budget Odysseus plans with; on non-Ollama servers it does not change the loaded window.</div>
             <div class="settings-col">
@@ -3023,12 +3023,12 @@
 <script type="module" src="/static/js/search-chat.js"></script>
 <script type="module" src="/static/js/theme.js?v=20261119appicon1"></script>
 <script type="module" src="/static/js/censor.js"></script>
-<script type="module" src="/static/js/settings.js?v=20261128adblock1"></script>
+<script type="module" src="/static/js/settings.js?v=20261202settingsgallery3"></script>
 <script type="module" src="/static/js/assistant.js?v=20260912firefoxjscleanup1"></script>
 <script type="module" src="/static/js/liveBrowser.js?v=20261130lbstatusanim1"></script>
-<script type="module" src="/static/app.js?v=20261130wsdefault1"></script>  <!-- app.js must be LAST -->
+<script type="module" src="/static/app.js?v=20261202notesold1"></script>  <!-- app.js must be LAST -->
   <script type="module" src="/static/js/init.js?v=20260829chatstyle12"></script>
 <script type="module" src="/static/js/a11y.js"></script>
-<script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261105ttsscroll1').catch(()=>{});}</script>
+<script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261202notesold1').catch(()=>{});}</script>
 </body>
 </html>

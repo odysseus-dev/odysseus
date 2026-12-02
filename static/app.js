@@ -36,9 +36,9 @@ import galleryModule from './js/gallery.js?v=20261123gallerymobile2';
 import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20260829chatstyle12';
 import tasksModule from './js/tasks.js?v=20261128tasksgallery15';
 import calendarModule from './js/calendar.js?v=20260914emailsource11';
-import notesModule from './js/notes.js?v=20261124notesmobiledit1';
-import adminModule from './js/admin.js?v=20261119customapi1';
-import settingsModule from './js/settings.js?v=20261128adblock1';
+import notesModule from './js/notes.js?v=20261202notesold1';
+import adminModule from './js/admin.js?v=20261202settingsgallery3';
+import settingsModule from './js/settings.js?v=20261202settingsgallery3';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import './js/modalManager.js';
 import './js/whatsapp.js?v=20261128lbcontrols1';
