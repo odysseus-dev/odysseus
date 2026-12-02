@@ -9,6 +9,9 @@ import * as Modals from './modalManager.js';
 import spinnerModule from './spinner.js';
 import { registerMenuDismiss, dismissTopEscapeLayer, dismissOrRemove } from './escMenuStack.js';
 import { nextToolWindowZ, topToolWindowZ, topPortalZ } from './toolWindowZOrder.js';
+import { escapeHtmlString } from './shared/domain/html.js';
+import { withClipboardTextarea } from './shared/platform/clipboard.js';
+import { debounceTrailing } from './shared/platform/debounce.js';
 
 let toastEl = null;
 let autoScrollEnabled = true;
@@ -165,13 +168,6 @@ function _windowAtPointer() {
   });
 }
 
-function _containsPointer(el) {
-  if (!el || _lastPointerClientX == null || _lastPointerClientY == null) return false;
-  const r = el.getBoundingClientRect();
-  return _lastPointerClientX >= r.left && _lastPointerClientX <= r.right
-    && _lastPointerClientY >= r.top && _lastPointerClientY <= r.bottom;
-}
-
 function _closeHoveredWindow() {
   let win = _windowAtPointer();
   if (!win) {
@@ -278,6 +274,9 @@ function _initHoverCardSpaceToggle() {
     }
     const id = _spaceWindowId(hoveredToggleWindow);
     if (!id) return;
+    // A window that is read or edited in place (a note) counts as in use
+    // while it is open, even when nothing in it has focus.
+    if (hoveredToggleWindow.closest?.('[data-space-minimize="off"]')) return;
     if (_spaceIsBlocked(e, hoveredToggleWindow)) return;
     e.preventDefault();
     Modals.minimize(id);
@@ -295,13 +294,10 @@ export async function copyToClipboard(text) {
     showToast('Copied');
   }
   catch {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
+    withClipboardTextarea(text, 'position:fixed;left:-9999px;top:-9999px;opacity:0', field => {
+      field.select();
+      document.execCommand('copy');
+    });
     showToast('Copied');
   }
 }
@@ -385,10 +381,14 @@ export function showToast(msg, durationOrOpts) {
   toastEl.classList.remove('toast-ai-reply-progress', 'toast-ai-reply-result', 'toast-sending', 'toast-message-sent', 'toast-transform-hint');
 
   let duration = 1200, actionLabel = null, onAction = null, actionHint = null, actionIcon = null, leadingIcon = null, toastClass = null, aiReplyProgress = false, aiReplyResult = false;
+  let secondaryLabel = null, onSecondaryAction = null;
   if (typeof durationOrOpts === 'object' && durationOrOpts) {
     duration = durationOrOpts.duration || 5000;
     actionLabel = durationOrOpts.action;
     onAction = durationOrOpts.onAction;
+    // An optional second, plain-text action before the main one.
+    secondaryLabel = durationOrOpts.secondaryAction || null;
+    onSecondaryAction = durationOrOpts.onSecondaryAction || null;
     actionHint = durationOrOpts.actionHint || null;
     actionIcon = durationOrOpts.actionIcon || null;
     leadingIcon = durationOrOpts.leadingIcon || null;
@@ -430,6 +430,24 @@ export function showToast(msg, durationOrOpts) {
   const actionGroup = document.createElement('span');
   actionGroup.className = 'toast-actions';
 
+  if (secondaryLabel && onSecondaryAction) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action-btn';
+    const label = document.createElement('span');
+    label.textContent = secondaryLabel;
+    btn.appendChild(label);
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      toastEl.classList.remove('show');
+      toastEl.style.pointerEvents = '';
+      onSecondaryAction();
+    });
+    actionGroup.appendChild(btn);
+    toastEl.style.pointerEvents = 'auto';
+  }
+
   if (actionLabel && onAction) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -462,7 +480,7 @@ export function showToast(msg, durationOrOpts) {
     });
     actionGroup.appendChild(btn);
     toastEl.style.pointerEvents = 'auto';
-  } else {
+  } else if (!(secondaryLabel && onSecondaryAction)) {
     toastEl.style.pointerEvents = '';
   }
 
@@ -718,15 +736,7 @@ export function autoResize(textarea) {
  * Debounce function for performance
  */
 export function debounce(func, wait) {
-  let timeout;
-  return function(...args) {
-    const later = () => {
-      timeout = null;
-      func.apply(this, args);
-    };
-    clearTimeout(timeout);
-    timeout = setTimeout(later, wait);
-  };
+  return debounceTrailing(func, wait);
 }
 
 /**
@@ -776,14 +786,16 @@ export function styledConfirm(message, { confirmText = 'Confirm', cancelText = '
 
     if (titleEl) titleEl.textContent = title || 'Confirm';
     msgEl.textContent = message;
+    // Labels sit in spans so CSS can nudge the text without moving the button.
+    const btnLabel = (text) => Object.assign(document.createElement('span'), { className: 'styled-confirm-btn-label', textContent: text });
     // Use the affirmative label consistently for generic confirmations.
-    okBtn.textContent = confirmText === 'OK' ? 'Yes' : confirmText;
+    okBtn.replaceChildren(btnLabel(confirmText === 'OK' ? 'Yes' : confirmText));
     cancelBtn.textContent = '';
     const cancelLabel = document.createElement('span');
     cancelLabel.className = 'styled-confirm-cancel-label';
     cancelLabel.textContent = cancelText;
     cancelBtn.appendChild(cancelLabel);
-    altBtn.textContent = alternateText || '';
+    altBtn.replaceChildren(btnLabel(alternateText || ''));
     okBtn.className = danger ? 'confirm-btn confirm-btn-danger' : 'confirm-btn confirm-btn-primary';
     cancelBtn.className = 'confirm-btn confirm-btn-secondary';
     altBtn.className = 'confirm-btn confirm-btn-secondary';
@@ -949,15 +961,9 @@ export function styledPrompt(message, {
   });
 }
 
-// Lookup table for esc(); hoisted out of the replace callback so it is
-// allocated once rather than per matched character.
-const _ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-/**
- * HTML-escape a string to prevent XSS.
- * Canonical implementation — other modules should use uiModule.esc() instead of local copies.
- */
+/** HTML-escape a string for legacy UI consumers. */
 export function esc(s) {
-  return (s || '').replace(/[&<>"']/g, (m) => _ESC_MAP[m]);
+  return escapeHtmlString(s || '');
 }
 
 // ── Mobile: suppress synthetic click/mousedown on backdrop ──
@@ -1350,6 +1356,9 @@ if ('ontouchstart' in window || window.innerWidth <= 768) {
     const isText = tag === 'INPUT' || tag === 'TEXTAREA' ||
                    (tag === 'DIV' && el.isContentEditable);
     if (!isText) return;
+    // A window that keeps its own fields in view while the keyboard is up
+    // opts out: centring a tall editor, or a title near the top, pans the page.
+    if (el.closest('[data-keyboard-scroll="off"]')) return;
     // Inputs of type button/checkbox/radio/range/etc. don't summon a keyboard
     if (tag === 'INPUT') {
       const t = (el.type || 'text').toLowerCase();
@@ -1384,6 +1393,13 @@ if ('ontouchstart' in window || window.innerWidth <= 768) {
 // Priority: expanded library card → open chat thinking block → topmost modal.
 // Runs capture-phase + stopImmediatePropagation so per-modal ESC listeners
 // never also fire (which would otherwise close several modals at once).
+// True while the Gallery image editor DOM is built. The editor puts the
+// `gallery-editor` class on its container and leaves it there after closing,
+// so only its body element tells a mounted editor from the Edit tab landing.
+function _galleryEditorMounted() {
+  return !!document.querySelector('#gallery-editor-container > .ge-editor-body');
+}
+
 if (!window._odyEscExpandGuard) {
   window._odyEscExpandGuard = true;
 
@@ -1529,7 +1545,7 @@ if (!window._odyEscExpandGuard) {
       galleryModal &&
       !galleryModal.classList.contains('hidden') &&
       getComputedStyle(galleryEditor).display !== 'none' &&
-      galleryEditor.querySelector('.gallery-editor')
+      _galleryEditorMounted()
     );
     if (galleryEditing) {
       e.preventDefault();

@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONTROLS = ROOT / "static/js/editor/build/controls.js"
 RIGHT_PANEL = ROOT / "static/js/editor/build/right-panel.js"
-GALLERY = ROOT / "static/js/galleryEditor.js"
+WIRE_TOOLBAR = ROOT / "static/js/editor/wire-toolbar.js"
 WIRE = ROOT / "static/js/editor/wire-selection-controls.js"
 STATE = ROOT / "static/js/editor/state.js"
 
@@ -23,9 +23,9 @@ def test_bucket_options_section_exists_with_tolerance_range():
 
 
 def test_bucket_section_toggles_for_the_bucket_tool():
-    src = GALLERY.read_text(encoding="utf-8")
-    assert "document.getElementById('ge-bucket-section')" in src
-    assert "bucketSection.style.display = toolId === 'bucket' ? '' : 'none';" in src
+    wire_toolbar = WIRE_TOOLBAR.read_text(encoding="utf-8")
+    assert "document.getElementById('ge-bucket-section')" in wire_toolbar
+    assert "bucketSection.style.display = toolId === 'bucket' ? '' : 'none';" in wire_toolbar
 
 
 def test_bucket_tolerance_is_wired_to_state():

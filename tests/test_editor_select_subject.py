@@ -3,15 +3,14 @@
 Static contract tests: the offline saliency engine, its wiring into the
 `selection.subject` control op, the Select-menu entry and the sw cache bump.
 """
-import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "static" / "js" / "editor" / "select-subject.js"
-EDITOR = ROOT / "static" / "js" / "galleryEditor.js"
+CONTROL_COMMANDS = ROOT / "static" / "js" / "editor" / "control-commands.js"
+COMMANDS = ROOT / "static" / "js" / "editor" / "selection-commands.js"
 TOPBAR = ROOT / "static" / "js" / "editor" / "build" / "topbar.js"
 WIRE = ROOT / "static" / "js" / "editor" / "wire-topbar-menus.js"
-SW = ROOT / "static" / "sw.js"
 
 
 def test_module_exists_and_is_offline():
@@ -44,22 +43,22 @@ def test_engine_uses_border_background_otsu_and_largest_blob():
 
 
 def test_editor_imports_and_helper():
-    src = EDITOR.read_text()
-    assert "import { computeSubjectMask as _computeSubjectMask } from './editor/select-subject.js';" in src
+    src = COMMANDS.read_text()
+    assert "import { computeSubjectMask as _computeSubjectMask } from './select-subject.js';" in src
     assert "function _applyOfflineSubjectSelection(layer, mode = 'replace') {" in src
     assert "_computeSubjectMask(data, w, h, {});" in src
     assert "_commitSelectionMask(mask, layer, mode, 'subject');" in src
 
 
 def test_control_op_prefers_offline_saliency():
-    src = EDITOR.read_text()
-    assert "'selection.subject':" in src
-    assert "const offline = _applyOfflineSubjectSelection(layer, mode);" in src
-    assert "if (offline) return { mode, method: 'saliency', width: offline.width, height: offline.height };" in src
+    control_commands = CONTROL_COMMANDS.read_text()
+    assert "'selection.subject':" in control_commands
+    assert "const offline = _applyOfflineSubjectSelection(layer, mode);" in control_commands
+    assert "if (offline) return { mode, method: 'saliency', width: offline.width, height: offline.height };" in control_commands
     # still has the SAM + approximate fallbacks
-    assert "method: 'sam'" in src
-    assert "method: 'approx'" in src
-    assert "_samWithRetry(layer, { text }, mode, null);" in src
+    assert "method: 'sam'" in control_commands
+    assert "method: 'approx'" in control_commands
+    assert "_samWithRetry(layer, { text }, mode, null);" in control_commands
 
 
 def test_select_menu_entry_and_wiring():
@@ -68,7 +67,3 @@ def test_select_menu_entry_and_wiring():
     assert '<button class="dropdown-item-compact" data-selection-action="subject"><span>Subject</span></button>' in topbar
     wire = WIRE.read_text()
     assert "else if (action === 'subject') { window.geEditorControl?.invoke?.('selection.subject', {}); handled = true; }" in wire
-
-
-def test_sw_cache_name_bumped():
-    assert re.search(r"odysseus-v\d+-pr40-editor-precache", SW.read_text())

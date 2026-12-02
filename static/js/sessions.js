@@ -1,6 +1,8 @@
 // Session Management Functions
 // This module handles all session-related operations
 
+import { formatArchiveAge } from './shared/domain/relativeTime.js';
+import { withClipboardTextarea } from './shared/platform/clipboard.js';
 import Storage from './storage.js';
 import uiModule, { autoResize, styledPrompt } from './ui.js?v=20260916largetoolscroll1';
 import chatRenderer from './chatRenderer.js?v=20260914metricssummary1';
@@ -353,36 +355,38 @@ function _installHistoryPager(id, pageInfo, modelName) {
     handler: null,
   };
 
-  const loadOlder = async () => {
-    if (!_historyPager || _historyPager.loading || _historyPager.done) return;
-    if (_historyPager.sessionId !== currentSessionId) return;
-    if (box.scrollTop > 90) return;
+  const loadOlder = async (force = false) => {
+    const pager = _historyPager;
+    if (!pager || pager.loading || pager.done) return;
+    if (pager.sessionId !== currentSessionId) return;
+    if (!force && box.scrollTop > 90) return;
 
-    const nextOffset = Math.max(0, _historyPager.offset - _historyPager.limit);
-    const nextLimit = _historyPager.offset - nextOffset;
+    const nextOffset = Math.max(0, pager.offset - pager.limit);
+    const nextLimit = pager.offset - nextOffset;
     if (nextLimit <= 0) {
-      _historyPager.done = true;
+      pager.done = true;
       return;
     }
 
-    _historyPager.loading = true;
+    pager.loading = true;
     const anchor = box.querySelector('.msg, .agent-thread, .gallery-bubble');
     const beforeHeight = box.scrollHeight;
     try {
-      const res = await fetch(_historyUrl(_historyPager.sessionId, { limit: nextLimit, offset: nextOffset }));
+      const res = await fetch(_historyUrl(pager.sessionId, { limit: nextLimit, offset: nextOffset }));
+      if (!res.ok) throw new Error(`Chat history request failed (HTTP ${res.status})`);
       const data = await res.json();
-      if (!_historyPager || _historyPager.sessionId !== currentSessionId) return;
+      if (_historyPager !== pager || pager.sessionId !== currentSessionId) return;
       const newEls = [];
       for (const msg of data.history || []) {
         if (msg.role !== 'user' && msg.role !== 'assistant') continue;
-        const els = _renderHistoryMessage(msg, _historyPager.modelName);
+        const els = _renderHistoryMessage(msg, pager.modelName);
         if (Array.isArray(els)) newEls.push(...els);
       }
       for (const el of newEls) {
         box.insertBefore(el, anchor || box.firstChild);
       }
-      _historyPager.offset = Number(data.offset || nextOffset);
-      _historyPager.done = !data.has_more_before;
+      pager.offset = Number(data.offset || nextOffset);
+      pager.done = !data.has_more_before;
       if (window.hljs) {
         newEls.forEach(el => el.querySelectorAll('pre code:not(.hljs)').forEach(block => window.hljs.highlightElement(block)));
       }
@@ -391,14 +395,40 @@ function _installHistoryPager(id, pageInfo, modelName) {
     } catch (e) {
       console.warn('Failed to load older chat history:', e);
     } finally {
-      if (_historyPager) _historyPager.loading = false;
+      pager.loading = false;
     }
   };
 
+  _historyPager.loadOlder = loadOlder;
   _historyPager.handler = () => {
-    if (box.scrollTop <= 90) loadOlder();
+    if (box.scrollTop <= 90 && _historyPager && !_historyPager.loading) {
+      _historyPager.pending = loadOlder();
+    }
   };
   box.addEventListener('scroll', _historyPager.handler, { passive: true });
+}
+
+export async function prepareHistoryForPrint() {
+  const pager = _historyPager;
+  if (!pager) return;
+  const ensureCurrentChat = () => {
+    if (_historyPager !== pager || currentSessionId !== pager.sessionId) {
+      throw new Error('Chat changed while preparing the PDF. Export again from the intended chat.');
+    }
+  };
+  while (!pager.done) {
+    await pager.pending;
+    ensureCurrentChat();
+    if (pager.done) break;
+    const previousOffset = pager.offset;
+    pager.pending = pager.loadOlder(true);
+    await pager.pending;
+    ensureCurrentChat();
+    if (!pager.done && pager.offset >= previousOffset) {
+      throw new Error('Could not load the complete chat for PDF export. Please try again.');
+    }
+  }
+  ensureCurrentChat();
 }
 
 function _getIncognitoIds() {
@@ -441,6 +471,28 @@ function _persistCompletedSessions() {
 // Session list keyboard navigation state
 let _sessionListFocused = false;
 
+// An open note window owns the `#note-<id>` hash (features/notes/ui/windowRoute.js).
+// The chat under it goes in that entry's history.state, under the same key as
+// there: a reload keeps it and comes back to that chat, a new tab has none.
+const NOTE_ENTRY_CHAT_KEY = 'odysseusChatId';
+const _NOTE_HASH_RE = /^#note-/;
+
+/** Show chat `id` in the URL (null: no chat), without touching an open note's hash. */
+function _writeChatHash(id, emptyUrl = window.location.pathname) {
+  if (_NOTE_HASH_RE.test(window.location.hash)) {
+    history.replaceState({ ...(history.state || {}), [NOTE_ENTRY_CHAT_KEY]: id || null }, '', window.location.href);
+    return;
+  }
+  history.replaceState(null, '', id ? '#' + id : emptyUrl);
+}
+
+/** The chat a `#note-<id>` entry was over, when this tab put it there before a reload. */
+function _noteEntryChatId() {
+  if (!_NOTE_HASH_RE.test(window.location.hash)) return '';
+  const id = history.state?.[NOTE_ENTRY_CHAT_KEY];
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : '';
+}
+
 /** Clear current session from UI (after delete/archive). */
 function _deselectCurrentSession(sid) {
   if (currentSessionId !== sid) return;
@@ -451,7 +503,7 @@ function _deselectCurrentSession(sid) {
   uiModule.el('chat-history').innerHTML = '';
   uiModule.el('current-meta').textContent = 'Odysseus Chat';
   Storage.remove('lastSessionId');
-  history.replaceState(null, '', window.location.pathname);
+  _writeChatHash(null);
   if (window.chatModule && window.chatModule.showWelcomeScreen) {
     window.chatModule.showWelcomeScreen();
   }
@@ -1038,13 +1090,10 @@ function createSessionItem(s) {
         await navigator.clipboard.writeText(text);
       } catch (_clipErr) {
         // Fallback for non-secure contexts
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.cssText = 'position:fixed;left:-9999px';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
+        withClipboardTextarea(text, 'position:fixed;left:-9999px', field => {
+          field.select();
+          document.execCommand('copy');
+        });
       }
       uiModule.showToast('Chat copied to clipboard');
     } catch (e) {
@@ -2012,6 +2061,8 @@ export async function loadSessions() {
     }
     sessions = _normalizeSessionsList(fetched);
     renderSessionList();
+    // The Notes context strip reads each chat's note from this list.
+    window.dispatchEvent(new CustomEvent('odysseus:sessions-loaded'));
 
     const sessionsSection = uiModule.el('sessions-section');
     const visibleSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s));
@@ -2030,7 +2081,8 @@ export async function loadSessions() {
     const _realSessions = activeSessions.filter(s => !_isTransient(s));
     let hashId = window.location.hash.replace('#', '');
     if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) {
-      hashId = '';
+      // A reload with a note open: the chat it was open over, not a fresh root load.
+      hashId = _noteEntryChatId();
     }
     const _isFirstLoad = !sessionStorage.getItem('ody-session-active');
     const _freshRootLoad = !_rootFreshChatApplied && !hashId && !currentSessionId && !_pendingChat;
@@ -2185,9 +2237,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     if (!_isTransientChat) {
       Storage.set('lastSessionId', id);
       // Update URL hash without triggering hashchange handler
-      if (window.location.hash !== '#' + id) {
-        history.replaceState(null, '', '#' + id);
-      }
+      if (window.location.hash !== '#' + id) _writeChatHash(id);
     }
     _forceExitIncognitoUi();
     // Restore character preset for persistent chats
@@ -2559,7 +2609,7 @@ export function createDirectChat(url, modelId, endpointId, opts = {}) {
   }));
   try { window.__odysseusLastSelectedSessionId = ''; } catch (_) {}
   Storage.remove('lastSessionId');
-  history.replaceState(null, '', window.location.pathname);
+  _writeChatHash(null);
   document.querySelectorAll('.list-item.active-session, .session-item.active').forEach(el => {
     el.classList.remove('active-session', 'active');
   });
@@ -2672,7 +2722,7 @@ export async function materializePendingSession() {
     }));
     if (!isIncognito) {
       Storage.set('lastSessionId', payload.id);
-      history.replaceState(null, '', '#' + payload.id);
+      _writeChatHash(payload.id);
     }
 
     // Reload the sidebar in the background. Awaiting this used to block the first
@@ -2748,7 +2798,7 @@ export function setCurrentSessionId(id) {
   if (!id) {
     _suppressNextSessionLoading = true;
     Storage.remove('lastSessionId');
-    history.replaceState(null, '', window.location.pathname);
+    _writeChatHash(null);
     document.querySelectorAll('.list-item.active-session, .session-item.active').forEach(el => {
       el.classList.remove('active-session', 'active');
     });
@@ -3284,15 +3334,7 @@ function _showDropdown(anchorEl, items) {
 const _arc = { data: [], total: 0, search: '', offset: 0, sort: 'recent', model: '', debounce: null, selectMode: false, selected: new Set(), allModelCounts: null };
 
 function _arcRelativeTime(iso) {
-  if (!iso) return '';
-  const diff = Date.now() - new Date(iso).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  const days = Math.floor(hrs / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(iso).toLocaleDateString();
+  return formatArchiveAge(iso, Date.now());
 }
 
 // ── Actions (pure side-effects, no DOM creation) ──
@@ -4061,6 +4103,7 @@ const sessionModule = {
   renderSessionList,
   loadSessions,
   selectSession,
+  prepareHistoryForPrint,
   createDirectChat,
   materializePendingSession,
   preMaterializePendingSession,

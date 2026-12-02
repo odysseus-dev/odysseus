@@ -2,11 +2,11 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+HISTORY = (ROOT / "static/js/editor/history.js").read_text(encoding="utf-8")
 
 
 def test_history_snapshot_captures_document_and_layer_state():
-    snapshot = EDITOR[EDITOR.index("function _snapshotState(options = {})") : EDITOR.index("function _saveState(")]
+    snapshot = HISTORY[HISTORY.index("function _snapshotState(options = {})") : HISTORY.index("function _saveState(")]
 
     assert "activeLayerId: state.activeLayerId" in snapshot
     assert "nextLayerId: state.nextLayerId" in snapshot
@@ -16,7 +16,7 @@ def test_history_snapshot_captures_document_and_layer_state():
 
 
 def test_history_restore_restores_selection_allocator_and_adjustments():
-    restore = EDITOR[EDITOR.index("function _restoreState(") : EDITOR.index("function undo()")]
+    restore = HISTORY[HISTORY.index("function _restoreState(") : HISTORY.index("function undo()")]
 
     assert "layer.adjustments = s.adjustments" in restore
     assert "state.nextLayerId = Number.isFinite(snap.nextLayerId)" in restore
@@ -25,7 +25,7 @@ def test_history_restore_restores_selection_allocator_and_adjustments():
 
 
 def test_undo_and_redo_persist_and_keep_action_labels():
-    history = EDITOR[EDITOR.index("function undo()") : EDITOR.index("// Jump to any state")]
+    history = HISTORY[HISTORY.index("function undo()") : HISTORY.index("// Jump to any state")]
 
     assert history.count("_schedulePersist();") == 2
     assert history.count("cur._label = target._label || 'Edit';") == 2

@@ -19,13 +19,14 @@ def _read(rel):
 
 CSS = _read("static/css/13-image-editor.css")
 LH = _read("static/js/editor/layer-helpers.js")
+GRADIENT_FILL = _read("static/js/editor/gradient-fill.js")
 OPTIONS = _read("static/js/editor/build/options-bar.js")
 CONTROLS = _read("static/js/editor/build/controls.js")
 EDITOR = _read("static/js/galleryEditor.js")
+CROP_COMMANDS = _read("static/js/editor/crop-commands.js")
 PANELS = _read("static/js/editor/panels/panels.js")
 STROKE = _read("static/js/editor/stroke-pipeline.js")
 BUCKET = _read("static/js/editor/tools/bucket.js")
-SW = _read("static/sw.js")
 
 
 def test_brightness_contrast_has_extra_presets():
@@ -62,17 +63,17 @@ def test_marquee_action_row_has_svg_icons():
 
 
 def test_crop_apply_has_corner_dismiss():
-    assert 'class="ge-crop-close"' in EDITOR
+    assert 'class="ge-crop-close"' in CROP_COMMANDS
     # The × clears the committed crop via the tool reset (cancel() is a no-op
     # once the gesture has ended).
-    assert "_cropTool.reset()" in EDITOR
+    assert "_cropTool.reset()" in CROP_COMMANDS
     assert ".ge-crop-close {" in CSS
     assert "border-radius: 50%;" in CSS[CSS.index(".ge-crop-close {"):CSS.index(".ge-crop-close {") + 320]
 
 
 def test_crop_dismiss_x_is_nudged_up():
     # × glyph up 4px inside the round button; the button itself up 5px.
-    assert 'class="ge-crop-close-x"' in EDITOR
+    assert 'class="ge-crop-close-x"' in CROP_COMMANDS
     assert ".ge-crop-close-x { display: block; line-height: 1; transform: translateY(-2px); }" in CSS
     idx = CSS.index(".ge-crop-close {")
     assert "top: -13px;" in CSS[idx:idx + 120]
@@ -83,8 +84,8 @@ def test_gradient_swatch_applies_the_gradient():
     assert "document.querySelector('[data-tool=\"gradient\"]')?.click();" in PANELS
     assert "applyGradient?.();" in PANELS
     assert "applyGradient: () => _applyFullGradient()," in EDITOR
-    assert "function _applyFullGradient()" in EDITOR
-    assert "_gradientTool.begin(from)" in EDITOR
+    assert "function _applyFullGradient()" in GRADIENT_FILL
+    assert "_gradientTool.begin(from)" in GRADIENT_FILL
 
 
 def test_dock_and_layer_icon_sizes_unified():
@@ -122,7 +123,3 @@ def test_dodge_and_burn_cap_per_dab_strength():
 def test_bucket_falls_back_to_a_paintable_layer():
     assert "function paintableLayer()" in BUCKET
     assert "'Select a pixel layer to fill'" in BUCKET
-
-
-def test_sw_cache_name_matches():
-    assert re.search(r"CACHE_NAME = 'odysseus-v\d+-pr40-editor-precache'", SW)

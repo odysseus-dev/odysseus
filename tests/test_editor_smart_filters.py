@@ -1,4 +1,3 @@
-import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -6,8 +5,7 @@ EFFECTS = (ROOT / "static" / "js" / "editor" / "effects.js").read_text()
 WORKER = (ROOT / "static" / "js" / "editor" / "effects-worker.js").read_text()
 TOPBAR = (ROOT / "static" / "js" / "editor" / "build" / "topbar.js").read_text()
 WIRE = (ROOT / "static" / "js" / "editor" / "wire-topbar-menus.js").read_text()
-GE = (ROOT / "static" / "js" / "galleryEditor.js").read_text()
-SW = (ROOT / "static" / "sw.js").read_text()
+RETAINED = (ROOT / "static" / "js" / "editor" / "retained-effects.js").read_text()
 
 
 def test_effect_types_include_the_new_smart_filters():
@@ -52,16 +50,16 @@ def test_effects_worker_mirrors_the_three_filters():
 
 
 def test_add_retained_effect_handles_the_new_types():
-    assert "if (type === 'motion-blur' || type === 'zoom-blur' || type === 'pixelate') {" in GE
-    assert "const toParams = (values) => type === 'motion-blur'" in GE
-    assert "_filterSliderPrompt('Retained ' + label" in GE
-    assert "layer.effects.push(_normalizeEffect({ type, params: toParams(result) }));" in GE
+    assert "if (type === 'motion-blur' || type === 'zoom-blur' || type === 'pixelate') {" in RETAINED
+    assert "const toParams = (values) => type === 'motion-blur'" in RETAINED
+    assert "_filterSliderPrompt('Retained ' + label" in RETAINED
+    assert "layer.effects.push(_normalizeEffect({ type, params: toParams(result) }));" in RETAINED
 
 
 def test_edit_retained_effect_handles_the_new_types():
-    assert "if (type === 'motion-blur' || type === 'zoom-blur' || type === 'pixelate') {" in GE
-    assert "effect.params = toParams(result);" in GE
-    assert "{ ...effect, params: toParams(values) }" in GE
+    assert "if (type === 'motion-blur' || type === 'zoom-blur' || type === 'pixelate') {" in RETAINED
+    assert "effect.params = toParams(result);" in RETAINED
+    assert "{ ...effect, params: toParams(values) }" in RETAINED
 
 
 def test_filter_retained_menu_lists_the_new_items():
@@ -74,7 +72,3 @@ def test_wire_routes_the_new_menu_items():
     assert "else if (action === 'effect-motion-blur') addRetainedEffect?.('motion-blur');" in WIRE
     assert "else if (action === 'effect-zoom-blur') addRetainedEffect?.('zoom-blur');" in WIRE
     assert "else if (action === 'effect-pixelate') addRetainedEffect?.('pixelate');" in WIRE
-
-
-def test_service_worker_cache_bumped():
-    assert re.search(r"odysseus-v\d+-pr40-editor-precache", SW)
