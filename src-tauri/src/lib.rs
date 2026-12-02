@@ -18,6 +18,23 @@ pub static PORT: LazyLock<String> = LazyLock::new(|| {
     env::var("APP_PORT").unwrap_or_else(|_| "7000".to_string())
 });
 
+// Git remote/branch the desktop app is cloned and updated from.
+const GIT_REMOTE: &str = "origin";
+const UPDATE_BRANCH: &str = "tauri";
+// Sentinel paths (built into a platform-correct URL via status_url()) used to
+// signal update actions back from the live web app's page without needing a
+// Tauri IPC/invoke permission for its (non-app) origin. `on_navigation`
+// intercepts and blocks these before they would otherwise navigate to (and
+// replace the page with) the 404 handler.
+const UPDATE_START_SUBPATH: &str = "__odysseus-update/start";
+const UPDATE_RESTART_SUBPATH: &str = "__odysseus-update/restart";
+// Give the freshly-loaded app a moment to finish initializing before
+// overlaying the update prompt on top of it.
+const UPDATE_CHECK_DELAY: Duration = Duration::from_secs(3);
+// Reuses the live app's own `--bg`/`--fg`/`--panel`/`--border`/`--red` CSS
+// variables, so the injected popup matches whatever theme is active.
+const UPDATE_MODAL_JS: &str = include_str!("../assets/update-notice.js");
+
 fn status_url(page: &str) -> Url {
     #[cfg(target_os = "windows")]
     let prefix = "http://odysseus.localhost/";
@@ -97,12 +114,24 @@ pub fn run(is_installed: bool, is_native: bool) {
         })
         .setup(move |app| {
             let app_handle = app.handle().clone();
+            let nav_app_handle = app_handle.clone();
             let window = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
                 .title("Odysseus")
                 .inner_size(1280.0, 800.0)
                 .decorations(true)
                 .transparent(false)
-                .on_navigation(|url| {
+                .on_navigation(move |url| {
+                    let path = url.path().trim_start_matches('/');
+                    if is_internal_url(url) && path == UPDATE_START_SUBPATH {
+                        let handle = nav_app_handle.clone();
+                        thread::spawn(move || perform_update(handle, is_native));
+                        return false;
+                    }
+                    if is_internal_url(url) && path == UPDATE_RESTART_SUBPATH {
+                        let handle = nav_app_handle.clone();
+                        thread::spawn(move || restart_after_update(handle, is_native));
+                        return false;
+                    }
                     if is_internal_url(url) {
                         true
                     } else {
@@ -121,92 +150,7 @@ pub fn run(is_installed: bool, is_native: bool) {
 
             if is_installed {
                 println!("Odysseus is installed. Spinning up background services...");
-
-                std::thread::spawn(move || {
-                    let start_result = if is_native {
-                        native::run_odysseus_native()
-                    } else {
-                        run_odysseus()
-                    };
-
-                    if let Err(error) = start_result {
-                        println!("Could not start Odysseus: {error}");
-                        if let Some(thread_window) =
-                            app_handle.get_webview_window("main")
-                        {
-                            let _ = thread_window.navigate(status_url("error"));
-                        }
-                        return;
-                    }
-
-                    println!("Polling for localhost:{} to serve HTTP 200...", *PORT);
-                    let addr: SocketAddr = format!("127.0.0.1:{}", *PORT).parse().unwrap();
-                    let deadline = Instant::now() + BACKEND_STARTUP_TIMEOUT;
-                    let mut backend_ready = false;
-
-                    while Instant::now() < deadline {
-                        if let Ok(mut stream) =
-                            TcpStream::connect_timeout(&addr, Duration::from_millis(500))
-                        {
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-
-                            let request =
-                                "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-
-                            if stream.write_all(request.as_bytes()).is_ok() {
-                                let mut buffer = [0; 1024];
-
-                                if let Ok(bytes_read) = stream.read(&mut buffer) {
-                                    let response = String::from_utf8_lossy(&buffer[..bytes_read]);
-
-                                    let first_line = response.lines().next().unwrap_or("Empty Response");
-                                    println!("Pinged localhost:{}. Server replied: {}", *PORT, first_line);
-
-                                    if first_line.starts_with("HTTP/1.1 20")
-                                        || first_line.starts_with("HTTP/1.0 20")
-                                        || first_line.starts_with("HTTP/1.1 30")
-                                        || first_line.starts_with("HTTP/1.0 30")
-                                    {
-                                        println!(
-                                            "Server is fully booted and responsive! Navigating to live app..."
-                                        );
-
-                                        if let Some(thread_window) =
-                                            app_handle.get_webview_window("main")
-                                        {
-                                            let _ = thread_window.navigate(
-                                                Url::parse(&format!("http://localhost:{}", *PORT))
-                                                    .unwrap(),
-                                            );
-                                        }
-
-                                        backend_ready = true;
-                                        break;
-                                    }
-                                } else {
-                                    println!("TCP connected, but timed out waiting for the HTTP response.");
-                                }
-                            }
-                        } else {
-                            println!("Waiting for port {} to open...", *PORT);
-                        }
-
-                        thread::sleep(Duration::from_millis(1000));
-                    }
-
-                    if !backend_ready {
-                        println!(
-                            "Odysseus did not become responsive within {:?}.",
-                            BACKEND_STARTUP_TIMEOUT
-                        );
-                        if let Some(thread_window) =
-                            app_handle.get_webview_window("main")
-                        {
-                            let _ = thread_window.navigate(status_url("error"));
-                        }
-                    }
-
-                });
+                std::thread::spawn(move || start_and_monitor_backend(app_handle, is_native));
             } else {
                 println!("Odysseus is not installed. Waiting for user in installer UI...");
             }
@@ -242,6 +186,220 @@ pub fn run(is_installed: bool, is_native: bool) {
                 }
             }
         });
+}
+
+// Starts (or re-starts, after an update) the backend, waits for it to serve
+// HTTP, then navigates the window to the live app and checks for updates.
+fn start_and_monitor_backend(app_handle: tauri::AppHandle, is_native: bool) {
+    let start_result = if is_native {
+        native::run_odysseus_native()
+    } else {
+        run_odysseus()
+    };
+
+    if let Err(error) = start_result {
+        println!("Could not start Odysseus: {error}");
+        if let Some(window) = app_handle.get_webview_window("main") {
+            let _ = window.navigate(status_url("error"));
+        }
+        return;
+    }
+
+    println!("Polling for localhost:{} to serve HTTP 200...", *PORT);
+    let addr: SocketAddr = format!("127.0.0.1:{}", *PORT).parse().unwrap();
+    let deadline = Instant::now() + BACKEND_STARTUP_TIMEOUT;
+    let mut backend_ready = false;
+
+    while Instant::now() < deadline {
+        if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+
+            let request = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+
+            if stream.write_all(request.as_bytes()).is_ok() {
+                let mut buffer = [0; 1024];
+
+                if let Ok(bytes_read) = stream.read(&mut buffer) {
+                    let response = String::from_utf8_lossy(&buffer[..bytes_read]);
+
+                    let first_line = response.lines().next().unwrap_or("Empty Response");
+                    println!("Pinged localhost:{}. Server replied: {}", *PORT, first_line);
+
+                    if first_line.starts_with("HTTP/1.1 20")
+                        || first_line.starts_with("HTTP/1.0 20")
+                        || first_line.starts_with("HTTP/1.1 30")
+                        || first_line.starts_with("HTTP/1.0 30")
+                    {
+                        println!("Server is fully booted and responsive! Navigating to live app...");
+
+                        if let Some(window) = app_handle.get_webview_window("main") {
+                            let _ = window.navigate(
+                                Url::parse(&format!("http://localhost:{}", *PORT)).unwrap(),
+                            );
+                        }
+
+                        backend_ready = true;
+                        break;
+                    }
+                } else {
+                    println!("TCP connected, but timed out waiting for the HTTP response.");
+                }
+            }
+        } else {
+            println!("Waiting for port {} to open...", *PORT);
+        }
+
+        thread::sleep(Duration::from_millis(1000));
+    }
+
+    if !backend_ready {
+        println!(
+            "Odysseus did not become responsive within {:?}.",
+            BACKEND_STARTUP_TIMEOUT
+        );
+        if let Some(window) = app_handle.get_webview_window("main") {
+            let _ = window.navigate(status_url("error"));
+        }
+        return;
+    }
+
+    check_for_update(app_handle);
+}
+
+// Compares the installed commit against the tip of the remote branch and, if
+// there is a newer one, overlays an update prompt on top of the live app.
+fn check_for_update(app_handle: tauri::AppHandle) {
+    let target_dir = get_odysseus_dir();
+
+    let Some(local_commit) = get_repo_commit(&target_dir) else {
+        println!("Could not determine the installed commit; skipping update check.");
+        return;
+    };
+    let Some(remote_commit) = get_remote_commit(&target_dir) else {
+        println!("Could not reach the update server; skipping update check.");
+        return;
+    };
+
+    if local_commit == remote_commit {
+        println!("Odysseus is up to date ({}).", short_commit(&local_commit));
+        return;
+    }
+
+    println!(
+        "Update available: {} -> {}",
+        short_commit(&local_commit),
+        short_commit(&remote_commit)
+    );
+
+    thread::sleep(UPDATE_CHECK_DELAY);
+    eval_update_script(
+        &app_handle,
+        &format!(
+            "window.__odysseusUpdate.showPrompt({});",
+            serde_json::json!(short_commit(&remote_commit))
+        ),
+    );
+}
+
+// Fetches and applies the latest commit, rebuilds/restarts what's needed, and
+// records the new commit in config.json. Triggered by the injected modal's
+// "Update now" button via the UPDATE_START_SUBPATH navigation sentinel.
+fn perform_update(app_handle: tauri::AppHandle, is_native: bool) {
+    let target_dir = get_odysseus_dir();
+    let Some(dir) = target_dir.to_str() else {
+        update_error(
+            &app_handle,
+            "The Odysseus install path contains characters that can't be used here.",
+        );
+        return;
+    };
+
+    update_progress(&app_handle, 10, "Fetching the latest changes…");
+    if let Err(e) = run_system_command("git", &["-C", dir, "fetch", GIT_REMOTE, UPDATE_BRANCH]) {
+        return update_error(&app_handle, &format!("Could not fetch the update: {e}"));
+    }
+
+    update_progress(&app_handle, 35, "Applying the update…");
+    let remote_ref = format!("{GIT_REMOTE}/{UPDATE_BRANCH}");
+    if let Err(e) = run_system_command("git", &["-C", dir, "reset", "--hard", &remote_ref]) {
+        return update_error(&app_handle, &format!("Could not apply the update: {e}"));
+    }
+
+    if is_native {
+        // Linux's native fallback only installs dependencies once (see
+        // native.rs); force a reinstall on next launch in case
+        // requirements.txt changed. Windows/macOS launcher scripts already
+        // re-check their own dependency hash on every start.
+        let _ = std::fs::remove_file(target_dir.join("venv").join(".setup_done"));
+    } else {
+        update_progress(
+            &app_handle,
+            55,
+            "Rebuilding containers (this can take a while)…",
+        );
+        if let Err(e) = build_and_start_containers(&target_dir) {
+            return update_error(&app_handle, &e);
+        }
+    }
+
+    update_progress(&app_handle, 95, "Finishing up…");
+    let commit = get_repo_commit(&target_dir);
+    if let Err(e) = write_install_config(is_native, commit) {
+        return update_error(&app_handle, &e);
+    }
+
+    eval_update_script(&app_handle, "window.__odysseusUpdate.showRestartPrompt();");
+}
+
+// Restarts the backend so the update just applied by perform_update takes
+// effect. Triggered by the "Restart now" button via UPDATE_RESTART_SUBPATH.
+fn restart_after_update(app_handle: tauri::AppHandle, is_native: bool) {
+    if let Some(window) = app_handle.get_webview_window("main") {
+        let _ = window.navigate(status_url("loading"));
+    }
+
+    println!("Restarting Odysseus to apply the update...");
+    if is_native {
+        native::stop_odysseus_native();
+    } else {
+        close_odysseus();
+    }
+
+    start_and_monitor_backend(app_handle, is_native);
+}
+
+fn update_progress(app_handle: &tauri::AppHandle, pct: u8, label: &str) {
+    eval_update_script(
+        app_handle,
+        &format!(
+            "window.__odysseusUpdate.setProgress({pct}, {});",
+            serde_json::json!(label)
+        ),
+    );
+}
+
+fn update_error(app_handle: &tauri::AppHandle, message: &str) {
+    eval_update_script(
+        app_handle,
+        &format!(
+            "window.__odysseusUpdate.showError({});",
+            serde_json::json!(message)
+        ),
+    );
+}
+
+// Re-injects the (idempotent) update modal script, then runs `call` against
+// it. Re-injecting every time is cheap and guards against the DOM it created
+// having been lost to a full page reload between steps.
+fn eval_update_script(app_handle: &tauri::AppHandle, call: &str) {
+    if let Some(window) = app_handle.get_webview_window("main") {
+        let urls = format!(
+            "window.__odysseusUpdateStartUrl = {};\nwindow.__odysseusUpdateRestartUrl = {};",
+            serde_json::json!(status_url(UPDATE_START_SUBPATH).to_string()),
+            serde_json::json!(status_url(UPDATE_RESTART_SUBPATH).to_string()),
+        );
+        let _ = window.eval(format!("{urls}\n{UPDATE_MODAL_JS}\n{call}"));
+    }
 }
 
 pub mod commands {
@@ -320,7 +478,7 @@ pub mod commands {
                     "clone",
                     "https://github.com/bitboody/odysseus.git",
                     "--branch",
-                    "tauri",
+                    UPDATE_BRANCH,
                 ])
                 .arg(&target_dir)
                 .output();
@@ -374,79 +532,14 @@ pub mod commands {
 
         if native {
             println!("Native install: skipping Docker build/up entirely.");
-        } else {
-            // Piped only to explain failures, Windows keeps docker's output as before.
-            #[cfg(target_os = "windows")]
-            let docker_output = Stdio::inherit;
-            #[cfg(not(target_os = "windows"))]
-            let docker_output = Stdio::piped;
-
-            println!("Building Odysseus with optional extras (this will take a while)...");
-            let build_status = Command::new("docker")
-                .current_dir(&target_dir)
-                .args(["compose", "build", "--build-arg", "INSTALL_OPTIONAL=true"])
-                .stdout(docker_output())
-                .stderr(docker_output())
-                .spawn()
-                .and_then(wait_with_logged_output);
-
-            match build_status {
-                Ok((status, _)) if status.success() => println!("Build successful!"),
-                Ok((status, output)) => {
-                    return (
-                        explain_failure(output.lines()).unwrap_or_else(|| {
-                            format!("Docker build failed with status: {}", status)
-                        }),
-                        false,
-                    )
-                }
-                Err(e) => return (format!("Failed to execute docker build: {}", e), false),
-            }
-
-            println!("Starting Odysseus containers...");
-            let up_status = Command::new("docker")
-                .current_dir(&target_dir)
-                .args(["compose", "up", "-d", "--build"])
-                .stdout(docker_output())
-                .stderr(docker_output())
-                .spawn()
-                .and_then(wait_with_logged_output);
-
-            match up_status {
-                Ok((status, _)) if status.success() => {
-                    println!("Docker compose up executed successfully!")
-                }
-                Ok((status, output)) => {
-                    return (
-                        explain_failure(output.lines()).unwrap_or_else(|| {
-                            format!("Docker compose up failed with status: {}", status)
-                        }),
-                        false,
-                    )
-                }
-                Err(e) => return (format!("Failed to execute docker up command: {}", e), false),
-            }
+        } else if let Err(e) = build_and_start_containers(&target_dir) {
+            return (e, false);
         }
 
-        // Write config.json into Documents/Odysseus Desktop/config.json
-        let config_dir = get_config_dir();
-        if let Err(e) = std::fs::create_dir_all(&config_dir) {
-            return (
-                format!("Could not create the installation marker directory: {e}"),
-                false,
-            );
+        let commit = get_repo_commit(&target_dir);
+        if let Err(e) = write_install_config(native, commit) {
+            return (e, false);
         }
-
-        let config_path = config_dir.join("config.json");
-        let config_content = format!("{{\n  \"installed\": true,\n  \"is_native\": {native}\n}}\n");
-
-        if let Err(e) = std::fs::write(&config_path, config_content) {
-            return (
-                format!("Could not create the installation marker: {e}"),
-                false,
-            );
-        }
-        println!("Successfully created config.json at {:?}", config_path);
 
         if native {
             println!("Launching native Odysseus and waiting for it to finish...");
@@ -464,6 +557,75 @@ pub mod commands {
             true,
         )
     }
+}
+
+// Shared by the installer and the updater: builds the (possibly updated)
+// Docker image with optional extras and brings the containers up.
+fn build_and_start_containers(target_dir: &std::path::Path) -> Result<(), String> {
+    // Piped only to explain failures, Windows keeps docker's output as before.
+    #[cfg(target_os = "windows")]
+    let docker_output = Stdio::inherit;
+    #[cfg(not(target_os = "windows"))]
+    let docker_output = Stdio::piped;
+
+    println!("Building Odysseus with optional extras (this will take a while)...");
+    let build_status = Command::new("docker")
+        .current_dir(target_dir)
+        .args(["compose", "build", "--build-arg", "INSTALL_OPTIONAL=true"])
+        .stdout(docker_output())
+        .stderr(docker_output())
+        .spawn()
+        .and_then(wait_with_logged_output);
+
+    match build_status {
+        Ok((status, _)) if status.success() => println!("Build successful!"),
+        Ok((status, output)) => {
+            return Err(explain_failure(output.lines())
+                .unwrap_or_else(|| format!("Docker build failed with status: {status}")));
+        }
+        Err(e) => return Err(format!("Failed to execute docker build: {e}")),
+    }
+
+    println!("Starting Odysseus containers...");
+    let up_status = Command::new("docker")
+        .current_dir(target_dir)
+        .args(["compose", "up", "-d", "--build"])
+        .stdout(docker_output())
+        .stderr(docker_output())
+        .spawn()
+        .and_then(wait_with_logged_output);
+
+    match up_status {
+        Ok((status, _)) if status.success() => {
+            println!("Docker compose up executed successfully!");
+            Ok(())
+        }
+        Ok((status, output)) => Err(explain_failure(output.lines())
+            .unwrap_or_else(|| format!("Docker compose up failed with status: {status}"))),
+        Err(e) => Err(format!("Failed to execute docker up command: {e}")),
+    }
+}
+
+// Shared by the installer and the updater: writes config.json into
+// Documents/Odysseus Desktop/config.json.
+fn write_install_config(native: bool, commit: Option<String>) -> Result<(), String> {
+    let config_dir = get_config_dir();
+    std::fs::create_dir_all(&config_dir)
+        .map_err(|e| format!("Could not create the installation marker directory: {e}"))?;
+
+    let config_path = config_dir.join("config.json");
+    let config_content = serde_json::json!({
+        "installed": true,
+        "is_native": native,
+        "commit": commit,
+    })
+    .to_string();
+
+    std::fs::write(&config_path, config_content)
+        .map_err(|e| format!("Could not create the installation marker: {e}"))?;
+
+    println!("Successfully created config.json at {:?}", config_path);
+    Ok(())
 }
 
 fn ensure_docker_is_running() -> Result<(), String> {
@@ -583,6 +745,28 @@ fn get_config_dir() -> PathBuf {
 
 fn installer_marker(dir: &std::path::Path) -> PathBuf {
     dir.join(".git").join("odysseus-installer")
+}
+
+// Records which commit of the cloned repo the user installed, so we can tell
+// what version they're on (e.g. for support or update checks).
+fn get_repo_commit(repo_dir: &std::path::Path) -> Option<String> {
+    let dir = repo_dir.to_str()?;
+    run_system_command("git", &["-C", dir, "rev-parse", "HEAD"])
+        .ok()
+        .map(|output| output.trim().to_string())
+}
+
+// The tip of the remote branch, without touching the local clone's refs or
+// working tree (used purely to check whether an update is available).
+fn get_remote_commit(repo_dir: &std::path::Path) -> Option<String> {
+    let dir = repo_dir.to_str()?;
+    let output =
+        run_system_command("git", &["-C", dir, "ls-remote", GIT_REMOTE, UPDATE_BRANCH]).ok()?;
+    output.split_whitespace().next().map(str::to_string)
+}
+
+fn short_commit(commit: &str) -> &str {
+    &commit[..commit.len().min(7)]
 }
 
 pub(crate) fn run_system_command(cmd: &str, args: &[&str]) -> Result<String, String> {
