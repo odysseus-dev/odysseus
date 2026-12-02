@@ -275,8 +275,11 @@ function _onEditorSessionEnd(fn) {
   _editorSession?.signal.addEventListener('abort', fn, { once: true });
 }
 
+// _buildEditor() puts the `gallery-editor` class on the container itself and
+// closeEditor() leaves it there, so the class says nothing about whether the
+// editor is mounted. Its body element only exists while it is.
 function _galleryEditMounted() {
-  return !!document.querySelector('#gallery-editor-container .gallery-editor');
+  return !!document.querySelector('#gallery-editor-container > .ge-editor-body');
 }
 
 if (!window.__galleryEditEscHardGuardInstalled) {
@@ -3149,6 +3152,11 @@ export function openEditor(imageUrl, imageId, presetSize, displayName, draftId) 
   state.draftName = displayName || (presetSize ? `New ${presetSize.w}×${presetSize.h}` : 'Untitled');
   state.editorSessionToken += 1;
   state.editorOpen = true;
+  const openSession = state.editorSessionToken;
+  // A load failure for this call must close the shell it mounted, but only
+  // while that shell is still the open one: by the time a slow fetch fails
+  // the user may have closed it and opened something else.
+  const isCurrentOpen = () => state.editorOpen && state.editorSessionToken === openSession;
   state.documentRevision = 0;
   state.persistingRevision = 0;
   state.savedRevision = 0;
@@ -3257,9 +3265,10 @@ export function openEditor(imageUrl, imageId, presetSize, displayName, draftId) 
       .then(d => {
         if (!state.editorOpen) return;
         if (!d) {
+          if (!isCurrentOpen()) return;
           _unmountEditorLoading();
           if (uiModule) uiModule.showToast('Draft not found');
-          closeEditor();
+          _closeEditorAfterLoadFailure();
           return;
         }
         state.draftId = d.id;
@@ -3281,11 +3290,11 @@ export function openEditor(imageUrl, imageId, presetSize, displayName, draftId) 
         });
       })
       .catch(err => {
-        if (!state.editorOpen) return;
+        if (!isCurrentOpen()) return;
         _unmountEditorLoading();
         console.warn('[ge] draft load failed', err);
         if (uiModule) uiModule.showToast(`Failed to load draft: ${err?.message || 'invalid project data'}`, 7000);
-        closeEditor();
+        _closeEditorAfterLoadFailure();
       });
   }
 
@@ -3413,13 +3422,24 @@ export function openEditor(imageUrl, imageId, presetSize, displayName, draftId) 
     _schedulePersist();
   };
   img.onerror = (e) => {
+    if (!isCurrentOpen()) return;
     console.error('[_loadSourceImage] onerror — failed to load', imageUrl, e);
     _removeLoading();
     if (uiModule) uiModule.showToast('Failed to load image');
-    closeEditor();
+    _closeEditorAfterLoadFailure();
   };
   img.src = imageUrl;
   }
+}
+
+// openEditor() mounts the editor shell before it knows whether the draft or
+// image it was given can be loaded. When it cannot, the shell is ours to tear
+// down: the user-facing close guard would refuse (the editor counts as open)
+// and leave an empty editor behind. The setup-cancelled event puts the
+// Gallery's Edit tab landing back, as for a cancelled New canvas.
+function _closeEditorAfterLoadFailure() {
+  closeEditor({ force: true });
+  window.dispatchEvent(new CustomEvent('gallery-editor-setup-cancelled'));
 }
 
 // Update the gallery's Edit tab label to reflect what's currently open.
@@ -3472,13 +3492,16 @@ export function closeEditor(options = {}) {
   // Invalidate asynchronous encoding/network callbacks before tearing down
   // the document, so a late save cannot mutate the next editor session.
   state.editorSessionToken += 1;
-  _setEditTabLabel(null);
   _clearActiveEditorSession();
   _unmountEditorLoading();
   // The maximize control lives in the modal header while the editor is open;
   // drop it on close so the header keeps only the window's own buttons.
   document.querySelectorAll('.ge-header-max-btn').forEach((btn) => btn.remove());
   state.editorOpen = false;
+  // Reset the Edit tab only now: _setEditTabLabel() re-renders the document
+  // tabs, which would write "Edit: <name>" back while the editor still
+  // counted as open.
+  _setEditTabLabel(null);
   // Tear down the gallery multi-document tab strip.
   try {
     const _extraTabs = document.getElementById('gallery-editor-tabs-extra');
