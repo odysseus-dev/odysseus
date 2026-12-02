@@ -1453,6 +1453,18 @@ async def _startup_event():
             "In-process task scheduler disabled (ODYSSEUS_INPROCESS_TASKS=0); "
             "drive task firing externally (e.g. cron)."
         )
+    # The scheduled-email queue ("send later" and task output that couldn't
+    # reach the mail server) is drained by an in-process poller. At import
+    # time there is no event loop, so the poller otherwise only started when
+    # someone opened the inbox, and queued mail sat unsent after a restart.
+    # It starts at most once; with ODYSSEUS_INPROCESS_POLLERS=0 the import-time
+    # call has already logged that an external driver runs the queue.
+    try:
+        from routes.email.email_pollers import _inprocess_pollers_enabled, _start_poller
+        if _inprocess_pollers_enabled():
+            _start_poller()
+    except Exception as e:
+        logger.warning(f"Scheduled email poller not started: {e}")
     # Periodic null-owner sweep — re-runs the legacy-owner assignment hourly
     # so any data created while auth was disabled / localhost-bypassed gets
     # claimed by the admin instead of staying world-visible (M19).
