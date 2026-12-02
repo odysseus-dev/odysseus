@@ -3,6 +3,7 @@ import pathlib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 EDITOR_JS = (REPO / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+QUICK_EDIT = (REPO / "static/js/editor/quick-edit/quick-edit.js").read_text(encoding="utf-8")
 CSS = (REPO / "static/css/13-image-editor.css").read_text(encoding="utf-8")
 
 
@@ -10,8 +11,8 @@ def test_mobile_footer_sits_flush_on_the_sheet():
     # The floating phone footer docks flush to the sheet top (footer bottom ==
     # sheet top, no 6px canvas gap that the overlapping shadows greyed into a
     # fake scrollbar).
-    assert "Math.round(vh - r.top)" in EDITOR_JS
-    assert "Math.round(vh - r.top + 6)" not in EDITOR_JS
+    assert "Math.round(vh - r.top)" in QUICK_EDIT
+    assert "Math.round(vh - r.top + 6)" not in EDITOR_JS + QUICK_EDIT
 
 
 def test_phone_menu_bar_compaction_rules_present():

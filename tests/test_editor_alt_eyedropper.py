@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EYE = (ROOT / "static/js/editor/tools/eyedropper.js").read_text(encoding="utf-8")
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+DRAW_DISPATCH = (ROOT / "static/js/editor/draw-dispatch.js").read_text(encoding="utf-8")
 CSS = (ROOT / "static/css/13-image-editor.css").read_text(encoding="utf-8")
 
 
@@ -20,9 +21,9 @@ def test_alt_eyedropper_tool_list_excludes_clone_and_heal():
 
 
 def test_begin_draw_borrows_the_eyedropper_on_alt():
-    assert "ALT_EYEDROPPER_TOOLS as _altEyedropperTools" in EDITOR
-    assert "if (e.altKey && _altEyedropperTools.has(state.tool)) {" in EDITOR
-    assert "_eyedropperTool.pick(e);" in EDITOR
+    assert "ALT_EYEDROPPER_TOOLS as _altEyedropperTools" in DRAW_DISPATCH
+    assert "if (e.altKey && _altEyedropperTools.has(state.tool)) {" in DRAW_DISPATCH
+    assert "_eyedropperTool.pick(e);" in DRAW_DISPATCH
 
 
 def test_alt_held_switches_the_cursor_and_hides_the_ring():
