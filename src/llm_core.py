@@ -212,7 +212,11 @@ def _stream_timeout(read_timeout) -> httpx.Timeout:
     return httpx.Timeout(connect=LLMConfig.CONNECT_TIMEOUT, read=float(read_timeout), write=30.0, pool=5.0)
 
 
-def _first_token_timeout(url: str, stream_timeout: int) -> float:
+def _first_token_timeout(
+    url: str,
+    stream_timeout: int,
+    endpoint_override: Optional[float] = None,
+) -> float:
     """Return a bounded first-event budget for local streaming endpoints.
 
     A provider can accept a request with HTTP 200 and then never emit an SSE
@@ -220,7 +224,20 @@ def _first_token_timeout(url: str, stream_timeout: int) -> float:
     but that makes this particular failure look like a hung agent.  Keep the
     watchdog local-only and configurable so hosted providers retain their
     existing behavior.
+
+    ``endpoint_override`` is the endpoint's own ``stream_timeout_seconds``.
+    An operator who set it explicitly is saying the endpoint is slow (e.g. a
+    CLI-backed gateway that only answers once the whole turn is done), so it
+    replaces the 60s default and the global env knob for that endpoint
+    instead of being silently cut off by them.
     """
+    if endpoint_override and _is_managed_stream_endpoint(url):
+        try:
+            value = float(endpoint_override)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value > 0:
+            return min(value, float(stream_timeout))
     raw = os.getenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", "").strip()
     if raw:
         try:
@@ -2996,7 +3013,8 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                      timeout: int = LLMConfig.STREAM_TIMEOUT, prompt_type: Optional[str] = None,
                      tools: Optional[List[Dict]] = None, session_id: Optional[str] = None,
                      tool_choice_none: bool = False, workload: str = "foreground",
-                     thinking_mode: Optional[str] = None, reasoning_effort: Optional[str] = None):
+                     thinking_mode: Optional[str] = None, reasoning_effort: Optional[str] = None,
+                     first_token_timeout: Optional[float] = None):
     target_url = _stream_target_url(url)
     async with _local_model_slot(target_url, model, workload):
         async for chunk in _stream_llm_inner(
@@ -3013,6 +3031,7 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
             tool_choice_none=tool_choice_none,
             thinking_mode=thinking_mode,
             reasoning_effort=reasoning_effort,
+            first_token_timeout=first_token_timeout,
         ):
             yield chunk
 
@@ -3023,6 +3042,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             tools: Optional[List[Dict]] = None, session_id: Optional[str] = None,
                             tool_choice_none: bool = False, thinking_mode: Optional[str] = None,
                             reasoning_effort: Optional[str] = None,
+                            first_token_timeout: Optional[float] = None,
                             _retry_silent_local: bool = True):
     """Stream LLM responses with improved error handling.
 
@@ -3554,7 +3574,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                 yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly})}\n\n'
                 return
 
-            first_token_budget = _first_token_timeout(target_url, timeout)
+            first_token_budget = _first_token_timeout(target_url, timeout, first_token_timeout)
             stream_received_event = False
             first_token_deadline = (
                 time.monotonic() + first_token_budget
@@ -3953,6 +3973,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                 session_id=None,
                 tool_choice_none=tool_choice_none,
                 thinking_mode=thinking_mode,
+                first_token_timeout=first_token_timeout,
                 _retry_silent_local=False,
             ):
                 yield retry_chunk
