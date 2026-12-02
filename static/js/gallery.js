@@ -30,6 +30,14 @@ let _galleryResizeHandler = null;
 let _editorMod = null;
 let _editorLoading = false;
 
+// True while the editor DOM is built in the Edit tab. _buildEditor() puts the
+// `gallery-editor` class on the container itself and closeEditor() leaves it
+// there, so neither that class nor a `.gallery-editor` descendant can tell the
+// editor from the landing. The editor body only exists while it is mounted.
+function _editorMounted() {
+  return !!document.querySelector('#gallery-editor-container > .ge-editor-body');
+}
+
 // The editor shell is mounted before the size prompt resolves. A cancellation
 // can therefore finish while the Gallery loader's transient flag is stale;
 // restore the visible landing from the DOM after the editor tears down.
@@ -37,7 +45,7 @@ if (!window.__galleryEditorSetupCancelHandler) {
   window.__galleryEditorSetupCancelHandler = () => {
     const container = document.getElementById('gallery-editor-container');
     const tab = document.querySelector('#gallery-editor-tab.active');
-    if (container && tab && !container.querySelector('.gallery-editor')) {
+    if (container && tab && !_editorMounted()) {
       _renderEditorLanding();
     }
   };
@@ -2308,7 +2316,11 @@ export function openGallery() {
     // A cancelled lazy-open or an external modal teardown can leave the
     // module flag set after the DOM node has gone away. Do not let that stale
     // flag permanently block opening or refresh restoration.
-    if (document.getElementById('gallery-modal')) return;
+    const existing = document.getElementById('gallery-modal');
+    if (existing) {
+      if (_isHiddenWithLiveEdit(existing)) _reshowGallery(existing);
+      return;
+    }
     _open = false;
   }
   _open = true;
@@ -2436,12 +2448,7 @@ export function openGallery() {
     </div>
   `;
   document.body.appendChild(modal);
-  Modals.register('gallery-modal', {
-    railBtnId: 'rail-gallery',
-    sidebarBtnId: 'tool-gallery-btn',
-    closeFn: () => _doCloseGallery(),
-    restoreFn: () => {},
-  });
+  _registerGalleryModal();
 
   // Allow dragging the modal by its header — same pattern as Email Library,
   // Sessions, etc. The tileManager (corner/edge snap-tiling) listens on
@@ -3216,7 +3223,7 @@ export function openGallery() {
       const editorVisible = !!(
         editorContainer &&
         getComputedStyle(editorContainer).display !== 'none' &&
-        editorContainer.querySelector('.gallery-editor')
+        _editorMounted()
       );
       if (editorVisible || isEditorOpen()) {
         // The Gallery owns the earliest capture listener, so delegate to the
@@ -3345,8 +3352,43 @@ export async function openGalleryImage(imageId) {
   }
 }
 
+function _isEditLive() {
+  return !!(window.__galleryEditLive || isEditorOpen() || _editorMounted());
+}
+
+function _registerGalleryModal() {
+  Modals.register('gallery-modal', {
+    railBtnId: 'rail-gallery',
+    sidebarBtnId: 'tool-gallery-btn',
+    closeFn: () => _doCloseGallery(),
+    restoreFn: () => {},
+  });
+}
+
+// A swipe-dismiss (ui.js) hides the sheet without asking the gallery, and a
+// close refused because an edit is live still leaves Modals.close() hiding
+// the node. Either way the edit is alive behind a hidden sheet.
+function _isHiddenWithLiveEdit(modal) {
+  return !!modal && modal.classList.contains('hidden')
+    && !modal.classList.contains('modal-minimized') && _isEditLive();
+}
+
+function _reshowGallery(modal) {
+  const content = modal.querySelector('.modal-content');
+  if (content) {
+    content.classList.remove('modal-closing');
+    content.style.transform = '';
+    content.style.transition = '';
+  }
+  modal.style.display = '';
+  modal.classList.remove('hidden');
+  if (!Modals.isRegistered('gallery-modal')) _registerGalleryModal();
+  const btn = document.getElementById('tool-gallery-btn');
+  if (btn) btn.classList.add('active');
+}
+
 function _doCloseGallery() {
-  const editorMounted = !!document.querySelector('#gallery-editor-container .gallery-editor');
+  const editorMounted = _editorMounted();
   if ((window.__galleryEditLive || isEditorOpen() || editorMounted) && !window.__galleryAllowCloseEditor) {
     if (uiModule) uiModule.showToast('Close the edit tab first');
     return;
@@ -3386,7 +3428,10 @@ function _doCloseGallery() {
 
 export function closeGallery() {
   if (!_open && !Modals.isMinimized('gallery-modal')) return;
-  if (Modals.isRegistered('gallery-modal')) {
+  // Modals.close() hides and unregisters the node even when closeFn refuses,
+  // which would strand a live edit. Let _doCloseGallery() refuse on its own.
+  const refused = _isEditLive() && !window.__galleryAllowCloseEditor;
+  if (!refused && Modals.isRegistered('gallery-modal')) {
     Modals.close('gallery-modal');
   } else {
     _doCloseGallery();
@@ -3395,6 +3440,7 @@ export function closeGallery() {
 
 export function isGalleryOpen() {
   if (Modals.isMinimized('gallery-modal')) return false;
+  if (_open && _isHiddenWithLiveEdit(document.getElementById('gallery-modal'))) return false;
   return _open;
 }
 

@@ -33,7 +33,7 @@ def test_psd_module_reads_and_writes_psb_version_2():
 
 
 def test_gallery_uses_psb_for_large_documents():
-    src = read("static/js/galleryEditor.js")
+    src = read("static/js/editor/psd-export.js")
     assert "state.imgWidth > 30000 || state.imgHeight > 30000" in src
     assert "layers: descriptors, psb" in src
     assert "edited-image.psb" in src
@@ -51,14 +51,14 @@ def test_wire_extra_menus_dispatches_export_psd():
 
 
 def test_gallery_exports_layered_psd():
-    src = read("static/js/galleryEditor.js")
+    src = read("static/js/editor/psd-export.js")
     for token in [
         "_blendKeyFor",
         "_exportLayeredPsd",
         "_encodeLayeredPsd",
-        "exportLayeredPsd: () => _exportLayeredPsd()",
     ]:
         assert token in src
+    assert "exportLayeredPsd: () => _exportLayeredPsd()" in read("static/js/galleryEditor.js")
 
 
 def test_import_handles_layered_psd():
