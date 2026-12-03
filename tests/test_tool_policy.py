@@ -3412,9 +3412,9 @@ def test_qwen_explicit_chat_transcript_search_uses_search_chats():
 
 
 def test_qwen_explicit_resolve_contact_uses_resolve_tool():
-    assert al._parse_qwen_explicit_resolve_contact("Find the email address for Casey Morgan") == (
+    assert al._parse_qwen_explicit_resolve_contact("Find the email address for Casey Jordan") == (
         "resolve_contact",
-        json.dumps({"name": "Casey Morgan"}),
+        json.dumps({"name": "Casey Jordan"}),
     )
     assert al._parse_qwen_explicit_resolve_contact("Resolve Priya Shah in my contacts") == (
         "resolve_contact",

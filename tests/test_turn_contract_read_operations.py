@@ -341,8 +341,8 @@ def test_available_tools_execution_boilerplate_is_not_a_tool_inventory_request()
         RequiredReadOperation("manage_calendar", {"action": "list_events"}, 3),
     ),
     (
-        "resolve priya shah in my contacts",
-        RequiredReadOperation("manage_contact", {"action": "search", "query": "priya shah"}),
+        "resolve priya jordan in my contacts",
+        RequiredReadOperation("manage_contact", {"action": "search", "query": "priya jordan"}),
     ),
 ])
 def test_unseen_safe_inventory_wording_is_sealed(message, expected):

@@ -791,26 +791,26 @@ def test_time_sensitive_search_followup_keeps_web_family():
 
 
 def test_contact_to_email_history_switch_is_explicit():
-    history = [{"role": "assistant", "content": "Casey Morgan", "metadata": {
+    history = [{"role": "assistant", "content": "Casey Jordan", "metadata": {
         "tool_events": [{"tool": "manage_contact", "exit_code": 0}],
     }}]
     assert requested_capabilities(
         "is this the same casey i emailed last month?", history,
     ) == {"email"}
     assert requested_capabilities(
-        "also check if shes saved under priya shaw or priya sha by mistake", history,
+        "also check if shes saved under priya jordan or priya jorda by mistake", history,
     ) == {"contacts"}
 
 
 def test_personal_commitment_on_the_books_routes_calendar():
-    prompt = "do i still have that coffee with priya on the books?"
+    prompt = "do i still have that coffee with priya jordan on the books?"
     assert selected_tools_for_request(prompt) == {"manage_calendar"}
     assert requested_capabilities(prompt) == {"calendar"}
 
 
 @pytest.mark.parametrize("prompt", [
-    "next month date with sam at tokyo tower 9:30, reservation code 502i93jf",
-    "lunch with maria tomorrow 12:30, the place is called Toe",
+    "next month dinner with alex at the museum 9:30, reservation code ABC123",
+    "lunch with jordan tomorrow 12:30, the place is called The Cafe",
 ])
 def test_implicit_dated_commitment_routes_calendar(prompt):
     assert selected_tools_for_request(prompt) == {"manage_calendar"}
@@ -1365,8 +1365,8 @@ def test_unfinished_mail_wording_routes_email(prompt):
 
 
 @pytest.mark.parametrize("prompt", [
-    "open Helios launch recap",
-    "open the Helios launch recap one",
+    "open Atlas launch recap",
+    "open the Atlas launch recap one",
     "open the attachment too",
 ])
 def test_email_result_open_followups_stay_email(prompt):
@@ -1377,7 +1377,7 @@ def test_email_result_open_followups_stay_email(prompt):
 
 
 def test_google_maps_navigation_uses_private_browser_and_keeps_followups():
-    prompt = "use google maps to navigate from shinjuku station to tokyo tower"
+    prompt = "use google maps to navigate from central station to the museum"
     assert selected_tools_for_request(prompt) == {"private_browser"}
     assert requested_capabilities(prompt) == {"search_browser"}
     history = [{"role": "assistant", "content": "Directions.", "metadata": {
@@ -2481,9 +2481,9 @@ def test_search_sanity_checks_select_web_search(message):
 
 
 def test_explicit_named_contact_lookup_seals_contact_search():
-    message = "who is priya shah in my contacts again?"
+    message = "who is priya jordan in my contacts again?"
     operation = RequiredReadOperation(
-        "manage_contact", {"action": "search", "query": "priya shah"},
+        "manage_contact", {"action": "search", "query": "priya jordan"},
     )
     assert required_read_operation_for_request(message) == operation
     assert requested_capabilities(message) == {"contacts"}

@@ -424,9 +424,9 @@ def build_email_case(i: int, owner: str = DEFAULT_OWNER) -> dict[str, Any]:
     profile = owner_profile(owner)
     email_topic = str(profile.get("email_topic") or "work")
     senders = [
-        ("Casey Morgan", "latest materials"),
+        ("Casey Jordan", "latest materials"),
         ("Priya Shah", "Monday agenda"),
-        ("Marco Wells", "draft"),
+        ("Marco Ellis", "draft"),
         ("Iris Bell", "decision deadline"),
         ("Sam Rivera", "sanity-check"),
     ]
