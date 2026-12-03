@@ -28,6 +28,8 @@ let _reminderChipNext = 'reminders';
 let _searchQuery = '';
 let _viewMode = (typeof localStorage !== 'undefined' && localStorage.getItem('odysseus-notes-view')) || 'list'; // 'list' or 'grid'
 let _showingArchived = false;
+const NOTES_PAGE_SIZE = 30;
+let _renderLimit = NOTES_PAGE_SIZE;
 let _selectMode = false;
 let _suppressNextNoteTapId = null;
 let _reminderTimer = null;
@@ -470,6 +472,7 @@ async function _fetchNotes() {
     if (!res.ok) { _notes = []; return; }
     const data = await res.json();
     _notes = data.notes || data || [];
+    _renderLimit = NOTES_PAGE_SIZE;
   } catch (e) {
     console.error('Failed to fetch notes:', e);
     _notes = [];
@@ -1319,21 +1322,11 @@ export function openPanel() {
       _showingArchived = !_showingArchived;
       _selectedIds.clear();
       syncArchiveBtn();
-      // Brief fade so the body content swap doesn't snap — the bg-tint
-      // change is already eased by CSS transitions on .notes-pane*.
-      const _bodyEl = document.querySelector('#notes-pane .notes-pane-body');
-      if (_bodyEl) {
-        _bodyEl.style.transition = 'opacity 0.18s ease';
-        _bodyEl.style.opacity = '0.25';
-      }
+      // Show the same skeleton as the first open while the other list loads,
+      // so switching views never leaves stale cards under a faded pane.
+      _renderLoadingSkeleton();
       await _fetchNotes();
       _renderNotes();
-      if (_bodyEl) {
-        requestAnimationFrame(() => {
-          _bodyEl.style.opacity = '';
-          _bodyEl.addEventListener('transitionend', () => { _bodyEl.style.transition = ''; }, { once: true });
-        });
-      }
     });
   }
   const viewBtn = document.getElementById('notes-view-toggle');
@@ -1857,6 +1850,8 @@ function _renderNotes() {
     return new Date(b.updated_at || 0) - new Date(a.updated_at || 0);
   });
 
+  const totalCount = sorted.length;
+  const pageNotes = sorted.slice(0, _renderLimit);
   let html = '';
   // Today view: render a compact card listing the next-unchecked step from
   // each active goal. Tapping a step toggles it done (same idx-based wiring
@@ -1894,7 +1889,7 @@ function _renderNotes() {
     _wireTodayView(body);
     return;
   }
-  for (const note of sorted) {
+  for (const note of pageNotes) {
     if (_editingId === note.id) continue; // skip — form is shown instead
     const borderColor = COLOR_HEX[note.color || ''] || 'var(--border)';
     const dueFmt = _formatDueDate(note.due_date);
@@ -2026,7 +2021,7 @@ function _renderNotes() {
     const next = [...body.children].filter(c => c !== existingForm);
     next.forEach(c => c.remove());
     if (sorted.length === 0) {
-      body.insertAdjacentHTML('beforeend', '<div class="notes-empty-msg">No notes <span style="vertical-align:-3px;margin-left:4px;">' + uiModule.emptyStateIcon('smiley') + '</span></div>');
+      body.insertAdjacentHTML('beforeend', '<div class="notes-empty-msg">' + (_showingArchived ? 'No archived notes' : 'No notes') + ' <span style="vertical-align:-3px;margin-left:4px;">' + uiModule.emptyStateIcon('smiley') + '</span></div>');
     } else {
       existingForm.insertAdjacentHTML('afterend', html);
     }
@@ -2035,10 +2030,21 @@ function _renderNotes() {
     _renderLabelsInto(body);
     _renderQuickAdd(body);
     if (sorted.length === 0) {
-      body.insertAdjacentHTML('beforeend', '<div class="notes-empty-msg">No notes yet <span style="vertical-align:-3px;margin-left:4px;">' + uiModule.emptyStateIcon('smiley') + '</span></div>');
+      body.insertAdjacentHTML('beforeend', '<div class="notes-empty-msg">' + (_showingArchived ? 'No archived notes' : 'No notes yet') + ' <span style="vertical-align:-3px;margin-left:4px;">' + uiModule.emptyStateIcon('smiley') + '</span></div>');
     } else {
       body.insertAdjacentHTML('beforeend', html);
     }
+  }
+  if (totalCount > pageNotes.length) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'notes-load-more';
+    more.textContent = `Load more (${totalCount - pageNotes.length} remaining)`;
+    more.addEventListener('click', () => {
+      _renderLimit += NOTES_PAGE_SIZE;
+      _renderNotes();
+    });
+    body.appendChild(more);
   }
 
   _bindCardEvents(body);

@@ -7,7 +7,7 @@ import { generatedImageResult } from './generatedImageResult.js';
 import { svgifyEmoji } from './markdown.js?v=20261129docpreview2';
 import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
 import { providerLogo, providerLabel } from './providers.js';
-import settingsModule from './settings.js?v=20261202extgate1';
+import settingsModule from './settings.js?v=20261203browsername1';
 import spinnerModule from './spinner.js';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { loadPanel } from './panels.js?v=20261130wsdefault1';
@@ -427,9 +427,9 @@ function _browserPreviewHtml(command, screenshotSrc, fallbackUrl = '') {
   const url = _privateBrowserUrlFromCommand(command) || String(fallbackUrl || '');
   const urlAttr = url ? ` data-browser-url="${uiModule.esc(url)}" title="Open ${uiModule.esc(url)}"` : '';
   const imgHtml = screenshotSrc
-    ? `<img class="private-browser-preview-img" src="${uiModule.esc(screenshotSrc)}" alt="Private browser screenshot" />`
-    : '<div class="private-browser-preview-empty"><span class="private-browser-preview-spinner" aria-hidden="true"></span><span>Browsing…</span></div><img class="private-browser-preview-img" alt="Private browser screenshot" />';
-  return `<div class="private-browser-preview"${urlAttr}><div class="private-browser-preview-header"><span class="private-browser-preview-title">Private Browser</span><span class="private-browser-preview-status">${uiModule.esc(url ? `open: ${url}` : _privateBrowserActionLabel(command))}</span><button type="button" class="private-browser-preview-fold" title="Fold browser preview" aria-label="Fold browser preview">×</button></div><div class="private-browser-preview-frame">${imgHtml}</div></div>`;
+    ? `<img class="private-browser-preview-img" src="${uiModule.esc(screenshotSrc)}" alt="Browser screenshot" />`
+    : '<div class="private-browser-preview-empty"><span class="private-browser-preview-spinner" aria-hidden="true"></span><span>Browsing…</span></div><img class="private-browser-preview-img" alt="Browser screenshot" />';
+  return `<div class="private-browser-preview"${urlAttr}><div class="private-browser-preview-header"><span class="private-browser-preview-title">Browser</span><span class="private-browser-preview-status">${uiModule.esc(url ? `open: ${url}` : _privateBrowserActionLabel(command))}</span><button type="button" class="private-browser-preview-fold" title="Fold browser preview" aria-label="Fold browser preview">×</button></div><div class="private-browser-preview-frame">${imgHtml}</div></div>`;
 }
 
 function _linkifyEmailReferencesInHtml(html) {
@@ -486,7 +486,7 @@ function _toolDisplayInfo(tool, command, data = null) {
   if (lower === 'web_fetch' || lower.endsWith('web_fetch') || lower.includes('__web_fetch')) {
     const url = _webFetchUrlFromCommand(command);
     return {
-      label: data?.screenshot ? 'Private Browser' : '',
+      label: data?.screenshot ? 'Browser' : '',
       headerActionHtml: _toolHeaderLinkHtml(url, 'Open fetched page'),
       commandHtml: url
         ? `<a class="agent-thread-summary agent-thread-summary-link" href="${uiModule.esc(url)}" target="_blank" rel="noopener noreferrer" title="Open ${uiModule.esc(url)}">${uiModule.esc(url)}</a>`
@@ -2121,7 +2121,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       } catch {}
     });
   } else if (kind === 'document') {
-    import('./document.js?v=20261201emailbackright1').then(mod => {
+    import('./document.js?v=20261202recipientdraft2').then(mod => {
       const open = mod.loadDocument
         || mod.openDocument
         || (mod.default && (mod.default.loadDocument || mod.default.openDocument));
@@ -2152,7 +2152,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'email') {
-    import('./emailLibrary.js?v=20261202sidebartagshort1').then(mod => {
+    import('./emailLibrary.js?v=20261203emailbubblesides3').then(mod => {
       const open = mod.openEmailLibrary || (mod.default && mod.default.openEmailLibrary);
       if (!open) return;
       const parts = String(id || '').split(':');
@@ -3503,6 +3503,22 @@ export function renderAskUserCard(payload, options) {
 /**
  * Add a message to the chat history.
  */
+function _quickLookupFromSavedText(content) {
+  const text = typeof content === 'string' ? content.trim() : '';
+  if (!text) return null;
+  const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
+  if (lines.length !== 3) return null;
+  const url = lines[1];
+  if (!/^https?:\/\//i.test(url)) return null;
+  return {
+    query: lines[0],
+    top: { title: lines[0], url, snippet: lines[2] },
+    extras: [],
+    label: 'SearXNG',
+    expanded: false,
+  };
+}
+
 export function addMessage(role, content, modelName, metadata) {
   try {
     hideWelcomeScreen();
@@ -3965,7 +3981,7 @@ export function addMessage(role, content, modelName, metadata) {
 
       b.querySelectorAll('[data-doc-edit-ref]').forEach(button => {
         button.addEventListener('click', () => {
-          import('./document.js?v=20261201emailbackright1').then(mod => {
+          import('./document.js?v=20261202recipientdraft2').then(mod => {
             const restore = mod.restoreSelectionReference
               || mod.default?.restoreSelectionReference;
             return restore?.(button.dataset.docEditRef || '', {
@@ -4151,11 +4167,45 @@ export function addMessage(role, content, modelName, metadata) {
 
     box.appendChild(wrap);
 
-    if (role === 'assistant' && metadata?.quick_lookup && typeof window.__odysseusHydrateQuickLookup === 'function') {
-      try {
-        window.__odysseusHydrateQuickLookup(wrap, metadata.quick_lookup);
-      } catch (err) {
-        console.warn('Failed to hydrate saved SearXNG preview:', err);
+    // Force the entrance animation to start on the next painted frame for
+    // live messages. When a prompt is sent while the previous turn is still
+    // streaming, the main thread can be busy long enough that the CSS
+    // animation finishes before the bubble is first painted — it then looks
+    // as if only the first message ever animates. History renders keep their
+    // normal one-shot animation.
+    if (!metadata?._fromHistory) {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!wrap.isConnected) return;
+        try {
+          wrap.style.animation = 'none';
+          void wrap.offsetWidth;
+          wrap.style.animation = '';
+        } catch (_) {}
+      }));
+    }
+
+    if (role === 'assistant' && (metadata?.quick_lookup || metadata?.source === 'slash')) {
+      // Older /go cards were saved as title + URL + snippet text without the
+      // quick_lookup payload. Rebuild that payload so a refresh shows the same
+      // card as the live stream instead of a bare text block.
+      const savedLookup = metadata?.quick_lookup || _quickLookupFromSavedText(content);
+      if (savedLookup) {
+        // The slash-command module may not be evaluated yet when history is
+        // rendered on a fresh page load. Keep the saved payload on the node
+        // and let that module flush the queue once it defines the hydrator.
+        const runHydrate = () => {
+          if (typeof window.__odysseusHydrateQuickLookup !== 'function') return false;
+          window.__odysseusHydrateQuickLookup(wrap, savedLookup);
+          return true;
+        };
+        try {
+          if (!runHydrate()) {
+            wrap.dataset.quickLookupJson = JSON.stringify(savedLookup);
+            (window.__odysseusPendingQuickLookups ||= []).push(wrap);
+          }
+        } catch (err) {
+          console.warn('Failed to hydrate saved SearXNG preview:', err);
+        }
       }
     }
 

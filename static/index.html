@@ -251,34 +251,34 @@
        real request is discarded and the font fetched a second time. -->
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/static/fonts/FiraCode-Regular.woff2">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/static/fonts/FiraCode-SemiBold.woff2">
-  <link rel="stylesheet" href="/static/css/00-tokens.css?v=20261104searchcardui1">
-  <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20261129wsicon1">
-  <link rel="stylesheet" href="/static/css/02-compare.css?v=20261104searchcardui1">
-  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261129docpreview2">
-  <link rel="stylesheet" href="/static/css/04-memory.css?v=20261104searchcardui1">
-  <link rel="stylesheet" href="/static/css/05-documents.css?v=20261129docpreview2">
+  <link rel="stylesheet" href="/static/css/00-tokens.css?v=20261202toolbarup2">
+  <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20261203confirmlabel1">
+  <link rel="stylesheet" href="/static/css/02-compare.css?v=20261202toolbarup2">
+  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261203themebubble5">
+  <link rel="stylesheet" href="/static/css/04-memory.css?v=20261202toolbarup2">
+  <link rel="stylesheet" href="/static/css/05-documents.css?v=20261203emailbubblesides3">
   <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20261105hinttooltip1">
   <link rel="stylesheet" href="/static/css/07-documents.css?v=20261105emailscroll1">
-  <link rel="stylesheet" href="/static/css/08-skills.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/08-skills.css?v=20261202toolbarup2">
   <link rel="stylesheet" href="/static/css/09-gallery.css?v=20261127gallerysquare2">
-  <link rel="stylesheet" href="/static/css/10-cookbook.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/10-cookbook.css?v=20261202toolbarup2">
   <link rel="stylesheet" href="/static/css/11-tasks.css?v=20261128tasksgallery15">
-  <link rel="stylesheet" href="/static/css/12-gallery.css?v=20261104searchcardui1">
-  <link rel="stylesheet" href="/static/css/13-image-editor.css?v=20261130fillswatch1">
-  <link rel="stylesheet" href="/static/css/14-email.css?v=20261202sidebartagshort1">
-  <link rel="stylesheet" href="/static/css/15-notes.css?v=20261202notesold1">
-  <link rel="stylesheet" href="/static/css/16-calendar.css?v=20261104searchcardui1">
-  <link rel="stylesheet" href="/static/css/17-research.css?v=20261104searchcardui1">
+  <link rel="stylesheet" href="/static/css/12-gallery.css?v=20261202toolbarup2">
+  <link rel="stylesheet" href="/static/css/13-image-editor.css?v=20261203nomenufade1">
+  <link rel="stylesheet" href="/static/css/14-email.css?v=20261203emailbubblesides3">
+  <link rel="stylesheet" href="/static/css/15-notes.css?v=20261203notespage1">
+  <link rel="stylesheet" href="/static/css/16-calendar.css?v=20261202toolbarup2">
+  <link rel="stylesheet" href="/static/css/17-research.css?v=20261202toolbarup2">
   <link rel="stylesheet" href="/static/css/18-whatsapp.css?v=20261128lbcontrols1">
   <!-- Panel stylesheets split out of style.css for maintainability. They are
        eager and their order is load-bearing: the cascade is the concatenation of
        these files in this order, so they must stay in this order here and in the
        PRECACHE list in sw.js. None of them is lazy-loaded. -->
-  <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20261104searchcardui1">
-  <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261202notesold1">
-  <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20261104searchcardui1">
-  <link rel="modulepreload" href="/static/app.js?v=20261202extgate1">
-<link rel="modulepreload" href="/static/js/chat.js?v=20261130pbopenurl1">
+  <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20261203autoselecttick1">
+  <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261202toolbarup2">
+  <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20261202toolbarup2">
+  <link rel="modulepreload" href="/static/app.js?v=20261203browsername1">
+<link rel="modulepreload" href="/static/js/chat.js?v=20261203browsername1">
   <link rel="modulepreload" href="/static/js/ui.js?v=20261121spacefix1">
   <link rel="modulepreload" href="/static/js/sessions.js">
   <link rel="modulepreload" href="/static/js/markdown.js?v=20261129docpreview2">
@@ -880,7 +880,7 @@
           <!-- Sidebar-local bootstrap state. renderSessionList() replaces the
                whole list on first hydration, so this row is transient. -->
           <div id="session-list-loading" class="list-item session-list-bootstrap" role="option" aria-disabled="true" aria-live="polite" aria-atomic="true">
-            <span class="grow muted" data-session-list-status>Loading chats…</span>
+            <span class="grow muted" data-session-list-status></span>
           </div>
         </div>
       </div>
@@ -915,7 +915,7 @@
         </div>
         <div class="list-item" id="tool-live-browser-btn">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:0.5;"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20"/><circle cx="6" cy="6.5" r="0.7" fill="currentColor"/><circle cx="9" cy="6.5" r="0.7" fill="currentColor"/></svg>
-          <span class="grow">Private Browser</span>
+          <span class="grow">Browser</span>
         </div>
         <div class="list-item" id="tool-calendar-btn">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -1169,10 +1169,6 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
                 <span>Attach files</span>
               </button>
-              <button type="button" class="overflow-menu-item" id="overflow-compare-btn">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/><path d="M10 8h4"/><path d="M10 16h4"/></svg>
-                <span>Compare</span>
-              </button>
               <button type="button" class="overflow-menu-item" id="overflow-doc-btn">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/>
@@ -1204,11 +1200,12 @@
                 </svg>
                 <span>Prompt</span>
               </button>
-              <button type="button" class="overflow-menu-item" id="overflow-workspace-btn">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <button type="button" class="overflow-menu-item" id="workspace-indicator-btn" title="Workspace" aria-label="Open workspace picker">
+                <svg class="workspace-indicator-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
                 </svg>
                 <span>Workspace</span>
+                <span id="workspace-indicator-name" style="font-size:11px;opacity:0.55;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
                 <span class="overflow-active-dot"></span>
               </button>
             </div>
@@ -1239,11 +1236,6 @@
               <line x1="6" y1="6" x2="18" y2="18"/>
               <line x1="18" y1="6" x2="6" y2="18"/>
             </svg>
-          </button>
-          <!-- Workspace indicator (hidden until a folder is set) -->
-          <button type="button" class="input-icon-btn tool-indicator" title="Workspace" id="workspace-indicator-btn" aria-label="Open workspace picker" style="display:none;">
-            <svg class="workspace-indicator-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-            <span style="font-size:11px;margin-left:2px;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" id="workspace-indicator-name"></span>
           </button>
           <!-- RAG toolbar indicator (hidden until active) -->
           <button type="button" class="input-icon-btn tool-indicator" title="RAG active — click to deactivate" id="rag-indicator-btn" style="display:none;">
@@ -2371,7 +2363,7 @@
             <div class="vis-toggles">
               <label class="vis-row">
                 <span class="vis-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 9l6 6"/><path d="M15 9l-6 6"/></svg></span>
-                <span class="vis-label">Block ads and trackers <span class="vis-hint">Blocks common ad, tracking, and analytics domains in Private Browser</span></span>
+                <span class="vis-label">Block ads and trackers <span class="vis-hint">Blocks common ad, tracking, and analytics domains in Browser</span></span>
                 <input type="checkbox" id="settings-block-ads" checked><span class="vis-switch"></span>
               </label>
             </div>
@@ -2382,13 +2374,13 @@
             <div class="vis-toggles">
               <label class="vis-row">
                 <span class="vis-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg></span>
-                <span class="vis-label">Clear when browser closes <span class="vis-hint">Deletes cookies, history, cache, and logins when Private Browser stops</span></span>
+                <span class="vis-label">Clear when browser closes <span class="vis-hint">Deletes cookies, history, cache, and logins when Browser stops</span></span>
                 <input type="checkbox" id="settings-browser-clear-close"><span class="vis-switch"></span>
               </label>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;">
               <button class="admin-btn-sm" id="settings-browser-clear-now" type="button">Clear now</button>
-              <span class="vis-hint" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);">Stops Private Browser and wipes its profile.</span>
+              <span class="vis-hint" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);">Stops Browser and wipes its profile.</span>
             </div>
           </div>
 
@@ -2402,11 +2394,11 @@
           </div>
 
           <div class="admin-card" style="display:none;padding-bottom:6px;">
-            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M8 12l3 3 5-6"/></svg>Private Browser</h2>
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M8 12l3 3 5-6"/></svg>Browser</h2>
             <div class="vis-toggles">
               <label class="vis-row">
                 <span class="vis-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M8 12l3 3 5-6"/></svg></span>
-                <span class="vis-label">Block Adult &amp; Gambling Sites <span class="vis-hint">Admin only. Block known adult and gambling domains in Private Browser</span></span>
+                <span class="vis-label">Block Adult &amp; Gambling Sites <span class="vis-hint">Admin only. Block known adult and gambling domains in Browser</span></span>
                 <input type="checkbox" id="settings-block-adult"><span class="vis-switch"></span>
               </label>
             </div>
@@ -2419,7 +2411,7 @@
               <button class="admin-btn-sm" id="settings-browser-blocklist-save" type="button">Save</button>
               <button class="admin-btn-sm" id="settings-browser-blocklist-reset" type="button">Reset</button>
             </div>
-            <div class="vis-hint" id="settings-browser-blocklist-msg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);margin-top:6px;min-height:14px;">Admin only. Applies to every user's Private Browser. Plain text: one domain per line.</div>
+            <div class="vis-hint" id="settings-browser-blocklist-msg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);margin-top:6px;min-height:14px;">Admin only. Applies to every user's Browser. Plain text: one domain per line.</div>
           </div>
         </div>
 
@@ -2652,7 +2644,7 @@
                   </button>
                 </div>
                 <div class="admin-model-form-row" id="adm-epImageApi-row" style="align-items:flex-start;gap:8px;">
-                  <textarea id="adm-epImageApi" rows="3" spellcheck="false" placeholder='Optional custom image API JSON: {"path":"/generate","method":"GET","response":"image","model":"<model-id>"}' style="flex:1;min-width:0;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.45;border-radius:7px;border:1px solid var(--border,#333);background:var(--bg-secondary,#171717);color:inherit;resize:vertical;"></textarea>
+                  <textarea id="adm-epImageApi" rows="3" spellcheck="false" placeholder='Optional custom image API JSON: {"path":"/generate","method":"GET","response":"image","model":"<model-id>"}' style="flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.45;"></textarea>
                 </div>
                 <div id="adm-epApiMsg" class="adm-ep-inline-msg"></div>
                 <div id="adm-deviceAuthStatus" class="adm-ep-inline-msg" style="min-height:0;margin-top:0;"></div>
@@ -2794,6 +2786,7 @@
                 </div>
                 <label class="admin-switch"><input type="checkbox" id="set-externalContextGate"><span class="admin-slider"></span></label>
               </div>
+
               <div id="set-agentMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
@@ -3019,23 +3012,23 @@
 <script type="module" src="/static/js/search.js"></script>
 <script type="module" src="/static/js/spinner.js"></script>
 <script type="module" src="/static/js/tts-ai.js?v=20261105ttsscroll1"></script>
-<script type="module" src="/static/js/document.js?v=20261201emailbackright1"></script>
+<script type="module" src="/static/js/document.js?v=20261202recipientdraft2"></script>
 <script type="module" src="/static/js/gallery.js?v=20261123gallerymobile2"></script>
-<script type="module" src="/static/js/chatRenderer.js?v=20261130pbopenurl1"></script>
+<script type="module" src="/static/js/chatRenderer.js?v=20261203browsername1"></script>
 <script type="module" src="/static/js/codeRunner.js?v=20260831richtexttools91"></script>
 <script type="module" src="/static/js/chatStream.js?v=20261103imagefix1"></script>
-<script type="module" src="/static/js/chat.js?v=20261130pbopenurl1"></script>
+<script type="module" src="/static/js/chat.js?v=20261203browsername1"></script>
 <script type="module" src="/static/js/cookbook.js"></script>
 <script type="module" src="/static/js/cookbookSchedule.js"></script>
 <script type="module" src="/static/js/search-chat.js"></script>
 <script type="module" src="/static/js/theme.js?v=20261119appicon1"></script>
 <script type="module" src="/static/js/censor.js"></script>
-<script type="module" src="/static/js/settings.js?v=20261202extgate1"></script>
+<script type="module" src="/static/js/settings.js?v=20261203browsername1"></script>
 <script type="module" src="/static/js/assistant.js?v=20260912firefoxjscleanup1"></script>
-<script type="module" src="/static/js/liveBrowser.js?v=20261130lbstatusanim1"></script>
-<script type="module" src="/static/app.js?v=20261202extgate1"></script>  <!-- app.js must be LAST -->
+<script type="module" src="/static/js/liveBrowser.js?v=20261203browsername1"></script>
+<script type="module" src="/static/app.js?v=20261203browsername1"></script>  <!-- app.js must be LAST -->
   <script type="module" src="/static/js/init.js?v=20260829chatstyle12"></script>
 <script type="module" src="/static/js/a11y.js"></script>
-<script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261202notesold1').catch(()=>{});}</script>
+<script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261203themebubble5').catch(()=>{});}</script>
 </body>
 </html>

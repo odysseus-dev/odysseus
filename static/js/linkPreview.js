@@ -276,6 +276,7 @@ document.addEventListener('click', (event) => {
     ? event.target.closest('.msg .body a[href]')
     : null;
   if (!isPreviewable(link)) return;
+  if (link.dataset && link.dataset.directOpen === '1') return;
   event.preventDefault();
   event.stopPropagation();
   // The second click of a double-click must not toggle the card; dblclick
@@ -312,6 +313,7 @@ document.addEventListener('dblclick', (event) => {
     ? event.target.closest('.msg .body a[href]')
     : null;
   if (!isPreviewable(link)) return;
+  if (link.dataset && link.dataset.directOpen === '1') return;
   event.preventDefault();
   event.stopPropagation();
   cancelPendingClick();

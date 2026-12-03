@@ -4,15 +4,15 @@
 // ============================================
 import Storage from './js/storage.js';
 import uiModule from './js/ui.js?v=20261121spacefix1';
-import workspaceModule from './js/workspace.js?v=20261130wsdefault1';
+import workspaceModule from './js/workspace.js?v=20261203workspacemenu1';
 import fileHandlerModule from './js/fileHandler.js?v=20260909mobileattachmentedit1';
 import modelsModule from './js/models.js';
 import ragModule from './js/rag.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20261130pbopenurl1';
+import chatModule from './js/chat.js?v=20261203browsername1';
 import compareModule from './js/compare/index.js?v=20260909mobilepaneaddscroll1';
-import documentModule from './js/document.js?v=20261201emailbackright1';
+import documentModule from './js/document.js?v=20261202recipientdraft2';
 import searchChatModule from './js/search-chat.js';
 import { makeWindowDraggable } from './js/windowDrag.js';
 import {
@@ -22,7 +22,7 @@ import {
   settleSessionHydration
 } from './js/startupShell.js';
 import markdownModule from './js/markdown.js?v=20261129docpreview2';
-import chatRenderer from './js/chatRenderer.js?v=20261130pbopenurl1';
+import chatRenderer from './js/chatRenderer.js?v=20261203browsername1';
 // Keep this specifier identical to every consumer (especially chat.js).
 // Different query strings create separate ES-module instances with separate
 // current-session state, so the picker can display one model while chat sends
@@ -36,13 +36,13 @@ import galleryModule from './js/gallery.js?v=20261123gallerymobile2';
 import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20260829chatstyle12';
 import tasksModule from './js/tasks.js?v=20261128tasksgallery15';
 import calendarModule from './js/calendar.js?v=20260914emailsource11';
-import notesModule from './js/notes.js?v=20261202notesold1';
-import adminModule from './js/admin.js?v=20261202settingsgallery3';
-import settingsModule from './js/settings.js?v=20261202extgate1';
+import notesModule from './js/notes.js?v=20261203notespage1';
+import adminModule from './js/admin.js?v=20261202extgate1';
+import settingsModule from './js/settings.js?v=20261203browsername1';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import './js/modalManager.js';
 import './js/whatsapp.js?v=20261128lbcontrols1';
-import './js/linkPreview.js?v=20261126linkpreviewimg1';
+import './js/linkPreview.js?v=20261203directlinks1';
 import './js/chipScroll.js?v=20260903calendarchips1';
 import './js/mobileBulkSelect.js?v=20260910selecthold1';
 // Desktop window tiling — drag a modal near an edge/corner to snap.
@@ -2103,9 +2103,9 @@ function initializeEventListeners() {
   function updatePlusDot() {
     const plusBtn = el('overflow-plus-btn');
     if (!plusBtn) return;
-    const menu = el('overflow-menu');
-    const anyActive = menu ? Array.from(menu.querySelectorAll('.overflow-menu-item.active')).some(item => item.style.display !== 'none') : false;
-    plusBtn.classList.toggle('has-active', anyActive);
+    // The "+" badge was noise: the menu itself already shows which entries
+    // are active. Keep the button clean regardless of tool/workspace state.
+    plusBtn.classList.remove('has-active');
   }
   // External modules (compare) dispatch this when their overflow state changes
   document.addEventListener('overflow-state-change', () => updatePlusDot());
@@ -2246,22 +2246,6 @@ function initializeEventListeners() {
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !menu.classList.contains('hidden')) closeOverflowMenu();
     });
-
-    // Inline compare — compare the latest assistant reply with another model.
-    const compareBtn = el('overflow-compare-btn');
-    if (compareBtn) {
-      compareBtn.addEventListener('click', () => {
-        const replies = document.querySelectorAll('.msg-ai');
-        const last = replies[replies.length - 1];
-        if (!last) {
-          if (uiModule?.showToast) uiModule.showToast('No assistant reply to compare yet');
-          return;
-        }
-        import('./js/inlineCompare.js?v=20261119inlinecolor1')
-          .then(m => m.compareMessage(last))
-          .catch(err => console.error('[compare]', err));
-      });
-    }
 
     // Research toggle
     const researchBtn = el('research-toggle-btn');

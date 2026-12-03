@@ -4253,3 +4253,27 @@ button.cal-add-btn.cal-add-btn-text.cal-add-btn-sm:hover .cal-add-label {
 .email-exclude-tag-item.active .email-exclude-check input {
   accent-color: var(--accent, var(--red));
 }
+
+/* Incremental note rendering: the list loads NOTES_PAGE_SIZE cards at a
+   time so archive/active switches paint immediately even with hundreds of
+   notes. */
+.notes-load-more {
+  display: block;
+  margin: 10px auto 16px;
+  padding: 7px 16px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  opacity: 0.75;
+  cursor: pointer;
+}
+.notes-load-more:hover {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));
+}
+.notes-view-grid .notes-load-more {
+  grid-column: 1 / -1;
+}

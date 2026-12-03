@@ -7646,6 +7646,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     yield event({'type': 'final_response', 'content': refusal})
                     break
                 terminal_denial = False
+                terminal_guard_block = False
                 terminal_suppression_violation = False
                 terminal_search_budget_violation = False
                 terminal_budget_violation = False
@@ -8125,6 +8126,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 'email_backend_unavailable': True,
                             }
                         policy_denied = bool(result.get('blocked') or result.get('failure_kind') == 'turn_contract_denied')
+                        if isinstance(result, dict) and result.get('policy') == 'external_untrusted_context':
+                            terminal_guard_block = True
                         capability = capabilities_for_action(block.tool_type, block.content)
                         if (
                             execution_has_write_effect(
@@ -9019,7 +9022,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         'round': round_number,
                     })
                 if terminal_denial:
-                    refusal = denied_response()
+                    if terminal_guard_block:
+                        refusal = (
+                            'The prompt-injection guard is on, so I could not read that source. '
+                            'Turn it off in Settings → Tools → Agent → Prompt-injection guard, '
+                            'then ask again. No changes were made.'
+                        )
+                    else:
+                        refusal = denied_response()
                     history.append({'role': 'assistant', 'content': refusal})
                     yield event({'type': 'final_response', 'content': refusal})
                     break

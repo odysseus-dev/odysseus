@@ -18,6 +18,7 @@ from services.search import (
     comprehensive_web_search,
     image_search,
     searxng_search_results,
+    fetch_webpage_content,
     PROVIDER_INFO,
 )
 from services.search.core import _call_provider
@@ -340,6 +341,40 @@ def setup_search_routes(config, domain_store=None) -> APIRouter:
             "results": results,
             "top": results[0] if results else None,
             "time": elapsed,
+        }
+
+    @router.post("/api/search/page")
+    async def search_page_content(request: Request) -> Dict[str, Any]:
+        """Expand a search snippet by extracting the page's readable text.
+
+        The search provider truncates result content, so the quick-lookup card
+        asks here when the user chooses "Show more". Private/loopback targets
+        stay blocked by the shared public-fetch guard.
+        """
+        values = await _request_values(request)
+        url = _clean_result_url(values.get("url"))
+        if not url:
+            return {"error": "url is required", "content": ""}
+        try:
+            page = await run_in_threadpool(fetch_webpage_content, url, 8)
+        except Exception as e:
+            logger.warning("Search snippet expand failed for %r: %s", url, e)
+            return {"url": url, "content": "", "error": str(e)}
+        page = page or {}
+        content = str(page.get("content") or "").strip()
+        if not content:
+            return {
+                "url": url,
+                "title": str(page.get("title") or ""),
+                "content": "",
+                "error": str(page.get("error") or "No readable text"),
+            }
+        limit = 4000
+        return {
+            "url": url,
+            "title": str(page.get("title") or ""),
+            "content": content[:limit],
+            "truncated": len(content) > limit,
         }
 
     @router.post("/api/search/query")

@@ -25,7 +25,7 @@ def test_workspace_picker_keeps_a_clear_action():
 
 
 def test_workspace_assets_are_cache_busted():
-    assert "workspace.js?v=20261130wsdefault1" in (ROOT / "static/app.js").read_text()
+    assert "workspace.js?v=20261203workspacemenu1" in (ROOT / "static/app.js").read_text()
     assert "CACHE_NAME = 'odysseus-v" in (ROOT / "static/sw.js").read_text()
 
 

@@ -36,19 +36,16 @@ function _isChatMode() {
 
 export function syncWorkspaceIndicator(path) {
   const chat = _isChatMode();
-  const pill = document.getElementById('workspace-indicator-btn');
+  const btn = document.getElementById('workspace-indicator-btn');
   const name = document.getElementById('workspace-indicator-name');
-  const overflow = document.getElementById('overflow-workspace-btn');
-  if (pill) {
-    pill.style.display = (path && !chat) ? '' : 'none';
-    pill.classList.toggle('active', !!path);
-    if (path) pill.title = `Workspace: ${path}\nFile tools are confined here; shell commands start here but are not sandboxed and can reach outside it.\nClick to open workspace picker.`;
+  if (btn) {
+    btn.style.display = chat ? 'none' : '';
+    btn.classList.toggle('active', !!path);
+    btn.title = path
+      ? `Workspace: ${path}\nFile tools are confined here; shell commands start here but are not sandboxed and can reach outside it.\nClick to open workspace picker.`
+      : 'Workspace';
   }
   if (name) name.textContent = path ? _basename(path) : '';
-  if (overflow) {
-    overflow.style.display = chat ? 'none' : '';
-    overflow.classList.toggle('active', !!path);
-  }
   // Recompute the "+" overflow dot (app.js owns updatePlusDot via this event).
   try { document.dispatchEvent(new CustomEvent('overflow-state-change')); } catch (_) {}
 }
@@ -273,10 +270,8 @@ export function initWorkspace() {
   // A browser has no trustworthy local launch directory. Let a deployment
   // provide one explicitly, and only use it when the user has no saved choice.
   if (!current && !isWorkspaceDisabled()) loadDefaultWorkspace();
-  const overflow = document.getElementById('overflow-workspace-btn');
-  if (overflow) overflow.addEventListener('click', openWorkspaceBrowser);
-  const pill = document.getElementById('workspace-indicator-btn');
-  if (pill) pill.addEventListener('click', openWorkspaceBrowser);
+  const workspaceBtn = document.getElementById('workspace-indicator-btn');
+  if (workspaceBtn) workspaceBtn.addEventListener('click', openWorkspaceBrowser);
 }
 
 export default { initWorkspace, openWorkspaceBrowser, getWorkspace, setWorkspace, vetAndSetWorkspace, loadDefaultWorkspace, enableDefaultWorkspace, clearWorkspace, isWorkspaceDisabled, syncWorkspaceIndicator, applyMode };

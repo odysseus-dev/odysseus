@@ -3388,3 +3388,51 @@ details a:hover {
   background: color-mix(in srgb, var(--bg, #111) 55%, transparent);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
 }
+
+/* Smooth chat-bubble entrance. The old 0.3s/10px fade read as instant on
+   fast machines; a slightly longer spring with a touch of scale makes new
+   turns land softly. User bubbles drift in from the right, AI turns from
+   the left, both reduced-motion aware. */
+@keyframes msg-smooth-in {
+  from { opacity: 0; transform: translate3d(-7px, 12px, 0) scale(0.985); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes msg-smooth-in-right {
+  from { opacity: 0; transform: translate3d(9px, 12px, 0) scale(0.985); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.msg {
+  animation: msg-smooth-in 0.42s cubic-bezier(0.22, 0.78, 0.24, 1) both;
+}
+.msg.msg-user {
+  animation-name: msg-smooth-in-right;
+}
+/* Carry the active theme accent into the user bubble. Tinting the configured
+   bubble colour keeps the theme's foreground readable, unlike a solid accent
+   fill on light accents. Queued bubbles keep their dashed pending treatment. */
+.msg.msg-user:not(.msg-user-queued) {
+  background-color: color-mix(in srgb, var(--red) 25%, #000);
+  border-color: var(--red);
+}
+.msg.msg-user:not(.msg-user-queued) .body {
+  color: #fff;
+}
+.msg.msg-user:not(.msg-user-queued) .msg-footer,
+.msg.msg-user:not(.msg-user-queued) .msg-action-btn,
+.msg.msg-user:not(.msg-user-queued) .footer-copy-btn,
+.msg.msg-user:not(.msg-user-queued) .regen-btn,
+.msg.msg-user:not(.msg-user-queued) .fork-btn {
+  color: rgba(255, 255, 255, 0.9);
+}
+.msg ::selection,
+.msg::selection {
+  /* Use the real property name and keep a solid accent fallback: some mobile
+     browsers ignore the background shorthand in ::selection, and older
+     engines do not understand color-mix(). */
+  background-color: var(--red);
+  background-color: color-mix(in srgb, var(--red) 55%, transparent);
+  color: var(--fg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg { animation: none !important; }
+}

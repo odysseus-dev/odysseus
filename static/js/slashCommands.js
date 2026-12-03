@@ -13,12 +13,12 @@ import Storage from './storage.js';
 import uiModule from './ui.js?v=20261121spacefix1';
 import sessionModule from './sessions.js';
 import modelsModule from './models.js';
-import chatRenderer from './chatRenderer.js?v=20261130pbopenurl1';
+import chatRenderer from './chatRenderer.js?v=20261203browsername1';
 import spinnerModule from './spinner.js';
 import themeModule from './theme.js?v=20261119appicon1';
-import documentModule from './document.js?v=20261201emailbackright1';
-import workspaceModule from './workspace.js?v=20261130wsdefault1';
-import settingsModule from './settings.js?v=20261202extgate1';
+import documentModule from './document.js?v=20261202recipientdraft2';
+import workspaceModule from './workspace.js?v=20261203workspacemenu1';
+import settingsModule from './settings.js?v=20261203browsername1';
 import cookbookModule from './cookbook.js';
 import { EVAL_PROMPTS } from './compare/index.js?v=20260909mobilepaneaddscroll1';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
@@ -2135,11 +2135,14 @@ async function _fetchTopResult(query, timeoutMs = 8000) {
 }
 
 function _summarizeButtonMarkup(url, ctx) {
-  return `<button type="button" data-summarize-url="${ctx.esc(url)}" title="Summarize in Private Browser" aria-label="Summarize in Private Browser" style="flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--red);cursor:pointer;opacity:.75"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></button>`;
+  return `<button type="button" data-summarize-url="${ctx.esc(url)}" title="Summarize in Browser" aria-label="Summarize in Browser" style="flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--red);cursor:pointer;opacity:.75"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></button>`;
 }
 
-function _resultLinkButtonMarkup(url, ctx) {
-  return `<a href="${ctx.esc(url)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:8px;padding:6px 0;font-size:0.95em;overflow-wrap:anywhere;word-break:break-word;line-height:1.35">${ctx.esc(url)}</a>`;
+function _snippetBlockMarkup(url, snippet, ctx) {
+  const text = String(snippet || '').trim();
+  if (!text) return '';
+  const truncated = /(?:…|\.\.\.)\s*$/.test(text);
+  return `<div data-snippet-block data-url="${ctx.esc(url)}" style="margin-top:4px;font-size:1em;line-height:1.45;opacity:.9"><span data-snippet-text style="white-space:pre-line">${ctx.esc(text)}</span>${truncated ? ` <button type="button" data-snippet-more style="background:none;border:0;padding:0;margin-left:2px;cursor:pointer;color:var(--red);font:inherit;font-size:.92em;font-weight:600;opacity:.85">Show more</button>` : ''}</div>`;
 }
 
 function _moreResultMarkup(item, ctx, index) {
@@ -2150,11 +2153,10 @@ function _moreResultMarkup(item, ctx, index) {
   const divider = index ? 'margin-top:10px;' : '';
   return `<div style="${divider}">
     <div style="display:flex;align-items:flex-start;gap:6px">
-      <a href="${ctx.esc(url)}" target="_blank" rel="noopener noreferrer" style="flex:1;min-width:0;font-size:1em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ctx.esc(title)}</a>
+      <a href="${ctx.esc(url)}" target="_blank" rel="noopener noreferrer" data-direct-open="1" style="flex:1;min-width:0;font-size:1em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ctx.esc(title)}</a>
       ${_summarizeButtonMarkup(url, ctx)}
     </div>
-    ${snippet ? `<div style="margin-top:4px;font-size:1em;line-height:1.45;opacity:.9">${ctx.esc(snippet)}</div>` : ''}
-    ${_resultLinkButtonMarkup(url, ctx)}
+    ${_snippetBlockMarkup(url, snippet, ctx)}
   </div>`;
 }
 
@@ -2191,13 +2193,12 @@ function _topResultMarkup(query, top, ctx, extras = [], options = {}) {
   const hasExtras = !!extraHtml;
   const showExtras = hasExtras && options.expanded !== false;
   const html = `<div style="display:flex;align-items:flex-start;gap:6px">
-      <a href="${ctx.esc(topUrl)}" target="_blank" rel="noopener noreferrer" style="flex:1;min-width:0;font-size:1em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ctx.esc(title)}</a>
+      <a href="${ctx.esc(topUrl)}" target="_blank" rel="noopener noreferrer" data-direct-open="1" style="flex:1;min-width:0;font-size:1em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ctx.esc(title)}</a>
       ${_summarizeButtonMarkup(topUrl, ctx)}
     </div>
-    ${snippet ? `<div style="margin-top:4px;font-size:1em;line-height:1.45;opacity:.9">${ctx.esc(snippet)}</div>` : ''}
+    ${_snippetBlockMarkup(topUrl, snippet, ctx)}
     <div data-quick-lookup-results${hasExtras ? ' data-loaded="true"' : ''} style="display:${showExtras ? 'block' : 'none'};margin-top:10px">${extraHtml}</div>
     <div data-quick-lookup-image-results style="display:none;margin-top:12px"></div>
-    ${_resultLinkButtonMarkup(topUrl, ctx)}
     <div style="margin-top:10px;font-size:1em;display:flex;align-items:center;gap:14px;flex-wrap:wrap">
       <button type="button" data-quick-lookup-more style="display:inline-flex;align-items:center;gap:5px;background:none;border:0;padding:0;cursor:pointer;color:var(--red);font:inherit;font-size:0.9em;font-weight:600;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;">${showExtras ? 'Show less' : 'More Results'}</button>
       <span data-quick-lookup-search-more-sep aria-hidden="true" style="display:${showExtras ? 'inline' : 'none'};color:var(--red);opacity:.45;font-size:0.9em">|</span>
@@ -2341,6 +2342,110 @@ function _wireQuickLookupImages(reply, query) {
   });
 }
 
+function _wireQuickLookupSnippets(reply) {
+  if (!reply || !reply.body || reply.body.dataset.snippetsWired === 'true') return;
+  reply.body.dataset.snippetsWired = 'true';
+  const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const stream = (el, text, done) => {
+    if (el._snippetTimer) clearInterval(el._snippetTimer);
+    el._snippetTimer = null;
+    if (reduce || !text) { el.textContent = text || ''; if (done) done(); return; }
+    el.textContent = '';
+    let i = 0;
+    const step = Math.max(24, Math.ceil(text.length / 18));
+    el._snippetTimer = setInterval(() => {
+      i = Math.min(text.length, i + step);
+      el.textContent = text.slice(0, i);
+      if (i >= text.length) {
+        clearInterval(el._snippetTimer);
+        el._snippetTimer = null;
+        if (done) done();
+      }
+    }, 16);
+  };
+  reply.body.querySelectorAll('[data-snippet-block]').forEach((block) => {
+    const textEl = block.querySelector('[data-snippet-text]');
+    if (!textEl) return;
+    const original = textEl.textContent;
+    textEl.dataset.full = original;
+    const storeKey = 'ody-quick-snippet:' + String(block.dataset.url || '');
+    let saved = '';
+    try { saved = sessionStorage.getItem(storeKey) || ''; } catch (_) {}
+    const btn = block.querySelector('[data-snippet-more]');
+    let expanded = false;
+    const remember = (text) => { try { if (text) sessionStorage.setItem(storeKey, text); else sessionStorage.removeItem(storeKey); } catch (_) {} };
+    if (saved) {
+      expanded = true;
+      if (btn) btn.textContent = 'Show less';
+      stream(textEl, saved, () => _scrollQuickLookupToBottom(reply));
+    } else {
+      stream(textEl, original, () => _scrollQuickLookupToBottom(reply));
+    }
+    if (!btn) return;
+    btn.addEventListener('click', async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (expanded) {
+        expanded = false;
+        btn.textContent = 'Show more';
+        remember('');
+        stream(textEl, textEl.dataset.full || original, () => _scrollQuickLookupToBottom(reply));
+        return;
+      }
+      btn.disabled = true;
+      const ASCII_FRAMES = ['|', '/', '-', '\\'];
+      let asciiTimer = null;
+      const startAsciiLoader = () => {
+        let frame = 0;
+        const tick = () => {
+          btn.textContent = `${ASCII_FRAMES[frame]} Loading`;
+          frame = (frame + 1) % ASCII_FRAMES.length;
+        };
+        tick();
+        asciiTimer = setInterval(tick, 90);
+      };
+      const stopAsciiLoader = () => {
+        if (asciiTimer) clearInterval(asciiTimer);
+        asciiTimer = null;
+      };
+      startAsciiLoader();
+      try {
+        const res = await fetch(`${API_BASE}/api/search/page`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: block.dataset.url }),
+        });
+        const data = await res.json().catch(() => null);
+        const content = String(data?.content || '').trim();
+        if (!res.ok || !content) {
+          stopAsciiLoader();
+          btn.disabled = false;
+          btn.textContent = 'Show more';
+          const err = String(data?.error || '');
+          const blocked = /\b(40[13]|challenge|blocked)\b/i.test(err);
+          if (uiModule.showToast) {
+            uiModule.showToast(blocked
+              ? 'This site blocked the fetch — open it in the Browser instead'
+              : 'Could not load more text', 2600);
+          }
+          return;
+        }
+        stopAsciiLoader();
+        expanded = true;
+        btn.disabled = false;
+        btn.textContent = 'Show less';
+        remember(content);
+        stream(textEl, content, () => _scrollQuickLookupToBottom(reply));
+      } catch (_) {
+        stopAsciiLoader();
+        btn.disabled = false;
+        btn.textContent = 'Show more';
+      }
+    });
+  });
+}
+
 function _wireQuickLookupSummarize(reply) {
   if (!reply || !reply.body || reply.body.dataset.summarizeWired === 'true') return;
   reply.body.dataset.summarizeWired = 'true';
@@ -2351,12 +2456,11 @@ function _wireQuickLookupSummarize(reply) {
     event.stopPropagation();
     const url = _safeHttpUrl(btn.dataset.summarizeUrl);
     if (!url) return;
-    try { window.__odysseusSetSearchMode?.(false); } catch (_) {}
-    const prompt = `Open this page in the private_browser, take a screenshot, and summarize it: ${url}`;
-    try { if (window.__odysseusQueueComposerText?.(prompt)) return; } catch (_) {}
-    if (!_submitComposedMessage(prompt) && uiModule.showToast) {
-      uiModule.showToast('Chat is not ready', 1800);
-    }
+    import('./liveBrowser.js?v=20261203browsername1')
+      .then((m) => m.openPrivateBrowser(url))
+      .catch(() => {
+        if (uiModule.showToast) uiModule.showToast('Could not open the Browser', 1800);
+      });
   });
 }
 
@@ -2571,6 +2675,8 @@ export function showQuickLookupCard(lookup, options = {}) {
     _wireQuickLookupMore(reply, result.query, result.top);
     _wireQuickLookupImages(reply, result.query);
     _wireQuickLookupSummarize(reply);
+    _wireQuickLookupSnippets(reply);
+    _scrollQuickLookupToBottom(reply);
     if (options.persist) {
       _persistMsg('assistant', markup.finalText, {
         source: 'slash',
@@ -2597,10 +2703,11 @@ async function _cmdGo(args, ctx) {
   const { reply: pending, spinner } = _spinnerReply(`Searching ${query}`, { kind: 'wave', elapsed: true });
   _stripSearchPreviewChrome(pending.el);
   let finalText = '';
+  let top = null;
   try {
     const data = await _fetchSearchPayload(query, 10, 8000);
     const results = Array.isArray(data?.results) ? data.results : [];
-    const top = results.find(item => _safeHttpUrl(item?.url)) || null;
+    top = results.find(item => _safeHttpUrl(item?.url)) || null;
     if (!top) {
       finalText = `No results for "${query}".`;
       _replaceSlashReply(pending, `<span>${ctx.esc(finalText)}</span>`);
@@ -2616,6 +2723,7 @@ async function _cmdGo(args, ctx) {
       _wireQuickLookupMore(pending, query, top);
       _wireQuickLookupImages(pending, query);
       _wireQuickLookupSummarize(pending);
+      _wireQuickLookupSnippets(pending);
     }
   } catch (err) {
     finalText = `Lookup failed: ${err?.message || err}`;
@@ -2623,7 +2731,17 @@ async function _cmdGo(args, ctx) {
   } finally {
     spinner.destroy();
   }
-  _persistMsg('assistant', finalText, { source: 'slash' });
+  const persistMeta = { source: 'slash' };
+  if (top) {
+    persistMeta.quick_lookup = {
+      query,
+      top,
+      extras: [],
+      label: 'Top web result',
+      expanded: false,
+    };
+  }
+  _persistMsg('assistant', finalText, persistMeta);
   return true;
 }
 
@@ -2664,6 +2782,8 @@ export async function showInlineSearchPreview(query, options = {}) {
     _wireQuickLookupMore(reply, trimmed, top);
     _wireQuickLookupImages(reply, trimmed);
     _wireQuickLookupSummarize(reply);
+    _wireQuickLookupSnippets(reply);
+    _scrollQuickLookupToBottom(reply);
     if (options.persist) {
       _persistMsg('assistant', markup.finalText, {
         source: 'slash',
@@ -2706,10 +2826,24 @@ export function hydrateInlineSearchPreview(el, data) {
   _wireQuickLookupMore({ el, body }, String(data.query || ''), data.top);
   _wireQuickLookupImages({ el, body }, String(data.query || ''));
   _wireQuickLookupSummarize({ el, body });
+  _wireQuickLookupSnippets({ el, body });
 }
 
 if (typeof window !== 'undefined') {
   window.__odysseusHydrateQuickLookup = hydrateInlineSearchPreview;
+  try {
+    const pending = window.__odysseusPendingQuickLookups || [];
+    window.__odysseusPendingQuickLookups = [];
+    pending.forEach((el) => {
+      if (!el || !el.isConnected || el.dataset.savedQuickLookup === '1') return;
+      try {
+        hydrateInlineSearchPreview(el, JSON.parse(el.dataset.quickLookupJson || 'null'));
+        el.dataset.savedQuickLookup = '1';
+      } catch (err) {
+        console.warn('Failed to hydrate queued SearXNG preview:', err);
+      }
+    });
+  } catch (_) {}
 }
 
 // ── Search ──
