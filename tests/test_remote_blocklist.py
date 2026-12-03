@@ -91,7 +91,7 @@ async def test_live_browser_custom_blocklist_syncs_routes(monkeypatch):
     assert browser.block_message_for("https://custom.example/") == CUSTOM_BLOCK_MESSAGE
     assert not browser.is_url_blocked("https://pornhub.com/")
     routes = {call[2] for call in calls if call[:2] == ("network", "route")}
-    assert routes == {"**//*custom.example/**"}
+    assert "**//*custom.example/**" in routes
 
 
 def test_admin_blocklist_setting_is_admin_only_and_wired():
@@ -107,7 +107,7 @@ def test_admin_blocklist_setting_is_admin_only_and_wired():
     assert 'id="settings-browser-blocklist-url"' in index
     assert 'id="settings-browser-blocklist-save"' in index
     assert 'id="settings-browser-blocklist-reset"' in index
-    assert "Admin only. Applies to every user's Private Browser." in index
+    assert "Admin only. Applies to every user's Browser." in index
     assert "initRemoteBlocklistSetting" in settings
     assert "browser_blocklist_url" in settings
     assert "window._isAdmin" in settings

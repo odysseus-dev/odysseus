@@ -368,7 +368,7 @@ async function initAdultBlockSetting() {
       syncAdultBlockCheckboxes(enabled);
       if (uiModule && uiModule.showToast) {
         uiModule.showToast(enabled
-          ? 'Adult and gambling sites are blocked in Private Browser.'
+          ? 'Adult and gambling sites are blocked in Browser.'
           : 'Adult and gambling site blocking is off.');
       }
     } catch (_) {
@@ -492,8 +492,8 @@ function initBrowserSettings() {
         if (!res.ok) throw new Error('save failed');
         if (uiModule && uiModule.showToast) {
           uiModule.showToast(enabled
-            ? 'Ad and tracker blocking is on for Private Browser.'
-            : 'Ad and tracker blocking is off for Private Browser.');
+            ? 'Ad and tracker blocking is on for Browser.'
+            : 'Ad and tracker blocking is off for Browser.');
         }
       } catch (_) {
         blockAds.checked = !enabled;
@@ -522,8 +522,8 @@ function initBrowserSettings() {
         syncClearOnCloseCheckbox(enabled);
         if (uiModule && uiModule.showToast) {
           uiModule.showToast(enabled
-            ? 'Private Browser data will be cleared when it closes.'
-            : 'Private Browser data will be kept when it closes.');
+            ? 'Browser data will be cleared when it closes.'
+            : 'Browser data will be kept when it closes.');
         }
       } catch (_) {
         syncClearOnCloseCheckbox(!enabled);
@@ -537,7 +537,7 @@ function initBrowserSettings() {
   if (clearNow && clearNow.dataset.browserClearBound !== '1') {
     clearNow.dataset.browserClearBound = '1';
     clearNow.addEventListener('click', async function() {
-      if (!window.confirm('Clear all Private Browser data? This closes the browser and deletes cookies, history, cache, and logins.')) return;
+      if (!window.confirm('Clear all Browser data? This closes the browser and deletes cookies, history, cache, and logins.')) return;
       clearNow.disabled = true;
       var label = clearNow.textContent;
       clearNow.textContent = 'Clearing…';
@@ -549,7 +549,7 @@ function initBrowserSettings() {
         var data = await res.json().catch(function() { return {}; });
         if (!res.ok) throw new Error(data.detail || 'Could not clear browser data.');
         if (uiModule && uiModule.showToast) {
-          uiModule.showToast(data.cleared ? 'Private Browser data cleared.' : 'Private Browser data was already clear.');
+          uiModule.showToast(data.cleared ? 'Browser data cleared.' : 'Browser data was already clear.');
         }
       } catch (error) {
         if (uiModule && uiModule.showToast) uiModule.showToast(error.message || 'Could not clear browser data.');
@@ -572,11 +572,11 @@ function initBrowserSettings() {
         var status = await statusRes.json().catch(function() { return {}; });
         if (!statusRes.ok) throw new Error(status.detail || 'Could not read browser status.');
         if (!status.running) {
-          setRestartMsg('Private Browser is not running.', true);
-          if (uiModule && uiModule.showToast) uiModule.showToast('Private Browser is not running.');
+          setRestartMsg('Browser is not running.', true);
+          if (uiModule && uiModule.showToast) uiModule.showToast('Browser is not running.');
           return;
         }
-        if (!window.confirm('Restart the Private Browser? Open tabs will close, but your logins stay.')) {
+        if (!window.confirm('Restart the Browser? Open tabs will close, but your logins stay.')) {
           setRestartMsg('', false);
           return;
         }
@@ -586,7 +586,7 @@ function initBrowserSettings() {
         });
         if (!stopRes.ok) {
           var stopData = await stopRes.json().catch(function() { return {}; });
-          throw new Error(stopData.detail || 'Could not stop Private Browser.');
+          throw new Error(stopData.detail || 'Could not stop Browser.');
         }
         var target = typeof status.url === 'string' && status.url && status.url !== 'about:blank' ? status.url : '';
         var startRes = await fetch('/api/live-browser/start', {
@@ -596,12 +596,12 @@ function initBrowserSettings() {
           body: JSON.stringify({ url: target }),
         });
         var startData = await startRes.json().catch(function() { return {}; });
-        if (!startRes.ok) throw new Error(startData.detail || 'Could not restart Private Browser.');
+        if (!startRes.ok) throw new Error(startData.detail || 'Could not restart Browser.');
         setRestartMsg('Restarted.', false);
-        if (uiModule && uiModule.showToast) uiModule.showToast('Private Browser restarted.');
+        if (uiModule && uiModule.showToast) uiModule.showToast('Browser restarted.');
       } catch (error) {
-        setRestartMsg(error.message || 'Could not restart Private Browser.', true);
-        if (uiModule && uiModule.showToast) uiModule.showToast(error.message || 'Could not restart Private Browser.');
+        setRestartMsg(error.message || 'Could not restart Browser.', true);
+        if (uiModule && uiModule.showToast) uiModule.showToast(error.message || 'Could not restart Browser.');
       } finally {
         restartBtn.disabled = false;
         restartBtn.textContent = label;
@@ -654,7 +654,7 @@ function initRemoteBlocklistSetting() {
       input.value = typeof data.browser_blocklist_url === 'string' ? data.browser_blocklist_url : '';
       delete input.dataset.touched;
       setMsg(input.value
-        ? 'Saved. Applies to every user\'s Private Browser.'
+        ? 'Saved. Applies to every user\'s Browser.'
         : 'Remote blocklist disabled.', false);
       if (uiModule && uiModule.showToast) {
         uiModule.showToast(input.value ? 'Custom blocklist URL saved.' : 'Custom blocklist disabled.');

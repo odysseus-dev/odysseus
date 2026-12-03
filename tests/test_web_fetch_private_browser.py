@@ -92,15 +92,30 @@ def test_web_fetch_screenshot_renders_as_private_browser_ui():
 
     assert "function _isWebFetchTool(tool)" in renderer
     assert "if (_isWebFetchTool(tool) && data?.screenshot) icon = TOOL_ICONS.private_browser;" in renderer
-    assert "label: data?.screenshot ? 'Private Browser' : ''," in renderer
+    assert "label: data?.screenshot ? 'Browser' : ''," in renderer
     assert "const browserVisual = _isPrivateBrowserTool(ev.tool) || (_isWebFetchTool(ev.tool) && !!screenshotSrc);" in renderer
     assert "if (_isWebFetchTool(tool) && data?.screenshot) icon = TOOL_ICONS.private_browser;" in renderer
 
     assert "function _isWebFetchTool(tool)" in chat
     assert "if (!_isPrivateBrowserTool(json.tool) && !(_isWebFetchTool(json.tool) && json.screenshot)) return;" in chat
-    assert "label: data?.screenshot ? 'Private Browser' : ''," in chat
+    assert "label: data?.screenshot ? 'Browser' : ''," in chat
     assert "const browserTool = _isPrivateBrowserTool(json.tool) || (_isWebFetchTool(json.tool) && !!json.screenshot);" in chat
     assert "const browserVisual = _isPrivateBrowserTool(json.tool) || (_isWebFetchTool(json.tool) && !!screenshotSrc);" in chat
     assert "const browserTool = _isPrivateBrowserTool(ev.tool) || (_isWebFetchTool(ev.tool) && !!screenshotSrc);" in renderer
     assert "return `open: ${parsed.url.slice(0, 90)}`;" in renderer
     assert "return `open: ${parsed.url.slice(0, 90)}`;" in chat
+
+
+def test_sidebar_labels_the_browser_plainly_and_sorts_it_first():
+    from pathlib import Path
+
+    index = Path("static/index.html").read_text(encoding="utf-8")
+    live = Path("static/js/liveBrowser.js").read_text(encoding="utf-8")
+
+    tools_at = index.index('id="tools-section"')
+    browser_at = index.index('id="tool-live-browser-btn"')
+    calendar_at = index.index('id="tool-calendar-btn"')
+    assert tools_at < browser_at < calendar_at
+    assert '<span class="grow">Browser</span>' in index
+    assert "Private Browser" not in index
+    assert "setLoading('Starting private browser…');" in live

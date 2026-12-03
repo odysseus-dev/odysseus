@@ -10,10 +10,10 @@
 
 import spinnerModule from '../spinner.js';
 import * as Modals from '../modalManager.js';
-import { state } from './state.js?v=20261202sidebartagshort1';
-import { _esc } from './utils.js?v=20261202sidebartagshort1';
-import { _acct, _openCalendarEventFromEmail, _prepareEmailWindowForDocument } from './index.js?v=20261202sidebartagshort1';
-import { _openEmailAsTab, _openEmailWindow } from './reader.js?v=20261202sidebartagshort1';
+import { state } from './state.js?v=20261203emailbubblesides3';
+import { _esc } from './utils.js?v=20261203emailbubblesides3';
+import { _acct, _openCalendarEventFromEmail, _prepareEmailWindowForDocument } from './index.js?v=20261203emailbubblesides3';
+import { _openEmailAsTab, _openEmailWindow } from './reader.js?v=20261203emailbubblesides3';
 
 const API_BASE = window.location.origin;
 
@@ -198,7 +198,7 @@ function _wireAttachmentHandlers(reader, folder) {
               ownerModal.classList.add('hidden');
             }
           }
-          const docMod = await import('../document.js?v=20261201emailbackright1');
+          const docMod = await import('../document.js?v=20261202recipientdraft2');
           const load = (docMod && docMod.loadDocument) || (docMod && docMod.default && docMod.default.loadDocument);
           if (typeof load === 'function') {
             await load(json.doc_id);

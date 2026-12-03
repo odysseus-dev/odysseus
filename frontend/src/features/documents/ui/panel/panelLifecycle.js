@@ -98,7 +98,7 @@ export function _minimizeNotesForDocumentOpen() {
       }
     } catch (_) {}
     if (!document.getElementById('notes-pane') && !document.getElementById('notes-pane-backdrop')) return;
-    import('/static/js/notes.js?v=20260911notesselectioncancel1')
+    import('/static/js/notes.js?v=20261202notesold1')
       .then(mod => {
         const close = mod.closeNotes || mod.closePanel || mod.default?.closeNotes || mod.default?.closePanel;
         if (typeof close === 'function') close('down');
@@ -414,6 +414,12 @@ export function closePanel(direction) {
     }
     // Snapshot before disposing the pane. PDF timers need a captured draft,
     // rather than DOM references that disappear during the close animation.
+    try {
+      const closingDoc = activeDocId && docs.get(activeDocId);
+      if (closingDoc?.language === 'email') {
+        window.dispatchEvent(new CustomEvent('odysseus:email-compose-closing', { detail: { docId: activeDocId } }));
+      }
+    } catch (_) {}
     saveCurrentToMap();
     _persistEmailLocalDraftNow();
     if (_hasPendingPdfPaneSave(activeDocId)) _flushAutoSave(activeDocId);

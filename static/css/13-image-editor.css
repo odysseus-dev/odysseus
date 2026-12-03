@@ -4693,6 +4693,8 @@ body.ge-editor-open textarea.ge-direct-text-editor {
 .ge-topbar #ge-shortcuts-btn { display: none; }
 /* Compact dropdown rows (Photoshop menus are ~24px tall, 12-13px text). */
 .ge-topbar .dropdown .dropdown-item-compact {
+  flex: 0 0 auto;
+  height: auto;
   min-height: 0;
   padding: 4px 10px;
   font-size: 12.5px;
@@ -4706,6 +4708,7 @@ body.ge-editor-open textarea.ge-direct-text-editor {
 .ge-topbar .dropdown .ge-menu-label,
 .ge-topbar .dropdown .ge-filter-submenu-label,
 .ge-topbar .dropdown .dropdown-section-label {
+  flex: 0 0 auto;
   font-size: 0;
   line-height: 0;
   letter-spacing: 0;
@@ -9062,8 +9065,6 @@ body.ge-editor-open .toast.toast-transform-hint {
   overscroll-behavior: contain;
   scrollbar-width: auto !important;
   scrollbar-color: auto !important;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
 }
 .ge-image-menu::-webkit-scrollbar,
 .ge-layer-menu::-webkit-scrollbar,
@@ -9376,8 +9377,6 @@ body.ge-editor-open .tour-hint {
   overscroll-behavior: contain;
   scrollbar-width: auto !important;
   scrollbar-color: auto !important;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
 }
 .ge-image-menu::-webkit-scrollbar,
 .ge-layer-menu::-webkit-scrollbar,
@@ -9700,8 +9699,6 @@ body.ge-editor-open .tour-hint {
   overscroll-behavior: contain;
   scrollbar-width: auto !important;
   scrollbar-color: auto !important;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
 }
 .ge-image-menu::-webkit-scrollbar,
 .ge-layer-menu::-webkit-scrollbar,
@@ -10009,6 +10006,7 @@ body.ge-editor-open .tour-hint {
 .ge-submenu .dropdown-item-compact {
   box-sizing: border-box;
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   height: 28px;
   min-height: 28px;
@@ -10194,6 +10192,7 @@ body.ge-alt-eyedropper .ge-brush-cursor {
   background: color-mix(in srgb, #000 68%, transparent);
   padding: 18px;
 }
+.ge-liquify[hidden] { display: none; }
 .ge-liquify-shell {
   display: flex;
   flex-direction: column;
@@ -10312,7 +10311,7 @@ body.ge-alt-eyedropper .ge-brush-cursor {
   border-radius: 50%;
   transform: translate(-50%, -50%);
   pointer-events: none;
-  display: none;
+  box-sizing: border-box;
 }
 .ge-liquify-panel {
   display: flex;

@@ -21,7 +21,7 @@ def test_restoring_a_minimized_panel_reloads_tabs():
 
 
 def test_panel_module_version_is_bumped_everywhere():
-    version = "liveBrowser.js?v=20261130lbstatusanim1"
+    version = "liveBrowser.js?v=20261203browsername1"
     index = (ROOT / "static/index.html").read_text()
     chat = (ROOT / "static/js/chat.js").read_text()
     assert version in index
@@ -53,7 +53,7 @@ def test_private_browser_empty_state_has_no_password_manager_copy():
 def test_private_browser_toolbar_has_settings_shortcut():
     assert 'class="lb-icon lb-settings"' in SCRIPT
     assert "open || mod.default?.open" in SCRIPT
-    assert "settings.js?v=20261202extgate1" in SCRIPT
+    assert "settings.js?v=20261203browsername1" in SCRIPT
 
 
 def test_tab_close_hover_is_compact():
@@ -137,3 +137,11 @@ def test_private_browser_preview_shows_open_url_without_icon():
         assert '<rect x="2" y="4" width="20" height="16" rx="2"/>' not in source
         assert 'private-browser-preview-open"' not in source
         assert 'open: ' in source
+
+
+def test_mobile_taps_open_the_soft_keyboard_for_remote_text_fields():
+    assert 'class="lb-icon lb-keyboard"' in SCRIPT
+    assert 'class="lb-soft-input"' in SCRIPT
+    assert "/api/live-browser/focus" in SCRIPT
+    assert "void syncSoftKeyboardToRemote();" in SCRIPT
+    assert "document.activeElement !== softInput" in SCRIPT

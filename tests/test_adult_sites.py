@@ -65,8 +65,8 @@ def test_adult_block_setting_is_wired_into_settings_and_live_browser():
 
     assert 'id="settings-block-adult"' in index
     assert "Block Adult &amp; Gambling Sites" in index
-    assert "Private Browser</h2>" in index
-    assert "Private Browser</h2>" in index[: index.index('id="settings-block-adult"')]
+    assert "Browser</h2>" in index
+    assert "Browser</h2>" in index[: index.index('id="settings-block-adult"')]
     assert "{ key: 'private-browser'" not in settings
     assert "browser_block_adult" in settings
     assert "settings-block-adult" in settings
@@ -87,10 +87,10 @@ def test_adult_block_setting_is_wired_into_settings_and_live_browser():
     panel_end = index.index('data-settings-panel="reminders"')
     panel = index[panel_start:panel_end]
     assert 'id="settings-block-adult"' in panel
-    assert "Private Browser</h2>" in panel
+    assert "Browser</h2>" in panel
     home_at = panel.index("Home page</h2>")
     browsing_at = panel.index("Browsing data</h2>")
-    private_at = panel.index("Private Browser</h2>")
+    private_at = panel.index("Browser</h2>")
     custom_at = panel.index("Custom blocklist (admin)</h2>")
     assert home_at < browsing_at < private_at < custom_at
     private_card = panel[panel.rindex('<div class="admin-card"', 0, private_at):private_at]

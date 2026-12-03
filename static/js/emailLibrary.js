@@ -24,4 +24,4 @@ export {
   mountEmailSettings,
   openEmailLibrarySettings,
   closeEmailLibrary,
-} from './emailLibrary/index.js?v=20261202sidebartagshort1';
+} from './emailLibrary/index.js?v=20261203emailbubblesides3';

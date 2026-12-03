@@ -758,7 +758,8 @@ span[id$="-logo"] svg:not([width]) {
   margin-bottom: 8px;
 }
 .admin-model-form input,
-.admin-model-form select {
+.admin-model-form select,
+.admin-model-form textarea {
   padding: 5px 8px;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -766,7 +767,12 @@ span[id$="-logo"] svg:not([width]) {
   color: var(--fg);
   font-size: 12px;
 }
-.admin-model-form input:focus { outline: none; border-color: var(--red); }
+.admin-model-form textarea {
+  resize: vertical;
+}
+.admin-model-form input:focus,
+.admin-model-form select:focus,
+.admin-model-form textarea:focus { outline: none; border-color: var(--red); }
 .admin-model-form-row {
   display: flex;
   gap: 6px;

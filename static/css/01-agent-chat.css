@@ -6584,8 +6584,7 @@ body.bg-pattern-ascii-fireflies {
       position:relative;
       top:2px;
     }
-    #styled-confirm-alt .styled-confirm-btn-label,
-    #styled-confirm-ok .styled-confirm-btn-label {
+    #styled-confirm-alt .styled-confirm-btn-label {
       position:relative;
       top:0;
     }

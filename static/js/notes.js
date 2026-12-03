@@ -6,7 +6,7 @@
 import uiModule from './ui.js?v=20261121spacefix1';
 import { spawnConfetti } from './compare/vote.js?v=20260828resendcaldrag1';
 import * as Modals from './modalManager.js';
-import { attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
+import { attachColorPicker } from './colorPicker.js?v=20261118swatchremove1';
 import { makeWindowDraggable } from './windowDrag.js';
 import { snapModalToZone } from './tileManager.js?v=20260910responsivebounds1';
 import { applyEdgeDock, clearDockSide } from './modalSnap.js';

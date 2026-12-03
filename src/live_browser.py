@@ -707,6 +707,45 @@ class LiveBrowser:
             await self._run("press", command, timeout=30)
             return {"ok": True, "keys": command}
 
+    async def focus_state(self) -> dict[str, Any]:
+        """Report whether the active page element accepts text entry."""
+        if not self._port:
+            return {"editable": False, "tag": ""}
+        script = (
+            "(() => {"
+            " let el = document.activeElement;"
+            " for (let i = 0; i < 3 && el && el.tagName === 'IFRAME'; i += 1) {"
+            "  try { el = el.contentDocument && el.contentDocument.activeElement; }"
+            "  catch (_) { el = null; }"
+            " }"
+            " const tag = String((el && el.tagName) || '').toUpperCase();"
+            " const type = String((el && el.type) || '').toLowerCase();"
+            " const textInput = tag === 'INPUT' && !['button','checkbox','color','file',"
+            "'hidden','image','radio','range','reset','submit'].includes(type);"
+            " const editable = !!(el && !el.disabled && !el.readOnly && ("
+            "  el.isContentEditable || textInput || tag === 'TEXTAREA'"
+            "  || el.getAttribute('contenteditable') === 'true'));"
+            " return { editable: editable, tag: tag };"
+            "})()"
+        )
+        async with self._lock:
+            if not self._port:
+                return {"editable": False, "tag": ""}
+            result = await self._run("eval", "--json", script, timeout=10)
+        data = result.get("data") if isinstance(result, dict) else None
+        value = data.get("result") if isinstance(data, dict) else None
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError:
+                value = None
+        if not isinstance(value, dict):
+            return {"editable": False, "tag": ""}
+        return {
+            "editable": bool(value.get("editable")),
+            "tag": str(value.get("tag") or ""),
+        }
+
     async def set_viewport(self, width: int, height: int) -> dict[str, Any]:
         """Resize the running browser viewport (used by phone-sized clients)."""
         try:

@@ -506,7 +506,14 @@
 .doc-tab-version {
   font-size: 9px;
   font-weight: 600;
-  padding: 1px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  min-height: 16px;
+  max-height: 16px;
+  padding: 0 6px;
+  box-sizing: border-box;
   cursor: pointer;
   flex-shrink: 0;
   align-self: center;
@@ -2578,7 +2585,7 @@ mark.doc-find-mark.current {
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  z-index: 200;
+  z-index: 10080;
   box-shadow: 4px 0 16px rgba(0,0,0,0.35);
   animation: version-slide-in 0.2s ease-out;
   /* Match the app modal aesthetic so nothing inherits the large body font. */

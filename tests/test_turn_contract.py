@@ -809,7 +809,7 @@ def test_personal_commitment_on_the_books_routes_calendar():
 
 
 @pytest.mark.parametrize("prompt", [
-    "next month date with marzia at tokyo tower 9:30, reservation code 502i93jf",
+    "next month date with sam at tokyo tower 9:30, reservation code 502i93jf",
     "lunch with maria tomorrow 12:30, the place is called Toe",
 ])
 def test_implicit_dated_commitment_routes_calendar(prompt):
@@ -1284,7 +1284,7 @@ def test_session_result_followups_keep_sessions(prompt):
 
 def test_fragmented_calendar_create_keeps_family_across_clarifications():
     prompts = [
-        "next week add calendar meeting with alon",
+        "next week add calendar meeting with casey",
         "friday",
         "1 hour should be fine",
         "just give me an exact time that works",

@@ -7,7 +7,7 @@
 import uiModule from './ui.js?v=20261121spacefix1';
 import spinnerModule from './spinner.js';
 import { providerLogo } from './providers.js';
-import { modelColor } from './chatRenderer.js?v=20261130pbopenurl1';
+import { modelColor } from './chatRenderer.js?v=20261203browsername1';
 import {
   bindMenuDismiss,
   dismissOrRemove,

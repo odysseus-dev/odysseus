@@ -20,21 +20,22 @@ import {
   _harvestAttribution,
   _isBloatedSig,
   _looksLikeSignature,
-} from './signatureFold.js?v=20261202sidebartagshort1';
-import { state } from './state.js?v=20261202sidebartagshort1';
+} from './signatureFold.js?v=20261203emailbubblesides3';
+import { state } from './state.js?v=20261203emailbubblesides3';
 import {
   _SIG_BLOAT_MIN_CHARS,
   _TALON_ORIG_RE,
   _TALON_WROTE,
   _esc,
   _escLinkify,
+  _extractName,
   _formatBubbleDate,
   _formatRecipients,
   _initials,
   _parseTurnMeta,
   _sanitizeHtml,
   _senderColor,
-} from './utils.js?v=20261202sidebartagshort1';
+} from './utils.js?v=20261203emailbubblesides3';
 
 const API_BASE = window.location.origin;
 
@@ -62,12 +63,10 @@ const API_BASE = window.location.origin;
 // signature/disclaimer as its own message), the user can flip this off to
 // fall back to plain rendering. Survives reloads.
 const _BUBBLES_DISABLED_KEY = 'odysseus.email.bubblesDisabled';
-// Threaded chat-bubble email view is DISABLED for now — too buggy to
-// ship. Force plain-text rendering everywhere by always returning true.
-// Re-enable by restoring the localStorage-backed body + the toggle
-// menu item in the reader's More menu.
+// The user can opt out and fall back to plain rendering if the server's
+// thread parser misfires. Bubbles are on by default for real threads.
 function _bubblesDisabled() {
-  return true;
+  try { return localStorage.getItem(_BUBBLES_DISABLED_KEY) === '1'; } catch (_) { return false; }
 }
 function _setBubblesDisabled(v) {
   try { localStorage.setItem(_BUBBLES_DISABLED_KEY, v ? '1' : '0'); } catch {}
@@ -97,6 +96,17 @@ export function _renderEmailBody(data) {
   // to the HTML walker creates phantom chains such as "Earlier reply >
   // Earlier reply > sender". The plain representation has the actual quote
   // levels and gives us one stable fold per real quoted message.
+  // Prefer the server-cached thread parse before the plain-text fallback:
+  // real reply threads carry both quote markers and richer turns, and the
+  // chat-bubble layout is built around those turns.
+  if (!_bubblesDisabled() && Array.isArray(data && data.thread_turns) && data.thread_turns.length > 1) {
+    const bubbleHtml = _renderTurnsAsBubbles(data.thread_turns, data);
+    if (bubbleHtml) return bubbleHtml;
+    // The parser found turns but they were not a real conversation
+    // (signature/disclaimer fragments, empty quote shells, or repeated
+    // copies). Fall through to the normal rendering path.
+  }
+
   const hasPlainThreadMarkers = plain && (
     /^\s*>/m.test(plain)
     || /^\s*-{5,}\s*(?:Previous message|Original message)\s*-{5,}\s*$/im.test(plain)
@@ -105,16 +115,6 @@ export function _renderEmailBody(data) {
   if (hasPlainThreadMarkers) {
     const plainThread = _renderPlaintextThread(plain);
     if (plainThread) return _foldSignature(plainThread, data && data.sender_signature || null);
-  }
-
-  // Prefer the server-cached thread parse — that's the richest structure
-  // and the one the chat-bubble layout is built around. Skip when the user
-  // has manually disabled bubble rendering.
-  if (!_bubblesDisabled() && Array.isArray(data && data.thread_turns) && data.thread_turns.length) {
-    return _foldSignature(
-      _renderTurnsAsBubbles(data.thread_turns, data),
-      data && data.sender_signature || null,
-    );
   }
   const b = data && data.boundaries;
   // Use cached boundaries when present AND we have plain-text body to slice
@@ -155,11 +155,15 @@ export function _renderEmailBody(data) {
     }
     if (sigSection) {
       const sigHtml = fmt(sigSection);
-      if (_isBloatedSig(sigHtml)) {
+      const sigPlain = sigSection.replace(/\s+/g, ' ').trim();
+      const suspicious = /remote image blocked|image blocked|tracking pixel|unsubscribe/i.test(sigPlain);
+      const realSignature = !suspicious
+        && (sigPlain.length <= 400 || _looksLikeSignature(sigSection));
+      if (_isBloatedSig(sigHtml) && realSignature) {
         out += '<details class="email-sig-fold">' + _foldSummary('Signature', _SIG_ICON)
              + sigHtml + '</details>';
       } else {
-        // Short closing — leave inline; folding would just add chrome.
+        // Short closing or a bad boundary — leave inline rather than hide content.
         out += sigHtml;
       }
     }
@@ -173,23 +177,47 @@ export function _renderEmailBody(data) {
     rendered = _sanitizeHtml(data.body_html);
   } else {
     const plainTurns = _renderPlaintextThread(data.body || '');
-    if (plainTurns) return _foldSignature(plainTurns, hintSig);
+    if (plainTurns) return _foldBubbleSignoff(plainTurns, hintSig);
     rendered = _escLinkify(data.body || '').replace(/\n/g, '<br>');
   }
   const threaded = _renderThreadStructure(rendered);
-  if (threaded) return _prepareEmailInlineImages(_foldSignature(threaded, hintSig));
-  return _prepareEmailInlineImages(_foldSignature(_foldQuotedReplies(rendered), hintSig));
+  if (threaded) return _prepareEmailInlineImages(_foldBubbleSignoff(threaded, hintSig));
+  return _prepareEmailInlineImages(_foldBubbleSignoff(_foldQuotedReplies(rendered), hintSig));
+}
+
+function _emailBodyHasVisibleContent(html) {
+  const raw = String(html || '');
+  if (!raw.trim()) return false;
+  if (/<(?:img|video|audio|iframe|table|hr)\b/i.test(raw)) return true;
+  const text = raw
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/&[a-z]+;|&#\d+;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.length > 0;
 }
 
 export function _safeRenderEmailBody(data) {
   try {
-    return _prepareEmailInlineImages(_renderEmailBody(data));
+    const html = _renderEmailBody(data);
+    if (_emailBodyHasVisibleContent(html)) {
+      return _prepareEmailInlineImages(html);
+    }
+    const plain = (typeof data?.body === 'string') ? data.body : '';
+    if (plain.trim()) return _escLinkify(plain).replace(/\n/g, '<br>');
+    if (data?.body_html && _emailBodyHasVisibleContent(_sanitizeHtml(data.body_html))) {
+      return _prepareEmailInlineImages(_sanitizeHtml(data.body_html));
+    }
+    return '<span class="email-body-empty">This message has no text body.</span>';
   } catch (e) {
     console.error('email body render failed:', e);
     const plain = (typeof data?.body === 'string') ? data.body : '';
-    if (plain) return _escLinkify(plain).replace(/\n/g, '<br>');
+    if (plain.trim()) return _escLinkify(plain).replace(/\n/g, '<br>');
     if (data?.body_html) return _prepareEmailInlineImages(_sanitizeHtml(data.body_html));
-    return '<span style="opacity:.65">No body</span>';
+    return '<span class="email-body-empty">This message has no text body.</span>';
   }
 }
 
@@ -446,59 +474,177 @@ function _meEmailAddrs() {
   return set;
 }
 
+function _meNameSet() {
+  const set = new Set();
+  for (const a of (state._libAccounts || [])) {
+    for (const value of [a && a.display_name, a && a.from_name, a && a.name]) {
+      const text = String(value || '').trim().toLowerCase();
+      if (text && !text.includes('@')) set.add(text);
+    }
+    for (const value of [a && a.from_address, a && a.imap_user]) {
+      const local = String(value || '').split('@')[0].trim().toLowerCase();
+      if (local) set.add(local);
+    }
+  }
+  return set;
+}
+
+function _bodySignatureMine(html, names) {
+  if (!names || !names.size) return false;
+  const text = String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n');
+  const quote = text.search(/(?:-{3,}\s*(?:Previous|Original)\s+message|On\s[\s\S]{0,220}?\bwrote:|From\s*:)/i);
+  const head = quote > 0 ? text.slice(0, quote) : text;
+  const tail = head.slice(-700);
+  for (const name of names) {
+    if (!name) continue;
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const closing = new RegExp(`(?:Best|Thanks|Thank you|Regards|Cheers|Sincerely|Warm regards|Many thanks|Take care)\\s*[,!.]?\\s*${escaped}\\b`, 'i');
+    if (closing.test(tail)) return true;
+  }
+  return false;
+}
+
+function _looksLikeMineName(author, names) {
+  const key = String(author || '').trim().toLowerCase();
+  if (!key) return false;
+  for (const name of names) {
+    if (!name) continue;
+    if (key === name || key.startsWith(name + ' ') || name.startsWith(key + ' ')) return true;
+  }
+  return false;
+}
+
 // _parseTurnMeta / _formatBubbleDate / _formatRecipients / _senderColor /
 // _initials live in ./emailLibrary/utils.js
+
+function _bubbleTurnHasContent(turn) {
+  const html = String(turn && turn.body_html || '').trim();
+  if (!html) return false;
+  if (/<(?:img|video|audio|table|hr)\b/i.test(html)) return true;
+  const text = html
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/&[a-z]+;|&#\d+;/gi, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text.length >= 2) {
+    // Attribution-only parser fragments ("On … wrote:" / "2026年… <a@b>:")
+    // are not real message bodies.
+    if (/^(?:On\s.+?\s(?:wrote|écrit|escribió|schrieb|skrev|schreef)\s*:|\d{4}[年/.-]\d{1,2}[月/.-]\d{1,2}.*\d{1,2}:\d{2}.*:?)$/i.test(text)) return false;
+    if (/^(?:From|Sent|To|Cc|Bcc|Subject)\s*:/i.test(text)) return false;
+    if (/^[-_—–\s]{12,}$/.test(text)) return false;
+    return true;
+  }
+  return false;
+}
+
+function _bubbleBodyHtml(html) {
+  return _sanitizeHtml(html || '').replace(/(?:&nbsp;|&#160;|\u00a0){2,}/gi, ' ');
+}
+
+function _stripBubbleSeparators(html) {
+  return String(html || '').replace(
+    /(?:<br\s*\/?>|\n)?\s*-{3,}\s*(?:Previous|Original)\s+message\s*-{3,}\s*(?:<br\s*\/?>|\n)?/gi,
+    '',
+  );
+}
+
+function _foldLeadingSignature(html) {
+  try {
+    const doc = new DOMParser().parseFromString(`<div id="__lead">${html}</div>`, 'text/html');
+    const root = doc.getElementById('__lead');
+    if (!root) return html;
+    const nodes = Array.from(root.childNodes);
+    let prefix = '';
+    let splitAt = -1;
+    for (let i = 0; i < nodes.length; i++) {
+      const text = (nodes[i].textContent || '').replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      if (/^(?:Dear|Hi|Hello|Hey|お世話になって|ご返信ありがとう|拝啓)/i.test(text)) {
+        splitAt = i;
+        break;
+      }
+      prefix += ' ' + text;
+    }
+    const prefixText = prefix.trim();
+    if (splitAt <= 0 || prefixText.length < 80) return html;
+    const looksSignature = /@|https?:\/\/|www\.|(?:tel|phone|mobile|cell|fax)\s*[:：]|〒|\b(?:株式会社|company|corporation)\b/i.test(prefixText);
+    if (!looksSignature) return html;
+    const det = doc.createElement('details');
+    det.className = 'email-sig-fold email-sig-header-fold';
+    det.innerHTML = _foldSummary('Header', _SIG_ICON);
+    root.insertBefore(det, nodes[splitAt]);
+    for (let i = 0; i < splitAt; i++) det.appendChild(nodes[i]);
+    return root.innerHTML;
+  } catch (_) {
+    return html;
+  }
+}
+
+function _foldBubbleSignoff(html, hintSig) {
+  const text = _foldLeadingSignature(_stripBubbleSeparators(html));
+  const quote = text.match(/(?:-{3,}\s*(?:Previous|Original)\s+message\s*-{3,}|On\s[\s\S]{0,300}?\bwrote:|From\s*:)/i);
+  const idx = quote ? quote.index : text.length;
+  const head = _stripBubbleSeparators(text.slice(0, idx));
+  const tail = _stripBubbleSeparators(text.slice(idx));
+  return _foldSignature(head, hintSig, { minSigChars: 2 }) + tail;
+}
+
+if (typeof document !== 'undefined' && !window.__emailBubbleCollapseBound) {
+  window.__emailBubbleCollapseBound = true;
+  const toggle = (author) => {
+    const bubble = author.closest('.email-bubble');
+    if (!bubble) return;
+    const collapsed = bubble.classList.toggle('email-bubble-collapsed');
+    author.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  };
+  document.addEventListener('click', (ev) => {
+    const author = ev.target.closest && ev.target.closest('.email-bubble-author');
+    if (author) toggle(author);
+  }, true);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    const author = ev.target.closest && ev.target.closest('.email-bubble-author');
+    if (!author) return;
+    ev.preventDefault();
+    toggle(author);
+  }, true);
+}
 
 function _renderTurnsAsBubbles(turns, data) {
   if (!Array.isArray(turns) || !turns.length) return '';
   const mineSet = _meEmailAddrs();
+  const mineNames = _meNameSet();
   const lvl0Email = String(data && data.from_address || '').toLowerCase().trim();
-  const lvl0Mine = !!lvl0Email && mineSet.has(lvl0Email);
   const lvl0Author = (data && (data.from_name || data.from_address)) || '';
+  const lvl0Mine = (!!lvl0Email && mineSet.has(lvl0Email))
+    || _looksLikeMineName(lvl0Author, mineNames);
   const lvl0Date = _formatBubbleDate(data && data.date);
 
-  // Newest reply on top, older history below. Turns come ordered shallow→deep
-  // (level 0 = current reply, deeper levels = older quoted material) so we
-  // render in source order without reversing.
-  const ordered = turns.slice();
-
-  // Gather per-turn sender identity + frequency for the no-self case below.
-  const turnIdentity = ordered.map((t) => {
-    if (t.level === 0) {
-      return { email: lvl0Email, author: lvl0Author };
+  // Chat order reads top→bottom oldest→newest. Turns arrive shallow→deep
+  // (level 0 = current reply, deeper levels = older quoted material), so
+  // reverse them before rendering.
+  let ordered = turns.slice().reverse().filter(_bubbleTurnHasContent);
+  // Parser output can be all quote wrappers even though the message has a
+  // real body. Fall back to the whole message as one bubble.
+  if (!ordered.length) {
+    const fallbackHtml = String(data && data.body_html || '').trim()
+      || (data && data.body ? _escLinkify(data.body).replace(/\n/g, '<br>') : '');
+    if (_bubbleTurnHasContent({ body_html: fallbackHtml })) {
+      ordered = [{ level: 0, body_html: fallbackHtml, meta: null }];
     }
-    const p = _parseTurnMeta(t.meta || '');
-    return { email: p.email, author: p.author };
-  });
-  const anyMine = turnIdentity.some(x => x.email && mineSet.has(x.email));
-  // When the user isn't a participant in this thread (forwarded chains,
-  // historical archives, etc.), assign the two most frequent senders to
-  // opposite sides so the conversation still reads side-to-side. Third+
-  // parties fall back to hash mod 2.
-  const sideForKey = (() => {
-    if (anyMine) return null;
-    const freq = new Map();
-    const firstSeen = new Map();
-    turnIdentity.forEach((x, i) => {
-      const key = (x.email || x.author || '').toLowerCase();
-      if (!key) return;
-      freq.set(key, (freq.get(key) || 0) + 1);
-      if (!firstSeen.has(key)) firstSeen.set(key, i);
-    });
-    const sorted = [...freq.entries()]
-      .sort((a, b) => (b[1] - a[1]) || (firstSeen.get(a[0]) - firstSeen.get(b[0])));
-    const leftKey  = sorted[0] && sorted[0][0];
-    const rightKey = sorted[1] && sorted[1][0];
-    return (key) => {
-      if (!key) return 'theirs';
-      if (key === leftKey)  return 'theirs';
-      if (key === rightKey) return 'mine';
-      // Stable hash for 3rd+ parties.
-      let h = 0;
-      for (let i = 0; i < key.length; i++) h = ((h << 5) - h + key.charCodeAt(i)) | 0;
-      return (h & 1) ? 'mine' : 'theirs';
-    };
-  })();
+  }
+  if (ordered.length < 1) return '';
 
   const rows = ordered.map((t, i) => {
     let isMine, author, date;
@@ -508,31 +654,47 @@ function _renderTurnsAsBubbles(turns, data) {
       date = lvl0Date;
     } else {
       const p = _parseTurnMeta(t.meta || '');
-      isMine = !!p.email && mineSet.has(p.email);
+      isMine = (!!p.email && mineSet.has(p.email))
+        || _looksLikeMineName(p.author, mineNames)
+        || _bodySignatureMine(t.body_html, mineNames);
       author = p.author || (t.meta || 'Earlier reply');
       date = p.date;
-    }
-    // No-self fallback: route by per-sender side mapping.
-    if (sideForKey) {
-      const id = turnIdentity[i];
-      const key = (id.email || id.author || '').toLowerCase();
-      isMine = sideForKey(key) === 'mine';
+      // Broken quote metadata can repeat the current sender for an older
+      // turn. In a two-message exchange the other turn is the recipient.
+      if (!p.email && ordered.length === 2 && lvl0Author
+          && author.toLowerCase() === String(lvl0Author).toLowerCase()) {
+        const other = String(data && data.to || '')
+          .split(',').map(v => v.trim()).find(Boolean);
+        const otherEmail = (String(other || '').match(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/) || [''])[0].toLowerCase();
+        if (otherEmail && otherEmail !== String(lvl0Email || '').toLowerCase()) {
+          author = _extractName(other);
+          if (author) author = author.charAt(0).toUpperCase() + author.slice(1);
+          isMine = mineSet.has(otherEmail);
+        }
+      }
     }
     const side = isMine ? 'mine' : 'theirs';
     const initials = _initials(author);
     const color = _senderColor(author || (t.level === 0 ? lvl0Email : ''));
+    const fullNameText = String(author || '').trim();
+    const fullNameAttr = _esc(fullNameText).replace(/"/g, '&quot;');
     const head =
       `<div class="email-bubble-head">`
-      + `<span class="email-bubble-author" style="color:${color}">${_esc(author)}</span>`
+      + `<span class="email-bubble-author" style="color:${color}" title="${fullNameAttr}" data-fullname="${fullNameAttr}" tabindex="0" role="button" aria-expanded="true">From: ${_esc(author)}</span>`
       + (date ? `<span class="email-bubble-date">${_esc(date)}</span>` : '')
+      + `<span class="email-bubble-chevron" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></span>`
       + `</div>`;
-    const avatar = `<div class="email-bubble-avatar" aria-hidden="true" style="background:${color}">${_esc(initials)}</div>`;
+    const avatar = `<div class="email-bubble-avatar" role="img" aria-label="${fullNameAttr}" title="${fullNameAttr}" data-fullname="${fullNameAttr}" tabindex="0" style="background:${color}">${_esc(initials)}</div>`;
+    const bodyHtml = _foldBubbleSignoff(
+      _bubbleBodyHtml(t.body_html || ''),
+      t.level === 0 ? (data && data.sender_signature || null) : null,
+    );
     return (
       `<div class="email-bubble-row email-bubble-${side}" style="--bubble-accent:${color}">`
       + (isMine ? '' : avatar)
       + `<div class="email-bubble">`
       +   head
-      +   `<div class="email-bubble-body">${_sanitizeHtml(t.body_html || '')}</div>`
+      +   `<div class="email-bubble-body">${bodyHtml}</div>`
       + `</div>`
       + (isMine ? avatar : '')
       + `</div>`

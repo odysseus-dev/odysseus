@@ -13,9 +13,9 @@
 import spinnerModule from '../spinner.js';
 import { emailApiUrl } from '../emailShared.js';
 import { showToast } from '../ui.js?v=20261121spacefix1';
-import { state } from './state.js?v=20261202sidebartagshort1';
-import { _esc } from './utils.js?v=20261202sidebartagshort1';
-import { _wireEmailInlineImages } from './bodyRender.js?v=20261202sidebartagshort1';
+import { state } from './state.js?v=20261203emailbubblesides3';
+import { _esc } from './utils.js?v=20261203emailbubblesides3';
+import { _wireEmailInlineImages } from './bodyRender.js?v=20261203emailbubblesides3';
 import {
   _loadAccounts,
   _loadEmails,
@@ -28,8 +28,8 @@ import {
   _renderAccountsStrip,
   _renderGrid,
   _resetEmailListForFreshLoad,
-} from './index.js?v=20261202sidebartagshort1';
-import { _openUnsubscribeReviewModal } from './unsubscribe.js?v=20261202sidebartagshort1';
+} from './index.js?v=20261203emailbubblesides3';
+import { _openUnsubscribeReviewModal } from './unsubscribe.js?v=20261203emailbubblesides3';
 
 const API_BASE = window.location.origin;
 
@@ -826,6 +826,7 @@ export function _bindEmailSettingsPageControls(page) {
   syncInlineImagesState();
   page.querySelector('[data-open-email-tasks]')?.addEventListener('click', _openTasksForEmailTags);
   const autoReplyStart = page.querySelector('#email-auto-reply-start');
+  const autoReplyEnd = page.querySelector('#email-auto-reply-end');
   const seedAutoReplyStartDate = () => {
     if (autoReplyStart && !autoReplyStart.value) autoReplyStart.value = _todayDateInputValue();
   };
@@ -841,7 +842,28 @@ export function _bindEmailSettingsPageControls(page) {
     const enabled = !!enabledToggle?.checked;
     section?.classList.toggle('is-disabled', !enabled);
     section?.classList.toggle('is-enabled', enabled);
-    if (stateLabel) stateLabel.textContent = enabled ? 'Enabled' : 'Disabled';
+    if (stateLabel) {
+      if (!enabled) {
+        stateLabel.textContent = 'Disabled';
+      } else {
+        const cfg = {
+          email_auto_reply: true,
+          email_auto_reply_start: autoReplyStart?.value || '',
+          email_auto_reply_end: autoReplyEnd?.value || '',
+          email_auto_reply_scope: 'account',
+          email_auto_reply_account_id: state._libAccountId || '',
+        };
+        const active = _isAutoReplyActiveForCurrentAccount(cfg);
+        const today = _todayDateInputValue();
+        const end = autoReplyEnd?.value || '';
+        stateLabel.textContent = active ? 'Active' : (end && end < today ? 'Expired' : 'Scheduled');
+        stateLabel.title = active
+          ? 'Auto Reply is sending within the configured dates.'
+          : (end && end < today
+            ? 'Auto Reply is on, but the end date has passed. Turn it off and on, or update the dates.'
+            : 'Auto Reply is on and will start on the configured start date.');
+      }
+    }
   };
   const saveAutoReplySettings = async ({ quiet = false } = {}) => {
     const saveBtn = page.querySelector('.email-settings-save');
@@ -911,6 +933,15 @@ export function _bindEmailSettingsPageControls(page) {
     }
   };
   enabledToggle?.addEventListener('change', () => {
+    if (enabledToggle.checked) {
+      const today = _todayDateInputValue();
+      const end = autoReplyEnd?.value || '';
+      if (!end || end < today) {
+        if (autoReplyStart) autoReplyStart.value = today;
+        if (autoReplyEnd) autoReplyEnd.value = _addLocalCalendarDays(today, 30);
+        showToast?.('Auto Reply dates set for the next 30 days');
+      }
+    }
     syncEnabledState();
     // Invalidate any config read that started before this toggle. Its stale
     // result must not overwrite the title we are about to render.

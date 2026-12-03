@@ -12,23 +12,24 @@
 import spinnerModule from '../spinner.js';
 import * as Modals from '../modalManager.js';
 import { showToast } from '../ui.js?v=20261121spacefix1';
-import { state } from './state.js?v=20261202sidebartagshort1';
-import { _esc, _extractName, _renderEmailSummaryError } from './utils.js?v=20261202sidebartagshort1';
-import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js?v=20261202sidebartagshort1';
+import { state } from './state.js?v=20261203emailbubblesides3';
+import { _esc, _extractName, _renderEmailSummaryError } from './utils.js?v=20261203emailbubblesides3';
+import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js?v=20261203emailbubblesides3';
 import { clampWindowLeft } from '../modalSnap.js';
 import {
   _buildAttsHtmlFor,
   _loadDeferredAttachmentsIntoReader,
   _wireEmailAttachmentWrap,
-} from './attachments.js?v=20261202sidebartagshort1';
+} from './attachments.js?v=20261203emailbubblesides3';
 import {
   _renderEmailBody,
   _safeRenderEmailBody,
   _wireEmailInlineImages,
-} from './bodyRender.js?v=20261202sidebartagshort1';
+} from './bodyRender.js?v=20261203emailbubblesides3';
 import {
   _acct,
   _emailReaderSkeletonHtml,
+  _mountEmailReaderAscii,
   _makeDraggable,
   _markEmailReaderActive,
   _maybeAutoTranslateEmail,
@@ -47,8 +48,8 @@ import {
   _wireMetaToggle,
   _wireReaderActionOverflow,
   _wireRecipientChips,
-} from './index.js?v=20261202sidebartagshort1';
-import { _showReaderMoreMenu } from './menus.js?v=20261202sidebartagshort1';
+} from './index.js?v=20261203emailbubblesides3';
+import { _showReaderMoreMenu } from './menus.js?v=20261203emailbubblesides3';
 
 const API_BASE = window.location.origin;
 
@@ -296,6 +297,7 @@ export async function _openEmailAsTab(em, folder) {
   if (reader) {
     reader.classList.add('email-card-reader-loading');
     reader.innerHTML = _emailReaderSkeletonHtml();
+    _mountEmailReaderAscii(reader.querySelector('.email-reader-ascii'));
   }
   try {
     const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct()}`);
@@ -380,6 +382,7 @@ export async function _openEmailAsTab(em, folder) {
   } catch (err) {
     showFailedTab(err?.message ? `Failed to load email: ${err.message}` : 'Failed to load email');
   }
+  return modal;
 }
 
 
@@ -445,6 +448,7 @@ export async function _openEmailWindow(em, folder) {
       bodyEl.classList.add('email-card-reader', 'email-card-reader-loading');
       bodyEl.style.padding = '0';
       bodyEl.innerHTML = _emailReaderSkeletonHtml();
+      _mountEmailReaderAscii(bodyEl.querySelector('.email-reader-ascii'));
     }
     const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct()}`);
     let data = await res.json();

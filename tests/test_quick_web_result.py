@@ -251,7 +251,7 @@ def test_quick_lookup_wiring_is_present():
     assert "function _wireQuickLookupSummarize(" in slash
     assert "Open this page in the private_browser, take a screenshot, and summarize it:" in slash
     assert "window.__odysseusQueueComposerText?.(prompt)" in slash
-    assert 'title="Summarize in Private Browser"' in slash
+    assert 'title="Summarize in Browser"' in slash
     assert "ctx.esc(host)}</a>" not in slash
     assert "function _resultLinkButtonMarkup(" in slash
     assert "_resultLinkButtonMarkup(url, ctx)" in slash

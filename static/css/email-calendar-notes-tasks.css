@@ -426,7 +426,7 @@ select.task-form-input { text-overflow: ellipsis; }
   }
 }
 .email-ai-reply-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-#email-lib-settings-btn { top: -1px; }
+#email-lib-settings-btn { top: -4px; }
 #email-lib-settings-btn svg { position: relative; top: 2px; }
 /* New (Compose) button gets a slightly taller, slightly lower variant
    on desktop so it reads as the primary action of the row. Scoped to

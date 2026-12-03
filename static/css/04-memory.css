@@ -1715,3 +1715,10 @@ textarea.memory-add-input {
   gap: 5px;
   flex-shrink: 0;
 }
+
+/* Nudge only the All/Unread filter control up 1px. */
+@media (min-width: 769px) {
+  #email-filter-btn {
+    top: -5px;
+  }
+}

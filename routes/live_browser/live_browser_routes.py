@@ -172,6 +172,14 @@ def setup_live_browser_routes() -> APIRouter:
         except LiveBrowserError as exc:
             raise HTTPException(400, str(exc)) from exc
 
+    @router.get("/focus")
+    async def focus(request: Request):
+        _authorized(request)
+        try:
+            return await live_browser.focus_state()
+        except LiveBrowserError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @router.post("/start")
     async def start(request: Request):
         _authorized(request)

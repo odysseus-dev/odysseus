@@ -28,10 +28,10 @@ async def test_live_named_recipient_is_resolved_before_draft(monkeypatch):
         calls.append((name, args))
         if name == 'resolve_contact':
             return name, {'exit_code': 0, 'output': json.dumps({'matches': [
-                {'name': 'Jonathan Amos', 'email': 'jonathan.amos@example.com'}]})}
+                {'name': 'Jonathan reed', 'email': 'jonathan.reed@example.com'}]})}
         assert name == 'draft_email'
         assert calls[0][0] == 'resolve_contact'
-        assert args['to'] == 'jonathan.amos@example.com'
+        assert args['to'] == 'jonathan.reed@example.com'
         return name, {'exit_code': 0, 'output': 'Created unsent fixture draft.', 'doc_id': 'fixture'}
 
     monkeypatch.setattr(module, 'execute_tool_block', execute)

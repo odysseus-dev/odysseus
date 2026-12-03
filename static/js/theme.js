@@ -3,7 +3,7 @@
 
 import Storage from './storage.js';
 import uiModule from './ui.js?v=20261121spacefix1';
-import { initColorPickers, attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
+import { initColorPickers, attachColorPicker } from './colorPicker.js?v=20261118swatchremove1';
 import { hexToRgb } from './color/hex.js';
 import { runBgEffect, bgChance, bgCount, bgFade } from './bgEffectClock.js';
 import { makeWindowDraggable } from './windowDrag.js';

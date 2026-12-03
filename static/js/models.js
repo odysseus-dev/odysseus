@@ -9,7 +9,7 @@ import uiModule from './ui.js?v=20261121spacefix1';
 import sessionModule from './sessions.js';
 import dragSortModule from './dragSort.js';
 import spinnerModule from './spinner.js';
-import { modelColor } from './chatRenderer.js?v=20261130pbopenurl1';
+import { modelColor } from './chatRenderer.js?v=20261203browsername1';
 import { providerLogo } from './providers.js';
 import { sortModelIds } from './modelSort.js';
 

@@ -1310,6 +1310,20 @@ body.ge-editor-open .ge-opt input[type="radio"]:checked {
 body.ge-editor-open .ge-opt input[type="checkbox"]:checked::after {
   content: none;
 }
+/* The Move-tool Auto-Select checkbox appears without the surrounding row
+   chrome, so a filled dot alone reads as ambiguous. Keep a tick inside the
+   accent fill. */
+body.ge-editor-open .ge-opt.ge-auto-select-option input[type="checkbox"]:checked::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 3px;
+  height: 7px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
 
 /* Remaining list-row / thumbnail chrome → panel + border + muted tokens. */
 body.ge-editor-open .ge-history-row-dot {

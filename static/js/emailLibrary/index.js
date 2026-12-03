@@ -12,8 +12,8 @@ import { withClipboardTextarea } from '../shared/platform/clipboard.js';
 import { escapeHtmlText } from '../shared/domain/html.js';
 import { formatRecentAge } from '../shared/domain/relativeTime.js';
 import { styledConfirm, showToast, emptyStateIcon } from '../ui.js?v=20261121spacefix1';
-import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261202sidebartagshort1';
-import settingsModule from '../settings.js?v=20261202extgate1';
+import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261203emailbubblesides3';
+import settingsModule from '../settings.js?v=20261203browsername1';
 import * as Modals from '../modalManager.js';
 import { makeWindowDraggable } from '../windowDrag.js';
 import {
@@ -23,8 +23,8 @@ import {
   _formatRecipients,
   _senderColor,
   _sanitizeHtml,
-} from './utils.js?v=20261202sidebartagshort1';
-import { state } from './state.js?v=20261202sidebartagshort1';
+} from './utils.js?v=20261203emailbubblesides3';
+import { state } from './state.js?v=20261203emailbubblesides3';
 import { getSettings } from '../appConfig.js';
 import { clampWindowLeft, collapseSidebarToRail, leftNavRight, safeInsetPx } from '../modalSnap.js';
 import { emailApiUrl } from '../emailShared.js';
@@ -34,21 +34,21 @@ import {
   bindExpandedCardDismiss,
   unbindExpandedCardDismiss,
 } from '../escMenuStack.js';
-import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js?v=20261202sidebartagshort1';
+import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js?v=20261203emailbubblesides3';
 import {
   _buildAttsHtmlFor,
   _loadDeferredAttachmentsIntoReader,
   _wireEmailAttachmentWrap,
-} from './attachments.js?v=20261202sidebartagshort1';
-import { _safeRenderEmailBody, _wireEmailInlineImages } from './bodyRender.js?v=20261202sidebartagshort1';
+} from './attachments.js?v=20261203emailbubblesides3';
+import { _safeRenderEmailBody, _wireEmailInlineImages } from './bodyRender.js?v=20261203emailbubblesides3';
 import {
   _bulkAction,
   _showBulkActionsMenu,
   _showCardMenu,
   _showReaderMoreMenu,
   _updateBulkBar,
-} from './menus.js?v=20261202sidebartagshort1';
-import { _emailBodyTextForTranslate, _openEmailAsTab, _summarizeEmail } from './reader.js?v=20261202sidebartagshort1';
+} from './menus.js?v=20261203emailbubblesides3';
+import { _emailBodyTextForTranslate, _openEmailAsTab, _summarizeEmail } from './reader.js?v=20261203emailbubblesides3';
 import {
   _EMAIL_SETTINGS_ICON,
   _bindEmailSettingsPageControls,
@@ -6088,9 +6088,166 @@ function _renderEmailLoading(grid) {
   return null;
 }
 
+
+const _EMAIL_ASCII_RAMP = ' .,:;irsXA253hMHGS#9B&@';
+const _emailAsciiStates = new WeakMap();
+
+function _emailAsciiLum(cols, rows) {
+  const width = cols * 2;
+  const height = rows * 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const rr = (x, y, w, h, r) => {
+    const radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.arcTo(x + w, y, x + w, y + h, radius);
+    ctx.arcTo(x + w, y + h, x, y + h, radius);
+    ctx.arcTo(x, y + h, x, y, radius);
+    ctx.arcTo(x, y, x + w, y, radius);
+    ctx.closePath();
+  };
+  ctx.fillStyle = 'rgb(12,14,13)';
+  ctx.fillRect(0, 0, width, height);
+  const glow = ctx.createLinearGradient(0, 0, 0, height);
+  glow.addColorStop(0, 'rgba(120,130,122,0.24)');
+  glow.addColorStop(0.5, 'rgba(44,54,48,0.10)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = 'rgb(64,70,66)';
+  rr(width * 0.04, height * 0.03, width * 0.25, height * 0.055, 2); ctx.fill();
+  rr(width * 0.33, height * 0.03, width * 0.18, height * 0.055, 2); ctx.fill();
+  for (let i = 0; i < 3; i += 1) {
+    ctx.fillStyle = `rgb(${120 + i * 12},${126 + i * 12},${121 + i * 12})`;
+    rr(width * (0.72 + i * 0.06), height * 0.035, width * 0.045, height * 0.04, 2); ctx.fill();
+  }
+  const bubble = (x, y, w, h) => {
+    ctx.fillStyle = 'rgb(58,66,60)';
+    rr(x, y, w, h, Math.max(2, h * 0.12)); ctx.fill();
+    ctx.fillStyle = 'rgb(150,158,152)';
+    rr(x + w * 0.05, y + h * 0.16, w * 0.32, Math.max(1, h * 0.05), 1); ctx.fill();
+    rr(x + w * 0.05, y + h * 0.34, w * 0.86, Math.max(1, h * 0.045), 1); ctx.fill();
+    rr(x + w * 0.05, y + h * 0.48, w * 0.72, Math.max(1, h * 0.045), 1); ctx.fill();
+    rr(x + w * 0.05, y + h * 0.62, w * 0.55, Math.max(1, h * 0.045), 1); ctx.fill();
+  };
+  ctx.fillStyle = 'rgb(82,90,84)';
+  rr(width * 0.05, height * 0.19, width * 0.06, height * 0.06, height * 0.03); ctx.fill();
+  bubble(width * 0.14, height * 0.17, width * 0.54, height * 0.22);
+  ctx.fillStyle = 'rgb(82,90,84)';
+  rr(width * 0.89, height * 0.56, width * 0.06, height * 0.06, height * 0.03); ctx.fill();
+  bubble(width * 0.38, height * 0.46, width * 0.50, height * 0.20);
+  ctx.fillStyle = 'rgb(82,90,84)';
+  rr(width * 0.05, height * 0.80, width * 0.06, height * 0.06, height * 0.03); ctx.fill();
+  bubble(width * 0.14, height * 0.76, width * 0.58, height * 0.22);
+  const nw = Math.max(8, Math.floor(cols / 5));
+  const nh = Math.max(5, Math.floor(rows / 3));
+  const noise = document.createElement('canvas');
+  noise.width = nw;
+  noise.height = nh;
+  const nctx = noise.getContext('2d');
+  const img = nctx.createImageData(nw, nh);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const g = 18 + Math.random() * 150;
+    img.data[i] = g; img.data[i + 1] = g; img.data[i + 2] = g; img.data[i + 3] = 255;
+  }
+  nctx.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.globalAlpha = 0.22;
+  ctx.drawImage(noise, 0, 0, width, height);
+  ctx.globalAlpha = 1;
+  let data;
+  try { data = ctx.getImageData(0, 0, width, height).data; } catch (_) { return null; }
+  const lum = new Float32Array(cols * rows);
+  for (let y = 0; y < rows; y += 1) {
+    for (let x = 0; x < cols; x += 1) {
+      let sum = 0;
+      for (let sy = 0; sy < 2; sy += 1) {
+        for (let sx = 0; sx < 2; sx += 1) {
+          sum += data[((y * 2 + sy) * width + x * 2 + sx) * 4];
+        }
+      }
+      lum[y * cols + x] = sum / 4;
+    }
+  }
+  return lum;
+}
+
+export function _mountEmailReaderAscii(pre) {
+  if (!pre || _emailAsciiStates.has(pre)) return;
+  const st = { raf: 0, lum: null, cols: 0, rows: 0, lastDims: 0, lastFrame: 0 };
+  _emailAsciiStates.set(pre, st);
+  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const updateClip = () => {
+    const skeleton = pre.closest('.email-reader-skeleton');
+    if (!skeleton) return;
+    const base = pre.getBoundingClientRect();
+    const fields = skeleton.querySelectorAll('.email-skeleton-line');
+    const rects = [];
+    fields.forEach((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) return;
+      const x = r.left - base.left;
+      const y = r.top - base.top;
+      rects.push(`M${x.toFixed(1)} ${y.toFixed(1)} H${(x + r.width).toFixed(1)} V${(y + r.height).toFixed(1)} H${x.toFixed(1)} Z`);
+    });
+    pre.style.clipPath = rects.length ? `path("${rects.join(' ')}")` : '';
+  };
+  const draw = (now) => {
+    if (!pre.isConnected) {
+      if (st.raf) cancelAnimationFrame(st.raf);
+      _emailAsciiStates.delete(pre);
+      return;
+    }
+    const rect = pre.getBoundingClientRect();
+    const width = Math.max(240, rect.width || 600);
+    const height = Math.max(120, rect.height || 320);
+    if (!st.lastDims || now - st.lastDims > 500) {
+      const measurer = document.createElement('canvas').getContext('2d');
+      measurer.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const charWidth = Math.max(4, measurer.measureText('M').width || 7);
+      const cols = Math.max(8, Math.ceil(width / charWidth) + 1);
+      const rows = Math.max(4, Math.ceil(height / 9) + 1);
+      if (cols !== st.cols || rows !== st.rows) {
+        st.cols = cols; st.rows = rows; st.lum = _emailAsciiLum(cols, rows);
+      }
+      st.lastDims = now;
+      updateClip();
+    }
+    if (!st.lum) { st.raf = requestAnimationFrame(draw); return; }
+    if (!reduce && st.lastFrame && now - st.lastFrame < 80) {
+      st.raf = requestAnimationFrame(draw);
+      return;
+    }
+    st.lastFrame = now;
+    const t = now * 0.001;
+    const lines = [];
+    for (let row = 0; row < st.rows; row += 1) {
+      let line = '';
+      for (let col = 0; col < st.cols; col += 1) {
+        const base = st.lum[row * st.cols + col] / 255;
+        const wave = 0.5 + 0.5 * Math.sin(col * 0.42 + row * 0.6 - t * 2.6);
+        const v = (base * 0.5 + wave * 0.5) * 255;
+        const idx = Math.max(0, Math.min(_EMAIL_ASCII_RAMP.length - 1, Math.floor(v / 256 * _EMAIL_ASCII_RAMP.length)));
+        line += _EMAIL_ASCII_RAMP[idx];
+      }
+      lines.push(line);
+    }
+    pre.textContent = lines.join('\n');
+    pre.classList.add('ready');
+    pre.closest('.email-reader-skeleton')?.classList.add('ascii-ready');
+    if (reduce) return;
+    st.raf = requestAnimationFrame(draw);
+  };
+  st.raf = requestAnimationFrame(draw);
+}
+
 export function _emailReaderSkeletonHtml() {
   return `
     <div class="email-reader-skeleton" aria-label="Loading email">
+      <pre class="email-reader-ascii" aria-hidden="true"></pre>
       <div class="email-reader-skeleton-header">
         <span class="email-skeleton-line chip"></span>
         <span class="email-skeleton-line chip short"></span>
@@ -6102,20 +6259,43 @@ export function _emailReaderSkeletonHtml() {
         <span class="email-skeleton-line attachment"></span>
         <span class="email-skeleton-line attachment short"></span>
       </div>
-      <div class="email-reader-skeleton-body">
-        <span class="email-skeleton-line body wide"></span>
-        <span class="email-skeleton-line body"></span>
-        <span class="email-skeleton-line body medium"></span>
-        <span class="email-skeleton-line body gap"></span>
-        <span class="email-skeleton-line body wide"></span>
-        <span class="email-skeleton-line body medium"></span>
-        <span class="email-skeleton-line body"></span>
-        <span class="email-skeleton-line body wide"></span>
-        <span class="email-skeleton-line body medium"></span>
-        <span class="email-skeleton-line body gap"></span>
-        <span class="email-skeleton-line body"></span>
-        <span class="email-skeleton-line body wide"></span>
-        <span class="email-skeleton-line body short"></span>
+      <div class="email-reader-skeleton-body email-reader-skeleton-bubbles">
+        <div class="email-skeleton-bubble-row theirs">
+          <span class="email-skeleton-avatar"></span>
+          <div class="email-skeleton-bubble">
+            <div class="email-skeleton-bubble-head">
+              <span class="email-skeleton-line author"></span>
+              <span class="email-skeleton-line date"></span>
+            </div>
+            <span class="email-skeleton-line bubble-line wide"></span>
+            <span class="email-skeleton-line bubble-line"></span>
+            <span class="email-skeleton-line bubble-line short"></span>
+          </div>
+        </div>
+        <div class="email-skeleton-bubble-row mine">
+          <div class="email-skeleton-bubble">
+            <div class="email-skeleton-bubble-head">
+              <span class="email-skeleton-line author short"></span>
+              <span class="email-skeleton-line date"></span>
+            </div>
+            <span class="email-skeleton-line bubble-line"></span>
+            <span class="email-skeleton-line bubble-line medium"></span>
+          </div>
+          <span class="email-skeleton-avatar"></span>
+        </div>
+        <div class="email-skeleton-bubble-row theirs">
+          <span class="email-skeleton-avatar"></span>
+          <div class="email-skeleton-bubble">
+            <div class="email-skeleton-bubble-head">
+              <span class="email-skeleton-line author"></span>
+              <span class="email-skeleton-line date"></span>
+            </div>
+            <span class="email-skeleton-line bubble-line wide"></span>
+            <span class="email-skeleton-line bubble-line medium"></span>
+            <span class="email-skeleton-line bubble-line wide"></span>
+            <span class="email-skeleton-line bubble-line short"></span>
+          </div>
+        </div>
       </div>
     </div>
   `;
@@ -7079,6 +7259,11 @@ function _createCard(em) {
   // Click handler — toggle preview expansion
   card.addEventListener('click', async (e) => {
     if (card._suppressNextClick) { card._suppressNextClick = false; return; }
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && String(selection).trim()
+        && selection.anchorNode && card.contains(selection.anchorNode)) {
+      return;
+    }
     if (state._selectMode) {
       if (state._selectedUids.has(em.uid)) state._selectedUids.delete(em.uid);
       else state._selectedUids.add(em.uid);
@@ -7322,6 +7507,7 @@ export async function _toggleCardPreview(card, em) {
   reader.className = 'email-card-reader email-card-reader-loading';
   if (!classic) reader.style.minHeight = `${Math.max(180, Math.round(stableOpenHeight - 70))}px`;
   reader.innerHTML = _emailReaderSkeletonHtml();
+  _mountEmailReaderAscii(reader.querySelector('.email-reader-ascii'));
   if (classic) classicPane.appendChild(reader);
   else card.appendChild(reader);
   _markEmailReaderActive(reader);

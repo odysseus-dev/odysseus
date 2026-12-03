@@ -2189,10 +2189,18 @@ def _normalize_addr_field(field: str) -> str:
     any run of separator junk between addresses too."""
     if not field:
         return field
-    # Split on commas, drop empty tokens, rejoin with a single ', '.
-    parts = [p.strip() for p in field.split(",")]
-    parts = [p for p in parts if p]
-    return ", ".join(parts)
+    # Parse the address grammar so quoted display names with commas stay
+    # intact, and strip the trailing dot users often paste after an address
+    # (`office@example.com.`). MTAs reject that as an invalid domain.
+    out = []
+    for name, addr in email.utils.getaddresses([field]):
+        addr = (addr or "").strip().rstrip(".").strip()
+        name = (name or "").strip()
+        if addr:
+            out.append(email.utils.formataddr((name, addr)) if name else addr)
+        elif name:
+            out.append(name)
+    return ", ".join(out) or str(field).strip()
 
 
 def _envelope_recipients(*fields: str) -> list:
@@ -2203,7 +2211,7 @@ def _envelope_recipients(*fields: str) -> list:
     email.utils.getaddresses parses the address grammar correctly."""
     out = []
     for _name, addr in email.utils.getaddresses([f for f in fields if f]):
-        addr = (addr or "").strip()
+        addr = (addr or "").strip().rstrip(".").strip()
         if addr:
             out.append(addr)
     return out

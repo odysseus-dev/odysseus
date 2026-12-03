@@ -14,12 +14,12 @@ import { SELECT_MENU_ICON, actionMenuRank, orderActionMenuItems } from '../actio
 import { bindMenuDismiss, dismissOrRemove } from '../escMenuStack.js';
 import { topPortalZ } from '../toolWindowZOrder.js';
 import { showError as showEmailMoveError, showToast, styledConfirm } from '../ui.js?v=20261121spacefix1';
-import { state } from './state.js?v=20261202sidebartagshort1';
+import { state } from './state.js?v=20261203emailbubblesides3';
 import {
   _handleAiReplyButton,
   _showEmailTranslateSubmenu,
   _showLibRemindSubmenu,
-} from './aiReply.js?v=20261202sidebartagshort1';
+} from './aiReply.js?v=20261203emailbubblesides3';
 import {
   _acct,
   _animateEmailCardRemoval,
@@ -32,7 +32,6 @@ import {
   _fitEmailDropdown,
   _libCacheWriteBack,
   _loadEmailsFresh,
-  _monitorEmailWithAgent,
   _rememberEmailOptimisticFlag,
   _renderGrid,
   _requireSuccessfulEmailMutation,
@@ -40,11 +39,11 @@ import {
   _syncEmailDoneState,
   _syncEmailReadState,
   _toggleCardPreview,
-} from './index.js?v=20261202sidebartagshort1';
-import { _openEmailAsTab } from './reader.js?v=20261202sidebartagshort1';
+} from './index.js?v=20261203emailbubblesides3';
+import { _openEmailAsTab, _summarizeEmail } from './reader.js?v=20261203emailbubblesides3';
 
 const API_BASE = window.location.origin;
-const _MONITOR_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg>';
+const _SUMMARY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16"/><path d="M4 12h10"/><path d="M4 19h7"/><path d="M18 13v6"/><path d="M15 16h6"/></svg>';
 
 async function _applyEmailDoneAction(em, newState) {
   const beforeRead = !!em.is_read;
@@ -316,9 +315,11 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
       },
     },
     {
-      label: 'Monitor sender with agent',
-      icon: _MONITOR_ICON,
-      action: () => _monitorEmailWithAgent('sender', em.from_address, em.from_name || em.from_address),
+      label: 'Summarize',
+      icon: _SUMMARY_ICON,
+      action: async () => {
+        try { await _summarizeEmail(reader, data, reader.querySelector('[data-act="summarize"]')); } catch {}
+      },
     },
     {
       label: 'Move to Spam',
@@ -585,9 +586,15 @@ export function _showCardMenu(em, anchor) {
       },
     });
     actions.push({
-      label: 'Monitor sender with agent',
-      icon: _MONITOR_ICON,
-      action: () => _monitorEmailWithAgent('sender', em.from_address, em.from_name || em.from_address),
+      label: 'Summarize',
+      icon: _SUMMARY_ICON,
+      action: async () => {
+        try {
+          const targetModal = await _openEmailAsTab(em, state._libFolder || 'INBOX');
+          const targetReader = targetModal?.querySelector('.email-card-reader');
+          if (targetReader) await _summarizeEmail(targetReader, em, targetReader.querySelector('[data-act="summarize"]'));
+        } catch {}
+      },
     });
     actions.push({
       label: 'Move to Spam',

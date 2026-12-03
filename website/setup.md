@@ -423,6 +423,34 @@ Local GPU *serving* of vLLM/SGLang needs Linux/WSL2; for a local model on Window
 Open `http://localhost:7000`, log in with the generated admin password,
 and configure everything else inside **Settings**.
 
+#### Windows desktop app installer
+
+The repo also includes a PyInstaller portable build and an Inno Setup installer.
+On Windows, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-windows-installer.ps1
+```
+
+This creates `dist\Odysseus\Odysseus.exe` and
+`dist\installer\Odysseus-Setup-<version>.exe`. The installer is per-user (no
+admin prompt), adds Start Menu and optional desktop/startup shortcuts, and can
+be uninstalled from Windows Settings. It launches Odysseus in a Chromium/Edge
+app window when available, so it behaves like a desktop app while the local
+server runs in the tray.
+
+Requires Python 3.11+ and
+[Inno Setup 6](https://jrsoftware.org/isinfo.php). If Inno Setup is missing, the
+script can install it through winget:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-windows-installer.ps1 -InstallInno
+```
+
+Use `-SkipBuild` to recompile only the installer from an existing
+`dist\Odysseus` bundle. The portable folder can still be built alone with
+`build-windows-portable.ps1`.
+
 ## Troubleshooting & Advanced Setup
 
 ### `chromadb-client` conflicts with embedded ChromaDB

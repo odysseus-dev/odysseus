@@ -1982,7 +1982,7 @@ def test_calendar_pure_repeat_discards_model_invented_filter():
     ]
     assert inherit_referential_read_arguments(
         'manage_calendar',
-        {'action': 'list_events', 'query': 'Marzia', 'start': '2026-09-12T00:00:00Z'},
+        {'action': 'list_events', 'query': 'sam', 'start': '2026-09-12T00:00:00Z'},
         user_text="List those again, three max. Don't change anything.",
         history=history,
     ) == {'action': 'list_events'}
@@ -3683,7 +3683,7 @@ def test_immediate_successful_write_allows_same_family_revision_only():
     assert inherited == {'calendar'}
     assert preview_call_allowed(
         'manage_calendar', {'action': 'update_event', 'event_id': 'event-1'},
-        'no tomorrow 10am and alon', contextual_write_families=inherited,
+        'no tomorrow 10am and casey', contextual_write_families=inherited,
     )
     assert not preview_call_allowed(
         'manage_calendar', {'action': 'create_event', 'summary': 'another'},

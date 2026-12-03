@@ -30,7 +30,7 @@ test('reply stream tolerates caret setup but never overwrites user input', { ski
     const run = id => page.evaluate(async id => {
       await window.documentModule.injectFreshDoc({ id, title: 'QA reply stream', language: 'email',
         content: 'To: qa@example.com\nSubject: QA\n---\n\n---------- Previous message ----------\nHello' });
-      const success = await window.documentModule.generateEmailReply({ originalBody: 'Hi Felix, can we meet tomorrow?' });
+      const success = await window.documentModule.generateEmailReply({ originalBody: 'Hi alex, can we meet tomorrow?' });
       return { success, body: document.getElementById('doc-editor-textarea').value,
         toast: [...document.querySelectorAll('.toast-message')].map(el => el.textContent).join('\n') };
     }, id);

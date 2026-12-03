@@ -2087,7 +2087,7 @@ def test_previous_tool_domain_carryover_reads_persisted_session_metadata():
         ),
         SimpleNamespace(
             role="user",
-            content="remove Bjorn pickup today, then add reminder to summer festival",
+            content="remove jordan pickup today, then add reminder to summer festival",
             metadata={},
         ),
     ])
@@ -2096,13 +2096,13 @@ def test_previous_tool_domain_carryover_reads_persisted_session_metadata():
         {"role": "assistant", "content": "View event: [Go to Hokkaido](#event-evt-1)"},
         {
             "role": "user",
-            "content": "remove Bjorn pickup today, then add reminder to summer festival",
+            "content": "remove jordan pickup today, then add reminder to summer festival",
         },
     ]
 
     assert al._domain_tools_from_previous_assistant_turn(
         prompt_messages,
-        "remove Bjorn pickup today, then add reminder to summer festival",
+        "remove jordan pickup today, then add reminder to summer festival",
         history_session=history_session,
     ) == {"notes_calendar_tasks"}
 
@@ -2246,7 +2246,7 @@ def test_api_followup_route_respects_caller_disabled_carried_calendar_tool(monke
                 ]
             },
         ),
-        SimpleNamespace(role="user", content="remove the bjorn pickup event today", metadata={}),
+        SimpleNamespace(role="user", content="remove the jordan pickup event today", metadata={}),
     ])
 
     async def _fake_stream(_candidates, messages, **kwargs):
@@ -2263,7 +2263,7 @@ def test_api_followup_route_respects_caller_disabled_carried_calendar_tool(monke
             [
                 {"role": "user", "content": "create event next week sunday dog cafe"},
                 {"role": "assistant", "content": "View event: [Go to dog cafe](#event-evt-1)"},
-                {"role": "user", "content": "remove the bjorn pickup event today"},
+                {"role": "user", "content": "remove the jordan pickup event today"},
             ],
             max_rounds=1,
             owner="sft_alex_creator",
@@ -2286,7 +2286,7 @@ def test_qwen_router_keeps_calendar_for_event_reminder_followup():
 
 
 def test_qwen_router_keeps_calendar_for_pickup_delete_followup():
-    tools = al._qwen38_router_tool_names("remove the bjorn pickup event today")
+    tools = al._qwen38_router_tool_names("remove the jordan pickup event today")
 
     assert "manage_calendar" in tools
 
@@ -2908,7 +2908,7 @@ def test_notes_lookup_requires_fresh_manage_notes_action():
 
 
 def test_notes_create_claim_requires_add_note_evidence():
-    expected = al._notes_expected_actions("create a note saying Marzia likes jasmine tea")
+    expected = al._notes_expected_actions("create a note saying sam likes jasmine tea")
 
     assert not al._has_successful_notes_action_evidence(
         [
@@ -2976,15 +2976,15 @@ def test_simple_notes_fallback_parses_checklist_create():
 
 def test_simple_notes_fallback_parses_note_saying_with_label():
     tool, raw = al._parse_simple_notes_tool_request(
-        "create a note saying Marzia likes jasmine tea v2 and tag it personal"
+        "create a note saying sam likes jasmine tea v2 and tag it personal"
     )
     args = json.loads(raw)
 
     assert tool == "manage_notes"
     assert args == {
         "action": "add",
-        "title": "Marzia likes jasmine tea v2",
-        "content": "Marzia likes jasmine tea v2",
+        "title": "sam likes jasmine tea v2",
+        "content": "sam likes jasmine tea v2",
         "label": "personal",
     }
 

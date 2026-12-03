@@ -51,6 +51,11 @@ logger = logging.getLogger(__name__)
 # `[^{}]` (brace-delimited, greedy) rather than the old `[^[\]]*?` lazy runs,
 # which exploded exponentially on inputs like `[{"action"},{` + `}},{{` * N
 # (CodeQL py/redos #198).
+_VAGUE_CALENDAR_RE = re.compile(
+    r"\b(?:TBD|to\s+be\s+(?:determined|confirmed|decided)|exact\s+dates?|dates?\s+(?:are\s+)?(?:unknown|not\s+(?:set|known|confirmed))|no\s+exact\s+date|month[- ]long|placeholder|flagged\s+as)\b",
+    re.IGNORECASE,
+)
+
 _CAL_ACTION_ARRAY_RE = re.compile(
     r'\[\s*\{[^{}]*"action"[^{}]*\}\s*(?:,\s*\{[^{}]*\}\s*)*\]',
     re.DOTALL,
@@ -1180,6 +1185,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                     "- Otherwise, action=create with full details.\n"
                                     "- PRESERVE identifiers (flight numbers, confirmation codes, tracking numbers, meeting IDs, passcodes, phone numbers) verbatim — do NOT paraphrase or drop them.\n"
                                     "- If no event-related content at all, return [].\n"
+                                    "- Do NOT create an event when the email only mentions availability, absence, or a holding period without concrete dates/times (e.g. 'away in December', 'dates TBD', 'month-long hold'). Return [] in that case.\n"
                                     "- No markdown fences, no prose, just the JSON array."
                                 )},
                                 {"role": "user", "content": (
@@ -1245,6 +1251,10 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                                 logger.warning(f"[cal-extract] update failed: {r.get('error')}")
                                         else:  # create (default)
                                             if not op.get("title") or not op.get("date"):
+                                                continue
+                                            _op_text = f"{op.get('title') or ''} {op.get('description') or ''}"
+                                            if _VAGUE_CALENDAR_RE.search(_op_text):
+                                                logger.info(f"[cal-extract] skipped vague create op: {_op_text[:120]!r}")
                                                 continue
                                             # Default duration: 1 hour if no end_date
                                             _dtend = op.get("end_date")

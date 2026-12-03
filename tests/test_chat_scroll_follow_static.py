@@ -11,11 +11,11 @@ TTS = (ROOT / "static/js/tts-ai.js").read_text(encoding="utf-8")
 INDEX = (ROOT / "static/index.html").read_text(encoding="utf-8")
 SW = (ROOT / "static/sw.js").read_text(encoding="utf-8")
 STYLE = app_css()
-CHAT_VERSION = "20261105datefix2"
-RENDERER_VERSION = "20261105ttsscroll1"
-SHARED_VERSION = "20261104ttspause1"
+CHAT_VERSION = "20261203browsername1"
+RENDERER_VERSION = "20261203browsername1"
+SHARED_VERSION = "20261121spacefix1"
 TTS_VERSION = "20261105ttsscroll1"
-CSS_VERSION = "20261105followupleft"
+CSS_VERSION = "20261203themebubble5"
 
 
 def test_ui_distinguishes_programmatic_scroll_and_uses_a_near_bottom_threshold():

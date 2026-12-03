@@ -56,5 +56,8 @@ def test_field_engine_exports():
 
 def test_dialog_has_styles():
     assert ".ge-liquify {" in CSS
+    assert ".ge-liquify[hidden]" in CSS
     assert ".ge-liquify-shell {" in CSS
     assert ".ge-liquify-tool[aria-pressed=\"true\"]" in CSS
+    cursor_rule = CSS.split(".ge-liquify-cursor {", 1)[1].split("}", 1)[0]
+    assert "display: none" not in cursor_rule

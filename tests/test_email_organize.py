@@ -550,7 +550,8 @@ def test_monitor_email_view_opens_prefilled_task_draft():
     tasks = (root / "static/js/tasks.js").read_text(encoding="utf-8")
     assert "export async function _monitorEmailWithAgent" in index
     assert "Monitor this view" in index
-    assert "Monitor sender with agent" in menus
+    assert "Monitor sender with agent" not in menus
+    assert "label: 'Summarize'" in menus
     assert "export function openTaskDraft" in tasks
     assert "_pendingTaskDraft" in tasks
 
@@ -680,3 +681,271 @@ def test_recipient_popover_name_opens_sender_search():
     assert '<button type="button" class="recipient-chip-popover-name"' in src
     assert "querySelector('.recipient-chip-popover-name')" in src
     assert "_addSearchPill({ type: 'contact', name, email });" in src
+
+
+def test_email_menus_offer_summarize_instead_of_monitor_sender():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    menus = (root / "static/js/emailLibrary/menus.js").read_text(encoding="utf-8")
+    reader = (root / "static/js/emailLibrary/reader.js").read_text(encoding="utf-8")
+    assert "Monitor sender with agent" not in menus
+    assert "_MONITOR_ICON" not in menus
+    assert menus.count("label: 'Summarize'") == 2
+    assert "_summarizeEmail(reader, data" in menus
+    assert "_openEmailAsTab(em, state._libFolder" in menus
+    assert "return modal;" in reader
+
+
+def test_auto_reply_enable_seeds_expired_dates_and_shows_truthful_state():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/settingsPage.js").read_text(encoding="utf-8")
+    assert "Auto Reply dates set for the next 30 days" in src
+    assert "_addLocalCalendarDays(today, 30)" in src
+    assert "'Expired'" in src
+    assert "'Scheduled'" in src
+
+
+def test_email_bubbles_are_enabled_for_threads_and_ordered_oldest_first():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    assert "localStorage.getItem(_BUBBLES_DISABLED_KEY) === '1'" in src
+    assert "data.thread_turns.length > 1" in src
+    assert "let ordered = turns.slice().reverse().filter(_bubbleTurnHasContent);" in src
+
+
+def test_email_bubbles_skip_empty_parser_turns_and_fall_back():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    assert "filter(_bubbleTurnHasContent)" in src
+    assert "if (ordered.length < 1) return '';" in src
+    assert "const bubbleHtml = _renderTurnsAsBubbles" in src
+    assert "if (bubbleHtml)" in src
+
+
+def test_safe_email_body_render_never_returns_blank():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    assert "function _emailBodyHasVisibleContent" in src
+    assert "if (_emailBodyHasVisibleContent(html))" in src
+    assert "This message has no text body." in src
+
+
+def test_email_bubble_header_puts_date_right_and_rejects_bad_metadata():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    utils = (root / "static/js/emailLibrary/utils.js").read_text(encoding="utf-8")
+    render = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    assert ".email-bubble-date {" in css
+    assert "margin-left: auto" in css
+    assert "date.length > 40" in utils
+    assert "author.length > 80" in utils
+    assert "are not real message bodies" in render
+
+
+def test_email_bubbles_normalize_spacer_runs_and_constrain_tables():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    render = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert "function _bubbleBodyHtml(html)" in render
+    assert "_bubbleBodyHtml(t.body_html" in render
+    assert "table-layout: fixed !important" in css
+    assert ".email-bubble-body * {\n  white-space: normal !important;" in css
+
+
+def test_email_reader_skeleton_matches_bubble_layout():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "static/js/emailLibrary/index.js").read_text(encoding="utf-8")
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert "email-reader-skeleton-bubbles" in js
+    assert "email-skeleton-bubble-row theirs" in js
+    assert "email-skeleton-bubble-row mine" in js
+    assert ".email-skeleton-bubble-row.mine" in css
+    assert ".email-skeleton-bubble {" in css
+
+
+def test_email_bubble_signature_folds_inside_bubble():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    assert "const bodyHtml = _foldBubbleSignoff(" in src
+    assert "t.level === 0 ? (data && data.sender_signature || null) : null" in src
+    assert "if (bubbleHtml) return bubbleHtml;" in src
+
+
+def test_reply_caret_keeps_one_leading_empty_paragraph_and_tail_points_up():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "static/js/document/ui/email/emailBody.js").read_text(encoding="utf-8")
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert "the first one so the caret starts on the top row" in js
+    assert ".doc-ai-reply-choice.is-below::before {\n  top: -7px;" in css
+    assert ".doc-ai-reply-choice.is-above::before {\n  bottom: -7px;" in css
+
+
+def test_ai_reply_tail_uses_border_and_background_colors():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert ".doc-ai-reply-choice.is-below::before" in css
+    assert "border-bottom: 7px solid var(--border, #333);" in css
+    assert "border-bottom: 6px solid var(--bg, #111);" in css
+
+
+def test_email_signature_folds_exclude_prose_quotes_and_tracking():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    sig = (root / "static/js/emailLibrary/signatureFold.js").read_text(encoding="utf-8")
+    render = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    assert "function _hasTrackingImage(html)" in sig
+    assert "if (_hasTrackingImage(rest)) return html;" in sig
+    assert "Require punctuation or a line break after the closing" in sig
+    assert "function _stripBubbleSeparators(html)" in render
+    assert "On\\s[\\s\\S]{0,300}?\\bwrote:" in render
+
+
+def test_email_bubble_author_parses_angle_address_and_collapses():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    utils = (root / "static/js/emailLibrary/utils.js").read_text(encoding="utf-8")
+    render = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert "const angle = text.match" in utils
+    assert "__emailBubbleCollapseBound" in render
+    assert "email-bubble-collapsed" in render
+    assert ".email-bubble-collapsed .email-bubble-body { display: none; }" in css
+
+
+def test_email_bubble_author_is_prefixed_with_from():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    assert 'aria-expanded="true">From: ${_esc(author)}</span>' in src
+
+
+def test_email_card_click_ignores_text_selection():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/index.js").read_text(encoding="utf-8")
+    assert "const selection = window.getSelection();" in src
+    assert "card.contains(selection.anchorNode)" in src
+
+
+def test_email_calendar_extraction_skips_vague_holds():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "routes/email/email_pollers.py").read_text(encoding="utf-8")
+    assert "_VAGUE_CALENDAR_RE" in src
+    assert "skipped vague create op" in src
+    assert "away in December" in src
+
+
+def test_email_bubble_header_has_collapse_chevron():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert 'class="email-bubble-chevron"' in src
+    assert ".email-bubble-collapsed .email-bubble-chevron" in css
+
+
+def test_top_posted_signature_is_labelled_header():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    assert "_foldSummary('Header', _SIG_ICON)" in src
+    assert "email-sig-header-fold" in src
+
+
+def test_email_settings_hides_sidebar_resizer():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert "#email-lib-modal.email-settings-mode .email-lib-sidebar-resizer" in css
+
+
+def test_email_settings_hidden_sections_stay_hidden_in_sidebar_mode():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert "#email-lib-modal .email-settings-role[hidden]" in css
+    assert "#email-lib-modal.email-lib-sidebar.email-settings-mode .modal-body > .admin-card" in css
+
+
+def test_sidebar_grid_only_targets_main_email_card():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert "#email-lib-modal.email-lib-sidebar .modal-body > .admin-card {" in css
+    assert "#email-lib-modal.email-lib-sidebar .admin-card {\n" not in css
+
+
+def test_email_skeleton_has_ascii_overlay():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert ".email-reader-ascii" in css
+    assert "email-ascii-sheen" in css
+
+
+def test_email_skeleton_uses_private_browser_style_ascii_field():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "static/js/emailLibrary/index.js").read_text(encoding="utf-8")
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert "const _EMAIL_ASCII_RAMP" in js
+    assert "function _emailAsciiLum(cols, rows)" in js
+    assert "export function _mountEmailReaderAscii(pre)" in js
+    assert 'class="email-reader-ascii"' in js
+    assert ".email-reader-ascii.ready" in css
+
+
+def test_email_bubbles_use_chat_theme_variables():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert "var(--user-bubble-bg" in css
+    assert "var(--ai-bubble-bg" in css
+    assert "border-radius: 18px 18px 0 18px;" in css
+    assert "border-radius: 18px 18px 18px 0;" in css
+
+
+def test_email_bubble_rows_align_user_right_others_left():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert ".email-bubble-mine {\n  justify-content: flex-end;\n}" in css
+    assert ".email-bubble-theirs {\n  justify-content: flex-start;\n}" in css
+    assert "var(--user-bubble-bg" in css
+    assert "var(--ai-bubble-bg" in css
+
+
+def test_email_bubble_mine_detection_uses_account_names():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    assert "function _meNameSet()" in src
+    assert "_looksLikeMineName(p.author, mineNames)" in src
+
+
+def test_outgoing_email_bubble_keeps_accent_tint():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
+    assert "var(--red, #b6e05c) 16%" in css
+    assert "var(--user-bubble-bg, var(--panel))" in css
+
+
+def test_email_bubble_sides_use_header_and_signature_without_guess_fallback():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "static/js/emailLibrary/bodyRender.js").read_text(encoding="utf-8")
+    assert "function _bodySignatureMine(html, names)" in src
+    assert "_bodySignatureMine(t.body_html, mineNames)" in src
+    assert "sideForKey" not in src

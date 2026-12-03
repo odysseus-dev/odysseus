@@ -9,7 +9,7 @@ import { effectiveTemperature, temperatureHint } from './sessionTemperature.js';
 import Storage from './storage.js';
 import uiModule from './ui.js?v=20261121spacefix1';
 import sessionModule from './sessions.js';
-import chatRenderer, { renderToolIcon, noteEditCommandHtml, linkifyEmailReferences } from './chatRenderer.js?v=20261130pbopenurl1';
+import chatRenderer, { renderToolIcon, noteEditCommandHtml, linkifyEmailReferences } from './chatRenderer.js?v=20261203browsername1';
 import { generatedImageResult } from './generatedImageResult.js';
 import chatStream from './chatStream.js?v=20261103imagefix1';
 import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
@@ -18,10 +18,10 @@ import spinnerModule from './spinner.js';
 import presetsModule from './presets.js?v=20260908personaname1';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import searchModule from './search.js';
-import documentModule from './document.js?v=20261201emailbackright1';
-import * as emailInbox from './emailInbox.js?v=20261202sidebartagshort1';
+import documentModule from './document.js?v=20261202recipientdraft2';
+import * as emailInbox from './emailInbox.js?v=20261203emailbubblesides3';
 import codeRunnerModule from './codeRunner.js?v=20260831richtexttools91';
-import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261130wsdefault1';
+import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261203browsername1';
 import createResearchSynapse from './researchSynapse.js?v=20260910roundlabels2';
 import { createStreamRenderer } from './streamingRenderer.js';
 import { createTurnRendering, startsContinuationRound } from './turnRendering.js?v=20261104searxngkeep1';
@@ -39,7 +39,7 @@ import {
 } from './chatModelProvenance.js';
 import { createTerminalStreamError, isRecoverableStreamError } from './chatStreamErrors.js';
 import { providerLabel, providerBillingUrl } from './providers.js';
-import settingsModule from './settings.js?v=20261202extgate1';
+import settingsModule from './settings.js?v=20261203browsername1';
 import { loadPanel } from './panels.js?v=20261130wsdefault1';
 import { invalidateSettings } from './appConfig.js';
 
@@ -427,9 +427,9 @@ import { invalidateSettings } from './appConfig.js';
     const url = _privateBrowserUrlFromCommand(command) || String(fallbackUrl || _lastPrivateBrowserUrl || '');
     const urlAttr = url ? ` data-browser-url="${uiModule.esc(url)}" title="Open ${uiModule.esc(url)}"` : '';
     const imgHtml = screenshotSrc
-      ? `<img class="private-browser-preview-img" src="${uiModule.esc(screenshotSrc)}" alt="Private browser screenshot" />`
-      : '<div class="private-browser-preview-empty"><span>Browsing…</span><span class="private-browser-preview-spinner" aria-hidden="true"></span></div><img class="private-browser-preview-img" alt="Private browser screenshot" />';
-    const html = `<div class="private-browser-preview${screenshotSrc ? '' : ' folded'}"${urlAttr}><div class="private-browser-preview-header"><span class="private-browser-preview-title">Private Browser</span><span class="private-browser-preview-status">${_privateBrowserStatusHtml(command, url)}</span><button type="button" class="private-browser-preview-fold" title="Open browser page" aria-label="Open browser page">${_PRIVATE_BROWSER_MOUSE_ICON}</button></div><div class="private-browser-preview-frame">${imgHtml}</div></div>`;
+      ? `<img class="private-browser-preview-img" src="${uiModule.esc(screenshotSrc)}" alt="Browser screenshot" />`
+      : '<div class="private-browser-preview-empty"><span>Browsing…</span><span class="private-browser-preview-spinner" aria-hidden="true"></span></div><img class="private-browser-preview-img" alt="Browser screenshot" />';
+    const html = `<div class="private-browser-preview${screenshotSrc ? '' : ' folded'}"${urlAttr}><div class="private-browser-preview-header"><span class="private-browser-preview-title">Browser</span><span class="private-browser-preview-status">${_privateBrowserStatusHtml(command, url)}</span><button type="button" class="private-browser-preview-fold" title="Open browser page" aria-label="Open browser page">${_PRIVATE_BROWSER_MOUSE_ICON}</button></div><div class="private-browser-preview-frame">${imgHtml}</div></div>`;
     setTimeout(() => _mountPrivateBrowserSpinners(document), 0);
     return html;
   }
@@ -452,13 +452,13 @@ import { invalidateSettings } from './appConfig.js';
     root.className = 'private-browser-preview folded';
     root.innerHTML = `
       <div class="private-browser-preview-header">
-        <span class="private-browser-preview-title">Private Browser</span>
+        <span class="private-browser-preview-title">Browser</span>
         <span class="private-browser-preview-status"></span>
         <button type="button" class="private-browser-preview-fold" title="Open browser page" aria-label="Open browser page">${_PRIVATE_BROWSER_MOUSE_ICON}</button>
       </div>
       <div class="private-browser-preview-frame">
         <div class="private-browser-preview-empty"><span>Browsing…</span><span class="private-browser-preview-spinner" aria-hidden="true"></span></div>
-        <img class="private-browser-preview-img" alt="Private browser screenshot" />
+        <img class="private-browser-preview-img" alt="Browser screenshot" />
       </div>
     `;
     host.appendChild(root);
@@ -3752,7 +3752,7 @@ import { invalidateSettings } from './appConfig.js';
         if (lower === 'web_fetch' || lower.endsWith('web_fetch') || lower.includes('__web_fetch')) {
           const url = _webFetchUrlFromCommand(command);
           return {
-            label: data?.screenshot ? 'Private Browser' : '',
+            label: data?.screenshot ? 'Browser' : '',
             headerActionHtml: _toolHeaderLinkHtml(url, 'Open fetched page'),
             commandHtml: url
               ? `<a class="agent-thread-summary agent-thread-summary-link" href="${uiModule.esc(url)}" target="_blank" rel="noopener noreferrer" title="Open ${uiModule.esc(url)}">${uiModule.esc(url)}</a>`
@@ -5536,9 +5536,20 @@ import { invalidateSettings } from './appConfig.js';
                   }
                   const ok = (json.exit_code === 0 || json.exit_code == null);
                   const cmd = json.command || '';
+                  const guardBlocked = json.blocked === true && json.policy === 'external_untrusted_context';
+                  if (guardBlocked) {
+                    const now = Date.now();
+                    if (!window._piGuardToastAt || now - window._piGuardToastAt > 8000) {
+                      window._piGuardToastAt = now;
+                      try { uiModule.showError('Prompt-injection guard blocked a tool. Turn it off in Settings → Tools → Agent.'); } catch (_) {}
+                    }
+                  }
                   let outHtml = '';
+                  if (guardBlocked) {
+                    outHtml = '<div style="margin:2px 0 6px;padding:6px 8px;border-left:3px solid var(--red);border-radius:4px;background:color-mix(in srgb, var(--red) 10%, transparent);font-size:11px;line-height:1.4;">Blocked by the <strong>prompt-injection guard</strong>. Turn it off in Settings → Tools → Agent → Prompt-injection guard, then retry.</div>';
+                  }
                   if (!_suppressRawToolOutput(json.tool, ok) && json.output && json.output.trim()) {
-                    outHtml = `<details class="agent-tool-output"><summary>Output</summary><pre>${esc(json.output)}</pre></details>`;
+                    outHtml += `<details class="agent-tool-output"><summary>Output</summary><pre>${esc(json.output)}</pre></details>`;
                   }
                   // File-write diff (write_file): show a before/after unified diff.
                   let diffHtml = '';
@@ -5724,7 +5735,7 @@ import { invalidateSettings } from './appConfig.js';
 
               } else if (json.type === 'email_open') {
                 if (_isBg) continue;
-                import('./emailLibrary.js?v=20261202sidebartagshort1').then(mod =>
+                import('./emailLibrary.js?v=20261203emailbubblesides3').then(mod =>
                   mod.openEmailFromTool(json, () => sessionModule.getCurrentSessionId() === streamSessionId)
                 ).catch(err => uiModule.showToast(`Could not open email: ${err.message}`));
 
@@ -8970,7 +8981,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        import('./liveBrowser.js?v=20261130lbstatusanim1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        import('./liveBrowser.js?v=20261203browsername1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const frame = e.target && e.target.closest ? e.target.closest('.private-browser-preview-frame') : null;
@@ -8979,7 +8990,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (url) import('./liveBrowser.js?v=20261130lbstatusanim1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        if (url) import('./liveBrowser.js?v=20261203browsername1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const target = e.target && e.target.closest ? e.target.closest('.private-browser-preview-fold, .private-browser-preview-header') : null;

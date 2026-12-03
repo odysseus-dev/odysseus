@@ -23,7 +23,7 @@ import { _persistEmailLocalDraftSoon } from './localDraft.js';
 
 import { _wireRecipientAutocomplete } from './recipients.js';
 
-import { _discardEmail, _markUnreadAndClose, _saveDraft, _scheduleSend, _sendEmail } from './sendWorkflow.js';
+import { _discardEmail, _markUnreadAndClose, _saveDraft, _scheduleSend, _sendEmail, _shouldAutoSaveEmailOnClose } from './sendWorkflow.js';
 
 import { _showRichImageSourceMenu } from '../richEditor/imageMenus.js';
 
@@ -36,6 +36,11 @@ import { emojiPicker } from '../host.js';
 const pageBindings = new Set();
 
 export function bindComposerWiring({ pane, paneLifetime }) {
+  window.addEventListener('odysseus:email-compose-closing', (event) => {
+    if (!_shouldAutoSaveEmailOnClose()) return;
+    if (event?.detail?.docId && event.detail.docId !== activeDocId) return;
+    _saveDraft();
+  }, { signal: paneLifetime.signal });
 const emojiSlot = document.getElementById('md-toolbar-emoji-slot');
 if (emojiSlot && !emojiSlot.querySelector('.emoji-picker-btn')) {
       // Resolve the live target on click: the WYSIWYG email contenteditable

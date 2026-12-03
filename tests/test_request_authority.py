@@ -84,7 +84,7 @@ def test_fetch_only_selection_does_not_grant_search():
 
 
 def test_implicit_editor_revision_authority_requires_active_document():
-    prompt = ('ga mer ut pa att vi tanker pa framtid for bjorn och att vi faktist '
+    prompt = ('ga mer ut pa att vi tanker pa framtid for jordan och att vi faktist '
               'trivs sa bra har med framtid planerad')
     edit = ExactOperation.normalize("edit_document", '{"edits":[]}')
 

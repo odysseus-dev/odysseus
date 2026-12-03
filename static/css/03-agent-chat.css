@@ -3407,9 +3407,9 @@ details a:hover {
 .msg.msg-user {
   animation-name: msg-smooth-in-right;
 }
-/* Carry the active theme accent into the user bubble. Tinting the configured
-   bubble colour keeps the theme's foreground readable, unlike a solid accent
-   fill on light accents. Queued bubbles keep their dashed pending treatment. */
+/* Carry the active theme accent into the user bubble. A deep accent fill with
+   a bright accent border reads as the theme colour; body text switches to
+   white so it stays legible. Queued bubbles keep their dashed pending look. */
 .msg.msg-user:not(.msg-user-queued) {
   background-color: color-mix(in srgb, var(--red) 25%, #000);
   border-color: var(--red);

@@ -64,3 +64,7 @@ def test_menu_scroll_thumb_exists():
     assert ".ge-menu-thumb {" in CSS
     assert "ge-menu-thumb" in JS
     assert "wireMenuThumb" in JS
+
+
+def test_long_dropdowns_do_not_fade_out_at_the_bottom():
+    assert "mask-image: linear-gradient(to bottom" not in CSS

@@ -65,6 +65,10 @@ let tabsEl = null;
 let mobileViewportKey = '';
 let viewportTimer = 0;
 let inputChain = Promise.resolve();
+let softInput = null;
+let keyboardBtn = null;
+let softInputToken = 0;
+let remoteEditable = false;
 
 function ensureStyles() {
   if (document.getElementById(STYLE_ID)) return;
@@ -119,6 +123,8 @@ function ensureStyles() {
   .lb-stage{position:relative;flex:1;min-height:240px;background:#0b0b0c;display:flex;align-items:center;justify-content:center;overflow:hidden;outline:none;}
   .lb-canvas{max-width:100%;max-height:calc(100vh - 220px);width:auto;height:auto;outline:none;cursor:default;background:#0b0b0c;touch-action:none;}
   .lb-stage:focus .lb-canvas{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--red,#e06c5a) 55%,transparent);}
+  .lb-soft-input{position:fixed;left:0;bottom:0;width:1px;height:1px;padding:0;margin:0;border:0;opacity:.01;background:transparent;color:transparent;caret-color:transparent;font-size:16px;line-height:1;resize:none;overflow:hidden;pointer-events:none;z-index:-1;}
+  .lb-keyboard{display:none;}
   .lb-agent{display:flex;align-items:center;gap:7px;margin:8px 10px 10px;padding:6px 6px 6px 11px;border:1px solid color-mix(in srgb,var(--border,#2a2a2c) 74%,var(--red,#e06c5a) 26%);border-radius:14px;background:radial-gradient(150px 46px at 24px 50%,color-mix(in srgb,var(--red,#e06c5a) 9%,transparent),transparent 72%),color-mix(in srgb,var(--panel,#141415) 88%,var(--bg,#211f23));box-shadow:inset 0 1px 0 rgba(255,255,255,.035),0 6px 18px rgba(0,0,0,.16);transition:border-color .18s,box-shadow .18s,background .18s;}
   .lb-agent:focus-within{border-color:color-mix(in srgb,var(--red,#e06c5a) 60%,var(--border,#2a2a2c));background:radial-gradient(170px 50px at 24px 50%,color-mix(in srgb,var(--red,#e06c5a) 13%,transparent),transparent 74%),color-mix(in srgb,var(--panel,#141415) 95%,var(--bg,#211f23));box-shadow:0 0 0 3px color-mix(in srgb,var(--red,#e06c5a) 13%,transparent),0 8px 22px rgba(0,0,0,.2);}
   .lb-agent-spark{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;color:color-mix(in srgb,var(--red,#e06c5a) 78%,var(--muted,#8a8a8f));opacity:.85;animation:lb-spark-pulse 3.6s ease-in-out infinite;}
@@ -168,6 +174,8 @@ function ensureStyles() {
     .lb-tab-title{max-width:104px;}
     .lb-stage{min-height:0;}
     .lb-canvas{width:100%;height:auto;max-height:100%;}
+    .lb-keyboard{display:inline-flex;}
+    .lb-keyboard.is-on{color:var(--green,#98c379);}
     .lb-agent{margin:6px 7px 7px;padding-left:9px;gap:5px;}
     .lb-agent-model{max-width:128px;padding:0 7px;}
     .lb-agent-spark{display:none;}
@@ -181,7 +189,7 @@ function setStatus(text, on) {
   overlay?.querySelector('.lb-dot')?.classList.toggle('on', !!on);
   const badge = overlay?.querySelector('.lb-priv');
   if (badge) {
-    const label = `Private Browser — ${text}`;
+    const label = `Browser — ${text}`;
     badge.title = label;
     badge.setAttribute('aria-label', label);
   }
@@ -690,9 +698,9 @@ function build() {
   overlay.id = MODAL_ID;
   overlay.className = 'modal hidden';
   overlay.innerHTML = `
-    <div class="modal-content lb-shell" role="dialog" aria-modal="true" aria-label="Private browser">
+    <div class="modal-content lb-shell" role="dialog" aria-modal="true" aria-label="Browser">
       <div class="modal-header lb-head">
-        <span class="lb-priv" title="Private Browser — Not running" aria-label="Private Browser">
+        <span class="lb-priv" title="Browser — Not running" aria-label="Browser">
           <img class="lb-priv-icon" width="16" height="16" alt="" referrerpolicy="no-referrer" hidden>
           <svg class="lb-priv-fallback" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20"/><circle cx="6" cy="6.5" r="0.7" fill="currentColor"/><circle cx="9" cy="6.5" r="0.7" fill="currentColor"/></svg>
           <span class="lb-dot"></span>
@@ -725,6 +733,9 @@ function build() {
           <svg class="lb-sound-on" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
           <svg class="lb-sound-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
         </button>
+        <button type="button" class="lb-icon lb-keyboard" title="Show keyboard" aria-label="Show keyboard" aria-pressed="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8"/></svg>
+        </button>
         <button type="button" class="lb-icon lb-paste" title="Paste" aria-label="Paste">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
         </button>
@@ -743,6 +754,7 @@ function build() {
           <div style="font-size:12px;color:#ddd;margin-bottom:6px;">Paste into this box (Ctrl+V)</div>
           <textarea class="lb-paste-input" rows="3" style="width:100%;box-sizing:border-box;background:#0b0b0c;color:#ddd;border:1px solid #3a3a3d;border-radius:6px;padding:6px;font:12px ui-monospace,monospace;resize:vertical;"></textarea>
         </div>
+        <textarea class="lb-soft-input" rows="1" tabindex="-1" aria-label="Browser keyboard" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
       </div>
       <form class="lb-agent">
         <span class="lb-agent-spark" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3.2"/></svg></span>
@@ -775,7 +787,7 @@ function build() {
   bookmarkBtn = overlay.querySelector('.lb-bookmark-add');
   bookmarksBtn = overlay.querySelector('.lb-bookmarks-btn');
   overlay.querySelector('.lb-settings')?.addEventListener('click', () => {
-    import('./settings.js?v=20261202extgate1')
+    import('./settings.js?v=20261203browsername1')
       .then((mod) => (mod.open || mod.default?.open)?.('browser'))
       .catch(() => {});
   });
@@ -784,6 +796,8 @@ function build() {
   loadingEl = overlay.querySelector('.lb-loading');
   blockedEl = overlay.querySelector('.lb-blocked');
   soundBtn = overlay.querySelector('.lb-sound');
+  keyboardBtn = overlay.querySelector('.lb-keyboard');
+  softInput = overlay.querySelector('.lb-soft-input');
   bookmarks = loadBookmarks();
   overlay.querySelector('.lb-close').addEventListener('click', () => Modals.close(MODAL_ID));
   overlay.querySelector('.lb-bm-close').addEventListener('click', closeBookmarks);
@@ -869,6 +883,10 @@ function build() {
   });
   urlInput.addEventListener('blur', () => { selectUrlOnClick = false; });
   soundBtn.addEventListener('click', toggleAudio);
+  keyboardBtn?.addEventListener('click', () => {
+    if (!running) return;
+    setSoftKeyboard(document.activeElement !== softInput);
+  });
   backBtn.addEventListener('click', () => nav({ action: 'back' }));
   forwardBtn.addEventListener('click', () => nav({ action: 'forward' }));
   reloadBtn.addEventListener('click', () => nav({ action: 'reload' }));
@@ -935,6 +953,9 @@ function hide() {
   overlay?.classList.add('hidden');
   mobileViewportKey = '';
   clearTimeout(viewportTimer);
+  softInputToken += 1;
+  remoteEditable = false;
+  softInput?.blur();
   stage?.blur();
   closeBookmarks();
   stopAudio();
@@ -1197,7 +1218,7 @@ async function go() {
 async function start(url) {
   busy = true;
   setStatus('Starting…', false);
-  setLoading('Starting browser…');
+  setLoading('Starting private browser…');
   everLive = false;
   try {
     const res = await fetch('/api/live-browser/start', {
@@ -1290,7 +1311,7 @@ function connectStream() {
     stream = null;
     if (!running) return;
     setStatus(everLive ? 'Reconnecting…' : 'Starting…', false);
-    setLoading(everLive ? 'Reconnecting…' : 'Starting browser…');
+    setLoading(everLive ? 'Reconnecting…' : 'Starting private browser…');
     setTimeout(() => { if (running && !stream) connectStream(); }, 900);
   };
 }
@@ -1372,6 +1393,54 @@ function send(payload) {
   return inputChain;
 }
 
+function syncKeyboardButton() {
+  const on = !!softInput && document.activeElement === softInput;
+  keyboardBtn?.classList.toggle('is-on', on);
+  keyboardBtn?.setAttribute('aria-pressed', String(on));
+  const label = on ? 'Hide keyboard' : 'Show keyboard';
+  if (keyboardBtn) {
+    keyboardBtn.title = label;
+    keyboardBtn.setAttribute('aria-label', label);
+  }
+}
+
+function setSoftKeyboard(on) {
+  if (!softInput) return;
+  if (on) {
+    softInput.value = '';
+    try { softInput.focus({ preventScroll: true }); } catch (_) { softInput.focus(); }
+  } else {
+    softInput.blur();
+  }
+  syncKeyboardButton();
+}
+
+async function syncSoftKeyboardToRemote() {
+  if (!_mobileLayout() || !running || !softInput) return;
+  const token = ++softInputToken;
+  await inputChain;
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  if (token !== softInputToken || !running) return;
+  let editable = false;
+  try {
+    const res = await fetch('/api/live-browser/focus', {
+      credentials: 'same-origin', cache: 'no-store',
+    });
+    if (res.ok) editable = !!(await res.json()).editable;
+  } catch (_) {}
+  if (token !== softInputToken || !running) return;
+  remoteEditable = editable;
+  if (editable) {
+    if (document.activeElement !== softInput) {
+      softInput.value = '';
+      try { softInput.focus({ preventScroll: true }); } catch (_) { softInput.focus(); }
+    }
+  } else if (document.activeElement === softInput) {
+    softInput.blur();
+  }
+  syncKeyboardButton();
+}
+
 const VIRTUAL_KEY_CODES = {
   Backspace: 8, Tab: 9, Enter: 13, Escape: 27, ' ': 32,
   PageUp: 33, PageDown: 34, End: 35, Home: 36,
@@ -1435,7 +1504,14 @@ function bindInput() {
   canvas.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1) return;
     e.preventDefault();
-    stage.focus();
+    if (document.activeElement !== softInput) {
+      if (remoteEditable && _mobileLayout()) {
+        softInput.value = '';
+        softInput.focus({ preventScroll: true });
+      } else {
+        stage.focus();
+      }
+    }
     const t = e.touches[0];
     touch = { id: t.identifier, startX: t.clientX, startY: t.clientY, lastX: t.clientX, lastY: t.clientY, moved: false };
   }, { passive: false });
@@ -1466,6 +1542,7 @@ function bindInput() {
       lastClick = now;
       sendMouse('mousePressed', at, { clickCount });
       sendMouse('mouseReleased', at, { clickCount });
+      void syncSoftKeyboardToRemote();
     }
     touch = null;
   };
@@ -1574,6 +1651,54 @@ function bindInput() {
     }
     send({ type: 'batch', items });
   };
+
+  let composing = false;
+  const flushSoftInput = () => {
+    const text = softInput ? String(softInput.value || '') : '';
+    if (!text) return;
+    softInput.value = '';
+    sendText(text);
+  };
+  softInput?.addEventListener('focus', syncKeyboardButton);
+  softInput?.addEventListener('blur', syncKeyboardButton);
+  softInput?.addEventListener('compositionstart', () => { composing = true; });
+  softInput?.addEventListener('compositionend', () => { composing = false; flushSoftInput(); });
+  softInput?.addEventListener('input', (e) => {
+    if (composing || e.isComposing) return;
+    flushSoftInput();
+  });
+  softInput?.addEventListener('paste', (e) => {
+    const text = e.clipboardData?.getData('text/plain');
+    if (!text) return;
+    e.preventDefault();
+    softInput.value = '';
+    sendText(text);
+  });
+  softInput?.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const special = e.key === 'Backspace' || e.key === 'Enter' || e.key === 'Tab'
+      || e.key.startsWith('Arrow') || e.key === 'Delete' || e.key === 'Home'
+      || e.key === 'End' || e.key === 'PageUp' || e.key === 'PageDown' || e.key === 'Escape';
+    if (!special) return;
+    e.preventDefault();
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      softInput.blur();
+      stage?.focus({ preventScroll: true });
+      return;
+    }
+    if (e.key === 'Backspace') {
+      pressRemote('Backspace');
+      return;
+    }
+    const vk = virtualKeyFields(e.key);
+    send({ type: 'input_keyboard', eventType: 'keyDown', key: e.key, code: e.code, ...vk });
+    if (e.key === 'Enter') {
+      send({ type: 'input_keyboard', eventType: 'char', key: 'Enter', code: 'Enter', ...vk, text: '\r' });
+    }
+    send({ type: 'input_keyboard', eventType: 'keyUp', key: e.key, code: e.code, ...vk });
+  });
 
   const requestPaste = async () => {
     try {

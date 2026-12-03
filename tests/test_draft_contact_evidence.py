@@ -10,7 +10,7 @@ def check(args, observations=(), **kwargs):
 
 def contact(**overrides):
     return dict(tool='resolve_contact', execution_attempted=True, error=False,
-        blocked=False, output='Jonathan Amos <jonathan@example.com>', **overrides)
+        blocked=False, output='Jonathan reed <jonathan@example.com>', **overrides)
 
 
 def test_lookup_cannot_be_skipped():

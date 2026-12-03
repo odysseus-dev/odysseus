@@ -74,7 +74,7 @@ def test_direct_edits_share_the_capability_router(prompt):
 
 
 @pytest.mark.parametrize('prompt', [
-    'ga mer ut pa att vi tanker pa framtid for bjorn och att vi faktist trivs sa bra har',
+    'ga mer ut pa att vi tanker pa framtid for jordan och att vi faktist trivs sa bra har',
     'Go more into how we are thinking about the future.',
 ])
 def test_implicit_revision_followups_route_to_active_document_only(prompt):

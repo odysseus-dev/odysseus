@@ -392,7 +392,7 @@ def _is_text_duplicate(new_text: str, existing: list, threshold: float = 0.6) ->
     containment (one fact is a strict refinement of the other), and a
     name/username-slot match. The naive whole-string comparison this replaces
     kept punctuation (so "Alex." != "alex") and missed short-vs-full names
-    ("Felix" vs "FELIX ARVID ULF KJELLBERG" scored 0.43).
+    ("Alex" vs "ALEXANDER JAMES MORGAN" scored 0.43).
     """
     new_tokens = _content_tokens(new_text)
     if not new_tokens:
@@ -678,8 +678,8 @@ async def extract_and_store(
 
             # Name enrichment: if an existing name fact is a strict prefix of
             # this more complete one, upgrade it in place instead of adding a
-            # near-duplicate ("name is Felix" -> "name is Felix Arvid Ulf
-            # Kjellberg"). The vector store upserts by id, so re-adding is safe.
+            # near-duplicate ("name is Alex" -> "name is Alex James Morgan").
+            # The vector store upserts by id, so re-adding is safe.
             # Legacy unowned entries may be visible to multiple owners; never
             # rewrite one with a private fact from the current owner.
             _enrich = _name_enrichment_target(

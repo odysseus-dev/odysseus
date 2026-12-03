@@ -18,15 +18,15 @@ def test_attachment_filename_is_part_of_ui_index_search(tmp_path, monkeypatch):
     )
     conn.execute(
         "INSERT INTO email_message_index VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        ("felix", "acct", "INBOX", "7", "<7@example>", "Quarterly files", "A", "a@example.com",
-         "felix@example.com", "", "", "", 1, 10, "", 1, "PDPUK-tax-return.pdf", "now"),
+        ("alex", "acct", "INBOX", "7", "<7@example>", "Quarterly files", "A", "a@example.com",
+         "alex@example.com", "", "", "", 1, 10, "", 1, "tax-return.pdf", "now"),
     )
     conn.commit()
     conn.close()
     monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
 
     rows, total, _ = email_routes._email_index_search(
-        "felix", "acct", "INBOX", "PDPUK-tax", 20, global_search=False
+        "alex", "acct", "INBOX", "tax-return", 20, global_search=False
     )
 
     assert total == 1
@@ -137,7 +137,7 @@ def test_attachment_cache_backfill_preserves_message_id(tmp_path, monkeypatch):
     )
     conn.execute(
         "INSERT INTO email_message_index VALUES (?,?,?,?,?,?,?)",
-        ("felix", "acct", "INBOX", "7", 1, "old.png", "before"),
+        ("alex", "acct", "INBOX", "7", 1, "old.png", "before"),
     )
     conn.commit()
     conn.close()
@@ -145,10 +145,10 @@ def test_attachment_cache_backfill_preserves_message_id(tmp_path, monkeypatch):
 
     signature = [{"filename": "signature.png", "size": 1000}]
     email_routes._email_attachment_meta_cache_put(
-        "felix", "acct", "INBOX", "7", "<message@example>", signature
+        "alex", "acct", "INBOX", "7", "<message@example>", signature
     )
     email_routes._email_attachment_meta_cache_put(
-        "felix", "acct", "INBOX", "7", "", signature
+        "alex", "acct", "INBOX", "7", "", signature
     )
 
     conn = sqlite3.connect(db_path)

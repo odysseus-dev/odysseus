@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1371-emailbubblesides3';
+const CACHE_NAME = 'odysseus-v1372-precachecleanup1';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -164,7 +164,7 @@ const PRECACHE = [
   '/static/js/search-chat.js',
   '/static/js/compare/index.js?v=20260909mobilepaneaddscroll1',
   '/static/js/compare/vote.js?v=20260828resendcaldrag1',
-  '/static/js/colorPicker.js?v=20260910eyedropper1',
+  '/static/js/colorPicker.js?v=20261118swatchremove1',
   '/static/js/panels.js?v=20261130wsdefault1',
   '/static/js/theme.js?v=20261119appicon1',
   '/static/js/bgEffectClock.js',
@@ -190,7 +190,7 @@ const PRECACHE = [
   '/static/js/shared/platform/clipboard.js',
   '/static/js/shared/platform/debounce.js',
   '/static/js/shared/platform/downloads.js',
-  '/static/js/settings/imageModels.js',
+  '/static/js/settings/imageModels.js?v=20261103imagefix1',
   '/static/js/settings/integrations/events.js',
   '/static/js/settings/integrations/forms/agent.js',
   '/static/js/settings/integrations/forms/api.js',
@@ -340,14 +340,14 @@ const PANEL_PRECACHE = [
   // Image editor — galleryEditor.js and its js/editor/ graph.
   '/static/js/galleryEditor.js?v=20261130qetoolenter1',
   '/static/js/editor/ai-inpaint.js?v=20260708match1',
-  '/static/js/editor/ai-models.js?v=20261103imagefix1',
+  '/static/js/editor/ai-models.js?v=20261119customapi2',
   '/static/js/editor/ai-operation.js',
   '/static/js/editor/ai-rembg.js',
   '/static/js/editor/ai-tool-runner.js',
   '/static/js/editor/ai-tools-misc.js',
-  '/static/js/editor/build/controls.js?v=20260830editor2',
+  '/static/js/editor/build/controls.js?v=20261118brushorder1',
   '/static/js/editor/build/dock.js',
-  '/static/js/editor/build/options-bar.js?v=20261009autoselect',
+  '/static/js/editor/build/options-bar.js?v=20261104autoselectsave',
   '/static/js/editor/build/popups.js',
   '/static/js/editor/build/right-panel.js',
   '/static/js/editor/build/toolbar.js?v=20261010brushpresets',
@@ -377,7 +377,10 @@ const PANEL_PRECACHE = [
   '/static/js/editor/document-geometry.js',
   '/static/js/editor/aspect-fit.js',
   '/static/js/editor/preflight.js',
-  '/static/js/editor/ai-settings.js',
+  '/static/js/editor/ai-settings.js?v=20261125adultblock2',
+  '/static/js/editor/liquify-dialog.js',
+  '/static/js/editor/liquify-field.js',
+  '/static/js/editor/modelMenu.js?v=20261119customapi2',
   '/static/js/editor/image-generation.js',
   '/static/js/editor/image-result-geometry.js',
   '/static/js/editor/quick-edit-job.js',
