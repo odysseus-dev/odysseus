@@ -1,6 +1,7 @@
 """Private filesystem defaults established before application imports."""
 
 import os
+import sqlite3
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,6 +17,31 @@ def bootstrap_runtime():
     runtime = isolated_runtime(worker or "main")
     runtime.root = runtime.__enter__()
     return runtime
+
+
+def _tests_do_not_need_durability(dbapi_connection, connection_record):
+    if isinstance(dbapi_connection, sqlite3.Connection):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA synchronous=OFF")
+        cursor.close()
+
+
+def disable_sqlite_durability():
+    """Skip the fsync on every SQLite commit made in this pytest process.
+
+    Test databases are thrown away, so durable commits only cost time: one
+    schema build is 140 synced commits. Call this before the first engine
+    connects (the collection database connects at import). It covers every
+    engine the test process creates; app servers spawned as subprocesses keep
+    the production default. Without SQLAlchemy installed it does nothing.
+    """
+    try:
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+    except ImportError:
+        return
+    if not event.contains(Engine, "connect", _tests_do_not_need_durability):
+        event.listen(Engine, "connect", _tests_do_not_need_durability)
 
 
 def configure_runtime(config, runtime):
