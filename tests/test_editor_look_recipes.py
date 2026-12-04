@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = (ROOT / "static/js/editor/look-recipes.js").as_uri()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+QUICK_EDIT = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text(encoding="utf-8")
 
 
 def _recipe_name(prompt: str):
@@ -113,11 +114,11 @@ def test_general_look_deriver_handles_unknown_named_looks():
 
 
 def test_editor_wires_the_look_recipe_branch():
-    assert "import { lookRecipeSteps } from './editor/look-recipes.js';" in EDITOR
-    assert "const _lookRec = lookRecipeSteps(prompt, { strength: _lookStrength() });" in EDITOR
-    assert "for (const step of _lookRec.steps) {" in EDITOR
+    assert "import { lookRecipeSteps } from '../look-recipes.js';" in QUICK_EDIT
+    assert "const _lookRec = lookRecipeSteps(prompt, { strength: _lookStrength() });" in QUICK_EDIT
+    assert "for (const step of _lookRec.steps) {" in QUICK_EDIT
     # Content-change looks route to the model (creative repaint), not a grade.
-    assert r"neon|blade\\s*runner|bloom|holograph" in EDITOR
+    assert r"neon|blade\\s*runner|bloom|holograph" in QUICK_EDIT
     ai_settings = (ROOT / "static/js/editor/ai-settings.js").read_text(encoding="utf-8")
     assert 'id="ge-look-strength"' in ai_settings
     assert "localStorage.setItem('ge-look-strength'" in ai_settings
