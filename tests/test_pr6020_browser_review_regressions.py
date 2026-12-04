@@ -75,8 +75,11 @@ def _chat_smoke_source(extra_source: str) -> str:
             target += "?" + query
         return match.group("prefix") + target + match.group("quote")
 
+    # Covers `from './x.js'`, bare side-effect `import './x.js'` and dynamic
+    # `import('./x.js')`: any of them would otherwise resolve against the
+    # temporary copy and fail with ERR_MODULE_NOT_FOUND.
     source = re.sub(
-        r"(?P<prefix>from\s+(?P<quote>['\"]))(?P<relative>\./[^'\"]+)(?P=quote)",
+        r"(?P<prefix>(?:\bfrom\s+|\bimport\s*\(?\s*)(?P<quote>['\"]))(?P<relative>\./[^'\"]+)(?P=quote)",
         absolute_import,
         _CHAT,
     )

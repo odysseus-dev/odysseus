@@ -37,7 +37,8 @@ import {
   inheritModelRouteState,
 } from './chatModelProvenance.js';
 import { createTerminalStreamError, isRecoverableStreamError } from './chatStreamErrors.js';
-import './typesafeComposer.js'; // mounts the Jev form for typesafe routesimport { loadPanel } from './panels.js?v=20260909movepicklayer1';
+import './typesafeComposer.js'; // mounts the Jev form for typesafe routes
+import { loadPanel } from './panels.js?v=20260909movepicklayer1';
 import { invalidateSettings } from './appConfig.js';
 
   const RESEARCH_TIMEOUT_MS = 360000;
