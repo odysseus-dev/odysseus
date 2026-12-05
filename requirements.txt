@@ -1,4 +1,6 @@
 fastapi
+# opentelemetry-api 1.46.0 made get_logger() keyword-only, breaking FastAPI's ASGI telemetry middleware.
+opentelemetry-api!=1.46.0
 uvicorn
 python-multipart
 python-dotenv
