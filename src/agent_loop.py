@@ -21454,6 +21454,16 @@ def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_too
         logger.info("[spec-harness] router pick %s unavailable under request policy", _unavailable_pick)
         return blocked
     want = set(picks) - disabled
+    if _spec_direct:
+        # "Answer directly" has no pick. Show the router's top candidates
+        # instead of falling back to the whole menu, so the model has a short
+        # list to reach for when the router was wrong to say "just answer".
+        for _cand, _cand_p in (_spec_decision.get("top") or [])[:3]:
+            _cand = str(_cand)
+            if f"mcp__email__{_cand}" in mcp_names:
+                _cand = f"mcp__email__{_cand}"
+            if _cand in base_offered and not _denied(_cand):
+                want.add(_cand)
     _spec_user_text = _extract_last_user_message(messages or []) or ""
     # An explicit email search must keep the search reader even when the
     # router latches onto a neighbouring email family (for example,
@@ -21532,6 +21542,35 @@ def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_too
     return new
 
 
+def _spec_router_menu(turn_contract):
+    """Router catalog, shortlisted to this turn's tools when it is over the router limit."""
+    try:
+        from src.spec_router import fit_router_schemas
+        available = (set(getattr(turn_contract, "offered", ()) or ())
+                     | set(getattr(turn_contract, "executable", ()) or ()))
+        return fit_router_schemas(FUNCTION_TOOL_SCHEMAS, available)
+    except Exception:
+        return FUNCTION_TOOL_SCHEMAS
+
+
+def _spec_keep_pre_router_contract(turn_contract, owner):
+    """Remember the un-narrowed contract for a full-access owner (else clear it)."""
+    try:
+        from src.turn_contract import _PRE_ROUTER_CONTRACT
+        _PRE_ROUTER_CONTRACT.set(turn_contract if _spec_full_access_owner(owner) else None)
+    except Exception:
+        pass
+
+
+def _spec_full_access_owner(owner):
+    """Trusted owner with Settings > full access (False when that setting is absent)."""
+    try:
+        from src.clean_agent_preview import preview_admin_full_access_enabled
+        return bool(preview_admin_full_access_enabled(owner))
+    except Exception:
+        return False
+
+
 def _spec_router_contract(turn_contract, messages, disabled_tools, endpoint_url, model, owner, headers,
                           tool_policy=None):
     """Ajax Spec: return a copy of the turn contract whose offered tools are the
@@ -21545,6 +21584,7 @@ def _spec_router_contract(turn_contract, messages, disabled_tools, endpoint_url,
     from src import spec_router as _router_context
     if hasattr(_router_context, "clear_decision"):
         _router_context.clear_decision()
+    _spec_keep_pre_router_contract(None, None)
     if (turn_contract is None
             or getattr(turn_contract, "routing_experiment", "") in {"spec-router", "spec-policy-denied"}
             or (tool_policy is not None and tool_policy.block_all_tool_calls)):
@@ -21559,8 +21599,13 @@ def _spec_router_contract(turn_contract, messages, disabled_tools, endpoint_url,
     try:
         from src.spec_router import spec_route_tools as _spec_route_tools_early
         picks, decided = _spec_route_tools_early(
-            _extract_last_user_message(messages), FUNCTION_TOOL_SCHEMAS, set(), messages, return_decision=True)
-        return _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy, messages)
+            _extract_last_user_message(messages), _spec_router_menu(turn_contract), set(), messages, return_decision=True)
+        # The router shapes the visible menu for everyone. For a full-access
+        # owner the un-narrowed contract is kept aside so an off-menu call is
+        # still admitted at the enforcement point (seen != allowed).
+        _spec_keep_pre_router_contract(turn_contract, owner)
+        return _apply_spec_decision_to_contract(
+            turn_contract, picks, decided, disabled_tools, tool_policy, messages)
     except Exception as exc:
         logger.warning("[spec-harness] router failed; retaining original contract: %s", exc)
         return turn_contract
@@ -21572,6 +21617,7 @@ async def _spec_router_contract_async(turn_contract, messages, disabled_tools, e
     from src import spec_router as _router_context
     if hasattr(_router_context, "clear_decision"):
         _router_context.clear_decision()
+    _spec_keep_pre_router_contract(None, None)
     if (turn_contract is None
             or getattr(turn_contract, "routing_experiment", "") in {"spec-router", "spec-policy-denied"}
             or (tool_policy is not None and tool_policy.block_all_tool_calls)):
@@ -21586,8 +21632,13 @@ async def _spec_router_contract_async(turn_contract, messages, disabled_tools, e
     try:
         from src.spec_router import spec_route_tools_async as _spec_route_tools_early_async
         picks, decided = await _spec_route_tools_early_async(
-            _extract_last_user_message(messages), FUNCTION_TOOL_SCHEMAS, set(), messages, return_decision=True)
-        return _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy, messages)
+            _extract_last_user_message(messages), _spec_router_menu(turn_contract), set(), messages, return_decision=True)
+        # The router shapes the visible menu for everyone. For a full-access
+        # owner the un-narrowed contract is kept aside so an off-menu call is
+        # still admitted at the enforcement point (seen != allowed).
+        _spec_keep_pre_router_contract(turn_contract, owner)
+        return _apply_spec_decision_to_contract(
+            turn_contract, picks, decided, disabled_tools, tool_policy, messages)
     except Exception as exc:
         logger.warning("[spec-harness] router failed; retaining original contract: %s", exc)
         return turn_contract

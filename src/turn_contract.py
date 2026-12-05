@@ -6510,6 +6510,9 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
 
 
 _ACTIVE_CONTRACT: ContextVar[TurnContract | None] = ContextVar("turn_contract", default=None)
+# The policy-filtered contract before the Spec router narrowed the visible menu.
+# Full access admits calls against this one; the narrowed one is only what is shown.
+_PRE_ROUTER_CONTRACT: ContextVar[TurnContract | None] = ContextVar("pre_router_contract", default=None)
 
 
 def active_turn_contract() -> TurnContract | None:

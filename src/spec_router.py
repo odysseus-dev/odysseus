@@ -105,6 +105,48 @@ def enabled() -> bool:
     return bool(os.getenv("ODYSSEUS_SPEC_ROUTER_URL", "").strip())
 
 
+def max_router_options() -> int:
+    """Largest choice question the router model accepts.
+
+    The router rejects a longer question with HTTP 422 ("handles at most 93"),
+    which used to fail every routing call open once the static catalog grew.
+    """
+    try:
+        return max(len(_HEAD) + 1, int(os.getenv("ODYSSEUS_SPEC_ROUTER_MAX_OPTIONS", "93")))
+    except ValueError:
+        return 93
+
+
+def fit_router_schemas(schemas: Iterable[Dict[str, Any]],
+                       available: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
+    """Shortlist the router menu to the tools this turn can actually run.
+
+    Applied only when the catalog exceeds the router's option limit; a catalog
+    that fits is sent unchanged. Email tools are matched by their bare name or
+    their ``mcp__email__`` runtime name.
+    """
+    schemas = list(schemas)
+    budget = max_router_options() - len(_HEAD)
+    names = {str(_fn(s).get("name") or "") for s in schemas} - {"", "ask_user"}
+    if len(names) <= budget or not available:
+        return schemas
+    allowed = {str(n) for n in available}
+    kept = [s for s in schemas
+            if str(_fn(s).get("name") or "") in allowed
+            or "mcp__email__" + str(_fn(s).get("name") or "") in allowed]
+    return kept or schemas
+
+
+def _cap_router_names(names: List[str]) -> List[str]:
+    """Last-resort guard: never send more options than the router accepts."""
+    budget = max_router_options() - len(_HEAD)
+    if len(names) <= budget:
+        return names
+    logger.warning("spec router menu has %d tools, over the %d-option limit; dropping %s",
+                   len(names), budget, names[budget:])
+    return names[:budget]
+
+
 def spec_route_tools(
     user_message: str,
     schemas: Iterable[Dict[str, Any]],
@@ -131,7 +173,7 @@ def spec_route_tools(
             n = str(_fn(s).get("name") or "")
             if n and n not in disabled and n != "ask_user" and n not in lines:
                 lines[n] = tool_line(s)
-        names = sorted(lines)
+        names = _cap_router_names(sorted(lines))
         criteria = dict(_HEAD)
         for i, n in enumerate(names, 1):
             criteria[f"t{i}"] = lines[n]
@@ -244,7 +286,7 @@ async def spec_route_tools_async(
             n = str(_fn(s).get("name") or "")
             if n and n not in disabled and n != "ask_user" and n not in lines:
                 lines[n] = tool_line(s)
-        names = sorted(lines)
+        names = _cap_router_names(sorted(lines))
         criteria = dict(_HEAD)
         for i, n in enumerate(names, 1):
             criteria[f"t{i}"] = lines[n]
