@@ -49,6 +49,12 @@ from dotenv import load_dotenv
 # utf-8-sig reads plain UTF-8 (no BOM) identically, so this is safe everywhere.
 load_dotenv(encoding="utf-8-sig")
 
+# Official ONNX Runtime builds (1.29+) send telemetry to Microsoft by default.
+# The runtime reads this flag when it initializes, so set it before fastembed or
+# any other dependency imports onnxruntime. A value from the environment or .env
+# is left alone. (Mirrored in src/embeddings.py for non-server entrypoints.)
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
+
 import asyncio
 import logging
 import secrets
