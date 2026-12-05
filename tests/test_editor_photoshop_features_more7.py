@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text()
 WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text()
+FILTER_COMMANDS = (ROOT / "static/js/editor/filters/filter-commands.js").read_text()
 EFFECTS = (ROOT / "static/js/editor/filters/effects.js").read_text()
 
 IDS = (
@@ -77,7 +79,7 @@ def test_more7_filter_apply_deps_are_threaded():
 
 def test_more7_gallery_defines_new_apply_wrappers():
     for name in ("Charcoal", "ChalkCharcoal", "GraphicPen", "Photocopy", "WaterPaper"):
-        assert f"function _apply{name}(" in EDITOR, name
+        assert f"function _apply{name}(" in FILTER_COMMANDS, name
 
 
 def test_more7_effects_module_exports_new_renderers():
@@ -87,24 +89,24 @@ def test_more7_effects_module_exports_new_renderers():
 
 def test_more7_gallery_imports_new_renderers():
     for alias in ("_charcoal", "_chalkCharcoal", "_graphicPen", "_photocopy", "_waterPaper"):
-        assert alias in EDITOR, alias
+        assert alias in FILTER_COMMANDS, alias
 
 
 def test_more7_filter_aliases_registered():
     # hyphenated and non-hyphenated forms for the multi-word names
-    assert "charcoal: 'sketch-charcoal'" in EDITOR
-    assert "'chalk-charcoal': 'sketch-chalk-charcoal'" in EDITOR
-    assert "chalkcharcoal: 'sketch-chalk-charcoal'" in EDITOR
-    assert "'graphic-pen': 'sketch-graphic-pen'" in EDITOR
-    assert "graphicpen: 'sketch-graphic-pen'" in EDITOR
-    assert "photocopy: 'sketch-photocopy'" in EDITOR
-    assert "'water-paper': 'sketch-water-paper'" in EDITOR
-    assert "waterpaper: 'sketch-water-paper'" in EDITOR
+    assert "charcoal: 'sketch-charcoal'" in CONTROL_COMMANDS
+    assert "'chalk-charcoal': 'sketch-chalk-charcoal'" in CONTROL_COMMANDS
+    assert "chalkcharcoal: 'sketch-chalk-charcoal'" in CONTROL_COMMANDS
+    assert "'graphic-pen': 'sketch-graphic-pen'" in CONTROL_COMMANDS
+    assert "graphicpen: 'sketch-graphic-pen'" in CONTROL_COMMANDS
+    assert "photocopy: 'sketch-photocopy'" in CONTROL_COMMANDS
+    assert "'water-paper': 'sketch-water-paper'" in CONTROL_COMMANDS
+    assert "waterpaper: 'sketch-water-paper'" in CONTROL_COMMANDS
 
 
 def test_more7_renderers_reuse_live_filter_dialog():
     for renderer in ("_charcoal", "_chalkCharcoal", "_graphicPen", "_photocopy", "_waterPaper"):
-        assert f"renderer: {renderer}," in EDITOR, renderer
+        assert f"renderer: {renderer}," in FILTER_COMMANDS, renderer
 
 
 def test_more7_charcoal_is_inverse_luminance_with_seeded_grain():

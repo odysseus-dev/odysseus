@@ -2,8 +2,8 @@
 
 A text layer can be laid along a vector path layer: each glyph advances by its
 measured width and is rotated to the local tangent of the path. The renderer
-lives in text-layer.js, the attach/detach glue and control ops in
-galleryEditor.js, and the Type > Path menu entries in the topbar/wiring. These
+lives in text-layer.js, the attach/detach glue in text-controls.js, the control
+ops in galleryEditor.js, and the Type > Path menu entries in the topbar/wiring. These
 are plain JavaScript, so the tests assert the source-level contract.
 """
 from pathlib import Path
@@ -11,7 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 TEXT = ROOT / "static/js/editor/text-layer.js"
-GALLERY = ROOT / "static/js/galleryEditor.js"
+TEXT_CONTROLS = ROOT / "static/js/editor/text-controls.js"
+CONTROL_COMMANDS = ROOT / "static/js/editor/control-commands.js"
 TOPBAR = ROOT / "static/js/editor/build/topbar.js"
 EXTRA_WIRE = ROOT / "static/js/editor/wire-extra-menus.js"
 
@@ -54,17 +55,18 @@ def test_renderer_prefers_path_over_warp():
 
 
 def test_gallery_editor_glue_and_ops():
-    src = _read(GALLERY)
-    assert "pathTextPadding as _pathTextPadding," in src
-    assert "function _attachTextToPath(textLayer, pathLayer) {" in src
-    assert "function _detachTextFromPath(textLayer) {" in src
+    control_commands = _read(CONTROL_COMMANDS)
+    controls = _read(TEXT_CONTROLS)
+    assert "pathTextPadding as _pathTextPadding," in controls
+    assert "function _attachTextToPath(textLayer, pathLayer) {" in controls
+    assert "function _detachTextFromPath(textLayer) {" in controls
     # Attach copies the path into the text frame and offsets the layer to match.
-    assert "textLayer.text = _normalizeTextData({ ...textLayer.text, path: local });" in src
-    assert "state.layerOffsets.set(textLayer.id, { x: Math.round(pathOffset.x + minX - pad), y: Math.round(pathOffset.y + minY - pad) });" in src
+    assert "textLayer.text = _normalizeTextData({ ...textLayer.text, path: local });" in controls
+    assert "state.layerOffsets.set(textLayer.id, { x: Math.round(pathOffset.x + minX - pad), y: Math.round(pathOffset.y + minY - pad) });" in controls
     for op in ["'path.add':", "'text.attachToPath':", "'text.detachFromPath':"]:
-        assert op in src, op
-    assert "window.geEditorControl" not in src or "_attachTextToPath(textLayer, pathLayer)" in src
-    assert "const result = _attachTextToPath(textLayer, pathLayer);" in src
+        assert op in control_commands, op
+    assert "window.geEditorControl" not in control_commands or "_attachTextToPath(textLayer, pathLayer)" in control_commands
+    assert "const result = _attachTextToPath(textLayer, pathLayer);" in control_commands
 
 
 def test_type_menu_and_wiring():

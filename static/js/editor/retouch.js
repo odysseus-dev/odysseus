@@ -1,6 +1,6 @@
 // Pixel-level retouch helpers for the editor. Pure/DOM-free so they can be
 // unit-tested in Node. Each function takes/returns plain typed arrays so the
-// caller (galleryEditor.js control ops) owns the canvas plumbing.
+// caller (control-commands.js) owns the canvas plumbing.
 //
 // Covers: Camera-Raw-style auto tone/colour/white-balance, frequency-separation
 // skin smoothing (keeps texture), blemish removal, teeth whitening, and a
