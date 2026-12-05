@@ -26,7 +26,10 @@ def test_missing_active_account_returns_null_before_the_stale_id():
         not in body
     )
     guard = body.index("if (!activeAccount) {")
-    assert body.index("return null;", guard) < body.index("return activeAccountId;")
+    assert "if (accounts.length === 0) return activeAccountId;" in body[guard:]
+    assert body.index("return null;", guard) < body.index(
+        "if (_accountCanSend(activeAccount)) return activeAccountId;", guard
+    )
     assert REMOVED_TOAST in body
 
     # The receive-only fallback keeps its own guard and message.
@@ -59,6 +62,7 @@ const sendable = { id: 10, smtp_host: "smtp.example.com", smtp_user: "me", has_s
 const receiveOnly = { id: 11, smtp_host: "smtp.example.com", smtp_user: "me" };
 console.log(JSON.stringify({
   deleted: await resolveFor("10", [{ id: 99 }]),
+  unreadable: await resolveFor("10", []),
   sendable: await resolveFor("10", [sendable]),
   receiveOnly: await resolveFor("11", [receiveOnly]),
   noActiveAccount: await resolveFor(null, [sendable]),
@@ -78,6 +82,10 @@ console.log(JSON.stringify({
 
     assert json.loads(proc.stdout.strip()) == {
         "deleted": {"result": None, "toasts": [REMOVED_TOAST]},
+        # An empty account list means the accounts could not be read; the
+        # stored id is kept, matching the behavior pinned by
+        # tests/documentFinalRemediation.mjs.
+        "unreadable": {"result": "10", "toasts": []},
         "sendable": {"result": "10", "toasts": []},
         "receiveOnly": {"result": None, "toasts": [RECEIVE_ONLY_TOAST]},
         "noActiveAccount": {"result": None, "toasts": []},

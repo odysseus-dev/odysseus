@@ -98,7 +98,15 @@ async function _resolveComposeSendAccountId() {
     if (!activeAccountId) return null;
     const accounts = await _getEmailAccountsCached();
     const activeAccount = accounts.find(a => String(a.id) === String(activeAccountId));
-    if (!activeAccount || _accountCanSend(activeAccount)) return activeAccountId;
+    if (!activeAccount) {
+      // An empty list means the accounts could not be read; keep the stored id
+      // as before. A populated list without the active account means it was
+      // deleted: fall back to the default SMTP account (#1912).
+      if (accounts.length === 0) return activeAccountId;
+      if (uiModule) uiModule.showToast('Selected email account no longer exists; using your SMTP account.');
+      return null;
+    }
+    if (_accountCanSend(activeAccount)) return activeAccountId;
     if (uiModule) uiModule.showToast('Selected email account is receive-only; using your SMTP account.');
     return null;
   }
