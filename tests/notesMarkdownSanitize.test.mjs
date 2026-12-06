@@ -88,3 +88,15 @@ test("a task's checkbox is named after the task's text", () => {
   assert.deepEqual(boxes.map(box => box.getAttribute('aria-label')), ['call Bob about deploy', 'done & dusted']);
   assert.deepEqual(boxes.map(box => box.getAttribute('aria-checked')), ['false', 'true']);
 });
+
+test('allowed-HTML sanitizer preserves safe target=_blank with noopener noreferrer and drops unsafe targets', () => {
+  const okHtml = render('<details><summary>s</summary><a href="https://example.org" target="_blank">ext</a></details>');
+  const okLink = elements(okHtml).find(el => el.tagName === 'A');
+  assert.equal(okLink?.getAttribute('target'), '_blank');
+  const rel = (okLink?.getAttribute('rel') || '').split(/\s+/);
+  assert.ok(rel.includes('noopener') && rel.includes('noreferrer'), okHtml);
+
+  const badTargetHtml = render('<details><summary>s</summary><a href="https://example.org" target="evilframe">ext</a></details>');
+  const badLink = elements(badTargetHtml).find(el => el.tagName === 'A');
+  assert.equal(badLink?.getAttribute('target'), null, badTargetHtml);
+});

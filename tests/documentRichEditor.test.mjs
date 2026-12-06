@@ -11,8 +11,8 @@ import test, { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  _htmlToPlainText,
-} from '../frontend/src/features/documents/domain/documentKinds.js';
+  createMiniDomPurify,
+} from './helpers/miniDom.mjs';
 
 import {
   _emailPlainTextToHtml,
@@ -638,8 +638,9 @@ beforeEach(() => {
       return { body };
     }
   };
+  const miniDomPurify = createMiniDomPurify();
   globalThis.markdownModule = {
-    sanitizeAllowedHtml: (html) => _htmlToPlainText(html),
+    sanitizeAllowedHtml: (html) => miniDomPurify.sanitize(html),
     mdToHtml: (raw) => `<p>${raw}</p>`
   };
   globalThis.uiModule = {
@@ -775,10 +776,11 @@ describe('Document Editor Rich-Text Subsystem', () => {
       assert.equal(_cleanRichTextPasteHtml(null), '');
       assert.equal(_cleanRichTextPasteHtml(''), '');
 
-      const dangerous = '<p>Hello <script>alert("xss")</script>world</p>';
+      const dangerous = '<p>Hello <script>alert("xss")</script>world<script>bad()</script ></p>';
       const clean = _cleanRichTextPasteHtml(dangerous);
       assert.ok(!clean.includes('<script>'), 'script tag stripped');
       assert.ok(!clean.includes('alert'), 'script content removed');
+      assert.ok(!clean.includes('bad()'), 'malformed script end tag content removed');
       assert.ok(clean.includes('Hello') && clean.includes('world'), 'text preserved');
     });
 

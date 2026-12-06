@@ -86,3 +86,67 @@ export function templateDocument() {
     },
   };
 }
+
+/** Minimal DOMParser backed by parseHtml for Node tests of DOM-walking sanitizers. */
+export class MiniDOMParser {
+  parseFromString(html) {
+    const body = new Element('body');
+    body.innerHTML = String(html ?? '');
+    return { body };
+  }
+}
+
+const MINI_PURIFY_BLOCKED_TAGS = new Set([
+  'SCRIPT', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'META',
+  'STYLE', 'BASE', 'FORM', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH',
+]);
+const MINI_PURIFY_URL_ATTRS = new Set([
+  'href', 'src', 'srcset', 'xlink:href', 'action', 'formaction', 'background', 'poster',
+]);
+
+function _isUnsafeMiniUrl(value) {
+  const compact = String(value || '').replace(/[\u0000-\u0020\u007f-\u009f]+/g, '').toLowerCase();
+  return /^(javascript|vbscript|data):/.test(compact);
+}
+
+/**
+ * Minimal DOMPurify-compatible sanitizer backed by parseHtml for Node tests
+ * where a full browser DOM is unavailable. Uses AST/DOM node removal rather
+ * than regex tag filters.
+ */
+export function createMiniDomPurify() {
+  return {
+    isSupported: true,
+    sanitize(dirty, cfg = {}) {
+      const forbidTags = new Set(MINI_PURIFY_BLOCKED_TAGS);
+      if (Array.isArray(cfg.FORBID_TAGS)) {
+        for (const tag of cfg.FORBID_TAGS) forbidTags.add(String(tag).toUpperCase());
+      }
+      const forbidAttrs = new Set(['srcdoc']);
+      if (Array.isArray(cfg.FORBID_ATTR)) {
+        for (const attr of cfg.FORBID_ATTR) forbidAttrs.add(String(attr).toLowerCase());
+      }
+      const root = parseHtml(String(dirty ?? ''));
+      for (const el of Array.from(root.querySelectorAll('*'))) {
+        if (forbidTags.has(el.tagName.toUpperCase())) {
+          el.remove();
+          continue;
+        }
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith('on') || forbidAttrs.has(name)) {
+            el.removeAttribute(attr.name);
+            continue;
+          }
+          if (MINI_PURIFY_URL_ATTRS.has(name)) {
+            const unsafe = name === 'srcset'
+              ? String(attr.value || '').split(',').some(_isUnsafeMiniUrl)
+              : _isUnsafeMiniUrl(attr.value);
+            if (unsafe) el.removeAttribute(attr.name);
+          }
+        }
+      }
+      return root.innerHTML;
+    },
+  };
+}

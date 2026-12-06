@@ -34,6 +34,7 @@ _HARNESS = textwrap.dedent(
       const STUBS = {
         'ui.js': 'export default { esc: (value) => String(value ?? "") };',
         'appConfig.js': 'export const getSettings = () => ({}); export default {};',
+        'purify.es.mjs': 'export default { isSupported: true, sanitize: (value) => String(value ?? "") };',
       };
       export async function resolve(specifier, context, next) {
         const name = specifier.split(/[?#]/)[0].split('/').pop();
@@ -54,6 +55,18 @@ _HARNESS = textwrap.dedent(
       location: { origin: 'http://localhost' },
       katex: null,
       addEventListener() {},
+    };
+    globalThis.DOMParser = class PassThroughDOMParser {
+      parseFromString(html) {
+        const str = String(html ?? '');
+        return {
+          body: {
+            childNodes: [],
+            querySelectorAll() { return []; },
+            get innerHTML() { return str; },
+          },
+        };
+      }
     };
     globalThis.MutationObserver = class { observe() {} };
     // checkAvailability() runs in the constructor; fail it so nothing is reachable.

@@ -5,11 +5,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MiniDOMParser, createMiniDomPurify } from '../helpers/miniDom.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-// `templates` swaps in a <template> that really parses (tests/helpers/miniDom.mjs
-// templateDocument), for tests of the passes that sanitize on an inert template.
+// `templates` swaps in a parser that really parses (tests/helpers/miniDom.mjs
+// templateDocument), for tests of the passes that sanitize on an inert DOM.
 export async function loadMarkdown({ templates = null } = {}) {
   globalThis.window = { location: { origin: 'http://localhost' }, katex: null };
   globalThis.document = {
@@ -25,12 +26,35 @@ export async function loadMarkdown({ templates = null } = {}) {
       };
     },
   };
-  if (templates) globalThis.document.createElement = templates.createElement;
+  if (templates) {
+    globalThis.document.createElement = templates.createElement;
+    globalThis.DOMParser = MiniDOMParser;
+  } else {
+    globalThis.DOMParser = class PassThroughDOMParser {
+      parseFromString(html) {
+        const str = String(html ?? '');
+        return {
+          body: {
+            childNodes: [],
+            querySelectorAll() { return []; },
+            get innerHTML() { return str; },
+          },
+        };
+      }
+    };
+  }
   globalThis.MutationObserver = class { observe() {} };
 
+  const miniDomUrl = new URL('../helpers/miniDom.mjs', import.meta.url).href;
   let src = fs.readFileSync(path.join(REPO, 'static/js/markdown.js'), 'utf8');
   src = src.replace(/from '(\.\/shared\/domain\/[^']+)'/g, (_match, specifier) =>
     `from '${new URL(specifier, new URL('../../static/js/', import.meta.url)).href}'`);
+  src = src.replace(
+    /import DOMPurify from ['"]\.\.\/lib\/dompurify\/purify\.es\.mjs['"];?/,
+    templates
+      ? `import { createMiniDomPurify as _createMiniDomPurify } from '${miniDomUrl}';\nconst DOMPurify = _createMiniDomPurify();`
+      : `const DOMPurify = { isSupported: true, sanitize: (v) => String(v ?? '') };`,
+  );
   src = src.replace(/import uiModule from ['"]\.\/ui\.js(?:[?#][^'"]*)?['"];?/, '');
   src = src.replace(
     /import \{ splitTableRow \} from ['"]\.\/markdown\/tableRow\.js['"];/,
