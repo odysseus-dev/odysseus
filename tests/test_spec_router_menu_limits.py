@@ -1,5 +1,7 @@
 """Spec router menu: stay under the router's option limit, and keep
 "answer directly" turns on a short list instead of the whole inventory."""
+import contextvars
+
 from src.agent_loop import FUNCTION_TOOL_SCHEMAS, _apply_spec_decision_to_contract
 from src.tool_policy import ToolPolicy
 from src.turn_contract import resolve_full_inventory_contract
@@ -30,5 +32,7 @@ def test_answer_directly_offers_the_router_top_candidates(monkeypatch):
                if s['function']['name'] in {'manage_notes', 'manage_calendar', 'manage_tasks'}]
     contract = resolve_full_inventory_contract(schemas=schemas, policy=policy)
     assert len(contract.offered) == 3
-    narrowed = _apply_spec_decision_to_contract(contract, set(), True, set(), policy, [])
+    # Run in a copied context: applying a decision binds the active contract.
+    narrowed = contextvars.copy_context().run(
+        _apply_spec_decision_to_contract, contract, set(), True, set(), policy, [])
     assert set(narrowed.offered) == {'manage_notes', 'manage_calendar'}
