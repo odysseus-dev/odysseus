@@ -210,6 +210,24 @@ def setup_search_routes(config, domain_store=None) -> APIRouter:
     async def get_search_settings() -> Dict[str, Any]:
         return get_search_config()
 
+    @router.get("/api/search/images")
+    async def search_images(
+        q: str = Query("", max_length=500),
+        count: int = Query(24, ge=1, le=50),
+        time_filter: str = Query("", max_length=10),
+    ) -> Dict[str, Any]:
+        """Return SearXNG image rows for the quick-lookup gallery."""
+        query = str(q or "").strip()
+        if not query:
+            return {"images": [], "query": ""}
+        tf = str(time_filter or "").strip() or None
+        try:
+            images = await run_in_threadpool(image_search, query, count, tf)
+        except Exception as e:
+            logger.warning("Image search failed for %r: %s", query, e)
+            return {"images": [], "query": query, "error": str(e)}
+        return {"images": images, "query": query}
+
     @router.post("/api/search")
     async def do_web_search(request: Request) -> Dict[str, Any]:
         """Standalone web search — returns context string + source list.

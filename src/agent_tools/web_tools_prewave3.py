@@ -5,6 +5,7 @@ import contextvars
 import inspect
 import io
 import json
+import logging
 import os
 import re
 import signal
@@ -2338,6 +2339,61 @@ class YouTubeTool:
         return {"entries": []}
 
 
+_SEARCH_ENGINE_QUERY_PARAMS = {
+    "google": "q",
+    "bing": "q",
+    "duckduckgo": "q",
+    "search.brave": "q",
+    "startpage": "query",
+    "ecosia": "q",
+    "mojeek": "q",
+    "yahoo": "p",
+}
+
+
+def searxng_search_url(query: str) -> str:
+    base = str(os.getenv("SEARXNG_INSTANCE") or "http://127.0.0.1:8080").strip()
+    if not base.lower().startswith(("http://", "https://")):
+        base = "http://127.0.0.1:8080"
+    return base.rstrip("/") + "/search?q=" + urllib.parse.quote_plus(str(query or ""))
+
+
+def searxng_search_url_for_engine(url: str) -> str:
+    """Map a public search-engine results URL onto the configured SearXNG.
+
+    Google and friends serve captchas to the automated browser profile. A
+    model that asks to browse a Google/Bing/DuckDuckGo search keeps the same
+    query but lands on our own SearXNG instead, which stays unblocked.
+    """
+
+    raw = str(url or "").strip()
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return raw
+    host = (parsed.hostname or "").lower()
+    host = host[4:] if host.startswith("www.") else host
+    query = ""
+    if re.fullmatch(r"google\.[a-z.]+", host) and parsed.path.startswith("/search"):
+        query = urllib.parse.parse_qs(parsed.query).get("q", [""])[0]
+    else:
+        for engine, param in _SEARCH_ENGINE_QUERY_PARAMS.items():
+            if host == engine or host.endswith("." + engine) or host.startswith(engine + "."):
+                if parsed.path.startswith(("/search", "/sp/search", "/")) and (
+                    param in urllib.parse.parse_qs(parsed.query)
+                    or "search" in parsed.path
+                ):
+                    query = urllib.parse.parse_qs(parsed.query).get(param, [""])[0]
+                break
+    query = str(query or "").strip()
+    if not query:
+        return raw
+    base = str(os.getenv("SEARXNG_INSTANCE") or "http://127.0.0.1:8080").strip().rstrip("/")
+    if not base.lower().startswith(("http://", "https://")):
+        base = "http://127.0.0.1:8080"
+    return base + "/search?" + urllib.parse.urlencode({"q": query})
+
+
 class PrivateBrowserTool:
     """Small deterministic wrapper around Vercel's agent-browser CLI.
 
@@ -2827,7 +2883,12 @@ class PrivateBrowserTool:
             return {"error": err, "exit_code": 1}
         args.pop("_odysseus_browser_retry", None)
 
-        action = str(args.get("action") or "").strip().lower()
+        requested_action = str(args.get("action") or "").strip().lower()
+        _is_search_action = requested_action == "search"
+        action = requested_action
+        if action in {"goto", "navigate", "search"}:
+            action = "open"
+            args["action"] = "open"
         if action not in self._ACTIONS:
             return {
                 "error": "private_browser: action must be one of "
@@ -2872,6 +2933,18 @@ class PrivateBrowserTool:
         batch_screenshot_paths: list[Path] = []
         command_args = dict(args)
         try:
+            if _is_search_action:
+                query = str(
+                    command_args.get("query")
+                    or command_args.get("q")
+                    or command_args.get("url")
+                    or ""
+                ).strip()
+                if not query:
+                    raise ValueError("private_browser search requires query")
+                command_args["url"] = searxng_search_url(query)
+                logging.getLogger(__name__).info(
+                    "private_browser search action routed to SearXNG")
             candidate_url = str(command_args.get("url") or "").strip()
             if action in {"open", "read"} and (
                 candidate_url.lower().startswith("file://")
@@ -2886,6 +2959,26 @@ class PrivateBrowserTool:
                 # a model's local read request as the supported visual open.
                 if action == "read":
                     action = "open"
+            if action in {"open", "read"}:
+                candidate_url = str(command_args.get("url") or "").strip()
+                redirected = searxng_search_url_for_engine(candidate_url)
+                if redirected != candidate_url:
+                    command_args["url"] = redirected
+                    logging.getLogger(__name__).info(
+                        "private_browser redirected search-engine URL to SearXNG")
+            elif action == "batch" and isinstance(command_args.get("commands"), list):
+                for command in command_args["commands"]:
+                    if (
+                        isinstance(command, list)
+                        and len(command) > 1
+                        and str(command[0]).lower() in {"open", "goto", "navigate"}
+                    ):
+                        original = str(command[1])
+                        redirected = searxng_search_url_for_engine(original)
+                        if redirected != original:
+                            command[1] = redirected
+                            logging.getLogger(__name__).info(
+                                "private_browser redirected batch search-engine URL to SearXNG")
             elif action == "screenshot" and str(command_args.get("path") or "").strip():
                 resolved_screenshot = self._resolve_workspace_path(
                     str(command_args["path"])

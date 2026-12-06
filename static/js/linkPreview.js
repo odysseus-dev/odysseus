@@ -7,6 +7,13 @@
 
 const CACHE_LIMIT = 100;
 const previewCache = new Map();
+const previewPromises = new Map();
+const preloadSeen = new Set();
+const preloadQueue = [];
+const preloadImages = new Set();
+let preloadActive = 0;
+let preloadScheduled = false;
+const PRELOAD_CONCURRENCY = 2;
 
 let popover = null;
 let activeLink = null;
@@ -46,7 +53,14 @@ function ensurePopover() {
   popover.setAttribute('role', 'dialog');
   popover.setAttribute('aria-label', 'Link preview');
   popover.innerHTML =
-    '<a class="link-preview-media" target="_blank" rel="noopener noreferrer" aria-label="Open link">'
+    '<a class="link-preview-open" target="_blank" rel="noopener noreferrer">'
+    + '<span>Open link</span>'
+    + '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" '
+    + 'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>'
+    + '<polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line>'
+    + '</svg></a>'
+    + '<a class="link-preview-media" target="_blank" rel="noopener noreferrer" aria-label="Open link">'
     + '<span class="link-preview-letter" aria-hidden="true"></span>'
     + '<img class="link-preview-favicon" alt="" referrerpolicy="no-referrer" decoding="async" hidden>'
     + '<img class="link-preview-img" alt="" referrerpolicy="no-referrer" decoding="async" hidden>'
@@ -61,14 +75,7 @@ function ensurePopover() {
     + '<div class="link-preview-title"></div>'
     + '<div class="link-preview-desc"></div>'
     + '<div class="link-preview-site"></div>'
-    + '</div>'
-    + '<a class="link-preview-open" target="_blank" rel="noopener noreferrer">'
-    + '<span>Open link</span>'
-    + '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" '
-    + 'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-    + '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>'
-    + '<polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line>'
-    + '</svg></a>';
+    + '</div>';
   document.body.appendChild(popover);
   popover.querySelector('.link-preview-open').addEventListener('click', hidePopover);
   popover.querySelector('.link-preview-media').addEventListener('click', hidePopover);
@@ -143,10 +150,25 @@ function showPopover(link, keyboard) {
     return;
   }
 
+  loadPreviewData(href)
+    .then((data) => {
+      if (activeLink !== link) return;
+      renderPreview(data, link);
+    })
+    .catch(() => {
+      if (activeLink !== link) return;
+      renderPreview({ url: href, title: host, description: '', image: null, site_name: host }, link);
+    });
+}
+
+function loadPreviewData(href) {
+  const cached = previewCache.get(href);
+  if (cached) return Promise.resolve(cached);
+  const pending = previewPromises.get(href);
+  if (pending) return pending;
   const controller = new AbortController();
-  activeRequest = controller;
   const timer = setTimeout(() => controller.abort(), 9000);
-  fetch('/api/link-preview?url=' + encodeURIComponent(href), {
+  const promise = fetch('/api/link-preview?url=' + encodeURIComponent(href), {
     credentials: 'same-origin',
     signal: controller.signal,
     headers: { Accept: 'application/json' },
@@ -156,21 +178,18 @@ function showPopover(link, keyboard) {
       return response.json();
     })
     .then((data) => {
-      if (activeRequest !== controller || activeLink !== link) return;
       previewCache.set(href, data);
       if (previewCache.size > CACHE_LIMIT) {
         previewCache.delete(previewCache.keys().next().value);
       }
-      renderPreview(data, link);
-    })
-    .catch(() => {
-      if (activeRequest !== controller || activeLink !== link) return;
-      renderPreview({ url: href, title: host, description: '', image: null, site_name: host }, link);
+      return data;
     })
     .finally(() => {
       clearTimeout(timer);
-      if (activeRequest === controller) activeRequest = null;
+      previewPromises.delete(href);
     });
+  previewPromises.set(href, promise);
+  return promise;
 }
 
 function renderPreview(data, link) {
@@ -337,3 +356,83 @@ document.addEventListener('keydown', (event) => {
 });
 
 export { hidePopover };
+
+// Silent warm-up: once a message renders, fetch its link metadata and decode
+// the thumbnail/favicon in the background so the hover card opens instantly.
+function preloadPreviewImage(url) {
+  if (!/^https?:\/\//i.test(url) || preloadImages.has(url)) return;
+  preloadImages.add(url);
+  const image = new Image();
+  image.referrerPolicy = 'no-referrer';
+  image.decoding = 'async';
+  image.onload = image.onerror = () => preloadImages.delete(url);
+  image.src = url;
+}
+
+function runPreloadQueue() {
+  preloadScheduled = false;
+  while (preloadActive < PRELOAD_CONCURRENCY && preloadQueue.length) {
+    const href = preloadQueue.shift();
+    preloadActive += 1;
+    loadPreviewData(href)
+      .then((data) => {
+        const image = data && typeof data.image === 'string' ? data.image : '';
+        if (image) preloadPreviewImage(image);
+        try {
+          if (data && data.url) preloadPreviewImage(new URL('/favicon.ico', data.url).href);
+        } catch (_) {}
+      })
+      .catch(() => {})
+      .finally(() => {
+        preloadActive -= 1;
+        if (preloadQueue.length) schedulePreloadQueue();
+      });
+  }
+}
+
+function schedulePreloadQueue() {
+  if (preloadScheduled) return;
+  preloadScheduled = true;
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(runPreloadQueue, { timeout: 1200 });
+  } else {
+    setTimeout(runPreloadQueue, 120);
+  }
+}
+
+function queuePreviewHref(href) {
+  if (!href || previewCache.has(href) || previewPromises.has(href) || preloadSeen.has(href)) return;
+  preloadSeen.add(href);
+  preloadQueue.push(href);
+  schedulePreloadQueue();
+}
+
+function collectPreviewLinks(root) {
+  if (!root || !root.querySelectorAll) return;
+  root.querySelectorAll('.msg .body a[href]').forEach((link) => {
+    if (isPreviewable(link)) queuePreviewHref(link.href);
+  });
+}
+
+function startPreviewPreloader() {
+  if (!document.body) return;
+  collectPreviewLinks(document.body);
+  new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.matches?.('a[href]')) {
+          if (isPreviewable(node)) queuePreviewHref(node.href);
+        } else {
+          collectPreviewLinks(node);
+        }
+      }
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', startPreviewPreloader, { once: true });
+} else {
+  startPreviewPreloader();
+}

@@ -13,12 +13,12 @@ import Storage from './storage.js';
 import uiModule from './ui.js?v=20261121spacefix1';
 import sessionModule from './sessions.js';
 import modelsModule from './models.js';
-import chatRenderer from './chatRenderer.js?v=20261203browsername1';
+import chatRenderer from './chatRenderer.js?v=20261205eventsmorecalendar1';
 import spinnerModule from './spinner.js';
 import themeModule from './theme.js?v=20261119appicon1';
 import documentModule from './document.js?v=20261202recipientdraft2';
 import workspaceModule from './workspace.js?v=20261203workspacemenu1';
-import settingsModule from './settings.js?v=20261203browsername1';
+import settingsModule from './settings.js?v=20261205bubbleactions2';
 import cookbookModule from './cookbook.js';
 import { EVAL_PROMPTS } from './compare/index.js?v=20260909mobilepaneaddscroll1';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
@@ -344,7 +344,13 @@ function _stripSearchPreviewChrome(el) {
   if (!el) return;
   el.classList.add('searxng-search-preview');
   const role = el.querySelector(':scope > .role');
-  if (role) role.textContent = 'SearxNG';
+  if (role) {
+    role.textContent = 'SearxNG';
+    const quickTag = document.createElement('span');
+    quickTag.className = 'searxng-quick-search-tag';
+    quickTag.textContent = '(Quick Search)';
+    role.appendChild(quickTag);
+  }
 }
 
 function _replaceSlashReply(reply, html) {
@@ -2142,7 +2148,7 @@ function _snippetBlockMarkup(url, snippet, ctx) {
   const text = String(snippet || '').trim();
   if (!text) return '';
   const truncated = /(?:…|\.\.\.)\s*$/.test(text);
-  return `<div data-snippet-block data-url="${ctx.esc(url)}" style="margin-top:4px;font-size:1em;line-height:1.45;opacity:.9"><span data-snippet-text style="white-space:pre-line">${ctx.esc(text)}</span>${truncated ? ` <button type="button" data-snippet-more style="background:none;border:0;padding:0;margin-left:2px;cursor:pointer;color:var(--red);font:inherit;font-size:.92em;font-weight:600;opacity:.85">Show more</button>` : ''}</div>`;
+  return `<div data-snippet-block data-url="${ctx.esc(url)}" style="margin-top:4px;font-size:1em;line-height:1.45;opacity:.9"><span data-snippet-text style="white-space:pre-line">${ctx.esc(text)}</span>${truncated ? ` <button type="button" data-snippet-more style="display:inline-flex;align-items:center;gap:5px;background:none;border:0;padding:0;margin-left:2px;cursor:pointer;color:var(--red);font:inherit;font-size:.92em;font-weight:600;opacity:.85">Show more</button>` : ''}</div>`;
 }
 
 function _moreResultMarkup(item, ctx, index) {
@@ -2165,7 +2171,7 @@ function _imageResultMarkup(item, ctx) {
   const src = _safeHttpUrl(item?.thumbnail) || _safeHttpUrl(item?.image);
   if (!href || !src) return '';
   const title = String(item?.title || 'Image').trim() || 'Image';
-  return `<a href="${ctx.esc(href)}" target="_blank" rel="noopener noreferrer" title="${ctx.esc(title)}" style="display:block;aspect-ratio:1;border-radius:8px;overflow:hidden;background:color-mix(in srgb,var(--fg) 8%,transparent)"><img src="${ctx.esc(src)}" alt="${ctx.esc(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="display:block;width:100%;height:100%;object-fit:cover"></a>`;
+  return `<a href="${ctx.esc(href)}" target="_blank" rel="noopener noreferrer" data-direct-open="1" title="${ctx.esc(title)}" style="display:block;aspect-ratio:1;border-radius:8px;overflow:hidden;background:color-mix(in srgb,var(--fg) 8%,transparent)"><img src="${ctx.esc(src)}" alt="${ctx.esc(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="display:block;width:100%;height:100%;object-fit:cover"></a>`;
 }
 
 function _imageResultKey(item) {
@@ -2232,13 +2238,16 @@ function _wireQuickLookupImages(reply, query) {
   let imagesSpinner = null;
 
   const setImagesBusy = (busy) => {
+    const icon = btn.querySelector('svg');
     if (busy) {
       if (imagesSpinner) return;
+      if (icon) icon.style.display = 'none';
       imagesSpinner = spinnerModule.createWhirlpool(13);
       imagesSpinner.element.style.cssText += ';margin:0;flex:0 0 auto;transform:translateY(-2px);';
-      btn.appendChild(imagesSpinner.element);
+      btn.insertBefore(imagesSpinner.element, btn.firstChild);
       return;
     }
+    if (icon) icon.style.display = '';
     if (!imagesSpinner) return;
     const el = imagesSpinner.element;
     imagesSpinner.destroy();
@@ -2327,7 +2336,7 @@ function _wireQuickLookupImages(reply, query) {
     more.setAttribute('aria-busy', 'true');
     const imageMoreSpinner = spinnerModule.createWhirlpool(16);
     imageMoreSpinner.element.style.cssText += ';margin:0;flex:0 0 auto;transform:translateY(-2px);';
-    more.appendChild(imageMoreSpinner.element);
+    more.insertBefore(imageMoreSpinner.element, more.firstChild);
     const nextTarget = Math.min(50, images.length + BATCH_SIZE);
     try {
       const { added } = await fetchImages(nextTarget);
@@ -2343,8 +2352,7 @@ function _wireQuickLookupImages(reply, query) {
 }
 
 function _wireQuickLookupSnippets(reply) {
-  if (!reply || !reply.body || reply.body.dataset.snippetsWired === 'true') return;
-  reply.body.dataset.snippetsWired = 'true';
+  if (!reply || !reply.body) return;
   const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const stream = (el, text, done) => {
     if (el._snippetTimer) clearInterval(el._snippetTimer);
@@ -2363,7 +2371,30 @@ function _wireQuickLookupSnippets(reply) {
       }
     }, 16);
   };
+  const setButtonState = (btn, state) => {
+    if (btn._snippetSpinner) {
+      btn._snippetSpinner.destroy();
+      btn._snippetSpinner = null;
+    }
+    btn.dataset.snippetState = state;
+    btn.disabled = false;
+    btn.removeAttribute('aria-busy');
+    btn.textContent = state === 'expanded' ? 'Show less' : 'Show more';
+  };
+  const setButtonBusy = (btn) => {
+    if (btn._snippetSpinner) return;
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    const spinner = spinnerModule.createWhirlpool(12);
+    spinner.element.style.cssText += ';margin:0;flex:0 0 auto;';
+    btn.textContent = '';
+    btn.appendChild(spinner.element);
+    btn.appendChild(document.createTextNode('Loading'));
+    btn._snippetSpinner = spinner;
+  };
   reply.body.querySelectorAll('[data-snippet-block]').forEach((block) => {
+    if (block.dataset.snippetWired === 'true') return;
+    block.dataset.snippetWired = 'true';
     const textEl = block.querySelector('[data-snippet-text]');
     if (!textEl) return;
     const original = textEl.textContent;
@@ -2376,9 +2407,10 @@ function _wireQuickLookupSnippets(reply) {
     const remember = (text) => { try { if (text) sessionStorage.setItem(storeKey, text); else sessionStorage.removeItem(storeKey); } catch (_) {} };
     if (saved) {
       expanded = true;
-      if (btn) btn.textContent = 'Show less';
+      if (btn) setButtonState(btn, 'expanded');
       stream(textEl, saved, () => _scrollQuickLookupToBottom(reply));
     } else {
+      if (btn) setButtonState(btn, 'collapsed');
       stream(textEl, original, () => _scrollQuickLookupToBottom(reply));
     }
     if (!btn) return;
@@ -2387,41 +2419,37 @@ function _wireQuickLookupSnippets(reply) {
       event.stopPropagation();
       if (expanded) {
         expanded = false;
-        btn.textContent = 'Show more';
+        setButtonState(btn, 'collapsed');
         remember('');
         stream(textEl, textEl.dataset.full || original, () => _scrollQuickLookupToBottom(reply));
         return;
       }
-      btn.disabled = true;
-      const ASCII_FRAMES = ['|', '/', '-', '\\'];
-      let asciiTimer = null;
-      const startAsciiLoader = () => {
-        let frame = 0;
-        const tick = () => {
-          btn.textContent = `${ASCII_FRAMES[frame]} Loading`;
-          frame = (frame + 1) % ASCII_FRAMES.length;
-        };
-        tick();
-        asciiTimer = setInterval(tick, 90);
-      };
-      const stopAsciiLoader = () => {
-        if (asciiTimer) clearInterval(asciiTimer);
-        asciiTimer = null;
-      };
-      startAsciiLoader();
+      setButtonBusy(btn);
       try {
-        const res = await fetch(`${API_BASE}/api/search/page`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: block.dataset.url }),
-        });
-        const data = await res.json().catch(() => null);
-        const content = String(data?.content || '').trim();
-        if (!res.ok || !content) {
-          stopAsciiLoader();
-          btn.disabled = false;
-          btn.textContent = 'Show more';
+        let res = null;
+        let data = null;
+        let content = '';
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          res = await fetch(`${API_BASE}/api/search/page`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: block.dataset.url }),
+          });
+          data = await res.json().catch(() => null);
+          content = String(data?.content || '').trim();
+          if (res.ok && content) break;
+          const err = String(data?.error || '');
+          const transient = res.status === 429 || res.status >= 500 ||
+            /rate limit|networkerror|timed? ?out/i.test(err);
+          if (attempt === 0 && transient) {
+            await new Promise(resolve => setTimeout(resolve, 650));
+            continue;
+          }
+          break;
+        }
+        if (!res || !res.ok || !content) {
+          setButtonState(btn, 'collapsed');
           const err = String(data?.error || '');
           const blocked = /\b(40[13]|challenge|blocked)\b/i.test(err);
           if (uiModule.showToast) {
@@ -2431,16 +2459,13 @@ function _wireQuickLookupSnippets(reply) {
           }
           return;
         }
-        stopAsciiLoader();
         expanded = true;
-        btn.disabled = false;
-        btn.textContent = 'Show less';
+        setButtonState(btn, 'expanded');
         remember(content);
         stream(textEl, content, () => _scrollQuickLookupToBottom(reply));
       } catch (_) {
-        stopAsciiLoader();
-        btn.disabled = false;
-        btn.textContent = 'Show more';
+        setButtonState(btn, 'collapsed');
+        if (uiModule.showToast) uiModule.showToast('Could not load more text', 2600);
       }
     });
   });
@@ -2456,7 +2481,7 @@ function _wireQuickLookupSummarize(reply) {
     event.stopPropagation();
     const url = _safeHttpUrl(btn.dataset.summarizeUrl);
     if (!url) return;
-    import('./liveBrowser.js?v=20261203browsername1')
+    import('./liveBrowser.js?v=20261205livededupe1')
       .then((m) => m.openPrivateBrowser(url))
       .catch(() => {
         if (uiModule.showToast) uiModule.showToast('Could not open the Browser', 1800);
@@ -2508,7 +2533,7 @@ function _wireQuickLookupMore(reply, query, top) {
       if (moreSpinner) return;
       moreSpinner = spinnerModule.createWhirlpool(13);
       moreSpinner.element.style.cssText += ';margin:0;flex:0 0 auto;transform:translateY(-2px);';
-      btn.appendChild(moreSpinner.element);
+      btn.insertBefore(moreSpinner.element, btn.firstChild);
       return;
     }
     if (!moreSpinner) return;
@@ -2531,13 +2556,16 @@ function _wireQuickLookupMore(reply, query, top) {
 
   const setSearchMoreBusy = (busy) => {
     if (!searchMoreBtn) return;
+    const icon = searchMoreBtn.querySelector('svg');
     if (busy) {
       if (searchMoreSpinner) return;
+      if (icon) icon.style.display = 'none';
       searchMoreSpinner = spinnerModule.createWhirlpool(13);
       searchMoreSpinner.element.style.cssText += ';margin:0;flex:0 0 auto;transform:translateY(-2px);';
-      searchMoreBtn.appendChild(searchMoreSpinner.element);
+      searchMoreBtn.insertBefore(searchMoreSpinner.element, searchMoreBtn.firstChild);
       return;
     }
+    if (icon) icon.style.display = '';
     if (!searchMoreSpinner) return;
     const el = searchMoreSpinner.element;
     searchMoreSpinner.destroy();
@@ -2592,6 +2620,7 @@ function _wireQuickLookupMore(reply, query, top) {
       const html = extra.map(({ item }, index) => _moreResultMarkup(item, ctx, start + index)).join('');
       if (append) panel.insertAdjacentHTML('beforeend', html);
       else panel.innerHTML = html;
+      _wireQuickLookupSnippets(reply);
       extra.forEach(({ url }) => seen.add(url));
       panel.dataset.loaded = 'true';
       panel.style.display = 'block';

@@ -214,7 +214,8 @@ def test_quick_lookup_wiring_is_present():
     assert "async function _cmdGo(" in slash
     assert "const data = await _fetchSearchPayload(query, 10, 8000);" in slash
     assert "go: {" in slash
-    assert "_persistMsg('assistant', finalText, { source: 'slash' })" in slash
+    assert "const persistMeta = { source: 'slash' };" in slash
+    assert "_persistMsg('assistant', finalText, persistMeta)" in slash
     assert "export async function autoQuickLookup(" in slash
     assert "function _autoLookupTarget(" in slash
     assert "function _autoLookupMatches(" in slash
@@ -249,16 +250,9 @@ def test_quick_lookup_wiring_is_present():
     assert "data-summarize-url" in slash
     assert "function _summarizeButtonMarkup(" in slash
     assert "function _wireQuickLookupSummarize(" in slash
-    assert "Open this page in the private_browser, take a screenshot, and summarize it:" in slash
-    assert "window.__odysseusQueueComposerText?.(prompt)" in slash
+    assert "m.openPrivateBrowser(url)" in slash
     assert 'title="Summarize in Browser"' in slash
     assert "ctx.esc(host)}</a>" not in slash
-    assert "function _resultLinkButtonMarkup(" in slash
-    assert "_resultLinkButtonMarkup(url, ctx)" in slash
-    assert "_resultLinkButtonMarkup(topUrl, ctx)" in slash
-    assert "padding:6px 0" in slash
-    assert "padding:6px 0;font-size:0.95em" in slash
-    assert slash.index("_resultLinkButtonMarkup(topUrl, ctx)") < slash.index("data-quick-lookup-more")
     assert "options.kind || 'whirlpool'" in slash
     assert "options.elapsed" in slash
     assert "Searching ${trimmed}" in slash
@@ -305,3 +299,67 @@ def test_saved_search_cards_do_not_render_message_action_footers():
 
     slash = Path('static/js/slashCommands.js').read_text()
     assert "slashReply('', { persist: false, showFooter: false })" in slash
+
+
+def test_quick_lookup_snippet_expand_uses_standard_spinner_and_wires_late_results():
+    from pathlib import Path
+
+    src = Path("static/js/slashCommands.js").read_text(encoding="utf-8")
+    block = src.split("function _wireQuickLookupSnippets", 1)[1].split(
+        "function _wireQuickLookupSummarize", 1
+    )[0]
+    assert 'spinnerModule.createWhirlpool(12)' in block
+    assert "btn.appendChild(spinner.element)" in block
+    assert "ASCII_FRAMES" not in block
+    assert "block.dataset.snippetWired" in block
+    assert "setButtonBusy(btn)" in block
+
+    more = src.split("function _wireQuickLookupMore", 1)[1].split(
+        "function _wireQuickLookupImages", 1
+    )[0]
+    assert "panel.insertAdjacentHTML('beforeend', html);" in more
+    assert "_wireQuickLookupSnippets(reply);" in more
+
+
+def test_search_images_route_returns_normalized_rows(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import routes.search.search_routes as search_routes
+
+    calls = {}
+
+    def fake_image_search(query, count, time_filter):
+        calls.update(query=query, count=count, time_filter=time_filter)
+        return [{
+            "title": "Synthetic sample",
+            "image": "https://example.com/full.jpg",
+            "thumbnail": "https://example.com/thumb.jpg",
+            "page_url": "https://example.com/page",
+        }]
+
+    monkeypatch.setattr(search_routes, "image_search", fake_image_search)
+    app = FastAPI()
+    app.include_router(search_routes.setup_search_routes(SimpleNamespace()))
+    response = TestClient(app).get("/api/search/images?q=sample&count=9")
+
+    assert response.status_code == 200
+    assert response.json()["images"][0]["thumbnail"] == "https://example.com/thumb.jpg"
+    assert calls == {"query": "sample", "count": 9, "time_filter": None}
+
+
+def test_quick_lookup_spinners_render_before_labels():
+    from pathlib import Path
+
+    src = Path("static/js/slashCommands.js").read_text(encoding="utf-8")
+    assert "btn.insertBefore(imagesSpinner.element, btn.firstChild)" in src
+    assert "more.insertBefore(imageMoreSpinner.element, more.firstChild)" in src
+    assert "btn.insertBefore(moreSpinner.element, btn.firstChild)" in src
+    assert "searchMoreBtn.insertBefore(searchMoreSpinner.element, searchMoreBtn.firstChild)" in src
+
+
+def test_quick_lookup_image_results_open_directly():
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "static/js/slashCommands.js").read_text(encoding="utf-8")
+    anchor = src[src.index("function _imageResultMarkup"):src.index("function _imageResultKey")]
+    assert 'data-direct-open="1"' in anchor

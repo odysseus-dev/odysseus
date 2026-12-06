@@ -73,6 +73,16 @@ def test_chat_links_open_preview_before_navigation():
     assert "addEventListener('dblclick'" in js
     assert "anchor.target = '_blank'" in js
     assert "window.open" not in js
-    assert "linkPreview.js?v=20261126linkpreviewimg1" in app
-    assert "app.js?v=20261128lbcontrols1" in index
-    assert "app.js?v=20261128lbcontrols1" in sw
+    assert "linkPreview.js?v=20261204preloadlinks1" in app
+    assert "app.js?v=20261205livededupe1" in index
+    assert "app.js?v=20261205livededupe1" in sw
+
+
+def test_link_preview_open_action_is_rendered_above_media():
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "static/js/linkPreview.js").read_text(encoding="utf-8")
+    css = (root / "static/css/03-agent-chat.css").read_text(encoding="utf-8")
+    assert js.index("link-preview-open") < js.index("link-preview-media")
+    open_rule = css.split(".link-preview-open {", 1)[1].split("}", 1)[0]
+    assert "border-bottom:" in open_rule
+    assert "border-top:" not in open_rule
