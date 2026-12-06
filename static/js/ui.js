@@ -1479,6 +1479,13 @@ if ('ontouchstart' in window || window.innerWidth <= 768) {
 // Priority: expanded library card → open chat thinking block → topmost modal.
 // Runs capture-phase + stopImmediatePropagation so per-modal ESC listeners
 // never also fire (which would otherwise close several modals at once).
+// True while the Gallery image editor DOM is built. The editor puts the
+// `gallery-editor` class on its container and leaves it there after closing,
+// so only its body element tells a mounted editor from the Edit tab landing.
+function _galleryEditorMounted() {
+  return !!document.querySelector('#gallery-editor-container > .ge-editor-body');
+}
+
 if (!window._odyEscExpandGuard) {
   window._odyEscExpandGuard = true;
 
@@ -1624,7 +1631,7 @@ if (!window._odyEscExpandGuard) {
       galleryModal &&
       !galleryModal.classList.contains('hidden') &&
       getComputedStyle(galleryEditor).display !== 'none' &&
-      galleryEditor.querySelector('.gallery-editor')
+      _galleryEditorMounted()
     );
     if (galleryEditing) {
       e.preventDefault();

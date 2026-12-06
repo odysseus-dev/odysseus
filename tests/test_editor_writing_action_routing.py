@@ -157,7 +157,9 @@ async def test_editor_loop_recovers_scalar_arguments_and_emits_editor_event(monk
     assert requests[-1]["max_tokens"] == 256
     assert not requests[-1].get("tools")
     assert requests[0]['max_tokens'] == 4096
-    assert requests[0]['tool_choice'] == 'auto'
+    expected_choice = ('auto' if tool != 'suggest_document' else
+                       {'type': 'function', 'function': {'name': 'suggest_document'}})
+    assert requests[0]['tool_choice'] == expected_choice
     assert not any('PREMATURE_SUCCESS' in e.get('delta', '') for e in events)
     assert requests[0]['parallel_tool_calls'] is False
     assert 'parallel_tool_calls' not in requests[-1]

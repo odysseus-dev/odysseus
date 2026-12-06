@@ -10,6 +10,7 @@ CONTROLS = (ROOT / "static/js/editor/build/controls.js").read_text(encoding="utf
 OPTIONS = (ROOT / "static/js/editor/build/options-bar.js").read_text(encoding="utf-8")
 STROKE = (ROOT / "static/js/editor/stroke-tool-sliders.js").read_text(encoding="utf-8")
 GALLERY = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+WIRE_TOOLBAR = (ROOT / "static/js/editor/wire-toolbar.js").read_text(encoding="utf-8")
 
 
 def test_brush_strip_has_a_caret_more_dropdown():
@@ -23,34 +24,29 @@ def test_brush_strip_has_a_caret_more_dropdown():
 
 def test_secondary_brush_controls_live_after_the_menu_open():
     i = CONTROLS.index('id="ge-brush-more-menu"')
-    # Softness is a primary control directly after the Size row, so it marks
-    # the end of the caret menu's markup.
-    j = CONTROLS.index('id="ge-brush-softness-row"')
+    j = CONTROLS.index('ge-brush-preset-row', i)
     block = CONTROLS[i:j]
     for marker in ('id="ge-brush-spacing"', 'id="ge-brush-smoothing"',
                    'id="ge-brush-blend"', 'ge-brush-pressure-row',
                    'id="ge-brush-flow-row"'):
         assert marker in block, marker
-    assert 'ge-brush-preset-row' not in block
     assert 'id="ge-brush-softness-row"' not in block
-    # ...and it sits below Size, above the dodge/burn row.
-    assert j > CONTROLS.index('class="ge-control-row ge-brush-size-row"')
-    assert j < CONTROLS.index('id="ge-dodgeburn-intensity-row"')
+    assert CONTROLS.index('id="ge-brush-softness-row"') < i
 
 
 def test_brush_size_label_drops_the_redundant_word():
     # The px value stays but the redundant "Size" word next to the brush is gone.
     assert '<label><span class="ge-size-label">' in CONTROLS
     assert ">Size <span" not in CONTROLS
-    assert "nodeValue = (toolId === 'eraser') ? 'Brush Size ' : 'Size ';" not in GALLERY
+    assert "nodeValue = (toolId === 'eraser') ? 'Brush Size ' : 'Size ';" not in WIRE_TOOLBAR
 
 
 def test_stroke_groups_are_gated_per_tool():
     # Every brush-family tool shares one strip; the caret menu swaps the
     # secondary sliders by data-stroke-tool group.
-    assert "const strokeTool = (toolId === 'brush' || toolId === 'pixel' || toolId === 'dodge' || toolId === 'burn') ? 'brush'" in GALLERY
-    assert "document.querySelectorAll('#ge-brush-more-menu [data-stroke-tool]')" in GALLERY
-    assert "row.dataset.strokeTool === strokeTool ? '' : 'none';" in GALLERY
+    assert "const strokeTool = (toolId === 'brush' || toolId === 'pixel' || toolId === 'dodge' || toolId === 'burn') ? 'brush'" in WIRE_TOOLBAR
+    assert "document.querySelectorAll('#ge-brush-more-menu [data-stroke-tool]')" in WIRE_TOOLBAR
+    assert "row.dataset.strokeTool === strokeTool ? '' : 'none';" in WIRE_TOOLBAR
     for group in ('eraser', 'clone', 'smudge'):
         assert f'class="ge-brush-stroke-group" data-stroke-tool="{group}"' in CONTROLS, group
     # The former standalone sections are gone.
@@ -69,10 +65,10 @@ def test_every_stroke_group_is_a_titled_card():
     assert '<div class="ge-section-title">Smudge</div>' in CONTROLS
     # The shared brush card takes the active tool's name (Pixel / Dodge / Burn);
     # the clone card reads Healing for the heal brush.
-    assert "const brushStrokeTitle = document.getElementById('ge-stroke-title-brush');" in GALLERY
-    assert "brushStrokeTitle.textContent = _TOOLS[toolId]?.label || 'Brush';" in GALLERY
-    assert "const cloneStrokeTitle = document.getElementById('ge-stroke-title-clone');" in GALLERY
-    assert "cloneStrokeTitle.textContent = toolId === 'heal' ? 'Healing' : 'Clone';" in GALLERY
+    assert "const brushStrokeTitle = document.getElementById('ge-stroke-title-brush');" in WIRE_TOOLBAR
+    assert "brushStrokeTitle.textContent = _TOOLS[toolId]?.label || 'Brush';" in WIRE_TOOLBAR
+    assert "const cloneStrokeTitle = document.getElementById('ge-stroke-title-clone');" in WIRE_TOOLBAR
+    assert "cloneStrokeTitle.textContent = toolId === 'heal' ? 'Healing' : 'Clone';" in WIRE_TOOLBAR
     # The rows no longer carry data-stroke-tool themselves — the card does.
     assert 'id="ge-brush-flow-row" data-stroke-tool="brush"' not in CONTROLS
     assert 'id="ge-brush-softness-row" data-stroke-tool="brush"' not in CONTROLS
@@ -155,7 +151,7 @@ def test_opacity_row_moved_into_the_caret_menu():
     assert 'id="ge-brush-opacity"' in block
     # Opacity rides the brush stroke group, shown for brush/dodge/burn.
     assert "data-stroke-tool=\"brush\"" in block
-    assert "row.dataset.strokeTool === strokeTool ? '' : 'none';" in GALLERY
+    assert "row.dataset.strokeTool === strokeTool ? '' : 'none';" in WIRE_TOOLBAR
 
 
 def test_spacing_and_smoothing_have_preview_dots():

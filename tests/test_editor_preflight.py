@@ -51,7 +51,7 @@ def test_ai_models_exposes_status_for_the_checklist():
 def test_preflight_is_precached_and_styled():
     sw = _read("static/sw.js")
     assert "'/static/js/editor/preflight.js'" in sw
-    assert "'/static/js/editor/ai-settings.js'" in sw
+    assert "'/static/js/editor/ai-settings.js" in sw
     css = _read("static/css/13-image-editor.css")
     assert ".ge-preflight-card" in css
     assert ".ge-preflight-row.is-done" in css

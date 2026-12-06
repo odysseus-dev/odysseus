@@ -7,6 +7,10 @@ ROOT = Path(__file__).resolve().parents[1]
 CSS = (ROOT / "static/css/13-image-editor.css").read_text(encoding="utf-8")
 SLIDER = (ROOT / "static/js/editor/slider-ux.js").read_text(encoding="utf-8")
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+CROP_COMMANDS = (ROOT / "static/js/editor/crop-commands.js").read_text(encoding="utf-8")
+COMPOSITE = (ROOT / "static/js/editor/composite.js").read_text(encoding="utf-8")
+CLONE_SOURCE_UI = (ROOT / "static/js/editor/clone-source-ui.js").read_text(encoding="utf-8")
+TOOL_CLEAR_INDICATORS = (ROOT / "static/js/editor/tool-clear-indicators.js").read_text(encoding="utf-8")
 PANELS = (ROOT / "static/js/editor/panels/panels.js").read_text(encoding="utf-8")
 CONTROLS = (ROOT / "static/js/editor/build/controls.js").read_text(encoding="utf-8")
 
@@ -52,8 +56,8 @@ def test_crop_close_x_is_nudged_up():
 
 
 def test_crop_close_clears_the_selection():
-    assert "pop.querySelector('.ge-crop-close').addEventListener('click', () => _cropTool.reset());" in EDITOR
-    assert "_cancelCrop('dismiss')" not in EDITOR
+    assert "pop.querySelector('.ge-crop-close').addEventListener('click', () => _cropTool.reset());" in CROP_COMMANDS
+    assert "_cancelCrop('dismiss')" not in EDITOR + CROP_COMMANDS
 
 
 def test_crop_close_button_and_presets_are_nudged_up():
@@ -65,8 +69,8 @@ def test_crop_close_button_and_presets_are_nudged_up():
 def test_escape_removes_the_crop_like_the_x():
     # Escape routes through _cancelCrop, which now fully resets (not cancel()).
     assert "_cancelCrop('escape')" in EDITOR
-    i = EDITOR.index("function _cancelCrop(reason = 'cancel') {")
-    block = EDITOR[i:i + 520]
+    i = CROP_COMMANDS.index("function _cancelCrop(reason = 'cancel') {")
+    block = CROP_COMMANDS[i:i + 520]
     assert "_cropTool.reset();" in block
 
 
@@ -128,8 +132,8 @@ def test_crop_tool_allows_dragging_past_the_edge_and_syncs_a_frame():
 
 
 def test_crop_frame_outline_is_wired_and_styled():
-    assert "function _syncCropFrame()" in EDITOR
-    assert "el.className = 'ge-crop-frame';" in EDITOR
+    assert "function _syncCropFrame()" in COMPOSITE
+    assert "el.className = 'ge-crop-frame';" in COMPOSITE
     assert "syncCropFrame: () => _syncCropFrame()," in EDITOR
     assert ".ge-crop-frame {" in CSS
     i = CSS.index(".ge-crop-frame {")
@@ -153,20 +157,20 @@ def test_crop_can_start_outside_the_canvas_without_panning():
 def test_crop_apply_has_a_standard_size_dropdown():
     # The crop Apply box (W × H pixel inputs) carries a dropdown of standard
     # crop sizes that set the rect to a fixed pixel size (or the original).
-    assert 'class="ge-crop-size-preset"' in EDITOR
-    i = EDITOR.index('class="ge-crop-size-preset"')
-    block = EDITOR[i:i + 900]
+    assert 'class="ge-crop-size-preset"' in CROP_COMMANDS
+    i = CROP_COMMANDS.index('class="ge-crop-size-preset"')
+    block = CROP_COMMANDS[i:i + 900]
     for v in ('custom', '1080x1080', '1080x1350', '1080x1920', '1200x630',
               '1280x720', '1920x1080', '2048x1536', '3000x2400', '4000x3000', 'original'):
         assert f'value="{v}"' in block
     assert '<option value="custom">Custom</option>' in block
     assert '<option value="original">Original</option>' in block
     # change handler applies the chosen pixel size / original image size
-    assert "sizeSel?.addEventListener('change'" in EDITOR
-    assert "if (v === 'original') { w = state.imgWidth; h = state.imgHeight; }" in EDITOR
-    assert "const m = /^(\\d+)x(\\d+)$/.exec(v);" in EDITOR
+    assert "sizeSel?.addEventListener('change'" in CROP_COMMANDS
+    assert "if (v === 'original') { w = state.imgWidth; h = state.imgHeight; }" in CROP_COMMANDS
+    assert "const m = /^(\\d+)x(\\d+)$/.exec(v);" in CROP_COMMANDS
     # manual W/H edits reset the dropdown to Custom
-    assert "if (sizeSel) sizeSel.value = 'custom';" in EDITOR
+    assert "if (sizeSel) sizeSel.value = 'custom';" in CROP_COMMANDS
     # CSS styles the select like the number inputs and leaves a gap to its right
     assert ".ge-crop-apply select.ge-crop-size-preset {" in CSS
     ci = CSS.index(".ge-crop-apply select.ge-crop-size-preset {")
@@ -182,8 +186,8 @@ def test_clear_x_is_nudged_down_and_lit_when_a_selection_is_active():
     assert "#ge-objectselect-clear svg { position: relative; top: 1px; }" in block
     assert "#ge-marquee-clear.has-selection," in block
     assert "#ge-objectselect-clear.has-selection { color: var(--accent, var(--red));" in block
-    assert "querySelectorAll('#ge-marquee-clear, #ge-wand-clear, #ge-lasso-clear, #ge-sam-clear, #ge-quickselect-clear, #ge-objectselect-clear').forEach((btn) => {" in EDITOR
-    assert "btn.classList.toggle('has-selection', !!state.wandMask);" in EDITOR
+    assert "querySelectorAll('#ge-marquee-clear, #ge-wand-clear, #ge-lasso-clear, #ge-sam-clear, #ge-quickselect-clear, #ge-objectselect-clear').forEach((btn) => {" in TOOL_CLEAR_INDICATORS
+    assert "btn.classList.toggle('has-selection', !!state.wandMask);" in TOOL_CLEAR_INDICATORS
 
 
 def test_transform_cancel_and_apply_are_right_aligned():
@@ -201,7 +205,7 @@ def test_clone_source_clear_matches_the_wand_clear_button():
     assert "ge-icon-btn\" id=\"ge-clone-source-clear\"" not in CONTROLS
     assert "#ge-clone-source-clear svg { position: relative; top: -1px; }" in CSS
     assert "#ge-clone-source-clear.has-selection { color: var(--accent, var(--red));" in CSS
-    assert "clear.classList.toggle('has-selection', hasSource);" in EDITOR
+    assert "clear.classList.toggle('has-selection', hasSource);" in CLONE_SOURCE_UI
 
 
 def test_clone_sample_mode_lives_in_the_clone_section():

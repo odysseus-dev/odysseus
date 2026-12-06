@@ -18,9 +18,9 @@ P2_OPS = [
 
 
 def test_gallery_editor_registers_p2_ops():
-    src = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
+    src = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
     missing = [op for op in P2_OPS if f"'{op}':" not in src]
-    assert not missing, f'galleryEditor.js missing P2 ops: {missing}'
+    assert not missing, f'control-commands.js missing P2 ops: {missing}'
 
 
 def test_planner_catalog_advertises_p2_ops():
@@ -30,65 +30,66 @@ def test_planner_catalog_advertises_p2_ops():
 
 
 def test_selection_grow_helper_present():
-    src = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
-    assert 'const _growMaskCanvas =' in src
-    assert "'selection.expand'" in src and "'selection.contract'" in src
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
+    assert 'const _growMaskCanvas =' in control_commands
+    assert "'selection.expand'" in control_commands and "'selection.contract'" in control_commands
 
 
 def test_layer_mask_maps_document_selection_by_layer_offset():
-    src = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
-    assert "'layers.addMaskFromSelection':" in src
-    assert 'const ox = -(off.x || 0)' in src and 'oy = -(off.y || 0)' in src
-    assert 'mctx.drawImage(state.wandMask, ox, oy)' in src
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
+    assert "'layers.addMaskFromSelection':" in control_commands
+    assert 'const ox = -(off.x || 0)' in control_commands and 'oy = -(off.y || 0)' in control_commands
+    assert 'mctx.drawImage(state.wandMask, ox, oy)' in control_commands
 
 
 def test_paste_uses_params_and_upscale_has_basic_fallback():
-    src = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
-    assert "run: (p = {}) => { if (!state.internalClipboard)" in src
-    assert 'imageSmoothingQuality' in src and 'basic upscale' in src
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
+    assert "run: (p = {}) => { if (!state.internalClipboard)" in control_commands
+    assert 'imageSmoothingQuality' in control_commands and 'basic upscale' in control_commands
 
 
 def test_run_editor_script_op_present_and_advertised():
-    gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
     catalog = (ROOT / 'static/js/editor/nl-edit.js').read_text(encoding='utf-8')
-    assert "'run_editor_script':" in gallery
-    assert 'control.describe(op)' in gallery
+    assert "'run_editor_script':" in control_commands
+    assert 'control.describe(op)' in control_commands
     assert 'run_editor_script' in catalog
 
 
 def test_layer_style_op_present():
-    gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
-    assert "'layers.addStyle':" in gallery
-    assert 'function _applyLayerStyleNonInteractive' in gallery
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
+    retained = (ROOT / 'static/js/editor/retained-effects.js').read_text(encoding='utf-8')
+    assert "'layers.addStyle':" in control_commands
+    assert 'function _applyLayerStyleNonInteractive' in retained
 
 
 def test_layer_style_op_accepts_retained_effect_types():
     # The agent emits effect types like drop-shadow / stroke / color-overlay that
     # live in effects.js (EFFECT_TYPES), not in LAYER_STYLES; the op must accept both.
-    gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
-    assert 'defaultEffectParams as _defaultEffectParams' in gallery
-    assert 'EFFECT_TYPES_LIST as _effectTypesList' in gallery
-    assert "_effectTypesList.includes(type)" in gallery
-    assert 'function _mergeEffectParams' in gallery
+    retained = (ROOT / 'static/js/editor/retained-effects.js').read_text(encoding='utf-8')
+    assert 'defaultEffectParams as _defaultEffectParams' in retained
+    assert 'EFFECT_TYPES_LIST as _effectTypesList' in retained
+    assert "_effectTypesList.includes(type)" in retained
+    assert 'function _mergeEffectParams' in retained
     assert "'drop-shadow'" in (ROOT / 'static/js/editor/effects.js').read_text(encoding='utf-8')
 
 
 def test_adjustments_apply_accepts_model_shorthand():
-    src = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
-    assert 'const _ADJ_SHORTHAND =' in src
-    assert 'const _normalizeAdjustmentArgs =' in src
-    assert 'p.type || p.adjustment || p.adjustmentType' in src
-    assert "p.value != null" in src
-    assert "'adjustments.apply': { description: 'Add an adjustment layer and commit it with params ({type,params};" in src
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
+    assert 'const _ADJ_SHORTHAND =' in control_commands
+    assert 'const _normalizeAdjustmentArgs =' in control_commands
+    assert 'p.type || p.adjustment || p.adjustmentType' in control_commands
+    assert "p.value != null" in control_commands
+    assert "'adjustments.apply': { description: 'Add an adjustment layer and commit it with params ({type,params};" in control_commands
 
 
 def test_adjustments_apply_clips_to_target_pixel_layer():
-    src = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
     # The agent's adjustments.apply must not bleed onto the document background /
     # letterbox: it is clipped to the target pixel layer and respects its alpha.
-    assert 'l.clipped = true;' in src
-    assert '_guidedClarity(img.data' in src
-    assert 'edgeAware: true' in src
+    assert 'l.clipped = true;' in control_commands
+    assert '_guidedClarity(img.data' in control_commands
+    assert 'edgeAware: true' in control_commands
     clipping = (ROOT / 'static/js/editor/layer-clipping.js').read_text(encoding='utf-8')
     assert "if (candidate.kind === 'adjustment') continue;" in clipping
     retouch = (ROOT / 'static/js/editor/retouch.js').read_text(encoding='utf-8')
@@ -97,12 +98,12 @@ def test_adjustments_apply_clips_to_target_pixel_layer():
 
 
 def test_retouch_ops_and_agent_wiring_present():
-    gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
     catalog = (ROOT / 'static/js/editor/nl-edit.js').read_text(encoding='utf-8')
     agent = (ROOT / 'static/js/editor/editor-agent.js').read_text(encoding='utf-8')
-    assert "'photo.autoTone':" in gallery
-    assert "'retouch.skin':" in gallery and "'retouch.blemish':" in gallery and "'retouch.teeth':" in gallery
-    assert "from './editor/retouch.js'" in gallery
+    assert "'photo.autoTone':" in control_commands
+    assert "'retouch.skin':" in control_commands and "'retouch.blemish':" in control_commands and "'retouch.teeth':" in control_commands
+    assert "from './retouch.js'" in control_commands
     assert 'photo.autoTone' in catalog and 'retouch.skin' in catalog and 'retouch.teeth' in catalog
     assert 'isGenericIntent' in agent and 'formatCropRect' in agent and 'dataUrlDelta' in agent
 
@@ -118,32 +119,34 @@ def test_photo_editor_apply_api_present():
 
 def test_document_registry_ops_present():
     gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
     assert 'const _openDocuments =' in gallery
-    assert 'const _syncActiveDocument =' in gallery
-    assert "_parsePsd(bytes.buffer)" in gallery
-    assert "import { parsePsd as _parsePsd" in gallery
+    assert 'const _syncActiveDocument =' in control_commands
+    assert "_parsePsd(bytes.buffer)" in control_commands
+    assert "decodeLayeredPsd as _decodeLayeredPsd, parsePsd as _parsePsd } from './psd.js'" in control_commands
     assert 'documentId: null' in (ROOT / 'static/js/editor/state.js').read_text(encoding='utf-8')
 
 
 def test_psd_payload_round_trip_and_extend_present():
-    gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
+    psd_export = (ROOT / 'static/js/editor/psd-export.js').read_text(encoding='utf-8')
     # _exportLayeredPsd split into a reusable payload builder.
-    assert 'function _layeredPsdPayload(' in gallery
-    assert "'image/vnd.adobe.photoshop'" in gallery
+    assert 'function _layeredPsdPayload(' in psd_export
+    assert "'image/vnd.adobe.photoshop'" in psd_export
     # document.savePsd returns the payload (filename/size/dataUrl/layerNames).
-    assert 'filename: payload.filename' in gallery or 'filename, size: ' in gallery or '{ filename, size, dataUrl, layerNames }' in gallery
-    assert 'layerNames' in gallery
+    assert 'filename: payload.filename' in control_commands or 'filename, size: ' in control_commands or '{ filename, size, dataUrl, layerNames }' in control_commands
+    assert 'layerNames' in control_commands
     # openPsd restores real PSD layers via decodeLayeredPsd -> _restoreDraft.
-    assert '_decodeLayeredPsd(bytes.buffer)' in gallery
-    assert 'decodeLayeredPsd as _decodeLayeredPsd' in gallery
-    assert 'layerNames: records.map' in gallery
+    assert '_decodeLayeredPsd(bytes.buffer)' in control_commands
+    assert 'decodeLayeredPsd as _decodeLayeredPsd' in control_commands
+    assert 'layerNames: records.map' in control_commands
     # document.extend resizes the canvas with an anchor.
-    assert "'document.extend':" in gallery
-    assert '_resizeCanvasDocument(state, nw, nh, { anchorX: ax, anchorY: ay })' in gallery
+    assert "'document.extend':" in control_commands
+    assert '_resizeCanvasDocument(state, nw, nh, { anchorX: ax, anchorY: ay })' in control_commands
 
 
 def test_draft_saving_can_be_disabled_for_test_harnesses():
-    gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
+    gallery = (ROOT / 'static/js/editor/draft-persistence.js').read_text(encoding='utf-8')
     assert 'function _draftSavingDisabled(' in gallery
     assert 'window.__geNoDraft' in gallery
     assert 'nodraft=1' in gallery
@@ -151,49 +154,49 @@ def test_draft_saving_can_be_disabled_for_test_harnesses():
 
 
 def test_resize_canvas_op_resamples_image_content():
-    gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
-    assert "'document.resizeCanvas':" in gallery
-    assert 'resizeImageDocument as _resizeImageDocument' in gallery
-    assert '_resizeImageDocument(state, nw, nh, {})' in gallery
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
+    assert "'document.resizeCanvas':" in control_commands
+    assert 'resizeImageDocument as _resizeImageDocument' in control_commands
+    assert '_resizeImageDocument(state, nw, nh, {})' in control_commands
 
 
 def test_p3_filters_high_pass_and_lens_blur_present():
-    src = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
-    assert "id === 'high-pass'" in src
-    assert "return { id: 'high-pass'" in src
-    assert "id === 'lens-blur'" in src
-    assert "return { id: 'lens-blur'" in src
-    assert "'high-pass': 'high-pass'" in src
-    assert "'lens-blur': 'lens-blur'" in src
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
+    assert "id === 'high-pass'" in control_commands
+    assert "return { id: 'high-pass'" in control_commands
+    assert "id === 'lens-blur'" in control_commands
+    assert "return { id: 'lens-blur'" in control_commands
+    assert "'high-pass': 'high-pass'" in control_commands
+    assert "'lens-blur': 'lens-blur'" in control_commands
 
 
 def test_screenshot_op_waits_for_async_composite():
-    src = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
-    assert "while (!state.documentRenderReady && Date.now() < deadline)" in src
-    assert "'screenshot': { description: 'Return the current canvas as a PNG data URL (waits" in src
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
+    assert "while (!state.documentRenderReady && Date.now() < deadline)" in control_commands
+    assert "'screenshot': { description: 'Return the current canvas as a PNG data URL (waits" in control_commands
 
 
 def test_resize_canvas_preserves_aspect_ratio():
     # document.resizeCanvas must not stretch content: if the target aspect
     # differs it crops to that aspect (centred on the subject/selection) first,
     # then scales uniformly. allowDistort opts out.
-    src = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
-    assert "'document.resizeCanvas': { description: 'Resample the whole image to a new pixel size" in src
-    assert 'allowDistort' in src
-    assert 'const _contentFocusCenter =' in src
-    assert 'const _imageLayerBounds =' in src
-    assert 'const _layerDocBounds =' in src
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
+    assert "'document.resizeCanvas': { description: 'Resample the whole image to a new pixel size" in control_commands
+    assert 'allowDistort' in control_commands
+    assert 'const _contentFocusCenter =' in control_commands
+    assert 'const _imageLayerBounds =' in control_commands
+    assert 'const _layerDocBounds =' in control_commands
     # crop-to-aspect (via the pure aspect-fit helper) then uniform resample.
-    assert "import { aspectFitCropRect as _aspectFitCropRect } from './editor/aspect-fit.js'" in src
-    assert '_aspectFitCropRect({ width: state.imgWidth, height: state.imgHeight' in src
-    assert "_cropDocument(state, { x: rect.x, y: rect.y, width: rect.width, height: rect.height })" in src
+    assert "import { aspectFitCropRect as _aspectFitCropRect } from './aspect-fit.js'" in control_commands
+    assert '_aspectFitCropRect({ width: state.imgWidth, height: state.imgHeight' in control_commands
+    assert "_cropDocument(state, { x: rect.x, y: rect.y, width: rect.width, height: rect.height })" in control_commands
 
 
 def test_text_layout_op_places_titles_in_image_bounds():
-    gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
     catalog = (ROOT / 'static/js/editor/nl-edit.js').read_text(encoding='utf-8')
     agent = (ROOT / 'static/js/editor/editor-agent.js').read_text(encoding='utf-8')
-    assert "'text.layout':" in gallery
+    assert "'text.layout':" in control_commands
     assert 'text.layout' in catalog
     # agent title guard repositions the text layer relative to the image bounds
     assert 'titleIntent' in agent
@@ -203,12 +206,12 @@ def test_text_layout_op_places_titles_in_image_bounds():
 
 
 def test_text_layout_default_size_and_subject_avoidance():
-    gallery = (ROOT / 'static/js/galleryEditor.js').read_text(encoding='utf-8')
+    control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
     # size clamp raised and a larger default for the title
-    assert 'Math.min(0.2, Math.max(0.08' in gallery
+    assert 'Math.min(0.2, Math.max(0.08' in control_commands
     # when a subject/face selection exists the top-center title drops to bottom-center
-    assert "anchor = 'bottom-center'" in gallery
-    assert '_maskAlphaBounds(md, mw, mh, 8)' in gallery
+    assert "anchor = 'bottom-center'" in control_commands
+    assert '_maskAlphaBounds(md, mw, mh, 8)' in control_commands
     catalog = (ROOT / 'static/js/editor/nl-edit.js').read_text(encoding='utf-8')
     assert 'sizePct: 0.13' in catalog
 
