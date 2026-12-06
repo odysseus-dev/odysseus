@@ -12,8 +12,8 @@ import { withClipboardTextarea } from '../shared/platform/clipboard.js';
 import { escapeHtmlText } from '../shared/domain/html.js';
 import { formatRecentAge } from '../shared/domain/relativeTime.js';
 import { styledConfirm, showToast, emptyStateIcon } from '../ui.js?v=20261121spacefix1';
-import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261203emailbubblesides3';
-import settingsModule from '../settings.js?v=20261203browsername1';
+import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261205bubbleactions2';
+import settingsModule from '../settings.js?v=20261205bubbleactions2';
 import * as Modals from '../modalManager.js';
 import { makeWindowDraggable } from '../windowDrag.js';
 import {
@@ -23,8 +23,8 @@ import {
   _formatRecipients,
   _senderColor,
   _sanitizeHtml,
-} from './utils.js?v=20261203emailbubblesides3';
-import { state } from './state.js?v=20261203emailbubblesides3';
+} from './utils.js?v=20261205bubbleactions2';
+import { state } from './state.js?v=20261205bubbleactions2';
 import { getSettings } from '../appConfig.js';
 import { clampWindowLeft, collapseSidebarToRail, leftNavRight, safeInsetPx } from '../modalSnap.js';
 import { emailApiUrl } from '../emailShared.js';
@@ -34,21 +34,21 @@ import {
   bindExpandedCardDismiss,
   unbindExpandedCardDismiss,
 } from '../escMenuStack.js';
-import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js?v=20261203emailbubblesides3';
+import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js?v=20261205bubbleactions2';
 import {
   _buildAttsHtmlFor,
   _loadDeferredAttachmentsIntoReader,
   _wireEmailAttachmentWrap,
-} from './attachments.js?v=20261203emailbubblesides3';
-import { _safeRenderEmailBody, _wireEmailInlineImages } from './bodyRender.js?v=20261203emailbubblesides3';
+} from './attachments.js?v=20261205bubbleactions2';
+import { _emailScrollBottomButtonHtml, _safeRenderEmailBody, _wireEmailInlineImages, _wireEmailScrollBottom } from './bodyRender.js?v=20261205bubbleactions2';
 import {
   _bulkAction,
   _showBulkActionsMenu,
   _showCardMenu,
   _showReaderMoreMenu,
   _updateBulkBar,
-} from './menus.js?v=20261203emailbubblesides3';
-import { _emailBodyTextForTranslate, _openEmailAsTab, _summarizeEmail } from './reader.js?v=20261203emailbubblesides3';
+} from './menus.js?v=20261205bubbleactions2';
+import { _emailBodyTextForTranslate, _openEmailAsTab, _summarizeEmail } from './reader.js?v=20261205bubbleactions2';
 import {
   _EMAIL_SETTINGS_ICON,
   _bindEmailSettingsPageControls,
@@ -542,8 +542,8 @@ function _showRecipientChipPopover(chip) {
   const full = _decodeAttrValue(chip.dataset.full || '').trim();
   const email = chip.dataset.email || _emailAddressFromRecipientText(full);
   const name = chip.dataset.name || chip.querySelector('.recipient-chip-label')?.textContent?.trim() || '';
-  const detail = full || email || name;
-  if (!detail) return true;
+  const detail = email || (full && full !== name ? full : '');
+  if (!name && !detail) return true;
 
   chip.classList.add('popover-open');
   const pop = document.createElement('div');
@@ -557,7 +557,7 @@ function _showRecipientChipPopover(chip) {
           ? `<button type="button" class="recipient-chip-popover-name" title="Show all emails from this sender">${_esc(name)}</button>`
           : `<div class="recipient-chip-popover-name">${_esc(name)}</div>`
       ) : ''}
-      <div class="recipient-chip-popover-detail">${_esc(detail)}</div>
+      ${detail && detail !== name ? `<div class="recipient-chip-popover-detail">${_esc(detail)}</div>` : ''}
     </div>
     ${email ? `<button type="button" class="recipient-chip-popover-copy" title="Copy email" aria-label="Copy email">${_COPY_EMAIL_ICON}</button>` : ''}
   `;
@@ -1771,7 +1771,7 @@ function _renderEmailSyncStatus() {
   if (!el) return;
   const parts = [];
   const rel = _libRelativeTime(_libSyncStatus.updatedAt);
-  if (rel) parts.push(`Last: ${rel}`);
+  if (rel) parts.push(`Last update: ${rel}`);
   if (_libSyncStatus.loading) {
     if (state._libEmails.length) parts.push('Updating...');
     el.textContent = parts.join(' · ');
@@ -3473,13 +3473,15 @@ export function openEmailLibrary(opts = {}) {
             <button type="button" class="memory-toolbar-btn" id="email-lib-load-more-btn">Load more</button>
             <span id="email-lib-load-more-count"></span>
           </div>
-          <div id="email-lib-sync-status" class="email-lib-sync-status" aria-live="polite"></div>
           <div id="email-lib-settings-page" class="email-settings-page" hidden></div>
           <button class="email-lib-fab" id="email-lib-fab" type="button" aria-label="New email">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><path d="M3 6.5l9 6 9-6"/></svg>
             <span class="email-lib-fab-label">New</span>
           </button>
         </div>
+      </div>
+      <div id="email-lib-footer" class="email-lib-footer">
+        <div id="email-lib-sync-status" class="email-lib-sync-status" aria-live="polite"></div>
       </div>
     </div>
   `;
@@ -6191,7 +6193,20 @@ export function _mountEmailReaderAscii(pre) {
       if (r.width < 1 || r.height < 1) return;
       const x = r.left - base.left;
       const y = r.top - base.top;
-      rects.push(`M${x.toFixed(1)} ${y.toFixed(1)} H${(x + r.width).toFixed(1)} V${(y + r.height).toFixed(1)} H${x.toFixed(1)} Z`);
+      const cs = getComputedStyle(el);
+      const radius = Math.max(0, Math.min(parseFloat(cs.borderTopLeftRadius) || 0, r.width / 2, r.height / 2));
+      if (!radius) {
+        rects.push(`M${x.toFixed(1)} ${y.toFixed(1)} H${(x + r.width).toFixed(1)} V${(y + r.height).toFixed(1)} H${x.toFixed(1)} Z`);
+      } else {
+        const rr = radius.toFixed(1);
+        const x2 = (x + r.width).toFixed(1);
+        const y2 = (y + r.height).toFixed(1);
+        const xr = (x + radius).toFixed(1);
+        const yr = (y + radius).toFixed(1);
+        const x2r = (x + r.width - radius).toFixed(1);
+        const y2r = (y + r.height - radius).toFixed(1);
+        rects.push(`M${xr} ${y.toFixed(1)} H${x2r} A${rr} ${rr} 0 0 1 ${x2} ${yr} V${y2r} A${rr} ${rr} 0 0 1 ${x2r} ${y2} H${xr} A${rr} ${rr} 0 0 1 ${x.toFixed(1)} ${y2r} V${yr} A${rr} ${rr} 0 0 1 ${xr} ${y.toFixed(1)} Z`);
+      }
     });
     pre.style.clipPath = rects.length ? `path("${rects.join(' ')}")` : '';
   };
@@ -6391,6 +6406,25 @@ export async function _refreshUnreadBadge({ unreadCountOverride = null, preserve
   } catch (_) { _syncUnreadTabBadge(0); }
 }
 
+function _captureEmailScroll(root) {
+  const scrolled = [];
+  let node = root;
+  while (node && node !== document.body && node !== document.documentElement) {
+    const style = getComputedStyle(node);
+    const scrolls = (style.overflowY === 'auto' || style.overflowY === 'scroll')
+      && node.scrollHeight > node.clientHeight + 1;
+    if (node === root || scrolls) scrolled.push({ el: node, top: node.scrollTop });
+    node = node.parentElement;
+  }
+  return scrolled;
+}
+
+function _restoreEmailScroll(scrolled) {
+  for (const item of scrolled || []) {
+    if (item.el && item.el.isConnected) item.el.scrollTop = item.top;
+  }
+}
+
 export async function _loadEmails({ force = false, useCache = true, skipFastPath = false } = {}) {
   const seq = ++_libLoadSeq;
   state._libLoading = true;
@@ -6432,7 +6466,7 @@ export async function _loadEmails({ force = false, useCache = true, skipFastPath
   const paintData = (data, { cacheSource = false } = {}) => {
     const appendPage = offsetAtStart > 0 && !searchAtStart;
     const gridEl = document.getElementById('email-lib-grid');
-    const previousScroll = appendPage ? (gridEl?.scrollTop || 0) : null;
+    const previousScroll = appendPage ? _captureEmailScroll(gridEl) : null;
     if (appendPage) {
       const existing = state._libEmails || [];
       const seen = new Set(existing.map(em => `${em?.folder || folderAtStart}|${em?.uid}`));
@@ -6463,9 +6497,8 @@ export async function _loadEmails({ force = false, useCache = true, skipFastPath
       _renderGrid();
     }
     if (appendPage && previousScroll !== null) {
-      requestAnimationFrame(() => {
-        if (gridEl && gridEl.isConnected) gridEl.scrollTop = previousScroll;
-      });
+      _restoreEmailScroll(previousScroll);
+      requestAnimationFrame(() => _restoreEmailScroll(previousScroll));
     }
     const stats = document.getElementById('email-lib-stats');
     if (stats) stats.textContent = `${state._libTotal} emails`;
@@ -6496,7 +6529,13 @@ export async function _loadEmails({ force = false, useCache = true, skipFastPath
     paintData(cached, { cacheSource: true });
     paintedExisting = true;
     if (force) _setEmailSyncStatus({ loading: true });
-    if (!force) return;
+    if (!force) {
+      if (seq === _libLoadSeq) {
+        state._libLoading = false;
+        _syncLoadMore();
+      }
+      return;
+    }
   } else if (state._libEmails.length && cacheable) {
     _renderGrid();
     _setEmailSyncStatus({ loading: true });
@@ -6570,7 +6609,10 @@ export async function _loadEmails({ force = false, useCache = true, skipFastPath
       _wireEmailSetupHint(grid);
     }
   } finally {
-    if (seq === _libLoadSeq) state._libLoading = false;
+    if (seq === _libLoadSeq) {
+      state._libLoading = false;
+      _syncLoadMore();
+    }
   }
 }
 
@@ -7612,8 +7654,10 @@ export async function _toggleCardPreview(card, em) {
       </div>
       ${attsHtml}
       <div class="email-reader-body${data.body_html ? ' html-body' : ''}">${_safeRenderEmailBody(data)}</div>
+      ${_emailScrollBottomButtonHtml()}
     `;
     _markEmailReaderActive(reader);
+    _wireEmailScrollBottom(reader);
     reader.classList.remove('email-card-reader-loading');
     reader.style.minHeight = '';
 
@@ -7622,21 +7666,21 @@ export async function _toggleCardPreview(card, em) {
     _loadDeferredAttachmentsIntoReader(reader, em.uid, folderAtStart, data, !!em.has_attachments);
     _maybeAutoTranslateEmail(reader);
 
-    reader.querySelector('[data-act="reply"]')?.addEventListener('click', async (ev) => {
+    reader.querySelectorAll('[data-act="reply"]').forEach((btn) => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       _snapEmailModalToLeftSidebar(ev.currentTarget.closest('.modal'));
       if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'reply' });
-    });
-    reader.querySelector('[data-act="reply-all"]')?.addEventListener('click', async (ev) => {
+    }));
+    reader.querySelectorAll('[data-act="reply-all"]').forEach((btn) => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       _snapEmailModalToLeftSidebar(ev.currentTarget.closest('.modal'));
       if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'reply-all' });
-    });
-    reader.querySelector('[data-act="ai-reply"]')?.addEventListener('click', (ev) => _handleAiReplyButton(ev, em, data));
-    reader.querySelector('[data-act="forward"]')?.addEventListener('click', async (ev) => {
+    }));
+    reader.querySelectorAll('[data-act="ai-reply"]').forEach((btn) => btn.addEventListener('click', (ev) => _handleAiReplyButton(ev, em, data)));
+    reader.querySelectorAll('[data-act="forward"]').forEach((btn) => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'forward' });
-    });
+    }));
     reader.querySelector('[data-act="more"]')?.addEventListener('click', (ev) => {
       ev.stopPropagation();
       _showReaderMoreMenu(em, card, reader, ev.currentTarget, data);

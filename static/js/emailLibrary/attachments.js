@@ -10,10 +10,10 @@
 
 import spinnerModule from '../spinner.js';
 import * as Modals from '../modalManager.js';
-import { state } from './state.js?v=20261203emailbubblesides3';
-import { _esc } from './utils.js?v=20261203emailbubblesides3';
-import { _acct, _openCalendarEventFromEmail, _prepareEmailWindowForDocument } from './index.js?v=20261203emailbubblesides3';
-import { _openEmailAsTab, _openEmailWindow } from './reader.js?v=20261203emailbubblesides3';
+import { state } from './state.js?v=20261205bubbleactions2';
+import { _esc } from './utils.js?v=20261205bubbleactions2';
+import { _acct, _openCalendarEventFromEmail, _prepareEmailWindowForDocument } from './index.js?v=20261205bubbleactions2';
+import { _openEmailAsTab, _openEmailWindow } from './reader.js?v=20261205bubbleactions2';
 
 const API_BASE = window.location.origin;
 

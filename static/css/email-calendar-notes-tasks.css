@@ -1071,7 +1071,8 @@ button.cal-add-btn.cal-add-btn-text.cal-add-btn-sm:hover {
   margin-top: 12px;
   padding-top: 16px;
 }
-#email-lib-modal.email-reading .email-lib-sync-status {
+#email-lib-modal.email-reading .email-lib-sync-status,
+#email-lib-modal.email-reading .email-lib-footer {
   display: none;
 }
 button.cal-view-btn {

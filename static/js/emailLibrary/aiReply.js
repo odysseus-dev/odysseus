@@ -11,9 +11,9 @@
 import spinnerModule from '../spinner.js';
 import { topPortalZ } from '../toolWindowZOrder.js';
 import { showToast } from '../ui.js?v=20261121spacefix1';
-import { state } from './state.js?v=20261203emailbubblesides3';
-import { _esc, _extractName } from './utils.js?v=20261203emailbubblesides3';
-import { _snapEmailModalToLeftSidebar, _translateEmail } from './index.js?v=20261203emailbubblesides3';
+import { state } from './state.js?v=20261205bubbleactions2';
+import { _esc, _extractName } from './utils.js?v=20261205bubbleactions2';
+import { _snapEmailModalToLeftSidebar, _translateEmail } from './index.js?v=20261205bubbleactions2';
 
 const API_BASE = window.location.origin;
 

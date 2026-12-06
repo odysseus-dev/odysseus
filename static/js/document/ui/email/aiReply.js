@@ -53,28 +53,20 @@ async function _aiReply(opts = {}) {
     // the user typed while it was in flight.
     const generationId = ++_emailAiReplyGeneration;
     const generationDocId = activeDocId;
-    let generationBody = currentBody;
     const generationRich = _emailRichbodyActive();
-    const richDraftSnapshot = () => {
-      if (!generationRich) return '';
-      const clone = generationRich.cloneNode(true);
-      // Focusing an empty reply inserts a caret slot, not a user edit.
-      clone.querySelectorAll('.email-reply-edit-slot').forEach(slot => {
-        if (!slot.textContent.trim() && !slot.querySelector('img,video,audio,iframe,table')) slot.remove();
-      });
-      return clone.innerHTML;
-    };
-    let generationRichHtml = richDraftSnapshot();
     let manuallyEdited = false;
     const markEdited = () => { manuallyEdited = true; };
     textarea.addEventListener('input', markEdited);
     generationRich?.addEventListener('input', markEdited);
-    const draftStillUnchanged = () => (
+    // Programmatic stream writes, caret slots and autosave re-renders can
+    // change the editor DOM without user intent. Only a real input event
+    // counts as an edit; never compare DOM snapshots here.
+    const generationIsCurrent = () => (
       generationId === _emailAiReplyGeneration &&
-      !manuallyEdited &&
-      activeDocId === generationDocId &&
-      textarea.value === generationBody &&
-      (!generationRich || richDraftSnapshot() === generationRichHtml)
+      activeDocId === generationDocId
+    );
+    const draftStillUnchanged = () => (
+      generationIsCurrent() && !manuallyEdited
     );
 
     // Use the current chat model
@@ -124,14 +116,13 @@ async function _aiReply(opts = {}) {
         if (!draftStillUnchanged()) return false;
         const quote = splitCurrent.quote || '';
         _setEmailBodyText(textarea, text + (quote ? `\n\n${quote}` : ''));
-        generationBody = textarea.value;
-        generationRichHtml = richDraftSnapshot();
         return true;
       });
       if (!res.ok) {
         throw new Error(data.error || `AI reply service returned HTTP ${res.status}`);
       }
       if (data.success && data.reply) {
+        if (!generationIsCurrent()) return;
         if (!draftStillUnchanged()) {
           if (uiModule) uiModule.showToast('AI reply ready, but draft was edited', { aiReplyResult: true });
           return;
@@ -146,6 +137,7 @@ async function _aiReply(opts = {}) {
         const quote = splitCurrent.quote || '';
         const newBody = cleanReply + (quote ? `\n\n${quote}` : '');
         // Reconcile the final body only while this generation still owns the draft.
+        if (!generationIsCurrent()) return;
         if (!draftStillUnchanged()) {
           if (uiModule) uiModule.showToast('AI reply ready, but draft was edited', { aiReplyResult: true });
           return;
@@ -155,6 +147,7 @@ async function _aiReply(opts = {}) {
         if (uiModule) uiModule.showToast(`AI draft inserted (${data.model_used || 'AI'})`, { aiReplyResult: true });
         return true;
       } else {
+        if (!generationIsCurrent()) return;
         if (draftStillUnchanged()) _setEmailBodyText(textarea, currentBody);
         const rawMsg = data.error || 'Failed to generate reply';
         const msg = /empty response/i.test(rawMsg)
@@ -163,12 +156,15 @@ async function _aiReply(opts = {}) {
         if (uiModule) uiModule.showError(msg);
       }
     } catch (e) {
+      // A newer generation (or closing/switching the draft) owns the editor
+      // now; the old request must not surface a misleading failure toast.
+      if (!generationIsCurrent()) return;
       if (draftStillUnchanged()) _setEmailBodyText(textarea, currentBody);
       if (uiModule) uiModule.showError(`AI reply failed: ${e?.message || 'Unable to reach the AI reply service'}`);
     } finally {
       textarea.removeEventListener('input', markEdited);
       generationRich?.removeEventListener('input', markEdited);
-      if (btn) { btn.disabled = false; btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="color:var(--accent, var(--red));flex-shrink:0;position:relative;top:-1px;"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg><span style="font-size:11px;margin-left:4px;">Reply</span>'; }
+      if (generationId === _emailAiReplyGeneration && btn) { btn.disabled = false; btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="color:var(--accent, var(--red));flex-shrink:0;position:relative;top:-1px;"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg><span style="font-size:11px;margin-left:4px;">Reply</span>'; }
     }
   }
 

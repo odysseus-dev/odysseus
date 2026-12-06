@@ -326,6 +326,7 @@
   margin-left: 3px;
 }
 .email-card-reader {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -566,7 +567,7 @@
   right: 0;
   display: flex;
   flex-direction: row;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: flex-start;
   justify-content: flex-end;
   gap: 4px;
@@ -580,54 +581,42 @@
 .email-reader-meta .recipient-chips {
   min-width: 60px;
 }
-/* Medium reader widths: cap the cluster at 3 icons per row so it
-   never wraps past 2 rows. min-width forces the cluster to reserve
-   enough room for 3 icons in a row — without it, grid col 2 could
-   shrink below the cap and the cluster fanned out into 4+ short
-   rows. */
+/* Medium reader widths: keep every action in one compact icon
+   row. The cluster always reserves one row of space so the header
+   never grows into a second row. */
 @container emailreader (max-width: 450px) {
   .email-reader-meta > .email-reader-actions-inline {
-    /* 3 icons (48px each) + 2 gaps (4px each) = 152px exact. Adding
-       6px slack so subpixel rounding can't tip a row from 3 to 2
-       icons and fan the cluster into a 3rd row. */
-    min-width: 158px;
-    max-width: 158px;
+    /* 4 icons (36px each) + 3 gaps (3px each) = 153px; 3px slack
+       keeps subpixel rounding from clipping the last icon. */
+    gap: 3px;
+    min-width: 156px;
+    max-width: 156px;
     /* Solid background so the email body content behind the cluster
-       doesn't peek through the gaps between icons or the slack on
-       the right edge when the cluster's wrapped to 2 rows. */
+       doesn't peek through the gaps between icons. */
     background: var(--bg);
   }
   .email-reader-meta > .email-reader-actions-inline .memory-toolbar-btn.reader-icon-btn {
-    width: 48px;
-    min-width: 48px;
-    max-width: 48px;
-    height: 40px;
+    width: 36px;
+    min-width: 36px;
+    max-width: 36px;
+    height: 38px;
     padding-left: 0;
     padding-right: 0;
-    gap: 2px;
+    gap: 0;
   }
   .email-reader-meta > .email-reader-actions-inline .reader-btn-label {
-    display: block;
-    max-width: 44px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-size: 8px;
-    line-height: 1;
+    display: none;
   }
-  /* Tighten the right-side padding now that the cluster is 158px
-     wide (instead of the ~308 wide 1-row layout). */
+  /* Tighten the right-side padding now that the cluster is 156px
+     wide instead of the ~320 wide labelled layout. */
   .email-reader-meta-row.email-reader-meta-from,
   .email-reader-meta > .email-reader-meta-details {
-    padding-right: 170px;
+    padding-right: 166px;
   }
-  /* Cluster wrapped to 2 rows (44px + 4 gap + 44px = 92px) sits
-     absolute above the From baseline. Set min-height on the meta
-     (a descendant of the container, more reliable than targeting
-     the container itself) so the header grows enough to contain
-     the cluster + 4px of breathing room between the cluster's
-     bottom and the header bottom. */
+  /* The cluster is one 38px row lifted by -9px, so 30px of meta
+     height contains it without growing the header further. */
   .email-reader-meta {
-    min-height: 96px;
+    min-height: 30px;
   }
 }
 /* Very narrow reader: once the chip span has shrunk to its ~4
@@ -642,16 +631,11 @@
     padding-right: 0;
   }
   .email-reader-meta > .email-reader-actions-inline {
-    /* Keep the same -7px lift as the medium-width state so the
-       cluster doesn't slide ~4px DOWN when it transitions into
-       overlay mode. */
-    /* margin-top stays inherited at -7px from the base rule. */
-    /* 158px content + 22px padding-left so the inner row still fits
-       3 icons cleanly. */
-    min-width: 180px;
-    max-width: 180px;
+    /* 156px content + 16px padding-left = 172px, still one row. */
+    min-width: 172px;
+    max-width: 172px;
     background: linear-gradient(to right, transparent 0, var(--bg) 18px);
-    padding-left: 22px;
+    padding-left: 16px;
     /* Soft shadow on the left edge so the overlap reads as the
        cluster "floating over" the chip. */
     box-shadow: -6px 0 12px -6px rgba(0, 0, 0, 0.25);
@@ -699,6 +683,8 @@
 .email-reader-meta-toggle svg { transition: transform 0.15s ease; }
 .email-reader-meta-toggle.open svg { transform: rotate(180deg); }
 .email-reader-meta-toggle.email-reader-cc-toggle {
+  position: relative;
+  top: -2px;
   width: auto;
   min-width: 18px;
   gap: 3px;
@@ -924,6 +910,21 @@ button.recipient-chip-popover-name:focus-visible {
   padding: 8px 14px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+}
+.email-scroll-bottom-btn {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 7;
+}
+.email-scroll-bottom-btn.show {
+  opacity: 1;
+  pointer-events: auto;
+}
+.email-scroll-bottom-btn.slide-out {
+  transform: translateY(10px);
+  opacity: 0 !important;
+  pointer-events: none;
 }
 .email-reader-body {
   font-size: 12px;
@@ -1179,6 +1180,26 @@ button.recipient-chip-popover-name:focus-visible {
   color: inherit !important;
   text-decoration: none !important;
   pointer-events: auto;
+}
+.email-reader-body .email-bubble {
+  background-color: var(--user-bubble-bg, color-mix(in srgb, var(--fg) 8%, var(--bg))) !important;
+}
+.email-reader-body .email-bubble-theirs .email-bubble {
+  border-color: color-mix(in srgb, var(--bubble-accent, var(--border)) 62%, var(--bubble-border, var(--border))) !important;
+}
+.email-reader-body .email-bubble-mine .email-bubble {
+  background-color: color-mix(in srgb, var(--red, #b6e05c) 20%, #000) !important;
+  border-color: color-mix(in srgb, var(--red, #b6e05c) 42%, var(--bubble-border, var(--border))) !important;
+}
+.email-reader-body .email-bubble-author {
+  color: var(--sender-color, var(--fg)) !important;
+  background-color: color-mix(in srgb, currentColor 12%, transparent) !important;
+}
+.email-reader-body .email-bubble-mine .email-bubble-author {
+  background-color: color-mix(in srgb, currentColor 22%, transparent) !important;
+}
+.email-reader-body .email-bubble-avatar {
+  color: #fff !important;
 }
 .email-reader-body a,
 .email-bubble-body a,
@@ -1483,7 +1504,7 @@ button.recipient-chip-popover-name:focus-visible {
   padding: 10px 12px;
   border: 1px solid var(--bubble-border, var(--border));
   border-radius: 12px;
-  background: var(--ai-bubble-bg, var(--panel));
+  background: var(--user-bubble-bg, color-mix(in srgb, var(--fg) 8%, var(--bg)));
   font-size: 12.5px;
   line-height: 1.4;
   word-wrap: break-word;
@@ -1496,17 +1517,17 @@ button.recipient-chip-popover-name:focus-visible {
 .email-bubble-mine .email-bubble {
   width: fit-content;
   max-width: 85%;
-  background: color-mix(in srgb, var(--red, #b6e05c) 16%, var(--user-bubble-bg, var(--panel)));
-  border-color: color-mix(in srgb, var(--red, #b6e05c) 34%, var(--bubble-border, var(--border)));
+  background: var(--user-bubble-bg, color-mix(in srgb, var(--fg) 8%, var(--bg)));
+  border-color: var(--bubble-border, var(--border));
   border-radius: 18px 18px 0 18px;
 }
 .email-bubble-theirs {
   justify-content: flex-start;
 }
 .email-bubble-theirs .email-bubble {
-  width: 85%;
+  width: fit-content;
   max-width: 85%;
-  background: var(--ai-bubble-bg, var(--panel));
+  background: var(--user-bubble-bg, color-mix(in srgb, var(--fg) 8%, var(--bg)));
   border-color: var(--bubble-border, var(--border));
   border-radius: 18px 18px 18px 0;
 }
@@ -1531,6 +1552,14 @@ button.recipient-chip-popover-name:focus-visible {
   font-weight: 400;
   white-space: nowrap;
 }
+.email-bubble-latest {
+  color: var(--fg) !important;
+  font-size: 9px;
+  letter-spacing: 0.3px;
+  opacity: 0.55;
+  white-space: nowrap;
+}
+
 .email-bubble-body {
   white-space: normal;
   /* Reader-controlled typography — override sender's inline styles AND
@@ -1595,6 +1624,45 @@ button.recipient-chip-popover-name:focus-visible {
 }
 /* Sig folds inside a bubble: tone down — no full-bleed band, since the
    bubble already provides the chrome. */
+.email-bubble-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  margin: 6px -4px -4px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--bubble-accent, var(--border)) 24%, transparent);
+}
+.email-bubble-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: color-mix(in srgb, var(--bubble-accent, var(--fg)) 55%, var(--fg));
+  opacity: 0.72;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, opacity 0.12s;
+}
+.email-bubble-action:hover,
+.email-bubble-action:focus-visible {
+  background: color-mix(in srgb, var(--bubble-accent, var(--fg)) 14%, transparent);
+  color: var(--fg);
+  opacity: 1;
+  outline: none;
+}
+.email-bubble-action svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+.email-bubble-action-ai {
+  color: var(--accent, var(--red));
+}
 .email-bubble-body .email-sig-fold {
   margin: 8px 0 0;
   border-top: 1px dashed var(--border);
@@ -3765,6 +3833,8 @@ body:not(.doc-find-active) .doc-code-syntax:not(.diff-mode) .doc-editor-textarea
 .email-lib-load-more #email-lib-load-more-count {
   font-size: 11px;
   opacity: 0.6;
+  position: relative;
+  top: 4px;
 }
 
 .email-organize-overlay {
@@ -3868,6 +3938,7 @@ body:not(.doc-find-active) .doc-code-syntax:not(.diff-mode) .doc-editor-textarea
 #email-lib-modal.email-settings-mode #email-lib-bulk,
 #email-lib-modal.email-settings-mode #email-lib-grid,
 #email-lib-modal.email-settings-mode #email-lib-load-more,
+#email-lib-modal.email-settings-mode #email-lib-footer,
 #email-lib-modal.email-settings-mode #email-lib-sync-status,
 #email-lib-modal.email-settings-mode #email-lib-fab {
   display: none !important;
@@ -5372,14 +5443,13 @@ body.notes-drag-mode .notes-pane-body {
 #email-lib-modal.email-lib-sidebar .modal-body > .admin-card {
   display: grid !important;
   grid-template-columns: clamp(180px, var(--email-sidebar-width, 32%), calc(100% - 240px)) 7px minmax(0, 1fr);
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
   grid-template-areas:
     "accounts accounts accounts"
     "toolbar toolbar toolbar"
     "bulk bulk bulk"
     "list resizer reader"
     "loadmore resizer reader"
-    "sync resizer reader"
     "settings resizer reader";
   column-gap: 2px;
   row-gap: 8px;
@@ -5396,7 +5466,6 @@ body.notes-drag-mode .notes-pane-body {
   align-content: start;
 }
 #email-lib-modal.email-lib-sidebar #email-lib-load-more { grid-area: loadmore; }
-#email-lib-modal.email-lib-sidebar #email-lib-sync-status { grid-area: sync; }
 #email-lib-modal.email-lib-sidebar #email-lib-settings-page { grid-area: settings; }
 #email-lib-modal.email-lib-sidebar .doclib-card.email-card-sidebar-active {
   border-color: color-mix(in srgb, var(--accent, var(--red)) 55%, var(--border)) !important;
@@ -5635,6 +5704,13 @@ body.email-lib-sidebar-resizing * {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
   transition: opacity 0.12s ease;
 }
+.email-bubble-author[data-tip]::after,
+.email-bubble-avatar[data-tip]::after {
+  content: attr(data-tip);
+  max-width: min(360px, calc(100vw - 24px));
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .email-bubble-author:hover::after,
 .email-bubble-author:focus-visible::after,
 .email-bubble-avatar:hover::after,
@@ -5668,9 +5744,17 @@ body.email-lib-sidebar-resizing * {
   align-items: center;
 }
 .email-bubble-author {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   max-width: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.email-bubble-mine .email-bubble-author {
+  background: color-mix(in srgb, currentColor 22%, transparent);
 }
 .email-bubble-date {
   margin-left: auto;
@@ -5809,8 +5893,9 @@ body.email-lib-sidebar-resizing * {
 .email-skeleton-bubble .bubble-line.medium { width: 88%; }
 .email-skeleton-bubble .bubble-line.short { width: 58%; }
 
-/* Clicking a bubble's sender name collapses it to just the header. */
-.email-bubble-author { cursor: pointer; }
+/* The whole bubble header folds the bubble; sender names open contact details. */
+.email-bubble-head { cursor: pointer; }
+.email-bubble-author, .email-bubble-avatar { cursor: pointer; }
 .email-bubble-collapsed { padding-bottom: 8px; }
 .email-bubble-collapsed .email-bubble-head { margin-bottom: 0; }
 .email-bubble-collapsed .email-bubble-body { display: none; }
@@ -5879,4 +5964,42 @@ body.email-lib-sidebar-resizing * {
 }
 @media (prefers-reduced-motion: reduce) {
   .email-reader-ascii { display: none; }
+}
+
+/* Calendar event extracted from this email. */
+.email-calendar-extracted {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, #a78bfa 38%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, #a78bfa 10%, transparent);
+  color: color-mix(in srgb, var(--fg) 88%, transparent);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.email-calendar-extracted-icon { display: inline-flex; color: #a78bfa; flex: 0 0 auto; }
+.email-calendar-extracted-open {
+  position: relative;
+  top: -4px;
+  margin-left: auto;
+  border: 1px solid color-mix(in srgb, #a78bfa 45%, var(--border));
+  background: color-mix(in srgb, #a78bfa 12%, transparent);
+  color: #c4b5fd;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.email-calendar-extracted-open:hover {
+  background: color-mix(in srgb, #a78bfa 20%, transparent);
+}
+
+.email-bubble-author.show-tip::after,
+.email-bubble-avatar.show-tip::after {
+  display: block;
+  opacity: 1;
 }

@@ -5,7 +5,7 @@
 
 import spinnerModule from './spinner.js';
 import sessionModule from './sessions.js';
-import { initEmailLibrary, openEmailLibrary, closeEmailLibrary, isOpen as isLibOpen, prewarmEmailLibrary, prewarmUnreadEmails } from './emailLibrary.js?v=20261203emailbubblesides3';
+import { initEmailLibrary, openEmailLibrary, closeEmailLibrary, isOpen as isLibOpen, prewarmEmailLibrary, prewarmUnreadEmails } from './emailLibrary.js?v=20261205bubbleactions2';
 import * as Modals from './modalManager.js';
 import { applyEdgeDock } from './modalSnap.js';
 import { buildReplyAllCc, extractEmail } from './emailLibrary/replyRecipients.js';
@@ -1587,10 +1587,11 @@ function _esc(text) {
 function _senderColor(name) {
   if (!name) return 'hsl(220, 55%, 65%)';
   const key = name.toLowerCase();
-  let hash = 0;
+  let hash = 2166136261;
   for (let i = 0; i < key.length; i++) {
-    hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
   }
-  const hue = ((hash % 360) + 360) % 360;
+  const hue = (hash >>> 0) % 360;
   return `hsl(${hue}, 55%, 65%)`;
 }

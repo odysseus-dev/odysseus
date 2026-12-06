@@ -184,11 +184,12 @@ export function _formatRecipients(raw) {
 export function _senderColor(name) {
   if (!name) return 'hsl(220, 55%, 65%)';
   const key = String(name).toLowerCase();
-  let hash = 0;
+  let hash = 2166136261;
   for (let i = 0; i < key.length; i++) {
-    hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
   }
-  const hue = ((hash % 360) + 360) % 360;
+  const hue = (hash >>> 0) % 360;
   return `hsl(${hue}, 55%, 65%)`;
 }
 

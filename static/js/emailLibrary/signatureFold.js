@@ -13,7 +13,7 @@
 import {
   _TALON_WROTE, _TALON_FROM, _TALON_SENT, _TALON_ORIG_RE,
   _SIG_BLOAT_MIN_CHARS,
-} from './utils.js?v=20261203emailbubblesides3';
+} from './utils.js?v=20261205bubbleactions2';
 
 // No leading icon on the signature fold — the user explicitly does not
 // want a star/emoji-style glyph in this header.
@@ -384,7 +384,7 @@ export function _foldSignature(html, hintSig, opts = {}) {
     return wrap(html.slice(0, idx), m[1], m[2]);
   }
 
-  m = html.match(new RegExp(`(${blockBoundary})\\s*((?:CONFIDENTIALITY NOTICE|DISCLAIMER|This e-?mail (?:is confidential|may contain confidential)|The information (?:contained )?in this e-?mail|This message and any attachments)[\\s\\S]*)$`, 'i'));
+  m = html.match(new RegExp(`(${blockBoundary})\\s*(?:_{3,}\\s*(?:<br\\s*/?>)?\\s*)?((?:CONFIDENTIALITY NOTICE|DISCLAIMER|This e-?mail (?:is confidential|may contain confidential)|The information (?:contained )?in this (?:e-?mail|communication|message)|This message and any attachments)[\\s\\S]*)$`, 'i'));
   if (m) {
     const idx = html.lastIndexOf(m[0]);
     return wrap(html.slice(0, idx), m[1], m[2]);

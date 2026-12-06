@@ -31,7 +31,7 @@ from typing import Any
 # Bump whenever the parser's output shape or splitting rules change. The
 # cache layer wraps turns as {"v": THREAD_PARSER_VERSION, "turns": [...]}
 # and treats anything with a different version as stale.
-THREAD_PARSER_VERSION = 6
+THREAD_PARSER_VERSION = 8
 
 # ── Locale tables (same as static/js/emailLibrary.js _TALON_*) ──
 
@@ -113,7 +113,7 @@ _QUOTE_META_DATE = re.compile(
 # don't collapse to just the day. We let the comma + lazy author match
 # back off to the LAST comma before "wrote:".
 _GMAIL_ATTRIB = re.compile(
-    rf"On\s+(.+),\s+([^,]+?)\s+{_WROTE}\s*:",
+    rf"On\s+(.+?),\s+([^,]+?)\s+{_WROTE}\s*:",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -419,7 +419,7 @@ def _is_quote_container(tag) -> bool:
     cls = " ".join(tag.get("class") or []).lower() if hasattr(tag, "get") else ""
     if "gmail_quote" in cls or "yahoo_quoted" in cls or "moz-cite-prefix" in cls:
         return True
-    if "outlookmessageheader" in cls or "wordsection1" in cls:
+    if "outlookmessageheader" in cls:
         return True
     if (tag.get("id") if hasattr(tag, "get") else "") == "divRplyFwdMsg":
         return True
@@ -427,6 +427,83 @@ def _is_quote_container(tag) -> bool:
     if name == "div" and typ.lower() == "cite":
         return True
     return False
+
+
+def _inline_outlook_header_text(node) -> str:
+    """Return the normalized text of an inline Outlook reply header block."""
+    try:
+        text = node.get_text(" ", strip=True)
+    except Exception:
+        return ""
+    text = re.sub(r"\s+", " ", text).strip()
+    if not re.match(rf"^{_FROM}\s*:", text, re.IGNORECASE):
+        return ""
+    if not re.search(rf"\b{_SENT}\s*:", text, re.IGNORECASE):
+        return ""
+    return text
+
+
+def _split_inline_outlook_headers(soup) -> list[dict[str, Any]] | None:
+    """Split an Outlook-style reply chain that uses plain inline From/Sent
+    blocks instead of quote containers.
+
+    Outlook frequently emits the whole conversation inside a single
+    `div.WordSection1` with each earlier message introduced by a plain
+    `<div><b>From:</b> ... <b>Sent:</b> ...</div>`. Those headers are real
+    conversation boundaries even though no `<blockquote>` or
+    `divRplyFwdMsg` exists. Split the shared parent's children at each
+    header so every quoted message becomes its own turn.
+    """
+    try:
+        candidates = [
+            n for n in soup.find_all(["div", "p", "table"])
+            if _inline_outlook_header_text(n)
+        ]
+    except Exception:
+        return None
+    if not candidates:
+        return None
+    candidate_set = set(candidates)
+    headers = [n for n in candidates if not any(p in candidate_set for p in n.parents)]
+    if not headers:
+        return None
+    grouped: dict[int, tuple[Any, list[Any]]] = {}
+    for h in headers:
+        parent = h.parent
+        if parent is None:
+            continue
+        grouped.setdefault(id(parent), (parent, []))[1].append(h)
+    if not grouped:
+        return None
+    parent, parent_headers = max(grouped.values(), key=lambda item: len(item[1]))
+    if len(parent_headers) < 1:
+        return None
+    header_ids = {id(h) for h in parent_headers}
+    turns: list[dict[str, Any]] = []
+    parts: list[str] = []
+    level = 0
+    meta: str | None = None
+
+    def flush() -> None:
+        nonlocal parts, meta
+        html = "".join(str(n) for n in parts).strip()
+        if html:
+            turns.append({"level": level, "body_html": html, "meta": meta})
+        parts = []
+        meta = None
+
+    for child in list(parent.children):
+        if id(child) in header_ids:
+            flush()
+            level += 1
+            header_text = _inline_outlook_header_text(child)
+            meta = _extract_quote_meta(header_text) or header_text
+            continue
+        parts.append(child)
+    flush()
+    if len(turns) < 2:
+        return None
+    return turns
 
 
 def _parse_html(html: str) -> list[dict[str, Any]] | None:
@@ -450,7 +527,7 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
     # whose nearest ancestor that's also a quote container is None).
     all_quotes = [t for t in soup.find_all(True) if _is_quote_container(t)]
     if not all_quotes:
-        return None
+        return _split_inline_outlook_headers(soup)
 
     def has_quote_ancestor(t) -> bool:
         p = t.parent
@@ -498,14 +575,14 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
         if not (_WROTE_LINE_RE.search(text) or _ORIG_RE.search(text) or _CJK_ATTRIB_LINE_RE.search(text)):
             return html_chunk
         html_chunk = re.sub(
-            rf"(?:<br\s*/?>|</p>|</div>|\n)?\s*On\s.+?\s{_WROTE}\s*:\s*(?:</[^>]+>)*\s*$",
+            rf"(?:<div[^>]*>|<p[^>]*>|<br\s*/?>|</p>|</div>|\n)?\s*On\s.+?\s{_WROTE}\s*:\s*(?:</[^>]+>\s*)*$",
             "",
             html_chunk,
             flags=re.IGNORECASE | re.DOTALL,
         )
         html_chunk = re.sub(
             r"(?:<br\s*/?>|</p>|</div>|\n)?\s*"
-            r"(?:\d{4}[年/.-]\d{1,2}[月/.-]\d{1,2}日?(?:\s*[\(\(][^\)\)]+?[\)\)])?"
+            r"(?:\d{4}[年/.-]\d{1,2}[月/.-]\d{1,2}日?(?:\s*[\(\(][^\)\)]+?[\)\)])?)?"
             r"\s+\d{1,2}:\d{2}(?:\s*[ＡＰAP][ＭM])?(?:に|、|,)?"
             r"\s*(?:.+?\s+)?[<＜]?[\w.+\-]+@[\w.\-]+\.[A-Za-z]{2,}[>＞]?"
             r"\s*(?:のメッセージ|さんは(?:書|お?書き)きました|wrote)?\s*[:：]"
@@ -518,6 +595,40 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
 
     head_html = _strip_trailing_attribution("".join(str(n) for n in head_nodes))
     tail_html = "".join(str(n) for n in tail_nodes)
+
+    # The immediate attribution can sit outside the quote wrapper (for
+    # example Gmail/missive places "On <date>, <sender> wrote:" before a
+    # div.missive_quote > blockquote). Capture it from the full body before
+    # walking, so the first quoted turn is attributed to the writer of the
+    # quoted message rather than an older nested quote.
+    first_quote_meta = _extract_quote_meta(html)
+
+    if not head_html.strip() and not tail_html.strip():
+        # Head/tail collection above only looks at the quote's immediate
+        # parent. If the quote is wrapped (div.missive_quote), the new reply
+        # lives outside that wrapper and was missed. Recover it by removing
+        # every quote container from a clone and using what remains.
+        try:
+            outside_soup = BeautifulSoup(html, "html.parser")
+            quote_nodes = [n for n in outside_soup.find_all(True) if _is_quote_container(n)]
+            for n in quote_nodes:
+                if n.parent is not None:
+                    n.decompose()
+            outside_root = outside_soup.body or outside_soup
+            keep_empty = {"br", "img", "hr", "table", "tbody", "thead", "tr", "td", "th", "svg", "video", "audio", "iframe", "a"}
+            for n in reversed(outside_root.find_all(True)):
+                if n.name in keep_empty:
+                    continue
+                if n.get_text(strip=True) or n.find(["img", "table", "hr", "br", "svg", "video", "audio", "iframe"]):
+                    continue
+                n.decompose()
+            outside_html = _strip_trailing_attribution(
+                "".join(str(n) for n in outside_root.children)
+            )
+            if outside_html.strip():
+                head_html = outside_html
+        except Exception:
+            pass
 
     # Stitch head + tail. Tail (bottom-posted reply) goes first because
     # that's the most-recent / most-relevant content; head (which may just
@@ -532,8 +643,8 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
             "meta": None,
         })
 
-    def _walk(node, level: int):
-        meta_from_node = _extract_quote_meta(str(node))
+    def _walk(node, level: int, forced_meta: str | None = None):
+        meta_from_node = forced_meta or _extract_quote_meta(str(node))
         # Recurse into nested quote containers inside this one, then strip
         # them so the body of THIS turn doesn't include them.
         nested = [t for t in node.find_all(True, recursive=True) if _is_quote_container(t)]
@@ -576,8 +687,8 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
             _walk(n, level + 1)
 
     def _walk_with_meta(node, level: int, forced_meta: str):
-        """Variant that uses a passed-in meta when the node's own meta is empty."""
-        meta_from_node = _extract_quote_meta(str(node)) or forced_meta
+        """Variant that uses a passed-in immediate attribution."""
+        meta_from_node = forced_meta or _extract_quote_meta(str(node))
         nested = [t for t in node.find_all(True, recursive=True) if _is_quote_container(t)]
         def has_quote_between(child, ancestor) -> bool:
             p = child.parent
@@ -594,8 +705,8 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
         for n in direct_nested:
             _walk(n, level + 1)
 
-    for bq in tops:
-        _walk(bq, 1)
+    for i, bq in enumerate(tops):
+        _walk(bq, 1, first_quote_meta if i == 0 else None)
 
     if not turns:
         return None

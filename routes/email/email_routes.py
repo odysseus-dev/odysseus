@@ -44,10 +44,12 @@ from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Query, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from src.constants import DATA_DIR
+from src.email_thread_parser import THREAD_PARSER_VERSION as _THREAD_PARSER_VERSION
 from src import shutdown as _shutdown
 from src.path_confinement import confine
 
 from src.llm_core import llm_call_async
+from src.email_reply_stream import reply_word_count
 from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
 from .email_helpers import (
@@ -774,6 +776,38 @@ def _ensure_mail_folder(conn, name: str, delimiter: str = "/") -> bool:
             continue
         names.append(candidate)
     return True
+
+
+def _attach_calendar_event_links(result: dict, owner: str) -> dict:
+    """Attach calendar event UIDs extracted from this email, even on cache hits."""
+    if not isinstance(result, dict) or result.get("error"):
+        return result
+    mid = str(result.get("message_id") or "").strip()
+    if not mid:
+        return result
+    try:
+        conn = _sql3.connect(SCHEDULED_DB)
+        try:
+            owner_clause, owner_params = _email_cache_owner_clause(owner)
+            row = conn.execute(
+                f"SELECT event_uids FROM email_calendar_extractions "
+                f"WHERE message_id = ? AND {owner_clause}",
+                (mid, *owner_params),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row:
+            try:
+                event_uids = json.loads(row[0] or "[]")
+            except Exception:
+                event_uids = []
+            if isinstance(event_uids, list):
+                result["calendar_event_uids"] = [
+                    str(uid).strip() for uid in event_uids if str(uid).strip()
+                ]
+    except Exception:
+        pass
+    return result
 
 
 def _attach_email_metadata(emails: list[dict], owner: str, account_id: str | None,
@@ -4667,6 +4701,7 @@ def setup_email_routes():
                 "cached_ai_reply": cached_ai_reply,
                 "boundaries": cached_boundaries,
                 "thread_turns": cached_turns,
+                "thread_parser_version": _THREAD_PARSER_VERSION,
                 "sender_signature": cached_sender_sig,
                 # Per-request, not part of the message: the route strips this
                 # before caching so a one-off flag failure is never replayed to
@@ -4717,12 +4752,16 @@ def setup_email_routes():
             # Older cached read responses lack the thread-attachment fallback.
             # Fetch once so replies that reference prior attachments can show
             # those files without waiting for cache expiry.
-            if cached.get("attachment_version") != EMAIL_READ_ATTACHMENT_VERSION:
+            if (
+                cached.get("attachment_version") != EMAIL_READ_ATTACHMENT_VERSION
+                or cached.get("thread_parser_version") != _THREAD_PARSER_VERSION
+            ):
                 cached = None
         if cached is not None:
             # A cache hit already holds a complete, valid message. Await the
             # STORE so the response reports the real flag state, but never let
             # a failed STORE withhold a body we are holding in memory.
+            cached = _attach_calendar_event_links(cached, owner)
             if mark_seen and not await _asyncio.to_thread(
                 _mark_email_seen_sync, uid, folder, account_id, owner
             ):
@@ -4730,8 +4769,13 @@ def setup_email_routes():
             return cached
         if not full:
             persisted = _email_preview_cache_get(owner, account_id, folder, uid)
-            if persisted and persisted.get("attachment_version") == EMAIL_READ_ATTACHMENT_VERSION:
+            if (
+                persisted
+                and persisted.get("attachment_version") == EMAIL_READ_ATTACHMENT_VERSION
+                and persisted.get("thread_parser_version") == _THREAD_PARSER_VERSION
+            ):
                 _read_cache_put(ck, persisted)
+                persisted = _attach_calendar_event_links(persisted, owner)
                 if mark_seen and not await _asyncio.to_thread(
                     _mark_email_seen_sync, uid, folder, account_id, owner
                 ):
@@ -4742,6 +4786,7 @@ def setup_email_routes():
             # `mark_seen_failed` describes this request, not the message, so it
             # must not enter either cache — a later reader would otherwise be
             # told a STORE failed that it never issued.
+            result = _attach_calendar_event_links(result, owner)
             cacheable = {k: v for k, v in result.items() if k != "mark_seen_failed"}
             _read_cache_put(ck, cacheable)
             if not full:
@@ -8045,8 +8090,8 @@ def setup_email_routes():
                         # as a finished draft; let the current model generate
                         # a fresh reply instead.
                         cached_reply_is_usable = (
-                            len(cached_reply.split()) >= 4
-                            or len(original_body.split()) <= 3
+                            reply_word_count(cached_reply) >= 4
+                            or reply_word_count(original_body) <= 3
                         )
                         if cached_reply and cached_reply_is_usable:
                             return {
@@ -8260,17 +8305,18 @@ def setup_email_routes():
             except Exception as e:
                 detail = getattr(e, "detail", None) or str(e)
                 _attempted = ", ".join(f"{m}@{u.split('/')[2] if '/' in u else u}" for u, m, _ in _candidates) or "no candidates"
+                logger.warning("AI reply generation failed (%s): %s", _attempted, detail)
                 return {"success": False, "error": f"AI reply failed ({_attempted}): {detail}"}
 
-            from src.email_reply_stream import reply_body
-            reply = _apply_email_style_mechanics(reply_body(reply_raw or "", complete=True))
+            from src.email_reply_stream import reply_or_plain_body
+            reply = _apply_email_style_mechanics(reply_or_plain_body(reply_raw or "", complete=True))
             # Small/local models sometimes satisfy the format request with a
             # one-word acknowledgement ("Thanks.") even though the email
             # needs an actual draft. Treat that as an unusable result and
             # give the retry prompt a chance to produce a complete reply.
-            reply_is_too_short = bool(reply) and len(reply.split()) < 4
+            reply_is_too_short = bool(reply) and reply_word_count(reply) < 4
             if not reply or reply_is_too_short:
-                allow_short_reply = reply_is_too_short and len(original_body.split()) <= 3
+                allow_short_reply = reply_is_too_short and reply_word_count(original_body) <= 3
                 logger.warning(
                     "AI reply returned %s usable text on first pass model=%s raw_len=%s; retrying candidates",
                     "too-short" if reply_is_too_short else "empty",
@@ -8301,8 +8347,8 @@ def setup_email_routes():
                             max_retries=1,
                             thinking_mode='off',
                         )
-                        retry_reply = _apply_email_style_mechanics(reply_body(raw_retry or "", complete=True))
-                        if retry_reply and (len(retry_reply.split()) >= 4 or allow_short_reply):
+                        retry_reply = _apply_email_style_mechanics(reply_or_plain_body(raw_retry or "", complete=True))
+                        if retry_reply and (reply_word_count(retry_reply) >= 4 or allow_short_reply):
                             reply = retry_reply
                             model = cand_model
                             break
@@ -8313,7 +8359,7 @@ def setup_email_routes():
                         )
                     except Exception as retry_exc:
                         logger.warning("AI reply retry failed model=%s: %s", cand_model, retry_exc)
-                if reply_is_too_short and not allow_short_reply and len(reply.split()) < 4:
+                if reply_is_too_short and not allow_short_reply and reply_word_count(reply) < 4:
                     reply = ""
             if not reply:
                 _attempted = ", ".join(f"{m}@{u.split('/')[2] if '/' in u else u}" for u, m, _ in _candidates) or "no candidates"
