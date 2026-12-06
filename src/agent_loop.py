@@ -8750,9 +8750,13 @@ def _configured_model_tool_surface_raw(
         str(endpoint_url or ""), model, str(owner or ""), str(endpoint_id or ""),
         header_key,
     )
-    cached = _model_tool_surface_cache_get(cache_key)
-    if cached is not None:
-        return cached
+    # URL-only lookups can match several endpoints; their cache key is built
+    # after resolution from the matched endpoint ids so a test or admin change
+    # to one endpoint's mode is never masked by another endpoint's stale entry.
+    if endpoint_id:
+        cached = _model_tool_surface_cache_get(cache_key)
+        if cached is not None:
+            return cached
     try:
         from core.database import SessionLocal as _SL, ModelEndpoint as _ME
 
@@ -8798,11 +8802,21 @@ def _configured_model_tool_surface_raw(
                         matched.append(candidate)
                 if matched:
                     endpoints = matched
+            resolved_key = (
+                str(endpoint_url or ""), model, str(owner or ""),
+                ",".join(sorted(str(getattr(endpoint, "id", "")) for endpoint in endpoints)),
+                header_key,
+            )
+            cached = _model_tool_surface_cache_get(resolved_key)
+            if cached is not None:
+                return cached
             for endpoint in endpoints:
                 modes = _parse_model_tool_modes(getattr(endpoint, "model_tool_modes", None))
                 mode = _model_tool_mode_for_model(modes, model)
                 if mode:
-                    _MODEL_TOOL_SURFACE_CACHE[cache_key] = (time.monotonic(), mode)
+                    _MODEL_TOOL_SURFACE_CACHE[resolved_key] = (time.monotonic(), mode)
+                    if endpoint_id:
+                        _MODEL_TOOL_SURFACE_CACHE[cache_key] = (time.monotonic(), mode)
                     return mode
         finally:
             db.close()
@@ -8813,7 +8827,8 @@ def _configured_model_tool_surface_raw(
     mode = ("compact"
             if tool_schema_profile(model) == ODYSSEUS_COMPACT_TOOL_SCHEMA_PROFILE
             else "")
-    _MODEL_TOOL_SURFACE_CACHE[cache_key] = (time.monotonic(), mode)
+    # Do not cache the naming fallback: it is cheap to recompute and caching it
+    # under a URL/model key can hide a newly added explicit per-model mode.
     return mode
 
 

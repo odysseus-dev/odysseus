@@ -14,6 +14,8 @@ from src.clean_agent_preview import stream_preview
 from src.tool_policy import ToolPolicy
 from src.turn_contract import resolve_full_inventory_contract
 
+FULL_ACCESS_TESTS = True
+
 
 async def _run(monkeypatch, *, full_access, policy=None, tool='manage_notes',
                router_narrow=False, message='hi'):

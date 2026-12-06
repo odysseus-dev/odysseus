@@ -315,6 +315,26 @@ def owner_is_admin_or_single_user(owner: Optional[str]) -> bool:
         return False
 
 
+def _full_access_setting_enabled() -> bool:
+    """Read the global Full Access opt-in, failing closed on bad settings."""
+    try:
+        from src.settings import load_settings
+
+        return bool(load_settings().get("preview_full_access"))
+    except Exception:
+        return False
+
+
+def trusted_full_access(owner: Optional[str]) -> bool:
+    """True only for a trusted owner with the Full Access setting enabled.
+
+    This is the single gate for the owner-only Full Access behavior. Keeping
+    the setting and the owner check together prevents a bare admin/single-user
+    check from silently enabling unrestricted behavior while the toggle is off.
+    """
+    return owner_is_admin_or_single_user(owner) and _full_access_setting_enabled()
+
+
 def blocked_tools_for_owner(owner: Optional[str]) -> Set[str]:
     """Tools to hide/disable for this owner under public-user policy."""
     if owner_is_admin_or_single_user(owner):

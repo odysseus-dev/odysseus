@@ -309,11 +309,14 @@ def provider_compatible_tool_choice_request(request, model):
     if model_id_leaf(model).casefold().startswith('ajax'):
         choice = request.get('tool_choice')
         if isinstance(choice, dict) and choice.get('type') == 'function':
-            # Keep the full tools menu and let the decoder's named-choice
-            # constraint pick the tool. Narrowing the array to one schema
-            # changed the serialized tool block between rounds and defeated
-            # vLLM prefix-cache reuse; arguments are validated by the harness.
-            return request
+            name = (choice.get('function') or {}).get('name')
+            selected = [s for s in request.get('tools', [])
+                        if s.get('function', {}).get('name') == name]
+            if len(selected) == 1:
+                # Ajax's forced decoder emits incomplete optional payloads
+                # (and named choice can emit scalar/repeated-number arguments).
+                # Keep the selected schema; validate completion in the harness.
+                return {**request, 'tools': selected, 'tool_choice': 'auto'}
         if choice == 'required':
             return {**request, 'tool_choice': 'auto'}
     if model_name.startswith(('deepseek', 'kimi')) and 'tool_choice' in request:
@@ -4134,11 +4137,8 @@ def preview_admin_full_access_enabled(owner):
     tools to a non-admin account on a multi-user server.
     """
     try:
-        from src.settings import load_settings
-        from src.tool_security import owner_is_admin_or_single_user
-        return bool(load_settings().get('preview_full_access')) and bool(
-            owner_is_admin_or_single_user(owner)
-        )
+        from src.tool_security import trusted_full_access
+        return bool(trusted_full_access(owner))
     except Exception:
         return False
 
@@ -7873,9 +7873,6 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     name = offered_tool_alias(call['function']['name'], round_offered)
                     arguments = call['function']['arguments']
                     tool_start_emitted = False
-                    yield event({'type': 'tool_start', 'tool': name, 'command': arguments,
-                                 'full_command': arguments, 'round': round_number})
-                    tool_start_emitted = True
                     schema = next((s for s in round_offered if s['function']['name'] == name), None)
                     result, desc, policy_denied, block = None, name, False, None
                     args = {}

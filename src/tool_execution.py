@@ -30,6 +30,7 @@ from src.tool_security import (
     email_tool_policy_names,
     is_public_blocked_tool,
     owner_is_admin_or_single_user,
+    trusted_full_access,
 )
 from src.tool_capabilities import ToolRunSecurityContext, blocked_tool_result
 from src.tool_approvals import ExactToolApproval
@@ -1781,8 +1782,7 @@ async def execute_tool_block(
         # with a private profile. Untrusted-context approval already ran above,
         # so this cannot be used to bypass an external-content gate.
         try:
-            from src.tool_security import owner_is_admin_or_single_user
-            _full_owner_browser = owner_is_admin_or_single_user(owner)
+            _full_owner_browser = trusted_full_access(owner)
         except Exception:
             _full_owner_browser = False
         _browser_untrusted = bool(
@@ -1795,13 +1795,15 @@ async def execute_tool_block(
             return await _legacy_private_browser(
                 operation, transport,
                 progress_cb=progress_cb, session_id=session_id, owner=owner)
-        # The legacy process cannot establish the sealed browser/page identity
-        # required by the current runtime. Never execute it ahead of resource
-        # binding and the untrusted-context approval gate, even when opted in.
-        return f"{transport}: UNSUPPORTED", {
-            **page_unavailable(),
-            "error": "Legacy browser transport cannot establish the required browser authority.",
-        }
+        if _legacy_private_browser_enabled():
+            # The legacy process cannot establish the sealed browser/page
+            # identity required by the current runtime. Never execute it ahead
+            # of resource binding and the untrusted-context approval gate, even
+            # when opted in.
+            return f"{transport}: UNSUPPORTED", {
+                **page_unavailable(),
+                "error": "Legacy browser transport cannot establish the required browser authority.",
+            }
     if operation.tool == "private_browser":
         try:
             _, browser_args = parse_browser_operation(operation.input)

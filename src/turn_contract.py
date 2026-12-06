@@ -1062,11 +1062,18 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
         return frozenset({'create_document'})
     if re.search(r"(?<![A-Za-z0-9_])private_browser(?![A-Za-z0-9_])", raw_text, re.I):
         return frozenset({"private_browser"})
-    if (re.search(r"\b(?:browser|browse)\b", raw_text, re.I)
-            and re.search(r"\b(?:search|find|look\s+up|latest|news|open|go\s+to|visit|navigate)\b",
+    if (re.search(
+            r"\b(?:in|with|using|via|on)\s+(?:the\s+|a\s+)?(?:web\s+)?browser\b"
+            r"|\b(?:open|launch|use)\s+(?:the\s+|a\s+)?(?:web\s+)?browser\b"
+            r"|\bbrowse\s+(?:the\s+)?(?:web|site|page|website)\b",
+            raw_text,
+            re.I,
+        )
+            and re.search(r"\b(?:search|find|look\s+up|latest|news|open|go\s+to|visit|navigate|browse)\b",
                           raw_text, re.I)):
-        # "search X in the browser" is a browser turn. Without this, the
-        # generic search rules below pick web_search and hide private_browser.
+        # "search X in the browser" is a browser turn. Require browser-as-
+        # instrument phrasing so "browser privacy" or "browse them myself"
+        # does not hijack an ordinary research or UI request.
         return frozenset({"private_browser"})
     explicitly_named_web = {
         name

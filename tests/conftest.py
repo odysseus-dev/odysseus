@@ -312,6 +312,27 @@ def _isolated_effects_store(_effects_store_root):
 
 
 @pytest.fixture(autouse=True)
+def _full_access_off_by_default(request):
+    """Exercise normal restricted policy unless a suite explicitly opts in.
+
+    Production defaults Full Access on for trusted owners, but the vast
+    majority of tests assert the restricted behavior. The full-access suites
+    set ``FULL_ACCESS_TESTS = True`` so they still cover the opt-in path.
+    """
+    if getattr(request.module, "FULL_ACCESS_TESTS", False):
+        yield
+        return
+    import src.tool_security as tool_security
+
+    patcher = pytest.MonkeyPatch()
+    patcher.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+    try:
+        yield
+    finally:
+        patcher.undo()
+
+
+@pytest.fixture(autouse=True)
 def _no_leaked_module_stubs():
     """Fail the test that leaves a bare ``src.*``/``core.*`` stub behind.
 

@@ -1,4 +1,5 @@
 """Legacy browser compatibility cannot bypass runtime resource and approval gates."""
+FULL_ACCESS_TESTS = True
 from unittest.mock import AsyncMock
 
 import pytest

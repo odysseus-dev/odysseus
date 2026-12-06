@@ -521,20 +521,14 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         # narrowing is skipped for the same reason.
         families |= frozenset(FAMILY_TOOLS)
     tools = set().union(*(FAMILY_TOOLS.get(f, ()) for f in families))
-    # Admins and single-user installs have full access to their own box.
+    # Admins and single-user installs have full access to their own box only
+    # while the explicit Full Access setting is on.
     try:
-        from src.tool_security import owner_is_admin_or_single_user
-        full_owner = owner_is_admin_or_single_user(owner)
+        from src.tool_security import trusted_full_access
+        full_access = trusted_full_access(owner)
     except Exception:
-        full_owner = False
-    trusted_full_access = False
-    if full_owner:
-        try:
-            from src.settings import load_settings
-            trusted_full_access = bool(load_settings().get("preview_full_access"))
-        except Exception:
-            trusted_full_access = False
-    if trusted_full_access:
+        full_access = False
+    if full_access:
         # Trusted owners with full access enabled may use any built-in tool;
         # explicit admin disables still apply through the policy restriction.
         families |= frozenset(FAMILY_TOOLS)
@@ -543,7 +537,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     # the page is blocked (captcha, dead endpoint) the model must be able to
     # fall back to search/fetch for every caller. Other explicit picks keep
     # their narrower grant; real restrictions come from settings policy.
-    selected = None if (spec_surface or trusted_full_access) else intent.selected_tools
+    selected = None if (spec_surface or full_access) else intent.selected_tools
     if selected is not None and not (set(selected) & {"private_browser"}):
         tools = tools & set(selected) if families else set(selected)
     # Sibling additions for a selected read: searching without reading its
@@ -565,7 +559,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     # denied even though the tool itself is permitted.
     if (operation is not None
             and canonical_tool(operation.tool) in {canonical_tool(n) for n in tools}):
-        if not full_owner:
+        if not full_access:
             tools = {canonical_tool(operation.tool)}
     else:
         operation = None
@@ -582,14 +576,14 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         actions = inputs = None
         if name == "private_browser":
             actions = _BROWSER_READ_ACTIONS
-            if (spec_surface or full_owner
+            if (spec_surface or full_access
                     or re.search(r"\b(?:browser|browse|private_browser)\b", request_text, re.I)):
                 # A browser the user asked for (or the full owner's browser)
                 # must be able to follow the page: clicking a search result is
                 # part of browsing, not a separate verb the text has to name.
                 # A browser offered only as static-Web fallback stays read-only.
                 actions |= _BROWSER_INTERACTION_ACTIONS
-        if (operation is not None and not full_owner
+        if (operation is not None and not full_access
                 and name == canonical_tool(operation.tool)):
             inputs = frozenset({ExactOperation.normalize(name, _json(dict(operation.args))).input})
         grants.append(OperationGrant(name, actions, inputs))

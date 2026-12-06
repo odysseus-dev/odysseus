@@ -8,6 +8,7 @@ import json
 
 from src.agent_runtime.authority import ExactOperation, create_request_authority
 
+FULL_ACCESS_TESTS = True
 MESSAGE = "can u find me where to get lesson and where job interviews"
 
 

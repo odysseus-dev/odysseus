@@ -235,7 +235,13 @@ def with_completion_gate(func):
         # live so the user sees tokens instead of one fading block at the
         # end. A late replacement still wins because final_response owns the
         # turn. Turns that must prove work keep the buffered gate.
-        stream_live = not (
+        _turn_contract = bound.get('turn_contract')
+        _blocked_before_inference = bool(
+            _turn_contract is not None
+            and getattr(_turn_contract, 'unavailable', None)
+            and 'unknown' not in set(getattr(_turn_contract, 'capabilities', ()) or ())
+        )
+        stream_live = not _blocked_before_inference and not (
             _execution_obligation(requirements)
             or requirements.required_artifacts
             or requirements.verifier_required

@@ -9,6 +9,8 @@ from src.settings import DEFAULT_SETTINGS
 
 ROOT = Path(__file__).resolve().parents[1]
 
+FULL_ACCESS_TESTS = True
+
 
 def test_preview_full_access_defaults_on():
     assert DEFAULT_SETTINGS["preview_full_access"] is True
