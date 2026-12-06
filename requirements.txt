@@ -3,6 +3,7 @@ uvicorn
 python-multipart
 python-dotenv
 httpx
+aiohttp
 # HTTPS clients using certifi must distrust the compromised eMudhra CA paths.
 certifi>=2026.10.23
 httpcore>=1.0,<2.0
