@@ -1252,7 +1252,8 @@ import { invalidateSettings } from './appConfig.js';
       const hashId = String(window.location.hash || '').replace(/^#/, '').trim();
       if (!hashId) return '';
       if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) return '';
-      return hashId;
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(hashId)) return '';
+      return encodeURIComponent(hashId);
     } catch (_) {
       return '';
     }
@@ -1808,18 +1809,19 @@ import { invalidateSettings } from './appConfig.js';
   }
 
   function _persistQueuedRequests() {
-    const all = _readPersistedQueuedRequests();
+    const allMap = new Map(Object.entries(_readPersistedQueuedRequests()));
     const touched = new Set(_queuedAgentRequests.map(item => String(item.sessionId || '')).filter(Boolean));
     const currentSid = _queuedSessionId();
     if (currentSid) touched.add(currentSid);
     for (const sid of touched) {
+      if (sid === '__proto__' || sid === 'constructor' || sid === 'prototype') continue;
       const rows = _queuedAgentRequests
         .filter(item => item.sessionId === sid)
         .map(({ id, message, createdAt }) => ({ id, message, createdAt }));
-      if (rows.length) all[sid] = rows;
-      else delete all[sid];
+      if (rows.length) allMap.set(sid, rows);
+      else allMap.delete(sid);
     }
-    try { localStorage.setItem(QUEUED_AGENT_REQUESTS_KEY, JSON.stringify(all)); } catch (_) {}
+    try { localStorage.setItem(QUEUED_AGENT_REQUESTS_KEY, JSON.stringify(Object.fromEntries(allMap))); } catch (_) {}
   }
 
   function _restoreQueuedRequestsForCurrentSession() {
@@ -8265,7 +8267,7 @@ import { invalidateSettings } from './appConfig.js';
         if (!res.ok) throw new Error('Server error ' + res.status);
 
         // Re-render body with markdown
-        markdownModule.replaceWithSanitizedHtml(
+        markdownModule.replaceWithRenderedMarkdown(
           body,
           markdownModule.processWithThinking(markdownModule.squashOutsideCode(newContent)),
         );

@@ -635,7 +635,7 @@ function detectProvider(input) {
     // Add /v1 if bare host:port
     let endpointHost = '';
     try { endpointHost = new URL(url).hostname.toLowerCase(); } catch (_) {}
-    if (/^https?:\/\/[^/]+$/.test(url) && endpointHost !== 'ollama.com' && !endpointHost.endsWith('.ollama.com')) url += '/v1';
+    if (/^https?:\/\/[^/]+$/.test(url) && !endpointHost.startsWith('api.') && endpointHost !== 'ollama.com' && !endpointHost.endsWith('.ollama.com')) url += '/v1';
     return { base_url: url, api_key: '', name: '' };
   }
   // Known key patterns

@@ -818,7 +818,7 @@ function _buildTrackedBuiltinSkillCards(items) {
 
     card.addEventListener('click', (e) => {
       if (e.target.closest('button, input, textarea')) return;
-      _expandSkillCard(card, name);
+      _expandSkillCard(e.currentTarget, name);
     });
     return card;
   });
@@ -1034,7 +1034,7 @@ function renderSkillsList() {
         if (cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event('change')); }
         return;
       }
-      _expandSkillCard(card, name);
+      _expandSkillCard(e.currentTarget, name);
     });
 
     // Long-press anywhere on the card opens the kebab dropdown — mirrors the
@@ -1334,11 +1334,7 @@ async function _saveSkillEdit(card, name) {
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     // Refresh the cached markdown so the preload/expand show the new text.
-    // Reload the server's canonical markdown after save. Keeping text read
-    // from a textarea in the render cache makes static analysis treat later
-    // DOM node reordering as HTML interpretation, even though it is assigned
-    // only through textContent.
-    _mdCache.delete(name);
+    _mdCache.set(name, ta.value);
     uiModule.showToast('Saved');
     await loadSkills();  // re-render (frontmatter changes like name/status may have changed)
   } catch (e) {

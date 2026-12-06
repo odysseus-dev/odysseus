@@ -1964,7 +1964,7 @@ function initEndpointForm() {
     } catch(e) {}
     // Ensure /v1 suffix for bare host:port URLs (not cloud providers)
     const managedHosts = new Set(['api.openai.com', 'openrouter.ai', 'opencode.ai', 'ollama.com']);
-    if (!managedHosts.has(parsedHost) && !parsedHost.endsWith('.ollama.com') && !u.endsWith('/v1')) {
+    if (!parsedHost.startsWith('api.') && !managedHosts.has(parsedHost) && !parsedHost.endsWith('.ollama.com') && !u.endsWith('/v1')) {
       try {
         const parsed = new URL(u);
         if (!parsed.pathname || parsed.pathname === '/') {

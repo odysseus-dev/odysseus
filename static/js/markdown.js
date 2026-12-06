@@ -425,10 +425,97 @@ function _isDangerousSrcset(value) {
   return String(value || '').split(',').some(candidate => _isDangerousUrl(candidate));
 }
 
+const _ALLOWED_HTML_PURIFY_CONFIG = {
+  RETURN_TRUSTED_TYPE: false,
+  USE_PROFILES: { html: true },
+  FORBID_TAGS: [
+    'script', 'iframe', 'object', 'embed', 'link', 'meta',
+    'style', 'base', 'form', 'noscript', 'template', 'svg', 'math',
+  ],
+  FORBID_ATTR: ['srcdoc'],
+  ADD_ATTR: ['target', 'referrerpolicy'],
+};
+
+const _RENDERED_MARKDOWN_PURIFY_CONFIG = {
+  RETURN_TRUSTED_TYPE: false,
+  USE_PROFILES: { html: true, svg: true, mathMl: true },
+  FORBID_TAGS: [
+    'script', 'iframe', 'object', 'embed', 'link', 'meta',
+    'style', 'base', 'form', 'noscript', 'template',
+  ],
+  FORBID_ATTR: ['srcdoc'],
+  ADD_ATTR: ['target', 'referrerpolicy'],
+};
+
+function _stripHtmlTags(text) {
+  const source = String(text || '');
+  let out = '';
+  let cursor = 0;
+  while (cursor < source.length) {
+    const lt = source.indexOf('<', cursor);
+    if (lt < 0) {
+      out += source.slice(cursor);
+      break;
+    }
+    out += source.slice(cursor, lt);
+    const gt = source.indexOf('>', lt + 1);
+    if (gt < 0) break;
+    cursor = gt + 1;
+  }
+  return out;
+}
+
+function _enforceSafeElementAttributes(el, note) {
+  for (const attr of Array.from(el.attributes)) {
+    const name = attr.name.toLowerCase();
+    if (note && ((note.images && _isNoteFetch(name, attr.value))
+      || (NOTE_LINK_ATTRS.has(name) && !noteLinkAllowed(attr.value)))) {
+      el.removeAttribute(attr.name);
+      continue;
+    }
+    // Drop every inline event handler (onerror, onclick, onmouseover, ...)
+    // and srcdoc (a frame-less script vector).
+    if (name.startsWith('on') || name === 'srcdoc') {
+      el.removeAttribute(attr.name);
+      continue;
+    }
+    if (name === 'target') {
+      if (el.tagName.toUpperCase() !== 'A' || attr.value.trim().toLowerCase() !== '_blank') {
+        el.removeAttribute(attr.name);
+      } else {
+        const relTokens = new Set(String(el.getAttribute('rel') || '').toLowerCase().split(/\s+/).filter(Boolean));
+        if (!relTokens.has('noopener') || !relTokens.has('noreferrer')) {
+          relTokens.add('noopener');
+          relTokens.add('noreferrer');
+          el.setAttribute('rel', Array.from(relTokens).join(' '));
+        }
+      }
+      continue;
+    }
+    if (name === 'style') {
+      const value = compactUrlSchemeValue(attr.value);
+      if (/javascript:|vbscript:|data:|expression\(/.test(value)) {
+        el.removeAttribute(attr.name);
+      }
+      continue;
+    }
+    // Neutralize javascript:/vbscript:/data: in URL-bearing attributes.
+    // Strip control/space chars first so e.g. "java\tscript:" can't slip by.
+    if (_ALLOWED_HTML_URL_ATTRS.has(name)) {
+      if (name === 'srcset' ? _isDangerousSrcset(attr.value) : _isDangerousUrl(attr.value)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+}
+
 function _cleanAllowedHtmlOnce(htmlString, note) {
+  if (!DOMPurify || !DOMPurify.isSupported || typeof DOMPurify.sanitize !== 'function' || typeof DOMParser !== 'function') {
+    return escapeHtml(String(htmlString || ''));
+  }
   // DOMPurify owns the untrusted parsing boundary. The project-specific pass
   // below further restricts elements, event handlers, note rules, and URL attributes.
-  const purified = DOMPurify.sanitize(String(htmlString || ''), { RETURN_TRUSTED_TYPE: false });
+  const purified = DOMPurify.sanitize(String(htmlString || ''), _ALLOWED_HTML_PURIFY_CONFIG);
   const parsed = new DOMParser().parseFromString(purified, 'text/html');
   for (const el of Array.from(parsed.body.querySelectorAll('*'))) {
     // Upper-case the tag for comparison: HTML tagNames are upper-case, but
@@ -438,34 +525,7 @@ function _cleanAllowedHtmlOnce(htmlString, note) {
       el.remove();
       continue;
     }
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      if (note && ((note.images && _isNoteFetch(name, attr.value))
-        || (NOTE_LINK_ATTRS.has(name) && !noteLinkAllowed(attr.value)))) {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-      // Drop every inline event handler (onerror, onclick, onmouseover, ...)
-      // and srcdoc (a frame-less script vector).
-      if (name.startsWith('on') || name === 'srcdoc') {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-      if (name === 'style') {
-        const value = compactUrlSchemeValue(attr.value);
-        if (/javascript:|vbscript:|data:|expression\(/.test(value)) {
-          el.removeAttribute(attr.name);
-        }
-        continue;
-      }
-      // Neutralize javascript:/vbscript:/data: in URL-bearing attributes.
-      // Strip control/space chars first so e.g. "java\tscript:" can't slip by.
-      if (_ALLOWED_HTML_URL_ATTRS.has(name)) {
-        if (name === 'srcset' ? _isDangerousSrcset(attr.value) : _isDangerousUrl(attr.value)) {
-          el.removeAttribute(attr.name);
-        }
-      }
-    }
+    _enforceSafeElementAttributes(el, note);
   }
   return parsed.body.innerHTML;
 }
@@ -475,7 +535,31 @@ export function sanitizeAllowedHtml(html) {
 }
 
 export function replaceWithSanitizedHtml(element, html) {
+  if (typeof DOMParser !== 'function') {
+    element.textContent = String(html == null ? '' : html);
+    return;
+  }
   const parsed = new DOMParser().parseFromString(sanitizeAllowedHtml(html), 'text/html');
+  const nodes = Array.from(parsed.body.childNodes, node => document.importNode(node, true));
+  element.replaceChildren(...nodes);
+}
+
+export function replaceWithRenderedMarkdown(element, renderedHtml) {
+  const raw = String(renderedHtml == null ? '' : renderedHtml);
+  if (!DOMPurify || !DOMPurify.isSupported || typeof DOMPurify.sanitize !== 'function' || typeof DOMParser !== 'function') {
+    element.textContent = raw;
+    return;
+  }
+  const purified = DOMPurify.sanitize(raw, _RENDERED_MARKDOWN_PURIFY_CONFIG);
+  const parsed = new DOMParser().parseFromString(purified, 'text/html');
+  for (const el of Array.from(parsed.body.querySelectorAll('*'))) {
+    const tag = el.tagName.toUpperCase();
+    if (_ALLOWED_HTML_BAD_TAGS.has(tag) && tag !== 'SVG' && tag !== 'MATH') {
+      el.remove();
+      continue;
+    }
+    _enforceSafeElementAttributes(el, null);
+  }
   const nodes = Array.from(parsed.body.childNodes, node => document.importNode(node, true));
   element.replaceChildren(...nodes);
 }
@@ -487,7 +571,7 @@ function _sanitizeAllowedHtmlTo(html, note) {
   const raw = String(html == null ? '' : html);
   // Non-browser context (e.g. a future SSR/Node import): fail closed by
   // escaping rather than trusting the markup.
-  if (typeof document === 'undefined') return escapeHtml(raw);
+  if (typeof document === 'undefined' || typeof DOMParser !== 'function') return escapeHtml(raw);
 
   // Sanitize to a fixpoint. Re-parsing the serialized output can mutate the
   // tree (the basis of mutation-XSS), so re-clean until it stops changing.
@@ -1618,7 +1702,7 @@ export function mdToHtml(src, opts) {
   // ALSO preserve <a>/<img> tags the same way (they're now in the HTML from
   // markdown conversion)
   s = s.replace(/<(?:a\s+[^>]*>.*?<\/a|img\s+[^>]*?)>/gi,
-    (match) => pushAllowedHtml(cleanAllowedHtml(match), rawSource(match.replace(/<[^>]*>/g, ''))));
+    (match) => pushAllowedHtml(cleanAllowedHtml(match), rawSource(_stripHtmlTags(match))));
 
   // Now escape everything else
   s = escapeHtmlText(s);
@@ -1948,6 +2032,7 @@ const markdownModule = {
   mdToHtml,
   sanitizeAllowedHtml,
   replaceWithSanitizedHtml,
+  replaceWithRenderedMarkdown,
   squashOutsideCode,
   renderContent,
   processWithThinking,
