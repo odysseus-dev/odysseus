@@ -36,13 +36,26 @@ BUILTIN_EMAIL_TOOLS = frozenset({
     "manage_email_state",
 })
 
+BUILTIN_WHATSAPP_TOOLS = frozenset({
+    "whatsapp_status",
+    "whatsapp_list_chats",
+    "whatsapp_list_messages",
+    "whatsapp_search_messages",
+    "whatsapp_download_attachment",
+    "whatsapp_send_message",
+    "whatsapp_send_media",
+    "whatsapp_save_draft",
+    "whatsapp_list_drafts",
+    "whatsapp_delete_draft",
+})
+
 
 # Tools regular/public users must not execute directly. These either expose
 # server/runtime access, sensitive user data, external messaging, persistent
 # state changes, or generic loopback/integration surfaces. All email tools are
 # included (SECURITY.md: email/MCP capabilities are privileged admin
 # functionality).
-NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
+NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | BUILTIN_WHATSAPP_TOOLS | {
     "bash",
     "python",
     "manage_bg_jobs",
@@ -134,6 +147,13 @@ PLAN_MODE_READONLY_TOOLS = {
     # tests/test_email_registry_sync.py.
     "search_emails",
     "scan_email_unsubscribes",
+    # Read-only WhatsApp tools mirror the email read surface. Attachment
+    # download writes a local copy and is therefore classified as a mutator.
+    "whatsapp_status",
+    "whatsapp_list_chats",
+    "whatsapp_list_messages",
+    "whatsapp_search_messages",
+    "whatsapp_list_drafts",
     "list_served_models",
     "list_downloads",
     "list_cached_models",
@@ -177,9 +197,11 @@ _PLAN_MODE_KNOWN_MUTATORS = {
     # entirely on the MCP read-only inventory being present and current.
     "draft_email", "draft_email_reply", "ai_draft_email_reply",
     "download_attachment",
+    "whatsapp_download_attachment", "whatsapp_send_message",
+    "whatsapp_send_media", "whatsapp_save_draft", "whatsapp_delete_draft",
     "download_model", "serve_model",
     "stop_served_model", "cancel_download", "adopt_served_model", "serve_preset",
-    "generate_image", "edit_image", "trigger_research", "manage_research",
+    "generate_image", "edit_image", "generate_video", "trigger_research", "manage_research",
     "plan_edit", "run_editor_command", "ai_edit_image",
     # Shell is never read-only-safe; block it explicitly so it stays out of plan
     # mode even if the schema list fails to load.
@@ -221,23 +243,29 @@ def plan_mode_disabled_tools() -> Set[str]:
 
 
 def email_tool_policy_names(tool_name: str) -> frozenset:
-    """All policy-equivalent spellings of a tool name.
+    """All policy-equivalent spellings of an email/WhatsApp tool name.
 
-    A bare built-in email tool name and its MCP-qualified mcp__email__<name>
-    form dispatch to the same email server tool, but policy sources spell
-    them either way — plan mode and the MCP settings toggle write qualified
-    names into denylists, chat-level toggles write bare ones. Every gate must
-    match against the full alias set, or a call in one spelling slips past a
-    denylist entry written in the other. Non-email names alias only to
+    A bare built-in integration tool name and its MCP-qualified
+    mcp__<server>__<name> form dispatch to the same server tool, but policy
+    sources spell them either way — plan mode and the MCP settings toggle write
+    qualified names into denylists, chat-level toggles write bare ones. Every
+    gate must match against the full alias set, or a call in one spelling slips
+    past a denylist entry written in the other. Other names alias only to
     themselves.
     """
     if not isinstance(tool_name, str):
         return frozenset((tool_name,))
     if tool_name in BUILTIN_EMAIL_TOOLS:
         return frozenset((tool_name, f"mcp__email__{tool_name}"))
+    if tool_name in BUILTIN_WHATSAPP_TOOLS:
+        return frozenset((tool_name, f"mcp__whatsapp__{tool_name}"))
     if tool_name.startswith("mcp__email__"):
         bare = tool_name[len("mcp__email__"):]
         if bare in BUILTIN_EMAIL_TOOLS:
+            return frozenset((tool_name, bare))
+    if tool_name.startswith("mcp__whatsapp__"):
+        bare = tool_name[len("mcp__whatsapp__"):]
+        if bare in BUILTIN_WHATSAPP_TOOLS:
             return frozenset((tool_name, bare))
     return frozenset((tool_name,))
 
@@ -285,6 +313,26 @@ def owner_is_admin_or_single_user(owner: Optional[str]) -> bool:
     except Exception as exc:
         logger.warning("Unable to evaluate owner admin status: %s", exc)
         return False
+
+
+def _full_access_setting_enabled() -> bool:
+    """Read the global Full Access opt-in, failing closed on bad settings."""
+    try:
+        from src.settings import load_settings
+
+        return bool(load_settings().get("preview_full_access"))
+    except Exception:
+        return False
+
+
+def trusted_full_access(owner: Optional[str]) -> bool:
+    """True only for a trusted owner with the Full Access setting enabled.
+
+    This is the single gate for the owner-only Full Access behavior. Keeping
+    the setting and the owner check together prevents a bare admin/single-user
+    check from silently enabling unrestricted behavior while the toggle is off.
+    """
+    return owner_is_admin_or_single_user(owner) and _full_access_setting_enabled()
 
 
 def blocked_tools_for_owner(owner: Optional[str]) -> Set[str]:

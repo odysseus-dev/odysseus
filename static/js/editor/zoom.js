@@ -43,8 +43,6 @@ export function createZoom({
     const area = state.container && state.container.querySelector('.ge-canvas-area');
     if (resetPan && area && area._resetPan) area._resetPan();
     _syncSelectionOverlay();
-    // The transform overlay is sized and placed for the zoom it was drawn at;
-    // a refit (e.g. the phone Layers sheet collapsing) must redraw it.
     if (state.transformActive) _drawTransformHandles();
     _getPrecisionGuides()?.redrawRulers();
   }

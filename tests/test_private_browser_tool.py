@@ -773,3 +773,37 @@ async def test_shutdown_cleans_up_invalidated_registered_browser_session(monkeyp
     assert cleaned == [(Path("/tmp/test-socket-dir"), "ody-test1234")]
     assert browser._REGISTRY == {}
     record.invalidate.assert_called_once()
+
+
+def test_search_engine_urls_redirect_to_configured_searxng(monkeypatch):
+    from src.agent_tools.web_tools_prewave3 import searxng_search_url_for_engine
+
+    monkeypatch.setenv("SEARXNG_INSTANCE", "http://127.0.0.1:8080")
+    assert searxng_search_url_for_engine(
+        "https://www.google.com/search?q=latest+ai+news&hl=en"
+    ) == "http://127.0.0.1:8080/search?q=latest+ai+news"
+    assert searxng_search_url_for_engine(
+        "https://www.google.co.uk/search?q=qwen3"
+    ) == "http://127.0.0.1:8080/search?q=qwen3"
+    assert searxng_search_url_for_engine(
+        "https://duckduckgo.com/?q=example+query&ia=web"
+    ) == "http://127.0.0.1:8080/search?q=example+query"
+    assert searxng_search_url_for_engine(
+        "https://www.bing.com/search?q=odysseus"
+    ) == "http://127.0.0.1:8080/search?q=odysseus"
+    # Normal pages and direct result links are untouched.
+    assert searxng_search_url_for_engine("https://example.com/page") == "https://example.com/page"
+    assert searxng_search_url_for_engine(
+        "https://www.google.com/maps/place/x"
+    ) == "https://www.google.com/maps/place/x"
+
+
+def test_search_action_routes_to_searxng_and_is_policy_allowed(monkeypatch):
+    from src.agent_tools.web_tools_prewave3 import searxng_search_url
+    from src.clean_agent_preview import SAFE_ACTIONS
+
+    monkeypatch.setenv('SEARXNG_INSTANCE', 'http://127.0.0.1:8080')
+    assert searxng_search_url('latest AI news') == (
+        'http://127.0.0.1:8080/search?q=latest+AI+news')
+    allowed = SAFE_ACTIONS['private_browser']
+    assert {'search', 'goto', 'navigate', 'batch'} <= set(allowed)

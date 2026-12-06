@@ -112,7 +112,7 @@ _FAMILY_WORDS = {
     "skills": r"\bskills?\b",
     "memory": r"\b(?:memory|memories|memores|remember|forget|past\s+chats?|previous\s+conversations?)\b",
     "documents": r"\b(?:documents?|documets?|docs?|editor)\b",
-    "email": r"\b(?:emails?|inbox|mailbox|mail|spam)\b",
+    "email": r"\b(?:emails?|emials?|inbox|mailbox|mail|spam)\b",
     "search_browser": r"\b(?:search\s+(?:the\s+)?web|web|online|browse|browser|websites?|sites?|news|weather|youtube|arxiv|hugging\s*face)\b|https?://|\b\w+\.(?:com|org|net|io)\b",
     "shell_files": r"\b(?:files?|folders?|directory|shell|terminal|workspace|repo|repository|python|hostname|b?ssh|bash)\b",
     "cookbook_admin": r"\b(?:cookbo{1,2}k|endpoints?|models?|servers?|settings|integrations?)\b",
@@ -1060,6 +1060,21 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
         return image_tools
     if standalone_code_request(text):
         return frozenset({'create_document'})
+    if re.search(r"(?<![A-Za-z0-9_])private_browser(?![A-Za-z0-9_])", raw_text, re.I):
+        return frozenset({"private_browser"})
+    if (re.search(
+            r"\b(?:in|with|using|via|on)\s+(?:the\s+|a\s+)?(?:web\s+)?browser\b"
+            r"|\b(?:open|launch|use)\s+(?:the\s+|a\s+)?(?:web\s+)?browser\b"
+            r"|\bbrowse\s+(?:the\s+)?(?:web|site|page|website)\b",
+            raw_text,
+            re.I,
+        )
+            and re.search(r"\b(?:search|find|look\s+up|latest|news|open|go\s+to|visit|navigate|browse)\b",
+                          raw_text, re.I)):
+        # "search X in the browser" is a browser turn. Require browser-as-
+        # instrument phrasing so "browser privacy" or "browse them myself"
+        # does not hijack an ordinary research or UI request.
+        return frozenset({"private_browser"})
     explicitly_named_web = {
         name
         for name in ("web_search", "web_fetch")
@@ -4429,6 +4444,14 @@ def _clause_capabilities(text: str) -> set[str]:
             mapped = "tasks"
         if mapped in FAMILY_TOOLS:
             return {mapped}
+    if "shell_files" in words and re.search(
+        r"\b(?:bash|shell|terminal|zsh|command\s+line|cmd)\b", text, re.I,
+    ):
+        # An explicitly named shell is a request to use the shell even when the
+        # rest of the message is a bare or typo'd command ("Bash commabd Ls la").
+        # Grant the shell family so the always-offered bash tool is not denied
+        # by request authority (offer/admission alignment).
+        return {"shell_files"}
     # Families absent from action_intents still need a generic action gate;
     # merely discussing a domain must not offer its mutation tools.
     return words if _has_action_signal(text) or personal_lookup else set()
@@ -4768,6 +4791,13 @@ def corrected_browser_target(message: str, history: Iterable = ()) -> dict | Non
     return None
 
 
+_MAILBOX_LOCATION_REPLY = re.compile(
+    r"^(?:(?:just|only|please|in|from|inside|within|all|any|some|my|our|the)\s+)*"
+    r"(?:e-?mails?|emials?|inbox|mailbox|mail)[.!?]*$",
+    re.I,
+)
+
+
 def requested_capabilities(message: str, history: Iterable = (), *, active_document=False, workspace=False, image_attachment=False) -> frozenset[str]:
     """Classify once; inherit a prior capability only for a referential follow-up."""
     message = _routing_email_scope(editor_request_instructions(message))
@@ -4802,6 +4832,8 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
     established_family = immediately_established_family(text, history)
     if established_family and not newly_named_families:
         return frozenset({established_family})
+    if _MAILBOX_LOCATION_REPLY.fullmatch(text):
+        return frozenset({"email"})
     if selected_tools_for_request(raw_text) == frozenset({"manage_settings"}):
         return frozenset({"cookbook_admin"})
     concrete_urls = re.findall(r"\bhttps?://[^\s<>\"']+", raw_text, re.I)
@@ -6344,11 +6376,18 @@ class TurnContract:
         return result
 
 
-def resolve_full_inventory_contract(*, schemas: Iterable[dict], policy: ToolPolicy) -> TurnContract:
-    """Experimental trained inventory: permissions filter offers; model chooses actions."""
-    families = frozenset({"calendar", "notes", "tasks", "skills", "memory", "documents",
-                          "email", "search_browser", "shell_files", "cookbook_admin",
-                          "image_editing", "image_generation", "photo_editor"})
+def resolve_full_inventory_contract(*, schemas: Iterable[dict], policy: ToolPolicy,
+                                    unrestricted: bool = False) -> TurnContract:
+    """Experimental trained inventory: permissions filter offers; model chooses actions.
+
+    With ``unrestricted`` the executable policy-filtered inventory is offered
+    in full, for trusted owners who have explicitly enabled full access.
+    """
+    families = (frozenset(FAMILY_TOOLS) if unrestricted else frozenset({
+        "calendar", "notes", "tasks", "skills", "memory", "documents",
+        "email", "search_browser", "shell_files", "cookbook_admin",
+        "image_editing", "image_generation", "photo_editor",
+    }))
     # ``ui_control`` is the executable bridge for explicit client-interface
     # requests (for example, opening the gallery).  It is not one of the ten
     # persisted-data families, but omitting it here makes the full-inventory
@@ -6366,7 +6405,8 @@ def resolve_full_inventory_contract(*, schemas: Iterable[dict], policy: ToolPoli
     inventory = {s["function"]["name"]: s for s in schemas if isinstance(s.get("function"), dict)}
     executable = frozenset(n for n in inventory if canonical_tool(n) not in denied
                            and not policy.blocks(n))
-    offered = frozenset(n for n in executable if canonical_tool(n) in trained)
+    offered = (executable if unrestricted
+               else frozenset(n for n in executable if canonical_tool(n) in trained))
     offered = frozenset(n for n in offered if n.startswith("mcp__") or "mcp__email__" + n not in offered)
     return TurnContract(families, frozenset(), offered, executable, frozenset(),
                         tuple(json.dumps(inventory[n], sort_keys=True) for n in sorted(offered)),
@@ -6395,8 +6435,16 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
     New callers may supply an exact required_read_operation, or message/history
     to resolve one. Omitting both preserves the existing family-only API.
     """
-    families = frozenset(capabilities)
-    required_families = families if required_capabilities is None else frozenset(required_capabilities)
+    # ``unknown`` means "an operation was requested but the classifier could
+    # not name a family". It is a routing signal, not a tool family: treating
+    # it as one produced an empty contract with no web_search at all. Fall
+    # back to the core agent surface (search/fetch/read) for that case, while
+    # still failing closed for genuinely unrecognized family names.
+    families = frozenset(f for f in capabilities if f != "unknown")
+    required_families = (
+        families if required_capabilities is None
+        else frozenset(f for f in required_capabilities if f != "unknown")
+    )
     operation = required_read_operation
     if operation is None and message is not None:
         operation = required_read_operation_for_request(message, history)
@@ -6419,13 +6467,18 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
             selected = requested
         else:
             selected.intersection_update(requested)
-    elif operation is not None:
-        # A server-sealed safe read is an operation, not merely a family hint.
-        # Offer exactly that reader so the model cannot drift to a sibling
-        # search/mutation tool after the router has already resolved intent.
+    elif operation is not None and operation.args:
+        # A bound record read (UID, document id, ...) is sealed to its exact
+        # reader so the model cannot drift. A bare discovery read ("show
+        # emails") carries no arguments; keep the active family available for
+        # the follow-up list/read calls that discovery necessarily implies.
         selected.intersection_update({canonical_tool(operation.tool)})
     elif not families:
         selected.update(CONTRACT_CORE_TOOLS)
+    if message and not families:
+        _text = str(message).lower()
+        if any(token in _text for token in ("email", "e-mail", "inbox", "mailbox", "gmail", "outlook")):
+            selected.update(FAMILY_TOOLS.get("email", frozenset()))
     if (
         message is not None
         and selected_tools is not None
@@ -6434,6 +6487,11 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
         # Browser is not core. It is a bounded recovery capability for a web
         # turn when static search/fetch cannot read the named site.
         selected.add("private_browser")
+    # A sealed read names the operation the turn must start with, not the
+    # whole permission surface. Unless the classifier narrowed tools
+    # explicitly (selected_tools), keep the active family available so a
+    # request like "show emails" can list accounts and then read messages.
+    # Execution grants remain bounded by request authority.
     # Email headers discover records; they are not a complete reading surface.
     # Keep the read-only continuation available after exact search narrowing.
     # The executable intersection below still enforces disabled tools/accounts.
@@ -6479,6 +6537,9 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
 
 
 _ACTIVE_CONTRACT: ContextVar[TurnContract | None] = ContextVar("turn_contract", default=None)
+# The policy-filtered contract before the Spec router narrowed the visible menu.
+# Full access admits calls against this one; the narrowed one is only what is shown.
+_PRE_ROUTER_CONTRACT: ContextVar[TurnContract | None] = ContextVar("pre_router_contract", default=None)
 
 
 def active_turn_contract() -> TurnContract | None:

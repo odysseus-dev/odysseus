@@ -45,17 +45,17 @@ import { createNotesWorkflows } from './application/workflows.js';
 import { createNotesApi } from './infrastructure/http.js';
 import { createNotesPersistence, REMINDER_DISMISSED_AT_KEY, NOTES_FIRST_OPEN_HINT_KEY, NOTES_LABELS_COLLAPSED_KEY } from './infrastructure/storage.js';
 import * as dates from './domain/recurrence.js';
-import uiModule from '/static/js/ui.js?v=20260916largetoolscroll1';
+import uiModule from '/static/js/ui.js?v=20261121spacefix1';
 import { spawnConfetti } from '/static/js/shared/ui/confetti.js';
 import * as Modals from '/static/js/modalManager.js';
-import { attachColorPicker } from '/static/js/colorPicker.js?v=20260910eyedropper1';
+import { attachColorPicker } from '/static/js/colorPicker.js?v=20261118swatchremove1';
 import { makeWindowDraggable } from '/static/js/windowDrag.js';
 import { snapModalToZone } from '/static/js/tileManager.js?v=20260910responsivebounds1';
 import { applyEdgeDock, clearDockSide } from '/static/js/modalSnap.js';
 import { nextToolWindowZ, topToolWindowZ, topPortalZ } from '/static/js/toolWindowZOrder.js';
 import { bindMenuDismiss, dismissOrRemove } from '/static/js/escMenuStack.js';
 import { bindTourHintDismiss } from '/static/js/tourHintDismiss.js';
-import { mdToHtml, noteImageSrc } from '/static/js/markdown.js';
+import { mdToHtml, noteImageSrc } from '/static/js/markdown.js?v=20261205eventsmorecalendar1';
 
 const rawApi = createNotesApi({ origin: window.location.origin, request: (...args) => fetch(...args) });
 const persistence = createNotesPersistence({ storage: typeof localStorage === 'undefined' ? undefined : localStorage });
@@ -559,7 +559,7 @@ async function openNoteHistory(id, focus = null) {
 const notesModule = { openNoteWindow, openNoteHistory, contextNotes: () => contextStrip.current(), openPanel: panel.openPanel, closePanel: panel.closePanel, togglePanel: panel.togglePanel, isPanelOpen: panel.isPanelOpen, openNote: panel.openNote, newNote: quickAdd.newNote, openNotes: panel.openPanel, closeNotes: panel.closePanel, isNotesOpen: panel.isPanelOpen, refreshDueBadge: reminders.refreshDueBadge };
 const publicOpenPanel = panel.openPanel, publicClosePanel = panel.closePanel, publicTogglePanel = panel.togglePanel, publicIsPanelOpen = panel.isPanelOpen, publicOpenNote = panel.openNote, publicNewNote = quickAdd.newNote, publicRefreshDueBadge = reminders.refreshDueBadge, publicDismissFiredReminderDot = reminders.dismissFiredReminderDot;
 export { publicOpenPanel as openPanel, publicClosePanel as closePanel, publicTogglePanel as togglePanel, publicIsPanelOpen as isPanelOpen, publicOpenNote as openNote, publicNewNote as newNote, publicRefreshDueBadge as refreshDueBadge, publicDismissFiredReminderDot as dismissFiredReminderDot, publicOpenPanel as openNotes, publicClosePanel as closeNotes, publicIsPanelOpen as isNotesOpen };
-export function startNotesBackground() {
+function startNotesBackground() {
   reminders.start();
   contextStrip.start();
   windowRoute.start();

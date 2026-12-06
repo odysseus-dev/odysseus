@@ -312,6 +312,27 @@ def _isolated_effects_store(_effects_store_root):
 
 
 @pytest.fixture(autouse=True)
+def _full_access_off_by_default(request):
+    """Exercise normal restricted policy unless a suite explicitly opts in.
+
+    Production defaults Full Access on for trusted owners, but the vast
+    majority of tests assert the restricted behavior. The full-access suites
+    set ``FULL_ACCESS_TESTS = True`` so they still cover the opt-in path.
+    """
+    if getattr(request.module, "FULL_ACCESS_TESTS", False):
+        yield
+        return
+    import src.tool_security as tool_security
+
+    patcher = pytest.MonkeyPatch()
+    patcher.setattr(tool_security, "_full_access_setting_enabled", lambda: False)
+    try:
+        yield
+    finally:
+        patcher.undo()
+
+
+@pytest.fixture(autouse=True)
 def _no_leaked_module_stubs():
     """Fail the test that leaves a bare ``src.*``/``core.*`` stub behind.
 
@@ -445,3 +466,23 @@ def pytest_collection_finish(session):
             nodeid="tests/smoke", outcome="failed", longrepr=message, result=[],
         ))
         session.items.clear()
+
+
+@pytest.fixture(autouse=True)
+def _prompt_injection_guard_enabled_for_tests(monkeypatch):
+    """Enable the prompt-injection guard for the existing suite.
+
+    The guard ships off by default (Settings -> Agent Tools toggles
+    ``external_untrusted_context_gate``). The regression suite covers its
+    blocking behavior, so tests run with it explicitly on; a test that needs
+    the shipped default can monkeypatch the setting back to False.
+    """
+    import src.settings as _settings
+    _real_get_setting = _settings.get_setting
+
+    def _get_setting(key, default=None):
+        if key == "external_untrusted_context_gate":
+            return True
+        return _real_get_setting(key, default)
+
+    monkeypatch.setattr(_settings, "get_setting", _get_setting)

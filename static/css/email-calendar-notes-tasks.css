@@ -426,7 +426,7 @@ select.task-form-input { text-overflow: ellipsis; }
   }
 }
 .email-ai-reply-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-#email-lib-settings-btn { top: -1px; }
+#email-lib-settings-btn { top: -4px; }
 #email-lib-settings-btn svg { position: relative; top: 2px; }
 /* New (Compose) button gets a slightly taller, slightly lower variant
    on desktop so it reads as the primary action of the row. Scoped to
@@ -1071,7 +1071,8 @@ button.cal-add-btn.cal-add-btn-text.cal-add-btn-sm:hover {
   margin-top: 12px;
   padding-top: 16px;
 }
-#email-lib-modal.email-reading .email-lib-sync-status {
+#email-lib-modal.email-reading .email-lib-sync-status,
+#email-lib-modal.email-reading .email-lib-footer {
   display: none;
 }
 button.cal-view-btn {
@@ -1399,3 +1400,336 @@ select.cal-input { appearance:auto; }
 textarea.cal-input { resize:vertical; font-family:inherit; }
 button.cal-btn.cal-btn-danger { color:var(--accent, var(--red)); border-color:var(--accent, var(--red)); background:transparent; }
 button.cal-btn.cal-btn-danger:hover { background:var(--accent, var(--red)); color:var(--bg); }
+
+/* In-grid note form + drawing/mobile editor styles restored from the pre-#7342 Notes UI. */
+/* Checklist rows stay tappable on mobile; only destructive hover affordances
+   stay hidden. Select mode below still disables checklist toggling. */
+body.notes-mobile-mode .note-card .note-checkbox-rm {
+  pointer-events: none;
+}
+
+body.notes-mobile-mode .note-card .note-checkbox {
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+
+body.notes-mobile-mode .note-card .note-check-dot,
+body.notes-mobile-mode .note-card .note-checkbox-dot,
+body.notes-mobile-mode .note-card .note-cl-dot {
+  opacity: 0.55;
+  cursor: pointer !important;
+}
+
+body.notes-mobile-mode .note-card:active {
+  transform: scale(0.985);
+}
+
+.note-fullscreen-overlay .note-form-type-pill {
+  padding: 10px 16px;
+  font-size: 14px;
+}
+
+.note-fullscreen-overlay .note-cl-grip:active { cursor: grabbing; opacity: 0.9; }
+
+.note-fullscreen-overlay .note-cl-dot::before {
+  content: '';
+  position: absolute;
+  inset: -12px;
+}
+
+.note-fullscreen-overlay .note-cl-text {
+  font-size: 14px;
+  padding: 7px 6px;
+  min-height: 32px;
+}
+
+.note-fullscreen-overlay .note-cl-rm:active { opacity: 1; }
+
+/* + Add (new checklist item) was tiny — bump for thumbs */
+.note-fullscreen-overlay .note-cl-add {
+  display: inline-flex;
+  align-items: center;
+  padding: 10px 18px;
+  font-size: 15px;
+  font-weight: 600;
+  border-radius: 8px;
+  letter-spacing: -0.01em;
+  opacity: 0.85;
+}
+
+.note-fullscreen-overlay .note-cl-add:active { opacity: 1; }
+
+.note-fullscreen-overlay .note-cl-add-row .note-cl-add { margin: 0; }
+
+.note-fullscreen-overlay .note-cl-add-row .note-form-photo-btn::before {
+  content: '+';
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+.note-fullscreen-overlay .note-cl-add-row .note-form-photo-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.note-form-content-reader a {
+  color: var(--accent, var(--red));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.note-form-content-reader a:active { opacity: 0.7; }
+
+.note-fullscreen-overlay .note-cl-text-reader a {
+  color: var(--accent, var(--red));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.note-fullscreen-overlay .note-cl-text-reader a:active { opacity: 0.7; }
+
+/* Reminder bell + other header icon-buttons. Tightened down 2px so
+   the bell sits more proportionally next to the title field. */
+.note-fullscreen-overlay .note-form-icon-btn {
+  width: 36px;
+  height: 36px;
+}
+
+/* The plain-note textarea was rows="4" — fine for an in-grid card but
+   cramped in fullscreen. Let it grow to fill the available height so
+   writing feels like a real notepad, not a tweet box. The read-mode
+   reader inherits the same minimum so the layout doesn't jump when
+   the user taps to edit. */
+.note-fullscreen-overlay .note-form-content,
+.note-fullscreen-overlay .note-form-content-reader {
+  min-height: 55vh;
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+/* Reorganized meta-row layout for fullscreen: color picker pinned to
+   the LEFT, type-toggle (Note/Todo/Draw) shoved to the RIGHT, with
+   the photo button next to the color picker. Tags are moved up into
+   the form header (next to the reminder bell) via JS. */
+.note-fullscreen-overlay .note-form-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.note-fullscreen-overlay .note-form-photo-btn { order: 2; }
+
+.note-fullscreen-overlay .note-form-actions-group .note-form-cancel,
+.note-fullscreen-overlay .note-form-actions-group .note-form-save {
+  flex: 0 0 auto;
+}
+
+/* Pin button on mobile — only reveal once the user has long-pressed to
+   enter rearrange (drag) mode. Outside drag mode the card stays clean. */
+body.notes-mobile-mode.notes-drag-mode .note-card-pin {
+  display: flex !important;
+  opacity: 0.7;
+}
+
+body.notes-mobile-mode.notes-drag-mode .note-card-pin.active {
+  opacity: 1;
+}
+
+.note-form-improve-btn:disabled,
+.note-form-improve-btn.busy {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.notes-quick-type-seg.is-todo::before { transform: translateX(100%); }
+
+.note-form-reminder-tags:empty { display: none; }
+
+.note-form-type-seg::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  /* 3 pills now (note / todo / draw) — Goal was removed. Slider takes
+     1/3 of the track and translates by full multiples of itself. */
+  width: 33.3333%;
+  height: 100%;
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  border-radius: 9px;
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+  z-index: 0;
+}
+
+.note-form-type-seg.is-todo::before { transform: translateX(100%); }
+
+.note-form-type-seg.is-draw::before { transform: translateX(200%); }
+
+.note-form-goal-ai:disabled,
+.note-form-goal-ai.busy {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+/* Fresh goal form: hide the title input + tag input + reminder button so the
+   user only sees the single "what do you want to achieve?" textarea. */
+.note-form-goal-fresh ~ .note-form-actions-group { display: none; }
+
+.note-form:has(.note-form-goal-fresh) .note-form-title,
+.note-form:has(.note-form-goal-fresh) .note-form-label,
+.note-form:has(.note-form-goal-fresh) .note-form-remind-btn,
+.note-form-bespoke:has(.note-form-goal-fresh) .note-form-title,
+.note-form-bespoke:has(.note-form-goal-fresh) .note-form-label,
+.note-form-bespoke:has(.note-form-goal-fresh) .note-form-remind-btn {
+  display: none !important;
+}
+
+.note-form-goal-fresh .note-form-goal-desc {
+  font-size: 15px;
+  min-height: 90px;
+  padding: 12px 14px;
+}
+
+.note-form-goal-fresh.building .note-form-goal-desc {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.note-form-goal-fresh.building::after {
+  content: 'AI is planning your goal…';
+  display: block;
+  text-align: center;
+  font-size: 12px;
+  opacity: 0.7;
+  margin-top: 6px;
+  animation: note-goal-pulse 1.4s ease-in-out infinite;
+}
+
+.note-form-label.flash-once {
+  animation: noteLabelFlash 0.6s ease-out;
+}
+
+.note-form-label:not([value=""]) { opacity: 0.9; border-style: solid; }
+
+.note-cl-row:hover .note-cl-grip { opacity: 0.6; }
+
+.note-card:hover .note-cl-quickadd,
+.note-cl-quickadd:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.note-cl-quickadd-input::placeholder { color: var(--fg); opacity: 0.5; }
+
+.note-card-selectmode .note-cl-quickadd { display: none !important; }
+
+.note-form-meta .note-form-label {
+  width: 112px;
+  flex: 0 1 140px;
+}
+
+/* After attachColorPicker swaps the input to type=text + .cp-swatch-input,
+   re-pin the swatch to a 24px circle (otherwise it inherits text-input
+   sizing and becomes a giant rectangle). */
+.note-form-draw-color.cp-swatch-input {
+  width: 24px !important;
+  height: 24px !important;
+  min-width: 24px !important;
+  max-width: 24px !important;
+  border-radius: 50%;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+.note-form-draw-color::-webkit-color-swatch-wrapper { padding: 0; border-radius: 50%; }
+
+.note-form-draw-color::-webkit-color-swatch { border: none; border-radius: 50%; }
+
+.note-form-draw-color::-moz-color-swatch { border: none; border-radius: 50%; }
+
+.note-form-draw-size:hover,
+.note-form-draw-size:focus,
+.note-form-draw-size:active { height: 10px; }
+
+.note-form-draw-size::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--red);
+  border: none;
+  cursor: pointer;
+  transition: width 0.12s ease, height 0.12s ease;
+}
+
+.note-form-draw-size::-moz-range-thumb {
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--red);
+  border: none;
+  cursor: pointer;
+  transition: width 0.12s ease, height 0.12s ease;
+}
+
+.note-form-draw-size:hover::-webkit-slider-thumb,
+.note-form-draw-size:focus::-webkit-slider-thumb,
+.note-form-draw-size:active::-webkit-slider-thumb { width: 18px; height: 18px; }
+
+.note-form-draw-size:hover::-moz-range-thumb,
+.note-form-draw-size:focus::-moz-range-thumb,
+.note-form-draw-size:active::-moz-range-thumb { width: 18px; height: 18px; }
+
+.note-form-draw-be::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 50%;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 9px;
+  transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+  z-index: 0;
+}
+
+.note-form-draw-be.is-eraser::before { transform: translateX(100%); }
+
+.note-form-draw-be-btn:focus { outline: none; }
+
+.note-form-draw-text-badge:empty { display: none; }
+
+.note-form-draw-shape-badge:empty { display: none; }
+
+/* Reflect the chosen size in the icon itself, so the user sees at a glance
+   which size (S/M/L) is active without needing the tiny badge. */
+.note-form-draw-line.size-s svg line,
+.note-form-draw-circle.size-s svg circle { stroke-width: 1.2; }
+
+.note-form-draw-line.size-m svg line,
+.note-form-draw-circle.size-m svg circle { stroke-width: 3; }
+
+.note-form-draw-line.size-l svg line,
+.note-form-draw-circle.size-l svg circle { stroke-width: 5; }
+
+.note-form-draw-text.size-s { font-size: 13px; }
+
+.note-form-draw-text.size-m { font-size: 18px; }
+
+.note-form-draw-text.size-l { font-size: 23px; line-height: 1; }
+
+.note-form-due:not([value=""]) { opacity: 0.85; border-style: solid; }
+
+.note-cl-add:hover { opacity: 0.7; }
+
+/* Brief outline flash on a note card when it's the target of a
+   #note-<id> link click from chat — same pattern as the cookbook
+   task flash, just scoped to .note-card. */
+.note-card-flash {
+  animation: note-card-flash-anim 1.6s ease-out;
+}

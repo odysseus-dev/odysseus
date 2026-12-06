@@ -1,9 +1,9 @@
 // Model Picker — chatbox model selector dropdown
 // Extracted from sessions.js
 
+import uiModule from './ui.js?v=20261121spacefix1';
+import settingsModule from './settings.js?v=20261205bubbleactions2';
 import { providerLogo, providerLabel } from './providers.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
-import settingsModule from './settings.js?v=20260912writingstyle3';
 import { sortModelObjects } from './modelSort.js';
 import spinnerModule from './spinner.js';
 
@@ -965,15 +965,7 @@ export function updateModelPicker() {
     : normalizeRouteUrl(item.url) === normalizeRouteUrl(selectedUrl));
   const routeName = s?.endpoint_name || selectedEndpoint?.endpoint_name || '';
   const endpointUrl = selectedUrl || selectedEndpoint?.url || '';
-  const detectedProvider = selectedEndpoint?.category === 'local'
-    ? 'Local' : providerLabel(endpointUrl || routeName);
-  let addressLabel = !routeName;
-  try {
-    const endpoint = new URL(endpointUrl);
-    addressLabel = addressLabel || [endpoint.host, endpoint.hostname, endpointUrl].includes(routeName);
-  } catch (_) {}
-  const provider = addressLabel ? detectedProvider : routeName;
-  if (modelId && provider) displayName = `${provider} · ${displayName}`;
+  // Show just the model name in the compact picker label (no provider prefix).
   // Keep route details and the full model ID available without putting raw
   // local addresses in the compact picker label.
   label.title = modelId ? [...new Set([modelId, routeName, endpointUrl].filter(Boolean))].join(' · ') : '';

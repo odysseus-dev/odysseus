@@ -959,6 +959,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             if key not in body:
                 continue
             val = body[key]
+            if key == "browser_blocklist_url":
+                from src.remote_blocklist import BlocklistError, normalize_blocklist_url
+                try:
+                    val = normalize_blocklist_url(val)
+                except BlocklistError as exc:
+                    raise HTTPException(400, str(exc))
             if key in _INT_RANGES:
                 lo, hi = _INT_RANGES[key]
                 try:
@@ -977,6 +983,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
             current[key] = val
         _save_settings(current)
+        if "browser_blocklist_url" in body:
+            try:
+                from src.live_browser import live_browser
+                await live_browser.ensure_custom_blocklist(force=True)
+            except Exception as exc:
+                logger.warning("Failed to refresh custom browser blocklist: %s", exc)
         return without_retired_settings(current)
 
     @router.post("/settings/document-style/extract")

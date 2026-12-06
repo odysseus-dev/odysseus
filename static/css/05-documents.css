@@ -506,7 +506,14 @@
 .doc-tab-version {
   font-size: 9px;
   font-weight: 600;
-  padding: 1px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  min-height: 16px;
+  max-height: 16px;
+  padding: 0 6px;
+  box-sizing: border-box;
   cursor: pointer;
   flex-shrink: 0;
   align-self: center;
@@ -1017,10 +1024,23 @@
   height: 28px;
   margin-bottom: -6px;
 }
-.doc-md-toolbar #doc-render-view-toggle .md-view-opt:first-child {
+.doc-md-toolbar #doc-render-view-toggle .md-view-opt {
   background: var(--sidebar-bg, var(--panel)) !important;
 }
-.doc-md-toolbar #doc-render-view-toggle .md-view-opt:last-child {
+.doc-md-toolbar #doc-render-view-toggle .md-view-opt.active {
+  background: var(--bg) !important;
+}
+
+/* PDF docs use the same tab shape for their Text / PDF switch. */
+.doc-md-toolbar #doc-pdf-view-toggle {
+  align-self: flex-end;
+  height: 28px;
+  margin-bottom: -6px;
+}
+.doc-md-toolbar #doc-pdf-view-toggle .md-view-opt {
+  background: var(--sidebar-bg, var(--panel)) !important;
+}
+.doc-md-toolbar #doc-pdf-view-toggle .md-view-opt.active {
   background: var(--bg) !important;
 }
 
@@ -2565,7 +2585,7 @@ mark.doc-find-mark.current {
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  z-index: 200;
+  z-index: 10080;
   box-shadow: 4px 0 16px rgba(0,0,0,0.35);
   animation: version-slide-in 0.2s ease-out;
   /* Match the app modal aesthetic so nothing inherits the large body font. */
@@ -2757,9 +2777,9 @@ mark.doc-find-mark.current {
   body.doc-view .modal[id^="email-reader-"] { z-index: 150 !important; }
   body.doc-view.email-front #email-lib-modal,
   body.doc-view.email-front .modal[id^="email-reader-"] { z-index: 300 !important; }
-  body.doc-view:not(.email-front) .doc-editor-pane { z-index: 10010 !important; }
+  body.doc-view:not(.email-front) .doc-editor-pane { z-index: 10050 !important; }
   body.doc-view:not(.email-front) #email-lib-modal,
-  body.doc-view:not(.email-front) .modal[id^="email-reader-"] { z-index: 10000 !important; }
+  body.doc-view:not(.email-front) .modal[id^="email-reader-"] { z-index: 9000 !important; }
   /* Hide new-session button and hamburger when doc editor is open on mobile */
   body.doc-view .mobile-new-chat-btn,
   /* Hide the global hamburger while Compare Mode is active — the compare
@@ -3034,12 +3054,17 @@ body:has(.doc-version-panel:not(.hidden)) .hamburger-btn {
 .doc-md-preview {
   flex: 1;
   overflow-y: auto;
-  padding: 16px 20px;
+  padding: 24px 30px 40px;
   font-family: inherit;
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.72;
   color: var(--fg);
   background: var(--bg);
+}
+.doc-md-preview > :not(.doc-preview-hover-edit) {
+  max-width: 840px;
+  margin-left: auto;
+  margin-right: auto;
 }
 .doc-md-preview.doc-rich-preview {
   background: #fff;
@@ -3143,29 +3168,117 @@ body:has(.doc-version-panel:not(.hidden)) .hamburger-btn {
   .doc-docx-paper { min-height: 0; padding: 34px 24px; font-size: 14px; }
 }
 .doc-md-preview pre {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 10px 12px;
+  background: color-mix(in srgb, currentColor 5%, var(--panel));
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 8px;
+  padding: 12px 14px;
   overflow-x: auto;
+  line-height: 1.55;
 }
 .doc-md-preview code {
-  font-size: 0.95em;
+  font-size: 0.92em;
 }
-.doc-md-preview p { margin: 0.6em 0; }
-.doc-md-preview h1, .doc-md-preview h2, .doc-md-preview h3 {
-  margin: 0.8em 0 0.4em;
-  color: var(--hl-string);
+.doc-md-preview :not(pre) > code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.doc-md-preview p { margin: 0 0 0.9em; }
+.doc-md-preview p:last-child { margin-bottom: 0; }
+.doc-md-preview h1, .doc-md-preview h2, .doc-md-preview h3,
+.doc-md-preview h4, .doc-md-preview h5, .doc-md-preview h6 {
+  color: currentColor;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+  line-height: 1.3;
+}
+.doc-md-preview h1 { font-size: 1.75em; margin: 0.2em 0 0.7em; }
+.doc-md-preview h2 {
+  font-size: 1.3em;
+  margin: 1.4em 0 0.55em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+}
+.doc-md-preview h3 { font-size: 1.08em; margin: 1.15em 0 0.4em; }
+.doc-md-preview h4 { font-size: 0.96em; margin: 1em 0 0.35em; }
+.doc-md-preview h5, .doc-md-preview h6 {
+  font-size: 0.9em;
+  margin: 0.9em 0 0.3em;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.78;
 }
 .doc-md-preview ul, .doc-md-preview ol {
-  margin-left: 20px;
-  margin-bottom: 0.6em;
+  margin: 0.2em 0 0.9em;
+  padding-left: 1.45em;
 }
+.doc-md-preview li { margin: 0.3em 0; }
+.doc-md-preview li > p { margin: 0.25em 0; }
 .doc-md-preview blockquote {
-  border-left: 3px solid var(--border);
-  padding-left: 12px;
-  margin: 0.6em 0;
-  opacity: 0.8;
+  border-left: 3px solid color-mix(in srgb, currentColor 25%, transparent);
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  border-radius: 0 6px 6px 0;
+  padding: 0.55em 0.9em;
+  margin: 0.9em 0;
+  opacity: 0.92;
+}
+.doc-md-preview blockquote p:last-child { margin-bottom: 0; }
+.doc-md-preview a {
+  color: var(--accent, var(--red));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.doc-md-preview img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+.doc-md-preview hr {
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  margin: 1.4em 0;
+}
+.doc-md-preview .md-table-wrap {
+  margin: 1em auto;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 8px;
+}
+.doc-md-preview table.md-table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: 0.92em;
+  line-height: 1.55;
+}
+.doc-md-preview .md-table thead th {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: color-mix(in srgb, currentColor 82%, transparent);
+  font-size: 0.8em;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: left;
+  white-space: nowrap;
+  padding: 8px 11px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+.doc-md-preview .md-table td {
+  padding: 8px 11px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+.doc-md-preview .md-table tbody tr:last-child td { border-bottom: 0; }
+.doc-md-preview .md-table tbody tr:nth-child(even) {
+  background: color-mix(in srgb, currentColor 3%, transparent);
+}
+.doc-md-preview .md-table tbody tr:hover {
+  background: color-mix(in srgb, var(--accent, var(--red)) 7%, transparent);
 }
 
 /* ---- Active state for doc action icon buttons ---- */

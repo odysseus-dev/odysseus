@@ -12,10 +12,10 @@
 
 import spinnerModule from '../spinner.js';
 import { emailApiUrl } from '../emailShared.js';
-import { showToast } from '../ui.js?v=20260916largetoolscroll1';
-import { state } from './state.js';
-import { _esc } from './utils.js';
-import { _wireEmailInlineImages } from './bodyRender.js';
+import { showToast } from '../ui.js?v=20261121spacefix1';
+import { state } from './state.js?v=20261205bubbleactions2';
+import { _esc } from './utils.js?v=20261205bubbleactions2';
+import { _wireEmailInlineImages } from './bodyRender.js?v=20261205bubbleactions2';
 import {
   _loadAccounts,
   _loadEmails,
@@ -28,8 +28,8 @@ import {
   _renderAccountsStrip,
   _renderGrid,
   _resetEmailListForFreshLoad,
-} from './index.js';
-import { _openUnsubscribeReviewModal } from './unsubscribe.js';
+} from './index.js?v=20261205bubbleactions2';
+import { _openUnsubscribeReviewModal } from './unsubscribe.js?v=20261205bubbleactions2';
 
 const API_BASE = window.location.origin;
 
@@ -56,7 +56,7 @@ export async function _disableInlineImages(accountId = state._libAccountId) {
   state._libViewInlineImages = false;
   _writeEmailInlineImagesPreference(false, accountId);
   document.querySelectorAll('#email-settings-view-inline-images').forEach(toggle => {
-    toggle.checked = true;
+    toggle.checked = false;
     toggle.dispatchEvent(new Event('change', { bubbles: true }));
   });
   try {
@@ -358,26 +358,32 @@ export function _emailCleanupSettingsHtml() {
     ? ` <span class="email-settings-account-scope">(${_esc(accountAddress)})</span>`
     : '';
   return `
-    <div class="admin-card email-settings-section email-settings-cleanup-section">
-      <div class="email-settings-section-head">
-        <div>
-          <span class="email-settings-section-title"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg><span>Newsletter Unsubscribe${accountScope}</span></span>
-          <div class="email-settings-section-desc">Find newsletter and ad emails with unsubscribe options.</div>
+    <div class="admin-card email-settings-section email-settings-cleanup-section email-cleanup-integration">
+      <div class="email-cleanup-hero">
+        <span class="intg-logo email-cleanup-logo" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5"/><path d="M14 11v5"/></svg></span>
+        <div class="email-cleanup-heading">
+          <div class="intg-name">Cleanup &amp; Admin${accountScope}</div>
+          <div class="intg-cat">Automation</div>
         </div>
-      </div>
-      <div id="email-settings-cleanup-body" class="email-settings-section-body">
-        <div class="email-settings-clean-actions">
-          <span class="email-unsub-status email-settings-clean-status" style="font-size:12px;color:color-mix(in srgb,var(--fg) 68%,transparent);"></span>
+        <div class="email-cleanup-actions">
+          <label class="email-cleanup-type">
+            <span>Clean up</span>
+            <select id="email-cleanup-type" aria-label="Cleanup type">
+              <option value="newsletters">Newsletters</option>
+              <option value="spam">Spam</option>
+            </select>
+          </label>
           <button type="button" class="memory-toolbar-btn email-settings-clean-btn">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="vertical-align:-1px;margin-right:2px;color:var(--accent,var(--red));"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg>
-            <span>Clean</span>
-          </button>
-          <button type="button" class="memory-toolbar-btn email-settings-save">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>
-            Save
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="vertical-align:1px;margin-right:2px;color:var(--accent,var(--red));position:relative;top:2px;"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg>
+            <span>Scan</span>
           </button>
         </div>
       </div>
+      <div class="email-cleanup-desc" id="email-cleanup-desc">
+        Scan for newsletters, let the agent unsubscribe, then delete anything left over.
+        Guardrails: receipts, bills, travel, calendar, security alerts, personal mail, and anything needing action are never touched.
+      </div>
+      <div id="email-settings-cleanup-body" class="email-settings-section-body"></div>
     </div>
   `;
 }
@@ -406,16 +412,16 @@ export function _emailDisplaySettingsHtml(cfg = {}) {
       <div class="email-settings-section-head">
         <div>
           <div class="email-settings-display-title-row">
-            <div class="email-settings-section-title"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg><span>Hide Inline Images</span></div>
+            <div class="email-settings-section-title"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg><span>Show Inline Images</span></div>
             <span class="email-settings-enabled-control">
               <span class="email-settings-enabled-state email-settings-inline-images-enabled-state"></span>
               <label class="email-settings-toggle admin-switch">
-                <input type="checkbox" id="email-settings-view-inline-images" ${cfg.viewInlineImages === false ? 'checked' : ''}>
+                <input type="checkbox" id="email-settings-view-inline-images" ${cfg.viewInlineImages !== false ? 'checked' : ''}>
                 <span class="admin-slider"></span>
               </label>
             </span>
           </div>
-          <div class="email-settings-section-desc email-settings-support-copy">Keep images embedded in email bodies hidden until you load them.</div>
+          <div class="email-settings-section-desc email-settings-support-copy">Load remote images automatically when you open a message.</div>
         </div>
       </div>
       <div class="email-settings-inline-images-spacer" aria-hidden="true"></div>
@@ -436,14 +442,14 @@ export function _emailSettingsAccountSelectHtml() {
     const name = String(a.name || '').trim();
     if (name) nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
   });
-  const opts = accounts.map(a => {
+  const chips = accounts.map(a => {
     const name = String(a.name || '').trim();
     const address = String(a.from_address || a.imap_user || '').trim();
     const label = name && nameCounts.get(name) > 1 && address
       ? `${name} · ${address}`
       : (name || address || 'account');
-    const suffix = a.is_default ? ' · (default)' : '';
-    return `<option value="${_esc(a.id || '')}" ${state._libAccountId === a.id ? 'selected' : ''}>${_esc(label + suffix)}</option>`;
+    const active = state._libAccountId === a.id;
+    return `<button type="button" class="memory-toolbar-btn gallery-chip email-account-chip${active ? ' active' : ''}" data-acc-id="${_esc(a.id || '')}" title="${_esc(address || label)}" aria-pressed="${active ? 'true' : 'false'}"><span class="email-account-chip-label">${_esc(label)}</span></button>`;
   }).join('');
   const selected = accounts.find(a => a.id === state._libAccountId) || accounts[0];
   const active = !!selected?.is_default;
@@ -451,31 +457,19 @@ export function _emailSettingsAccountSelectHtml() {
     ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="8 12 11 15 16 9"/></svg>'
     : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/></svg>';
   const defaultTitle = active ? 'Default account' : 'Make this the default account';
-  return `<div class="email-settings-account-picker" style="margin-left:auto;display:inline-flex;align-items:center;gap:8px;">`
-    + `<span class="cookbook-srv-default email-settings-default${active ? ' active' : ''}" role="button" tabindex="0" aria-pressed="${active ? 'true' : 'false'}" data-email-default-id="${_esc(selected?.id || '')}" title="${defaultTitle}"><span class="cookbook-srv-default-icon" aria-hidden="true">${icon}</span><span class="cookbook-srv-default-label">default</span></span>`
-    + `<select id="email-settings-account-select" class="memory-toolbar-btn" title="Active email for all email settings" style="height:28px;max-width:240px;position:relative;top:-2px;">${opts}</select>`
+  return `<div class="email-settings-account-picker" style="margin-left:8px;display:inline-flex;align-items:center;gap:8px;">`
+    + `<span class="cookbook-srv-default email-settings-default${active ? ' active' : ''}" role="button" tabindex="0" aria-pressed="${active ? 'true' : 'false'}" data-email-default-id="${_esc(selected?.id || '')}" title="${defaultTitle}"><span class="cookbook-srv-default-icon" aria-hidden="true">${icon}</span><span class="cookbook-srv-default-label">${active ? 'Default' : 'Set as default'}</span></span>`
+    + `<div class="email-settings-account-chips" role="group" aria-label="Email account to edit">${chips}</div>`
     + `</div>`;
 }
 
 export function _syncEmailSettingsAccountPicker(page) {
-  const select = page?.querySelector('#email-settings-account-select');
   const selected = (state._libAccounts || []).find(a => a && a.id === state._libAccountId);
-  if (select && selected) {
-    [...select.options]
-      .sort((a, b) => {
-        const aAccount = (state._libAccounts || []).find(account => account && account.id === a.value);
-        const bAccount = (state._libAccounts || []).find(account => account && account.id === b.value);
-        return Number(!!bAccount?.is_default) - Number(!!aAccount?.is_default);
-      })
-      .forEach(option => select.appendChild(option));
-    select.value = selected.id;
-    [...select.options].forEach(option => {
-      const account = (state._libAccounts || []).find(a => a && a.id === option.value);
-      if (!account) return;
-      const label = account.name || account.from_address || account.imap_user || 'account';
-      option.textContent = label + (account.is_default ? ' · (default)' : '');
-    });
-  }
+  page?.querySelectorAll('.email-settings-account-chips .email-account-chip[data-acc-id]').forEach(chip => {
+    const active = String(chip.dataset.accId || '') === String(state._libAccountId || '');
+    chip.classList.toggle('active', active);
+    chip.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
   const toggle = page?.querySelector('.email-settings-default');
   if (!toggle || !selected) return;
   const active = !!selected.is_default;
@@ -483,6 +477,8 @@ export function _syncEmailSettingsAccountPicker(page) {
   toggle.setAttribute('aria-pressed', active ? 'true' : 'false');
   toggle.dataset.emailDefaultId = selected.id || '';
   toggle.title = active ? 'Default account' : 'Make this the default account';
+  const toggleLabel = toggle.querySelector('.cookbook-srv-default-label');
+  if (toggleLabel) toggleLabel.textContent = active ? 'Default' : 'Set as default';
   toggle.querySelector('.cookbook-srv-default-icon').innerHTML = active
     ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="8 12 11 15 16 9"/></svg>'
     : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/></svg>';
@@ -518,6 +514,131 @@ export function _emailWritingStyleHtml(style) {
   `;
 }
 
+const _LIB_EMAIL_GALLERY_META = [
+  { key: 'writing', title: 'Writing Style', category: 'Writing', summary: 'Set the style Odysseus uses when drafting replies.' },
+  { key: 'tags', title: 'Email Tags', category: 'Appearance', summary: 'Choose which labels appear on email cards.' },
+  { key: 'inline-images', title: 'Inline Images', category: 'Appearance', summary: 'Load remote images automatically when you open a message.' },
+  { key: 'unsubscribe', title: 'Cleanup & Admin', category: 'Cleanup', summary: 'Unsubscribe newsletters and automate monthly/admin cleanup.' },
+  { key: 'auto-reply', title: 'Auto Reply', category: 'Automation', summary: 'Set holiday or away replies for incoming mail.' },
+];
+
+function _libEmailGalleryIcon(kind) {
+  const paths = {
+    writing: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    tags: '<path d="M20.59 13.41 11 3.83A2 2 0 0 0 9.59 3H4a1 1 0 0 0-1 1v5.59A2 2 0 0 0 3.59 11l9.59 9.59a2 2 0 0 0 2.82 0l4.59-4.59a2 2 0 0 0 0-2.82Z"/><path d="M7 7h.01"/>',
+    'inline-images': '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>',
+    unsubscribe: '<circle cx="12" cy="12" r="10"/><path d="m4.93 4.93 14.14 14.14"/>',
+    'auto-reply': '<polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>',
+  };
+  return `<svg viewBox="0 0 40 40" width="40" height="40" aria-hidden="true"><rect width="40" height="40" rx="10" fill="var(--accent, var(--red))" opacity=".14"/><g transform="translate(8 8)" fill="none" stroke="var(--accent, var(--red))" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${paths[kind] || paths.writing}</g></svg>`;
+}
+
+function _libEmailGalleryTargets(page) {
+  const body = page.querySelector('.email-settings-body');
+  if (!body) return {};
+  return {
+    writing: body.querySelector('.email-settings-style-section'),
+    tags: body.querySelector('.email-settings-display-section'),
+    'inline-images': body.querySelector('.email-settings-inline-images-section'),
+    unsubscribe: body.querySelector('.email-settings-cleanup-section'),
+    'auto-reply': body.querySelector('.email-settings-auto-reply-section'),
+  };
+}
+
+function _libEmailGalleryStatus(page, key) {
+  const checked = selector => !!page.querySelector(selector)?.checked;
+  if (key === 'writing') {
+    const text = (page.querySelector('#email-writing-style-text')?.value || '').trim();
+    return text ? { text: 'Custom', tone: 'ok' } : { text: 'Default', tone: 'muted' };
+  }
+  if (key === 'tags') return checked('#email-settings-show-tags')
+    ? { text: 'On', tone: 'ok' } : { text: 'Off', tone: 'muted' };
+  if (key === 'inline-images') return checked('#email-settings-view-inline-images')
+    ? { text: 'Visible', tone: 'ok' } : { text: 'Hidden', tone: 'muted' };
+  if (key === 'auto-reply') return checked('#email-auto-reply-enabled')
+    ? { text: 'Active', tone: 'ok' } : { text: 'Off', tone: 'muted' };
+  return { text: 'Open', tone: 'muted' };
+}
+
+function _applyEmailLibrarySettingsGallery(page) {
+  const home = page.querySelector('.email-library-settings-home');
+  if (!home) return;
+  const targets = _libEmailGalleryTargets(page);
+  Object.values(targets).forEach(target => {
+    if (!target) return;
+    target.classList.add('email-settings-role');
+  });
+  const gallery = home.querySelector('#email-library-settings-gallery');
+  if (gallery) {
+    gallery.innerHTML = _LIB_EMAIL_GALLERY_META.filter(meta => targets[meta.key]).map(meta => {
+      const status = _libEmailGalleryStatus(page, meta.key);
+      return `<article class="intg-card intg-tile email-settings-tile" role="button" tabindex="0" data-email-library-settings-key="${meta.key}" aria-label="Configure ${_esc(meta.title)}">
+        <div class="intg-tile-top"><span class="intg-logo">${_libEmailGalleryIcon(meta.key)}</span><div class="intg-tile-title"><div class="intg-name">${_esc(meta.title)}</div><div class="intg-cat">${_esc(meta.category)}</div></div></div>
+        <div class="intg-summary">${_esc(meta.summary)}</div>
+        <div class="intg-tile-foot"><span class="intg-status intg-status-${status.tone}"><span class="intg-status-dot"></span>${_esc(status.text)}</span><span class="intg-manage">Configure <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></span></div>
+      </article>`;
+    }).join('');
+  }
+  let selected = page.dataset.emailLibraryGallerySelected || '';
+  if (selected && !targets[selected]) {
+    delete page.dataset.emailLibraryGallerySelected;
+    selected = '';
+  }
+  const picker = page.querySelector('.email-settings-account-picker');
+  if (picker) picker.style.display = selected ? 'none' : '';
+  const headerBack = document.getElementById('email-settings-header-back');
+  if (headerBack) headerBack.style.display = selected ? 'inline-flex' : 'none';
+  if (selected) {
+    home.hidden = true;
+    Object.entries(targets).forEach(([key, target]) => {
+      if (target) target.hidden = key !== selected;
+    });
+  } else {
+    home.hidden = false;
+    Object.values(targets).forEach(target => {
+      if (target) target.hidden = true;
+    });
+  }
+}
+
+function _decorateEmailLibrarySettingsGallery(page) {
+  if (!page) return;
+  const body = page.querySelector('.email-settings-body');
+  if (!body) return;
+  let home = page.querySelector('.email-library-settings-home');
+  if (!home) {
+    home = document.createElement('div');
+    home.className = 'admin-card email-settings-home email-library-settings-home';
+    home.innerHTML = '<div class="email-library-settings-home-head"><h2>Email Preferences</h2><button class="email-settings-header-back email-settings-gallery-back" type="button" title="Back" aria-label="Back"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg><span>Back</span></button></div><div class="admin-toggle-sub" style="margin-bottom:2px">Choose a section to configure writing, display, cleanup, and replies.</div><div id="email-library-settings-gallery" class="intg-grid"></div>';
+    const first = body.querySelector('.email-settings-style-section, .email-settings-display-section, .email-settings-inline-images-section, .email-settings-cleanup-section, .email-settings-auto-reply-section');
+    body.insertBefore(home, first || body.firstChild);
+  }
+  if (page.dataset.emailLibraryGalleryBound !== '1') {
+    page.dataset.emailLibraryGalleryBound = '1';
+    home.querySelector('.email-settings-gallery-back')?.addEventListener('click', () => {
+      document.getElementById('email-settings-header-back')?.click();
+    });
+    page.addEventListener('click', ev => {
+      const tile = ev.target.closest('[data-email-library-settings-key]');
+      if (!tile) return;
+      ev.preventDefault();
+      const key = tile.dataset.emailLibrarySettingsKey || '';
+      page.dataset.emailLibraryGallerySelected = key;
+      _applyEmailLibrarySettingsGallery(page);
+      const target = _libEmailGalleryTargets(page)[key];
+      if (target) setTimeout(() => target.scrollIntoView({ block: 'nearest' }), 120);
+    });
+    page.addEventListener('keydown', ev => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      const tile = ev.target.closest('[data-email-library-settings-key]');
+      if (!tile) return;
+      ev.preventDefault();
+      tile.click();
+    });
+  }
+  _applyEmailLibrarySettingsGallery(page);
+}
+
 export async function _showEmailSettingsPage() {
   const modal = document.getElementById('email-lib-modal');
   const page = document.getElementById('email-lib-settings-page');
@@ -527,8 +648,9 @@ export async function _showEmailSettingsPage() {
   page.hidden = false;
   page.scrollTop = 0;
   page.querySelector('.email-settings-body')?.scrollTo(0, 0);
-  const headerBackBtn = document.getElementById('email-settings-header-back');
-  if (headerBackBtn) headerBackBtn.style.display = 'inline-flex';
+  const modalHeaderActions = modal.querySelector('.email-lib-header-actions');
+  const existingBackBtn = document.getElementById('email-settings-header-back');
+  if (modalHeaderActions && existingBackBtn) modalHeaderActions.appendChild(existingBackBtn);
   btn?.classList.add('active');
   btn?.setAttribute('aria-expanded', 'true');
   page.innerHTML = `
@@ -539,6 +661,10 @@ export async function _showEmailSettingsPage() {
       ${_emailSettingsLoadingHtml()}
     </div>
   `;
+  const headerBackBtn = document.getElementById('email-settings-header-back');
+  const pageHead = page.querySelector('.email-settings-page-head');
+  if (headerBackBtn && pageHead) pageHead.appendChild(headerBackBtn);
+  if (headerBackBtn) headerBackBtn.style.display = page.dataset.emailLibraryGallerySelected ? 'inline-flex' : 'none';
   let cfg;
   let writingStyle = '';
   try {
@@ -564,8 +690,10 @@ export async function _showEmailSettingsPage() {
   _syncEmailAutoReplyTitle(state._libAutoReplyActive);
   _renderAccountsStrip();
   _syncAutoReplyCalendarEvent(cfg).catch((err) => console.warn('Failed to reconcile auto-reply calendar event:', err));
-    page.querySelector('#email-settings-account-select')?.addEventListener('change', async (ev) => {
-      state._libAccountId = ev.currentTarget.value || null;
+    page.querySelectorAll('.email-settings-account-chips .email-account-chip[data-acc-id]').forEach(chip => chip.addEventListener('click', async (ev) => {
+      const nextId = ev.currentTarget.dataset.accId || null;
+      if (!nextId || nextId === state._libAccountId) return;
+      state._libAccountId = nextId;
       state._libAutoReplyDraftActive = null;
       _publishActiveAccount();
       _syncEmailSettingsAccountPicker(page);
@@ -588,10 +716,12 @@ export async function _showEmailSettingsPage() {
       _renderAccountsStrip();
       _syncAutoReplyCalendarEvent(nextCfg).catch((err) => console.warn('Failed to reconcile auto-reply calendar event:', err));
       _bindEmailSettingsPageControls(page);
+      delete page.dataset.emailLibraryGallerySelected;
+      _decorateEmailLibrarySettingsGallery(page);
     } catch (_) {
       if (body) body.innerHTML = `<div class="email-settings-error">Could not load settings.</div>`;
       }
-    });
+    }));
   page.querySelector('.email-settings-default')?.addEventListener('click', async (ev) => {
     ev.stopPropagation();
     const acctId = ev.currentTarget.dataset.emailDefaultId;
@@ -615,13 +745,30 @@ export async function _showEmailSettingsPage() {
     ev.currentTarget.click();
   });
   _bindEmailSettingsPageControls(page);
+  _decorateEmailLibrarySettingsGallery(page);
 }
 
 export function _bindEmailSettingsPageControls(page) {
+  const cleanupType = page.querySelector('#email-cleanup-type');
+  const cleanupDesc = page.querySelector('#email-cleanup-desc');
+  const syncCleanupType = () => {
+    const spam = cleanupType?.value === 'spam';
+    if (cleanupDesc) {
+      cleanupDesc.textContent = spam
+        ? 'Scan Spam, review the senders, and delete what you do not want. Spam is deleted directly; there is no unsubscribe step.'
+        : 'Scan for newsletters, let the agent unsubscribe, then delete anything left over. Guardrails: receipts, bills, travel, calendar, security alerts, personal mail, and anything needing action are never touched.';
+    }
+  };
+  cleanupType?.addEventListener('change', () => {
+    syncCleanupType();
+    page.querySelector('.email-unsubscribe-inline-panel')?.remove();
+  });
+  syncCleanupType();
   page.querySelector('.email-settings-clean-btn')?.addEventListener('click', (ev) => {
     // Clean is an explicit fresh scan action; do not reopen stale cached
     // candidates when the user asks to clean again.
-    _openUnsubscribeReviewModal(ev.currentTarget, { forceRescan: true });
+    const category = cleanupType?.value === 'spam' ? 'spam' : 'newsletters';
+    _openUnsubscribeReviewModal(ev.currentTarget, { forceRescan: true, category });
   });
   const showTagsToggle = page.querySelector('#email-settings-show-tags');
   const syncDisplayTagsState = () => {
@@ -645,14 +792,13 @@ export function _bindEmailSettingsPageControls(page) {
   const syncInlineImagesState = () => {
     const section = page.querySelector('.email-settings-inline-images-section');
     const stateLabel = page.querySelector('.email-settings-inline-images-enabled-state');
-    const hidden = !!inlineImagesToggle?.checked;
-    section?.classList.toggle('is-disabled', !hidden);
-    section?.classList.toggle('is-enabled', hidden);
-    if (stateLabel) stateLabel.textContent = hidden ? 'Hide' : 'Show';
+    const enabled = !!inlineImagesToggle?.checked;
+    section?.classList.toggle('is-disabled', !enabled);
+    section?.classList.toggle('is-enabled', enabled);
+    if (stateLabel) stateLabel.textContent = enabled ? 'Show' : 'Hide';
   };
   inlineImagesToggle?.addEventListener('change', async (ev) => {
-    const hidden = !!ev.target.checked;
-    const enabled = !hidden;
+    const enabled = !!ev.target.checked;
     const previous = state._libViewInlineImages;
     state._libViewInlineImages = enabled;
     _writeEmailInlineImagesPreference(enabled);
@@ -671,7 +817,7 @@ export function _bindEmailSettingsPageControls(page) {
     } catch (err) {
       state._libViewInlineImages = previous;
       _writeEmailInlineImagesPreference(previous);
-      ev.target.checked = previous === false;
+      ev.target.checked = previous !== false;
       syncInlineImagesState();
       showToast?.('Failed to save inline image setting');
       console.error('Failed to save inline image setting:', err);
@@ -680,6 +826,7 @@ export function _bindEmailSettingsPageControls(page) {
   syncInlineImagesState();
   page.querySelector('[data-open-email-tasks]')?.addEventListener('click', _openTasksForEmailTags);
   const autoReplyStart = page.querySelector('#email-auto-reply-start');
+  const autoReplyEnd = page.querySelector('#email-auto-reply-end');
   const seedAutoReplyStartDate = () => {
     if (autoReplyStart && !autoReplyStart.value) autoReplyStart.value = _todayDateInputValue();
   };
@@ -695,7 +842,28 @@ export function _bindEmailSettingsPageControls(page) {
     const enabled = !!enabledToggle?.checked;
     section?.classList.toggle('is-disabled', !enabled);
     section?.classList.toggle('is-enabled', enabled);
-    if (stateLabel) stateLabel.textContent = enabled ? 'Enabled' : 'Disabled';
+    if (stateLabel) {
+      if (!enabled) {
+        stateLabel.textContent = 'Disabled';
+      } else {
+        const cfg = {
+          email_auto_reply: true,
+          email_auto_reply_start: autoReplyStart?.value || '',
+          email_auto_reply_end: autoReplyEnd?.value || '',
+          email_auto_reply_scope: 'account',
+          email_auto_reply_account_id: state._libAccountId || '',
+        };
+        const active = _isAutoReplyActiveForCurrentAccount(cfg);
+        const today = _todayDateInputValue();
+        const end = autoReplyEnd?.value || '';
+        stateLabel.textContent = active ? 'Active' : (end && end < today ? 'Expired' : 'Scheduled');
+        stateLabel.title = active
+          ? 'Auto Reply is sending within the configured dates.'
+          : (end && end < today
+            ? 'Auto Reply is on, but the end date has passed. Turn it off and on, or update the dates.'
+            : 'Auto Reply is on and will start on the configured start date.');
+      }
+    }
   };
   const saveAutoReplySettings = async ({ quiet = false } = {}) => {
     const saveBtn = page.querySelector('.email-settings-save');
@@ -765,6 +933,15 @@ export function _bindEmailSettingsPageControls(page) {
     }
   };
   enabledToggle?.addEventListener('change', () => {
+    if (enabledToggle.checked) {
+      const today = _todayDateInputValue();
+      const end = autoReplyEnd?.value || '';
+      if (!end || end < today) {
+        if (autoReplyStart) autoReplyStart.value = today;
+        if (autoReplyEnd) autoReplyEnd.value = _addLocalCalendarDays(today, 30);
+        showToast?.('Auto Reply dates set for the next 30 days');
+      }
+    }
     syncEnabledState();
     // Invalidate any config read that started before this toggle. Its stale
     // result must not overwrite the title we are about to render.
@@ -829,17 +1006,20 @@ export function _bindEmailSettingsPageControls(page) {
     const styleEl = page.querySelector('#email-writing-style-text');
     extractBtn.disabled = true;
     if (saveBtn) saveBtn.disabled = true;
+    const origExtractHtml = extractBtn.innerHTML;
     let wp = null;
+    try {
+      wp = spinnerModule.createWhirlpool(12);
+      wp.element.style.cssText = 'display:inline-block;vertical-align:-2px;margin-right:5px;';
+      extractBtn.innerHTML = '';
+      extractBtn.appendChild(wp.element);
+      extractBtn.appendChild(document.createTextNode('Extracting…'));
+    } catch (_) {
+      extractBtn.textContent = 'Extracting…';
+    }
     if (status) {
-      status.innerHTML = '';
-      try {
-        wp = spinnerModule.createWhirlpool(14);
-        wp.element.style.cssText = 'display:inline-block;vertical-align:-3px;margin-right:6px;';
-        status.appendChild(wp.element);
-        status.appendChild(document.createTextNode('Analyzing sent emails…'));
-      } catch (_) {
-        status.textContent = 'Analyzing sent emails…';
-      }
+      status.classList.remove('is-success', 'is-error');
+      status.textContent = 'Analyzing sent emails…';
     }
     try {
       const res = await fetch(emailApiUrl('/api/email/extract-style', {
@@ -861,10 +1041,22 @@ export function _bindEmailSettingsPageControls(page) {
       showToast?.('Failed to extract email writing style');
     } finally {
       if (wp && wp.destroy) { try { wp.destroy(); } catch (_) {} }
+      extractBtn.innerHTML = origExtractHtml;
       extractBtn.disabled = false;
       if (saveBtn) saveBtn.disabled = false;
     }
   });
+}
+
+export function _handleEmailSettingsHeaderBack() {
+  const page = document.getElementById('email-lib-settings-page');
+  if (page?.dataset?.emailLibraryGallerySelected) {
+    delete page.dataset.emailLibraryGallerySelected;
+    _applyEmailLibrarySettingsGallery(page);
+    page.querySelector('.email-library-settings-home')?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  _hideEmailSettingsPage();
 }
 
 export function _hideEmailSettingsPage() {

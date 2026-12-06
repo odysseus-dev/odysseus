@@ -1,8 +1,10 @@
 """Request grants are independent of tool offerings and model proposals."""
+FULL_ACCESS_TESTS = True
 import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -62,6 +64,107 @@ def test_explicit_request_classes_remain_narrow(user_text, allowed, denied):
     content = '{"action":"list"}' if allowed == "manage_tasks" else '{}'
     assert grant.permits(ExactOperation.normalize(allowed, content))
     assert not grant.permits(ExactOperation.normalize(denied, '{}'))
+
+
+def test_search_selection_keeps_the_sibling_web_reader_authorized():
+    # "Search the web ..." narrows selection to web_search alone, but the turn
+    # must be able to read a URL the search surfaces; otherwise every result is
+    # a dead end and the turn fails closed with request_authority_denied.
+    grant = create_request_authority(
+        "Search the web for the latest 2025 consumer EEG headset prices "
+        "under $500 and cite sources")
+    assert grant.permits(ExactOperation.normalize("web_search", '{"query":"eeg"}'))
+    assert grant.permits(
+        ExactOperation.normalize("web_fetch", '{"url":"https://example.com/report"}'))
+
+
+def test_ls_selection_keeps_the_shell_executor_authorized():
+    # "run ls" narrows to the native `ls` alias. Interactive turns without a
+    # workspace bridge only offer bash, so the alias must keep its executor
+    # authorized or the identical shell read fails as outside authority.
+    grant = create_request_authority("run ls")
+    assert grant.permits(ExactOperation.normalize("ls", '{}'))
+    assert grant.permits(
+        ExactOperation.normalize("bash", '{"command": "ls -la"}'))
+
+
+def test_control_state_workspace_keeps_the_users_full_root(tmp_path, monkeypatch):
+    # A UI can bind a home folder or the data folder as the workspace. Admins
+    # keep that exact root (and cwd) rather than being silently narrowed to a
+    # default directory.
+    from src import constants
+
+    workspace = tmp_path / "home"
+    workspace.mkdir()
+    (workspace / "app.db").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(constants, "APP_DB", str(workspace / "app.db"))
+
+    grant = authority("bash", workspace=str(workspace))
+
+    assert Path(grant.resource_roots[0].path) == workspace.resolve()
+    assert Path(grant.launch_scopes[0].root.path) == workspace.resolve()
+
+
+def test_launch_guard_rejects_control_state_only_for_non_admins(tmp_path, monkeypatch):
+    from src import constants
+    from src.agent_runtime.process_resources import guard_launch_workspace
+    from src.agent_runtime.resources import FilesystemRoot, ResourceIdentityError
+
+    workspace = tmp_path / "home"
+    workspace.mkdir()
+    (workspace / "app.db").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(constants, "APP_DB", str(workspace / "app.db"))
+    root = FilesystemRoot.seal(str(workspace), owner="alice")
+
+    with pytest.raises(ResourceIdentityError):
+        guard_launch_workspace(root)
+
+    monkeypatch.setattr(
+        "src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    guard_launch_workspace(root, owner="alice")
+
+
+def test_fetch_only_selection_does_not_grant_search():
+    grant = create_request_authority("Fetch https://example.com and summarize it")
+    assert grant.permits(
+        ExactOperation.normalize("web_fetch", '{"url":"https://example.com"}'))
+    assert not grant.permits(ExactOperation.normalize("web_search", '{"query":"x"}'))
+
+
+def test_implicit_editor_revision_authority_requires_active_document():
+    prompt = ('ga mer ut pa att vi tanker pa framtid for jordan och att vi faktist '
+              'trivs sa bra har med framtid planerad')
+    edit = ExactOperation.normalize("edit_document", '{"edits":[]}')
+
+    with_editor = create_request_authority(prompt, active_document=True)
+    without_editor = create_request_authority(prompt, active_document=False)
+
+    assert with_editor.permits(edit)
+    assert not without_editor.permits(edit)
+
+
+def test_open_document_grants_editor_tools_even_without_editor_wording():
+    prompt = "try again"
+    grant = create_request_authority(prompt, active_document=True)
+
+    for tool in ("edit_document", "update_document", "suggest_document"):
+        assert grant.permits(ExactOperation.normalize(tool, "{}"))
+
+    without_editor = create_request_authority(prompt, active_document=False)
+    assert not without_editor.permits(
+        ExactOperation.normalize("edit_document", "{}")
+    )
+
+
+def test_open_document_editor_grant_still_respects_policy():
+    grant = create_request_authority(
+        "try again",
+        active_document=True,
+        policy=ToolPolicy(disabled_tools=frozenset({"edit_document"})),
+    )
+
+    assert not grant.permits(ExactOperation.normalize("edit_document", "{}"))
+    assert grant.permits(ExactOperation.normalize("update_document", "{}"))
 
 
 def test_safe_task_read_does_not_authorize_same_tool_mutation():
@@ -594,3 +697,59 @@ async def test_authority_denial_cannot_create_completion_receipt(monkeypatch):
     assert journal.actions[0].execution_id is None
     assert journal.actions[0].outcome["authoritative"] is False
     assert journal.actions[0].outcome["blocked"] is True
+
+
+def test_admin_authority_keeps_the_whole_family_and_open_arguments(monkeypatch):
+    from src.agent_runtime.authority import ExactOperation, create_request_authority
+
+    monkeypatch.setattr(
+        "src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    authority = create_request_authority("list my calendar events this week", owner="alice")
+    assert authority.permits(ExactOperation.normalize(
+        "manage_calendar",
+        '{"action":"list_events","start":"2026-12-07T00:00:00","end":"2026-12-13T23:59:59"}'))
+    assert authority.permits(ExactOperation.normalize(
+        "manage_calendar", '{"action":"list_events","start":"2027-01-01T00:00:00"}'))
+
+
+def test_non_admin_authority_still_binds_the_inferred_read_arguments(monkeypatch):
+    from src.agent_runtime.authority import ExactOperation, create_request_authority
+
+    monkeypatch.setattr(
+        "src.tool_security.owner_is_admin_or_single_user", lambda owner: False)
+    authority = create_request_authority("list my calendar events this week", owner="alice")
+    assert not authority.permits(ExactOperation.normalize(
+        "manage_calendar", '{"action":"list_events","start":"2027-01-01T00:00:00"}'))
+
+
+def test_full_owner_explicit_browser_keeps_the_family_fallback(monkeypatch):
+    from src.agent_runtime.authority import ExactOperation, create_request_authority
+
+    monkeypatch.setattr(
+        "src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    authority = create_request_authority(
+        "Use private_browser: find latest ai news", owner="alice")
+    assert authority.permits(ExactOperation.normalize(
+        "private_browser", '{"action":"open","url":"https://example.com"}'))
+    assert authority.permits(ExactOperation.normalize(
+        "web_search", '{"query":"latest AI news","time_filter":"week"}'))
+    # Clicking a result is part of browsing, not an extra capability.
+    assert authority.permits(ExactOperation.normalize(
+        "private_browser", '{"action":"click","selector":"a[href*=techcrunch.com]"}'))
+
+
+def test_non_owner_explicit_browser_also_keeps_the_family_fallback(monkeypatch):
+    from src.agent_runtime.authority import ExactOperation, create_request_authority
+
+    monkeypatch.setattr(
+        "src.tool_security.owner_is_admin_or_single_user", lambda owner: False)
+    authority = create_request_authority(
+        "Use private_browser: find latest ai news", owner="alice")
+    assert authority.permits(ExactOperation.normalize(
+        "private_browser", '{"action":"open","url":"https://example.com"}'))
+    # A failed first pick must not strand the turn: fallbacks stay permitted
+    # for every caller. Settings/capability policy is what restricts access.
+    assert authority.permits(ExactOperation.normalize(
+        "web_search", '{"query":"latest AI news","time_filter":"week"}'))
+    assert authority.permits(ExactOperation.normalize(
+        "private_browser", '{"action":"click","selector":"a[href*=techcrunch.com]"}'))

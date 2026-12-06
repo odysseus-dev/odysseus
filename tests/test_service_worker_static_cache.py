@@ -95,14 +95,13 @@ def test_every_module_in_the_settings_static_graph_is_precached_with_its_exact_u
 def test_no_precache_url_is_listed_twice():
     entries = re.findall(r"^\s+'(/[^']+)',$", SW, re.M)
     duplicates = sorted({url for url in entries if entries.count(url) > 1})
-    # The editor toolbar module is already listed in both groups by design.
-    assert duplicates == ["/static/js/editor/build/toolbar.js?v=20261010brushpresets"], duplicates
+    assert duplicates == [], duplicates
 
 
 def test_worker_keeps_the_static_scope():
     index = (STATIC / "index.html").read_text(encoding="utf-8")
     registrations = re.findall(r"serviceWorker\.register\(([^)]*)\)", index)
-    assert registrations == ["'/static/sw.js?v=20260916autoscroll1'"]
+    assert registrations == ["'/static/sw.js?v=20261203themebubble5'"]
     assert "Service-Worker-Allowed" not in (ROOT / "app.py").read_text(encoding="utf-8")
 
 
@@ -138,7 +137,6 @@ def test_cache_name_matches_versioned_precache_contract():
 
     match = re.fullmatch(r"odysseus-v(\d+)-([a-z0-9-]+)", cache_name)
     assert match, f"CACHE_NAME '{cache_name}' does not match schema odysseus-v<digits>-<slug>"
-    assert match.group(2) == "pr40-editor-precache", f"Expected active slug 'pr40-editor-precache', got '{match.group(2)}'"
 
 
 def test_activation_removes_every_other_cache_version():

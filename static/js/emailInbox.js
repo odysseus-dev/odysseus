@@ -5,7 +5,7 @@
 
 import spinnerModule from './spinner.js';
 import sessionModule from './sessions.js';
-import { initEmailLibrary, openEmailLibrary, closeEmailLibrary, isOpen as isLibOpen, prewarmEmailLibrary, prewarmUnreadEmails } from './emailLibrary.js?v=20260915trashmove2';
+import { initEmailLibrary, openEmailLibrary, closeEmailLibrary, isOpen as isLibOpen, prewarmEmailLibrary, prewarmUnreadEmails } from './emailLibrary.js?v=20261205bubbleactions2';
 import * as Modals from './modalManager.js';
 import { applyEdgeDock } from './modalSnap.js';
 import { buildReplyAllCc, extractEmail } from './emailLibrary/replyRecipients.js';
@@ -210,6 +210,22 @@ export async function openReplyDraft(uid, folder = 'INBOX', mode = 'reply', pref
   }
 }
 
+function _forceEmailReplyDraftFrontOnMobile() {
+  if (window.innerWidth > 768) return;
+  const docPane = document.getElementById('doc-editor-pane');
+  if (!docPane) return;
+  // A click inside the email modal can raise it with an inline `!important`
+  // z-index after the reply draft mounts. Keep the draft above it and clear
+  // that stale raise; the CSS email-front rules take over again if the user
+  // explicitly reopens the email.
+  document.body.classList.remove('email-front', 'email-doc-split-active');
+  document.querySelectorAll('#email-lib-modal, .modal[id^="email-reader-"]').forEach(modal => {
+    modal.classList.remove('email-snap-left', 'modal-left-docked', 'modal-right-docked');
+    modal.style.removeProperty('z-index');
+  });
+  docPane.style.setProperty('z-index', '10050', 'important');
+}
+
 function _bringEmailReplyDraftToFrontOnMobile() {
   if (window.innerWidth > 768) return;
   document.body.classList.remove('email-front', 'email-doc-split-active');
@@ -219,12 +235,10 @@ function _bringEmailReplyDraftToFrontOnMobile() {
   // Keep the email sheet visible behind the reply document on mobile. The
   // document panel sits above it via the normal doc-view z-index rules, and
   // swiping the document down minimizes it to a chip to reveal the email.
-  document.querySelectorAll('#email-lib-modal, .modal[id^="email-reader-"]').forEach(modal => {
-    modal.classList.remove('email-snap-left', 'modal-left-docked', 'modal-right-docked');
-    modal.style.removeProperty('z-index');
-  });
-  const docPane = document.getElementById('doc-editor-pane');
-  if (docPane) docPane.style.setProperty('z-index', '10010', 'important');
+  _forceEmailReplyDraftFrontOnMobile();
+  // The modal's own click/raise handlers can run after the pane mounts.
+  requestAnimationFrame(_forceEmailReplyDraftFrontOnMobile);
+  setTimeout(_forceEmailReplyDraftFrontOnMobile, 120);
 }
 
 function _focusMobileReplyBody() {
@@ -688,9 +702,13 @@ function _createEmailItem(em) {
     unflagBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       try {
-        await fetch(`${API_BASE}/api/email/${em.uid}/unflag-spam`, {
+        const params = new URLSearchParams({ folder: em.folder || _currentFolder || 'INBOX' });
+        if (em.message_id) params.set('message_id', String(em.message_id));
+        const res = await fetch(`${API_BASE}/api/email/${em.uid}/unflag-spam?${params.toString()}${_acct()}`, {
           method: 'POST', credentials: 'same-origin',
         });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.ok !== true) throw new Error(data?.error || 'Failed to clear spam');
         em.is_spam_verdict = false;
         item.classList.remove('email-item-spam');
         const tag = item.querySelector('.email-tag-spam');
@@ -818,7 +836,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
     if (!isCurrentOpen()) return;
     if (data.error) {
       console.error('Failed to read email:', data.error);
-      import('./ui.js?v=20260916largetoolscroll1').then(m => m.showError && m.showError('Could not load email: ' + data.error)).catch(() => {});
+      import('./ui.js?v=20261121spacefix1').then(m => m.showError && m.showError('Could not load email: ' + data.error)).catch(() => {});
       return;
     }
     // The list row is already populated from the durable email index. Some
@@ -857,7 +875,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
       if (data.cached_ai_reply && !noteHint && !activeReplyAccount) {
         aiSuggestedBody = _cleanAiReplyText(data.cached_ai_reply);
       } else {
-      import('./ui.js?v=20260916largetoolscroll1').then(m => m.showToast && m.showToast('Writing AI reply', {
+      import('./ui.js?v=20261121spacefix1').then(m => m.showToast && m.showToast('Writing AI reply', {
         duration: 8000,
         leadingIcon: 'spinner',
         aiReplyProgress: true,
@@ -903,13 +921,13 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
               ? 'AI returned empty response.'
               : _rawMsg;
             console.error('AI reply generation failed:', _msg);
-            import('./ui.js?v=20260916largetoolscroll1').then(m => m.showError && m.showError('AI reply failed: ' + _msg)).catch(() => {});
+            import('./ui.js?v=20261121spacefix1').then(m => m.showError && m.showError('AI reply failed: ' + _msg)).catch(() => {});
             return;
           }
         } catch (e) {
           if (!isCurrentOpen()) return;
           console.error('AI reply generation failed:', e);
-          import('./ui.js?v=20260916largetoolscroll1').then(m => m.showError && m.showError('AI reply failed: ' + (e.message || e))).catch(() => {});
+          import('./ui.js?v=20261121spacefix1').then(m => m.showError && m.showError('AI reply failed: ' + (e.message || e))).catch(() => {});
           return;
         }
       }
@@ -1084,7 +1102,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
         if (!isCurrentOpen()) return;
         if (!activeSid) {
           console.error('reply: could not obtain a session_id');
-          import('./ui.js?v=20260916largetoolscroll1').then(m => m.showError && m.showError('Could not start a reply chat.')).catch(() => {});
+          import('./ui.js?v=20261121spacefix1').then(m => m.showError && m.showError('Could not start a reply chat.')).catch(() => {});
           return;
         }
 
@@ -1118,7 +1136,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
           // import pattern the rest of this file uses. (Previously this
           // referenced a bare `uiModule`, throwing a ReferenceError that
           // the outer catch swallowed → reply silently did nothing.)
-          import('./ui.js?v=20260916largetoolscroll1').then(m => m.showError && m.showError('Failed to create reply draft (' + docRes.status + ')')).catch(() => {});
+          import('./ui.js?v=20261121spacefix1').then(m => m.showError && m.showError('Failed to create reply draft (' + docRes.status + ')')).catch(() => {});
           return;
         }
         const doc = await docRes.json();
@@ -1153,7 +1171,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
     // look like "nothing happened". Dynamic import — uiModule isn't a
     // static import in this file.
     const msg = e && e.message ? e.message : String(e);
-    import('./ui.js?v=20260916largetoolscroll1').then(m => m.showError && m.showError('Reply failed: ' + msg)).catch(() => {});
+    import('./ui.js?v=20261121spacefix1').then(m => m.showError && m.showError('Reply failed: ' + msg)).catch(() => {});
   } finally {
     if (spinner) { spinner.destroy(); spinner.element.remove(); }
     if (itemEl) {
@@ -1300,7 +1318,7 @@ async function _createReplyReminder(em, dueDate) {
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error('Failed');
-    const { showToast } = await import('./ui.js?v=20260916largetoolscroll1');
+    const { showToast } = await import('./ui.js?v=20261121spacefix1');
     const fmt = dueDate.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     showToast(`Reminder set for ${fmt}`);
     // Request notification permission if needed
@@ -1308,53 +1326,81 @@ async function _createReplyReminder(em, dueDate) {
       try { Notification.requestPermission(); } catch {}
     }
   } catch (e) {
-    const { showError } = await import('./ui.js?v=20260916largetoolscroll1');
+    const { showError } = await import('./ui.js?v=20261121spacefix1');
     showError('Failed to create reminder');
   }
 }
 
+function _messageIdQuery(em) {
+  return em?.message_id ? `&message_id=${encodeURIComponent(em.message_id)}` : '';
+}
+
 async function _archiveEmail(em) {
   try {
-    await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
-    _emails = _emails.filter(e => e.uid !== em.uid);
+    const res = await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_messageIdQuery(em)}${_acct()}`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.success !== true) throw new Error(data?.error || 'Failed to archive email');
+    _emails = _emails.filter(e => String(e.uid) !== String(em.uid));
     _renderList();
   } catch (e) {
     console.error('Failed to archive:', e);
+    const { showError } = await import('./ui.js?v=20261121spacefix1');
+    showError?.(e?.message || 'Failed to archive email');
   }
 }
 
 async function _spamEmail(em) {
   try {
-    const res = await fetch(`${API_BASE}/api/email/move/${em.uid}?folder=${encodeURIComponent(_currentFolder)}&dest=${encodeURIComponent('Junk')}${_acct()}`, { method: 'POST' });
+    const res = await fetch(`${API_BASE}/api/email/move/${em.uid}?folder=${encodeURIComponent(_currentFolder)}&dest=${encodeURIComponent('Junk')}${_messageIdQuery(em)}${_acct()}`, { method: 'POST' });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) throw new Error(data.error || `HTTP ${res.status}`);
-    _emails = _emails.filter(e => e.uid !== em.uid);
+    const sender = String(em?.from_address || '').trim();
+    let blocked = false;
+    if (sender) {
+      try {
+        const blockRes = await fetch(`${API_BASE}/api/email/block-sender?sender=${encodeURIComponent(sender)}${_acct()}`, { method: 'POST' });
+        blocked = blockRes.ok;
+      } catch {}
+    }
+    const senderKey = sender.toLowerCase();
+    _emails = _emails.filter(e => {
+      if (String(e.uid) === String(em.uid)) return false;
+      if (blocked && senderKey && String(e.from_address || '').trim().toLowerCase() === senderKey) return false;
+      return true;
+    });
     _renderList();
-    const { showToast } = await import('./ui.js?v=20260916largetoolscroll1');
-    showToast('Moved to Spam');
+    const { showToast } = await import('./ui.js?v=20261121spacefix1');
+    showToast(blocked
+      ? `Moved to Spam — future emails from ${sender} will be hidden`
+      : 'Moved to Spam');
   } catch (e) {
     console.error('Failed to mark as spam:', e);
-    const { showError } = await import('./ui.js?v=20260916largetoolscroll1');
+    const { showError } = await import('./ui.js?v=20261121spacefix1');
     showError('Failed to move email to Spam');
   }
 }
 
 async function _deleteEmail(em) {
   const subject = em.subject || '(no subject)';
-  const { styledConfirm } = await import('./ui.js?v=20260916largetoolscroll1');
+  const { styledConfirm, showError } = await import('./ui.js?v=20261121spacefix1');
   const ok = await styledConfirm(`Delete "${subject}"?`, { confirmText: 'Delete', cancelText: 'Cancel', danger: true });
   if (!ok) return;
   const row = document.querySelector(`.email-item[data-uid="${CSS.escape(String(em.uid))}"]`);
   const busy = _showEmailDeleteOverlay(row);
   await busy?.ready;
   try {
-    await fetch(`${API_BASE}/api/email/delete/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'DELETE' });
+    const response = await fetch(`${API_BASE}/api/email/delete/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_messageIdQuery(em)}${_acct()}`, { method: 'DELETE' });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data?.success !== true) {
+      throw new Error(data?.error || 'Failed to delete email');
+    }
     busy?.remove?.();
-    _emails = _emails.filter(e => e.uid !== em.uid);
+    _emails = _emails.filter(e => String(e.uid) !== String(em.uid));
     _renderList();
   } catch (e) {
     busy?.remove?.();
     console.error('Failed to delete:', e);
+    showError?.(e?.message || 'Failed to delete email');
   }
 }
 
@@ -1385,6 +1431,8 @@ function _showEmailDeleteOverlay(target) {
 
 async function _toggleDone(em, itemEl) {
   const newState = !em.is_answered;
+  const previousAnswered = !!em.is_answered;
+  const previousRead = !!em.is_read;
   em.is_answered = newState;
   if (newState) em.is_read = true; // mark-done implies mark-read
   if (itemEl) {
@@ -1400,13 +1448,25 @@ async function _toggleDone(em, itemEl) {
   }
   try {
     if (newState) {
-      await fetch(`${API_BASE}/api/email/mark-answered/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
-      await fetch(`${API_BASE}/api/email/mark-read/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
+      const answerRes = await fetch(`${API_BASE}/api/email/mark-answered/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
+      const answerData = await answerRes.json().catch(() => ({}));
+      const readRes = await fetch(`${API_BASE}/api/email/mark-read/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
+      const readData = await readRes.json().catch(() => ({}));
+      if (!answerRes.ok || answerData?.success === false || !readRes.ok || readData?.success === false) {
+        throw new Error(answerData?.error || readData?.error || 'Failed to mark email done');
+      }
     } else {
-      await fetch(`${API_BASE}/api/email/clear-answered/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
+      const res = await fetch(`${API_BASE}/api/email/clear-answered/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) throw new Error(data?.error || 'Failed to reopen email');
     }
   } catch (e) {
     console.error('Failed to toggle done:', e);
+    em.is_answered = previousAnswered;
+    em.is_read = previousRead;
+    _renderList();
+    const { showError } = await import('./ui.js?v=20261121spacefix1');
+    showError?.(e?.message || 'Failed to update email');
   }
 }
 
@@ -1478,7 +1538,7 @@ async function _composeNew() {
     let sid = await _createEmailChat({ subject: 'New Email' });
     if (!sid) {
       console.error('compose: could not obtain a session_id');
-      import('./ui.js?v=20260916largetoolscroll1').then(m => m.showError && m.showError('Could not start a new email (no session).')).catch(() => {});
+      import('./ui.js?v=20261121spacefix1').then(m => m.showError && m.showError('Could not start a new email (no session).')).catch(() => {});
       return;
     }
     const createComposeDoc = (sessionId) => fetch(`${API_BASE}/api/document`, {
@@ -1499,7 +1559,7 @@ async function _composeNew() {
     }
     if (!res.ok) {
       console.error('compose POST failed', res.status, await res.text().catch(() => ''));
-      import('./ui.js?v=20260916largetoolscroll1').then(m => m.showError && m.showError('Failed to create new email (' + res.status + ')')).catch(() => {});
+      import('./ui.js?v=20261121spacefix1').then(m => m.showError && m.showError('Failed to create new email (' + res.status + ')')).catch(() => {});
       return;
     }
     const doc = await res.json();
@@ -1527,10 +1587,11 @@ function _esc(text) {
 function _senderColor(name) {
   if (!name) return 'hsl(220, 55%, 65%)';
   const key = name.toLowerCase();
-  let hash = 0;
+  let hash = 2166136261;
   for (let i = 0; i < key.length; i++) {
-    hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
   }
-  const hue = ((hash % 360) + 360) % 360;
+  const hue = (hash >>> 0) % 360;
   return `hsl(${hue}, 55%, 65%)`;
 }

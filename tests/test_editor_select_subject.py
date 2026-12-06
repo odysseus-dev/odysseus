@@ -3,12 +3,14 @@
 Static contract tests: the offline saliency engine, its wiring into the
 `selection.subject` control op, the Select-menu entry and the sw cache bump.
 """
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "static" / "js" / "editor" / "select-subject.js"
 CONTROL_COMMANDS = ROOT / "static" / "js" / "editor" / "control-commands.js"
 COMMANDS = ROOT / "static" / "js" / "editor" / "selection-commands.js"
+WAND_SELECTION = ROOT / "static" / "js" / "editor" / "wand-selection.js"
 TOPBAR = ROOT / "static" / "js" / "editor" / "build" / "topbar.js"
 WIRE = ROOT / "static" / "js" / "editor" / "wire-topbar-menus.js"
 
@@ -67,3 +69,18 @@ def test_select_menu_entry_and_wiring():
     assert '<button class="dropdown-item-compact" data-selection-action="subject"><span>Subject</span></button>' in topbar
     wire = WIRE.read_text()
     assert "else if (action === 'subject') { window.geEditorControl?.invoke?.('selection.subject', {}); handled = true; }" in wire
+
+def test_document_sized_selection_is_already_in_document_space():
+    src = WAND_SELECTION.read_text()
+    block = src[src.index("const documentSized = mask.width === state.imgWidth"):]
+    block = block[:block.index("state.wandMask = result;")]
+    # A document-sized mask (marquee, select-all) must not be shifted by the
+    # active layer's offset — doing so moves the selection and every copy/paste
+    # made from it. Only layer-space masks get converted.
+    assert "const incoming = documentSized\n    ? mask\n    : _selectionMaskToDocument(mask, 'layer', incomingOffset, state.imgWidth, state.imgHeight);" in block
+    assert "incomingOffset.x === 0" not in block
+
+
+def test_sw_cache_name_bumped():
+    sw = (ROOT / "static" / "sw.js").read_text()
+    assert re.search(r"CACHE_NAME = 'odysseus-v[^']+'", sw)

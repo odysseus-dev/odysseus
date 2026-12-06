@@ -815,7 +815,7 @@ def test_calendar_summary_is_readable_linked_and_expandable(monkeypatch) -> None
 def test_calendar_synthesis_is_linkified_from_tool_events() -> None:
     from src.agent_loop import _linkify_calendar_titles_from_tool_events
 
-    answer = "Sep 12\n- Dentist appointment, 1:00 PM\n- Date with Marzia @ Tokyo Tower, 9:30 PM"
+    answer = "Sep 12\n- Dentist appointment, 1:00 PM\n- Dinner with Alex, 9:30 PM"
     linked = _linkify_calendar_titles_from_tool_events(
         answer,
         [
@@ -824,14 +824,14 @@ def test_calendar_synthesis_is_linkified_from_tool_events() -> None:
                 "exit_code": 0,
                 "events": [
                     {"uid": "evt-dentist", "summary": "Dentist appointment"},
-                    {"uid": "evt-date", "summary": "Date with Marzia"},
+                    {"uid": "evt-date", "summary": "Dinner with Alex"},
                 ],
             }
         ],
     )
 
     assert "[Dentist appointment](#event-evt-dentist)" in linked
-    assert "[Date with Marzia](#event-evt-date)" in linked
+    assert "[Dinner with Alex](#event-evt-date)" in linked
 
 
 def test_note_list_and_synthesis_are_linkified_from_tool_events() -> None:

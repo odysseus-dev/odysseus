@@ -29,3 +29,13 @@ def test_session_fetch_normalizes_duplicate_ids_before_render():
     assert "function _normalizeSessionsList(fetched)" in source
     assert "if (seen.has(id)) continue;" in source
     assert "sessions = _normalizeSessionsList(fetched);" in source
+
+
+def test_incognito_purge_does_not_open_a_second_write_connection():
+    source = Path("routes/session_routes.py").read_text()
+    start = source.index("_purge_db = SessionLocal()")
+    end = source.index("for _sid in _purged_ids", start)
+    block = source[start:end]
+
+    assert "preserve_session_images(_g.id, db=_purge_db)" in block
+    assert "session_manager.delete_session(_g.id)" not in block

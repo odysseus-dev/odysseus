@@ -97,7 +97,7 @@ from src.text_scanning import (
     iter_markdown_links,
     replace_markdown_links_with_labels,
 )
-from src.turn_contract import selected_tools_for_request, with_turn_contract
+from src.turn_contract import canonical_tool, selected_tools_for_request, with_turn_contract
 from src.agent_runtime.journal import propose_action, execute_action
 from src.agent_runtime.completion import with_completion_gate
 from src.agent_runtime.runtime_selection import is_compact_preview_contract
@@ -669,6 +669,16 @@ _NATIVE_EMAIL_ALIAS_TO_MCP = {
     "email_delete_message": "mcp__email__delete_email",
     "email_archive_message": "mcp__email__archive_email",
     "email_mark_message_read": "mcp__email__mark_email_read",
+    "whatsapp_status": "mcp__whatsapp__whatsapp_status",
+    "whatsapp_list_chats": "mcp__whatsapp__whatsapp_list_chats",
+    "whatsapp_list_messages": "mcp__whatsapp__whatsapp_list_messages",
+    "whatsapp_search_messages": "mcp__whatsapp__whatsapp_search_messages",
+    "whatsapp_download_attachment": "mcp__whatsapp__whatsapp_download_attachment",
+    "whatsapp_send_message": "mcp__whatsapp__whatsapp_send_message",
+    "whatsapp_send_media": "mcp__whatsapp__whatsapp_send_media",
+    "whatsapp_save_draft": "mcp__whatsapp__whatsapp_save_draft",
+    "whatsapp_list_drafts": "mcp__whatsapp__whatsapp_list_drafts",
+    "whatsapp_delete_draft": "mcp__whatsapp__whatsapp_delete_draft",
 }
 
 _NATIVE_TOOL_ALIASES = {
@@ -677,6 +687,13 @@ _NATIVE_TOOL_ALIASES = {
     "open_url": "private_browser",
     "browser_open": "private_browser",
 }
+
+
+_WHATSAPP_MENTION_RE = re.compile(
+    r"\b(?:whats?app|whas+app|wats+app|whatsap+|wa\.me)\b"
+    r"|(?:WhatsApp|瓦次艾普|语音消息)",
+    re.IGNORECASE,
+)
 
 
 def _canonical_native_tool_name_for_offered(
@@ -820,7 +837,9 @@ _QWEN38_TOOL_ROUTER_PROMPT = (
     "latest email/emails/inbox -> mcp__email__list_emails {folder:INBOX,max_results:1,unread_only:false}; "
     "account list -> list_email_accounts; "
     "subject find+read -> mcp__email__list_emails {folder:INBOX,max_results:20}; "
-    "sender/topic search -> mcp__email__search_emails {max_results:10}; "
+    "sender/topic/attachment-filename search -> mcp__email__search_emails {max_results:10}; "
+    "invoice/payment/PDF questions: read matching emails, then open attachments with "
+    "mcp__email__download_attachment {uid,index:0,folder,account} and answer from the extracted text; "
     "known id -> mcp__email__read_email; new draft/send-for-review -> mcp__email__draft_email; "
     "open/read attachment -> mcp__email__download_attachment {uid,index,folder,account}; "
     "draft/send a reply for review -> mcp__email__draft_email_reply {uid,account,body}; "
@@ -913,8 +932,157 @@ _BARE_WEB_DOMAIN_RE = (
 )
 
 
+_GOOGLE_MAPS_MENTION_RE = re.compile(
+    r"\b(?:google\s+maps?|apple\s+maps?|maps\.google\.[a-z.]+|"
+    r"google\.[a-z.]+/maps\b|maps\.app\.goo\.gl|goo\.gl/maps)\b",
+    re.IGNORECASE,
+)
+_BROWSER_VERIFICATION_RE = re.compile(
+    r"\b(?:use|using|with|via|through|open)\s+(?:the\s+|your\s+)?"
+    r"(?:private\s+)?browser\b|"
+    r"\bbrowser\s+to\s+(?:verify|check|open|look|find|search|compare|confirm|browse)\b|"
+    r"\b(?:verify|check|confirm)\b[^?\n.]{0,80}\b(?:in|with|using)\s+"
+    r"(?:the\s+)?browser\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_BROWSER_REFUSAL_RE = re.compile(
+    r"\b(?:do\s+not|don'?t|dont|without|no)\s+(?:use|using|open|opening|call|calling)?\s*"
+    r"(?:the\s+)?(?:private\s+)?browser\b",
+    re.IGNORECASE,
+)
+
+
+def _mentions_google_maps(text: str) -> bool:
+    """Recognize map/place lookups even when no navigation verb is present."""
+    return bool(_GOOGLE_MAPS_MENTION_RE.search(str(text or "")))
+
+
+def _is_browser_verification_request(text: str) -> bool:
+    """Recognize the explicit ``Use Browser`` follow-up chip wording."""
+    return bool(_BROWSER_VERIFICATION_RE.search(str(text or "")))
+
+
+def _first_http_url(text: str) -> str:
+    match = re.search(r"https?://[^\s<>'\x22)]+", str(text or ""), re.IGNORECASE)
+    return match.group(0).rstrip(".,;)\"'") if match else ""
+
+
+def _recent_browser_context_target(
+    messages: Sequence[Mapping[str, Any]], current_text: str
+) -> str:
+    """Find the URL or topic a bare browser-verification follow-up refers to."""
+    current = str(current_text or "").strip()
+    for message in reversed(messages or []):
+        if not isinstance(message, Mapping):
+            continue
+        content = _message_content_text(dict(message)).strip()
+        if not content or content == current:
+            continue
+        url = _first_http_url(content)
+        if url:
+            return url
+        if message.get("role") == "user":
+            topic = re.sub(r"\s+", " ", content).strip(" \t\r\n.,!?;:")
+            if (
+                topic
+                and len(topic.split()) >= 2
+                and not _is_browser_verification_request(topic)
+            ):
+                return topic[:240]
+    return ""
+
+
+def _maps_query_from_text(text: str) -> str:
+    """Reduce a natural-language map request to a Maps search query."""
+    value = re.sub(r"https?://\S+", " ", str(text or ""))
+    value = re.sub(r"\b(?:google|apple)\s+maps?\b", " ", value, flags=re.IGNORECASE)
+    value = re.sub(
+        r"\b(?:please\s+)?(?:can\s+you\s+)?(?:use|open|browse|check|show|"
+        r"find|look\s+up|search|navigate\s+to|go\s+to|verify)\b",
+        " ",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(r"\b(?:and|then)\b", " ", value, flags=re.IGNORECASE)
+    value = re.sub(r"\b(?:for|near|around|to|from)\b", " ", value, flags=re.IGNORECASE)
+    value = re.sub(r"\s+", " ", value).strip(" \t\r\n.,!?;:")
+    return value[:240]
+
+
+def _forced_private_browser_block(
+    user_text: str,
+    messages: Sequence[Mapping[str, Any]],
+) -> Optional[ToolBlock]:
+    """Deterministically seed the browser for explicit chip/Maps requests.
+
+    Small models can answer these requests with prose or a web_search fallback
+    even when private_browser is offered. The harness owns the first browser
+    action so an explicit request is never silently downgraded.
+    """
+    text = str(user_text or "").strip()
+    if not text or _EXPLICIT_BROWSER_REFUSAL_RE.search(text):
+        return None
+    parsed = _parse_explicit_private_browser_inspection(text)
+    if parsed:
+        return ToolBlock(*parsed)
+
+    recent_target = _recent_browser_context_target(messages, text)
+    combined = f"{recent_target} {text}".strip()
+    maps_request = _mentions_google_maps(text) or _mentions_google_maps(recent_target)
+    if not maps_request and _looks_like_map_browser_request(combined):
+        # Do not treat source-code "routes" or "maps" as map lookups.
+        maps_request = not re.search(
+            r"\b(?:code|function|method|handler|file|repo|repository|"
+            r"workspace|router|endpoint|database|schema)\b",
+            combined,
+            re.IGNORECASE,
+        )
+    verify_request = _is_browser_verification_request(text)
+    if not (maps_request or verify_request):
+        return None
+
+    url = _first_http_url(text) or _first_http_url(recent_target)
+    if maps_request:
+        if url and re.search(r"maps", url, re.IGNORECASE):
+            return ToolBlock(
+                "private_browser",
+                json.dumps({"action": "open", "url": url}),
+            )
+        query = _maps_query_from_text(combined)
+        if not query:
+            return None
+        maps_url = (
+            "https://www.google.com/maps/search/?api=1&query="
+            + quote(query, safe="")
+        )
+        return ToolBlock(
+            "private_browser",
+            json.dumps({"action": "open", "url": maps_url}),
+        )
+    if url:
+        return ToolBlock(
+            "private_browser",
+            json.dumps({"action": "open", "url": url}),
+        )
+    topic = recent_target or text
+    if _is_browser_verification_request(topic):
+        topic = ""
+    topic = re.sub(r"\s+", " ", topic).strip(" \t\r\n.,!?;:")
+    if not topic:
+        return None
+    return ToolBlock(
+        "private_browser",
+        json.dumps({
+            "action": "open",
+            "url": "https://www.google.com/search?q=" + quote(topic[:240], safe=""),
+        }),
+    )
+
+
 def _looks_like_explicit_browser_interaction(text: str) -> bool:
     value = str(text or "")
+    if _is_browser_verification_request(value) or _mentions_google_maps(value):
+        return True
     if re.search(
         rf"https?://|www\.|{_BARE_WEB_DOMAIN_RE}",
         value,
@@ -1013,6 +1181,8 @@ def _looks_like_map_browser_request(text: str) -> bool:
     value = str(text or "")
     if not value.strip():
         return False
+    if _mentions_google_maps(value):
+        return True
     if re.search(
         r"\b(?:google\s+maps?|apple\s+maps?|openstreetmap|osm|map|maps|"
         r"directions?|route|walk(?:ing)?|drive|transit|nearest|closest|nearby|"
@@ -5521,13 +5691,17 @@ def _normalize_calendar_list_range_args(
 
     if not start or not end:
         broad_calendar_read = bool(re.search(
+            r"\bwhat(?:['’]?s|\s+is)\s+(?:my|our|the)\s+calendar\b|"
             r"\bwhat(?:['’]?s|\s+is)\s+on\s+(?:my|our|the)\s+calendar\b|"
             r"\b(?:list|show|check)\s+(?:me\s+)?(?:my|our|the)?\s*"
             r"(?:calendar|calendar\s+events|schedule)\b",
             str(user_text or ""),
             re.IGNORECASE,
         ))
-        if not broad_calendar_read:
+        week_hint = bool(re.search(
+            r"\b(?:this|current|next)\s+week\b", str(user_text or ""), re.IGNORECASE,
+        ))
+        if not broad_calendar_read and not week_hint:
             return args, False
         prompt_bounds = _calendar_bounds_for_prompt(user_text, today=today_date)
         if not prompt_bounds:
@@ -5577,6 +5751,12 @@ def _calendar_bounds_for_prompt(text: str, *, today: Any = None) -> Optional[tup
     if re.search(r"\btomorrow\b", q):
         day = today_date + timedelta(days=1)
         return day.isoformat(), (day + timedelta(days=1)).isoformat()
+    if re.search(r"\b(?:this|current)\s+week\b", q):
+        monday = today_date - timedelta(days=today_date.weekday())
+        return monday.isoformat(), (monday + timedelta(days=7)).isoformat()
+    if re.search(r"\bnext\s+week\b", q):
+        monday = today_date - timedelta(days=today_date.weekday()) + timedelta(days=7)
+        return monday.isoformat(), (monday + timedelta(days=7)).isoformat()
     if re.search(r"\b(?:latest|upcoming|coming up|next events?|next appointments?)\b", q):
         return today_date.isoformat(), (today_date + timedelta(days=14)).isoformat()
     month_names = {
@@ -7095,6 +7275,12 @@ _DOMAIN_RULES = {
 - Bulk email actions use `bulk_email` once with explicit UIDs; do not loop one message at a time.
 - For suspected spam, list/scan first, summarize reasons, ask the user to confirm, then use `bulk_email` action="junk" or `block_sender`.
 - "Write/draft/send a reply saying X" means create a pre-filled Odysseus email draft document via `draft_email_reply`; only `reply_to_email` when the user clearly wants to send now.""",
+    "whatsapp": """\
+## WhatsApp rules
+- Use whatsapp_list_chats to resolve a person/group name to chat_jid before listing or sending.
+- Use whatsapp_search_messages for text, sender, or attachment-filename searches.
+- Messages with has_media or an attachment filename: open with whatsapp_download_attachment and answer from its extracted text.
+- Default write requests to whatsapp_save_draft; only whatsapp_send_message/send_media when the user explicitly says to send now.""",
     "cookbook": """\
 ## Cookbook/model-serving rules
 - Cookbook is the LLM-serving subsystem.
@@ -7149,6 +7335,7 @@ _DOMAIN_TOOL_MAP = {
     "web": set(WEB_TOOL_NAMES),
     "documents": {"create_document", "edit_document", "update_document", "suggest_document", "manage_documents"},
     "email": {"list_email_accounts", "list_emails", "search_emails", "read_email", "download_attachment", "scan_email_unsubscribes", "scan_spam", "unsubscribe_email", "send_email", "reply_to_email", "draft_email", "draft_email_reply", "ai_draft_email_reply", "bulk_email", "block_sender", "manage_email_state", "archive_email", "delete_email", "mark_email_read", "resolve_contact", "manage_contact"},
+    "whatsapp": {"whatsapp_status", "whatsapp_list_chats", "whatsapp_list_messages", "whatsapp_search_messages", "whatsapp_download_attachment", "whatsapp_send_message", "whatsapp_send_media", "whatsapp_save_draft", "whatsapp_list_drafts", "whatsapp_delete_draft"},
     "cookbook": {"download_model", "serve_model", "serve_preset", "list_serve_presets", "list_served_models", "stop_served_model", "tail_serve_output", "list_downloads", "cancel_download", "search_hf_models", "list_cached_models", "list_cookbook_servers", "adopt_served_model"},
     "notes_calendar_tasks": {"manage_notes", "manage_calendar", "manage_tasks"},
     "memory": {"manage_memory"},
@@ -7490,11 +7677,43 @@ def _compact_native_route_tools(
             "adopt_served_model",
         })
 
+    explicit_whatsapp_request = bool(_WHATSAPP_MENTION_RE.search(q))
+    whatsappish = explicit_whatsapp_request or "whatsapp" in domains
+    if whatsappish:
+        compact.update(original & {
+            "whatsapp_status", "whatsapp_list_chats", "whatsapp_list_messages",
+            "whatsapp_search_messages", "whatsapp_list_drafts",
+        })
+        if re.search(r"\b(?:search|find|look\s+for|locate)\b|(?:搜索|查找)", q):
+            compact.update(original & {"whatsapp_search_messages"})
+        if re.search(
+            r"\b(?:attachment|attachments|media|image|images|photo|photos|file|files|pdf|documents?|voice\s+notes?)\b"
+            r"|(?:附件|图片|照片|文件)",
+            q,
+        ):
+            compact.update(original & {"whatsapp_download_attachment"})
+        if re.search(r"\b(?:draft|write|compose)\b|(?:草稿|撰写|写)", q):
+            compact.update(original & {"whatsapp_save_draft"})
+        if re.search(r"\b(?:send|message|text|tell)\b|(?:发送|发消息|通知)", q):
+            compact.update(original & {"whatsapp_send_message"})
+        if re.search(r"\b(?:send|share)\b.{0,25}\b(?:photo|image|file|attachment|media|pdf)\b|(?:发送|分享).{0,20}(?:图片|照片|文件|附件)", q):
+            compact.update(original & {"whatsapp_send_media"})
+        if re.search(r"\bdelete\b.{0,20}\bdraft\b|(?:删除).{0,10}(?:草稿)", q):
+            compact.update(original & {"whatsapp_delete_draft"})
+        if "email" not in domains and not re.search(r"\b(?:e-?mail|mailbox|inbox)\b", q):
+            compact.difference_update({
+                "list_email_accounts", "list_emails", "search_emails", "read_email",
+                "download_attachment", "send_email", "draft_email",
+                "draft_email_reply", "reply_to_email", "bulk_email",
+            })
+
     explicit_email_request = bool(
         re.search(
             r"\b(?:e-?mail|emails|mailbox|inbox|attachment|attachments|newsletter|"
-            r"mailing\s+list|sender|senders|spam|phishing|junk)\b"
-            r"|(?:邮件|收件箱|发件箱|草稿|附件|发件人|垃圾邮件|钓鱼邮件)",
+            r"mailing\s+list|sender|senders|spam|phishing|junk|payment\s+instructions?|"
+            r"invoices?|receipts?|billing|remittance|bank\s+details?|transfer\s+details?)\b"
+            r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+            r"|(?:邮件|收件箱|发件箱|草稿|附件|发件人|垃圾邮件|钓鱼邮件|付款方式|汇款|发票)",
             q,
         )
     )
@@ -7513,7 +7732,14 @@ def _compact_native_route_tools(
         compact.update(_COMPACT_EMAIL_READ_TOOLS)
         if re.search(r"\b(?:search|find|look\s+for)\b|(?:搜索|查找)", q):
             compact.add("search_emails")
-        if re.search(r"\battachments?\b|附件", q):
+        if re.search(
+            r"\battachments?\b|附件|\bpdfs?\b|payment\s+instructions?|"
+            r"invoices?|receipts?|billing|remittance|bank\s+details?|transfer\s+details?",
+            q,
+        ):
+            # A payment/invoice answer often lives only in the attached PDF.
+            # Expose the attachment reader even when the user never says
+            # "attachment" so the agent can open what search finds.
             compact.add("download_attachment")
         reply_intent = bool(re.search(r"\b(?:reply|respond|response)\b|(?:回复|回信)", q))
         draft_intent = bool(re.search(r"\b(?:draft|write|compose)\b|(?:草稿|撰写|写邮件)", q))
@@ -7604,6 +7830,7 @@ def _compact_native_route_tools(
         original
         | _COMPACT_AGENT_CORE_TOOLS
         | _PRIVATE_WEB_TOOL_NAMES
+        | _DOMAIN_TOOL_MAP["email"]
         | {"get_workspace"}
     )
     compact.update(_artifact_mutation_tools)
@@ -7949,9 +8176,9 @@ Get current conditions and a three-day forecast using Open-Meteo. Use this for w
 
     "private_browser": """\
 ```private_browser
-{"action": "session_info"}
+{"action": "open", "url": "https://www.google.com/maps/search/?api=1&query=best+sushi"}
 ```
-Registered browser session metadata only: session_info. Page/document reads and effects are unavailable because the configured local producer cannot guarantee captured-target binding. Do not send batches, raw commands, flags, URLs or guessed page handles. Use web_search/web_fetch for supported web access.""",
+Private browser automation through Odysseus' agent-browser wrapper. Use it when the user explicitly asks to use the browser, to verify something in the browser, or for Google Maps/place lookups; also for rendered pages that need JavaScript, login/session state, clicks, forms, screenshots, or visible DOM interaction. Start with action=open (screenshots are captured automatically), then snapshot or interact with returned element refs such as @e12; never guess visible labels. If this tool is offered, the browser is installed and available: do not claim it is unavailable or metadata-only. For open-ended search use web_search; for reading a normal URL use web_fetch.""",
 
     "youtube_tool": """\
 ```youtube_tool
@@ -8213,6 +8440,15 @@ def _compact_tool_line(name: str, section: str) -> str:
         return f"- `{name}` — " + " ".join(usage)
     return f"- `{name}` — " + lines[0][:160]
 
+
+if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "1").strip().lower() in {
+    "0", "false", "no", "off",
+}:
+    TOOL_SECTIONS["private_browser"] = """\
+```private_browser
+{"action": "session_info"}
+```
+Registered browser session metadata only: session_info. Page/document reads and effects are unavailable because the configured local producer cannot guarantee captured-target binding. Do not send batches, raw commands, flags, URLs or guessed page handles. Use web_search/web_fetch for supported web access."""
 
 def _assemble_prompt(tool_names: set, disabled_tools: set = None, compact: bool = False) -> str:
     """Build the system prompt with only the specified tools included."""
@@ -8476,6 +8712,25 @@ def _agent_route_tool_mode(
     return is_api_model, is_ollama_native, ollama_openai_compat
 
 
+_MODEL_TOOL_SURFACE_CACHE: Dict[tuple, tuple[float, str]] = {}
+_MODEL_TOOL_SURFACE_TTL = 30.0
+
+
+def clear_model_tool_surface_cache() -> None:
+    _MODEL_TOOL_SURFACE_CACHE.clear()
+
+
+def _model_tool_surface_cache_get(key: tuple) -> Optional[str]:
+    hit = _MODEL_TOOL_SURFACE_CACHE.get(key)
+    if not hit:
+        return None
+    cached_at, value = hit
+    if time.monotonic() - cached_at > _MODEL_TOOL_SURFACE_TTL:
+        _MODEL_TOOL_SURFACE_CACHE.pop(key, None)
+        return None
+    return value
+
+
 def _configured_model_tool_surface_raw(
     endpoint_url: str,
     model: str,
@@ -8488,6 +8743,20 @@ def _configured_model_tool_surface_raw(
     model = str(model or "").strip()
     if not model:
         return ""
+    header_key = tuple(sorted(
+        (str(k).lower(), str(v)) for k, v in (headers or {}).items()
+    ))
+    cache_key = (
+        str(endpoint_url or ""), model, str(owner or ""), str(endpoint_id or ""),
+        header_key,
+    )
+    # URL-only lookups can match several endpoints; their cache key is built
+    # after resolution from the matched endpoint ids so a test or admin change
+    # to one endpoint's mode is never masked by another endpoint's stale entry.
+    if endpoint_id:
+        cached = _model_tool_surface_cache_get(cache_key)
+        if cached is not None:
+            return cached
     try:
         from core.database import SessionLocal as _SL, ModelEndpoint as _ME
 
@@ -8533,10 +8802,21 @@ def _configured_model_tool_surface_raw(
                         matched.append(candidate)
                 if matched:
                     endpoints = matched
+            resolved_key = (
+                str(endpoint_url or ""), model, str(owner or ""),
+                ",".join(sorted(str(getattr(endpoint, "id", "")) for endpoint in endpoints)),
+                header_key,
+            )
+            cached = _model_tool_surface_cache_get(resolved_key)
+            if cached is not None:
+                return cached
             for endpoint in endpoints:
                 modes = _parse_model_tool_modes(getattr(endpoint, "model_tool_modes", None))
                 mode = _model_tool_mode_for_model(modes, model)
                 if mode:
+                    _MODEL_TOOL_SURFACE_CACHE[resolved_key] = (time.monotonic(), mode)
+                    if endpoint_id:
+                        _MODEL_TOOL_SURFACE_CACHE[cache_key] = (time.monotonic(), mode)
                     return mode
         finally:
             db.close()
@@ -8544,9 +8824,12 @@ def _configured_model_tool_surface_raw(
         logger.debug("model tool surface lookup failed: %s", exc)
     # With no explicit per-model override, model naming selects one of the two
     # schema profiles. Settings may intentionally override this default.
-    if tool_schema_profile(model) == ODYSSEUS_COMPACT_TOOL_SCHEMA_PROFILE:
-        return "compact"
-    return ""
+    mode = ("compact"
+            if tool_schema_profile(model) == ODYSSEUS_COMPACT_TOOL_SCHEMA_PROFILE
+            else "")
+    # Do not cache the naming fallback: it is cheap to recompute and caching it
+    # under a URL/model key can hide a newly added explicit per-model mode.
+    return mode
 
 
 # Admin tool keywords — if the last user message contains any of these, include admin tools
@@ -10863,6 +11146,7 @@ def _classify_agent_request(messages: List[Dict], last_user: str) -> Dict[str, o
     # before deterministic tool seeding runs.
     explicit_short_domain = bool(re.search(
         r"\b(?:skill|skills|tdd|memory|memories|calendar|events?|tasks?|notes?|documents?|docs?|email|emails?|inbox|cookbook|theme|served\s+models?|models?\s+(?:currently\s+)?(?:running|serving|served))\b"
+        r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
         r"|(?:邮件|收件箱|草稿|日历|日程|会议|预约|提醒|待办|笔记|清单|文档|联系人)",
         text,
         re.IGNORECASE,
@@ -10891,9 +11175,21 @@ def _classify_agent_request(messages: List[Dict], last_user: str) -> Dict[str, o
         domains.add("cookbook")
     if has(
         r"\b(emails?|mails?|gmail|inbox|reply|forward|cc|bcc|send email|compose email|draft email|message chris|message him|message her)\b",
-        r"(?:邮件|收件箱|发件箱|草稿|回信|回复邮件|转发邮件)",
+        r"\b(?:payment\s+instructions?|invoices?|receipts?|billing|remittance|bank\s+details?|transfer\s+details?)\b",
+        r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+",
+        r"(?:邮件|收件箱|发件箱|草稿|回信|回复邮件|转发邮件|付款方式|汇款|发票)",
+    ) or re.search(
+        # "find the confirmation from Alex" is a mailbox lookup even without
+        # the word email. Require a capitalized sender name so "find X from
+        # the docs/logs" stays a local/file request.
+        r"\bfind\b[^\n]{0,80}\b(?:from|sent\s+by)\s+[A-Z][\w'-]*(?![\w'-])"
+        r"(?!\s+(?:folder|directory|logs?|downloads?|files?|docs?|documents?|"
+        r"website|site|server|database|repo|project|desktop)\b)",
+        text,
     ):
         domains.add("email")
+    if _WHATSAPP_MENTION_RE.search(text) or _WHATSAPP_MENTION_RE.search(retrieval_query):
+        domains.add("whatsapp")
     if has(
         r"\b(notes?|todos?|to-dos?|checklists?|task list|packing list|shopping list|grocery list|remind me|reminders?|buy|pickup|pick up)\b",
         r"(?:笔记|待办|提醒|清单)",
@@ -14091,6 +14387,26 @@ def _strip_agent_injected_messages(messages: List[Dict]) -> List[Dict]:
         elif not marker:
             stripped.append(dict(message))
     return stripped
+
+
+def _assistant_claimed_email_unavailable(messages: List[Dict]) -> bool:
+    """Detect the last assistant turn falsely denying mailbox access."""
+    for message in reversed(messages or []):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        text = str(message.get("content") or "")
+        return bool(
+            re.search(
+                r"\b(?:no|not|cannot|can't|don't|do\s+not)\b.{0,50}"
+                r"\b(?:email|mailbox|inbox|mail)\b.{0,50}"
+                r"\b(?:access|enabled|available|tool|tools)\b"
+                r"|\b(?:email|mailbox|inbox)\b.{0,30}"
+                r"\b(?:access\s+)?(?:is\s+)?(?:not\s+available|disabled|unavailable)\b",
+                text,
+                re.IGNORECASE,
+            )
+        )
+    return False
 
 
 def _prepend_agent_directive(messages: List[Dict], directive: str) -> List[Dict]:
@@ -19572,12 +19888,18 @@ def _false_unavailable_tool_claim(text: str, selected_tools: Optional[Set[str]])
     if not text or not selected_tools:
         return ""
     plain = _strip_think_blocks(strip_tool_blocks(str(text))).lower()
-    if not re.search(
+    unavailable_claim = re.search(
         r"\b(?:don'?t|do not|can'?t|cannot|unable|no)\b.{0,90}"
         r"\b(?:tool|tools|access|available|loaded|enabled|integration)\b",
         plain,
         re.I | re.S,
-    ):
+    ) or re.search(
+        r"\b(?:only|just)\s+(?:exposes?|provides?|returns?|offers?|supports?)\b"
+        r".{0,80}\b(?:session\s+metadata|metadata|no\s+page|no\s+url)\b",
+        plain,
+        re.I | re.S,
+    )
+    if not unavailable_claim:
         return ""
     checks = (
         ("manage_calendar", r"\b(?:calendar|event|meeting|appointment|schedule|reminder)\b"),
@@ -20555,6 +20877,48 @@ def _force_answer_keeps_artifact_tools(
     )
 
 
+_ACTIVE_DOCUMENT_EDIT_TOOL_NAMES = frozenset({
+    "edit_document", "update_document", "suggest_document",
+})
+
+
+def _schema_tool_name(schema: Mapping[str, Any]) -> str:
+    function = schema.get("function") if isinstance(schema, Mapping) else None
+    if isinstance(function, Mapping):
+        return str(function.get("name") or "")
+    return str(schema.get("name") or "") if isinstance(schema, Mapping) else ""
+
+
+def _missing_active_document_edit_schemas(
+    schemas: Sequence[Dict[str, Any]],
+    *,
+    active_document: Any,
+    disabled_tools: Set[str],
+    tool_policy: Any,
+) -> List[Dict[str, Any]]:
+    """Return editor mutation schemas missing from an open-document route.
+
+    An open editor is an explicit editing surface. Keeping these tools visible
+    is a capability floor, not permission: the dispatcher still applies
+    ``disabled_tools`` and ``tool_policy`` before execution.
+    """
+    if active_document is None:
+        return []
+    present = {_schema_tool_name(schema) for schema in (schemas or ())}
+    missing: List[Dict[str, Any]] = []
+    for schema in FUNCTION_TOOL_SCHEMAS:
+        name = _schema_tool_name(schema)
+        if name not in _ACTIVE_DOCUMENT_EDIT_TOOL_NAMES or name in present:
+            continue
+        if name in (disabled_tools or set()):
+            continue
+        if tool_policy is not None and tool_policy.blocks(name):
+            continue
+        missing.append(schema)
+        present.add(name)
+    return missing
+
+
 def _artifact_calls_are_verification_only(tool_blocks: Sequence[Any]) -> bool:
     """Return true only when a non-empty artifact batch contains no mutation.
 
@@ -21090,11 +21454,15 @@ from src.agent_runtime.authority import MISSING_AUTHORITY, active_request_author
 
 
 
-def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy):
+def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy, messages=None):
     from src.turn_contract import _ACTIVE_CONTRACT as _spec_active_contract
     disabled = set(disabled_tools or ())
-    from src.spec_router import latest_decision
-    _spec_decision = latest_decision() or {}
+    try:
+        from src.spec_router import latest_decision
+        _spec_decision = latest_decision() or {}
+    except ImportError:
+        from src.spec_router import LAST_DECISIONS as _spec_decisions
+        _spec_decision = (_spec_decisions[-1] if _spec_decisions else {}) or {}
     _spec_choice = _spec_decision.get("choice")
     _spec_direct = (os.getenv("ODYSSEUS_SPEC_MODE", "strict").strip().lower() == "strict"
                                            and decided and _spec_choice == "answer_directly")
@@ -21143,6 +21511,50 @@ def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_too
         logger.info("[spec-harness] router pick %s unavailable under request policy", _unavailable_pick)
         return blocked
     want = set(picks) - disabled
+    if _spec_direct:
+        # "Answer directly" has no pick. Show the router's top candidates
+        # instead of falling back to the whole menu, so the model has a short
+        # list to reach for when the router was wrong to say "just answer".
+        for _cand, _cand_p in (_spec_decision.get("top") or [])[:3]:
+            _cand = str(_cand)
+            if f"mcp__email__{_cand}" in mcp_names:
+                _cand = f"mcp__email__{_cand}"
+            if _cand in base_offered and not _denied(_cand):
+                want.add(_cand)
+    _spec_user_text = _extract_last_user_message(messages or []) or ""
+    # An explicit email search must keep the search reader even when the
+    # router latches onto a neighbouring email family (for example,
+    # drafting a reply from the pasted email body).
+    if (
+        "mcp__email__search_emails" in base_offered
+        and not _denied("mcp__email__search_emails")
+        and re.search(
+            r"\b(?:search|find|look\s+(?:for|through)|check)\b.{0,80}"
+            r"\b(?:emails?|mail|inbox|messages?)\b",
+            _spec_user_text,
+            re.IGNORECASE | re.DOTALL,
+        )
+    ):
+        want.add("mcp__email__search_emails")
+    if "mcp__email__search_emails" in want:
+        # Search returns headers, not bodies. Keep the read continuation
+        # available after search narrowing so the model can open messages.
+        want |= {
+            name for name in (
+                "mcp__email__read_email",
+                "mcp__email__download_attachment",
+                "mcp__email__list_email_accounts",
+            )
+            if name in base_offered and not _denied(name)
+        }
+    if ("private_browser" in base_offered
+            and not _denied("private_browser")
+            and re.search(r"private[_ -]?browser", _spec_user_text, re.IGNORECASE)):
+        want.add("private_browser")
+    # Search is always available in agent mode when the base turn allows
+    # it, even if the router chose another tool family for this query.
+    if "web_search" in base_offered:
+        want.add("web_search")
     # Always-on basics only when the base turn offers them, so the Spec
     # arm never offers a tool the base arm would not.
     if not _spec_direct:
@@ -21187,6 +21599,35 @@ def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_too
     return new
 
 
+def _spec_router_menu(turn_contract):
+    """Router catalog, shortlisted to this turn's tools when it is over the router limit."""
+    try:
+        from src.spec_router import fit_router_schemas
+        available = (set(getattr(turn_contract, "offered", ()) or ())
+                     | set(getattr(turn_contract, "executable", ()) or ()))
+        return fit_router_schemas(FUNCTION_TOOL_SCHEMAS, available)
+    except Exception:
+        return FUNCTION_TOOL_SCHEMAS
+
+
+def _spec_keep_pre_router_contract(turn_contract, owner):
+    """Remember the un-narrowed contract for a full-access owner (else clear it)."""
+    try:
+        from src.turn_contract import _PRE_ROUTER_CONTRACT
+        _PRE_ROUTER_CONTRACT.set(turn_contract if _spec_full_access_owner(owner) else None)
+    except Exception:
+        pass
+
+
+def _spec_full_access_owner(owner):
+    """Trusted owner with Settings > full access (False when that setting is absent)."""
+    try:
+        from src.clean_agent_preview import preview_admin_full_access_enabled
+        return bool(preview_admin_full_access_enabled(owner))
+    except Exception:
+        return False
+
+
 def _spec_router_contract(turn_contract, messages, disabled_tools, endpoint_url, model, owner, headers,
                           tool_policy=None):
     """Ajax Spec: return a copy of the turn contract whose offered tools are the
@@ -21200,6 +21641,7 @@ def _spec_router_contract(turn_contract, messages, disabled_tools, endpoint_url,
     from src import spec_router as _router_context
     if hasattr(_router_context, "clear_decision"):
         _router_context.clear_decision()
+    _spec_keep_pre_router_contract(None, None)
     if (turn_contract is None
             or getattr(turn_contract, "routing_experiment", "") in {"spec-router", "spec-policy-denied"}
             or (tool_policy is not None and tool_policy.block_all_tool_calls)):
@@ -21214,8 +21656,13 @@ def _spec_router_contract(turn_contract, messages, disabled_tools, endpoint_url,
     try:
         from src.spec_router import spec_route_tools as _spec_route_tools_early
         picks, decided = _spec_route_tools_early(
-            _extract_last_user_message(messages), FUNCTION_TOOL_SCHEMAS, set(), messages, return_decision=True)
-        return _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy)
+            _extract_last_user_message(messages), _spec_router_menu(turn_contract), set(), messages, return_decision=True)
+        # The router shapes the visible menu for everyone. For a full-access
+        # owner the un-narrowed contract is kept aside so an off-menu call is
+        # still admitted at the enforcement point (seen != allowed).
+        _spec_keep_pre_router_contract(turn_contract, owner)
+        return _apply_spec_decision_to_contract(
+            turn_contract, picks, decided, disabled_tools, tool_policy, messages)
     except Exception as exc:
         logger.warning("[spec-harness] router failed; retaining original contract: %s", exc)
         return turn_contract
@@ -21227,6 +21674,7 @@ async def _spec_router_contract_async(turn_contract, messages, disabled_tools, e
     from src import spec_router as _router_context
     if hasattr(_router_context, "clear_decision"):
         _router_context.clear_decision()
+    _spec_keep_pre_router_contract(None, None)
     if (turn_contract is None
             or getattr(turn_contract, "routing_experiment", "") in {"spec-router", "spec-policy-denied"}
             or (tool_policy is not None and tool_policy.block_all_tool_calls)):
@@ -21241,11 +21689,31 @@ async def _spec_router_contract_async(turn_contract, messages, disabled_tools, e
     try:
         from src.spec_router import spec_route_tools_async as _spec_route_tools_early_async
         picks, decided = await _spec_route_tools_early_async(
-            _extract_last_user_message(messages), FUNCTION_TOOL_SCHEMAS, set(), messages, return_decision=True)
-        return _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy)
+            _extract_last_user_message(messages), _spec_router_menu(turn_contract), set(), messages, return_decision=True)
+        # The router shapes the visible menu for everyone. For a full-access
+        # owner the un-narrowed contract is kept aside so an off-menu call is
+        # still admitted at the enforcement point (seen != allowed).
+        _spec_keep_pre_router_contract(turn_contract, owner)
+        return _apply_spec_decision_to_contract(
+            turn_contract, picks, decided, disabled_tools, tool_policy, messages)
     except Exception as exc:
         logger.warning("[spec-harness] router failed; retaining original contract: %s", exc)
         return turn_contract
+
+
+def _small_context_trim_clamp_applies(candidate_context: int) -> bool:
+    """Apply small-local-model headroom only when the window is known and small.
+
+    ``budget_context_for_model`` reports an unknown window as 0. Treating 0 as
+    a small 8K model forced every newly added API model down to a 1200-token
+    request budget, silently dropping the conversation history after a model
+    switch. Unknown windows should use the conservative configured budget.
+    """
+    try:
+        context = int(candidate_context or 0)
+    except (TypeError, ValueError):
+        return False
+    return 0 < context <= 8192
 
 
 @with_request_authority
@@ -21611,6 +22079,7 @@ async def stream_agent_loop(
     _t0 = time.time()
     _needs_admin = _detect_admin_intent(messages)
     _last_user = _extract_last_user_message(messages)
+    _intent = _classify_agent_request(messages, _last_user)
     _uploaded_read_only_turn = _uploaded_file_read_only_turn(
         uploaded_files,
         _last_user,
@@ -21650,7 +22119,11 @@ async def stream_agent_loop(
         turn_contract is not None
         and not turn_contract.permits("web_search")
         and not turn_contract.permits("web_fetch")
+        and "web" in set(_intent.get("domains") or ())
     ):
+        # A contract can omit web because the user toggled it off, not because
+        # the user asked to avoid it. Only prune/short-circuit when the request
+        # itself is web-shaped; otherwise let the available local tools answer.
         _explicit_no_web_lookup = True
     _contextual_public_web_followup = _looks_like_contextual_public_web_followup(
         _last_user,
@@ -23008,9 +23481,10 @@ async def stream_agent_loop(
         except Exception as _e:
             logger.debug(f"[tool-rag] skill-aware tool include skipped: {_e}")
 
+    _lexical_intent_domains = set(_intent.get("domains") or set())
     _intent_domains = (
         _contract_prompt_domains(turn_contract)
-        if turn_contract is not None else set(_intent.get("domains") or set())
+        if turn_contract is not None else set(_lexical_intent_domains)
     )
     if turn_contract is not None:
         _intent["domains"] = set(_intent_domains)
@@ -23144,7 +23618,7 @@ async def stream_agent_loop(
             )
         logger.info("[agent-intent] contextual web follow-up enabled web tools")
     _web_search_unavailable_turn = _web_search_unavailable_for_turn(
-        _intent_domains,
+        _lexical_intent_domains,
         set(disabled_tools) | set(_caller_disabled_tools),
         _last_user,
         client_runtime_context,
@@ -24675,6 +25149,24 @@ async def stream_agent_loop(
                 _last_user[:160],
             )
             route_messages.append({"role": "user", "content": _last_user})
+        _email_tools_offered = {
+            name for name in (getattr(turn_contract, "offered", ()) or ())
+            if str(name).startswith("mcp__email__") or canonical_tool(str(name)) in {
+                "list_email_accounts", "list_emails", "read_email", "search_emails",
+            }
+        }
+        if (
+            _email_tools_offered
+            and re.search(r"\b(?:e-?mails?|mailbox|inbox|mails?)\b", _last_user, re.IGNORECASE)
+            and _assistant_claimed_email_unavailable(route_messages)
+        ):
+            _prepend_agent_directive(
+                route_messages,
+                "Mailbox tools are enabled for this turn: "
+                + ", ".join(sorted(_email_tools_offered))
+                + ". A previous reply claiming email access was unavailable is stale. "
+                "Call mcp__email__search_emails (or list/read as needed) instead of refusing.",
+            )
         if textual_tools and normalized_external_tool_schemas:
             contract_lines = [
                 "Environment tools declared for this turn follow. A tool-call response MUST contain exactly",
@@ -25162,6 +25654,7 @@ async def stream_agent_loop(
     _memory_listing_summary = ""
     _compact_document_list_turn = False
     _force_answer = False  # set by loop-breaker → next round runs with NO tools
+    _force_answer_duplicate_search_round = -1
     # A stalled model gets one tool-free convergence attempt. If it ignores
     # that instruction, do not re-emit the same stall nudge for every
     # remaining round; route through the bounded exhaustion synthesizer.
@@ -25353,16 +25846,27 @@ async def stream_agent_loop(
     # so the user can resume instead of the turn silently stalling.
     _exhausted_rounds = False
 
-    def _filter_route_tool_schemas(schemas):
+    def _filter_route_tool_schemas(schemas, surface="", include_document_floor=True):
         # Keep candidate actions visible after taint so the model can propose
         # the exact call that the server will seal for user approval.  Schema
         # visibility is not authority: both the loop and dispatcher still gate
         # execution, and only a one-use server record can cross that boundary.
-        return [schema for schema in schemas or ()
+        visible = [schema for schema in schemas or ()
                 if schema.get("function", {}).get("name", schema.get("name")) not in _caller_hard_denials
                 and not (tool_policy and tool_policy.block_all_tool_calls)
                 and not (delegated_credential and delegated_tool_is_blocked(
                     schema.get("function", {}).get("name", schema.get("name"))))]
+        if not include_document_floor:
+            return visible
+        added = _missing_active_document_edit_schemas(
+            visible,
+            active_document=active_document,
+            disabled_tools=disabled_tools,
+            tool_policy=tool_policy,
+        )
+        if added and _normalize_model_tool_surface(surface) == "compact":
+            added = [_compact_openai_tool_schema(schema) for schema in added]
+        return visible + added
 
     def _tool_schemas_for_route(route_state):
         route_mcp_schemas = route_state["mcp_schemas"]
@@ -25400,6 +25904,19 @@ async def stream_agent_loop(
             ),
             convergence_sent=_artifact_finish_convergence_sent,
         ):
+            # An open editor is an explicit editing surface. Even a forced
+            # final round must keep the document mutation tools visible so the
+            # model can complete an edit it was already asked to make.
+            if active_document is not None and route_state["is_api_model"]:
+                return _apply_tool_surface_to_schemas(
+                    _missing_active_document_edit_schemas(
+                        [],
+                        active_document=active_document,
+                        disabled_tools=disabled_tools,
+                        tool_policy=tool_policy,
+                    ),
+                    tool_surface,
+                )
             return []
         if tool_surface == "none":
             return []
@@ -25430,7 +25947,19 @@ async def stream_agent_loop(
                     if (schema.get("function", {}).get("name") or schema.get("name"))
                     in _spec_names
                 ]
-            return _filter_route_tool_schemas(_apply_tool_surface_to_schemas(contract_schemas, tool_surface))
+                _have = {
+                    (schema.get("function", {}).get("name") or schema.get("name"))
+                    for schema in contract_schemas
+                }
+                contract_schemas += [
+                    schema for schema in list(FUNCTION_TOOL_SCHEMAS) + list(route_mcp_schemas)
+                    if schema.get("function", {}).get("name") in (set(_spec_names) - _have)
+                    and schema.get("function", {}).get("name") not in disabled_tools
+                ]
+            return _filter_route_tool_schemas(
+                _apply_tool_surface_to_schemas(contract_schemas, tool_surface),
+                tool_surface,
+            )
         if route_state["is_api_model"]:
             if tool_surface == "full":
                 # Full/regular models own semantic tool choice.  Offer every
@@ -25531,7 +26060,11 @@ async def stream_agent_loop(
                     for schema in FUNCTION_TOOL_SCHEMAS
                     if schema.get("function", {}).get("name") == "search_chats"
                 )
-            return _filter_route_tool_schemas(schemas)
+            return _filter_route_tool_schemas(
+                schemas,
+                tool_surface,
+                include_document_floor=not route_state["ody_qwen_finetune_model"],
+            )
 
         wants_mcp = any(keyword in _last_user.lower() for keyword in _MCP_KEYWORDS)
         schemas = route_mcp_schemas if wants_mcp and route_mcp_schemas else []
@@ -25546,7 +26079,7 @@ async def stream_agent_loop(
             ]
         schemas = _drop_legacy_email_alias_schemas_when_mcp_available(schemas)
         schemas = _apply_tool_surface_to_schemas(schemas, tool_surface)
-        return _filter_route_tool_schemas(schemas)
+        return _filter_route_tool_schemas(schemas, include_document_floor=False)
 
     _approved_result_injected = False
     _approved_effectful_completed = False
@@ -29980,6 +30513,7 @@ async def stream_agent_loop(
                         continue
                     else:
                         _force_answer = True
+                        _force_answer_duplicate_search_round = round_num
                         messages.append({
                             "role": "system",
                             "content": (
@@ -30148,6 +30682,52 @@ async def stream_agent_loop(
                 ),
             })
             logger.info("[agent] resumed mutation after enforced workspace read")
+
+        if (
+            _force_answer
+            and round_num == _force_answer_duplicate_search_round + 1
+            and tool_blocks
+            and all(
+                block.tool_type in {"edit_document", "update_document", "create_document"}
+                for block in tool_blocks
+            )
+        ):
+            _force_answer = False
+            _force_answer_duplicate_search_round = -1
+            messages.append({
+                "role": "system",
+                "content": (
+                    "The duplicate search was already dropped. The pending document "
+                    "edit is still required: execute the document tool call now, then "
+                    "confirm the document was updated."
+                ),
+            })
+            logger.info(
+                "[agent] allowed pending document edit after duplicate-search force-answer"
+            )
+
+        if (
+            _force_answer
+            and active_document is not None
+            and tool_blocks
+            and all(
+                block.tool_type in {"edit_document", "update_document", "suggest_document"}
+                for block in tool_blocks
+            )
+        ):
+            _force_answer = False
+            _force_answer_duplicate_search_round = -1
+            messages.append({
+                "role": "system",
+                "content": (
+                    "The active document is still open and the requested edit is "
+                    "still pending. Execute the document edit tool call now, then "
+                    "confirm the document was updated."
+                ),
+            })
+            logger.info(
+                "[agent] allowed pending document edit while an active document is open"
+            )
 
         if _force_answer:
             if tool_blocks:
@@ -31056,18 +31636,47 @@ async def stream_agent_loop(
                     _false_missing_tool,
                     round_num,
                 )
+                _false_missing_note = (
+                    "If this is private_browser, it is installed and executes real page "
+                    "actions (open/snapshot/read/click/fill/screenshot); it is not "
+                    "metadata-only. Call private_browser with action=open for the "
+                    "requested page or map now, then answer from its rendered result. "
+                ) if _false_missing_tool == "private_browser" else (
+                    "For calendar event changes, use manage_calendar; if a required "
+                    "target or date is genuinely ambiguous, call ask_user once. "
+                )
                 messages.append({
                     "role": "system",
                     "content": (
                         f"You claimed `{_false_missing_tool}` or its domain was unavailable, "
                         "but it is available in this turn's selected tool surface. "
                         "Do not ask the user to resend. Emit the actual tool call now. "
-                        "For calendar event changes, use manage_calendar; if a required "
-                        "target or date is genuinely ambiguous, call ask_user once."
+                        + _false_missing_note
                     ),
                 })
                 yield f'data: {json.dumps({"type": "agent_step", "round": round_num + 1})}\n\n'
                 continue
+            _forced_browser_block = None
+            _browser_attempted = any(
+                isinstance(event, dict)
+                and _resolved_tool_event_name(event) == "private_browser"
+                for event in tool_events
+            )
+            _browser_available = bool(
+                _relevant_tools is not None
+                and "private_browser" in _relevant_tools
+                and "private_browser" not in disabled_tools
+                and not (tool_policy and tool_policy.blocks("private_browser"))
+            )
+            if not _browser_attempted and _browser_available and not guide_only:
+                _forced_browser_block = _forced_private_browser_block(
+                    _last_user, messages
+                )
+                if (
+                    _forced_browser_block is not None
+                    and any(block.tool_type == "private_browser" for block in tool_blocks)
+                ):
+                    _forced_browser_block = None
             _forced_state_block = None
             if _state_tool == "manage_tasks":
                 _forced_state_block = _parse_explicit_task_state_request(_last_user)
@@ -31093,7 +31702,28 @@ async def stream_agent_loop(
                         "manage_skills",
                         json.dumps(_skill_request),
                     )
-            if (
+            if _forced_browser_block is not None:
+                if round_texts:
+                    round_texts.pop()
+                if round_models:
+                    round_models.pop()
+                if round_endpoint_ids:
+                    round_endpoint_ids.pop()
+                if round_endpoint_labels:
+                    round_endpoint_labels.pop()
+                full_response = _drop_rejected_round_response(full_response, cleaned_round)
+                cleaned_round = ""
+                round_response = ""
+                tool_blocks = [_forced_browser_block]
+                native_tool_calls = []
+                converted_calls = []
+                used_native = False
+                logger.info(
+                    "[agent] normalized explicit browser request to deterministic "
+                    "private_browser call"
+                )
+                # Fall through to the normal tool execution path below.
+            elif (
                 _forced_state_block
                 and not _has_successful_state_manager_evidence(
                     tool_events,
@@ -35135,22 +35765,11 @@ async def stream_agent_loop(
                     if _terminal_tool_name in {
                         "download_attachment",
                         "mcp__email__download_attachment",
-                        "manage_calendar",
                     }:
-                        _terminal_action = ""
-                        if _terminal_tool_name == "manage_calendar":
-                            try:
-                                _terminal_action = str(json.loads(block.content or "{}").get("action") or "").lower()
-                            except (TypeError, ValueError, json.JSONDecodeError, AttributeError):
-                                _terminal_action = ""
-                        if _terminal_tool_name != "manage_calendar" or _terminal_action in {"list", "list_events", "lis_events"}:
-                            # List/search/read evidence should feed the next
-                            # model round, not briefly replace the answer in the
-                            # live UI. The persisted final response is the model
-                            # synthesis, so streaming the deterministic summary
-                            # here makes pre-refresh and post-refresh disagree.
-                            logger.info("[agent] suppressed evidence terminal stream for %s", _terminal_tool_name)
-                            _terminal_summary = ""
+                        # Download evidence should feed the next model round,
+                        # not briefly replace the answer in the live UI.
+                        logger.info("[agent] suppressed evidence terminal stream for %s", _terminal_tool_name)
+                        _terminal_summary = ""
                     if not _terminal_summary:
                         pass
                     else:
@@ -35159,6 +35778,15 @@ async def stream_agent_loop(
                         # render without a second pass.
                         full_response = _terminal_summary
                         round_response = ""
+                        if _terminal_tool_name == "manage_calendar":
+                            try:
+                                _terminal_calendar_action = str(
+                                    json.loads(block.content or "{}").get("action") or ""
+                                ).lower()
+                            except (TypeError, ValueError, json.JSONDecodeError, AttributeError):
+                                _terminal_calendar_action = ""
+                            if _terminal_calendar_action in {"list", "list_events", "lis_events"}:
+                                _qwen_terminal_summary_completed = True
                         _terminal_is_note_view = False
                         if block.tool_type == "manage_notes":
                             try:
@@ -35224,7 +35852,10 @@ async def stream_agent_loop(
                             )
                             _qwen_terminal_summary_completed = True
                         elif _terminal_summary not in _clean_current:
-                            yield f'data: {json.dumps({"delta": _terminal_summary})}\n\n'
+                            if _terminal_tool_name == "manage_calendar":
+                                yield f'data: {json.dumps({"type": "final_response", "content": _terminal_summary})}\n\n'
+                            else:
+                                yield f'data: {json.dumps({"delta": _terminal_summary})}\n\n'
                         _ody_notes_tool_completed = True
 
             # This must be the final UI event for ask_user: the frontend appends
@@ -36141,6 +36772,18 @@ async def stream_agent_loop(
                     if _qwen_endpoint_list_terminal_summary.startswith("AI: "):
                         _qwen_endpoint_list_terminal_summary = _qwen_endpoint_list_terminal_summary[4:].strip()
                 _qwen_endpoint_list_completed = True
+            _qwen_explicit_read_only = False
+            if _qwen_explicit_tool and block.tool_type == _qwen_explicit_tool:
+                try:
+                    _explicit_action = str(
+                        (json.loads(block.content or "{}") or {}).get("action") or ""
+                    ).strip().lower()
+                except (TypeError, json.JSONDecodeError, AttributeError):
+                    _explicit_action = ""
+                _qwen_explicit_read_only = _explicit_action in {
+                    "list", "list_events", "search", "read", "get", "show",
+                    "fetch", "view", "query",
+                }
             if (
                 _qwen_explicit_tool
                 and block.tool_type == _qwen_explicit_tool
@@ -36149,6 +36792,7 @@ async def stream_agent_loop(
                     "manage_notes", "manage_calendar", "manage_memory", "manage_contact",
                     "manage_tasks", "create_document", "edit_document", "manage_documents",
                 }
+                and not _qwen_explicit_read_only
                 and not (
                     _qwen_explicit_tool == "manage_memory"
                     and str(_qwen_explicit_args or "").splitlines()[0].strip().lower()

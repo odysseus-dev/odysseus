@@ -602,6 +602,10 @@ class ModelEndpoint(TimestampMixin, Base):
     # Optional OAuth/session-backed credential row. Used by subscription-backed
     # providers that need refresh tokens instead of a static API key.
     provider_auth_id = Column(String, nullable=True, index=True)
+    # Optional JSON config for image servers that do not speak the OpenAI
+    # /images/generations protocol (custom path, method, field names, and
+    # response shape). See src/custom_image_api.py.
+    image_api = Column(Text, nullable=True)
 
 
 class ProviderAuthSession(TimestampMixin, Base):
@@ -1267,6 +1271,28 @@ def _migrate_add_model_endpoint_refresh_columns():
         conn.commit()
     except Exception as e:
         logging.getLogger(__name__).warning(f"model_endpoints refresh-policy migration failed: {e}")
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+def _migrate_add_model_endpoint_image_api_column():
+    """Add the image_api JSON column for non-OpenAI image servers."""
+    import sqlite3
+    db_path = DATABASE_URL.replace("sqlite:///", "")
+    if not os.path.exists(db_path):
+        return
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(model_endpoints)").fetchall()]
+        if columns and "image_api" not in columns:
+            conn.execute("ALTER TABLE model_endpoints ADD COLUMN image_api TEXT")
+            conn.commit()
+            logging.getLogger(__name__).info("Migrated: added 'image_api' column to model_endpoints")
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"image_api migration failed: {e}")
     finally:
         try:
             conn.close()
@@ -2830,6 +2856,7 @@ def init_db():
     _migrate_note_shares_cascade()
     _migrate_add_model_type_column()
     _migrate_add_model_endpoint_refresh_columns()
+    _migrate_add_model_endpoint_image_api_column()
     _migrate_add_model_endpoint_owner_column()
     _migrate_add_provider_auth_id_column()
     _migrate_add_supports_tools_column()

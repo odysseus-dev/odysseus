@@ -61,3 +61,10 @@ def test_sidebar_shortcut_avoids_browser_bookmark_binding():
     assert "el('hamburger-btn')" in keyboard
     assert "=== 'ctrl+b'" in keyboard
     assert "=== 'ctrl+b'" in settings
+
+
+def test_archived_toast_text_is_vertically_centered():
+    css = app_css()
+    no_icon = css.split(".toast:not(:has(.toast-checkmark, .toast-whirlpool, .toast-error-icon))", 1)[1]
+    assert "align-items: center;" in no_icon.split("}", 1)[0]
+    assert ".toast:not(:has(.toast-checkmark, .toast-whirlpool, .toast-error-icon)) .toast-message" in css

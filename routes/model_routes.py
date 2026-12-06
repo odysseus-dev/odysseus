@@ -38,6 +38,7 @@ except ModuleNotFoundError:
             return "<endpoint>"
 from core.middleware import require_admin
 from src.constants import COOKBOOK_STATE_FILE
+from src.image_model_ids import looks_like_video_generation_model
 from src.llm_core import _detect_provider, _host_match, ANTHROPIC_MODELS
 from src.tls_overrides import llm_verify
 from src.settings import load_settings as _load_settings, save_settings as _save_settings
@@ -707,6 +708,8 @@ def _is_chat_model(model_id: str) -> bool:
         # treat them as chat-capable rather than crashing on .lower().
         return True
     mid = model_id.lower()
+    # Video models stay selectable: a session using one is routed to the
+    # video-generation fast path instead of chat completions.
     for prefix in _NON_CHAT_PREFIXES:
         if mid.startswith(prefix):
             return False
@@ -2295,6 +2298,12 @@ def setup_model_routes(model_discovery):
                 base = _normalize_base(r.base_url)
                 kind = _effective_endpoint_kind(r, base)
                 visible, pinned = _picker_models_for_endpoint(r, base, kind)
+                from src.custom_image_api import parse_config as _parse_image_api_list, config_model_id as _image_api_model
+                _image_api_cfg = _parse_image_api_list(getattr(r, "image_api", None))
+                if _image_api_cfg:
+                    _api_model = _image_api_model(_image_api_cfg)
+                    if _api_model and _api_model not in visible:
+                        visible = [_api_model] + list(visible)
                 if _picker_requires_pinning(base, kind) and pinned and not _has_explicit_pinned_models(r):
                     r.pinned_models = json.dumps(pinned)
                     upgraded_legacy_pins = True
@@ -2310,6 +2319,7 @@ def setup_model_routes(model_discovery):
                     "api_key_fingerprint": _api_key_fingerprint(r.api_key),
                     "is_enabled": r.is_enabled,
                     "models": visible,
+                    "image_api": _image_api_cfg,
                     "model_count": model_inventory_count,
                     "picker_requires_pinning": picker_requires_pinning,
                     "pinned_models": pinned,
@@ -2349,6 +2359,7 @@ def setup_model_routes(model_discovery):
         model_refresh_timeout: str = Form(""),
         supports_tools: str = Form(""),  # "true"/"false"/"" (unknown)
         pinned_models: str = Form(""),  # admin-pinned IDs: list/JSON/comma/newline
+        image_api: str = Form(""),  # JSON config for non-OpenAI image servers
         container_local: str = Form("false"),
         # Default `shared=true` → endpoints are visible to all users (the
         # app's historical behaviour). Admins can pass `shared=false` to
@@ -2366,6 +2377,8 @@ def setup_model_routes(model_discovery):
         # server. Cookbook local serves are launched inside Odysseus itself, so
         # keep those container-local when the frontend marks them as such.
         base_url = _rewrite_loopback_for_docker(base_url, container_local=_truthy(container_local))
+        from src.custom_image_api import parse_config as _parse_image_api
+        _image_api_cfg = _parse_image_api(image_api)
 
         # SSRF hardening: validate the user-supplied URL before any outbound
         # request. Local-first means loopback/LAN endpoints are allowed by
@@ -2397,7 +2410,7 @@ def setup_model_routes(model_discovery):
         refresh_interval = _parse_positive_int(model_refresh_interval, minimum=30, maximum=86400)
         refresh_timeout = _parse_positive_int(model_refresh_timeout, minimum=1, maximum=60)
         require_model_list = _truthy(require_models)
-        should_probe = (
+        should_probe = not _image_api_cfg and (
             require_model_list or requested_kind in ("api", "proxy") or not _truthy(skip_probe)
         )
         explicit_timeout = _explicit_model_list_timeout(base_url, requested_kind, refresh_timeout)
@@ -2436,6 +2449,9 @@ def setup_model_routes(model_discovery):
                 # Persist any incoming pinned IDs onto the existing row. An
                 # empty/omitted form field must not wipe previously pinned IDs.
                 _incoming_pinned = _normalize_model_ids(pinned_models)
+                _cfg_model_dedup = (_image_api_cfg or {}).get("model") or ""
+                if _cfg_model_dedup:
+                    _incoming_pinned = _merge_model_ids(_incoming_pinned, [_cfg_model_dedup])
                 if _incoming_pinned:
                     _merged_pinned = _merge_model_ids(
                         _normalize_model_ids(getattr(existing, "pinned_models", None)),
@@ -2462,6 +2478,9 @@ def setup_model_routes(model_discovery):
                     changed = True
                 if api_key.strip() and not existing.api_key:
                     existing.api_key = api_key.strip()
+                    changed = True
+                if _image_api_cfg:
+                    existing.image_api = json.dumps(_image_api_cfg)
                     changed = True
                 # Keep duplicate endpoint registration cheap. This path is hit
                 # by Cookbook/browser auto-register flows and can run while the
@@ -2513,7 +2532,7 @@ def setup_model_routes(model_discovery):
         ping = {"reachable": False, "error": None}
         if (should_probe or requested_kind in ("api", "proxy")) and not model_ids:
             ping = _ping_endpoint(base_url, api_key.strip() or None, timeout=min(explicit_timeout, 10.0))
-        if require_model_list and not model_ids and not is_featherless:
+        if require_model_list and not model_ids and not is_featherless and not _image_api_cfg:
             raise HTTPException(400, _model_endpoint_error_message(base_url, ping))
 
         ep_id = str(uuid.uuid4())[:8]
@@ -2527,6 +2546,9 @@ def setup_model_routes(model_discovery):
             if is_chatgpt_subscription_base(base_url):
                 _st = False
             _pinned = _normalize_model_ids(pinned_models)
+            _cfg_model_new = (_image_api_cfg or {}).get("model") or ""
+            if _cfg_model_new:
+                _pinned = _merge_model_ids(_pinned, [_cfg_model_new])
             # Stamp owner so the picker only shows this endpoint to the admin
             # who added it. Pass `shared=true` to mark it null-owner (visible
             # to all users), preserving the pre-fix "everyone sees everything"
@@ -2548,6 +2570,7 @@ def setup_model_routes(model_discovery):
                 cached_models=None if is_featherless else (json.dumps(model_ids) if model_ids else None),
                 pinned_models=json.dumps(_pinned) if (is_featherless or _pinned) else None,
                 supports_tools=_st,
+                image_api=json.dumps(_image_api_cfg) if _image_api_cfg else None,
                 owner=_owner_val,
             )
             db.add(ep)
@@ -2653,6 +2676,7 @@ def setup_model_routes(model_discovery):
     def probe_endpoint_models(ep_id: str, request: Request):
         """Re-probe all models on an endpoint. Updates hidden_models and streams SSE results."""
         require_admin(request)
+        from src.custom_image_api import parse_config as _parse_image_api
         db = SessionLocal()
         try:
             ep = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
@@ -2815,6 +2839,12 @@ def setup_model_routes(model_discovery):
                 ep.model_tool_modes = json.dumps(modes) if modes else None
             db.commit()
             _invalidate_models_cache()
+            try:
+                from src.agent_loop import clear_model_tool_surface_cache
+
+                clear_model_tool_surface_cache()
+            except Exception:
+                pass
             hidden_count = len(json.loads(ep.hidden_models)) if ep.hidden_models else 0
             pinned_count = len(json.loads(ep.pinned_models)) if ep.pinned_models else 0
             return {
@@ -3067,6 +3097,7 @@ def setup_model_routes(model_discovery):
                 body = parsed
             except json.JSONDecodeError as exc:
                 raise HTTPException(400, f"Invalid JSON body: {exc}")
+        from src.custom_image_api import parse_config as _parse_image_api
         db = SessionLocal()
         try:
             ep = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
@@ -3116,6 +3147,10 @@ def setup_model_routes(model_discovery):
                     _new_key = body["api_key"].strip()
                     # Empty string means "clear it" (e.g. local Ollama no longer needs a key).
                     ep.api_key = _new_key or None
+                if "image_api" in body:
+                    from src.custom_image_api import parse_config as _parse_image_api_patch
+                    _cfg_patch = _parse_image_api_patch(body.get("image_api"))
+                    ep.image_api = json.dumps(_cfg_patch) if _cfg_patch else None
                 if "base_url" in body and isinstance(body["base_url"], str):
                     _new_base = body["base_url"].strip().rstrip("/")
                     for _suffix in ("/models", "/chat/completions", "/completions", "/v1/messages"):
@@ -3155,6 +3190,7 @@ def setup_model_routes(model_discovery):
                 "model_refresh_mode": getattr(ep, "model_refresh_mode", None) or "auto",
                 "model_refresh_interval": getattr(ep, "model_refresh_interval", None),
                 "model_refresh_timeout": getattr(ep, "model_refresh_timeout", None),
+                "image_api": _parse_image_api(ep.image_api) if getattr(ep, "image_api", None) else None,
             }
         finally:
             db.close()

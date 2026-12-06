@@ -748,3 +748,81 @@ def test_frontend_sends_explicit_allow_web_search_false_in_agent_mode():
     assert "fd.append('allow_web_search', el('web-toggle').checked ? 'true' : 'false')" in source, (
         "Frontend must send explicit allow_web_search=false in agent mode when toggle is off"
     )
+
+
+def test_spec_surface_skips_the_contract_scope_tool_denial():
+    """On the strict-router (spec) surface the regex turn contract must NOT
+    scope disabled_tools, or the spec router menu (email/notes/...) is emptied
+    before src/spec_router.py runs. Compact/full/none keep the denial."""
+    source = _CHAT_ROUTES.read_text(encoding="utf-8")
+    assert "if not _spec_surface:" in source, (
+        "the contract-scope disabled_tools.update must be guarded for spec turns"
+    )
+    idx = source.index("if not _spec_surface:")
+    segment = source[idx:idx + 500]
+    assert "disabled_tools.update(" in segment, (
+        "the contract-scope denial must live inside the spec guard"
+    )
+    assert "if not _turn_contract.permits(" in segment, (
+        "the guarded block must be the contract-scope denial"
+    )
+
+
+def test_short_correction_keeps_browser_during_booking_flow():
+    session = type("Session", (), {"history": [
+        {"role": "user", "content": "now time to use browser to book"},
+        {"role": "assistant", "content": "Sure."},
+    ]})()
+
+    assert _is_contextual_browser_followup("sorry ENTERPISE", session)
+    assert _is_contextual_browser_followup("book with europcar", session)
+    assert not _is_contextual_browser_followup("Show my notes.", session)
+
+
+def test_terse_document_followup_is_not_browser_intent_from_trace_only():
+    session = type("Session", (), {"history": [
+        {"role": "user", "content": "Write a long campaign script for a data-removal service."},
+        {"role": "assistant", "content": "Here is the script.",
+         "metadata": {"tool_schema_names": ["ask_user", "private_browser", "web_search"]}},
+        {"role": "user", "content": "is this accurate ?"},
+    ]})()
+
+    assert not _is_contextual_browser_followup(
+        "refine for more accurate script", session,
+    )
+
+
+def test_recent_browser_request_warmth_survives_short_corrections():
+    from routes.chat_routes import _has_recent_private_browser_request
+
+    session = type("Session", (), {"history": [
+        {"role": "user", "content": "now time to use browser to book"},
+        {"role": "assistant", "content": "Open the site."},
+        {"role": "user", "content": "sorry ENTERPISE"},
+    ]})()
+    assistant_only = type("Session", (), {"history": [
+        {"role": "assistant", "content": "Rental invoice found."},
+    ]})()
+
+    assert _has_recent_private_browser_request(session)
+    assert not _has_recent_private_browser_request(assistant_only)
+
+
+def test_unknown_agent_lookup_keeps_web_search_available():
+    from routes.chat_routes import _unknown_agent_search_fallback
+
+    assert _unknown_agent_search_fallback(
+        "agent", frozenset({"unknown"}), "open bci printables"
+    )
+    assert not _unknown_agent_search_fallback(
+        "agent", frozenset({"unknown"}), "do not search, answer from memory"
+    )
+    assert not _unknown_agent_search_fallback(
+        "agent", frozenset({"unknown"}), "no tools, just say hello"
+    )
+    assert not _unknown_agent_search_fallback(
+        "chat", frozenset({"unknown"}), "open bci printables"
+    )
+    assert not _unknown_agent_search_fallback(
+        "agent", frozenset({"notes"}), "open bci printables"
+    )

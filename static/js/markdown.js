@@ -4,7 +4,7 @@
  * Markdown rendering and content processing utilities
  */
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261121spacefix1';
 import { splitTableRow } from './markdown/tableRow.js';
 import { replaceEmojiShortcodes, hasEmojiShortcode } from './emojiShortcodes.js';
 import { escapeHtmlText } from './shared/domain/html.js';
@@ -506,7 +506,12 @@ export function hasUnclosedThinkTag(text) {
 }
 
 export function startsWithReasoningPrefix(text) {
-  return /^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |i need |i should |i will |i'll |i am going |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|they are |the question |i can )/i.test(text || '');
+  // Only explicit reasoning/planning markers count here. Conversational
+  // answer openers ("I'll …", "I will …", "I can …", "I am going …") are how
+  // normal replies often begin; treating them as untagged reasoning hid a
+  // complete saved answer (e.g. "I'll open Google Maps …") inside the
+  // collapsed thinking drawer.
+  return /^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |i need |i should |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|they are |the question )/i.test(text || '');
 }
 
 export function normalizeThinkingMarkup(text) {
@@ -577,7 +582,7 @@ function normalizePlainThinking(text) {
     }
   }
 
-  if (/^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|i need to |i should |i will |i'll |i am going )/i.test(trimmed)) {
+  if (startsWithReasoningPrefix(trimmed)) {
     const thinkBlock = withoutPrefix.trim();
     if (thinkBlock) return `<think>${thinkBlock}</think>`;
   }
@@ -1696,7 +1701,6 @@ export function mdToHtml(src, opts) {
         const align = aligns[col] || '';
         html += `<${tag}${align ? ` data-align="${align}"` : ''} style="padding: 8px; text-align: ${align || 'left'}; border-bottom: 1px solid var(--border);">${cell.trim()}</${tag}>`;
       });
-
       html += '</tr>';
     });
 
@@ -1776,7 +1780,7 @@ export function mdToHtml(src, opts) {
     `<blockquote>${m.trim().replace(/<\/?bq>/g, (t) => t === '<bq>' ? '<p>' : '</p>')}</blockquote>`);
 
   // Paragraphs - but NOT for code block placeholders or allowed HTML
-  s = s.replace(/^(?!<h\d|<ul>|<ol>|<li|<oli>|<\/li>|<pre>|<blockquote>|<bq>|<hr>|___CODE_BLOCK_|___ALLOWED_HTML_|___MATH_BLOCK_|___MERMAID_BLOCK_|___SVG_BLOCK_)([^\n]+)$/gm, '<p>$1</p>');
+  s = s.replace(/^(?!<h\d|<ul>|<ol>|<li|<oli>|<\/li>|<pre>|<blockquote>|<bq>|<hr>|<div|<table|___CODE_BLOCK_|___ALLOWED_HTML_|___MATH_BLOCK_|___MERMAID_BLOCK_|___SVG_BLOCK_)([^\n]+)$/gm, '<p>$1</p>');
 
   // Line breaks within paragraphs
   s = s.replace(/<p>([\s\S]*?)<\/p>/g, (match, content) => {
@@ -1993,9 +1997,13 @@ function _setThinkingExpanded(content, toggle, header, expanded) {
   }
 }
 
-// Delegated click handler for thinking toggle (CSP-safe, no inline onclick)
+// Delegated click handler for thinking toggle (CSP-safe, no inline onclick).
+// Guard the binding: app.js and chatRenderer can load this module under two
+// cache-bust tokens, and a second listener toggles the drawer straight back.
+if (!window.__odysseusThinkingClickBound) {
+window.__odysseusThinkingClickBound = true;
 document.addEventListener('click', function(e) {
-  const listMore = e.target.closest?.('a.chat-link[href^="#notes-more-"], a.chat-link[href^="#skills-more-"], a.chat-link[href^="#memories-more-"], a.chat-link[href^="#events-more-"], a.chat-link[href^="#sessions-more-"]');
+  const listMore = e.target.closest?.('a.chat-link[href^="#notes-more-"], a.chat-link[href^="#skills-more-"], a.chat-link[href^="#memories-more-"], a.chat-link[href^="#sessions-more-"]');
   if (listMore) {
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -2062,6 +2070,7 @@ document.addEventListener('click', function(e) {
   else set.delete(hash);
   _saveExpandedSet(set);
 });
+}
 
 // Watch the chat history; whenever a thinking section appears, expand it if
 // its hash matches one the user previously expanded.

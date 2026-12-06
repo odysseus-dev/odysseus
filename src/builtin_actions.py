@@ -856,6 +856,20 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
 
         if total_removed or total_cleaned:
             manager.save(all_memories)
+            # The JSON store is canonical, but Tidy historically left the
+            # vector index stale. Reconcile active rows in place so semantic
+            # recall cannot return removed duplicates.
+            try:
+                from src.memory_vector import MemoryVectorStore
+                active = [
+                    m for m in all_memories
+                    if isinstance(m, dict) and getattr(manager, "is_active", lambda _e: True)(m)
+                ]
+                mv = MemoryVectorStore(DATA_DIR)
+                if mv.healthy:
+                    mv.reconcile(active)
+            except Exception as e:
+                logger.warning("Memory vector reconcile after tidy failed: %s", e)
             if ai_used:
                 reasons = ai_reasons[:3]
                 reason_text = f": {'; '.join(reasons)}" if reasons else ""

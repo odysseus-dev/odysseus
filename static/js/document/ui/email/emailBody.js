@@ -153,14 +153,30 @@ export function _focusEmailBodyEnd() {
       const quote = target.querySelector('.email-quoted-history');
       if (quote) {
         let slot = quote.previousElementSibling;
+        // Compose renders an extra empty paragraph before the quote; keep only
+        // the first one so the caret starts on the top row.
+        if (slot && /^(?:P|DIV)$/.test(slot.tagName)
+            && !(slot.textContent || '').trim()
+            && !slot.querySelector('img,video,audio,iframe,table')) {
+          let prev = slot.previousElementSibling;
+          while (prev && /^(?:P|DIV)$/.test(prev.tagName)
+                 && !(prev.textContent || '').trim()
+                 && !prev.querySelector('img,video,audio,iframe,table')) {
+            slot.remove();
+            slot = prev;
+            prev = slot.previousElementSibling;
+          }
+        }
         if (!slot || slot.classList.contains('email-quoted-history')) {
           slot = document.createElement('div');
           slot.className = 'email-reply-edit-slot';
           slot.innerHTML = '<br>';
           target.insertBefore(slot, quote);
         }
+        const hasContent = !!(slot.textContent || '').trim()
+          || !!slot.querySelector('img,video,audio,iframe,table');
         range.selectNodeContents(slot);
-        range.collapse(false);
+        range.collapse(!hasContent);
       } else {
         range.selectNodeContents(target);
         range.collapse(false);

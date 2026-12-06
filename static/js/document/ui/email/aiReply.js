@@ -230,9 +230,11 @@ export function _showDocAiReplyChoice(btn) {
     const estHeight = 150;
     const spaceBelow = window.innerHeight - rect.bottom - 8;
     const spaceAbove = rect.top - 8;
-    const top = (spaceBelow >= estHeight || spaceBelow >= spaceAbove)
+    const placeBelow = spaceBelow >= estHeight || spaceBelow >= spaceAbove;
+    const top = placeBelow
       ? Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - estHeight - 8))
       : Math.max(8, rect.top - estHeight - 6);
+    menu.classList.add(placeBelow ? 'is-below' : 'is-above');
     menu.style.cssText = [
       'position:fixed',
       `left:${left}px`,
@@ -245,7 +247,7 @@ export function _showDocAiReplyChoice(btn) {
       'padding:6px',
       'background:var(--bg,#111)',
       'border:1px solid var(--border,#333)',
-      'border-radius:7px',
+      'border-radius:12px',
       'box-shadow:0 8px 24px rgba(0,0,0,.28)',
     ].join(';');
     menu.innerHTML = `
@@ -270,6 +272,9 @@ export function _showDocAiReplyChoice(btn) {
     setTimeout(() => noteInput?.focus(), 0);
     menu.addEventListener('mousedown', (ev) => ev.stopPropagation());
     document.body.appendChild(menu);
+    const menuWidth = menu.offsetWidth || menuMaxW;
+    const tailLeft = Math.max(14, Math.min(rect.left + rect.width / 2 - left, menuWidth - 14));
+    menu.style.setProperty('--doc-ai-tail-left', `${tailLeft}px`);
     _docAiReplyChoiceMenu = menu;
     // Outside-click AND Escape both route through the central esc-stack via
     // bindMenuDismiss; onClose owns the actual teardown (node removal + state).

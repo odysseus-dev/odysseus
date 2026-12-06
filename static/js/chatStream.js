@@ -2,12 +2,12 @@
 // SSE event handlers extracted from chat.js handleChatSubmit
 // Handles: ui_control events, background stream management
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261121spacefix1';
 import Storage from './storage.js';
-import themeModule from './theme.js?v=20260911organsrain1';
-import markdownModule from './markdown.js';
+import themeModule from './theme.js?v=20261119appicon1';
+import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
 import sessionModule from './sessions.js';
-import documentModule from './document.js?v=20260916docctx2';
+import documentModule from './document.js?v=20261202recipientdraft2';
 
 // Tool approvals are control-plane submits for the current chat. chat.js
 // deliberately leaves the composer untouched, then programmatically clicks the
@@ -181,7 +181,7 @@ export function handleUIControl(uiData) {
           if (fn) fn();
         }).catch(function(){});
       } else if (panel === 'gallery') {
-        import('./gallery.js?v=20260910promptcopy1').then(function(mod) {
+        import('./gallery.js?v=20261123gallerymobile2').then(function(mod) {
           var fn = mod.openGallery || (mod.default && mod.default.openGallery);
           if (fn) fn();
         }).catch(function(){});
@@ -193,7 +193,7 @@ export function handleUIControl(uiData) {
           else if (fn) fn();
         }).catch(function(){});
       } else if (panel === 'email') {
-        import('./emailLibrary.js?v=20260915trashmove2').then(function(mod) {
+        import('./emailLibrary.js?v=20261205bubbleactions2').then(function(mod) {
           var fn = mod.openEmailLibrary || (mod.default && mod.default.openEmailLibrary);
           if (fn) fn();
         }).catch(function(){});
@@ -208,14 +208,14 @@ export function handleUIControl(uiData) {
           if (fn) fn(uiData.view ? { tab: uiData.view } : undefined);
         }).catch(function(){});
       } else if (panel === 'notes') {
-        import('./notes.js?v=20260911notesselectioncancel1').then(function(mod) {
+        import('./notes.js?v=20261205opennotefix1').then(function(mod) {
           var fn = mod.openPanel || mod.openNotes || (mod.default && (mod.default.openPanel || mod.default.openNotes));
           if (fn) fn();
         }).catch(function(){});
       } else if (panel === 'tasks') {
         document.getElementById('tool-tasks-btn')?.click();
       } else if (panel === 'theme' || panel === 'themes') {
-        import('./theme.js?v=20260911organsrain1').then(function(mod) {
+        import('./theme.js?v=20261119appicon1').then(function(mod) {
           var fn = mod.togglePopup || (mod.default && mod.default.togglePopup);
           var modal = document.getElementById('theme-modal');
           if (modal && modal.classList.contains('hidden') && fn) fn();
@@ -231,7 +231,7 @@ export function handleUIControl(uiData) {
         var ids = { memories: 'tool-memory-btn', skills: 'tool-skills-btn', settings: 'open-settings-btn' };
         var btn = document.getElementById(ids[panel]);
         if (panel === 'settings') {
-          import('./settings.js?v=20260912writingstyle3').then(function(mod) {
+          import('./settings.js?v=20261205bubbleactions2').then(function(mod) {
             var fn = mod.open || (mod.default && mod.default.open);
             if (fn) fn();
             else if (btn) btn.click();
@@ -261,7 +261,7 @@ export function handleUIControl(uiData) {
       } catch (e) {
         console.warn('open_email_reply existing draft update failed:', e);
       }
-        import('./emailInbox.js?v=20260914aireply4').then(function(mod) {
+        import('./emailInbox.js?v=20261205bubbleactions2').then(function(mod) {
         var fn = mod.openReplyDraft || (mod.default && mod.default.openReplyDraft);
         if (fn) fn(uiData.uid, uiData.folder || 'INBOX', uiData.mode || 'reply', uiData.body || '');
       }).catch(function(e) {

@@ -94,10 +94,16 @@ export function _escLinkify(text) {
 // Pull display name out of "Name <email@x>"; fallback to local-part of
 // the email; final fallback to the input string.
 export function _extractName(addr) {
-  const m = addr.match(/^"?([^"<]+?)"?\s*<([^>]+)>\s*$/);
-  if (m) return m[1].trim();
-  const localPart = addr.split('@')[0];
-  return localPart || addr;
+  const text = String(addr || '').trim();
+  const angle = text.match(/^(?:"?([^"<]*)"?\s*)?<([^>]+)>$/);
+  if (angle) {
+    const display = (angle[1] || '').trim();
+    if (display) return display;
+    const inner = angle[2].trim();
+    return inner.split('@')[0] || inner;
+  }
+  const localPart = text.split('@')[0];
+  return localPart || text;
 }
 
 // Parse the "Author <email> · Date" metadata string emitted by the
@@ -116,6 +122,28 @@ export function _parseTurnMeta(meta) {
   } else {
     author = m.replace(/<[^>]+>/g, '').trim();
   }
+  // A broken parser turn can stuff the whole quoted body into the metadata.
+  // Only keep a date that actually looks like one, and never let a runaway
+  // author string push the bubble header outside its container.
+  if (!date || date.length > 40 || !/(?:\b(?:19|20)\d{2}\b|\b\d{1,2}:\d{2}\b|\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\b|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b)/i.test(date)) {
+    // Some quoted headers arrive with the whole reply body merged into the
+    // metadata. Recover the first real-looking date from anywhere in the
+    // fragment instead of losing the timestamp entirely.
+    const candidates = [
+      /(?:On\s+)?((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*[,.]?\s+[A-Z][a-z]+\s+\d{1,2},?\s+(?:19|20)\d{2}(?:\s*(?:at|,)?\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)?)?)/i,
+      /((?:19|20)\d{2}年\d{1,2}月\d{1,2}日[^\n]{0,24}\d{1,2}:\d{2})/,
+      /((?:19|20)\d{2}-\d{2}-\d{2}[T ][^\s]{0,16})/,
+      /(\d{1,2}\/\d{1,2}\/\d{4}(?:[^,]{0,20}\d{1,2}:\d{2}(?:\s*(?:AM|PM))?)?)/i,
+    ];
+    for (const re of candidates) {
+      const found = m.match(re);
+      if (found && found[1]) { date = found[1].trim(); break; }
+    }
+    if (date.length > 40) date = date.slice(0, 40).trim();
+  }
+  author = author.replace(/\s+/g, ' ').trim();
+  if (author.length > 80) author = author.slice(0, 80).trimEnd() + '…';
+  if (!author) author = email || '';
   return { author, email, date };
 }
 
@@ -156,11 +184,12 @@ export function _formatRecipients(raw) {
 export function _senderColor(name) {
   if (!name) return 'hsl(220, 55%, 65%)';
   const key = String(name).toLowerCase();
-  let hash = 0;
+  let hash = 2166136261;
   for (let i = 0; i < key.length; i++) {
-    hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
   }
-  const hue = ((hash % 360) + 360) % 360;
+  const hue = (hash >>> 0) % 360;
   return `hsl(${hue}, 55%, 65%)`;
 }
 

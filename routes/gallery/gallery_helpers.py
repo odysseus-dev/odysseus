@@ -94,10 +94,16 @@ def _extract_exif(content: bytes) -> dict:
 # ---- Helpers ----
 
 def _image_to_dict(img: GalleryImage, session_name: str = None) -> Dict[str, Any]:
+    suffix = (img.filename or "").rsplit(".", 1)[-1].lower()
+    is_video = suffix in {"mp4", "mov", "webm", "mkv", "m4v"}
     return {
         "id": img.id,
         "filename": img.filename,
         "url": f"/api/generated-image/{img.filename}",
+        "thumb_url": (
+            None if is_video
+            else f"/api/generated-image/{img.filename}?thumb=1&w=600"
+        ),
         "prompt": img.prompt,
         "caption": img.caption or "",
         "model": img.model,

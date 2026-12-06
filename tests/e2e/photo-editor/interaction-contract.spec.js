@@ -286,6 +286,7 @@ test('selection delete and fill edit an offset mask, preserving parent pixels', 
   expect(erased.masks[0].pixelHash).not.toBe(parentBefore.masks[0].pixelHash);
   await page.locator('#ge-image-menu-btn').click();
   await page.locator('[data-image-action="fill"]').click();
+  await page.locator('.ge-filter-overlay [data-action="apply"]').click();
   await expect.poll(async () => (await editorState(page)).layers.find(layer => layer.id === before.activeLayerId).masks[0].pixelHash)
     .toBe(parentBefore.masks[0].pixelHash);
   expect((await editorState(page)).layers.find(layer => layer.id === before.activeLayerId).pixelHash).toBe(parentBefore.pixelHash);

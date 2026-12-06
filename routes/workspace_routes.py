@@ -94,14 +94,10 @@ def setup_workspace_routes():
         if not owner_is_admin_or_single_user(owner):
             raise HTTPException(status_code=403, detail="Workspace default is admin-only")
 
-        configured = os.environ.get("ODYSSEUS_WORKSPACE_DEFAULT", "").strip()
-        if not configured:
-            return {"ok": False, "path": None}
-
         from src.tool_execution import vet_workspace
-        from src.workspace_paths import backend_workspace_path
+        from src.workspace_paths import default_workspace_candidate
 
-        resolved = vet_workspace(backend_workspace_path(configured))
+        resolved = vet_workspace(default_workspace_candidate())
         return {"ok": resolved is not None, "path": resolved}
 
     return router

@@ -791,26 +791,26 @@ def test_time_sensitive_search_followup_keeps_web_family():
 
 
 def test_contact_to_email_history_switch_is_explicit():
-    history = [{"role": "assistant", "content": "Casey Morgan", "metadata": {
+    history = [{"role": "assistant", "content": "Casey Jordan", "metadata": {
         "tool_events": [{"tool": "manage_contact", "exit_code": 0}],
     }}]
     assert requested_capabilities(
         "is this the same casey i emailed last month?", history,
     ) == {"email"}
     assert requested_capabilities(
-        "also check if shes saved under priya shaw or priya sha by mistake", history,
+        "also check if shes saved under priya jordan or priya jorda by mistake", history,
     ) == {"contacts"}
 
 
 def test_personal_commitment_on_the_books_routes_calendar():
-    prompt = "do i still have that coffee with priya on the books?"
+    prompt = "do i still have that coffee with priya jordan on the books?"
     assert selected_tools_for_request(prompt) == {"manage_calendar"}
     assert requested_capabilities(prompt) == {"calendar"}
 
 
 @pytest.mark.parametrize("prompt", [
-    "next month date with marzia at tokyo tower 9:30, reservation code 502i93jf",
-    "lunch with maria tomorrow 12:30, the place is called Toe",
+    "next month dinner with alex at the museum 9:30, reservation code ABC123",
+    "lunch with jordan tomorrow 12:30, the place is called The Cafe",
 ])
 def test_implicit_dated_commitment_routes_calendar(prompt):
     assert selected_tools_for_request(prompt) == {"manage_calendar"}
@@ -1284,7 +1284,7 @@ def test_session_result_followups_keep_sessions(prompt):
 
 def test_fragmented_calendar_create_keeps_family_across_clarifications():
     prompts = [
-        "next week add calendar meeting with alon",
+        "next week add calendar meeting with casey",
         "friday",
         "1 hour should be fine",
         "just give me an exact time that works",
@@ -1365,8 +1365,8 @@ def test_unfinished_mail_wording_routes_email(prompt):
 
 
 @pytest.mark.parametrize("prompt", [
-    "open Helios launch recap",
-    "open the Helios launch recap one",
+    "open Atlas launch recap",
+    "open the Atlas launch recap one",
     "open the attachment too",
 ])
 def test_email_result_open_followups_stay_email(prompt):
@@ -1377,7 +1377,7 @@ def test_email_result_open_followups_stay_email(prompt):
 
 
 def test_google_maps_navigation_uses_private_browser_and_keeps_followups():
-    prompt = "use google maps to navigate from shinjuku station to tokyo tower"
+    prompt = "use google maps to navigate from central station to the museum"
     assert selected_tools_for_request(prompt) == {"private_browser"}
     assert requested_capabilities(prompt) == {"search_browser"}
     history = [{"role": "assistant", "content": "Directions.", "metadata": {
@@ -1656,14 +1656,20 @@ def test_negated_output_file_clause_does_not_grant_shell_tools_to_transcription(
     assert requested_capabilities(message, workspace=True) == {"transcription"}
 
 
-def test_unknown_capability_requires_explicit_clarification():
+def test_unknown_capability_keeps_the_core_search_surface():
     capabilities = requested_capabilities("Do something")
     assert capabilities == {"unknown"}
-    for capabilities in (capabilities, {"unrecognized_family"}):
-        contract = resolve(capabilities)
-        assert contract.unavailable == {f"capability:{f}" for f in capabilities}
-        assert not contract.offered
-        assert contract.audit()["unavailable"]
+    contract = resolve(capabilities)
+    assert not contract.unavailable
+    assert {"web_search", "web_fetch", "ask_user"} <= contract.offered
+    assert contract.audit()["capabilities"] == []
+
+
+def test_unrecognized_capability_requires_explicit_clarification():
+    contract = resolve({"unrecognized_family"})
+    assert contract.unavailable == {"capability:unrecognized_family"}
+    assert not contract.offered
+    assert contract.audit()["unavailable"]
 
 
 @pytest.mark.parametrize("family", ["research", "contacts", "sessions", "ui"])
@@ -1908,6 +1914,16 @@ def test_media_combined_requests_and_referential_repeat():
     }
     history = [{"role": "user", "content": "Upscale this image"}]
     assert requested_capabilities("Do that again", history) == {"image_editing"}
+
+
+@pytest.mark.parametrize("message", [
+    "in my email", "from my email", "my email", "in email",
+    "inside my inbox", "the mailbox", "just email", "email", "emial",
+    "just emial", "all email", "all my email", "any email",
+])
+def test_short_mailbox_location_reply_selects_email_family(message):
+    assert requested_capabilities(message) == {"email"}
+    assert selected_tools_for_request(message) is None
 
 
 @pytest.mark.parametrize("message", [
@@ -2465,9 +2481,9 @@ def test_search_sanity_checks_select_web_search(message):
 
 
 def test_explicit_named_contact_lookup_seals_contact_search():
-    message = "who is priya shah in my contacts again?"
+    message = "who is priya jordan in my contacts again?"
     operation = RequiredReadOperation(
-        "manage_contact", {"action": "search", "query": "priya shah"},
+        "manage_contact", {"action": "search", "query": "priya jordan"},
     )
     assert required_read_operation_for_request(message) == operation
     assert requested_capabilities(message) == {"contacts"}
@@ -4413,3 +4429,24 @@ def test_chinese_video_to_image_artifact_keeps_media_and_workspace_tools():
         "请完整浏览 /workspace/input/video.mp4，为每款零食截图并拼成清单图，"
         "输出到 /workspace/snack_checklist.jpg，交付前打开成品图检查。"
     ) == {"media_inspection", "shell_files"}
+
+
+def test_named_shell_selects_shell_family_even_for_a_bare_command():
+    # An explicitly named shell is a request to use the shell even when the
+    # rest of the message is a bare/typo'd command; admission must match the
+    # always-offered bash tool.
+    assert requested_capabilities("Bash commabd Ls la") == {"shell_files"}
+    assert requested_capabilities("bash ls") == {"shell_files"}
+    assert requested_capabilities("use the terminal to show me the files") == {"shell_files"}
+
+
+def test_named_private_browser_seals_the_contract_tool():
+    # The Private Browser agent bar prefixes instructions with the exact tool
+    # name, so the contract must keep private_browser even when the wording
+    # would not otherwise match a navigation phrase.
+    assert selected_tools_for_request(
+        "Use private_browser: go to amazon.jp find best telescopes"
+    ) == {"private_browser"}
+    assert selected_tools_for_request(
+        "Use private_browser: click the first result"
+    ) == {"private_browser"}

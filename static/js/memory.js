@@ -1,8 +1,8 @@
 // Memory Management Functions
 // This module handles all memory-related operations
 
+import uiModule from './ui.js?v=20261121spacefix1';
 import { formatRecentAge } from './shared/domain/relativeTime.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
 import spinnerModule from './spinner.js';
 import { makeWindowDraggable } from './windowDrag.js';
@@ -1298,7 +1298,11 @@ async function togglePin(id, pinned) {
       const mem = memories.find(m => m.id === id);
       if (mem) mem.pinned = pinned;
       renderMemoryList();
-      showToast(pinned ? 'Pinned — always in context' : 'Unpinned — RAG only');
+      showToast(
+        pinned
+          ? 'Pinned — core identity is always included; others when relevant'
+          : 'Unpinned — included when relevant'
+      );
     }
   } catch (e) {
     console.error('Failed to toggle pin:', e);

@@ -3,18 +3,44 @@
 import html
 import json
 import logging
+import re
 from typing import Dict, Any
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 
 import time
 
-from services.search import get_search_config, comprehensive_web_search, PROVIDER_INFO
+from services.search import (
+    get_search_config,
+    comprehensive_web_search,
+    image_search,
+    searxng_search_results,
+    fetch_webpage_content,
+    PROVIDER_INFO,
+)
 from services.search.core import _call_provider
 from services.search.providers import _get_provider_key, _get_search_instance
 
 logger = logging.getLogger(__name__)
+
+
+def _clean_result_url(value: Any) -> str:
+    """Return an absolute http(s) URL, or an empty string for anything else."""
+    raw = str(value or "").strip()
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    if not raw:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+    except Exception:
+        return ""
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return raw
 
 
 async def _request_values(request: Request) -> Dict[str, Any]:
@@ -39,8 +65,48 @@ async def _request_values(request: Request) -> Dict[str, Any]:
     return values
 
 
-def setup_search_routes(config) -> APIRouter:
+def _domain_query_tokens(query: str) -> list[str]:
+    return [token for token in re.split(r"[^a-z0-9]+", str(query or "").lower()) if len(token) >= 2]
+
+
+def _lookup_result_matches(query: str, result: Dict[str, Any]) -> bool:
+    tokens = _domain_query_tokens(query)
+    if not tokens:
+        return False
+    url = _clean_result_url(result.get("url"))
+    if not url:
+        return False
+    try:
+        parsed = urlsplit(url)
+    except Exception:
+        return False
+    location = f"{parsed.hostname or ''} {parsed.path or ''}".lower().replace("www.", "")
+    title = str(result.get("title") or "").lower()
+    title_words = re.sub(r"[^a-z0-9]+", " ", title).strip()
+    return any(token in location for token in tokens) or title_words.startswith(" ".join(tokens))
+
+
+def setup_search_routes(config, domain_store=None) -> APIRouter:
     router = APIRouter(tags=["search"])
+
+    def _domain_lookup(query: str):
+        store = domain_store() if callable(domain_store) else domain_store
+        if store is None:
+            return None
+        try:
+            return store.lookup(query)
+        except Exception as e:
+            logger.warning("Domain lookup failed for %r: %s", query, e)
+            return None
+
+    def _remember_domain(query: str, result: Dict[str, Any]) -> None:
+        store = domain_store() if callable(domain_store) else domain_store
+        if store is None or not _lookup_result_matches(query, result):
+            return
+        try:
+            store.remember(query, result.get("url", ""), result.get("title", ""))
+        except Exception as e:
+            logger.debug("Domain remember failed for %r: %s", query, e)
 
     @router.get("/search/web", response_class=HTMLResponse)
     async def web_search_page(request: Request, q: str = Query("", min_length=0)) -> HTMLResponse:
@@ -144,6 +210,24 @@ def setup_search_routes(config) -> APIRouter:
     async def get_search_settings() -> Dict[str, Any]:
         return get_search_config()
 
+    @router.get("/api/search/images")
+    async def search_images(
+        q: str = Query("", max_length=500),
+        count: int = Query(24, ge=1, le=50),
+        time_filter: str = Query("", max_length=10),
+    ) -> Dict[str, Any]:
+        """Return SearXNG image rows for the quick-lookup gallery."""
+        query = str(q or "").strip()
+        if not query:
+            return {"images": [], "query": ""}
+        tf = str(time_filter or "").strip() or None
+        try:
+            images = await run_in_threadpool(image_search, query, count, tf)
+        except Exception as e:
+            logger.warning("Image search failed for %r: %s", query, e)
+            return {"images": [], "query": query, "error": str(e)}
+        return {"images": images, "query": query}
+
     @router.post("/api/search")
     async def do_web_search(request: Request) -> Dict[str, Any]:
         """Standalone web search — returns context string + source list.
@@ -184,6 +268,132 @@ def setup_search_routes(config) -> APIRouter:
                 "available": available,
             })
         return providers
+
+    @router.post("/api/search/top")
+    async def top_web_result(request: Request) -> Dict[str, Any]:
+        """Return raw provider results without page fetches or LLM synthesis.
+
+        This is the fast path for navigational lookups such as "grok.com" or
+        "google maps": one provider call, no content extraction, no model turn.
+        """
+        values = await _request_values(request)
+        query = str(values.get("query") or values.get("q") or "").strip()[:500]
+        try:
+            limit = int(values.get("limit") or values.get("count") or 3)
+        except Exception:
+            limit = 3
+        limit = max(1, min(limit, 10))
+        skip_domain = bool(values.get("skip_domain"))
+        require_domain = bool(values.get("require_domain"))
+        if not query:
+            return {"query": "", "results": [], "top": None, "error": "query is required"}
+        domain = None
+        resolved_query = query
+        if not skip_domain and domain_store is not None:
+            try:
+                domain = await run_in_threadpool(_domain_lookup, query)
+            except Exception as e:
+                logger.warning("Domain lookup failed for %r: %s", query, e)
+            if domain and domain.get("query"):
+                resolved_query = str(domain["query"]).strip()[:500] or query
+        if require_domain and not domain:
+            # The instant lookup card is only for queries the domain/RAG
+            # vector store already recognizes. Do not spend a provider call
+            # (or show a card) for unknown queries; the agent decides whether
+            # to call web_search.
+            return {
+                "query": query,
+                "resolved_query": resolved_query,
+                "domain": None,
+                "results": [],
+                "top": None,
+                "time": 0.0,
+                "skipped": "no_domain_match",
+            }
+
+        def clean_results(raw_results) -> list[Dict[str, Any]]:
+            cleaned = []
+            for item in raw_results or []:
+                if not isinstance(item, dict):
+                    continue
+                url = _clean_result_url(item.get("url"))
+                if not url:
+                    continue
+                cleaned.append({
+                    "title": str(item.get("title") or url).strip(),
+                    "url": url,
+                    "snippet": str(item.get("snippet") or "").strip(),
+                    "provider": str(item.get("provider") or "").strip(),
+                })
+                if len(cleaned) >= limit:
+                    break
+            return cleaned
+
+        t0 = time.time()
+        try:
+            raw_results = await run_in_threadpool(searxng_search_results, resolved_query, count=limit)
+            results = clean_results(raw_results)
+            if not results and resolved_query != query:
+                resolved_query = query
+                domain = None
+                raw_results = await run_in_threadpool(searxng_search_results, query, count=limit)
+                results = clean_results(raw_results)
+            elapsed = round(time.time() - t0, 2)
+        except Exception as e:
+            elapsed = round(time.time() - t0, 2)
+            logger.error(f"Top web result search failed: {e}")
+            return {"query": query, "results": [], "top": None, "time": elapsed, "error": str(e)}
+
+        if not skip_domain:
+            if domain and results:
+                results[0]["domain"] = domain
+            elif results:
+                try:
+                    await run_in_threadpool(_remember_domain, query, results[0])
+                except Exception as e:
+                    logger.debug("Domain learning skipped for %r: %s", query, e)
+        return {
+            "query": query,
+            "resolved_query": resolved_query,
+            "domain": domain,
+            "results": results,
+            "top": results[0] if results else None,
+            "time": elapsed,
+        }
+
+    @router.post("/api/search/page")
+    async def search_page_content(request: Request) -> Dict[str, Any]:
+        """Expand a search snippet by extracting the page's readable text.
+
+        The search provider truncates result content, so the quick-lookup card
+        asks here when the user chooses "Show more". Private/loopback targets
+        stay blocked by the shared public-fetch guard.
+        """
+        values = await _request_values(request)
+        url = _clean_result_url(values.get("url"))
+        if not url:
+            return {"error": "url is required", "content": ""}
+        try:
+            page = await run_in_threadpool(fetch_webpage_content, url, 8)
+        except Exception as e:
+            logger.warning("Search snippet expand failed for %r: %s", url, e)
+            return {"url": url, "content": "", "error": str(e)}
+        page = page or {}
+        content = str(page.get("content") or "").strip()
+        if not content:
+            return {
+                "url": url,
+                "title": str(page.get("title") or ""),
+                "content": "",
+                "error": str(page.get("error") or "No readable text"),
+            }
+        limit = 4000
+        return {
+            "url": url,
+            "title": str(page.get("title") or ""),
+            "content": content[:limit],
+            "truncated": len(content) > limit,
+        }
 
     @router.post("/api/search/query")
     async def search_with_provider(request: Request) -> Dict[str, Any]:

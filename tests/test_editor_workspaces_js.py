@@ -51,3 +51,15 @@ def test_gallery_wires_workspaces():
 
 def test_workspaces_module_is_precached():
     assert "/static/js/editor/workspaces.js" in SW
+
+
+def test_restoring_the_saved_workspace_keeps_manual_panel_visibility():
+    # Reopening the editor restores the saved tab/width but must not re-show
+    # panels the user hid with the View menu or a section's close button.
+    restore = GALLERY[GALLERY.index("const restoreWorkspace = () => _applyWorkspace(savedWorkspace, {"):]
+    restore = restore[:restore.index("requestAnimationFrame")]
+    assert "setPanelVisible" not in restore
+    # Choosing a workspace from the Window menu still applies its full layout.
+    menu = GALLERY[GALLERY.index("workspace: (name) => _applyWorkspace(name, {"):]
+    menu = menu[:menu.index("\n")]
+    assert "setPanelVisible" in menu

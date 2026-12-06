@@ -2,10 +2,10 @@
  * Gallery Editor — canvas-based image editor with layers, brush, eraser, text, crop, inpaint mask.
  */
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261121spacefix1';
 import dragSortModule from './dragSort.js';
 import spinnerModule from './spinner.js';
-import { attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
+import { attachColorPicker } from './colorPicker.js?v=20261118swatchremove1';
 import modalManager from './modalManager.js';
 import { canvasCoords as _canvasCoords } from './editor/canvas-coords.js';
 import { dilateMask as _dilateMask, applyInpaintFeather as _applyInpaintFeather } from './editor/mask-utils.js';
@@ -34,12 +34,12 @@ import {
 import { createFilterCommands } from './editor/filters/filter-commands.js';
 import { createFilterPrompt } from './editor/filters/filter-prompt.js';
 import { TOOLS as _TOOLS } from './editor/build/toolbar.js?v=20261010brushpresets';
-import { renderOptionsBar as _renderOptionsBar } from './editor/build/options-bar.js?v=20261009autoselect';
+import { renderOptionsBar as _renderOptionsBar } from './editor/build/options-bar.js?v=20261104autoselectsave';
 import { buildZoomFooter as _buildZoomFooter } from './editor/build/topbar.js';
 import {
   controlsHTML as _controlsHTML,
   layerPanelHTML as _layerPanelHTML,
-} from './editor/build/controls.js?v=20260830editor2';
+} from './editor/build/controls.js?v=20261118brushorder1';
 import {
   transformPopupHTML as _transformPopupHTML,
   attachSpinRepeat as _attachSpinRepeat,
@@ -90,7 +90,7 @@ import { createDraftRestore } from './editor/draft-restore.js';
 // (the editor mounts one document at a time; this lets the agent list,
 //  duplicate, create and switch between them).
 const _openDocuments = [];
-import { createTextEditOverlay } from './editor/text-edit-overlay.js';
+import { createTextEditOverlay } from './editor/text-edit-overlay.js?v=20261130textpreview1';
 import { createShapeControls, syncShapeControls as _syncShapeControls } from './editor/shape-controls.js';
 import {
   createTextControls,
@@ -116,6 +116,8 @@ import { createQuickSelectTool } from './editor/tools/quick-select.js';
 import { createObjectSelectTool } from './editor/tools/object-select.js';
 import { createPatchTool } from './editor/tools/patch.js';
 import { createPerspectiveCropTool } from './editor/tools/perspective-crop.js';
+import { createLiquifyDialog } from './editor/liquify-dialog.js';
+import { rasterizePlacedLayer as _rasterizePlacedLayer } from './editor/placed-layer.js';
 import { createPerspectiveCropCommands } from './editor/perspective-crop-commands.js';
 import { createPatchCommands } from './editor/patch-commands.js';
 import { drawMarqueeOverlay as _drawMarqueeOverlay } from './editor/marquee-overlay.js';
@@ -175,7 +177,7 @@ import { createStrokePipeline } from './editor/stroke-pipeline.js';
 import { createAdjustmentLayers } from './editor/adjustment-layers.js';
 import { createHistory } from './editor/history.js';
 import { createTransformSession } from './editor/tools/transform-session.js';
-import { wireCanvasEvents } from './editor/canvas-events.js';
+import { wireCanvasEvents } from './editor/canvas-events.js?v=20261130transformzoom2';
 import { buildRightPanel } from './editor/build/right-panel.js';
 import * as panelVisibility from './editor/panel-visibility.js';
 import { createColorPanels } from './editor/panels/panels.js';
@@ -186,8 +188,8 @@ import { createShortcutsPopover } from './editor/shortcuts-popover.js';
 import { wireKeyboardShortcuts } from './editor/keyboard-shortcuts.js';
 import { installControlKit as _installControlKit, initControlKit as _initControlKit } from './editor/control-kit.js';
 import { wireClipboardAndDrop } from './editor/clipboard-and-drop.js';
-import { wireAIModelSelectors } from './editor/ai-models.js';
-import { createAiSettings } from './editor/ai-settings.js';
+import { wireAIModelSelectors, resolveInpaintModel, resolveQuickEditModel, resolveQuickEditAgentModel } from './editor/ai-models.js?v=20261119customapi2';
+import { createAiSettings } from './editor/ai-settings.js?v=20261125adultblock2';
 import { wireInpaintButtons } from './editor/ai-inpaint.js?v=20260708match1';
 import { wireAIToolsMisc } from './editor/ai-tools-misc.js';
 import { wireRembgAndSharpen } from './editor/ai-rembg.js';
@@ -1133,6 +1135,18 @@ const _perspectiveCropCommands = createPerspectiveCropCommands({
 const _applyPerspectiveCrop = _perspectiveCropCommands.applyPerspectiveCrop;
 const _openPerspectiveCrop = _perspectiveCropCommands.openPerspectiveCrop;
 
+const _liquifyDialog = createLiquifyDialog({
+  getLayer: () => activeLayer(),
+  rasterize: (layer) => _rasterizePlacedLayer(layer),
+  saveState: (label) => _saveState(label),
+  composite,
+  renderLayerPanel: () => _renderLayerPanel(),
+});
+
+function _openLiquifyDialog() {
+  _liquifyDialog.open();
+}
+
 // Patch and Content-Aware Move live in editor/patch-commands.js.
 const _patchCommands = createPatchCommands({
   _saveState,
@@ -1596,6 +1610,12 @@ function _buildEditor(container) {
   canvasArea.appendChild(state.mainCanvas);
   _textEditor = createTextEditOverlay({
     state,
+    keepOpenWhen: (active) => {
+      const tag = active?.tagName;
+      const type = String(active?.type || '').toLowerCase();
+      return !!active?.closest?.('#ge-text-section')
+        && (tag === 'SELECT' || (tag === 'INPUT' && type !== 'checkbox'));
+    },
     onInput: (layer, value, input, frameWidth) => {
       if (!layer?.text) return;
       _rerenderTextLayer(layer, {
@@ -1662,6 +1682,26 @@ function _buildEditor(container) {
     if (state.transformActive) _drawTransformHandles();
   }, { passive: true });
 
+  // Cancel the active gesture. Multi-touch (pinch/pan) preserves a
+  // transform frame — it only reverts an in-progress handle drag, so
+  // zooming does not dismiss the selection the user is transforming.
+  const cancelActiveGesture = (preserveTransform = false) => {
+    if (_isCursorLoupeVisible()) _setCursorLoupe(false);
+    if (state.tool === 'pen') { _penTool.cancel(); return; }
+    if (state.tool === 'path') { _pathTool.cancel(); return; }
+    if (state.transformActive) {
+      if (preserveTransform) _transformDragTool.cancel('multi-touch');
+      else _cancelTransform();
+      return;
+    }
+    if (state.drawing) _strokeTool.cancel();
+    else if (state.gradientActive) _gradientTool.cancel();
+    else if (state.marqueeActive || state.selectionMoving) _marqueeTool.cancel('pointercancel');
+    else if (state.lassoActive || state.lassoPoints.length) _cancelLasso();
+    else if (state.cropRect || state.cropping || state.cropMoving) _cancelCrop('pointercancel');
+    else if (_hasShapeDraft()) _cancelShapeDraft();
+  };
+
   // Canvas events (mouse + touch + pinch-zoom + pan) — full
   // implementation in editor/canvas-events.js.
   canvasNavigation = wireCanvasEvents({
@@ -1670,18 +1710,8 @@ function _buildEditor(container) {
     beginDraw: _beginDraw,
     continueDraw: _continueDraw,
     endDraw: _endDraw,
-    cancelDraw: () => {
-      if (_isCursorLoupeVisible()) _setCursorLoupe(false);
-      if (state.tool === 'pen') { _penTool.cancel(); return; }
-      if (state.tool === 'path') { _pathTool.cancel(); return; }
-      if (state.transformActive) _cancelTransform();
-      else if (state.drawing) _strokeTool.cancel();
-      else if (state.gradientActive) _gradientTool.cancel();
-      else if (state.marqueeActive || state.selectionMoving) _marqueeTool.cancel('pointercancel');
-      else if (state.lassoActive || state.lassoPoints.length) _cancelLasso();
-      else if (state.cropRect || state.cropping || state.cropMoving) _cancelCrop('pointercancel');
-      else if (_hasShapeDraft()) _cancelShapeDraft();
-    },
+    cancelDraw: () => cancelActiveGesture(),
+    cancelMultiTouch: () => cancelActiveGesture(true),
     updateBrushCursor: (e) => _updateBrushCursor(e),
     updateEyedropperPreview: (e, leaving = false) => {
       if (leaving) return _eyedropperTool.clearPreview();
@@ -1689,8 +1719,9 @@ function _buildEditor(container) {
     },
     syncZoomControls: () => _syncZoomControls(),
     onViewportChange: () => {
-      _precisionGuides?.redrawRulers();
+      _syncSelectionOverlay();
       if (state.transformActive) _drawTransformHandles();
+      _precisionGuides?.redrawRulers();
     },
     onTwoFingerTap: () => undo(),
     onThreeFingerTap: () => redo(),
@@ -1803,7 +1834,6 @@ function _buildEditor(container) {
       const restoreWorkspace = () => _applyWorkspace(savedWorkspace, {
         dock,
         rightPanel: window.innerWidth > 700 ? rightPanel : null,
-        setPanelVisible: (id, visible) => panelVisibility.setVisible(id, visible),
       });
       requestAnimationFrame(() => { try { restoreWorkspace(); panelVisibility.apply(); } catch (_) {} });
     }
@@ -1845,7 +1875,10 @@ function _buildEditor(container) {
       aiBtn.title = 'AI settings — image edit and agent models';
       aiBtn.textContent = 'AI settings';
       aiBtn.addEventListener('click', () => _aiSettings?.open());
-      footer.appendChild(aiBtn);
+      // Stay inside the zoom cluster so the footer keeps its single row: the
+      // footer is a 3-column grid (history / status / zoom) and a 4th direct
+      // child would wrap onto a second row.
+      (footer.querySelector('.ge-footer-zoom') || footer).appendChild(aiBtn);
     }
   } catch (_) {}
   try { _initControlKit(container); } catch (_) {}
@@ -2048,13 +2081,21 @@ function _buildEditor(container) {
       });
       try { attachColorPicker(fgSwatch); } catch (_) {}
     }
-    if (bgSwatch) { try { attachColorPicker(bgSwatch); } catch (_) {} }
+    if (bgSwatch) {
+      bgSwatch.value = state.bgColor || bgSwatch.value || '#ffffff';
+      state.bgColor = bgSwatch.value;
+      try { attachColorPicker(bgSwatch); } catch (_) {}
+      bgSwatch.addEventListener('input', (e) => { state.bgColor = e.target.value; });
+    } else if (!state.bgColor) {
+      state.bgColor = '#ffffff';
+    }
     const _swapColors = () => {
       if (!fgSwatch || !bgSwatch) return;
       const tmp = fgSwatch.value;
       fgSwatch.value = bgSwatch.value;
       bgSwatch.value = tmp;
       state.color = fgSwatch.value;
+      state.bgColor = bgSwatch.value;
       _syncMainPicker(fgSwatch.value);
     };
     document.getElementById('ge-swap-colors')?.addEventListener('click', _swapColors);
@@ -2064,6 +2105,7 @@ function _buildEditor(container) {
       if (fgSwatch) fgSwatch.value = '#000000';
       if (bgSwatch) bgSwatch.value = '#ffffff';
       state.color = '#000000';
+      state.bgColor = '#ffffff';
       _syncMainPicker('#000000');
     };
   }
@@ -2275,22 +2317,78 @@ function _buildEditor(container) {
     composite,
     schedulePersist: _schedulePersist,
   });
-  // Fill — visible only when a selection or active mask exists. Pours
-  // the current colour into whichever target is live:
+  // Fill opens the Photoshop-style dialog for whichever target is live:
   //   - active mask sub-layer → fills the layer's pixels clipped by
   //     the mask (uses mask alpha as a stencil).
   //   - lasso closed → fills the polygon area on the active layer.
   //   - wand selection → fills the wand mask area on the active layer.
-  // Fill — invoked from the Image menu's "Fill selection / mask" item.
-  // Pours the current colour into whichever target is live:
-  //   - active mask sub-layer → fills the layer's pixels clipped by
-  //     the mask (uses mask alpha as a stencil).
-  //   - lasso closed → fills the polygon area on the active layer.
-  //   - wand selection → fills the wand mask area on the active layer.
-  async function _doFillSelection() {
-    const selection = _selectionMaskAsDocument({ materializeLasso: true });
-    const layer = await _preparePixelTarget('filling pixels');
-    if (!layer) return;
+  const _FILL_CONTENTS = [
+    { value: 'foreground', label: 'Foreground' },
+    { value: 'background', label: 'Background' },
+    { value: 'white', label: 'White' },
+    { value: 'black', label: 'Black' },
+    { value: 'gray', label: '50% Gray' },
+    { value: 'custom', label: 'Custom Color' },
+    { value: 'gradient', label: 'Gradient' },
+  ];
+  const _FILL_MODES = [
+    { value: 'source-over', label: 'Normal' },
+    { value: 'multiply', label: 'Multiply' },
+    { value: 'screen', label: 'Screen' },
+    { value: 'overlay', label: 'Overlay' },
+    { value: 'darken', label: 'Darken' },
+    { value: 'lighten', label: 'Lighten' },
+    { value: 'color-dodge', label: 'Color Dodge' },
+    { value: 'color-burn', label: 'Color Burn' },
+    { value: 'hard-light', label: 'Hard Light' },
+    { value: 'soft-light', label: 'Soft Light' },
+    { value: 'difference', label: 'Difference' },
+    { value: 'exclusion', label: 'Exclusion' },
+    { value: 'hue', label: 'Hue' },
+    { value: 'saturation', label: 'Saturation' },
+    { value: 'color', label: 'Color' },
+    { value: 'luminosity', label: 'Luminosity' },
+  ];
+  function _fillColor(contents, custom) {
+    if (contents === 'background') {
+      return state.bgColor || document.getElementById('ge-bg-color')?.value || '#ffffff';
+    }
+    if (contents === 'white') return '#ffffff';
+    if (contents === 'black') return '#000000';
+    if (contents === 'gray') return '#808080';
+    if (contents === 'custom') return custom || state.color || '#000000';
+    return state.color || '#000000';
+  }
+  function _fillGradientStyle(ctx, w, h, options) {
+    const start = options.gradientStart || state.gradientStart || state.color || '#000000';
+    const end = options.gradientEnd || state.gradientEnd || state.bgColor || '#ffffff';
+    const radius = Math.max(1, Math.hypot(w, h) / 2);
+    if (options.gradientType === 'radial') {
+      const gradient = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, radius);
+      gradient.addColorStop(0, start);
+      gradient.addColorStop(1, end);
+      return gradient;
+    }
+    const angle = (Number(options.gradientAngle) || 0) * Math.PI / 180;
+    const dx = Math.cos(angle) * radius;
+    const dy = Math.sin(angle) * radius;
+    const gradient = ctx.createLinearGradient(w / 2 - dx, h / 2 - dy, w / 2 + dx, h / 2 + dy);
+    gradient.addColorStop(0, start);
+    gradient.addColorStop(1, end);
+    return gradient;
+  }
+  function _fillSwatch(options) {
+    if (options.contents === 'gradient') {
+      const start = options.gradientStart || state.gradientStart || state.color || '#000000';
+      const end = options.gradientEnd || state.gradientEnd || state.bgColor || '#ffffff';
+      const angle = Number(options.gradientAngle) || 0;
+      return options.gradientType === 'radial'
+        ? `radial-gradient(circle, ${start}, ${end})`
+        : `linear-gradient(${angle}deg, ${start}, ${end})`;
+    }
+    return _fillColor(options.contents, options.color);
+  }
+  function _fillSelectionWithOptions(layer, selection, options) {
     const off = layer.offset;
     const w = layer.canvas.width;
     const h = layer.canvas.height;
@@ -2311,17 +2409,64 @@ function _buildEditor(container) {
     }
     _saveState(selection ? 'Fill selection' : 'Fill layer');
     sctx.globalCompositeOperation = 'source-in';
-    sctx.fillStyle = state.color;
+    sctx.fillStyle = options.contents === 'gradient'
+      ? _fillGradientStyle(sctx, w, h, options)
+      : _fillColor(options.contents, options.color);
     sctx.fillRect(0, 0, w, h);
     sctx.globalCompositeOperation = 'source-over';
+    const patch = document.createElement('canvas');
+    patch.width = w; patch.height = h;
+    patch.getContext('2d').drawImage(stencil, 0, 0);
+
+    let original = null;
+    if (options.preserve) {
+      try { original = layer.ctx.getImageData(0, 0, w, h).data; } catch (_) { original = null; }
+    }
+    const opacityValue = Number(options.opacity);
+    const alpha = Number.isFinite(opacityValue) ? Math.max(0, Math.min(1, opacityValue / 100)) : 1;
     layer.ctx.save();
-    if (!layer.mask && _isLayerTransparencyLocked(state, layer.parent)) layer.ctx.globalCompositeOperation = 'source-atop';
-    layer.ctx.drawImage(stencil, 0, 0);
+    layer.ctx.globalAlpha = alpha;
+    layer.ctx.globalCompositeOperation = options.mode || 'source-over';
+    layer.ctx.drawImage(patch, 0, 0);
     layer.ctx.restore();
+    if (original) {
+      try {
+        const after = layer.ctx.getImageData(0, 0, w, h);
+        for (let i = 3; i < original.length; i += 4) after.data[i] = original[i];
+        layer.ctx.putImageData(after, 0, 0);
+      } catch (_) {}
+    }
     composite();
     _renderLayerPanel();
     if (uiModule) uiModule.showToast('Filled');
     _schedulePersist();
+    // Fill is a one-shot action. If the Gradient tool was active, leave it so
+    // the next canvas drag edits the filled layer instead of starting another
+    // gradient effect that changes the fill.
+    if (state.tool === 'gradient') _clickToolButton('move');
+  }
+  function _promptFillOptions(layer, selection) {
+    const locked = !!(layer.parent && _isLayerTransparencyLocked(state, layer.parent));
+    _filterSliderPrompt('Fill', [
+      { key: 'contents', type: 'select', label: 'Contents', value: 'foreground', options: _FILL_CONTENTS, swatch: (v) => _fillSwatch(v) },
+      { key: 'color', type: 'color', label: 'Custom color', value: state.color || '#000000', visibleWhen: v => v.contents === 'custom' },
+      { key: 'gradientStart', type: 'color', label: 'Gradient start', value: state.gradientStart || state.color || '#000000', visibleWhen: v => v.contents === 'gradient' },
+      { key: 'gradientEnd', type: 'color', label: 'Gradient end', value: state.gradientEnd || state.bgColor || '#ffffff', visibleWhen: v => v.contents === 'gradient' },
+      { key: 'gradientType', type: 'select', label: 'Gradient type', value: state.gradientType === 'radial' ? 'radial' : 'linear', options: [{ value: 'linear', label: 'Linear' }, { value: 'radial', label: 'Radial' }], visibleWhen: v => v.contents === 'gradient' },
+      { key: 'gradientAngle', type: 'range', label: 'Angle', min: 0, max: 360, step: 1, value: 0, suffix: '\u00b0', visibleWhen: v => v.contents === 'gradient' },
+      { key: 'mode', type: 'select', label: 'Blending mode', value: 'source-over', options: _FILL_MODES },
+      { key: 'opacity', type: 'range', label: 'Opacity', min: 0, max: 100, step: 1, value: 100, suffix: '%' },
+      { key: 'preserve', type: 'checkbox', label: 'Preserve Transparency', value: locked, disabled: locked },
+    ], () => {}, null, { applyLabel: 'OK' }).then((options) => {
+      if (!options) return;
+      _fillSelectionWithOptions(layer, selection, options);
+    });
+  }
+  async function _doFillSelection() {
+    const selection = _selectionMaskAsDocument({ materializeLasso: true });
+    const layer = await _preparePixelTarget('filling pixels');
+    if (!layer) return;
+    _promptFillOptions(layer, selection);
   }
   document.getElementById('ge-layer-fill')?.addEventListener('click', () => _doFillSelection());
   document.getElementById('ge-pen-commit')?.addEventListener('click', () => _penTool.commit());
@@ -2475,6 +2620,7 @@ function _buildEditor(container) {
     rotateAllLayers: (deg) => _rotateAllLayers(deg),
     rotateAllLayersArbitrary: (deg) => _rotateAllLayersArbitrary(deg),
     openPerspectiveCrop: () => _openPerspectiveCrop(),
+    openLiquify: () => _openLiquifyDialog(),
     flipAllLayers: (axis) => _flipAllLayers(axis),
     rotateActiveLayer: (deg) => _rotateActiveLayer(deg),
     flipActiveLayer: (axis) => _flipActiveLayer(axis),
@@ -2977,6 +3123,14 @@ function _buildEditor(container) {
         uiModule?.showToast('Select an image layer first');
         return;
       }
+      // A per-layer adjustment on an empty layer (the blank "Edit" layer that
+      // new documents start on) has no pixels to change, which reads as "the
+      // adjustment did nothing". Fall back to a real adjustment layer above
+      // the active layer so it grades everything visible below it.
+      if (_isLayerEmpty(layer)) {
+        _addAdjustmentLayer(type, document.getElementById('ge-image-menu-btn'));
+        return;
+      }
       _openAdjPopup(layer, type, document.getElementById('ge-image-menu-btn'));
     },
     fillSelection: _doFillSelection,
@@ -2989,9 +3143,18 @@ function _buildEditor(container) {
     startTransform: _enterTransform,
     nudgeTransform: _nudgeTransform,
     resizeCustomPrompt: _resizeCustomPrompt,
+    openLiquify: _openLiquifyDialog,
     addEmptyLayer: _addEmptyLayer,
     brushSizeSync: _brushSizeSync,
     invertSelection: _invertSelection,
+    invertLayer: () => {
+      const layer = activeLayer();
+      if (!layer || !layer.canvas || layer.kind === 'adjustment') {
+        uiModule?.showToast('Select an image layer first');
+        return false;
+      }
+      return window.geEditorControl?.invoke?.('adjustments.apply', { type: 'invert' });
+    },
     wandDeleteSelection: _wandDeleteSelection,
     wandCopyToNewLayer: _wandCopyToNewLayer,
     lassoDeleteSelection: _lassoDeleteSelection,
@@ -3041,6 +3204,7 @@ function _buildEditor(container) {
       _bucketTool,
       _wandDeleteSelection,
       _copyPixelsToClipboard,
+      _doFillSelection,
       uiModule,
       _rerenderTextLayer,
       _schedulePersist,
@@ -3310,6 +3474,7 @@ export function openEditor(imageUrl, imageId, presetSize, displayName, draftId) 
       const bgLayer = createLayer('Background', w, h);
       bgLayer.ctx.fillStyle = '#ffffff';
       bgLayer.ctx.fillRect(0, 0, w, h);
+      bgLayer.isBase = true;
       const editLayer = createLayer('Edit', w, h);
       state.layers.push(bgLayer);
       state.layers.push(editLayer);

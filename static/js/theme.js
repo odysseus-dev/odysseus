@@ -2,8 +2,8 @@
 // ES6 module
 
 import Storage from './storage.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
-import { initColorPickers, attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
+import uiModule from './ui.js?v=20261121spacefix1';
+import { initColorPickers, attachColorPicker } from './colorPicker.js?v=20261118swatchremove1';
 import { hexToRgb } from './color/hex.js';
 import { runBgEffect, bgChance, bgCount, bgFade } from './bgEffectClock.js';
 import { makeWindowDraggable } from './windowDrag.js';
@@ -442,7 +442,7 @@ function _updateFavicon(fg) {
   if (routeShape) {
     svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>${routeShape.split('__C__').join(fg)}</svg>`;
   } else {
-    svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 4L16 22L6 22Z' fill='${fg}'/><path d='M16 8L16 22L24 22Z' fill='${fg}' opacity='0.6'/><path d='M4 24Q10 20 16 24Q22 28 28 24' stroke='${fg}' stroke-width='2.5' fill='none' stroke-linecap='round'/></svg>`;
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M16 4v18" stroke="${fg}" stroke-width="1.5" stroke-linecap="round"/><path d="M8 8C13.3 7.3 18.7 7.3 24 8c-2.5 3.3-4.4 7.7-3.2 12.2-5.2-.1-10.5-.1-15.6 0C4.5 15.7 5.9 11.2 8 8Z" fill="${fg}"/><path d="M16 7.5c2.7-.2 5.3 0 8 .5-2.5 3.3-4.4 7.7-3.2 12.2-2.6-.1-5.2.1-7.8.5-.8-4.7.8-9.2 3-13.2Z" fill="#fff" opacity=".18"/><path d="M4 24Q10 20 16 24" stroke="${fg}" stroke-width="2.5" stroke-linecap="round"/><path d="M16 22.75Q22 27.2 28 23.6Q28.6 24 28 24.4Q22 28.8 16 25.25Z" fill="${fg}"/></svg>`;
   }
   const href = 'data:image/svg+xml,' + encodeURIComponent(svg);
   let link = document.querySelector("link[rel='icon']");
@@ -453,13 +453,8 @@ function _updateFavicon(fg) {
     document.head.appendChild(link);
   }
   link.href = href;
-  let apple = document.querySelector("link[rel='apple-touch-icon']");
-  if (!apple) {
-    apple = document.createElement('link');
-    apple.rel = 'apple-touch-icon';
-    document.head.appendChild(apple);
-  }
-  apple.href = href;
+  // iOS cannot use SVG apple-touch-icons; do not overwrite the opaque
+  // 180px PNG declared in index.html or "Add to Home Screen" goes blank.
 }
 
 // Cache of discovered custom fonts: { "Family Name": [ {file, url, format} ] }

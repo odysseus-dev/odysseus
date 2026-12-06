@@ -1424,9 +1424,9 @@ def _is_openai_hosted_chat_url(url: str) -> bool:
 
 
 def _model_disallows_reasoning_effort_with_chat_tools(model: str) -> bool:
-    """OpenAI GPT 5.x variants reject reasoning_effort + tools on chat completions."""
+    """OpenAI GPT 5.x/6.x variants reject reasoning_effort + tools on chat completions."""
     m = (model or "").strip().lower()
-    return bool(re.match(r"^(?:openai/)?gpt-5(?:[.\-]\d+)?(?:[-_:].*)?$", m))
+    return bool(re.match(r"^(?:openai/)?gpt-(?:5|6)(?:[.\-]\d+)?(?:[-_:].*)?$", m))
 
 
 # gpt-oss (harmony) ships BUILT-IN tools named `python` and `browser`, invoked
@@ -1486,6 +1486,14 @@ def _scrub_openai_chat_tool_reasoning(payload: Dict, target_url: str, model: str
     if not _is_openai_hosted_chat_url(target_url):
         return
     if not _model_disallows_reasoning_effort_with_chat_tools(model):
+        return
+    m = (model or "").strip().lower()
+    if re.match(r"^(?:openai/)?gpt-6(?:[.\-]\d+)?(?:[-_:].*)?$", m):
+        # GPT-6.x supports only low/medium/high/xhigh and rejects a literal
+        # "none", yet still rejects any reasoning_effort alongside function
+        # tools on chat completions. Omitting the field lets the provider pick
+        # its tool-compatible default.
+        payload.pop("reasoning_effort", None)
         return
     payload["reasoning_effort"] = "none"
 
@@ -1783,7 +1791,7 @@ if _DEEPSEEK_REASONING_EFFORT not in {"high", "max"}:
 
 # Models that support structured thinking — may output </think> without opening tag
 _THINKING_MODEL_PATTERNS = (
-    "qwen3", "qwq", "deepseek-r1", "deepseek-reasoner", "deepseek-v4",
+    "qwen3", "qwq", "ajax", "deepseek-r1", "deepseek-reasoner", "deepseek-v4",
     "minimax", "m2-reap", "gemma", "stepfun", "step-3", "step3",
     "magistral", "mistral-small", "mistral-medium",
 )
@@ -2849,6 +2857,7 @@ async def llm_call_async(
 
     call_timeout = _call_timeout(timeout)
     attempt = 0
+    reasoning_recovery_attempted = False
     while attempt < max_retries:
         attempt += 1
         start = time.time()
@@ -2864,6 +2873,23 @@ async def llm_call_async(
                     f"LLM async call to {target_url} failed in {duration:.2f}s "
                     f"(attempt {attempt}): HTTP {r.status_code} {friendly}"
                 )
+                # Automatic fallback: some OpenAI chat models reject
+                # reasoning_effort together with function tools. GPT-6.x also
+                # rejects "none", so drop the field entirely; the provider then
+                # applies its tool-compatible default.
+                if (
+                    r.status_code == 400
+                    and not reasoning_recovery_attempted
+                    and "reasoning_effort" in (r.text or "").lower()
+                ):
+                    reasoning_recovery_attempted = True
+                    payload.pop("reasoning_effort", None)
+                    logger.warning(
+                        "[reasoning-recovery] provider rejected reasoning_effort for "
+                        "model=%s; retrying without reasoning_effort",
+                        model,
+                    )
+                    continue
                 if r.status_code in (429, 502, 503, 504) and attempt < max_retries:
                     await asyncio.sleep(LLMConfig.RETRY_DELAY)
                     continue
@@ -4113,6 +4139,8 @@ def _native_tool_transport_rejected(err_chunk: Optional[str]) -> bool:
         "tool choice is not supported",
         "tool_choice is not supported",
         "tools are not supported",
+        "function tools are not supported",
+        "function tools with reasoning_effort",
         "function calling is not supported",
         "function_calling is not supported",
     )
@@ -4145,6 +4173,7 @@ async def _stream_candidate_with_context_recovery(
     capability_recovery_attempted = False
     degenerate_recovery_attempted = False
     availability_recovery_attempted = False
+    reasoning_recovery_attempted = False
 
     while True:
         emitted = False
@@ -4335,6 +4364,28 @@ async def _stream_candidate_with_context_recovery(
                         retry = True
                         break
 
+                # Automatic fallback: the provider rejects reasoning_effort with
+                # function tools. GPT-6.x also rejects "none", so drop the field
+                # entirely and let the provider use its tool-compatible default.
+                if (
+                    chunk.startswith("event: error")
+                    and not emitted
+                    and not reasoning_recovery_attempted
+                    and 'reasoning_effort' in _stream_error_text(chunk).lower()
+                ):
+                    reasoning_recovery_attempted = True
+                    candidate_kwargs = {
+                        key: value
+                        for key, value in candidate_kwargs.items()
+                        if key != "reasoning_effort"
+                    }
+                    logger.warning(
+                        "[reasoning-recovery] provider rejected reasoning_effort for "
+                        "model=%s; retrying without reasoning_effort",
+                        model,
+                    )
+                    retry = True
+                    break
                 if (
                     chunk.startswith("event: error")
                     and not emitted

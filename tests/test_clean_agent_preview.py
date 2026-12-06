@@ -1982,7 +1982,7 @@ def test_calendar_pure_repeat_discards_model_invented_filter():
     ]
     assert inherit_referential_read_arguments(
         'manage_calendar',
-        {'action': 'list_events', 'query': 'Marzia', 'start': '2026-09-12T00:00:00Z'},
+        {'action': 'list_events', 'query': 'sam', 'start': '2026-09-12T00:00:00Z'},
         user_text="List those again, three max. Don't change anything.",
         history=history,
     ) == {'action': 'list_events'}
@@ -3683,7 +3683,7 @@ def test_immediate_successful_write_allows_same_family_revision_only():
     assert inherited == {'calendar'}
     assert preview_call_allowed(
         'manage_calendar', {'action': 'update_event', 'event_id': 'event-1'},
-        'no tomorrow 10am and alon', contextual_write_families=inherited,
+        'no tomorrow 10am and casey', contextual_write_families=inherited,
     )
     assert not preview_call_allowed(
         'manage_calendar', {'action': 'create_event', 'summary': 'another'},
@@ -3910,8 +3910,13 @@ def test_history_drops_large_older_turn_without_losing_recent_note_evidence():
         {'role': 'assistant', 'content': 'Today', 'metadata': {'clean_v3_turn': saved}},
     ])
     result = conversation(session, [{'role': 'user', 'content': 'Delete that note'}])
-    assert result[0]['content'] == 'Notes'
-    assert result[1:4] == saved
+    users = [m['content'] for m in result if m.get('role') == 'user']
+    assert users[:2] == ['Calendar', 'Notes']
+    assert any(
+        message.get('role') == 'assistant' and message.get('content') == 'Today'
+        for message in result
+    )
+    assert len(json.dumps(result)) < 60000
 
 
 def test_history_character_limit_drops_whole_oversized_reference_turn():
@@ -3927,7 +3932,11 @@ def test_history_character_limit_drops_whole_oversized_reference_turn():
         {'role': 'assistant', 'content': 'Notes', 'metadata': {'clean_v3_turn': saved}},
     ])
     result = conversation(session, [{'role': 'user', 'content': 'Read the second one'}])
-    assert result == [{'role': 'user', 'content': 'Read the second one'}]
+    users = [m['content'] for m in result if m.get('role') == 'user']
+    assert users == ['Notes', 'Read the second one']
+    tool_outputs = [m['content'] for m in result if m.get('role') == 'tool']
+    assert tool_outputs and all(len(text) < 2000 for text in tool_outputs)
+    assert tool_outputs[0].endswith('[Earlier tool output shortened for context.]')
 
 
 def test_history_rehydrates_most_recent_owner_checked_image_for_followup(monkeypatch, tmp_path):
@@ -4602,6 +4611,30 @@ async def test_stream_emits_incremental_text_and_persistable_history(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_ajax_model_identity_prompt(monkeypatch):
+    import src.clean_agent_preview as module
+    requests = []
+    class Response:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def raise_for_status(self): pass
+        async def aiter_lines(self):
+            yield 'data: ' + json.dumps({'choices': [{'delta': {'content': 'ok'}}]})
+            yield 'data: [DONE]'
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def stream(self, *args, **kwargs):
+            requests.append(kwargs['json'])
+            return Response()
+    monkeypatch.setattr(module.httpx, 'AsyncClient', Client)
+    contract = resolve_full_inventory_contract(schemas=[], policy=ToolPolicy())
+    [chunk async for chunk in stream_preview(endpoint_url='http://test', model='Ajax', messages=[{'role': 'user', 'content': 'hi'}], headers={}, turn_contract=contract, session_id='test', owner='test', disabled_tools=set(), tool_policy=ToolPolicy())]
+    assert requests[0]['messages'][0]['content'].startswith('You are Ajax.')
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('provider_error', [
     "'Qwen3_5MTPDraftModel' object has no attribute 'language_model'",
     {'message': "'Qwen3_5MTPDraftModel' object has no attribute 'language_model'"},
@@ -4719,18 +4752,46 @@ async def test_ajax_c375_clean_runtime_uses_progressive_thinking_without_leaking
     assert requests[0]['temperature'] == 0.0
     assert requests[0]['chat_template_kwargs'] == {'enable_thinking': True}
     events = [json.loads(chunk[6:]) for chunk in raw if '[DONE]' not in chunk]
-    assert [event['delta'] for event in events if 'delta' in event] == ['Hello']
+    thinking = ''.join(
+        event['delta'] for event in events
+        if 'delta' in event and event.get('thinking') is True
+    )
+    answers = [
+        event['delta'] for event in events
+        if 'delta' in event and event.get('thinking') is not True
+    ]
+    # The private trace streams live as thinking deltas; the visible answer
+    # never contains it.
+    assert thinking == 'private trace'
+    assert answers == ['Hello']
     metrics = next(event['data'] for event in events if event.get('type') == 'metrics')
     assert metrics['thinking_mode'] == 'progressive_on'
 
 
-def test_ajax_c375_tool_surface_disables_progressive_thinking():
+def test_account_address_read_does_not_require_an_inbox_read():
+    from src.clean_agent_preview import pending_source_dependencies
+
+    accounts = [{'tool': 'mcp__email__list_email_accounts',
+                 'execution_attempted': True, 'error': False, 'blocked': False}]
+    assert pending_source_dependencies(['email'], accounts, 'list_email_accounts') == []
+    # An inbox question still needs message evidence, not just account names.
+    assert pending_source_dependencies(['email'], accounts, 'list_emails') == ['email']
+
+
+def test_ajax_progressive_thinking_follows_the_router_decision():
     from src.clean_agent_preview import progressive_thinking_for_turn
 
+    schema = [{'function': {'name': 'manage_notes'}}]
+    # Router disabled/failed: Ajax keeps its previous always-on default.
     assert progressive_thinking_for_turn('ajax_c375', [])
-    assert not progressive_thinking_for_turn(
-        'ajax_c375', [{'function': {'name': 'manage_notes'}}],
-    )
+    assert progressive_thinking_for_turn('ajax_c375', schema)
+    assert progressive_thinking_for_turn('ajax_c375', schema, spec_harness=True)
+    # The thinking router decides per turn for Ajax, tools or not.
+    assert progressive_thinking_for_turn('ajax_c375', schema, router_think={'think': True})
+    assert not progressive_thinking_for_turn('ajax_c375', schema, router_think={'think': False})
+    assert not progressive_thinking_for_turn('ajax_c375', schema, router_think={'think': True}, thinking_mode='off')
+    # Other models only get the spec-harness no-tools rule.
+    assert not progressive_thinking_for_turn('test-model', schema)
 
 
 @pytest.mark.asyncio
@@ -5496,7 +5557,9 @@ async def test_model_choice_budget_preserves_evidence_for_final_answer_without_e
 
 
 @pytest.mark.asyncio
-async def test_failed_static_fetch_recovers_once_through_rendered_browser(monkeypatch):
+@pytest.mark.parametrize('thinking_mode', ['auto', 'off', 'on'])
+@pytest.mark.parametrize('token_limit', [None, 0, 1024])
+async def test_failed_static_fetch_recovers_once_through_rendered_browser(monkeypatch, thinking_mode, token_limit):
     from dataclasses import replace
     import src.clean_agent_preview as module
 
@@ -5561,10 +5624,18 @@ async def test_failed_static_fetch_recovers_once_through_rendered_browser(monkey
         endpoint_url='http://test', model='test',
         messages=[{'role': 'user', 'content': 'Tell me more about that Reuters report.'}],
         headers={}, turn_contract=contract, session_id='test', owner='test',
-        disabled_tools=set(), tool_policy=ToolPolicy(), max_rounds=4,
+        disabled_tools=set(), tool_policy=ToolPolicy(), max_tokens=token_limit,
+        max_rounds=4,
     )]
 
     assert executions == ['web_fetch', 'private_browser', 'web_fetch']
+    thinking = [r['chat_template_kwargs']['enable_thinking'] for r in requests]
+    # Compact owns the protocol, including for old sessions with On/Off saved.
+    assert thinking == [False, True, True, False]
+    if token_limit in (None, 0):
+        assert all('max_tokens' not in request for request in requests)
+    else:
+        assert requests[1]['max_tokens'] == token_limit
     assert all(
         schema['function']['name'] != 'web_fetch'
         for schema in requests[1].get('tools', [])
@@ -5574,6 +5645,11 @@ async def test_failed_static_fetch_recovers_once_through_rendered_browser(monkey
     events = [json.loads(chunk[6:]) for chunk in raw if '[DONE]' not in chunk]
     assert any(event.get('type') == 'tool_loop_recovery' for event in events)
     assert any('blocked both access methods' in event.get('delta', '') for event in events)
+    metrics = next(event for event in events if event.get('type') == 'metrics')
+    if token_limit in (None, 0):
+        assert metrics['data']['max_output_tokens'] == 0
+    else:
+        assert metrics['data']['max_output_tokens'] == 768
 
 
 @pytest.mark.asyncio
@@ -7335,14 +7411,14 @@ async def test_tool_round_leadin_is_replaced_by_terminal_synthesis(monkeypatch):
     )]
 
     events = [json.loads(chunk[6:]) for chunk in raw if '[DONE]' not in chunk]
-    leadin = next(event for event in events if event.get('delta', '').startswith("I'll browse"))
-    assert 'replacement_scope' not in leadin
+    assert not any(
+        event.get('delta', '').startswith("I'll browse") for event in events
+    )
     synthesis = next(
         event for event in events
         if event.get('delta', '').startswith('The most epic option')
     )
-    assert synthesis['render_owner'] == 'streamed'
-    assert synthesis['replacement_scope'] == 'turn'
+    assert synthesis['delta'] == 'The most epic option is the DYVLINGE swivel chair.'
     metrics = next(event['data'] for event in events if event.get('type') == 'metrics')
     assistant_rounds = [
         item.get('content')
@@ -7566,3 +7642,120 @@ async def test_direct_feedback_advice_is_not_replaced_with_preview_denial(monkey
     assert ''.join(event.get('delta', '') for event in events) == answer
     assert not any(event.get('type') == 'final_response' and event.get('content') == denied_response()
                    for event in events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('max_output', [None, 0])
+async def test_reasoning_only_turn_retries_with_larger_budget_and_no_tools(monkeypatch, max_output):
+    import src.clean_agent_preview as module
+
+    requests = []
+
+    class Response:
+        def __init__(self, payload): self.payload = payload
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def raise_for_status(self): pass
+        async def aiter_lines(self):
+            yield 'data: ' + json.dumps(self.payload)
+            yield 'data: [DONE]'
+
+    packets = iter([
+        {'choices': [{'delta': {'reasoning_content': 'private reasoning ' * 200}}]},
+        {'choices': [{'delta': {'content': 'Visible answer after retry.'}}]},
+    ])
+
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def stream(self, *args, **kwargs):
+            requests.append(kwargs['json'])
+            return Response(next(packets))
+
+    monkeypatch.setattr(module.httpx, 'AsyncClient', Client)
+    contract = resolve_full_inventory_contract(schemas=[], policy=ToolPolicy())
+    request_options = {} if max_output is None else {'max_tokens': max_output}
+    raw = [chunk async for chunk in stream_preview(
+        endpoint_url='http://test', model='deepseek-flash',
+        messages=[{'role': 'user', 'content': 'What is the answer?'}],
+        headers={}, turn_contract=contract, session_id='test', owner='test',
+        disabled_tools=set(), tool_policy=ToolPolicy(), max_rounds=4,
+        **request_options,
+    )]
+    events = [json.loads(chunk[6:]) for chunk in raw if '[DONE]' not in chunk]
+
+    assert len(requests) == 2
+    if max_output is None:
+        assert requests[0]['max_tokens'] < 4096
+        assert requests[1]['max_tokens'] >= 4096
+    else:
+        assert all('max_tokens' not in request for request in requests)
+        metrics = next(event for event in events if event.get('type') == 'metrics')
+        assert metrics['data']['max_output_tokens'] == 0
+    assert requests[1].get('tools') in (None, [])
+    assert any(
+        event.get('type') == 'completion_recovery'
+        and event.get('reason') == 'reasoning_only_answer'
+        for event in events
+    )
+    assert any(
+        event.get('type') == 'final_response'
+        and event.get('content') == 'Visible answer after retry.'
+        for event in events
+    )
+    assert 'The test model returned no answer.' not in ''.join(raw)
+
+
+@pytest.mark.asyncio
+async def test_empty_turn_without_reasoning_still_uses_no_answer_fallback(monkeypatch):
+    import src.clean_agent_preview as module
+
+    requests = []
+
+    class Response:
+        def __init__(self, payload): self.payload = payload
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def raise_for_status(self): pass
+        async def aiter_lines(self):
+            yield 'data: ' + json.dumps(self.payload)
+            yield 'data: [DONE]'
+
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def stream(self, *args, **kwargs):
+            requests.append(kwargs['json'])
+            return Response({'choices': [{'delta': {'content': ''}}]})
+
+    monkeypatch.setattr(module.httpx, 'AsyncClient', Client)
+    contract = resolve_full_inventory_contract(schemas=[], policy=ToolPolicy())
+    raw = [chunk async for chunk in stream_preview(
+        endpoint_url='http://test', model='test',
+        messages=[{'role': 'user', 'content': 'What is the answer?'}],
+        headers={}, turn_contract=contract, session_id='test', owner='test',
+        disabled_tools=set(), tool_policy=ToolPolicy(), max_rounds=4,
+    )]
+
+    assert len(requests) == 1
+    assert any('The test model returned no answer.' in chunk for chunk in raw)
+    assert not any('reasoning_only_answer' in chunk for chunk in raw)
+
+
+def test_email_list_messages_alias_resolves_only_when_list_emails_is_offered():
+    from src.clean_agent_preview import offered_tool_alias
+
+    offered = [{'function': {'name': 'mcp__email__list_emails'}}]
+    assert offered_tool_alias('mcp__email__list_messages', offered) == 'mcp__email__list_emails'
+    assert offered_tool_alias('mcp__email__list_messages', []) == 'mcp__email__list_messages'
+
+
+def test_turn_authorized_off_pick_calls_are_admitted():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1]
+              / 'src' / 'clean_agent_preview.py').read_text()
+    assert "[off-pick] admitted call name=%s" in source
+    assert "turn_contract = _driver_base_contract" in source

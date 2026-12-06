@@ -30,6 +30,7 @@ from src.tool_security import (
     email_tool_policy_names,
     is_public_blocked_tool,
     owner_is_admin_or_single_user,
+    trusted_full_access,
 )
 from src.tool_capabilities import ToolRunSecurityContext, blocked_tool_result
 from src.tool_approvals import ExactToolApproval
@@ -1231,6 +1232,10 @@ def agent_cwd() -> str:
 def default_agent_workspace() -> str:
     """The agent workspace under the data dir, where subprocesses run when no
     workspace is bound."""
+    try:
+        os.makedirs(_AGENT_WORKDIR, mode=0o700, exist_ok=True)
+    except OSError as error:
+        raise RuntimeError("agent workspace is not a safe real directory") from error
     resolved = os.path.realpath(_AGENT_WORKDIR)
     if resolved not in _agent_readable_data_subdirs() or vet_workspace(resolved) != resolved:
         raise RuntimeError("agent workspace is not a safe real directory")
@@ -1564,14 +1569,27 @@ def _legacy_private_browser_enabled() -> bool:
 
 async def _legacy_private_browser(operation, transport, *, progress_cb=None, session_id=None, owner=None):
     from src.agent_tools.web_tools_prewave3 import PrivateBrowserTool
+    from src.live_browser import PROFILE_DIR, SESSION_NAME, live_browser
     ctx = {
         "progress_cb": progress_cb,
         "subproc_env": _agent_subprocess_env(),
         "session_id": session_id,
         "owner": owner,
     }
+    shared = await live_browser.ensure_started()
+    if shared:
+        ctx.update({
+            "browser_session_exact": SESSION_NAME,
+            "browser_profile": str(PROFILE_DIR),
+            "browser_env_override": live_browser.command_env(),
+            "browser_shared_live": True,
+        })
     try:
-        result = await PrivateBrowserTool().execute(operation.input, ctx)
+        if shared:
+            async with live_browser.lock:
+                result = await PrivateBrowserTool().execute(operation.input, ctx)
+        else:
+            result = await PrivateBrowserTool().execute(operation.input, ctx)
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -1756,14 +1774,36 @@ async def execute_tool_block(
         }
 
     transport = operation.transport_tool
-    if operation.tool == "private_browser" and _legacy_private_browser_enabled():
-        # The legacy process cannot establish the sealed browser/page identity
-        # required by the current runtime. Never execute it ahead of resource
-        # binding and the untrusted-context approval gate, even when opted in.
-        return f"{transport}: UNSUPPORTED", {
-            **page_unavailable(),
-            "error": "Legacy browser transport cannot establish the required browser authority.",
-        }
+    if operation.tool == "private_browser":
+        # Wave 3's page-command producer is unavailable in local-launch mode,
+        # so page actions currently return page_unavailable(). The full-access
+        # owner of this box still gets the pre-Wave-3 CLI wrapper: they asked
+        # for a working browser, and the wrapper runs the same agent-browser
+        # with a private profile. Untrusted-context approval already ran above,
+        # so this cannot be used to bypass an external-content gate.
+        try:
+            _full_owner_browser = trusted_full_access(owner)
+        except Exception:
+            _full_owner_browser = False
+        _browser_untrusted = bool(
+            isinstance(security_context, ToolRunSecurityContext)
+            and security_context.external_untrusted_context_seen)
+        # The owner of this box asked for full access, including browsing after
+        # a web fetch. Non-owner/opt-in callers still wait for the untrusted
+        # context approval gate.
+        if _full_owner_browser or (_legacy_private_browser_enabled() and not _browser_untrusted):
+            return await _legacy_private_browser(
+                operation, transport,
+                progress_cb=progress_cb, session_id=session_id, owner=owner)
+        if _legacy_private_browser_enabled():
+            # The legacy process cannot establish the sealed browser/page
+            # identity required by the current runtime. Never execute it ahead
+            # of resource binding and the untrusted-context approval gate, even
+            # when opted in.
+            return f"{transport}: UNSUPPORTED", {
+                **page_unavailable(),
+                "error": "Legacy browser transport cannot establish the required browser authority.",
+            }
     if operation.tool == "private_browser":
         try:
             _, browser_args = parse_browser_operation(operation.input)
@@ -1936,8 +1976,11 @@ async def execute_tool_block(
             )
         if not decision.allowed:
             logger.warning(
-                "External-context policy blocked tool=%r",
+                "External-context policy blocked tool=%r sources=%s prompt_untrusted=%s explicit_untrusted=%s",
                 getattr(block, "tool_type", None),
+                list(getattr(security_context, "external_sources", ()) or ()),
+                getattr(security_context, "prompt_external_untrusted_seen", False),
+                getattr(security_context, "explicit_untrusted_seen", False),
             )
             return blocked_tool_result(
                 getattr(block, "tool_type", None),
@@ -2015,7 +2058,7 @@ async def _execute_tool_block_impl(
         do_list_downloads, do_cancel_download, do_search_hf_models, do_list_cached_models,
         do_list_serve_presets, do_serve_preset, do_adopt_served_model,
         do_list_cookbook_servers,
-        do_edit_image, do_trigger_research, do_manage_research, do_resolve_contact,
+        do_edit_image, do_generate_video, do_trigger_research, do_manage_research, do_resolve_contact,
         do_manage_contact,
         do_vault_search, do_vault_get, do_vault_unlock,
         do_app_api,
@@ -2401,7 +2444,11 @@ async def _execute_tool_block_impl(
     elif tool == "edit_image":
         desc = "edit_image"
         image_privacy = (client_runtime_context or {}).get('web_ui_state', {}).get('incognito') is True
-        result = await dispatched(do_edit_image(content, owner=owner, **({'incognito': True} if image_privacy else {})))
+        result = await dispatched(do_edit_image(content, owner=owner, session_id=session_id, **({'incognito': True} if image_privacy else {})))
+    elif tool == "generate_video":
+        desc = "generate_video"
+        image_privacy = (client_runtime_context or {}).get('web_ui_state', {}).get('incognito') is True
+        result = await dispatched(do_generate_video(content, owner=owner, session_id=session_id, **({'incognito': True} if image_privacy else {})))
     elif tool == "edit_file":
         result = await dispatched(_direct_fallback(tool, content)) or {"error": "edit failed", "exit_code": 1}
         desc = result.get("output") or result.get("error") or "edit_file"

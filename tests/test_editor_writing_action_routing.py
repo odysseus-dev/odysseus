@@ -74,7 +74,7 @@ def test_direct_edits_share_the_capability_router(prompt):
 
 
 @pytest.mark.parametrize('prompt', [
-    'ga mer ut pa att vi tanker pa framtid for bjorn och att vi faktist trivs sa bra har',
+    'ga mer ut pa att vi tanker pa framtid for jordan och att vi faktist trivs sa bra har',
     'Go more into how we are thinking about the future.',
 ])
 def test_implicit_revision_followups_route_to_active_document_only(prompt):
@@ -158,6 +158,8 @@ async def test_editor_loop_recovers_scalar_arguments_and_emits_editor_event(monk
     assert not requests[-1].get("tools")
     assert requests[0]['max_tokens'] == 4096
     assert requests[0]['tool_choice'] == 'auto'
+    if tool == 'suggest_document':
+        assert [schema['function']['name'] for schema in requests[0]['tools']] == ['suggest_document']
     assert not any('PREMATURE_SUCCESS' in e.get('delta', '') for e in events)
     assert requests[0]['parallel_tool_calls'] is False
     assert 'parallel_tool_calls' not in requests[-1]

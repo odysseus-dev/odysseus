@@ -343,11 +343,7 @@
 /* Video cards: <video> fills the same slot as <img>, plus a small play badge
    so it's clear the thumbnail represents a video. */
 .gallery-card video {
-  width: 100%;
-  aspect-ratio: 1 / 1;
-  object-fit: cover;
   background: #000;
-  display: block;
 }
 .gallery-card-play {
   position: absolute;
@@ -472,12 +468,29 @@ body.gallery-selecting .gallery-dl-btn,
 }
 .gallery-card {
   position: relative;
-  aspect-ratio: 1;
   border-radius: 6px;
   overflow: hidden;
   border: 1px solid var(--border);
   cursor: pointer;
   transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+}
+/* Padding-box square instead of aspect-ratio: iOS Safari can collapse the
+   card to the image's intrinsic height when the grid row has no fixed size,
+   which makes wide thumbnails look squished and stacks the rows tightly. */
+.gallery-card::before {
+  content: "";
+  display: block;
+  padding-top: 100%;
+}
+.gallery-card > img,
+.gallery-card > video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  aspect-ratio: auto;
+  display: block;
 }
 .gallery-card.gallery-card-focus {
   border-color: var(--accent);
@@ -1245,17 +1258,21 @@ body.gallery-selecting .gallery-dl-btn,
 
 @media (max-width: 600px) {
   .gallery-grid {
-    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    /* Phones always get exactly two roomy tiles. `auto-fill` collapsed to a
+       single stacked column on narrow viewports (and when the grid briefly
+       measured zero width), which made the gallery feel broken. */
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  /* Two rows on phones: a full-width search bar, then the filters below.
+     Squeezing all four controls onto one row collapsed search to a few pixels
+     on 320px-wide screens. */
+  .gallery-toolbar {
+    flex-wrap: wrap;
     gap: 6px;
   }
-  /* Single-row toolbar on mobile: search + Sources + Recent (sort) all share
-     one row. The search bar shrinks so the dropdowns fit beside it. */
-  .gallery-toolbar {
-    flex-wrap: nowrap;
-    gap: 4px;
-  }
   .gallery-search-wrap {
-    flex: 1 1 0;
+    flex: 1 1 100%;
     min-width: 0;
   }
   .gallery-search {
@@ -1268,23 +1285,20 @@ body.gallery-selecting .gallery-dl-btn,
   .gallery-toolbar-break { display: none; }
   .gallery-model-filter,
   .gallery-sort {
-    flex: 0 0 auto;
-    /* Cap each dropdown so search keeps a usable amount of width. */
-    max-width: 100px;
+    flex: 1 1 0;
+    min-width: 0;
     font-size: 11px;
     padding: 4px 6px;
     /* Keep the same vertical alignment as the desktop toolbar. */
     position: relative;
-    top: 4px;
+    top: 0;
   }
   .gallery-select-btn {
     padding: 6px 8px 8px;
     font-size: 9px;
     flex-shrink: 0;
-    /* Push Select to the far right of the single-row toolbar, regardless
-       of its DOM position (sits between search and the dropdowns). */
     order: 99;
-    margin-left: auto;
+    margin-left: 0;
   }
   /* Tabs scroll horizontally rather than wrapping when narrow. */
   .gallery-tabs {

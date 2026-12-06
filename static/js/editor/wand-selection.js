@@ -35,9 +35,10 @@ function _commitSelectionMask(mask, layer, mode = 'replace', source = 'wand', so
   if (!mask || !layer) return;
   const incomingOffset = sourceOffset || state.layerOffsets.get(layer.id) || { x: 0, y: 0 };
   const documentSized = mask.width === state.imgWidth && mask.height === state.imgHeight;
-  // A document-sized mask already sitting at offset 0 (the pen builds exactly
-  // that) needs no copy at all; only layer-space masks with an offset do.
-  const incoming = documentSized && incomingOffset.x === 0 && incomingOffset.y === 0
+  // A document-sized mask is already in document space; shifting it by the
+  // active layer's offset would move the selection (and every copy/paste made
+  // from it) off the area the user actually drew.
+  const incoming = documentSized
     ? mask
     : _selectionMaskToDocument(mask, 'layer', incomingOffset, state.imgWidth, state.imgHeight);
   let result = incoming;

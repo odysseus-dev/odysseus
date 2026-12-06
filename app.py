@@ -85,7 +85,11 @@ from core.exceptions import (
 import bcrypt as _bcrypt
 
 from src.app_helpers import abs_join, serve_html_with_nonce
-from src.generated_images import GENERATED_IMAGE_HEADERS, resolve_generated_image_path
+from src.generated_images import (
+    GENERATED_IMAGE_HEADERS,
+    build_generated_image_thumbnail,
+    resolve_generated_image_path,
+)
 from src.owner_identity import auth_disabled
 from starlette.responses import RedirectResponse
 
@@ -224,12 +228,9 @@ class _InteractiveActivityMiddleware(_BaseHTTPMiddleware):
         path = request.url.path or ""
         if not should_track_interactive_request(path, request.method):
             return await call_next(request)
-        async def _stop_background():
-            try:
-                await task_scheduler.stop_background_tasks_for_foreground(reason=f"foreground request {request.method} {path}")
-            except Exception:
-                logging.getLogger("app.foreground_gate").debug("foreground task stop failed", exc_info=True)
-        asyncio.create_task(_stop_background())
+        # Mark the request as foreground so new scheduled runs wait for quiet,
+        # but never cancel work that is already running. Opening a read endpoint
+        # such as /api/email/accounts must not abort a task the user just ran.
         async with track_interactive_request(path, request.method):
             return await call_next(request)
 
@@ -313,6 +314,8 @@ if AUTH_ENABLED:
         "/api/health",
         "/api/version",
         "/login",
+        "/opensearch.xml",
+        "/logo",
     }
     AUTH_EXEMPT_PREFIXES = ["/static"]
     # Dynamic paths whose own handler proves identity via a path-embedded
@@ -572,8 +575,17 @@ app.mount("/static", _RevalidatingStatic(directory=STATIC_DIR), name="static")
 
 # ========= GENERATED IMAGES =========
 @app.get("/api/generated-image/{filename}")
-async def serve_generated_image(filename: str, request: Request):
-    """Serve generated images from the data directory."""
+async def serve_generated_image(
+    filename: str,
+    request: Request,
+    thumb: bool = False,
+    w: int = 600,
+):
+    """Serve generated images from the data directory.
+
+    ``?thumb=1&w=600`` returns a cached WebP preview for gallery tiles. The
+    original bytes are still served for the full-size viewer and downloads.
+    """
     # 1. Validate filename syntax upfront, rejecting malformed requests (400)
     # without probing the filesystem or database.
     from src.generated_images import GENERATED_IMAGE_RE
@@ -644,6 +656,20 @@ async def serve_generated_image(filename: str, request: Request):
         "mp4": "video/mp4", "mov": "video/quicktime", "webm": "video/webm",
         "mkv": "video/x-matroska", "m4v": "video/mp4",
     }.get(ext, "application/octet-stream")
+    if thumb and mime.startswith("image/"):
+        try:
+            thumb_path = build_generated_image_thumbnail(img_path, width=w)
+            return FileResponse(
+                str(thumb_path),
+                media_type="image/webp",
+                headers=GENERATED_IMAGE_HEADERS,
+            )
+        except Exception as exc:
+            logger.warning("Thumbnail generation failed for %r: %s", filename, exc)
+    # Generated-image filenames are content hashes → the bytes for a given
+    # filename never change. Cache them hard so the gallery doesn't
+    # re-download every full-size image each time it's opened. `immutable`
+    # tells the browser it never needs to revalidate within the max-age.
     return FileResponse(
         str(img_path),
         media_type=mime,
@@ -742,25 +768,12 @@ app.include_router(auth_router)
 
 @app.post("/api/activity/heartbeat")
 async def activity_heartbeat():
-    from src.interactive_gate import (
-        mark_browser_activity,
-        maybe_stop_background_tasks_for_heartbeat,
-    )
+    from src.interactive_gate import mark_browser_activity
 
+    # A heartbeat is presence, not foreground work. It may keep the quiet gate
+    # closed briefly, but must never abort scheduler tasks; clicking Run now
+    # itself produces browser activity and used to kill the run it just queued.
     await mark_browser_activity()
-
-    async def _stop_background():
-        try:
-            await maybe_stop_background_tasks_for_heartbeat(
-                task_scheduler.stop_background_tasks_for_foreground
-            )
-        except Exception:
-            logging.getLogger("app.foreground_gate").debug(
-                "heartbeat task stop failed",
-                exc_info=True,
-            )
-
-    asyncio.create_task(_stop_background())
     return {"ok": True}
 
 
@@ -818,7 +831,9 @@ app.include_router(history_router)
 
 # Search
 from routes.search.search_routes import setup_search_routes
-app.include_router(setup_search_routes(config))
+from src.domain_vector import get_domain_vector_store
+get_domain_vector_store()
+app.include_router(setup_search_routes(config, domain_store=get_domain_vector_store))
 
 # Presets
 from routes.preset_routes import setup_preset_routes
@@ -895,6 +910,10 @@ app.include_router(setup_task_routes(task_scheduler))
 from routes.assistant_routes import setup_assistant_routes
 app.include_router(setup_assistant_routes(task_scheduler))
 
+# Link previews for clicked chat hyperlinks
+from routes.link_preview_routes import setup_link_preview_routes
+app.include_router(setup_link_preview_routes())
+
 # Calendar (CalDAV)
 from routes.calendar_routes import setup_calendar_routes
 calendar_router = setup_calendar_routes(upload_handler=upload_handler)
@@ -934,6 +953,10 @@ app.include_router(setup_font_routes())
 from routes.model_customization import setup_model_customization_routes
 app.include_router(setup_model_customization_routes())
 
+# Server-side live browser (login handoff + streaming view)
+from routes.live_browser.live_browser_routes import setup_live_browser_routes
+app.include_router(setup_live_browser_routes())
+
 
 # MCP (Model Context Protocol)
 from src.mcp_manager import McpManager
@@ -971,6 +994,10 @@ from routes.email_routes import setup_email_routes
 email_router = setup_email_routes()
 app.include_router(email_router)
 
+# WhatsApp (local Baileys bridge)
+from routes.whatsapp_routes import setup_whatsapp_routes
+app.include_router(setup_whatsapp_routes())
+
 # Codex integration — HTTP surface for the Codex plugin/MCP bridge. Reuses
 # api_token scopes (todos:read|write, email:read|draft|send) so external
 # Codex sessions can only touch the data the user explicitly allowed. Mounted
@@ -997,6 +1024,31 @@ from companion import setup_companion_routes
 app.include_router(setup_companion_routes())
 
 # ========= ROUTES (kept in app.py) =========
+
+@app.get("/logo")
+async def logo_preview():
+    """Standalone logo studies page (Viking mark + wordmark trials)."""
+    return FileResponse(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "logo.html"),
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )
+
+
+@app.get("/opensearch.xml")
+async def opensearch_description(request: Request):
+    """OpenSearch descriptor so Firefox can add Odysseus as a search engine."""
+    base = str(request.base_url).rstrip("/")
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">\n'
+        '  <ShortName>SearxNG</ShortName>\n'
+        '  <Description>Search with SearxNG</Description>\n'
+        '  <InputEncoding>UTF-8</InputEncoding>\n'
+        '  <Image width="16" height="16" type="image/x-icon">' + base + '/static/icon.ico</Image>\n'
+        '  <Url type="text/html" method="get" template="' + base + '/?q={searchTerms}"/>\n'
+        '</OpenSearchDescription>\n'
+    )
+    return Response(content=xml, media_type="application/opensearchdescription+xml")
 
 @app.get("/")
 async def serve_index(request: Request):

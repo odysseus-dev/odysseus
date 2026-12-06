@@ -12,7 +12,7 @@ from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
 
 
 CASES = [
-    ('todo', 'Make a todo: drop keys, drop off Bjorn, buy a present.', 'manage_notes'),
+    ('todo', 'Make a todo: drop keys, drop off Alex, buy a present.', 'manage_notes'),
     ('note', 'Save a note titled Door code with body: Ask the concierge.', 'manage_notes'),
     ('notes_lookup', 'Find my note about the dentist.', 'manage_notes'),
     ('calendar_today', 'Add a calendar meeting today at 2pm.', 'manage_calendar'),

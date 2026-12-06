@@ -450,6 +450,16 @@ def test_find_source_upload_id_rejects_path_traversal_marker():
     assert find_source_upload_id(content) is None
 
 
+def test_find_source_upload_id_accepts_html_escaped_marker():
+    from src.pdf_form_doc import find_source_upload_id
+
+    upload_id = "9a71e696944541c6a00cdcd0f231b23a.pdf"
+    plain = f'<p>&lt;!-- pdf_source upload_id="{upload_id}" --&gt;</p>'
+    form = f'<p>&lt;!-- pdf_form_source upload_id="{upload_id}" fields="2" --&gt;</p>'
+    assert find_source_upload_id(plain) == upload_id
+    assert find_source_upload_id(form) == upload_id
+
+
 def test_pdf_marker_write_rejects_cross_owner_upload(tmp_path, monkeypatch):
     """Saving a doc whose front-matter points at another user's upload must 400."""
     from src.upload_handler import UploadHandler

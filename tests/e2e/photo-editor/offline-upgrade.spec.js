@@ -17,9 +17,11 @@ test('static editor modules survive a cache upgrade and offline reopen', async (
   const pickerUrl = pickerMatch ? pickerMatch[1] : '/static/js/colorPicker.js?v=20260910eyedropper1';
   const editorMatch = swContent.match(/['"](\/static\/js\/galleryEditor\.js(?:\?[^'"]*)?)['"]/);
   const editorUrl = editorMatch ? editorMatch[1] : '/static/js/galleryEditor.js?v=20260909movepicklayer1';
+  const panelsMatch = swContent.match(/['"](\/static\/js\/panels\.js(?:\?[^'"]*)?)['"]/);
+  const panelsUrl = panelsMatch ? panelsMatch[1] : '/static/js/panels.js?v=20261130wsdefault1';
   try {
     // The app's worker intentionally controls /static/, not the SPA root.
-    await page.goto('/static/js/panels.js?v=20260909movepicklayer1');
+    await page.goto(panelsUrl);
     const installed = await page.evaluate(async ({ pickerUrl, cssUrl }) => {
       const previous = await caches.open('odysseus-v1113-pr40-editor-precache');
       await previous.put(pickerUrl, new Response('stale picker'));
@@ -72,7 +74,7 @@ test('static editor modules survive a cache upgrade and offline reopen', async (
     await context.setOffline(true);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const offline = await context.newPage();
-      await offline.goto('/static/js/panels.js?v=20260909movepicklayer1');
+      await offline.goto(panelsUrl);
       expect(await offline.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
       const result = await offline.evaluate(async ({ pickerUrl, editorUrl, cssUrl, varyProbeUrl }) => {
         const editor = await import(editorUrl);

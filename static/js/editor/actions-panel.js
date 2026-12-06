@@ -13,7 +13,7 @@ export const ACTION_COMMANDS = Object.freeze([
   ['flip-v', 'Flip Vertical', '[data-image-action="flip-v"]'],
   ['rotate-90', 'Rotate 90° CW', '[data-image-action="rotate-90"]'],
   ['rotate-180', 'Rotate 180°', '[data-image-action="rotate-180"]'],
-  ['fill', 'Fill Foreground', '[data-image-action="fill"]'],
+  ['fill', 'Fill…', '[data-image-action="fill"]'],
   ['merge-down', 'Merge Down', '#ge-merge-down'],
   ['flatten', 'Flatten', '#ge-flatten'],
   ['select-all', 'Select All', '[data-selection-action="all"]'],

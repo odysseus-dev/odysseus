@@ -508,6 +508,11 @@ body.bg-pattern-ascii-fireflies {
       top: 0;
       left: -10px;
     }
+    .sidebar-brand-title.brand-wordmark {
+      width: 4.83em;
+      height: 1.28em;
+      background: var(--fg);
+    }
     .sidebar-sep {
       display: none;
     }
@@ -548,7 +553,8 @@ body.bg-pattern-ascii-fireflies {
         overflow-x: hidden !important;
       }
     }
-    #tools-section .list-item {
+    #tools-section .list-item,
+    #whatsapp-section .list-item {
       padding: 8px 8px;
     }
     .sidebar.right-side .sidebar-header {
@@ -790,6 +796,7 @@ body.bg-pattern-ascii-fireflies {
     /* Sidebar list-items are wider — anchor right-aligned vertically centered */
     .list-item.rail-minimized::after { top: 50%; right: 8px; transform: translateY(-50%); }
     #tool-memory-btn.rail-minimized::after { right: 12px; }
+    #tool-live-browser-btn.rail-minimized::after { right: 10px; }
     /* Per-user nudge: the listed tools' minimized dot sits 2px further
        in from the right edge so it doesn't look glued to the border. */
     #tool-theme-btn.rail-minimized::after,
@@ -809,6 +816,7 @@ body.bg-pattern-ascii-fireflies {
         transform: translateY(calc(-50% - 2px));
       }
       #tool-memory-btn.rail-minimized::after { right: 17px; }
+      #tool-live-browser-btn.rail-minimized::after { right: 15px; }
     }
     @keyframes rail-min-pulse {
       0%,100% { opacity: 1; }
@@ -1986,6 +1994,37 @@ body.bg-pattern-ascii-fireflies {
       vertical-align: -0.15em;
       color: var(--brand-color, var(--red));
     }
+
+    #welcome-screen .welcome-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.16em;
+      vertical-align: middle;
+    }
+    #welcome-screen .welcome-brand .brand-ship {
+      width: 0.95em;
+      height: 0.95em;
+      flex: none;
+      transform: translateX(4px);
+      color: var(--brand-color, var(--red));
+    }
+    #welcome-screen .welcome-brand .brand-wordmark {
+      width: 4.83em;
+      height: 1.28em;
+      flex: none;
+      background: var(--fg);
+    }
+    .brand-wordmark {
+      display: inline-block;
+      -webkit-mask-image: url('/static/icons/odysseus-wordmark-splash.svg?v=20261104brand3');
+      mask-image: url('/static/icons/odysseus-wordmark-splash.svg?v=20261104brand3');
+      -webkit-mask-size: contain;
+      mask-size: contain;
+      -webkit-mask-position: center;
+      mask-position: center;
+      -webkit-mask-repeat: no-repeat;
+      mask-repeat: no-repeat;
+    }
     #welcome-screen .welcome-sub {
       font-size:0.85rem;
       color:color-mix(in srgb, var(--fg) 60%, transparent);
@@ -2058,7 +2097,7 @@ body.bg-pattern-ascii-fireflies {
       transition: margin 0.3s ease, max-width 0.3s ease;
     }
     .chat-container.welcome-active .chat-input-bar {
-      margin-bottom:30vh;
+      margin-bottom:calc(30vh + 20px);
       margin-left:auto;
       margin-right:auto;
       max-width: 800px;
@@ -2072,7 +2111,7 @@ body.bg-pattern-ascii-fireflies {
       #welcome-screen .welcome-name { font-size:1.8rem; }
       #welcome-screen .welcome-sub { font-size:0.8rem; }
       .chat-container.welcome-active .chat-input-bar {
-        margin-bottom:0;
+        margin-bottom:20px;
         margin-left:0;
         margin-right:0;
         position: relative;
@@ -2490,6 +2529,11 @@ body.bg-pattern-ascii-fireflies {
 		      border-style: dashed;
 		      border-color: color-mix(in srgb, var(--accent, var(--red)) 55%, transparent);
 		      background: color-mix(in srgb, var(--accent, var(--red)) 8%, var(--input-bg, var(--panel)));
+		    }
+		    body.search-mode-active .chat-input-bar {
+		      border-style: dashed;
+		      border-color: color-mix(in srgb, var(--color-accent, #00aaff) 60%, transparent);
+		      background: color-mix(in srgb, var(--color-accent, #00aaff) 8%, var(--input-bg, var(--panel)));
 		    }
 	    .chat-input-top {
 	      width: 100%;
@@ -2966,6 +3010,9 @@ body.bg-pattern-ascii-fireflies {
       opacity: 1 !important;
       color: currentColor !important;
       stroke: currentColor !important;
+    }
+    #workspace-indicator-name {
+      display: none;
     }
     /* Research button glow while actively running */
     #research-toggle-btn.research-running {
@@ -4218,6 +4265,7 @@ body.bg-pattern-ascii-fireflies {
 
     .msg-actions {
       display:inline-flex; align-items:center; gap:4px;
+      flex-wrap: wrap; max-width: 100%; row-gap: 4px;
     }
     .footer-copy-btn {
       background:none; border:none;
@@ -4337,11 +4385,11 @@ body.bg-pattern-ascii-fireflies {
     .variant-tag-scissors {
       top:-1px;
     }
-    /* The ✂ "Rewrite shorter" action button glyph sits a touch low against the
-       other footer icons — nudge it up 2px. */
+    /* The ✂ "Rewrite shorter" action button glyph sat 2px too high; align it
+       with the other footer icons. */
     .msg-action-btn[data-action="shorten"] {
       position: relative;
-      top: -2px;
+      top: 0px;
     }
     /* The "?" Explain-simpler glyph also sits slightly low — nudge it up 1px. */
     .msg-action-btn[data-action="explain"] {
@@ -4876,6 +4924,11 @@ body.bg-pattern-ascii-fireflies {
     .toast.show { opacity:1; transform: translateX(0); }
     .toast:not(:has(.toast-checkmark, .toast-whirlpool, .toast-error-icon)) {
       grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+    }
+    .toast:not(:has(.toast-checkmark, .toast-whirlpool, .toast-error-icon)) .toast-message {
+      padding: 0;
+      top: 0;
     }
     .toast-message {
       min-width: 0;
@@ -5451,6 +5504,13 @@ body.bg-pattern-ascii-fireflies {
       .session-dropdown {
         padding: 6px !important;
         border-radius: 12px !important;
+      }
+      /* Keep the composer's inner padding flat. The bar already clears the
+         home indicator (container padding + bar padding), and adding the iOS
+         safe-area inset here pushed the button row up inside the rounded
+         composer, leaving a dead 34px strip below it. */
+      .chat-input-bar {
+        padding-bottom: 10px;
       }
       /* Mode toggle — larger touch targets */
       .mode-toggle {
@@ -6159,6 +6219,46 @@ body.bg-pattern-ascii-fireflies {
     @keyframes session-skeleton-shimmer {
       100% { transform: translateX(120%); }
     }
+    .session-loading-ascii {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      margin: 0;
+      padding: 0;
+      pointer-events: none;
+      overflow: hidden;
+      white-space: pre;
+      color: var(--accent, var(--red));
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9px;
+      line-height: 10px;
+      opacity: 0;
+      transition: opacity 0.18s ease;
+      text-shadow: 0 0 5px color-mix(in srgb, var(--accent, var(--red)) 30%, transparent);
+    }
+    .session-loading-ascii.ready { opacity: 0.82; }
+    .session-loading-ascii::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: linear-gradient(
+        100deg,
+        transparent 35%,
+        color-mix(in srgb, var(--accent, var(--red)) 22%, transparent) 50%,
+        transparent 65%
+      );
+      background-size: 220% 100%;
+      animation: session-ascii-sheen 2.4s linear infinite;
+    }
+    .session-loading-skeleton.ascii-ready .session-skeleton-line { opacity: 0.22; }
+    @keyframes session-ascii-sheen {
+      from { background-position: 180% 0; }
+      to { background-position: -80% 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .session-loading-ascii { display: none; }
+    }
     @media (max-width: 768px) {
       .session-loading-state { padding: 12px 10px 18px; gap: 10px; }
       .session-skeleton-bubble { width: 86%; padding: 9px 10px 11px; border-radius: 9px; }
@@ -6531,6 +6631,10 @@ body.bg-pattern-ascii-fireflies {
       position:relative;
       top:2px;
     }
+    #styled-confirm-alt .styled-confirm-btn-label {
+      position:relative;
+      top:0;
+    }
     .confirm-btn-primary { background:var(--accent-primary, var(--red, #4a9eff)); color:#fff; border-color:transparent; }
     .confirm-btn-primary:hover { filter:brightness(1.15); }
     .confirm-btn-danger { background:var(--color-danger); color:#fff; border-color:transparent; }
@@ -6708,6 +6812,18 @@ body.bg-pattern-ascii-fireflies {
       line-height: 1;
       transform: translateY(-1px);
       pointer-events: none;
+    }
+    #scroll-bottom-btn.tts-icon-spin > svg,
+    #scroll-bottom-btn.tts-icon-spin > .scroll-nav-caret {
+      animation: scrollBottomIconSpin .36s cubic-bezier(0.22, 0.8, 0.24, 1);
+    }
+    @keyframes scrollBottomIconSpin {
+      from { transform: rotate(0deg) scale(.7); opacity: .35; }
+      to { transform: rotate(360deg) scale(1); opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #scroll-bottom-btn.tts-icon-spin > svg,
+      #scroll-bottom-btn.tts-icon-spin > .scroll-nav-caret { animation: none; }
     }
     @media (hover: hover) and (pointer: fine) {
       #scroll-bottom-btn.show:hover {
@@ -7251,6 +7367,7 @@ body.bg-pattern-ascii-fireflies {
       max-width: 100%;
       max-height: 512px;
       border-radius: 8px;
+      border: 1px solid var(--border);
       cursor: pointer;
       transition: transform 0.2s;
       display: inline-block;
@@ -7654,6 +7771,36 @@ pre { background: var(--code-bg, var(--hl-bg, #282c34)) !important; }
     }
     .search-popup input#search-input::placeholder {
       color: color-mix(in srgb, var(--fg) 30%, transparent);
+    }
+    .search-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 14px;
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      color: color-mix(in srgb, var(--fg) 55%, transparent);
+      flex-shrink: 0;
+    }
+    .search-controls[hidden] { display: none; }
+    .search-controls label {
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .search-controls select {
+      background: var(--bg);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 6px;
+      font-size: 11px;
+      font-family: inherit;
+      outline: none;
+      cursor: pointer;
+    }
+    .search-controls select:focus {
+      border-color: var(--accent, #e8a830);
     }
     .search-results {
       overflow-y: auto;

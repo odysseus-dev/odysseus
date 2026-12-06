@@ -333,6 +333,15 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
 
     const page1 = await context.newPage();
     await page1.goto('http://preference-recovery.local/');
+    await page1.evaluate(() => {
+      window.__waitUntil = async (fn, timeout = 3000) => {
+        const deadline = Date.now() + timeout;
+        while (!fn()) {
+          if (Date.now() > deadline) throw new Error('Timed out waiting for condition');
+          await new Promise(r => setTimeout(r, 20));
+        }
+      };
+    });
 
     // Initialize editor and AI Settings with Gallery CLOSED (no gallery-image-model in DOM)
     await page1.evaluate(async () => {
@@ -348,7 +357,7 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
       const qeSelect = document.getElementById('ge-ai-command-model');
       qeSelect.value = '101::sdxl';
       qeSelect.dispatchEvent(new Event('change'));
-      await new Promise(r => setTimeout(r, 60));
+      await window.__waitUntil(() => localStorage.getItem('ge-ai-command-model') === '101::sdxl');
       return {
         qeValue: qeSelect.value,
         savedKey: localStorage.getItem('ge-ai-command-model'),
@@ -371,7 +380,7 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
 
       qeSelect.value = '303::qwen-image';
       qeSelect.dispatchEvent(new Event('change'));
-      await new Promise(r => setTimeout(r, 120));
+      await window.__waitUntil(() => (statusEl?.textContent || '').match(/Backend save simulated failure|Could not save/i) && localStorage.getItem('ge-ai-command-model') === '101::sdxl');
 
       return {
         qeValue: qeSelect.value,
@@ -394,7 +403,7 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
     const galleryResult = await page1.evaluate(async () => {
       const { openGallery } = await import('/static/js/gallery.js');
       openGallery();
-      await new Promise(r => setTimeout(r, 80));
+      await window.__waitUntil(() => document.getElementById('gallery-image-model')?.value === '101::sdxl');
       const gallerySelect = document.getElementById('gallery-image-model');
       return {
         galleryValue: gallerySelect ? gallerySelect.value : '',
@@ -408,7 +417,7 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
       const qeSelect = document.getElementById('ge-ai-command-model');
       qeSelect.value = '202::sdxl';
       qeSelect.dispatchEvent(new Event('change'));
-      await new Promise(r => setTimeout(r, 60));
+      await window.__waitUntil(() => localStorage.getItem('ge-ai-command-model') === '202::sdxl' && document.getElementById('gallery-image-model')?.value === '202::sdxl');
       const gallerySelect = document.getElementById('gallery-image-model');
       return {
         qeValue: qeSelect.value,
@@ -424,6 +433,15 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
     // 4. Cross-tab synchronization: open page2 and verify selection
     const page2 = await context.newPage();
     await page2.goto('http://preference-recovery.local/');
+    await page2.evaluate(() => {
+      window.__waitUntil = async (fn, timeout = 3000) => {
+        const deadline = Date.now() + timeout;
+        while (!fn()) {
+          if (Date.now() > deadline) throw new Error('Timed out waiting for condition');
+          await new Promise(r => setTimeout(r, 20));
+        }
+      };
+    });
     await page2.evaluate(async () => {
       const { createAiSettings } = await import('/static/js/editor/ai-settings.js');
       const { wireAIModelSelectors } = await import('/static/js/editor/ai-models.js');
@@ -431,7 +449,7 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
       window.aiSettings = createAiSettings({ container: document.getElementById('editor-container') });
       wireAIModelSelectors({ container: document.getElementById('editor-container'), apiBase: '' });
       openGallery();
-      await new Promise(r => setTimeout(r, 80));
+      await window.__waitUntil(() => document.getElementById('gallery-image-model')?.value === '202::sdxl');
     });
 
     const page2Model = await page2.locator('#gallery-image-model').inputValue();
@@ -448,7 +466,7 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
       qeSelect.dispatchEvent(new Event('change'));
 
       // Wait for async save failure and rollback
-      await new Promise(r => setTimeout(r, 120));
+      await window.__waitUntil(() => (statusEl?.textContent || '').match(/Backend save simulated failure|Could not save/i) && localStorage.getItem('ge-ai-command-model') === '202::sdxl');
 
       const gallerySelect = document.getElementById('gallery-image-model');
       return {
@@ -478,7 +496,7 @@ test('Quick Edit preference update with Gallery closed, cross-tab broadcast, and
 
       qeSelect.value = '303::qwen-image';
       qeSelect.dispatchEvent(new Event('change'));
-      await new Promise(r => setTimeout(r, 80));
+      await window.__waitUntil(() => statusEl?.textContent === 'Saved' && localStorage.getItem('ge-ai-command-model') === '303::qwen-image');
 
       const gallerySelect = document.getElementById('gallery-image-model');
       return {

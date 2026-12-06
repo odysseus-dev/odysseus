@@ -14,9 +14,6 @@ export function initSectionCollapse(Storage) {
     const section = header.closest('.section');
     if (!section || !section.id) return;
 
-    // Skip email section — it doesn't collapse (title opens popup instead)
-    if (section.id === 'email-section') return;
-
     // Add chevron (always visible — rotates when collapsed)
     header.insertAdjacentHTML('beforeend', _chevronHtml);
 
@@ -83,9 +80,10 @@ export function initSectionCollapse(Storage) {
       }
     }
 
-    // Click title to collapse/expand
+    // Click title to collapse/expand. The email title opens the inbox
+    // instead, so only its chevron toggles the section.
     const title = header.querySelector('h4') || header.querySelector('.section-title');
-    if (title) {
+    if (title && section.id !== 'email-section' && section.id !== 'whatsapp-section') {
       title.style.cursor = 'pointer';
       title.addEventListener('click', (e) => {
         e.stopPropagation();

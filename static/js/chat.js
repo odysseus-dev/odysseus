@@ -7,23 +7,24 @@ import { effectiveTemperature, temperatureHint } from './sessionTemperature.js';
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261121spacefix1';
 import sessionModule from './sessions.js';
-import chatRenderer, { renderToolIcon, noteEditCommandHtml } from './chatRenderer.js?v=20260914metricssummary1';
-import chatStream from './chatStream.js?v=20261026devsync1';
-import { addAITTSButton } from './tts-ai.js';
-import markdownModule from './markdown.js';
+import chatRenderer, { renderToolIcon, noteEditCommandHtml, linkifyEmailReferences } from './chatRenderer.js?v=20261205eventsmorecalendar1';
+import { generatedImageResult } from './generatedImageResult.js';
+import chatStream from './chatStream.js?v=20261103imagefix1';
+import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
+import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
 import spinnerModule from './spinner.js';
 import presetsModule from './presets.js?v=20260908personaname1';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import searchModule from './search.js';
-import documentModule from './document.js?v=20260916docctx2';
-import * as emailInbox from './emailInbox.js?v=20260914aireply4';
+import documentModule from './document.js?v=20261202recipientdraft2';
+import * as emailInbox from './emailInbox.js?v=20261205bubbleactions2';
 import codeRunnerModule from './codeRunner.js?v=20260831richtexttools91';
-import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20260921chatgptusage1';
+import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261205livededupe1';
 import createResearchSynapse from './researchSynapse.js?v=20260910roundlabels2';
 import { createStreamRenderer } from './streamingRenderer.js';
-import { createTurnRendering, startsContinuationRound } from './turnRendering.js?v=20260910round1stable1';
+import { createTurnRendering, startsContinuationRound } from './turnRendering.js?v=20261104searxngkeep1';
 import { wireArrowUpRecall, getUserMessagesFromChatHistory } from './composerArrowUpRecall.js?v=20260714promptrecall';
 import {
   createIncrementalDisplayProjector,
@@ -37,7 +38,9 @@ import {
   inheritModelRouteState,
 } from './chatModelProvenance.js';
 import { createTerminalStreamError, isRecoverableStreamError } from './chatStreamErrors.js';
-import { loadPanel } from './panels.js?v=20260909movepicklayer1';
+import { providerLabel, providerBillingUrl } from './providers.js';
+import settingsModule from './settings.js?v=20261205bubbleactions2';
+import { loadPanel } from './panels.js?v=20261130wsdefault1';
 import { invalidateSettings } from './appConfig.js';
 
   const RESEARCH_TIMEOUT_MS = 360000;
@@ -295,7 +298,7 @@ import { invalidateSettings } from './appConfig.js';
         }
 
         if (typeof window.gePhotoEditorApply !== 'function') {
-          await import('/static/js/galleryEditor.js?v=20260909movepicklayer1');
+          await import('/static/js/galleryEditor.js?v=20261130qetoolenter1');
         }
         await window.gePhotoEditorApply({
           imageId: (action && (action.imageId || action.image_id)) || null,
@@ -335,6 +338,7 @@ import { invalidateSettings } from './appConfig.js';
   let _stallBannerShown = false;
   const STALL_THRESHOLD_MS = 60000;
   let _sendInFlight = false;   // covers the window from click → streaming start
+  let _agentSearchPreviewShown = false;
   let _displayOverride = null; // Override visible user bubble text (hides injected prompts)
   let _hideUserBubble = false; // Skip user bubble entirely (e.g. continue after stop)
   // The user bubble a regenerate keeps on screen. Its resubmitted message is
@@ -358,6 +362,11 @@ import { invalidateSettings } from './appConfig.js';
       || name.includes('__browser_');
   }
 
+  function _isWebFetchTool(tool) {
+    const name = String(tool || '').toLowerCase();
+    return name === 'web_fetch' || name.endsWith('web_fetch') || name.includes('__web_fetch');
+  }
+
   function _privateBrowserActionLabel(command) {
     const raw = String(command || '').trim();
     if (!raw) return 'running';
@@ -368,8 +377,18 @@ import { invalidateSettings } from './appConfig.js';
         const target = parsed.url || parsed.selector || parsed.target || parsed.key || '';
         return target ? `${action}: ${String(target).slice(0, 90)}` : action;
       }
+      if (parsed && typeof parsed.url === 'string' && parsed.url) {
+        return `open: ${parsed.url.slice(0, 90)}`;
+      }
     } catch (_) {}
     return raw.slice(0, 110);
+  }
+
+  const _PRIVATE_BROWSER_MOUSE_ICON = '<svg class="private-browser-preview-mouse" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 3v6"/></svg>';
+  function _privateBrowserStatusHtml(command, url) {
+    const target = String(url || '').trim();
+    if (target) return uiModule.esc(`open: ${target}`);
+    return uiModule.esc(_privateBrowserActionLabel(command));
   }
 
   function _privateBrowserUrlFromCommand(command) {
@@ -408,9 +427,9 @@ import { invalidateSettings } from './appConfig.js';
     const url = _privateBrowserUrlFromCommand(command) || String(fallbackUrl || _lastPrivateBrowserUrl || '');
     const urlAttr = url ? ` data-browser-url="${uiModule.esc(url)}" title="Open ${uiModule.esc(url)}"` : '';
     const imgHtml = screenshotSrc
-      ? `<img class="private-browser-preview-img" src="${uiModule.esc(screenshotSrc)}" alt="Private browser screenshot" />`
-      : '<div class="private-browser-preview-empty"><span>Browsing…</span><span class="private-browser-preview-spinner" aria-hidden="true"></span></div><img class="private-browser-preview-img" alt="Private browser screenshot" />';
-    const html = `<div class="private-browser-preview"${urlAttr}><div class="private-browser-preview-header"><span class="private-browser-preview-title">Private Browser</span><span class="private-browser-preview-status">${uiModule.esc(_privateBrowserActionLabel(command))}</span><button type="button" class="private-browser-preview-fold" title="Fold browser preview" aria-label="Fold browser preview">×</button></div><div class="private-browser-preview-frame">${imgHtml}</div></div>`;
+      ? `<img class="private-browser-preview-img" src="${uiModule.esc(screenshotSrc)}" alt="Browser screenshot" />`
+      : '<div class="private-browser-preview-empty"><span>Browsing…</span><span class="private-browser-preview-spinner" aria-hidden="true"></span></div><img class="private-browser-preview-img" alt="Browser screenshot" />';
+    const html = `<div class="private-browser-preview${screenshotSrc ? '' : ' folded'}"${urlAttr}><div class="private-browser-preview-header"><span class="private-browser-preview-title">Browser</span><span class="private-browser-preview-status">${_privateBrowserStatusHtml(command, url)}</span><button type="button" class="private-browser-preview-fold" title="Open browser page" aria-label="Open browser page">${_PRIVATE_BROWSER_MOUSE_ICON}</button></div><div class="private-browser-preview-frame">${imgHtml}</div></div>`;
     setTimeout(() => _mountPrivateBrowserSpinners(document), 0);
     return html;
   }
@@ -430,16 +449,16 @@ import { invalidateSettings } from './appConfig.js';
       };
     }
     root = document.createElement('div');
-    root.className = 'private-browser-preview';
+    root.className = 'private-browser-preview folded';
     root.innerHTML = `
       <div class="private-browser-preview-header">
-        <span class="private-browser-preview-title">Private Browser</span>
+        <span class="private-browser-preview-title">Browser</span>
         <span class="private-browser-preview-status"></span>
-        <button type="button" class="private-browser-preview-fold" title="Fold browser preview" aria-label="Fold browser preview">×</button>
+        <button type="button" class="private-browser-preview-fold" title="Open browser page" aria-label="Open browser page">${_PRIVATE_BROWSER_MOUSE_ICON}</button>
       </div>
       <div class="private-browser-preview-frame">
         <div class="private-browser-preview-empty"><span>Browsing…</span><span class="private-browser-preview-spinner" aria-hidden="true"></span></div>
-        <img class="private-browser-preview-img" alt="Private browser screenshot" />
+        <img class="private-browser-preview-img" alt="Browser screenshot" />
       </div>
     `;
     host.appendChild(root);
@@ -455,7 +474,7 @@ import { invalidateSettings } from './appConfig.js';
   function _showPrivateBrowserPreview(command, contentEl) {
     const preview = _ensurePrivateBrowserPreview(contentEl);
     if (!preview || !preview.root) return;
-    if (preview.status) preview.status.textContent = _privateBrowserActionLabel(command);
+    if (preview.root) preview.root.classList.add('folded');
     const url = _privateBrowserUrlFromCommand(command);
     if (url) {
       _lastPrivateBrowserUrl = url;
@@ -465,15 +484,17 @@ import { invalidateSettings } from './appConfig.js';
       preview.root.dataset.browserUrl = _lastPrivateBrowserUrl;
       preview.root.title = `Open ${_lastPrivateBrowserUrl}`;
     }
+    if (preview.status) preview.status.innerHTML = _privateBrowserStatusHtml(command, preview.root.dataset.browserUrl || '');
     if (preview.empty) preview.empty.hidden = !!(preview.img && preview.img.getAttribute('src'));
     _mountPrivateBrowserSpinner(preview.empty);
   }
 
   function _updatePrivateBrowserPreview(json, contentEl) {
-    if (!json || !_isPrivateBrowserTool(json.tool)) return;
+    if (!json) return;
+    if (!_isPrivateBrowserTool(json.tool) && !(_isWebFetchTool(json.tool) && json.screenshot)) return;
     const preview = _ensurePrivateBrowserPreview(contentEl);
     if (!preview || !preview.root) return;
-    if (preview.status) preview.status.textContent = _privateBrowserActionLabel(json.command || '');
+    if (preview.root) preview.root.classList.add('folded');
     const url = _privateBrowserUrlFromCommand(json.command || '');
     if (url) {
       _lastPrivateBrowserUrl = url;
@@ -483,13 +504,25 @@ import { invalidateSettings } from './appConfig.js';
       preview.root.dataset.browserUrl = _lastPrivateBrowserUrl;
       preview.root.title = `Open ${_lastPrivateBrowserUrl}`;
     }
+    if (preview.status) preview.status.innerHTML = _privateBrowserStatusHtml(json.command || '', preview.root.dataset.browserUrl || '');
     const screenshotSrc = chatRenderer.safeToolScreenshotSrc(json.screenshot);
     if (!screenshotSrc) {
       return;
     }
     if (preview.img) {
+      preview.img.onload = () => {
+        if (preview.img && preview.img.naturalWidth > 0) {
+          preview.root.classList.remove('folded');
+        }
+      };
+      preview.img.onerror = () => {
+        if (preview.root) preview.root.classList.add('folded');
+      };
       preview.img.src = screenshotSrc;
       preview.img.hidden = false;
+      if (preview.img.complete && preview.img.naturalWidth > 0) {
+        preview.root.classList.remove('folded');
+      }
     }
     if (preview.empty) preview.empty.hidden = true;
   }
@@ -1686,18 +1719,100 @@ import { invalidateSettings } from './appConfig.js';
     return probes[item.endpoint_id] || null;
   }
 
+  const SEARCH_MODE_BODY_CLASS = 'search-mode-active';
+  const SEARCH_MODE_PLACEHOLDER = 'Search with SearXNG...';
+
+  function _isSearchMode() {
+    try { return !!Storage.getToggle('search_mode', false); } catch (_) { return false; }
+  }
+
+  function _syncSearchModePlaceholder() {
+    if (typeof window._syncComposerPlaceholder === 'function') {
+      window._syncComposerPlaceholder();
+      return;
+    }
+    const input = uiModule.el('message');
+    if (input) {
+      input.setAttribute('placeholder', _isSearchMode() ? SEARCH_MODE_PLACEHOLDER : 'Message Odysseus...');
+    }
+  }
+
+  function _setSearchMode(active, options = {}) {
+    const on = !!active;
+    try { Storage.setToggle('search_mode', on); } catch (_) {}
+    document.body.classList.toggle(SEARCH_MODE_BODY_CLASS, on);
+    _syncSearchModePlaceholder();
+    if (!options.silent && uiModule.showToast) {
+      uiModule.showToast(on ? 'Search mode on' : 'Search mode off', 1600);
+    }
+  }
+
+  function _toggleSearchMode() {
+    _setSearchMode(!_isSearchMode());
+  }
+
+  function _wireComposerSwipeSearch(composer) {
+    const bar = composer && composer.closest ? composer.closest('.chat-input-bar') : null;
+    if (!bar || bar.dataset.swipeSearchWired === 'true') return false;
+    bar.dataset.swipeSearchWired = 'true';
+    let startX = 0;
+    let startY = 0;
+    let startedAt = 0;
+    let tracking = false;
+    bar.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) { tracking = false; return; }
+      const target = e.target;
+      if (target && target.closest && target.closest('button, a, .model-picker-menu, .overflow-menu')) {
+        tracking = false;
+        return;
+      }
+      const touch = e.touches[0];
+      startX = touch.clientX;
+      startY = touch.clientY;
+      startedAt = Date.now();
+      tracking = true;
+    }, { passive: true });
+    bar.addEventListener('touchend', (e) => {
+      if (!tracking) return;
+      tracking = false;
+      const touch = e.changedTouches && e.changedTouches[0];
+      if (!touch) return;
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+      if (Date.now() - startedAt > 700) return;
+      if (dx < 64 || Math.abs(dy) > 50 || dx < Math.abs(dy) * 1.4) return;
+      if (composer.selectionStart !== composer.selectionEnd) return;
+      e.preventDefault();
+      _toggleSearchMode();
+    }, { passive: false });
+    bar.addEventListener('keydown', (e) => {
+      if (e.target !== composer) return;
+      if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (!_isSearchMode() && composer.value.trim()) return;
+      e.preventDefault();
+      _toggleSearchMode();
+    });
+    return true;
+  }
+
   /**
    * Initialize with dependencies
    */
   export function init(apiBase) {
     API_BASE = apiBase;
+    _setSearchMode(_isSearchMode(), { silent: true });
+    window.__odysseusSetSearchMode = (active) => _setSearchMode(active, { silent: true });
+    window.__odysseusQueueComposerText = (text) => {
+      if (!isStreaming && !_sendInFlight) return false;
+      return _queueAgentRequest(text);
+    };
     initSlashCommands({ apiBase, isStreaming: () => !!_getForegroundStreamState() });
     // Initialize email inbox
     emailInbox.init(documentModule);
     // Wire the slash-command autocomplete popup on the chat composer. The
     // dispatcher already handles the typed command — this just surfaces the
     // registry as a discoverable menu when the user starts a message with /.
-    import('./slashAutocomplete.js').then(mod => {
+    import('./slashAutocomplete.js?v=20261205livededupe1').then(mod => {
       const ta = document.getElementById('message');
       if (ta && mod.initSlashAutocomplete) mod.initSlashAutocomplete(ta);
     }).catch(() => {});
@@ -1713,6 +1828,10 @@ import { invalidateSettings } from './appConfig.js';
       // Init can run before #message exists (templated UI); short retries only.
       try { requestAnimationFrame(() => _wireArrowUpRecall(document.getElementById('message'))); } catch (_) {}
       setTimeout(() => _wireArrowUpRecall(document.getElementById('message')), 250);
+    }
+    if (!_wireComposerSwipeSearch(composer)) {
+      try { requestAnimationFrame(() => _wireComposerSwipeSearch(document.getElementById('message'))); } catch (_) {}
+      setTimeout(() => _wireComposerSwipeSearch(document.getElementById('message')), 250);
     }
   }
 
@@ -2111,6 +2230,25 @@ import { invalidateSettings } from './appConfig.js';
   /**
    * Handle chat form submission
    */
+  export function sendAgentPrompt(text) {
+    const value = String(text || '').trim();
+    if (!value) return { ok: false, error: 'Enter a prompt first' };
+    if (isStreaming) return { ok: false, error: 'Agent is busy' };
+    const inputs = Array.from(document.querySelectorAll('#message'));
+    const input = inputs.find((el) => el.offsetParent !== null) || inputs[0];
+    if (!input) return { ok: false, error: 'Chat input not available' };
+    const form = input.closest('form') || document.getElementById('chat-form');
+    const sendBtn = form?.querySelector('.send-btn') || document.querySelector('.send-btn');
+    if (!sendBtn) return { ok: false, error: 'Chat send button not available' };
+    const agentBtn = document.getElementById('mode-agent-btn');
+    if (agentBtn && !agentBtn.classList.contains('active')) agentBtn.click();
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    sendBtn.click();
+    return { ok: true };
+  }
+
   export async function handleChatSubmit(e) {
     e.preventDefault();
     // Cancel research clarification timeout if active
@@ -2272,6 +2410,7 @@ import { invalidateSettings } from './appConfig.js';
     if (_sendInFlight) return;
     const _sendPerf = _createChatSendPerf();
     const _ttftStartedAt = performance.now();
+    _agentSearchPreviewShown = false;
     _sendInFlight = true;
     const approvalForSend = _pendingToolApproval;
     _setForegroundChatBusy(true);
@@ -2324,10 +2463,29 @@ import { invalidateSettings } from './appConfig.js';
         el('message').value = '';
         if (window._syncModelPickerAutohide) window._syncModelPickerAutohide();
         if (uiModule.autoResize) uiModule.autoResize(el('message'));
+        _setForegroundChatBusy(false);
         _releaseSendFlag();
         return;
       }
     }
+
+    // --- Search mode: send the typed text straight to SearXNG ---
+    if (!approvalForSend && msg.trim() && !isCommand(msg.trim()) && _isSearchMode()) {
+      const searchQuery = msg.trim();
+      el('message').value = '';
+      if (window._syncModelPickerAutohide) window._syncModelPickerAutohide();
+      if (uiModule.autoResize) uiModule.autoResize(el('message'));
+      try {
+        await slashCommands.runInlineSearch(searchQuery);
+      } finally {
+        _setForegroundChatBusy(false);
+        _releaseSendFlag();
+      }
+      return;
+    }
+
+    let _pendingQuickLookup = null;
+    let _autoQuickLookupReply = null;
 
     const incognitoChkForSend = el('incognito-toggle');
     const isIncognitoForSend = !!(incognitoChkForSend && incognitoChkForSend.checked);
@@ -2648,6 +2806,22 @@ import { invalidateSettings } from './appConfig.js';
           }
         }
       }
+      // The instant lookup card is a first-turn shortcut only. Later turns must
+      // be driven by the agent's own web_search decision, never by the composer.
+      // Check after session adoption and against session history because a
+      // freshly opened chat may not have painted its message bubbles yet.
+      const autoLookupText = msg.trim();
+      const _currentSession = sessionModule.getSessions
+        ? sessionModule.getSessions().find(item => item.id === sessionModule.getCurrentSessionId?.())
+        : null;
+      const _hasPriorUserMessage = !!document.querySelector('#chat-history .msg-user')
+        || Number(_currentSession?.message_count || 0) > 0;
+      if (!_hasPriorUserMessage && !approvalForSend && autoLookupText && !isCommand(autoLookupText)
+          && !_pendingAttachInfo
+          && !(_pendingRegenAttachments && _pendingRegenAttachments.length)) {
+        _pendingQuickLookup = slashCommands.autoQuickLookup(autoLookupText);
+      }
+
       let _userMsgEl = null;
       if (!skipBubble) {
         const _toggleStateForBubble = Storage.loadToggleState();
@@ -2662,6 +2836,10 @@ import { invalidateSettings } from './appConfig.js';
           _bubbleMeta.document_selections = Array.isArray(docSel) ? docSel : [docSel];
         }
         _userMsgEl = addMessage('user', userDisplay, null, _bubbleMeta);
+      }
+      if (_pendingQuickLookup && _userMsgEl) {
+        _autoQuickLookupReply = slashCommands.showQuickLookupCard(_pendingQuickLookup, { persist: true });
+        _pendingQuickLookup = null;
       }
       _sendPerf.mark('user_bubble_visible');
       messageInput.value = approvalForSend ? (approvalForSend.draft || '') : '';
@@ -2967,6 +3145,8 @@ import { invalidateSettings } from './appConfig.js';
       const _ws = (Storage.KEYS && Storage.get(Storage.KEYS.WORKSPACE, '')) || '';
       if (_ws) {
         fd.append('workspace', _ws);
+      } else if (Storage.KEYS && Storage.get(Storage.KEYS.WORKSPACE_DISABLED, '') === '1') {
+        fd.append('workspace_off', 'true');
       }
       if (presetsModule.getSelectedPreset()) {
         fd.append('preset_id', presetsModule.getSelectedPreset());
@@ -3206,7 +3386,7 @@ import { invalidateSettings } from './appConfig.js';
       let thinkingStartTime = null;
       // Streaming TTS: synthesize sentence-by-sentence during streaming
       streamingTTS = !!(window.aiTTSManager && window.aiTTSManager.autoPlay && window.aiTTSManager.available);
-      if (streamingTTS) window.aiTTSManager.streamingStart();
+      if (streamingTTS) window.aiTTSManager.streamingStart(holder);
       // Multi-bubble agent tracking
       let roundHolder = holder;       // Current AI text bubble (changes per round)
       let roundText = '';             // Text accumulated for current round
@@ -3281,13 +3461,13 @@ import { invalidateSettings } from './appConfig.js';
           + markdownModule.processWithThinking(markdownModule.squashOutsideCode(markdownModule.normalizeThinkingMarkup(_streamDisplayText(text, { final: _docFenceOpened }))))
           + (_findingsData ? chatRenderer.buildFindingsBox(_findingsData) : '');
       }
-      function _renderTerminalAnswer(text, messageId = '', renderOwner, replacementScope) {
-        if (renderOwner && !_turnRendering.accepts({ type: 'final_response', render_owner: renderOwner, replacement_scope: replacementScope })) return false;
+      function _renderTerminalAnswer(text, messageId = '', renderOwner, replacementScope, force = false) {
+        if (!force && renderOwner && !_turnRendering.accepts({ type: 'final_response', render_owner: renderOwner, replacement_scope: replacementScope })) return false;
         _ensureVisibleRoundForDelta();
         const body = roundHolder?.querySelector('.body');
         if (!body) return false;
         const result = _turnRendering.render({
-          body, html: _terminalAnswerHtml(text, body), raw: text, messageId, render_owner: renderOwner, replacement_scope: replacementScope,
+          body, html: _terminalAnswerHtml(text, body), raw: text, messageId, render_owner: renderOwner, replacement_scope: replacementScope, force,
         });
         if (result.changed && window.hljs) body.querySelectorAll('pre code').forEach(block => window.hljs.highlightElement(block));
         if (result.accepted) _turnRendering.settle();
@@ -3318,8 +3498,9 @@ import { invalidateSettings } from './appConfig.js';
           }
           if (!saved || !String(saved.content || '').trim()) return false;
           const scrollSnapshot = uiModule.captureHistoryScroll?.();
-          const rendered = _renderTerminalAnswer(saved.content, _savedAssistantMessageId, saved.metadata?.render_owner, saved.metadata?.replacement_scope);
+          const rendered = _renderTerminalAnswer(saved.content, _savedAssistantMessageId, saved.metadata?.render_owner, 'turn', true);
           uiModule.restoreHistoryScroll?.(scrollSnapshot);
+          if (rendered) _repinChatIfFollowing({ force: true });
           if (rendered) _streamTurnMarker.remove();
           return rendered;
         } catch (err) {
@@ -3504,6 +3685,47 @@ import { invalidateSettings } from './appConfig.js';
         return match ? match[1] : '';
       }
 
+      function _emailSearchResults(args = {}, data = null) {
+        const raw = [data && data.output, data && data.response, data && data.results, data && data.content]
+          .filter(v => v !== undefined && v !== null).map(String).join('\n');
+        const text = raw.replace(/\\n/g, '\n');
+        const results = [];
+        for (const block of text.split(/\n(?=\s*\d+\.\s+)/)) {
+          const uidMatch = block.match(/\bUID:\s*(\d+)\b/i);
+          if (!uidMatch) continue;
+          const folderMatch = block.match(/\bFolder:\s*([^\r\n]+)/i);
+          const accountMatch = block.match(/\bAccount:\s*[^\r\n<]*<([^>\r\n]+)>/i);
+          const subjectMatch = block.match(/^\s*\d+\.\s+(?:\*\*)?(.+?)(?:\*\*)?\s*$/m);
+          results.push({
+            uid: uidMatch[1],
+            folder: (folderMatch ? folderMatch[1].trim() : '') || String(args?.folder || 'INBOX'),
+            account: (accountMatch ? accountMatch[1].trim() : '') || String(args?.account || args?.account_id || ''),
+            subject: subjectMatch ? subjectMatch[1].replace(/\*\*/g, '').replace(/\\"/g, '"').replace(/\s+/g, ' ').trim() : '',
+          });
+        }
+        if (!results.length && /^\d+$/.test(String(args?.uid || '').trim())) {
+          results.push({ uid: String(args.uid).trim(), folder: String(args.folder || 'INBOX'), account: String(args.account || args.account_id || ''), subject: '' });
+        }
+        return results;
+      }
+
+      function _emailSearchResultTarget(args = {}, data = null) {
+        const result = _emailSearchResults(args, data)[0];
+        if (!result) return null;
+        const clean = value => String(value || '').replace(/[^A-Za-z0-9_.@-]/g, '_');
+        const id = [clean(result.folder), result.uid, result.account ? clean(result.account) : ''].filter(Boolean).join(':');
+        return { ...result, href: `#email-${id}` };
+      }
+
+      function _emailResultLinksHtml(results) {
+        return (results || []).slice(0, 6).map(result => {
+          const clean = value => String(value || '').replace(/[^A-Za-z0-9_.@-]/g, '_');
+          const href = result.href || `#email-${[clean(result.folder), result.uid, result.account ? clean(result.account) : ''].filter(Boolean).join(':')}`;
+          const label = result.subject || `UID ${result.uid}`;
+          return `<a class="agent-thread-summary agent-thread-summary-link" href="${uiModule.esc(href)}" title="Open ${uiModule.esc(result.folder)} · UID ${uiModule.esc(result.uid)}">${uiModule.esc(label)}</a>`;
+        }).join('<span class="agent-thread-result-sep"> · </span>');
+      }
+
       function _emailToolHash(args = {}, data = null) {
         const uid = String((data && data.uid) || args.uid || '').trim();
         if (!/^\d+$/.test(uid)) return '';
@@ -3530,7 +3752,7 @@ import { invalidateSettings } from './appConfig.js';
         if (lower === 'web_fetch' || lower.endsWith('web_fetch') || lower.includes('__web_fetch')) {
           const url = _webFetchUrlFromCommand(command);
           return {
-            label: '',
+            label: data?.screenshot ? 'Browser' : '',
             headerActionHtml: _toolHeaderLinkHtml(url, 'Open fetched page'),
             commandHtml: url
               ? `<a class="agent-thread-summary agent-thread-summary-link" href="${uiModule.esc(url)}" target="_blank" rel="noopener noreferrer" title="Open ${uiModule.esc(url)}">${uiModule.esc(url)}</a>`
@@ -3578,16 +3800,26 @@ import { invalidateSettings } from './appConfig.js';
           const max = args && args.max_results ? String(args.max_results) : '';
           const folder = args && args.folder ? String(args.folder) : 'INBOX';
           const bits = [folder, max ? `${max} latest` : 'latest'].filter(Boolean).join(' · ');
+          const results = _emailSearchResults(args || {}, data);
+          const first = _emailSearchResultTarget(args || {}, data);
+          const links = _emailResultLinksHtml(results);
           return {
             label: 'Check email',
-            commandHtml: `<div class="agent-thread-summary">${uiModule.esc(bits)}</div>`,
+            headerActionHtml: first ? _toolHeaderHashLinkHtml(first.href, 'Open found email') : '',
+            commandHtml: `<div class="agent-thread-summary">${uiModule.esc(bits)}</div>` +
+              (links ? `<div class="agent-thread-email-results">${links}</div>` : ''),
           };
         }
         if (emailTool && (lower.includes('search_emails') || lower.endsWith('search_emails'))) {
           const q = args && args.query ? String(args.query) : '';
+          const results = _emailSearchResults(args || {}, data);
+          const first = _emailSearchResultTarget(args || {}, data);
+          const links = _emailResultLinksHtml(results);
           return {
             label: 'Search email',
-            commandHtml: q ? `<div class="agent-thread-summary">${uiModule.esc(q)}</div>` : '',
+            headerActionHtml: first ? _toolHeaderHashLinkHtml(first.href, 'Open found email') : '',
+            commandHtml: (q ? `<div class="agent-thread-summary">${uiModule.esc(q)}</div>` : '') +
+              (links ? `<div class="agent-thread-email-results">${links}</div>` : ''),
           };
         }
         return { label: '', commandHtml: noteEditCommandHtml(tool, command, data) };
@@ -3847,9 +4079,70 @@ import { invalidateSettings } from './appConfig.js';
         }
       };
 
+      function _repinChatIfFollowing({ force = true } = {}) {
+        if (uiModule.getAutoScroll && !uiModule.getAutoScroll()) return;
+        try { uiModule.scrollHistory?.({ force }); } catch (_) {}
+      }
+
+      // Smoothly fold the live thinking drawer before a tool/answer replaces the round.
+      function _collapseLiveThinkingSmooth(content = _liveThinkContent) {
+        if (!content || !content.classList.contains('expanded')) return Promise.resolve();
+        const wasFollowing = !uiModule.getAutoScroll || uiModule.getAutoScroll();
+        // The drawer shrink clamps scrollTop and fires a scroll event. Mark the
+        // animation window so the chat scroll listener never mistakes it for
+        // the user scrolling away from the bottom.
+        uiModule.beginProgrammaticScroll?.(1000);
+        const finishLayout = () => {
+          uiModule.endProgrammaticScroll?.(400);
+          if (wasFollowing) _repinChatIfFollowing({ force: true });
+        };
+        const toggle = content.closest('.thinking-section')?.querySelector('.thinking-toggle') || _liveThinkToggle;
+        const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        if (reduce) {
+          content.classList.remove('expanded');
+          toggle?.classList.remove('expanded');
+          finishLayout();
+          return Promise.resolve();
+        }
+        return new Promise(resolve => {
+          // Start from the drawer's rendered content height, not scrollHeight.
+          // An expanded drawer is capped at 300px with internal scrolling, so
+          // scrollHeight can be thousands of px; using it makes the drawer
+          // snap open to full height for one frame before collapsing.
+          const styles = getComputedStyle(content);
+          const start = Math.max(0,
+            content.getBoundingClientRect().height
+            - (parseFloat(styles.paddingTop) || 0)
+            - (parseFloat(styles.paddingBottom) || 0));
+          content.style.maxHeight = start + 'px';
+          content.style.overflow = 'hidden';
+          content.style.transition = 'max-height 0.3s ease, padding 0.3s ease';
+          void content.offsetHeight;
+          content.classList.remove('expanded');
+          if (toggle) toggle.classList.remove('expanded');
+          content.style.maxHeight = '0px';
+          content.style.paddingTop = '0px';
+          content.style.paddingBottom = '0px';
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            content.style.maxHeight = '';
+            content.style.overflow = '';
+            content.style.transition = '';
+            content.style.paddingTop = '';
+            content.style.paddingBottom = '';
+            finishLayout();
+            resolve();
+          };
+          content.addEventListener('transitionend', finish, { once: true });
+          setTimeout(finish, 380);
+        });
+      }
+
       // Shared teardown for the terminal paths that end thinking without the
       // normal </think> transition (tool_start, agent_step, [DONE], errors).
-      function _endLiveThinkingSection({ rich = true } = {}) {
+      async function _endLiveThinkingSection({ rich = true } = {}) {
         isThinking = false;
         _thinkingMode = null;
         _thinkingRecheckAt = 0;
@@ -3858,6 +4151,7 @@ import { invalidateSettings } from './appConfig.js';
         if (_liveThinkHeader) _liveThinkHeader.textContent = 'View thinking process';
         if (_liveThinkTimerEl) _liveThinkTimerEl.textContent = elapsed ? _formatThinkStats(elapsed, _liveThinkTokenCount) : '';
         _removeLiveThinkingSpinner();
+        await _collapseLiveThinkingSmooth(_liveThinkContent);
       }
 
       function _cancelThinkingGrace() {
@@ -3914,6 +4208,7 @@ import { invalidateSettings } from './appConfig.js';
         if (liveHeader) liveHeader.dataset.thinkingId = thinkingId;
         if (_liveThinkContent) _liveThinkContent.id = thinkingId;
         if (_liveThinkToggle) _liveThinkToggle.id = thinkingId + '-toggle';
+        _collapseLiveThinkingSmooth(_liveThinkContent);
 
         const streamElement = _liveThinkSection ? _liveThinkSection.parentElement : roundHolder.querySelector('.stream-content');
         const replyHost = streamElement || roundHolder.querySelector('.body');
@@ -4364,7 +4659,7 @@ import { invalidateSettings } from './appConfig.js';
                 _removeThinkingSpinner();
                 _closeOpenThinkingMarkup(_isBg);
                 if (isThinking) {
-                  _endLiveThinkingSection({ rich: false });
+                  await _endLiveThinkingSection({ rich: false });
                 } else {
                   _cancelLiveThinkingWork();
                 }
@@ -4394,7 +4689,7 @@ import { invalidateSettings } from './appConfig.js';
                 terminalFinalResponseRendered = _renderTerminalAnswer(finalText, '', json.render_owner, json.replacement_scope);
                 if (json.photo_editor_action) renderPhotoEditorApplyButton(roundHolder, json.photo_editor_action);
                 lastContentRoundHolder = roundHolder || lastContentRoundHolder;
-                uiModule.scrollHistory();
+                _repinChatIfFollowing({ force: true });
                 continue;
               }
               if (json.delta) {
@@ -4752,7 +5047,7 @@ import { invalidateSettings } from './appConfig.js';
                 // value so the pill stops claiming a confinement that is not in
                 // effect, and tell the user.
                 const _wsPath = (json.data && json.data.path) || '';
-                import('./workspace.js').then((m) => {
+                import('./workspace.js?v=20261203workspacemenu1').then((m) => {
                   const ws = m.default || m;
                   if (ws && ws.setWorkspace) ws.setWorkspace('');
                 });
@@ -4852,7 +5147,9 @@ import { invalidateSettings } from './appConfig.js';
                   });
                   note.appendChild(contBtn);
                   _chatBox.appendChild(note);
-                  try { note.scrollIntoView({ block: 'end', behavior: 'smooth' }); } catch (_) { uiModule.scrollHistory && uiModule.scrollHistory(); }
+                  if (uiModule.getAutoScroll?.() !== false) {
+                    try { note.scrollIntoView({ block: 'end', behavior: 'smooth' }); } catch (_) { uiModule.scrollHistory && uiModule.scrollHistory(); }
+                  }
                 }
               } else if (json.type === 'model_actual') {
                 if (!_isBg) {
@@ -5046,11 +5343,40 @@ import { invalidateSettings } from './appConfig.js';
                 _removeThinkingSpinner();
                 // Force-close thinking if still open — tools are real content, not thinking
                 if (isThinking) {
-                  _endLiveThinkingSection({ rich: false });
+                  await _endLiveThinkingSection({ rich: false });
                 }
                 // --- Finalize current text bubble (only once per round) ---
                 if (spinner && spinner.element) spinner.destroy();
                 _finalizeRoundRender();
+
+                // Show the SearXNG results for this exact query immediately.
+                // The agent's own web_search call may still be fetching pages;
+                // this preview uses the fast metadata path so the user sees
+                // results while the model is still synthesizing.
+                const _toolNameLower = String(json.tool || '').toLowerCase();
+                const _isSearchTool = _toolNameLower === 'web_search'
+                  || _toolNameLower.endsWith('web_search')
+                  || _toolNameLower.includes('__web_search');
+                if (_isSearchTool && !_agentSearchPreviewShown) {
+                  const _searchQuery = _webSearchQueryFromCommand(json.full_command || json.command || '');
+                  if (_searchQuery) {
+                    const _autoReady = _autoQuickLookupReply?.el?.isConnected
+                      && _autoQuickLookupReply.el.dataset.quickLookupReady === 'true';
+                    if (_autoReady) {
+                      // The instant card already resolved. Keep it and skip
+                      // the agent preview so the turn never shows two cards.
+                      _agentSearchPreviewShown = true;
+                      _autoQuickLookupReply = null;
+                    } else {
+                      // The instant lookup was still pending or failed; drop
+                      // it and use the preview for the agent's exact query.
+                      _autoQuickLookupReply?.el?.remove();
+                      _autoQuickLookupReply = null;
+                      _agentSearchPreviewShown = true;
+                      slashCommands.showInlineSearchPreview(_searchQuery, { expanded: false, persist: true }).catch(() => {});
+                    }
+                  }
+                }
 
                 // Track tool name for contextual spinner labels
                 _lastToolName = json.tool || '';
@@ -5134,7 +5460,7 @@ import { invalidateSettings } from './appConfig.js';
                   // Hundredths so it visibly counts sub-second (1.00, 1.05, …).
                   el2.textContent = s < 60 ? `${s.toFixed(2)}s` : `${Math.floor(s / 60)}m ${(s % 60).toFixed(2).padStart(5, '0')}s`;
                 }, 50);
-                uiModule.scrollHistory();
+                _repinChatIfFollowing({ force: true });
 
               } else if (json.type === 'editor_progress') {
                 if (_isBg) continue;
@@ -5149,7 +5475,7 @@ import { invalidateSettings } from './appConfig.js';
                 if (_isBg) continue;
                 if (!currentToolBubble) continue;
                 const isImageProgress = /image/i.test(String(json.tool || '')) || /image/i.test(String(json.message || ''));
-                if (json.total || json.percent != null || isImageProgress) {
+                if (!isImageProgress && (json.total || json.percent != null)) {
                   const content = currentToolBubble.querySelector('.agent-thread-content');
                   if (content) {
                     let progressEl = currentToolBubble.querySelector('.agent-image-progress');
@@ -5210,9 +5536,20 @@ import { invalidateSettings } from './appConfig.js';
                   }
                   const ok = (json.exit_code === 0 || json.exit_code == null);
                   const cmd = json.command || '';
+                  const guardBlocked = json.blocked === true && json.policy === 'external_untrusted_context';
+                  if (guardBlocked) {
+                    const now = Date.now();
+                    if (!window._piGuardToastAt || now - window._piGuardToastAt > 8000) {
+                      window._piGuardToastAt = now;
+                      try { uiModule.showError('Prompt-injection guard blocked a tool. Turn it off in Settings → Tools → Agent.'); } catch (_) {}
+                    }
+                  }
                   let outHtml = '';
+                  if (guardBlocked) {
+                    outHtml = '<div style="margin:2px 0 6px;padding:6px 8px;border-left:3px solid var(--red);border-radius:4px;background:color-mix(in srgb, var(--red) 10%, transparent);font-size:11px;line-height:1.4;">Blocked by the <strong>prompt-injection guard</strong>. Turn it off in Settings → Tools → Agent → Prompt-injection guard, then retry.</div>';
+                  }
                   if (!_suppressRawToolOutput(json.tool, ok) && json.output && json.output.trim()) {
-                    outHtml = `<details class="agent-tool-output"><summary>Output</summary><pre>${esc(json.output)}</pre></details>`;
+                    outHtml += `<details class="agent-tool-output"><summary>Output</summary><pre>${esc(json.output)}</pre></details>`;
                   }
                   // File-write diff (write_file): show a before/after unified diff.
                   let diffHtml = '';
@@ -5241,7 +5578,7 @@ import { invalidateSettings } from './appConfig.js';
                   // For file edits the "command" is the raw JSON args — redundant
                   // next to the diff, so hide it when we have a diff to show.
 	                  const toolInfo2 = _toolDisplayInfo(json.tool, cmd, json);
-		                  const browserTool = _isPrivateBrowserTool(json.tool);
+		                  const browserTool = _isPrivateBrowserTool(json.tool) || (_isWebFetchTool(json.tool) && !!json.screenshot);
 		                  const toolHeaderAction2 = toolInfo2.headerActionHtml || '';
                   const toolIcon2 = renderToolIcon(json.tool, cmd, json);
 		                  const cmdHtml2 = browserTool ? '' : (toolInfo2.commandHtml || ((cmd && !(json.diff && json.diff.text)) ? `<pre class="agent-thread-cmd">${esc(cmd)}</pre>` : ''));
@@ -5254,16 +5591,25 @@ import { invalidateSettings } from './appConfig.js';
                     outHtml = _privateBrowserPreviewHtml(cmd, json.screenshot) + outHtml;
                   }
 	                  const _wasOpen = currentToolBubble.classList.contains('open') || browserTool;
-                  currentToolBubble.className = 'agent-thread-node' + (ok ? '' : ' error') + (_wasOpen ? ' open' : '') + (browserTool ? ' browser-preview-node' : '');
+                  let _emailArgs = null;
+                  try { _emailArgs = JSON.parse(cmd || '{}'); } catch (_) {}
+                  const _emailAutoOpen = _emailSearchResults(_emailArgs || {}, json).length > 0;
+                  currentToolBubble.className = 'agent-thread-node' + (ok ? '' : ' error') + (_wasOpen || _emailAutoOpen ? ' open' : '') + (browserTool ? ' browser-preview-node' : '');
                   currentToolBubble.innerHTML = `<div class="agent-thread-dot"></div><div class="agent-thread-header"><span class="agent-thread-icon">${ok ? '\u2713' : '\u2717'}</span>${toolIcon2}<span class="agent-thread-tool">${esc(toolInfo2.label || json.tool)}</span>${toolHeaderAction2}<span class="agent-thread-status">${ok ? 'done' : 'failed'}</span><span class="agent-thread-chevron" aria-hidden="true"></span></div><div class="agent-thread-content">${cmdHtml2}${outHtml}${diffHtml}</div>`;
                   // Reset so thinking spinner between tools says "Thinking" not the old tool's label
                   _lastToolName = '';
-                  uiModule.scrollHistory();
+                  _repinChatIfFollowing({ force: true });
                 }
                 // --- Render generated images inline ---
-                if (json.image_url) {
-                  _rememberGeneratedImage(json);
-                  _appendGeneratedImageBubble(json, streamSessionId);
+                // Tools may carry the image URL either as a structured field
+                // or as JSON inside `output` (older MCP/agent shapes). Saved
+                // history already normalizes both via generatedImageResult;
+                // use the same normalizer live so the image does not wait for
+                // a refresh.
+                const liveImage = generatedImageResult(json);
+                if (liveImage) {
+                  _rememberGeneratedImage(liveImage);
+                  _appendGeneratedImageBubble(liveImage, streamSessionId);
                 }
                 // --- Render browser screenshots in tool output ---
                 if (json.screenshot && currentToolBubble) {
@@ -5271,7 +5617,8 @@ import { invalidateSettings } from './appConfig.js';
                   if (contentEl) {
                     _updatePrivateBrowserPreview(json, contentEl);
                     const screenshotSrc = chatRenderer.safeToolScreenshotSrc(json.screenshot);
-                    if (screenshotSrc && !_isPrivateBrowserTool(json.tool)) {
+                    const browserVisual = _isPrivateBrowserTool(json.tool) || (_isWebFetchTool(json.tool) && !!screenshotSrc);
+                    if (screenshotSrc && !browserVisual) {
                       const details = document.createElement('details');
                       details.className = 'agent-tool-output';
                       const summary = document.createElement('summary');
@@ -5388,7 +5735,7 @@ import { invalidateSettings } from './appConfig.js';
 
               } else if (json.type === 'email_open') {
                 if (_isBg) continue;
-                import('./emailLibrary.js?v=20260915trashmove2').then(mod =>
+                import('./emailLibrary.js?v=20261205bubbleactions2').then(mod =>
                   mod.openEmailFromTool(json, () => sessionModule.getCurrentSessionId() === streamSessionId)
                 ).catch(err => uiModule.showToast(`Could not open email: ${err.message}`));
 
@@ -5424,7 +5771,7 @@ import { invalidateSettings } from './appConfig.js';
                 _cancelThinkingTimer();
                 _removeThinkingSpinner();
                 if (isThinking) {
-                  _endLiveThinkingSection({ rich: false });
+                  await _endLiveThinkingSection({ rich: false });
                 } else {
                   _cancelLiveThinkingWork();
                 }
@@ -5482,7 +5829,7 @@ import { invalidateSettings } from './appConfig.js';
                   spinner.start();
                 }
                 if (streamingTTS) window.aiTTSManager._streamSentencesSent = 0;
-                uiModule.scrollHistory();
+                _repinChatIfFollowing({ force: true });
               } else if (json.type === 'budget_exceeded') {
                 if (_isBg) continue;
                 _cancelThinkingTimer();
@@ -5696,7 +6043,7 @@ import { invalidateSettings } from './appConfig.js';
 	          if (_suppressThinkingForPersona()) {
 	            const _personaFinal = _visiblePersonaReplyText(finalDisplay);
 	            _body4.innerHTML = (_sourcesData ? _buildSourcesBox(_sourcesData, _sourcesType, _wasExpanded) : '')
-	              + (_personaFinal.trim() ? markdownModule.mdToHtml(markdownModule.squashOutsideCode(_personaFinal)) : '')
+	              + (_personaFinal.trim() ? linkifyEmailReferences(markdownModule.mdToHtml(markdownModule.squashOutsideCode(_personaFinal))) : '')
 	              + (_findingsData ? chatRenderer.buildFindingsBox(_findingsData) : '');
 	          } else {
 
@@ -5739,7 +6086,7 @@ import { invalidateSettings } from './appConfig.js';
 	            }
 	            if (_liveReplyEl && _finalReply) {
 	              // Render reply into the live-reply container (thinking bar already showing)
-	              var _replyHtml = markdownModule.mdToHtml(markdownModule.squashOutsideCode(_finalReply));
+	              var _replyHtml = linkifyEmailReferences(markdownModule.mdToHtml(markdownModule.squashOutsideCode(_finalReply)));
 	              _liveReplyEl.innerHTML = _replyHtml;
 	              _liveReplyEl.classList.remove('live-reply-content');
 	              if (_sourcesData) {
@@ -5751,7 +6098,7 @@ import { invalidateSettings } from './appConfig.js';
 	            } else {
 	              // Full re-render (reply empty or no live-reply container)
 	              _body4.innerHTML = (_sourcesData ? _buildSourcesBox(_sourcesData, _sourcesType, _wasExpanded) : '')
-	                + markdownModule.processWithThinking(markdownModule.squashOutsideCode(finalDisplay))
+	                + linkifyEmailReferences(markdownModule.processWithThinking(markdownModule.squashOutsideCode(finalDisplay)))
 	                + (_findingsData ? chatRenderer.buildFindingsBox(_findingsData) : '');
 	            }
 	          }
@@ -5837,7 +6184,7 @@ import { invalidateSettings } from './appConfig.js';
           const ttsBtn = holder.querySelector('.ai-tts-button');
           if (ttsBtn) {
             var ICON_PLAY_TTS = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 3 20 12 6 21 6 3"/></svg>';
-            var ICON_STOP_TTS = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
+            var ICON_STOP_TTS = '<svg class="tts-wave" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><rect class="tts-wave-bar" x="3" y="9" width="3" height="6" rx="1.5"/><rect class="tts-wave-bar" x="8" y="5" width="3" height="14" rx="1.5"/><rect class="tts-wave-bar" x="13" y="2" width="3" height="20" rx="1.5"/><rect class="tts-wave-bar" x="18" y="7" width="3" height="10" rx="1.5"/></svg>';
             const resetFn = () => {
               ttsBtn.innerHTML = ICON_PLAY_TTS;
               ttsBtn.classList.remove('playing', 'loading');
@@ -5852,12 +6199,12 @@ import { invalidateSettings } from './appConfig.js';
               if (window.aiTTSManager.isPlaying || window.aiTTSManager._processing) {
                 ttsBtn.innerHTML = ICON_STOP_TTS;
                 ttsBtn.classList.add('playing');
-                ttsBtn.style.color = '#ccc';
+                ttsBtn.style.color = 'var(--brand-color, var(--red))';
                 ttsBtn.title = 'Stop';
               }
             } else {
               // Non-streaming fallback (autoPlay toggled mid-stream, etc.)
-              window.aiTTSManager.enqueue(accumulated, ttsBtn, resetFn);
+              window.aiTTSManager.enqueue(accumulated, ttsBtn, resetFn, footerTarget);
             }
           }
         }
@@ -5905,6 +6252,7 @@ import { invalidateSettings } from './appConfig.js';
         }
         // Reconcile only the final answer; the tool timeline retains its DOM.
         uiModule.restoreHistoryScroll?.(_terminalScrollSnapshot);
+        _repinChatIfFollowing({ force: true });
 
         // A saved answer can correct the live answer without rebuilding the turn.
         if (!_pendingContinue) {
@@ -7275,6 +7623,19 @@ import { invalidateSettings } from './appConfig.js';
    * then re-submit that user message.
    */
   /**
+   * Let the composer's send button submit an inline message edit instead of
+   * starting a new chat while one is open.
+   */
+  let _pendingMessageEditSubmit = null;
+  function _setPendingMessageEdit(submit) {
+    _pendingMessageEditSubmit = typeof submit === 'function' ? submit : null;
+    window.__odysseusMessageEdit = _pendingMessageEditSubmit
+      ? { submit: _pendingMessageEditSubmit }
+      : null;
+    try { window._updateSendBtnIcon?.(); } catch (_) {}
+  }
+
+  /**
    * Edit a user message: show an input, truncate to before it, resubmit the edited text.
    */
   // Recover attached file IDs from rendered user bubbles, including older
@@ -7333,6 +7694,7 @@ import { invalidateSettings } from './appConfig.js';
 
     cancelBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      _setPendingMessageEdit(null);
       bodyEl.innerHTML = originalHTML;
     });
 
@@ -7344,6 +7706,7 @@ import { invalidateSettings } from './appConfig.js';
 
       const sessionId = sessionModule.getCurrentSessionId();
       if (!sessionId) return;
+      _setPendingMessageEdit(null);
 
       // Everything after the original reply to this message would also be
       // destroyed. Cancelling leaves the editor open with the draft intact.
@@ -7394,6 +7757,8 @@ import { invalidateSettings } from './appConfig.js';
         bodyEl.innerHTML = originalHTML;
       }
     });
+
+    _setPendingMessageEdit(() => saveBtn.click());
 
     // Also submit on Enter (without shift)
     editor.addEventListener('keydown', (e) => {
@@ -8231,6 +8596,7 @@ import { invalidateSettings } from './appConfig.js';
     textarea.parentNode.insertBefore(bar, textarea.nextSibling);
 
     function cleanup() {
+      _setPendingMessageEdit(null);
       textarea.remove();
       bar.remove();
       body.style.display = '';
@@ -8279,6 +8645,8 @@ import { invalidateSettings } from './appConfig.js';
         if (uiModule) uiModule.showError('Edit failed: ' + err.message);
       }
     });
+
+    _setPendingMessageEdit(() => saveBtn.click());
   }
 
   /**
@@ -8542,7 +8910,7 @@ import { invalidateSettings } from './appConfig.js';
       }
     } catch (e) {
       console.error('open attachment as document failed', e);
-      import('./ui.js?v=20260916largetoolscroll1').then(m => m.showError && m.showError('Could not open attachment')).catch(() => {});
+      import('./ui.js?v=20261121spacefix1').then(m => m.showError && m.showError('Could not open attachment')).catch(() => {});
       window.open(url, '_blank');  // fallback so the file is still reachable
     }
   }
@@ -8555,6 +8923,7 @@ import { invalidateSettings } from './appConfig.js';
     addMessage: chatRenderer.addMessage,
     displayMetrics: chatRenderer.displayMetrics,
     handleChatSubmit,
+    sendAgentPrompt,
     abortCurrentRequest,
     detachCurrentStream,
     checkBackgroundStream,
@@ -8605,18 +8974,34 @@ import { invalidateSettings } from './appConfig.js';
   // per-node listeners on every innerHTML rewrite was the source of the
   // "needs many clicks" bug.
   if (!window.__odysseus_thread_click_bound) {
+    document.addEventListener('click', (e) => {
+      const openLive = e.target && e.target.closest ? e.target.closest('.private-browser-preview-open') : null;
+      if (openLive) {
+        const preview = openLive.closest('.private-browser-preview');
+        const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        import('./liveBrowser.js?v=20261205livededupe1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        return;
+      }
+      const frame = e.target && e.target.closest ? e.target.closest('.private-browser-preview-frame') : null;
+      if (frame && frame.querySelector('.private-browser-preview-img[src]')) {
+        const preview = frame.closest('.private-browser-preview');
+        const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (url) import('./liveBrowser.js?v=20261205livededupe1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        return;
+      }
+      const target = e.target && e.target.closest ? e.target.closest('.private-browser-preview-fold, .private-browser-preview-header') : null;
+      if (!target) return;
+      const preview = target.closest('.private-browser-preview');
+      const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+    }, true);
 	    document.body.addEventListener('click', (e) => {
-	      const browserFrame = e.target.closest('.private-browser-preview-frame');
-	      if (browserFrame && browserFrame.querySelector('.private-browser-preview-img[src]')) {
-	        const preview = browserFrame.closest('.private-browser-preview');
-	        const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
-	        if (url) {
-	          e.preventDefault();
-	          e.stopPropagation();
-	          window.open(url, '_blank', 'noopener,noreferrer');
-	          return;
-	        }
-	      }
 	      const browserFold = e.target.closest('.private-browser-preview-fold');
 	      const browserHeader = e.target.closest('.private-browser-preview-header');
       if (browserFold || browserHeader) {

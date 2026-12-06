@@ -11,24 +11,27 @@
 
 import spinnerModule from '../spinner.js';
 import * as Modals from '../modalManager.js';
+import { showToast } from '../ui.js?v=20261121spacefix1';
+import { state } from './state.js?v=20261205bubbleactions2';
+import { _esc, _extractName, _renderEmailSummaryError } from './utils.js?v=20261205bubbleactions2';
+import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js?v=20261205bubbleactions2';
 import { clampWindowLeft } from '../modalSnap.js';
-import { showToast } from '../ui.js?v=20260916largetoolscroll1';
-import { state } from './state.js';
-import { _esc, _extractName, _renderEmailSummaryError } from './utils.js';
-import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js';
 import {
   _buildAttsHtmlFor,
   _loadDeferredAttachmentsIntoReader,
   _wireEmailAttachmentWrap,
-} from './attachments.js';
+} from './attachments.js?v=20261205bubbleactions2';
 import {
+  _emailScrollBottomButtonHtml,
   _renderEmailBody,
   _safeRenderEmailBody,
   _wireEmailInlineImages,
-} from './bodyRender.js';
+  _wireEmailScrollBottom,
+} from './bodyRender.js?v=20261205bubbleactions2';
 import {
   _acct,
   _emailReaderSkeletonHtml,
+  _mountEmailReaderAscii,
   _makeDraggable,
   _markEmailReaderActive,
   _maybeAutoTranslateEmail,
@@ -47,8 +50,8 @@ import {
   _wireMetaToggle,
   _wireReaderActionOverflow,
   _wireRecipientChips,
-} from './index.js';
-import { _showReaderMoreMenu } from './menus.js';
+} from './index.js?v=20261205bubbleactions2';
+import { _showReaderMoreMenu } from './menus.js?v=20261205bubbleactions2';
 
 const API_BASE = window.location.origin;
 
@@ -296,6 +299,7 @@ export async function _openEmailAsTab(em, folder) {
   if (reader) {
     reader.classList.add('email-card-reader-loading');
     reader.innerHTML = _emailReaderSkeletonHtml();
+    _mountEmailReaderAscii(reader.querySelector('.email-reader-ascii'));
   }
   try {
     const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct()}`);
@@ -344,29 +348,31 @@ export async function _openEmailAsTab(em, folder) {
       </div>
       ${attsHtml}
       <div class="email-reader-body${data.body_html ? ' html-body' : ''}">${_safeRenderEmailBody(data)}</div>
+      ${_emailScrollBottomButtonHtml()}
     `;
     _markEmailReaderActive(reader);
+    _wireEmailScrollBottom(reader);
     reader.classList.remove('email-card-reader-loading');
     _wireRecipientChips(reader);
     _wireEmailAttachmentWrap(reader, useFolder);
     _wireEmailInlineImages(reader);
     _loadDeferredAttachmentsIntoReader(reader, em.uid, useFolder, data, !!em.has_attachments);
     _maybeAutoTranslateEmail(reader);
-    reader.querySelector('[data-act="reply"]')?.addEventListener('click', async (ev) => {
+    reader.querySelectorAll('[data-act="reply"]').forEach((btn) => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       _snapEmailModalToLeftSidebar(ev.currentTarget.closest('.modal'));
       if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'reply' });
-    });
-    reader.querySelector('[data-act="reply-all"]')?.addEventListener('click', async (ev) => {
+    }));
+    reader.querySelectorAll('[data-act="reply-all"]').forEach((btn) => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       _snapEmailModalToLeftSidebar(ev.currentTarget.closest('.modal'));
       if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'reply-all' });
-    });
-    reader.querySelector('[data-act="ai-reply"]')?.addEventListener('click', (ev) => _handleAiReplyButton(ev, em, data));
-    reader.querySelector('[data-act="forward"]')?.addEventListener('click', async (ev) => {
+    }));
+    reader.querySelectorAll('[data-act="ai-reply"]').forEach((btn) => btn.addEventListener('click', (ev) => _handleAiReplyButton(ev, em, data)));
+    reader.querySelectorAll('[data-act="forward"]').forEach((btn) => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'forward' });
-    });
+    }));
     reader.querySelector('[data-act="summarize"]')?.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       try { await _summarizeEmail(reader, data, ev.currentTarget); } catch {}
@@ -380,6 +386,7 @@ export async function _openEmailAsTab(em, folder) {
   } catch (err) {
     showFailedTab(err?.message ? `Failed to load email: ${err.message}` : 'Failed to load email');
   }
+  return modal;
 }
 
 
@@ -445,6 +452,7 @@ export async function _openEmailWindow(em, folder) {
       bodyEl.classList.add('email-card-reader', 'email-card-reader-loading');
       bodyEl.style.padding = '0';
       bodyEl.innerHTML = _emailReaderSkeletonHtml();
+      _mountEmailReaderAscii(bodyEl.querySelector('.email-reader-ascii'));
     }
     const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct()}`);
     let data = await res.json();
@@ -477,6 +485,7 @@ export async function _openEmailWindow(em, folder) {
     bodyEl.classList.remove('email-card-reader-loading');
     _stampReaderContext(bodyEl, { ...em, ...data }, useFolder, state._libAccountId);
     _markEmailReaderActive(bodyEl);
+    _wireEmailScrollBottom(bodyEl);
     bodyEl.style.padding = '0';
     bodyEl.innerHTML = `
       <div class="email-reader-header">
@@ -502,6 +511,7 @@ export async function _openEmailWindow(em, folder) {
       </div>
       ${attsHtml}
       <div class="email-reader-body${data.body_html ? ' html-body' : ''}">${_safeRenderEmailBody(data)}</div>
+      ${_emailScrollBottomButtonHtml()}
     `;
     _markEmailReaderActive(bodyEl);
     _wireRecipientChips(bodyEl);
@@ -510,21 +520,21 @@ export async function _openEmailWindow(em, folder) {
     _wireEmailInlineImages(bodyEl);
     _loadDeferredAttachmentsIntoReader(bodyEl, em.uid, useFolder, data, !!em.has_attachments);
     _maybeAutoTranslateEmail(bodyEl);
-    bodyEl.querySelector('[data-act="reply"]')?.addEventListener('click', async (ev) => {
+    bodyEl.querySelectorAll('[data-act="reply"]').forEach((btn) => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       _snapEmailModalToLeftSidebar(ev.currentTarget.closest('.modal'));
       if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'reply' });
-    });
-    bodyEl.querySelector('[data-act="reply-all"]')?.addEventListener('click', async (ev) => {
+    }));
+    bodyEl.querySelectorAll('[data-act="reply-all"]').forEach((btn) => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       _snapEmailModalToLeftSidebar(ev.currentTarget.closest('.modal'));
       if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'reply-all' });
-    });
-    bodyEl.querySelector('[data-act="ai-reply"]')?.addEventListener('click', (ev) => _handleAiReplyButton(ev, em, data));
-    bodyEl.querySelector('[data-act="forward"]')?.addEventListener('click', async (ev) => {
+    }));
+    bodyEl.querySelectorAll('[data-act="ai-reply"]').forEach((btn) => btn.addEventListener('click', (ev) => _handleAiReplyButton(ev, em, data)));
+    bodyEl.querySelectorAll('[data-act="forward"]').forEach((btn) => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'forward' });
-    });
+    }));
     bodyEl.querySelector('[data-act="summarize"]')?.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       try { await _summarizeEmail(bodyEl, data, ev.currentTarget); } catch {}
