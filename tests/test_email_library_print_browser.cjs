@@ -173,13 +173,24 @@ async function run() {
       return;
     }
 
-    let filePath = path.join(ROOT, url.pathname);
-    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
-      const ext = path.extname(filePath);
-      const mime = ext === '.js' ? 'application/javascript' : ext === '.html' ? 'text/html' : ext === '.css' ? 'text/css' : 'text/plain';
-      res.writeHead(200, { 'Content-Type': mime });
-      res.end(fs.readFileSync(filePath));
-      return;
+    let filePath = path.resolve(ROOT, url.pathname.replace(/^\/+/, ''));
+    if (filePath.startsWith(ROOT + path.sep)) {
+      let fd;
+      try {
+        fd = fs.openSync(filePath, 'r');
+        if (fs.fstatSync(fd).isFile()) {
+          const ext = path.extname(filePath);
+          const mime = ext === '.js' ? 'application/javascript' : ext === '.html' ? 'text/html' : ext === '.css' ? 'text/css' : 'text/plain';
+          const body = fs.readFileSync(fd);
+          res.writeHead(200, { 'Content-Type': mime });
+          res.end(body);
+          return;
+        }
+      } catch (_) {
+        // Fall through to 404.
+      } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+      }
     }
     res.writeHead(404);
     res.end('Not found');

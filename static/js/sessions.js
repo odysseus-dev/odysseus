@@ -2101,6 +2101,7 @@ export async function loadSessions() {
       }
     }
     const hasPendingChat = !!_pendingChat;
+    const hashSession = hashId ? activeSessions.find(s => s.id === hashId) : null;
     let targetId = null;
     if (hasPendingChat) {
       // A model was picked and the UI is showing a fresh New Chat, but the
@@ -2108,8 +2109,8 @@ export async function loadSessions() {
       // completions call loadSessions() later; without this guard that reload
       // sees no current session and auto-selects the previous chat.
       targetId = null;
-    } else if (hashId && activeSessions.some(s => s.id === hashId)) {
-      targetId = hashId;
+    } else if (hashSession) {
+      targetId = hashSession.id;
     } else if (currentSessionId && activeSessions.some(s => s.id === currentSessionId)) {
       targetId = currentSessionId;
     } else if (currentSessionId) {
@@ -2970,7 +2971,7 @@ window.addEventListener('hashchange', () => {
   if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) return;
   if (hashId && hashId !== currentSessionId) {
     const target = sessions.find(s => s.id === hashId && !s.archived);
-    if (target) selectSession(hashId);
+    if (target) selectSession(target.id);
   }
 });
 

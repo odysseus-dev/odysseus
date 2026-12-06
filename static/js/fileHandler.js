@@ -32,7 +32,7 @@ function _isCroppableImage(f) {
   const mime = (f?.type || '').toLowerCase();
   const name = (f?.name || '').toLowerCase();
   if (!(mime.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(name))) return false;
-  return !mime.includes('svg') && !mime.includes('gif') && !/\.svg|\.gif$/i.test(name);
+  return !mime.includes('svg') && !mime.includes('gif') && !/\.(?:svg|gif)$/i.test(name);
 }
 
 function _loadImage(url) {
