@@ -290,7 +290,7 @@
           "reason": "Existing shared UI/platform identity, injected at Notes composition. Remove when that shared responsibility migrates to maintained source."
         },
         {
-          "specifier": "/static/js/markdown.js",
+          "specifier": "/static/js/markdown.js?v=20261205eventsmorecalendar1",
           "reason": "Shared markdown renderer, injected at Notes composition so note cards use the same renderer as the rest of the app. Remove when markdown rendering migrates to maintained source."
         }
       ]
@@ -516,7 +516,7 @@
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
-          "specifier": "/static/js/markdown.js",
+          "specifier": "/static/js/markdown.js?v=20261205eventsmorecalendar1",
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
@@ -552,7 +552,7 @@
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
-          "specifier": "/static/js/emailLibrary.js?v=20260915trashmove2",
+          "specifier": "/static/js/emailLibrary.js?v=20261205bubbleactions2",
           "reason": "Legacy host bridge dynamically loading emailLibrary with exact query string identity."
         }
       ]
