@@ -205,7 +205,10 @@ async def test_mixed_reasoning_and_answer_preserve_saved_response_ownership():
     state = _AgentRenderState()
     for event in events:
         state.consume(event)
+    # Plain prose turns stream live; the completion gate still owns the
+    # canonical answer, so repeated delivery must not double the text.
     assert state.content == 'The parser accepts blank rows.'
+    assert sum(1 for e in events if e.get('delta') == 'The parser accepts blank rows.') == 1
     assert any(e.get('thinking') is True and e['delta'] == 'Considering the input format.' for e in events)
 
 
@@ -235,10 +238,12 @@ async def test_corrected_answer_preserves_safe_reasoning():
         yield 'data: {"delta":"All tests passed."}\n\n'
         yield 'data: [DONE]\n\n'
     events = decode([chunk async for chunk in stream([])])
-    assert events[0]['type'] == 'completion_decision'
-    assert events[1] == {'delta': 'Considering blank rows.', 'thinking': True}
-    assert events[2]['type'] == 'final_response'
-    assert 'All tests passed.' not in json.dumps(events)
+    # Draft prose streams live, so the unsafe sentence may be shown briefly;
+    # the canonical final_response must replace it before the turn settles.
+    final = next(e for e in events if e.get('type') == 'final_response')
+    assert 'All tests passed.' not in final['content']
+    assert any(e.get('type') == 'completion_decision' for e in events)
+    assert any(e.get('delta') == 'Considering blank rows.' for e in events)
 
 
 @pytest.mark.asyncio
@@ -336,8 +341,10 @@ async def test_gate_preserves_verified_answer_and_sse_shape():
         yield 'data: [DONE]\n\n'
     chunks = [c async for c in stream([])]
     events = decode(chunks)
-    assert events[0]['data']['status'] == 'verified'
-    assert events[1] == {'delta': 'Tests passed.'}
+    # No artifact obligation: the verified prose streams before the gate's
+    # decision instead of waiting for the whole turn.
+    assert events[0] == {'delta': 'Tests passed.'}
+    assert any(e.get('type') == 'completion_decision' and e['data']['status'] == 'verified' for e in events)
     assert chunks[-1] == 'data: [DONE]\n\n'
     assert str(signature(stream)) == '(messages)'
 
@@ -354,7 +361,10 @@ async def test_cancellation_unwinds_bound_journal_without_done_or_claims():
         finally:
             closed.append(current_journal() is not None)
     async with aclosing(stream([])) as output:
-        assert json.loads((await anext(output))[6:])['type'] == 'tool_start'
+        first = json.loads((await anext(output))[6:])
+        if first.get('type') != 'tool_start':
+            assert first == {'delta': 'Tests passed.'}
+            assert json.loads((await anext(output))[6:])['type'] == 'tool_start'
     assert closed == [True]
     assert current_journal() is None
 
