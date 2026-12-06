@@ -9,7 +9,7 @@ This spec covers development and validation surfaces in:
 - `tests/`, `tests/conftest.py`, `tests/*.mjs`, and `tests/bombadil-spec.ts`;
 - `tests/run_focus.py`, `tests/run_order_report.py`, `tests/_taxonomy.py`, `tests/TESTING_STANDARD.md`, and `tests/LAYOUT_INVENTORY.md`;
 - `pyproject.toml`;
-- `requirements.txt` and `requirements-optional.txt`;
+- `requirements.txt`, `requirements-dev.txt`, and `requirements-optional.txt`;
 - `package.json` and `package-lock.json`;
 - `Dockerfile`, `docker-compose.yml`, `docker/gpu.nvidia.yml`, `docker/gpu.amd.yml`, `docker/host-docker.yml`, top-level standalone GPU compose files, and `docker/entrypoint.sh`;
 - `scripts/`, `scripts/odysseus`, `scripts/_lib/cli.py`, `scripts/_completion/*`, `scripts/pr_blocker_audit.py`, and `scripts/odysseus-*`;
@@ -57,7 +57,9 @@ Use `node --check static/js/<changed-file>.js` for syntax checks on changed JS f
 
 ## Dependencies
 
-`requirements.txt` owns core runtime and test dependencies, including `psycopg2-binary`, pytest, pytest-asyncio, MCP, Chroma HTTP client, fastembed, qrcode, and core parsing/search/calendar dependencies.
+`requirements.txt` owns core runtime dependencies, including `psycopg2-binary`, MCP, Chroma HTTP client, fastembed, qrcode, and core parsing/search/calendar dependencies.
+
+`requirements-dev.txt` extends `requirements.txt` with test and development tooling (`pytest`, `pytest-asyncio`, `httpx2`, `pytest-xdist`, and `playwright`).
 
 `requirements-optional.txt` owns optional feature dependencies:
 
@@ -68,7 +70,7 @@ Use `node --check static/js/<changed-file>.js` for syntax checks on changed JS f
 - `PyMuPDF` for PDF forms/rendering with AGPL implications for a network-served app;
 - `markitdown[docx,pptx,xlsx,xls]` for Office/EPUB extraction, pinned to a release older than 30 days.
 
-Optional dependencies should produce clear degraded behavior when absent unless intentionally promoted to core. MarkItDown and PyMuPDF already have focused degraded-path coverage; local STT missing-`faster-whisper` behavior is a remaining coverage gap. Core runtime requirements include `httpx2` where compatibility tests depend on it. The official Docker image additionally installs `libmagic1` plus `python-magic==0.4.27` for content-based upload MIME sniffing; that pairing is image-owned because `python-magic` needs the system shared library at import time.
+Optional dependencies should produce clear degraded behavior when absent unless intentionally promoted to core. MarkItDown and PyMuPDF already have focused degraded-path coverage; local STT missing-`faster-whisper` behavior is also verified so missing optional STT dependencies fail cleanly with install guidance. Development requirements (`requirements-dev.txt`) include `httpx2` where compatibility tests depend on it. The official Docker image additionally installs `libmagic1` plus `python-magic==0.4.27` for content-based upload MIME sniffing; that pairing is image-owned because `python-magic` needs the system shared library at import time.
 
 Chroma has two compatibility modes:
 
