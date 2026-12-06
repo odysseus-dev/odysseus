@@ -23,6 +23,7 @@ import cookbookModule from './cookbook.js';
 import { EVAL_PROMPTS } from './compare/index.js?v=20260909mobilepaneaddscroll1';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
 import { getSettings } from './appConfig.js';
+import { _htmlToPlainText } from './document/domain/documentKinds.js';
 
 // ── Module state ──────────────────────────────────────────────────────
 
@@ -465,7 +466,7 @@ function typewriterReply(text, options = {}) {
 }
 
 function typewriterBlocksReply(blocks, options = {}) {
-  const plain = blocks.map(block => block.text || block.html?.replace(/<[^>]+>/g, '') || '').join('\n\n');
+  const plain = blocks.map(block => block.text || _htmlToPlainText(block.html || '')).join('\n\n');
   return new Promise(resolve => {
     const chatBox = document.getElementById('chat-history');
     const div = document.createElement('div');
@@ -567,7 +568,7 @@ function typewriterBlocksReply(blocks, options = {}) {
           return;
         }
         current = makeBlock(block);
-        currentText = block.text || block.html?.replace(/<[^>]+>/g, '') || '';
+        currentText = block.text || _htmlToPlainText(block.html || '');
         charIndex = 0;
         appendContainer(block, current);
       }
@@ -628,10 +629,13 @@ function detectProvider(input) {
     url = url.replace(/\/api\/(chat|tags|generate)\/?$/i, '/api');
     try {
       const parsed = new URL(url);
-      if (parsed.hostname.endsWith('ollama.com')) url = 'https://ollama.com/api';
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'ollama.com' || host.endsWith('.ollama.com')) url = 'https://ollama.com/api';
     } catch(e) {}
     // Add /v1 if bare host:port
-    if (/^https?:\/\/[^/]+$/.test(url) && !url.includes('api.') && !url.includes('ollama.com')) url += '/v1';
+    let endpointHost = '';
+    try { endpointHost = new URL(url).hostname.toLowerCase(); } catch (_) {}
+    if (/^https?:\/\/[^/]+$/.test(url) && endpointHost !== 'ollama.com' && !endpointHost.endsWith('.ollama.com')) url += '/v1';
     return { base_url: url, api_key: '', name: '' };
   }
   // Known key patterns
@@ -652,7 +656,9 @@ function detectProvider(input) {
 function setupChatUrlForEndpoint(detected) {
   const base = (detected.base_url || '').replace(/\/+$/, '');
   if (detected.name === 'Anthropic') return base.replace(/\/v1$/, '') + '/v1/messages';
-  if (base.includes('ollama.com')) return 'https://ollama.com/api/chat';
+  let host = '';
+  try { host = new URL(base).hostname.toLowerCase(); } catch (_) {}
+  if (host === 'ollama.com' || host.endsWith('.ollama.com')) return 'https://ollama.com/api/chat';
   return base + '/chat/completions';
 }
 

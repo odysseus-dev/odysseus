@@ -38,6 +38,8 @@
  *   minimiseAdjPopup,
  * }}
  */
+
+import { sanitizeAllowedHtml } from '../../markdown.js';
 import { state } from '../state.js';
 import modalManager from '../../modalManager.js';
 import {
@@ -555,10 +557,11 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
     if (type === 'brightness-contrast') {
       const bSlider = Math.round((p.brightness - 1) * 100);
       const cSlider = Math.round((p.contrast - 1) * 100);
-      body.innerHTML = `
+      const parsed = new DOMParser().parseFromString(sanitizeAllowedHtml(`
       ${sliderRow('brightness', 'Brightness', -100, 100, bSlider, '')}
       ${sliderRow('contrast',   'Contrast',   -100, 100, cSlider, '')}
-    `;
+    `), 'text/html');
+      body.replaceChildren(...Array.from(parsed.body.childNodes, node => document.importNode(node, true)));
     } else if (type === 'exposure') {
       body.innerHTML = `
       ${sliderRow('exposure', 'Exposure', -500, 500, Math.round(p.exposure * 100), ' EV')}
@@ -719,7 +722,7 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
       ${cbRow(`${t}-g`, '#d855d8', '#55d855', 'Magenta ↔ Green', p[t].g)}
       ${cbRow(`${t}-b`, '#e6e64a', '#4a78ff', 'Yellow ↔ Blue',   p[t].b)}
     `;
-      body.innerHTML = `
+      const parsed = new DOMParser().parseFromString(sanitizeAllowedHtml(`
       <div class="ge-adj-cb-tone-picker">
         <select class="ge-adj-cb-tone-select">
           <option value="shadows"${tone === 'shadows' ? ' selected' : ''}>Shadows</option>
@@ -730,7 +733,8 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
       <div class="ge-adj-cb-sliders" data-cb-tone="${tone}">
         ${toneSliders(tone)}
       </div>
-    `;
+    `), 'text/html');
+      body.replaceChildren(...Array.from(parsed.body.childNodes, node => document.importNode(node, true)));
       body.querySelector('.ge-adj-cb-tone-select')?.addEventListener('change', (e) => {
         popEl._cbTone = e.target.value;
         body.innerHTML = '';

@@ -9,6 +9,7 @@ import { topPortalZ } from './toolWindowZOrder.js';
 import { makeWindowDraggable } from './windowDrag.js';
 import { attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
 import { bindMenuDismiss } from './escMenuStack.js';
+import { sanitizeAllowedHtml } from './markdown.js';
 import {
   WEEKDAYS, WEEKDAYS_SUN, MONTHS, MON_SHORT,
   CAL_PALETTE, CAL_COLORS, _CAL_CUSTOM_GRADIENT, _TYPE_PALETTE,
@@ -19,6 +20,11 @@ import {
 } from './calendar/utils.js';
 
 const API_BASE = window.location.origin;
+
+function _replaceParsedHtml(target, markup) {
+  const parsed = new DOMParser().parseFromString(sanitizeAllowedHtml(markup), 'text/html');
+  target.replaceChildren(...Array.from(parsed.body.childNodes, node => document.importNode(node, true)));
+}
 // Open a file picker, upload the chosen image, return the URL string.
 function _pickCalBgImage() {
   return new Promise(resolve => {
@@ -257,7 +263,10 @@ function _optimisticEvent(data, uid) {
 // All three flows now inspect `r.ok` and roll back the optimistic
 // state + surface a toast on the failure path.
 async function _createEvent(data) {
-  const tempUid = 'temp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const randomPart = globalThis.crypto?.randomUUID
+    ? globalThis.crypto.randomUUID()
+    : Array.from(globalThis.crypto.getRandomValues(new Uint32Array(2)), n => n.toString(36)).join('');
+  const tempUid = 'temp-' + Date.now() + '-' + randomPart;
   _allEvents[tempUid] = _optimisticEvent(data, tempUid);
   try {
     const r = await fetch(`${API_BASE}/api/calendar/events`, {
@@ -3392,7 +3401,7 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
 	    }).join('');
 	  })();
 
-  body.innerHTML = `<div class="cal-form cal-form-bespoke${_expandedAtStart ? ' is-expanded' : ''}">
+  _replaceParsedHtml(body, `<div class="cal-form cal-form-bespoke${_expandedAtStart ? ' is-expanded' : ''}">
     <button type="button" class="cal-form-mobile-cancel" id="cal-form-mobile-cancel" title="Cancel" aria-label="Cancel event">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
@@ -3518,7 +3527,7 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
         ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>Save'
         : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Create'}</button>
     </div>
-  </div>`;
+  </div>`);
 
   document.getElementById('cal-f-allday')?.addEventListener('change', (e) => {
     document.getElementById('cal-time-row').style.display = e.target.checked ? 'none' : '';
@@ -3922,7 +3931,7 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
     const clockEl = document.getElementById('cal-hero-clock');
     const ampmEl = document.getElementById('cal-hero-ampm');
     const dateEl = document.getElementById('cal-hero-date');
-    if (clockEl) clockEl.innerHTML = allday ? '<span class="cal-hero-clock-allday">All day</span>' : _clockFace(startVal);
+    if (clockEl) _replaceParsedHtml(clockEl, allday ? '<span class="cal-hero-clock-allday">All day</span>' : _clockFace(startVal));
     if (ampmEl) ampmEl.textContent = allday ? '' : _clockAmpm(startVal);
     if (dateEl) dateEl.textContent = _clockDate(dateVal);
   };

@@ -13,9 +13,15 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import sessionModule from './sessions.js';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
+import { sanitizeAllowedHtml } from './markdown.js';
 
 const API_BASE = window.location.origin;
 const ACTIVE_EDITOR_SESSION_KEY = 'odysseus-gallery-active-editor-v1';
+
+function _replaceParsedHtml(target, markup) {
+  const parsed = new DOMParser().parseFromString(sanitizeAllowedHtml(markup), 'text/html');
+  target.replaceChildren(...Array.from(parsed.body.childNodes, node => document.importNode(node, true)));
+}
 let _open = false;
 let _galleryResizeHandler = null;
 
@@ -1604,7 +1610,7 @@ function _openDetail(img) {
     }
   }
 
-  detail.innerHTML = `
+  _replaceParsedHtml(detail, `
     <div class="gallery-detail-header">
       <button class="gallery-detail-back" id="gallery-detail-back">&larr; Back</button>
       <div class="gallery-detail-title" title="${_esc(displayTitle)}">${_esc(displayTitle)}</div>
@@ -1717,7 +1723,7 @@ function _openDetail(img) {
         </div>
       </div>
     </div>
-  `;
+  `);
   detail.style.display = 'flex';
 
   document.getElementById('gallery-detail-back').addEventListener('click', () => {

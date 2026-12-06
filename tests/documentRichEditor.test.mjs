@@ -11,6 +11,10 @@ import test, { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  _htmlToPlainText,
+} from '../frontend/src/features/documents/domain/documentKinds.js';
+
+import {
   _emailPlainTextToHtml,
   _emailHtmlToPlainText,
   _sanitizedRichTextHtml,
@@ -635,7 +639,7 @@ beforeEach(() => {
     }
   };
   globalThis.markdownModule = {
-    sanitizeAllowedHtml: (html) => String(html || '').replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, ''),
+    sanitizeAllowedHtml: (html) => _htmlToPlainText(html),
     mdToHtml: (raw) => `<p>${raw}</p>`
   };
   globalThis.uiModule = {

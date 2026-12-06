@@ -4893,7 +4893,9 @@ import { invalidateSettings } from './appConfig.js';
                           }
                           continue;
                         }
-                        const _card = _aw.querySelector('.attach-card[data-name="' + (_att.name || '').replace(/"/g, '\\"') + '"]');
+                        const _card = window.CSS?.escape
+                          ? _aw.querySelector(`.attach-card[data-name="${CSS.escape(String(_att.name || ''))}"]`)
+                          : null;
                         const _iw = document.createElement('div');
                         _iw.className = 'attach-image-preview';
                         _iw.dataset.fileId = _att.id;
@@ -4918,7 +4920,9 @@ import { invalidateSettings } from './appConfig.js';
                         }
                         if (_card) _card.replaceWith(_iw); else _aw.appendChild(_iw);
                       } else {
-                        const _card = _aw.querySelector('.attach-card[data-name="' + (_att.name || '').replace(/"/g, '\\"') + '"]');
+                        const _card = window.CSS?.escape
+                          ? _aw.querySelector(`.attach-card[data-name="${CSS.escape(String(_att.name || ''))}"]`)
+                          : null;
                         if (_card && _att.id) {
                           _card.dataset.fileId = _att.id;
                           _card.style.cursor = 'pointer';
@@ -5645,7 +5649,7 @@ import { invalidateSettings } from './appConfig.js';
         // resume mechanism as the user-stop "[Message interrupted]" button.
         try {
           const _usedTools = holder.querySelector('.agent-thread-node');
-          const _proseLen = (accumulated || '').replace(/<[^>]*>/g, '').trim().length;
+          const _proseLen = String(accumulated || '').trim().length;
           if (_usedTools && _proseLen < 24 && !holder.querySelector('.agent-continue-btn')) {
             const _stall = document.createElement('div');
             _stall.className = 'stopped-indicator';
@@ -8261,7 +8265,10 @@ import { invalidateSettings } from './appConfig.js';
         if (!res.ok) throw new Error('Server error ' + res.status);
 
         // Re-render body with markdown
-        body.innerHTML = markdownModule.processWithThinking(markdownModule.squashOutsideCode(newContent));
+        markdownModule.replaceWithSanitizedHtml(
+          body,
+          markdownModule.processWithThinking(markdownModule.squashOutsideCode(newContent)),
+        );
         msgElement.dataset.raw = newContent;
 
         // Add edited indicator if not already present

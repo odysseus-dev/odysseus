@@ -9,6 +9,7 @@ import { splitTableRow } from './markdown/tableRow.js';
 import { replaceEmojiShortcodes, hasEmojiShortcode } from './emojiShortcodes.js';
 import { escapeHtmlText } from './shared/domain/html.js';
 import { compactUrlSchemeValue } from './shared/domain/urlSchemes.js';
+import DOMPurify from '../lib/dompurify/purify.es.mjs';
 
 var escapeHtml = uiModule.esc;
 
@@ -425,9 +426,11 @@ function _isDangerousSrcset(value) {
 }
 
 function _cleanAllowedHtmlOnce(htmlString, note) {
-  const tpl = document.createElement('template');
-  tpl.innerHTML = htmlString;
-  for (const el of Array.from(tpl.content.querySelectorAll('*'))) {
+  // DOMPurify owns the untrusted parsing boundary. The project-specific pass
+  // below further restricts elements, event handlers, note rules, and URL attributes.
+  const purified = DOMPurify.sanitize(String(htmlString || ''), { RETURN_TRUSTED_TYPE: false });
+  const parsed = new DOMParser().parseFromString(purified, 'text/html');
+  for (const el of Array.from(parsed.body.querySelectorAll('*'))) {
     // Upper-case the tag for comparison: HTML tagNames are upper-case, but
     // SVG/MathML elements preserve their original (lower/camel) case, so a
     // raw `Set.has(el.tagName)` would miss e.g. a namespaced <script>.
@@ -464,11 +467,17 @@ function _cleanAllowedHtmlOnce(htmlString, note) {
       }
     }
   }
-  return tpl.innerHTML;
+  return parsed.body.innerHTML;
 }
 
 export function sanitizeAllowedHtml(html) {
   return _sanitizeAllowedHtmlTo(html, null);
+}
+
+export function replaceWithSanitizedHtml(element, html) {
+  const parsed = new DOMParser().parseFromString(sanitizeAllowedHtml(html), 'text/html');
+  const nodes = Array.from(parsed.body.childNodes, node => document.importNode(node, true));
+  element.replaceChildren(...nodes);
 }
 
 // `note` is mdToHtml's notes mode: link targets must pass noteLinkAllowed,
@@ -1938,6 +1947,7 @@ const markdownModule = {
   escapeHtml,
   mdToHtml,
   sanitizeAllowedHtml,
+  replaceWithSanitizedHtml,
   squashOutsideCode,
   renderContent,
   processWithThinking,

@@ -18,6 +18,8 @@ import { openCookbookDependencies } from './cookbook-diagnosis.js';
 import { _hwfitCache } from './cookbook-hwfit.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import { normalizeCookbookModelDir } from './cookbookModelDirectories.js';
+import { _htmlToPlainText } from './document/domain/documentKinds.js';
+import markdownModule from './markdown.js';
 
 // Shared state/functions injected by init()
 let _envState;
@@ -1881,7 +1883,9 @@ function _rerenderCachedModels() {
       item.style.alignItems = 'stretch';
       item.querySelector('.doclib-card-collapse-chevron')?.remove();
       item.querySelector('.cookbook-serve-title')?.insertAdjacentHTML('beforeend', '<button type="button" class="doclib-card-collapse-chevron" aria-label="Collapse launch configuration" title="Collapse launch configuration"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 15 12 9 18 15"/></svg></button>');
-      item.insertAdjacentHTML('beforeend', panelHtml);
+      const panelFragment = document.createElement('div');
+      markdownModule.replaceWithSanitizedHtml(panelFragment, panelHtml);
+      item.append(...panelFragment.childNodes);
       const panel = item.querySelector('.hwfit-serve-panel');
       // Scroll the serve panel into view within its nearest scrollable ancestor
       requestAnimationFrame(() => panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
@@ -2866,13 +2870,14 @@ function _rerenderCachedModels() {
       }
       const _withSpinner = async (btn, fn) => {
         const origHtml = btn.innerHTML;
+        const origText = btn.textContent;
         btn.disabled = true;
         const wp = spinnerModule.createWhirlpool(14);
         wp.element.style.cssText = 'display:inline-block;vertical-align:middle;position:relative;top:-1px;margin:0 4px 0 0;width:14px;height:14px;';
         btn.innerHTML = '';
         btn.appendChild(wp.element);
         const lbl = document.createElement('span');
-        lbl.textContent = origHtml.replace(/<[^>]*>/g, '').trim() || '…';
+        lbl.textContent = _htmlToPlainText(origText).trim() || '…';
         lbl.style.cssText = 'vertical-align:middle;';
         btn.appendChild(lbl);
         try { return await fn(); }

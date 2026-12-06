@@ -12,9 +12,24 @@ module.exports = async ({ github, context, core }) => {
     owner === 'pewdiepie-archdaemon'
     && repo === 'odysseus-maintainer-preview';
 
+  function stripHtmlComments(text) {
+    const source = String(text || '');
+    const chunks = [];
+    let cursor = 0;
+    while (cursor < source.length) {
+      const start = source.indexOf('<!--', cursor);
+      if (start < 0) { chunks.push(source.slice(cursor)); break; }
+      chunks.push(source.slice(cursor, start));
+      const end = source.indexOf('-->', start + 4);
+      if (end < 0) break;
+      cursor = end + 3;
+    }
+    return chunks.join('');
+  }
+
   // Strip HTML comments so placeholder text does not count as content.
   function strip(text) {
-    return (text ?? '').replace(/<!--[\s\S]*?-->/g, '').trim();
+    return stripHtmlComments(text).trim();
   }
 
   // Extract the text content of a Section. Matches any heading depth (#, ##,
