@@ -252,20 +252,20 @@
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/static/fonts/FiraCode-Regular.woff2">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/static/fonts/FiraCode-SemiBold.woff2">
   <link rel="stylesheet" href="/static/css/00-tokens.css?v=20261202toolbarup2">
-  <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20261203confirmlabel1">
+  <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20261205browserdotleft1">
   <link rel="stylesheet" href="/static/css/02-compare.css?v=20261202toolbarup2">
-  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261203themebubble5">
+  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261205quicksearchlabel1">
   <link rel="stylesheet" href="/static/css/04-memory.css?v=20261202toolbarup2">
-  <link rel="stylesheet" href="/static/css/05-documents.css?v=20261203emailbubblesides3">
-  <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20261105hinttooltip1">
+  <link rel="stylesheet" href="/static/css/05-documents.css?v=20261205quicksearchlabel1">
+  <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20261205addedmodelsright1">
   <link rel="stylesheet" href="/static/css/07-documents.css?v=20261105emailscroll1">
   <link rel="stylesheet" href="/static/css/08-skills.css?v=20261202toolbarup2">
   <link rel="stylesheet" href="/static/css/09-gallery.css?v=20261127gallerysquare2">
   <link rel="stylesheet" href="/static/css/10-cookbook.css?v=20261202toolbarup2">
-  <link rel="stylesheet" href="/static/css/11-tasks.css?v=20261128tasksgallery15">
+  <link rel="stylesheet" href="/static/css/11-tasks.css?v=20261205selectopen1">
   <link rel="stylesheet" href="/static/css/12-gallery.css?v=20261202toolbarup2">
   <link rel="stylesheet" href="/static/css/13-image-editor.css?v=20261203nomenufade1">
-  <link rel="stylesheet" href="/static/css/14-email.css?v=20261203emailbubblesides3">
+  <link rel="stylesheet" href="/static/css/14-email.css?v=20261205quicksearchlabel1">
   <link rel="stylesheet" href="/static/css/15-notes.css?v=20261203notespage1">
   <link rel="stylesheet" href="/static/css/16-calendar.css?v=20261202toolbarup2">
   <link rel="stylesheet" href="/static/css/17-research.css?v=20261202toolbarup2">
@@ -277,11 +277,11 @@
   <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20261203autoselecttick1">
   <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261202toolbarup2">
   <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20261202toolbarup2">
-  <link rel="modulepreload" href="/static/app.js?v=20261203browsername1">
-<link rel="modulepreload" href="/static/js/chat.js?v=20261203browsername1">
+  <link rel="modulepreload" href="/static/app.js?v=20261205livededupe1">
+<link rel="modulepreload" href="/static/js/chat.js?v=20261205livededupe1">
   <link rel="modulepreload" href="/static/js/ui.js?v=20261121spacefix1">
   <link rel="modulepreload" href="/static/js/sessions.js">
-  <link rel="modulepreload" href="/static/js/markdown.js?v=20261129docpreview2">
+  <link rel="modulepreload" href="/static/js/markdown.js?v=20261205eventsmorecalendar1">
 </head>
 <body>
   <!-- Loading overlay — hides all flashing until app is ready -->
@@ -2566,7 +2566,10 @@
                 <div class="admin-model-form-row" id="adm-epLocalApiKey-row" style="display:none;">
                   <input id="adm-epLocalApiKey" type="password" placeholder="API key (optional — for protected local endpoints)" autocomplete="off" style="flex:1">
                 </div>
-                <div id="adm-epLocalMsg" class="adm-ep-inline-msg"></div>
+                <div class="adm-ep-foot">
+                  <div id="adm-epLocalMsg" class="adm-ep-inline-msg"></div>
+                  <a href="#" class="adm-ep-added-link" data-go-added-models>Added Models →</a>
+                </div>
               </div>
             </div>
           </div>
@@ -2646,7 +2649,10 @@
                 <div class="admin-model-form-row" id="adm-epImageApi-row" style="align-items:flex-start;gap:8px;">
                   <textarea id="adm-epImageApi" rows="3" spellcheck="false" placeholder='Optional custom image API JSON: {"path":"/generate","method":"GET","response":"image","model":"<model-id>"}' style="flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.45;"></textarea>
                 </div>
-                <div id="adm-epApiMsg" class="adm-ep-inline-msg"></div>
+                <div class="adm-ep-foot">
+                  <div id="adm-epApiMsg" class="adm-ep-inline-msg"></div>
+                  <a href="#" class="adm-ep-added-link" data-go-added-models>Added Models →</a>
+                </div>
                 <div id="adm-deviceAuthStatus" class="adm-ep-inline-msg" style="min-height:0;margin-top:0;"></div>
               </div>
             </div>
@@ -3005,13 +3011,13 @@
 <!-- Load modules in this order -->
 <script type="module" src="/static/js/storage.js"></script>
 <script type="module" src="/static/js/ui.js?v=20261121spacefix1"></script>
-<script type="module" src="/static/js/markdown.js?v=20261129docpreview2"></script>
+<script type="module" src="/static/js/markdown.js?v=20261205eventsmorecalendar1"></script>
 <script type="module" src="/static/js/dragSort.js"></script>
 <script type="module" src="/static/js/sessions.js"></script>
 <script type="module" src="/static/js/memory.js"></script>
 <script type="module" src="/static/js/skills.js?v=20260909kebabconsistency1"></script>
 <script type="module" src="/static/js/tourHints.js"></script>
-<script type="module" src="/static/js/tourAutoplay.js"></script>
+<script type="module" src="/static/js/tourAutoplay.js?v=20261205livededupe1"></script>
 <script type="module" src="/static/js/fileHandler.js?v=20260909mobileattachmentedit1"></script>
 <script type="module" src="/static/js/voiceRecorder.js"></script>
 <script type="module" src="/static/js/models.js"></script>  <!-- This must come BEFORE app.js -->
@@ -3022,19 +3028,19 @@
 <script type="module" src="/static/js/tts-ai.js?v=20261105ttsscroll1"></script>
 <script type="module" src="/static/js/document.js?v=20261202recipientdraft2"></script>
 <script type="module" src="/static/js/gallery.js?v=20261123gallerymobile2"></script>
-<script type="module" src="/static/js/chatRenderer.js?v=20261203browsername1"></script>
+<script type="module" src="/static/js/chatRenderer.js?v=20261205eventsmorecalendar1"></script>
 <script type="module" src="/static/js/codeRunner.js?v=20260831richtexttools91"></script>
 <script type="module" src="/static/js/chatStream.js?v=20261103imagefix1"></script>
-<script type="module" src="/static/js/chat.js?v=20261203browsername1"></script>
+<script type="module" src="/static/js/chat.js?v=20261205livededupe1"></script>
 <script type="module" src="/static/js/cookbook.js"></script>
 <script type="module" src="/static/js/cookbookSchedule.js"></script>
 <script type="module" src="/static/js/search-chat.js"></script>
 <script type="module" src="/static/js/theme.js?v=20261119appicon1"></script>
 <script type="module" src="/static/js/censor.js"></script>
-<script type="module" src="/static/js/settings.js?v=20261203browsername1"></script>
+<script type="module" src="/static/js/settings.js?v=20261205researchglyph1"></script>
 <script type="module" src="/static/js/assistant.js?v=20260912firefoxjscleanup1"></script>
-<script type="module" src="/static/js/liveBrowser.js?v=20261203browsername1"></script>
-<script type="module" src="/static/app.js?v=20261203browsername1"></script>  <!-- app.js must be LAST -->
+<script type="module" src="/static/js/liveBrowser.js?v=20261205livededupe1"></script>
+<script type="module" src="/static/app.js?v=20261205livededupe1"></script>  <!-- app.js must be LAST -->
   <script type="module" src="/static/js/init.js?v=20260829chatstyle12"></script>
 <script type="module" src="/static/js/a11y.js"></script>
 <script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261203themebubble5').catch(()=>{});}</script>

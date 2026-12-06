@@ -21,7 +21,7 @@ def test_restoring_a_minimized_panel_reloads_tabs():
 
 
 def test_panel_module_version_is_bumped_everywhere():
-    version = "liveBrowser.js?v=20261203browsername1"
+    version = "liveBrowser.js?v=20261205livededupe1"
     index = (ROOT / "static/index.html").read_text()
     chat = (ROOT / "static/js/chat.js").read_text()
     assert version in index
@@ -53,7 +53,7 @@ def test_private_browser_empty_state_has_no_password_manager_copy():
 def test_private_browser_toolbar_has_settings_shortcut():
     assert 'class="lb-icon lb-settings"' in SCRIPT
     assert "open || mod.default?.open" in SCRIPT
-    assert "settings.js?v=20261203browsername1" in SCRIPT
+    assert "settings.js?v=20261205bubbleactions2" in SCRIPT
 
 
 def test_tab_close_hover_is_compact():

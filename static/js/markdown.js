@@ -1997,9 +1997,13 @@ function _setThinkingExpanded(content, toggle, header, expanded) {
   }
 }
 
-// Delegated click handler for thinking toggle (CSP-safe, no inline onclick)
+// Delegated click handler for thinking toggle (CSP-safe, no inline onclick).
+// Guard the binding: app.js and chatRenderer can load this module under two
+// cache-bust tokens, and a second listener toggles the drawer straight back.
+if (!window.__odysseusThinkingClickBound) {
+window.__odysseusThinkingClickBound = true;
 document.addEventListener('click', function(e) {
-  const listMore = e.target.closest?.('a.chat-link[href^="#notes-more-"], a.chat-link[href^="#skills-more-"], a.chat-link[href^="#memories-more-"], a.chat-link[href^="#events-more-"], a.chat-link[href^="#sessions-more-"]');
+  const listMore = e.target.closest?.('a.chat-link[href^="#notes-more-"], a.chat-link[href^="#skills-more-"], a.chat-link[href^="#memories-more-"], a.chat-link[href^="#sessions-more-"]');
   if (listMore) {
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -2066,6 +2070,7 @@ document.addEventListener('click', function(e) {
   else set.delete(hash);
   _saveExpandedSet(set);
 });
+}
 
 // Watch the chat history; whenever a thinking section appears, expand it if
 // its hash matches one the user previously expanded.

@@ -796,6 +796,7 @@ body.bg-pattern-ascii-fireflies {
     /* Sidebar list-items are wider — anchor right-aligned vertically centered */
     .list-item.rail-minimized::after { top: 50%; right: 8px; transform: translateY(-50%); }
     #tool-memory-btn.rail-minimized::after { right: 12px; }
+    #tool-live-browser-btn.rail-minimized::after { right: 10px; }
     /* Per-user nudge: the listed tools' minimized dot sits 2px further
        in from the right edge so it doesn't look glued to the border. */
     #tool-theme-btn.rail-minimized::after,
@@ -815,6 +816,7 @@ body.bg-pattern-ascii-fireflies {
         transform: translateY(calc(-50% - 2px));
       }
       #tool-memory-btn.rail-minimized::after { right: 17px; }
+      #tool-live-browser-btn.rail-minimized::after { right: 15px; }
     }
     @keyframes rail-min-pulse {
       0%,100% { opacity: 1; }
@@ -4922,6 +4924,11 @@ body.bg-pattern-ascii-fireflies {
     .toast.show { opacity:1; transform: translateX(0); }
     .toast:not(:has(.toast-checkmark, .toast-whirlpool, .toast-error-icon)) {
       grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+    }
+    .toast:not(:has(.toast-checkmark, .toast-whirlpool, .toast-error-icon)) .toast-message {
+      padding: 0;
+      top: 0;
     }
     .toast-message {
       min-width: 0;
@@ -6212,6 +6219,46 @@ body.bg-pattern-ascii-fireflies {
     @keyframes session-skeleton-shimmer {
       100% { transform: translateX(120%); }
     }
+    .session-loading-ascii {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      margin: 0;
+      padding: 0;
+      pointer-events: none;
+      overflow: hidden;
+      white-space: pre;
+      color: var(--accent, var(--red));
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9px;
+      line-height: 10px;
+      opacity: 0;
+      transition: opacity 0.18s ease;
+      text-shadow: 0 0 5px color-mix(in srgb, var(--accent, var(--red)) 30%, transparent);
+    }
+    .session-loading-ascii.ready { opacity: 0.82; }
+    .session-loading-ascii::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: linear-gradient(
+        100deg,
+        transparent 35%,
+        color-mix(in srgb, var(--accent, var(--red)) 22%, transparent) 50%,
+        transparent 65%
+      );
+      background-size: 220% 100%;
+      animation: session-ascii-sheen 2.4s linear infinite;
+    }
+    .session-loading-skeleton.ascii-ready .session-skeleton-line { opacity: 0.22; }
+    @keyframes session-ascii-sheen {
+      from { background-position: 180% 0; }
+      to { background-position: -80% 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .session-loading-ascii { display: none; }
+    }
     @media (max-width: 768px) {
       .session-loading-state { padding: 12px 10px 18px; gap: 10px; }
       .session-skeleton-bubble { width: 86%; padding: 9px 10px 11px; border-radius: 9px; }
@@ -7320,6 +7367,7 @@ body.bg-pattern-ascii-fireflies {
       max-width: 100%;
       max-height: 512px;
       border-radius: 8px;
+      border: 1px solid var(--border);
       cursor: pointer;
       transition: transform 0.2s;
       display: inline-block;

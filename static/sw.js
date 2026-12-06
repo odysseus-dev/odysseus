@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1372-precachecleanup1';
+const CACHE_NAME = 'odysseus-v1416-livededupe1';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -42,27 +42,27 @@ const PRECACHE = [
   '/static/js/compare/sse.js',
   '/',
   '/static/css/00-tokens.css?v=20261202toolbarup2',
-  '/static/css/01-agent-chat.css?v=20261203confirmlabel1',
+  '/static/css/01-agent-chat.css?v=20261205browserdotleft1',
   '/static/css/02-compare.css?v=20261202toolbarup2',
-  '/static/css/03-agent-chat.css?v=20261203themebubble5',
+  '/static/css/03-agent-chat.css?v=20261205quicksearchlabel1',
   '/static/css/04-memory.css?v=20261202toolbarup2',
-  '/static/css/05-documents.css?v=20261203emailbubblesides3',
-  '/static/css/06-admin-settings.css?v=20261105hinttooltip1',
+  '/static/css/05-documents.css?v=20261205quicksearchlabel1',
+  '/static/css/06-admin-settings.css?v=20261205addedmodelsright1',
   '/static/css/07-documents.css?v=20261105emailscroll1',
   '/static/css/08-skills.css?v=20261202toolbarup2',
   '/static/css/09-gallery.css?v=20261127gallerysquare2',
   '/static/css/10-cookbook.css?v=20261202toolbarup2',
-  '/static/css/11-tasks.css?v=20261128tasksgallery15',
+  '/static/css/11-tasks.css?v=20261205selectopen1',
   '/static/css/12-gallery.css?v=20261202toolbarup2',
   '/static/css/13-image-editor.css?v=20261203nomenufade1',
-  '/static/css/14-email.css?v=20261203emailbubblesides3',
+  '/static/css/14-email.css?v=20261205quicksearchlabel1',
   '/static/css/15-notes.css?v=20261203notespage1',
   '/static/css/16-calendar.css?v=20261202toolbarup2',
   '/static/css/17-research.css?v=20261202toolbarup2',
   '/static/css/documents-gallery-editor.css?v=20261203autoselecttick1',
   '/static/css/email-calendar-notes-tasks.css?v=20261202toolbarup2',
   '/static/css/cookbook-research-memory-settings.css?v=20261202toolbarup2',
-  '/static/app.js?v=20261203browsername1',
+  '/static/app.js?v=20261205livededupe1',
   '/static/js/storage.js',
   '/static/js/appConfig.js',
   '/static/js/authStatus.js',
@@ -70,7 +70,7 @@ const PRECACHE = [
   '/static/js/shared/domain/html.js',
   '/static/js/shared/domain/urlSchemes.js',
   '/static/js/shared/domain/relativeTime.js',
-  '/static/js/markdown.js?v=20261129docpreview2',
+  '/static/js/markdown.js?v=20261205eventsmorecalendar1',
   '/static/js/dragSort.js',
   '/static/js/sessions.js',
   '/static/js/memory.js',
@@ -154,10 +154,10 @@ const PRECACHE = [
   '/static/js/document/ui/pdf/geometry.js',
   '/static/js/document/ui/pdf/persistence.js',
   '/static/js/gallery.js?v=20261123gallerymobile2',
-  '/static/js/chatRenderer.js?v=20261203browsername1',
+  '/static/js/chatRenderer.js?v=20261205eventsmorecalendar1',
   '/static/js/codeRunner.js?v=20260831richtexttools91',
   '/static/js/chatStream.js?v=20261103imagefix1',
-  '/static/js/chat.js?v=20261203browsername1',
+  '/static/js/chat.js?v=20261205livededupe1',
   '/static/js/cookbook.js',
   '/static/js/cookbookModelDirectories.js',
   '/static/js/cookbookSchedule.js',
@@ -169,7 +169,7 @@ const PRECACHE = [
   '/static/js/theme.js?v=20261119appicon1',
   '/static/js/bgEffectClock.js',
   '/static/js/censor.js',
-  '/static/js/settings.js?v=20261203browsername1',
+  '/static/js/settings.js?v=20261205researchglyph1',
   // Static import graph of settings.js. A module graph fails to load if any
   // member is absent, so offline Settings needs every module listed here, at
   // the exact URL the importing module requests.
@@ -177,7 +177,7 @@ const PRECACHE = [
   '/static/js/searchProviderIcons.js',
   '/static/js/settings/access.js',
   '/static/js/settings/account.js',
-  '/static/js/settings/agent.js?v=20261202extgate1',
+  '/static/js/settings/agent.js?v=20261205fullaccess1',
   '/static/js/settings/api.js',
   '/static/js/settings/apiTokens.js',
   '/static/js/settings/appearance.js',
@@ -221,13 +221,13 @@ const PRECACHE = [
   '/static/js/settings/visionModel.js',
   '/static/js/settings/writingStyle.js',
   '/static/js/foregroundFallbackSettings.js',
-  '/static/js/admin.js?v=20261202extgate1',
+  '/static/js/admin.js?v=20261205quicksearchlabel1',
   '/static/js/chatgptSubscriptionUsage.js',
   '/static/js/init.js?v=20260829chatstyle12',
-  '/static/js/slashCommands.js?v=20261203browsername1',
+  '/static/js/slashCommands.js?v=20261205livededupe1',
   '/static/js/research/jobs.js?v=20260910researcherrorpersist1',
-  '/static/js/emailInbox.js?v=20261203emailbubblesides3',
-  '/static/js/emailLibrary/index.js?v=20261203emailbubblesides3',
+  '/static/js/emailInbox.js?v=20261205quicksearchlabel1',
+  '/static/js/emailLibrary/index.js?v=20261205quicksearchlabel1',
   '/static/js/emailLibrary/aiReply.js',
   '/static/js/emailLibrary/attachments.js',
   '/static/js/emailLibrary/bodyRender.js',
@@ -240,7 +240,7 @@ const PRECACHE = [
   '/static/js/emailLibrary/state.js',
   // emailInbox.js has always imported this one; it was never precached.
   '/static/js/emailLibrary/replyRecipients.js',
-  '/static/js/notes.js?v=20261203notespage1',
+  '/static/js/notes.js?v=20261205opennotefix1',
   '/static/js/features/notes/domain/recurrence.js',
   // Exact legacy URLs still reached by the Notes graph.
   '/static/js/toolWindowZOrder.js',
@@ -329,7 +329,7 @@ const PRECACHE = [
   '/static/icons/icon-512.png',
   '/static/icons/icon-maskable-512.png',
   '/static/css/18-whatsapp.css?v=20261128lbcontrols1',
-  '/static/js/whatsapp.js?v=20261128lbcontrols1',
+  '/static/js/whatsapp.js?v=20261205quicksearchlabel1',
   '/static/js/settings/ttsVoices.js?v=20261103ttsclean1',
 
 ];

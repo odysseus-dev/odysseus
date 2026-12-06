@@ -41,7 +41,7 @@ import sessionModule from '../sessions.js';
 import spinnerModule from '../spinner.js';
 import themeModule from '../theme.js?v=20260911organsrain1';
 import presetsModule from '../presets.js?v=20260908personaname1';
-import markdownModule from '../markdown.js?v=20261129docpreview2';
+import markdownModule from '../markdown.js?v=20261205eventsmorecalendar1';
 import { bindMenuDismiss } from '../escMenuStack.js';
 
 var escapeHtml = uiModule.esc;

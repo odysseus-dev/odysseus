@@ -1654,6 +1654,11 @@ body.fullwidth-chat .chat-history {
 }
 
 /* Connect the search result and assistant reply with the same rail as the ask-user card. */
+.searxng-quick-search-tag {
+  font-weight: 400;
+  font-size: 0.85em;
+  opacity: 0.55;
+}
 .searxng-search-preview:has(+ .msg-ai),
 .msg-ai:has(+ .msg-ai.msg-continuation) {
   position: relative;
@@ -3368,7 +3373,7 @@ details a:hover {
   justify-content: center;
   gap: 6px;
   padding: 9px 12px;
-  border-top: 1px solid color-mix(in srgb, var(--border, #444) 70%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border, #444) 70%, transparent);
   color: var(--accent-primary, var(--red));
   text-decoration: none;
   font-size: 12px;

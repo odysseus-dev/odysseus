@@ -2,7 +2,7 @@
 // Admin-only: users, endpoints, MCP, RAG, embeddings, tokens, webhooks, features
 
 import uiModule from './ui.js?v=20261121spacefix1';
-import settingsModule from './settings.js?v=20261203browsername1';
+import settingsModule from './settings.js?v=20261205bubbleactions2';
 import { providerLogo, providerLogoFromUrl } from './providers.js';
 import { sortModelObjects } from './modelSort.js';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
@@ -1039,7 +1039,7 @@ function ensureEndpointGallery() {
   if (!firstSection) return null;
   gallery = document.createElement('div');
   gallery.id = 'adm-ep-gallery';
-  gallery.innerHTML = `<div class="intg-gallery-toolbar"><div class="intg-search"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg><input id="adm-ep-gallery-search" type="search" placeholder="Search endpoints" autocomplete="off"></div></div><div class="intg-section adm-ep-gallery-section" data-adm-ep-gallery-section="local"><div class="intg-section-head"><h3>Local</h3><span></span></div><div class="intg-grid" id="adm-ep-gallery-local"></div></div><div class="intg-section adm-ep-gallery-section" data-adm-ep-gallery-section="api"><div class="intg-section-head"><h3>API</h3><span></span></div><div class="intg-grid" id="adm-ep-gallery-api"></div></div><div id="adm-ep-gallery-empty" class="intg-section-empty" hidden>No endpoints yet. Use Add Models to connect one.</div><div id="adm-ep-gallery-no-results" class="intg-no-results" hidden>No endpoints match.</div>`;
+  gallery.innerHTML = `<div class="intg-gallery-toolbar"><div class="intg-search"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg><input id="adm-ep-gallery-search" type="search" placeholder="Search endpoints or models" autocomplete="off"></div></div><div class="intg-section adm-ep-gallery-section" data-adm-ep-gallery-section="local"><div class="intg-section-head"><h3>Local</h3><span></span></div><div class="intg-grid" id="adm-ep-gallery-local"></div></div><div class="intg-section adm-ep-gallery-section" data-adm-ep-gallery-section="api"><div class="intg-section-head"><h3>API</h3><span></span></div><div class="intg-grid" id="adm-ep-gallery-api"></div></div><div id="adm-ep-gallery-empty" class="intg-section-empty" hidden>No endpoints yet. Use Add Models to connect one.</div><div id="adm-ep-gallery-no-results" class="intg-no-results" hidden>No endpoints match.</div>`;
   firstSection.parentElement.insertBefore(gallery, firstSection);
   const search = gallery.querySelector('#adm-ep-gallery-search');
   if (search) search.value = _endpointGalleryQuery;
@@ -1089,6 +1089,8 @@ function ensureEndpointGallery() {
   return gallery;
 }
 
+const _endpointGallerySearchIndex = new Map();
+
 function endpointTileHtml(ep) {
   const title = endpointDisplayTitle(ep);
   const category = ep.category || (_isLocalEndpoint(ep.base_url) ? 'local' : 'api');
@@ -1112,7 +1114,9 @@ function endpointTileHtml(ep) {
     ? ep.base_url
     : (isChatgptSubscriptionEndpoint(ep) ? 'ChatGPT subscription' : (isFeatherlessEndpoint(ep) ? 'Featherless.ai' : ''));
   const summary = base || (category === 'local' ? 'Local endpoint' : 'API endpoint');
-  const search = `${title} ${base || ''} ${category} ${ep.provider || ''}`.toLowerCase();
+  const models = Array.isArray(ep.models) ? ep.models : [];
+  const search = `${title} ${base || ''} ${category} ${ep.provider || ''} ${models.join(' ')}`.toLowerCase();
+  _endpointGallerySearchIndex.set(String(ep.id), search);
   return `<article class="intg-card intg-tile" role="button" tabindex="0" data-adm-ep-gallery-id="${esc(String(ep.id))}" data-search="${esc(search)}" aria-label="Manage ${esc(title)}">
     <div class="intg-tile-top"><span class="intg-logo adm-ep-gallery-logo">${logo}</span><div class="intg-tile-title"><div class="intg-name">${esc(title)}</div><div class="intg-cat">${category === 'local' ? 'Local' : 'API'} · ${total} model${total === 1 ? '' : 's'}</div></div></div>
     <div class="intg-summary" title="${esc(summary)}">${esc(summary)}</div>
@@ -1123,6 +1127,7 @@ function endpointTileHtml(ep) {
 function renderEndpointGallery(data) {
   const gallery = ensureEndpointGallery();
   if (!gallery) return;
+  _endpointGallerySearchIndex.clear();
   const localList = el('adm-ep-gallery-local');
   const apiList = el('adm-ep-gallery-api');
   const local = [];
@@ -1151,7 +1156,8 @@ function applyEndpointGalleryFilter() {
   const query = _endpointGalleryQuery.trim().toLowerCase();
   let visible = 0;
   gallery.querySelectorAll('[data-adm-ep-gallery-id]').forEach(tile => {
-    const match = !query || (tile.dataset.search || '').includes(query);
+    const haystack = _endpointGallerySearchIndex.get(String(tile.dataset.admEpGalleryId)) || tile.dataset.search || '';
+    const match = !query || haystack.includes(query);
     tile.hidden = !match;
     if (match) visible += 1;
   });
@@ -2301,19 +2307,18 @@ function initEndpointForm() {
         if (d.id) _recentlyAddedEpId = String(d.id);
         await loadEndpoints();
         await _selectAddedModelInChat(d);
-        const goLink = ' <a href="#" data-go-added-models style="margin-left:6px;text-decoration:underline;color:inherit;font-weight:600;">Added Models →</a>';
         const isFeatherless = d && d.base_url && /featherless\.ai/i.test(d.base_url);
         if (!d.online) {
-          msg.innerHTML = 'Added (endpoint offline — will retry on next load)' + goLink;
+          msg.textContent = 'Added (endpoint offline — will retry on next load)';
           msg.className = 'admin-error';
         } else if (isFeatherless) {
-          msg.innerHTML = 'Added Featherless.ai — search catalog to enable models' + goLink;
+          msg.textContent = 'Added Featherless.ai — search catalog to enable models';
           msg.className = 'admin-success';
         } else if (d.status === 'empty') {
-          msg.innerHTML = 'Added — endpoint reachable, no models found' + goLink;
+          msg.textContent = 'Added — endpoint reachable, no models found';
           msg.className = 'admin-success';
         } else {
-          msg.innerHTML = `Added — found ${count} model${count !== 1 ? 's' : ''}` + goLink;
+          msg.textContent = `Added — found ${count} model${count !== 1 ? 's' : ''}`;
           msg.className = 'admin-success';
         }
       } else { msg.textContent = d.detail || 'Failed'; msg.className = 'admin-error'; }
@@ -2798,7 +2803,7 @@ function initEndpointForm() {
             : d.online
             ? `Added — found ${count} model${count !== 1 ? 's' : ''}`
             : 'Added (offline — will retry on next load)';
-          msg.innerHTML = `${baseText} <a href="#" data-go-added-models style="margin-left:6px;text-decoration:underline;color:inherit;font-weight:600;">Added Models →</a>`;
+          msg.textContent = baseText;
           msg.className = d.online ? 'admin-success' : 'admin-error';
         } else { msg.textContent = d.detail || 'Failed'; msg.className = 'admin-error'; }
       } catch (e) { msg.textContent = 'Request failed'; msg.className = 'admin-error'; }

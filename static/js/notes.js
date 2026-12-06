@@ -5406,11 +5406,11 @@ async function _initReminders() {
   } catch {}
 }
 
-// Open the notes panel and scroll/flash the matching note card. Used
-// by chatRenderer.js when the user clicks a [View note](#note-<id>)
-// link the agent emits after a manage_notes create. Falls back to
-// just opening the panel when the card isn't found (panel still
-// loading, note in a different filter, etc.).
+// Open the notes panel and the matching note's editor. Used by
+// chatRenderer.js when the user clicks a [View note](#note-<id>) link
+// the agent emits after a manage_notes create. Falls back to just
+// opening the panel when the card isn't found (panel still loading,
+// note in a different filter, etc.).
 function _smoothScrollToNoteCard(card) {
   if (!card) return;
   const scroller = card.closest('.notes-pane-body');
@@ -5451,9 +5451,10 @@ async function openNote(noteId) {
     const card = document.querySelector(`.note-card[data-note-id="${noteId}"]`)
       || document.querySelector(`.note-card[data-note-id^="${noteId.slice(0, 8)}"]`);
     if (card) {
+      const cardId = card.dataset.noteId || noteId;
       _smoothScrollToNoteCard(card);
-      card.classList.add('note-card-flash');
-      setTimeout(() => card.classList.remove('note-card-flash'), 1600);
+      if (_isNotesMobileMode()) _openMobileFullscreenEdit(cardId, card);
+      else _editNote(cardId);
       return true;
     }
     return false;

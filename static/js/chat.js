@@ -9,19 +9,19 @@ import { effectiveTemperature, temperatureHint } from './sessionTemperature.js';
 import Storage from './storage.js';
 import uiModule from './ui.js?v=20261121spacefix1';
 import sessionModule from './sessions.js';
-import chatRenderer, { renderToolIcon, noteEditCommandHtml, linkifyEmailReferences } from './chatRenderer.js?v=20261203browsername1';
+import chatRenderer, { renderToolIcon, noteEditCommandHtml, linkifyEmailReferences } from './chatRenderer.js?v=20261205eventsmorecalendar1';
 import { generatedImageResult } from './generatedImageResult.js';
 import chatStream from './chatStream.js?v=20261103imagefix1';
 import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
-import markdownModule from './markdown.js?v=20261129docpreview2';
+import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
 import spinnerModule from './spinner.js';
 import presetsModule from './presets.js?v=20260908personaname1';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import searchModule from './search.js';
 import documentModule from './document.js?v=20261202recipientdraft2';
-import * as emailInbox from './emailInbox.js?v=20261203emailbubblesides3';
+import * as emailInbox from './emailInbox.js?v=20261205quicksearchlabel1';
 import codeRunnerModule from './codeRunner.js?v=20260831richtexttools91';
-import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261203browsername1';
+import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261205livededupe1';
 import createResearchSynapse from './researchSynapse.js?v=20260910roundlabels2';
 import { createStreamRenderer } from './streamingRenderer.js';
 import { createTurnRendering, startsContinuationRound } from './turnRendering.js?v=20261104searxngkeep1';
@@ -39,7 +39,7 @@ import {
 } from './chatModelProvenance.js';
 import { createTerminalStreamError, isRecoverableStreamError } from './chatStreamErrors.js';
 import { providerLabel, providerBillingUrl } from './providers.js';
-import settingsModule from './settings.js?v=20261203browsername1';
+import settingsModule from './settings.js?v=20261205quicksearchlabel1';
 import { loadPanel } from './panels.js?v=20261130wsdefault1';
 import { invalidateSettings } from './appConfig.js';
 
@@ -1812,7 +1812,7 @@ import { invalidateSettings } from './appConfig.js';
     // Wire the slash-command autocomplete popup on the chat composer. The
     // dispatcher already handles the typed command — this just surfaces the
     // registry as a discoverable menu when the user starts a message with /.
-    import('./slashAutocomplete.js').then(mod => {
+    import('./slashAutocomplete.js?v=20261205livededupe1').then(mod => {
       const ta = document.getElementById('message');
       if (ta && mod.initSlashAutocomplete) mod.initSlashAutocomplete(ta);
     }).catch(() => {});
@@ -5735,7 +5735,7 @@ import { invalidateSettings } from './appConfig.js';
 
               } else if (json.type === 'email_open') {
                 if (_isBg) continue;
-                import('./emailLibrary.js?v=20261203emailbubblesides3').then(mod =>
+                import('./emailLibrary.js?v=20261205quicksearchlabel1').then(mod =>
                   mod.openEmailFromTool(json, () => sessionModule.getCurrentSessionId() === streamSessionId)
                 ).catch(err => uiModule.showToast(`Could not open email: ${err.message}`));
 
@@ -8981,7 +8981,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        import('./liveBrowser.js?v=20261203browsername1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        import('./liveBrowser.js?v=20261205livededupe1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const frame = e.target && e.target.closest ? e.target.closest('.private-browser-preview-frame') : null;
@@ -8990,7 +8990,7 @@ import { invalidateSettings } from './appConfig.js';
         const url = preview && preview.dataset ? String(preview.dataset.browserUrl || '') : '';
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (url) import('./liveBrowser.js?v=20261203browsername1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
+        if (url) import('./liveBrowser.js?v=20261205livededupe1').then((m) => m.openPrivateBrowser(url)).catch(() => {});
         return;
       }
       const target = e.target && e.target.closest ? e.target.closest('.private-browser-preview-fold, .private-browser-preview-header') : null;

@@ -5,7 +5,7 @@ import { formatArchiveAge } from './shared/domain/relativeTime.js';
 import { withClipboardTextarea } from './shared/platform/clipboard.js';
 import Storage from './storage.js';
 import uiModule, { autoResize, styledPrompt } from './ui.js?v=20261121spacefix1';
-import chatRenderer from './chatRenderer.js?v=20261203browsername1';
+import chatRenderer from './chatRenderer.js?v=20261205eventsmorecalendar1';
 import { providerLogo } from './providers.js';
 import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20261103imagefix1';
 import themeModule from './theme.js?v=20261119appicon1';
@@ -221,11 +221,199 @@ function _paintSessionLoading(chatHistory, label = 'Loading chat') {
     wrap.appendChild(bubble);
   }
   chatHistory.appendChild(wrap);
+  const ascii = document.createElement('pre');
+  ascii.className = 'session-loading-ascii';
+  ascii.setAttribute('aria-hidden', 'true');
+  wrap.appendChild(ascii);
+  _mountSessionLoadingAscii(ascii);
 }
 
 function _updateSessionLoading(chatHistory, label) {
   const el = chatHistory?.querySelector('.session-loading-state');
   if (el) el.setAttribute('aria-label', label);
+}
+
+const _SESSION_ASCII_RAMP = ' .,:;irsXA253hMHGS#9B&@';
+const _sessionAsciiStates = new WeakMap();
+
+function _sessionAsciiLum(cols, rows) {
+  const scale = 2;
+  const w = cols * scale;
+  const h = rows * scale;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  const rr = (x, y, rw, rh, r) => {
+    const rad = Math.max(0, Math.min(r, rw / 2, rh / 2));
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + rw, y, x + rw, y + rh, rad);
+    ctx.arcTo(x + rw, y + rh, x, y + rh, rad);
+    ctx.arcTo(x, y + rh, x, y, rad);
+    ctx.arcTo(x, y, x + rw, y, rad);
+    ctx.closePath();
+  };
+  ctx.fillStyle = 'rgb(12,14,13)';
+  ctx.fillRect(0, 0, w, h);
+  const glow = ctx.createLinearGradient(0, 0, 0, h);
+  glow.addColorStop(0, 'rgba(190,205,198,0.17)');
+  glow.addColorStop(0.55, 'rgba(120,140,130,0.06)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = 'rgba(220,232,224,0.34)';
+  for (let i = 0; i < 3; i += 1) {
+    ctx.beginPath();
+    rr(w * (0.06 + i * 0.12), h * 0.035, w * 0.08, h * 0.035, h * 0.018);
+    ctx.fill();
+  }
+  const bubbles = [
+    [0.06, 0.10, 0.44, 0.13],
+    [0.50, 0.26, 0.44, 0.12],
+    [0.06, 0.40, 0.52, 0.14],
+    [0.54, 0.56, 0.40, 0.12],
+    [0.06, 0.70, 0.46, 0.13],
+    [0.48, 0.85, 0.46, 0.10],
+  ];
+  bubbles.forEach(([x, y, bw, bh], i) => {
+    ctx.fillStyle = i % 2 ? 'rgba(205,220,212,0.18)' : 'rgba(205,220,212,0.24)';
+    ctx.beginPath();
+    rr(w * x, h * y, w * bw, h * bh, h * 0.035);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(240,246,242,0.20)';
+    for (let line = 0; line < 3; line += 1) {
+      ctx.beginPath();
+      rr(w * (x + 0.035), h * (y + 0.035 + line * 0.028), w * (bw - 0.08 - line * 0.05), h * 0.012, h * 0.006);
+      ctx.fill();
+    }
+  });
+  ctx.fillStyle = 'rgba(230,240,234,0.30)';
+  for (let i = 0; i < 4; i += 1) {
+    ctx.beginPath();
+    ctx.arc(w * (i % 2 ? 0.92 : 0.08), h * (0.17 + i * 0.23), h * 0.015, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (let i = 0; i < Math.max(20, (w * h) / 20); i += 1) {
+    ctx.fillStyle = `rgba(255,255,255,${Math.random() * 0.16})`;
+    ctx.fillRect(Math.random() * w, Math.random() * h, 1, 1);
+  }
+  let pixels;
+  try {
+    pixels = ctx.getImageData(0, 0, w, h).data;
+  } catch (_) {
+    return null;
+  }
+  const lum = new Float32Array(cols * rows);
+  for (let y = 0; y < rows; y += 1) {
+    for (let x = 0; x < cols; x += 1) {
+      let sum = 0;
+      for (let dy = 0; dy < scale; dy += 1) {
+        for (let dx = 0; dx < scale; dx += 1) {
+          sum += pixels[(((y * scale + dy) * w) + (x * scale + dx)) * 4];
+        }
+      }
+      lum[y * cols + x] = sum / (scale * scale * 255);
+    }
+  }
+  return lum;
+}
+
+function _mountSessionLoadingAscii(pre) {
+  if (!pre || _sessionAsciiStates.has(pre)) return;
+  const skeleton = pre.closest('.session-loading-skeleton');
+  if (!skeleton) return;
+  const state = { raf: 0, lum: null, cols: 0, rows: 0, lastDims: '', lastFrame: 0, lastMeasure: 0 };
+  _sessionAsciiStates.set(pre, state);
+  const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const updateClip = () => {
+    const base = pre.getBoundingClientRect();
+    const paths = [];
+    skeleton.querySelectorAll('.session-skeleton-line').forEach((line) => {
+      const rect = line.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return;
+      const x = rect.left - base.left;
+      const y = rect.top - base.top;
+      const w = rect.width;
+      const h = rect.height;
+      const style = getComputedStyle(line);
+      const radius = Math.min(
+        parseFloat(style.borderTopLeftRadius) || 0,
+        parseFloat(style.borderTopRightRadius) || 0,
+        w / 2,
+        h / 2,
+      );
+      if (radius > 0.5) {
+        paths.push(
+          `M${x + radius} ${y}H${x + w - radius}A${radius} ${radius} 0 0 1 ${x + w} ${y + radius}`
+          + `V${y + h - radius}A${radius} ${radius} 0 0 1 ${x + w - radius} ${y + h}`
+          + `H${x + radius}A${radius} ${radius} 0 0 1 ${x} ${y + h - radius}`
+          + `V${y + radius}A${radius} ${radius} 0 0 1 ${x + radius} ${y}Z`,
+        );
+      } else {
+        paths.push(`M${x} ${y}h${w}v${h}h${-w}Z`);
+      }
+    });
+    pre.style.clipPath = paths.length ? `path("${paths.join(' ')}")` : '';
+  };
+  const draw = (now) => {
+    if (!pre.isConnected || !skeleton.isConnected) {
+      cancelAnimationFrame(state.raf);
+      _sessionAsciiStates.delete(pre);
+      return;
+    }
+    const rect = pre.getBoundingClientRect();
+    const width = Math.floor(rect.width);
+    const height = Math.floor(rect.height);
+    if (width < 2 || height < 2) {
+      state.raf = requestAnimationFrame(draw);
+      return;
+    }
+    if (now - state.lastMeasure > 500) {
+      state.lastMeasure = now;
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      const charWidth = Math.max(4, ctx.measureText('M').width || 6);
+      const cols = Math.max(1, Math.floor(width / charWidth));
+      const rows = Math.max(1, Math.ceil(height / 10));
+      const dims = `${cols}x${rows}`;
+      if (dims !== state.lastDims) {
+        state.lastDims = dims;
+        state.cols = cols;
+        state.rows = rows;
+        state.lum = _sessionAsciiLum(cols, rows);
+      }
+      updateClip();
+    }
+    if (!state.lum || !state.cols || !state.rows) {
+      state.raf = requestAnimationFrame(draw);
+      return;
+    }
+    if (now - state.lastFrame < 80) {
+      state.raf = requestAnimationFrame(draw);
+      return;
+    }
+    state.lastFrame = now;
+    const t = now / 1000;
+    const out = [];
+    const lum = state.lum;
+    for (let row = 0; row < state.rows; row += 1) {
+      let line = '';
+      for (let col = 0; col < state.cols; col += 1) {
+        const base = lum[row * state.cols + col] || 0;
+        const wave = 0.5 + 0.5 * Math.sin(col * 0.42 + row * 0.6 - t * 2.6);
+        const value = Math.max(0, Math.min(0.999, base * 0.5 + wave * 0.5));
+        line += _SESSION_ASCII_RAMP[Math.floor(value * _SESSION_ASCII_RAMP.length)];
+      }
+      out.push(line);
+    }
+    pre.textContent = out.join('\n');
+    pre.classList.add('ready');
+    skeleton.classList.add('ascii-ready');
+    if (reduce) return;
+    state.raf = requestAnimationFrame(draw);
+  };
+  state.raf = requestAnimationFrame(draw);
 }
 
 function _nextPaint() {

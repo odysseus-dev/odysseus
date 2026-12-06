@@ -803,6 +803,28 @@ span[id$="-logo"] svg:not([width]) {
   margin-top: 5px;
   font-size: 11px;
 }
+.adm-ep-foot {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.adm-ep-foot .adm-ep-inline-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.adm-ep-added-link {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-size: 11px;
+  color: inherit;
+  opacity: 0.55;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.adm-ep-added-link:hover {
+  opacity: 1;
+  text-decoration: underline;
+}
 
 /* Endpoint items */
 .admin-ep-item {

@@ -34,7 +34,7 @@ import { initUtilityModel } from './settings/utilityModel.js';
 import { initVisionSettings } from './settings/visionModel.js';
 import { initSearchSettings, initResearchSearchSettings } from './settings/searchProviders.js';
 import { initResearchSettings } from './settings/researchModel.js';
-import { initAgentSettings } from './settings/agent.js?v=20261202extgate1';
+import { initAgentSettings } from './settings/agent.js?v=20261205fullaccess1';
 import { initDocumentWritingStyle } from './settings/writingStyle.js';
 import { initAppearance, syncAppearanceCheckboxes } from './settings/appearance.js';
 import { initShortcuts } from './settings/shortcuts.js';
@@ -824,7 +824,7 @@ const AI_DEFAULT_CONFIG = [
 
 const SETTINGS_GALLERY_GLYPHS = {
   search: '<circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16" y2="16"/>',
-  research: '<path d="M12 2l2.2 7.8L22 12l-7.8 2.2L12 22l-2.2-7.8L2 12l7.8-2.2L12 2z"/>',
+  research: '<circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/>',
   sidebar: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>',
   chat: '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H8l-5 3 1.9-5.7A8.5 8.5 0 1 1 21 11.5z"/>',
   chatbar: '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="15" y2="18"/>',

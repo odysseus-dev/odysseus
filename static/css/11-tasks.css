@@ -1272,9 +1272,7 @@ select.settings-select {
 /* A picker with nothing to pick isn't a menu. Keep the current value visible
    but don't open a pointless native dropdown on click. */
 .settings-panels select:has(> option:only-of-type),
-.settings-panels select:has(> option[value=""]:first-child:nth-last-child(2)),
-#email-lib-settings-page select:has(> option:only-of-type),
-#email-lib-settings-page select:has(> option[value=""]:first-child:nth-last-child(2)) {
+#email-lib-settings-page select:has(> option:only-of-type) {
   pointer-events: none;
   cursor: default;
 }

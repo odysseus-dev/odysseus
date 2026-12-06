@@ -81,7 +81,7 @@ function ensureStyles() {
   .lb-priv-icon,.lb-priv-fallback{width:16px;height:16px;flex:none;display:block;border-radius:3px;object-fit:contain;}
   .lb-priv-fallback{opacity:.8;}
   .lb-priv-icon[hidden],.lb-priv-fallback[hidden]{display:none;}
-  .lb-dot{width:7px;height:7px;border-radius:50%;background:#666;flex-shrink:0;}
+  .lb-dot{width:7px;height:7px;border-radius:50%;background:#666;flex-shrink:0;position:relative;left:-2px;}
   .lb-dot.on{background:var(--green,#98c379);box-shadow:0 0 8px rgba(152,195,121,.5);}
   .lb-status{font-size:11px;color:var(--muted,#8a8a8f);}
   .lb-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0;}
@@ -787,7 +787,7 @@ function build() {
   bookmarkBtn = overlay.querySelector('.lb-bookmark-add');
   bookmarksBtn = overlay.querySelector('.lb-bookmarks-btn');
   overlay.querySelector('.lb-settings')?.addEventListener('click', () => {
-    import('./settings.js?v=20261203browsername1')
+    import('./settings.js?v=20261205bubbleactions2')
       .then((mod) => (mod.open || mod.default?.open)?.('browser'))
       .catch(() => {});
   });

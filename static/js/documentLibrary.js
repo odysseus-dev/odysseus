@@ -11,7 +11,7 @@ import { downloadBlob } from './shared/platform/downloads.js';
 import { debounceTrailing } from './shared/platform/debounce.js';
 import sessionModule from './sessions.js';
 import spinnerModule from './spinner.js';
-import markdownModule from './markdown.js?v=20261129docpreview2';
+import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
 import { makeWindowDraggable } from './windowDrag.js';
 import { langIcon } from './langIcons.js?v=20260831richtexttools91';
 import {

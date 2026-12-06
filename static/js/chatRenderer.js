@@ -2,12 +2,12 @@
 // Extracted from chat.js — message rendering, sources, images, metrics
 
 import uiModule from './ui.js?v=20261121spacefix1';
-import markdownModule from './markdown.js?v=20261129docpreview2';
+import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
 import { generatedImageResult } from './generatedImageResult.js';
-import { svgifyEmoji } from './markdown.js?v=20261129docpreview2';
+import { svgifyEmoji } from './markdown.js?v=20261205eventsmorecalendar1';
 import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
 import { providerLogo, providerLabel } from './providers.js';
-import settingsModule from './settings.js?v=20261203browsername1';
+import settingsModule from './settings.js?v=20261205bubbleactions2';
 import spinnerModule from './spinner.js';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { loadPanel } from './panels.js?v=20261130wsdefault1';
@@ -2046,6 +2046,12 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
     }
   } catch (_) {}
   if (!href.startsWith('#')) return;
+  if (/^#events-more-/.test(href)) {
+    e.preventDefault();
+    e.stopPropagation();
+    document.getElementById('tool-calendar-btn')?.click();
+    return;
+  }
   if (href === '#plan') {
     e.preventDefault();
     e.stopPropagation();
@@ -2128,19 +2134,20 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'note') {
-      import('./notes.js?v=20261124notesmobiledit1').then(mod => {
-      const open = mod.openNote || (mod.default && mod.default.openNote);
-      if (showHistory) {
-        const sessionId = window.sessionModule?.getCurrentSessionId?.() || null;
-        Promise.resolve(showHistory(id, { sessionId })).then(ok => { if (!ok && open) open(id); }).catch(() => { if (open) open(id); });
-      } else if (open) open(id);
-      // `#note-<id>` is the open window's history entry (notes windowRoute.js): it stays.
-      try {
-        if (/^#open=notes&note=/.test(window.location.hash || '')) {
-          history.replaceState(null, '', window.location.pathname + window.location.search);
-        }
-      } catch (_) {}
-    }).catch(() => {});
+    try {
+      const open = window.notesModule && window.notesModule.openNote;
+      if (typeof open === 'function') {
+        Promise.resolve(open(id)).catch(() => {});
+      } else {
+        document.getElementById('tool-notes-btn')?.click();
+      }
+    } catch (_) {}
+    // `#note-<id>` is the open window's history entry (notes windowRoute.js): it stays.
+    try {
+      if (/^#open=notes&note=/.test(window.location.hash || '')) {
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    } catch (_) {}
   } else if (kind === 'memory') {
     import('./memory.js').then(mod => {
       const open = mod.openMemory || (mod.default && mod.default.openMemory);
@@ -2152,7 +2159,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'email') {
-    import('./emailLibrary.js?v=20261203emailbubblesides3').then(mod => {
+    import('./emailLibrary.js?v=20261205bubbleactions2').then(mod => {
       const open = mod.openEmailLibrary || (mod.default && mod.default.openEmailLibrary);
       if (!open) return;
       const parts = String(id || '').split(':');
@@ -2219,38 +2226,41 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
 let _streamEntityPointer = null;
 let _streamEntitySuppressClick = null;
 const _isEntityHref = (href) => /^#(?:(?:calendar|memory|notes|tasks|documents|skills|research)$|(?:session|document|note|memory|image|email|event|task|skill|research|cookbook)-)/.test(String(href || ''));
-document.addEventListener('pointerdown', function(e) {
-  const a = e.target?.closest?.('#chat-history .msg-ai.streaming a[href]');
-  const href = a?.getAttribute('href') || '';
-  _streamEntityPointer = a && _isEntityHref(href)
-    ? { a, href, x: e.clientX, y: e.clientY, pointerId: e.pointerId }
-    : null;
-}, true);
-document.addEventListener('pointerup', function(e) {
-  const pending = _streamEntityPointer;
-  _streamEntityPointer = null;
-  if (!pending || pending.pointerId !== e.pointerId) return;
-  if (Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > 10) return;
-  _streamEntitySuppressClick = { href: pending.href, until: performance.now() + 800 };
-  _activateEntityAnchor(e, pending.a);
-}, true);
-document.addEventListener('pointercancel', function() {
-  _streamEntityPointer = null;
-}, true);
-document.addEventListener('click', function(e) {
-  const a = e.target?.closest?.('a[href]');
-  const href = a?.getAttribute('href') || '';
-  if (_streamEntitySuppressClick
-      && performance.now() <= _streamEntitySuppressClick.until
-      && href === _streamEntitySuppressClick.href) {
+if (!window.__odysseusEntityLinkDelegation) {
+  window.__odysseusEntityLinkDelegation = true;
+  document.addEventListener('pointerdown', function(e) {
+    const a = e.target?.closest?.('#chat-history .msg-ai.streaming a[href]');
+    const href = a?.getAttribute('href') || '';
+    _streamEntityPointer = a && _isEntityHref(href)
+      ? { a, href, x: e.clientX, y: e.clientY, pointerId: e.pointerId }
+      : null;
+  }, true);
+  document.addEventListener('pointerup', function(e) {
+    const pending = _streamEntityPointer;
+    _streamEntityPointer = null;
+    if (!pending || pending.pointerId !== e.pointerId) return;
+    if (Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > 10) return;
+    _streamEntitySuppressClick = { href: pending.href, until: performance.now() + 800 };
+    _activateEntityAnchor(e, pending.a);
+  }, true);
+  document.addEventListener('pointercancel', function() {
+    _streamEntityPointer = null;
+  }, true);
+  document.addEventListener('click', function(e) {
+    const a = e.target?.closest?.('a[href]');
+    const href = a?.getAttribute('href') || '';
+    if (_streamEntitySuppressClick
+        && performance.now() <= _streamEntitySuppressClick.until
+        && href === _streamEntitySuppressClick.href) {
+      _streamEntitySuppressClick = null;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     _streamEntitySuppressClick = null;
-    e.preventDefault();
-    e.stopPropagation();
-    return;
-  }
-  _streamEntitySuppressClick = null;
-  _activateEntityAnchor(e);
-}, true);
+    _activateEntityAnchor(e);
+  }, true);
+}
 
 /**
  * Build a generated-image bubble element.

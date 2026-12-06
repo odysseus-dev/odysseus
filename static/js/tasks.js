@@ -3,7 +3,7 @@
  */
 
 import uiModule from './ui.js?v=20261121spacefix1';
-import markdownModule from './markdown.js?v=20261129docpreview2';
+import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
 import * as spinnerModule from './spinner.js';
 import { makeWindowDraggable } from './windowDrag.js';
 import { topPortalZ } from './toolWindowZOrder.js';

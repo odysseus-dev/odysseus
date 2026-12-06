@@ -1869,7 +1869,7 @@ body.notes-mobile-mode .note-card-mobile-edit {
   flex: 0 0 auto;
   height: 30px;
   margin: 0;
-  top: 4px;
+  top: 6px;
   padding: 0 10px;
   border-radius: 6px;
   font-size: 11px;
@@ -4110,6 +4110,22 @@ button.cal-add-btn.cal-add-btn-text.cal-add-btn-sm:hover .cal-add-label {
 }
 #email-lib-grid .date-section-header {
   padding: 10px 5px 3px;
+}
+#email-lib-modal .email-lib-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 25px;
+  padding: 2px 12px 4px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: var(--bg);
+}
+#email-lib-modal .email-lib-footer #email-lib-sync-status {
+  width: 100%;
+  padding: 0;
+  position: relative;
+  top: 6px;
 }
 #email-lib-modal .email-lib-sync-status {
   flex: 0 0 auto;
