@@ -9,6 +9,7 @@
     "tests/emailReplyStream.test.mjs",
     "tests/galleryModelPickerSync.test.mjs",
     "tests/generatedImageResult.test.mjs",
+    "tests/imageModelCaps.test.mjs",
     "tests/markdownPreviewParity.test.mjs",
     "tests/notesAgentActions.test.mjs",
     "tests/notesAgentEdits.test.mjs",
