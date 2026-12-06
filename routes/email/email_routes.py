@@ -7202,6 +7202,14 @@ def setup_email_routes():
                     logger.warning(f"Failed to cache ai_reply: {e}")
 
             return {"success": True, "reply": reply, "model_used": model}
+        except HTTPException as e:
+            http_errors = {
+                400: "Invalid request",
+                401: "Authentication required",
+                403: "Access denied",
+                404: "Account not found",
+            }
+            return {"success": False, "error": http_errors.get(e.status_code, "Request rejected")}
         except Exception as e:
             logger.exception("Failed to generate AI reply: %s", e)
             return {"success": False, "error": f"AI reply failed ({type(e).__name__})"}

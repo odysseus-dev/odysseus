@@ -4449,7 +4449,7 @@ def _note_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
     lines.extend(shown)
     if hidden:
         hidden_text = "\n".join(hidden)
-        hidden_id = hashlib.sha1(hidden_text.encode("utf-8")).hexdigest()[:12]
+        hidden_id = hashlib.sha256(hidden_text.encode("utf-8")).hexdigest()[:12]
         lines.append(f"<!-- ody-more-notes:{hidden_id}\n{hidden_text}\n-->\n[...and {len(hidden)} more notes](#notes-more-{hidden_id})")
     return "\n".join(lines)
 
@@ -4845,12 +4845,13 @@ def _memory_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
     # The memory tool may already return the compact form. Treat it as a
     # complete answer so the agent does not spend a second round asking the
     # model to summarize an answer that is already summarized.
-    compact_match = re.fullmatch(
-        r"Memory: \d+ saved entries?(?: \([^\n]+\))?\.?",
-        " ".join(raw.split()),
-        re.IGNORECASE,
-    )
-    if compact_match:
+    compact_norm = " ".join(raw.split())
+    compact_core = compact_norm[:-1] if compact_norm.endswith(".") else compact_norm
+    if compact_core.endswith(")"):
+        lparen = compact_core.find(" (")
+        if lparen != -1 and ")" not in compact_core[lparen + 2:-1]:
+            compact_core = compact_core[:lparen]
+    if re.fullmatch(r"^Memory: \d+ saved entries?$", compact_core, re.IGNORECASE):
         return raw.strip()
     if re.search(r"\bno memories found\b", raw, re.IGNORECASE):
         return "No saved memories found."
@@ -5358,7 +5359,7 @@ def _calendar_list_summary_from_tool_output(
     lines.extend(f"- {item}" for item in shown)
     if hidden:
         hidden_text = "\n".join(f"- {item}" for item in hidden)
-        hidden_id = hashlib.sha1(hidden_text.encode("utf-8")).hexdigest()[:12]
+        hidden_id = hashlib.sha256(hidden_text.encode("utf-8")).hexdigest()[:12]
         lines.append(
             f"<!-- ody-more-events:{hidden_id}\n{hidden_text}\n-->\n"
             f"[...and {len(hidden)} more events](#events-more-{hidden_id})"
@@ -6044,9 +6045,8 @@ def _email_list_summary_from_tool_output(
             if att_val:
                 current["attachments"] = " ".join(att_val.split())
                 continue
-        sm = re.match(r"^\s*Summary:\s*(.+?)\s*$", line)
-        if sm:
-            current["summary"] = re.sub(r"\s+", " ", sm.group(1)).strip()
+        if s_line.startswith("Summary:") and s_line[8:].strip():
+            current["summary"] = " ".join(s_line[8:].split())
             continue
     if current:
         parsed.append(current)
@@ -12754,8 +12754,17 @@ def _recent_odysseus_note_title(messages: List[Dict], history_session: Any = Non
                 nm_pre = re.search(r"\bnote\s+(?:titled|called|named)\s+", content, re.IGNORECASE)
                 if nm_pre:
                     tail_c = content[nm_pre.end():]
-                    end_m = re.search(r"\s+with\b|[.!?]\s*$", tail_c, re.IGNORECASE)
-                    cand_title = tail_c[:end_m.start()] if end_m else tail_c
+                    with_idx = None
+                    for wm in re.finditer(r"\bwith\b", tail_c, re.IGNORECASE):
+                        if wm.start() > 0 and tail_c[wm.start() - 1].isspace():
+                            with_idx = wm.start()
+                            break
+                    if with_idx is not None:
+                        cand_title = tail_c[:with_idx]
+                    else:
+                        cand_title = tail_c.rstrip()
+                        if cand_title and cand_title[-1] in ".!?":
+                            cand_title = cand_title[:-1]
                     title = cand_title.strip(" .\"'")
                     if title:
                         return title
@@ -16655,7 +16664,7 @@ def _direct_source_media_extraction_requested(
         r"\b(?:\d+(?:\.\d+)?x[ \t]*(?:speed|faster|slower)|speed[ \t]*up|slow[ \t]*down|"
         r"accelerat(?:e|ed|ion)|decelerat(?:e|ed|ion)|reverse|time[- ]?lapse|"
         r"transcod(?:e|ed|ing)|re[- ]?encod(?:e|ed|ing)|apply[ \t]+(?:a[ \t]+)?filter)\b|"
-        r"(?:(?<!\d)\d+(?:\.\d+)?[ \t]*倍速|倍速|加速|减速|慢放|快放|倒放|变速|滤镜)",
+        r"(?:倍速|加速|减速|慢放|快放|倒放|变速|滤镜)",
         value,
         re.IGNORECASE,
     ):
@@ -19159,11 +19168,22 @@ def _looks_like_web_preamble_only_response(text: str) -> bool:
         return False
     if _substantive_web_model_answer(visible):
         return False
-    parts = [
-        part.strip(" -")
-        for part in re.split(r"\n{2,}|(?<=[.!?])[ \t]+(?=(?:Let me|I['’]?ll|I will|I need|I should|Going to|Let's)\b)", visible)
-        if part.strip(" -")
-    ]
+    parts: list[str] = []
+    for block in re.split(r"\n{2,}", visible):
+        start = 0
+        for m in re.finditer(r"(?:Let me|I['’]?ll|I will|I need|I should|Going to|Let's)\b", block):
+            pos = m.start()
+            ws = pos
+            while ws > start and block[ws - 1] in " \t":
+                ws -= 1
+            if ws < pos and ws > start and block[ws - 1] in ".!?":
+                seg = block[start:ws].strip(" -")
+                if seg:
+                    parts.append(seg)
+                start = pos
+        tail = block[start:].strip(" -")
+        if tail:
+            parts.append(tail)
     if not parts:
         return False
     return all(_is_tool_preamble(part) or _looks_like_web_retry_preamble(part) for part in parts)

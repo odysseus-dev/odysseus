@@ -2221,7 +2221,11 @@ def setup_model_routes(model_discovery):
             except Exception as e:
                 entry["latency_ms"] = None
                 entry["status"] = "online" if cached_count else "offline"
-                entry["error"] = str(e)
+                entry["error"] = safe_error_message(
+                    e,
+                    context="model_routes.endpoint_health",
+                    fallback="Endpoint health check failed",
+                )
                 entry["model_count"] = cached_count
             results.append(entry)
 

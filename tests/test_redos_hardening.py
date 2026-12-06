@@ -112,3 +112,37 @@ def test_clean_agent_preview_and_browser_observation_are_linear():
         tool_parsing.parse_tool_blocks,
         "args => " + "'" * 40_000,
     )
+
+
+def test_tool_routing_turn_contract_and_agent_loop_leaf_parsers_are_linear():
+    from src import agent_loop, tool_routing_experiment, turn_contract
+
+    _assert_fast(tool_routing_experiment.WEB_REFERENCE.search, "0" * 40_000 + "!")
+    assert tool_routing_experiment.WEB_REFERENCE.search("visit example.com/docs") is not None
+    assert tool_routing_experiment.WEB_REFERENCE.search("read /tmp/foo.txt") is None
+    assert tool_routing_experiment.WEB_REFERENCE.search("user@example.com") is None
+
+    _assert_fast(turn_contract._clause_capabilities, "solve the task efficiently before timeout (" * 1_000)
+    assert turn_contract._clause_capabilities("Please solve this task efficiently before the timeout (30s)") == set()
+
+    _assert_fast(
+        agent_loop._memory_list_summary_from_tool_output,
+        "Memory: 0 saved entrie (" * 3_000,
+    )
+    _assert_fast(
+        agent_loop._looks_like_web_preamble_only_response,
+        "Let me check." + "\t" * 550 + "x",
+    )
+    _assert_fast(
+        agent_loop._recent_odysseus_note_title,
+        [
+            {"role": "user", "content": "create a note titled shopping " + "\t" * 40_000 + "x"},
+            {"role": "user", "content": "latest turn"},
+        ],
+    )
+    _assert_fast(
+        agent_loop._direct_source_media_extraction_requested,
+        "save frame " + "0" * 40_000,
+        artifact_paths=("clip.mp4",),
+    )
+

@@ -122,3 +122,26 @@ def test_model_probe_and_fingerprint_harden_errors_and_hashing(monkeypatch):
     assert len(fp1) == 8 and len(fp2) == 8
     assert fp1 != fp2
     assert fp1 == model_routes._api_key_fingerprint("  sk-test-alpha  ")
+
+
+def test_chatgpt_usage_error_payload_uses_curated_messages():
+    from routes.chatgpt_subscription_routes import usage_error_payload
+    from src.chatgpt_subscription import ChatGPTUsageUnavailable
+
+    exc = ChatGPTUsageUnavailable(
+        "upstream",
+        "Traceback (most recent call last): internal token sk-secret-leak",
+        status_code=502,
+    )
+    payload = usage_error_payload(exc)
+    assert payload["available"] is False
+    assert payload["reason"] == "upstream"
+    assert payload["status_code"] == 502
+    assert "sk-secret-leak" not in payload["message"]
+    assert "Traceback" not in payload["message"]
+    assert payload["message"] == "ChatGPT usage service returned HTTP 502."
+
+    reauth = usage_error_payload(ChatGPTUsageUnavailable("reauth", "raw internal stack", status_code=401))
+    assert reauth["reconnect_suggested"] is True
+    assert "raw internal stack" not in reauth["message"]
+

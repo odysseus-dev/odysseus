@@ -25,7 +25,7 @@ def compact_browser_observation(value, budget=8000):
                 # Snapshot text already contains labels and refs in DOM order.
                 # The refs mapping repeats them and buries menus in raw JSON.
                 lines = [line for line in snapshot.splitlines()
-                         if not re.fullmatch(r'(?:- )?generic(?: \[ref=e\d+\])?:?', " ".join(line.split()))]
+                         if not re.fullmatch(r'(?:- ?)?generic(?: \[ref=e\d+\])?:?', " ".join(line.split()))]
                 pages.append(('URL: ' + str(url) + '\n' if url else '') + '\n'.join(lines))
             elif url:
                 notices.append('URL: ' + str(url))

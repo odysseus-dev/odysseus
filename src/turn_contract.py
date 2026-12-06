@@ -2071,14 +2071,15 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
         and re.search(r"\b" + session_noun + r"\b", text, re.I)
     ):
         return frozenset({"list_sessions", "manage_session"})
+    norm_ws_text = " ".join(text.split())
     if (
         re.match(r"^\s*" + _REQUEST_PREFIX + r"(?:read|open|show)\b", text, re.I)
-        and re.search(r"(?:\b(?:email|message)\s+)?\buid\s*[:#]?\s*[A-Za-z0-9._-]+", text, re.I)
+        and re.search(r"\buid ?[:#]? ?[A-Za-z0-9._-]+", norm_ws_text, re.I)
     ):
         return frozenset({"read_email"})
     if (
         re.match(r"^\s*" + _REQUEST_PREFIX + r"(?:reply|respond)\b", text, re.I)
-        and re.search(r"(?:\bemail\s+)?\b(?:uid|message[- ]?id)\s*[:#]?\s*[A-Za-z0-9._@<>-]+", text, re.I)
+        and re.search(r"\b(?:uid|message[- ]?id) ?[:#]? ?[A-Za-z0-9._@<>-]+", norm_ws_text, re.I)
     ):
         return frozenset({"reply_to_email"})
     if (
@@ -4217,12 +4218,21 @@ def _clause_capabilities(text: str) -> set[str]:
     if container_tool:
         return {'tasks' if container_tool == 'manage_tasks' else 'notes'}
     norm_text = " ".join(text.split())
-    if re.fullmatch(
-        r"(?:please )?solve (?:the|this) task efficiently "
-        r"before (?:the )?timeout(?: \([^)]*\)|\([^)]*\))?",
-        norm_text,
-        re.I,
-    ):
+    low_norm = norm_text.lower()
+    if low_norm.endswith(")"):
+        lparen = low_norm.find("(")
+        if lparen != -1 and ")" not in low_norm[lparen + 1:-1]:
+            low_norm = low_norm[:lparen].rstrip(" ")
+    if low_norm in {
+        "solve the task efficiently before timeout",
+        "solve the task efficiently before the timeout",
+        "solve this task efficiently before timeout",
+        "solve this task efficiently before the timeout",
+        "please solve the task efficiently before timeout",
+        "please solve the task efficiently before the timeout",
+        "please solve this task efficiently before timeout",
+        "please solve this task efficiently before the timeout",
+    }:
         # Execution boilerplate describes the current turn; it is not a
         # request to operate on the user's background-task scheduler.
         return set()
