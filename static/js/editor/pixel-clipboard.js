@@ -183,10 +183,10 @@ export function createPixelClipboard({
     const src = _readPixelTarget();
     if (!src) return;
     if (saveHistory) _saveState();
-    const trimmed = _trimCanvasToAlpha(_captureSelectedPixels(src));
-    const newLayer = createLayer(name, trimmed.canvas.width, trimmed.canvas.height);
-    newLayer.ctx.drawImage(trimmed.canvas, 0, 0);
-    state.layerOffsets.set(newLayer.id, { x: src.offset.x + trimmed.x, y: src.offset.y + trimmed.y });
+    const tmp = _captureSelectedPixels(src);
+    const newLayer = createLayer(name, src.canvas.width, src.canvas.height);
+    newLayer.ctx.drawImage(tmp, 0, 0);
+    state.layerOffsets.set(newLayer.id, { ...src.offset });
     const idx = state.layers.findIndex(l => l.id === src.parent?.id);
     state.layers.splice(idx + 1, 0, newLayer);
     if (activate) {

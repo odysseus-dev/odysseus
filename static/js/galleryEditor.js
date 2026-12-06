@@ -3474,6 +3474,7 @@ export function openEditor(imageUrl, imageId, presetSize, displayName, draftId) 
       const bgLayer = createLayer('Background', w, h);
       bgLayer.ctx.fillStyle = '#ffffff';
       bgLayer.ctx.fillRect(0, 0, w, h);
+      bgLayer.isBase = true;
       const editLayer = createLayer('Edit', w, h);
       state.layers.push(bgLayer);
       state.layers.push(editLayer);

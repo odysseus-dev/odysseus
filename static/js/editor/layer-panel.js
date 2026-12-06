@@ -630,9 +630,9 @@ export function createLayerPanelRenderer(deps) {
     // highlight here; otherwise a mask stayed visually selected after the
     // user selected a different layer (fast path skips a full re-render).
     const activeLayer = state.layers.find(item => item.id === state.activeLayerId) || null;
-    document.querySelectorAll('.ge-layers-list .ge-mask-sub-item[data-layer-id]').forEach(row => {
+    document.querySelectorAll('.ge-layers-list .ge-mask-sub-item[data-owner-layer-id]').forEach(row => {
       row.classList.toggle('active', !!activeLayer
-        && row.dataset.layerId === activeLayer.id
+        && row.dataset.ownerLayerId === activeLayer.id
         && !!activeLayer.activeMaskId
         && row.dataset.maskId === activeLayer.activeMaskId);
     });
@@ -1342,15 +1342,7 @@ export function createLayerPanelRenderer(deps) {
     }
     list.innerHTML = '';
     const groups = normalizeLayerGroups(state);
-    // Selected layers must stay visible: auto-expand any collapsed group that
-    // holds one, so a multi-selection never hides its own rows.
-    const selectedSet = new Set(Array.isArray(state.selectedLayerIds) ? state.selectedLayerIds : []);
-    if (selectedSet.size) {
-      for (const group of groups) {
-        if (!group.collapsed) continue;
-        if (allLayerIdsInGroup(state, group).some(id => selectedSet.has(id))) group.collapsed = false;
-      }
-    }
+
     const groupByLayer = new Map();
     const topIndexByGroup = new Map();
     for (const group of groups) {
@@ -2204,7 +2196,7 @@ export function createLayerPanelRenderer(deps) {
           sub.className = 'ge-layer-item ge-adj-sub-item ge-mask-sub-item' +
             (state.activeLayerId === layer.id && layer.activeMaskId === mk.id ? ' active' : '');
           sub.dataset.maskId = mk.id;
-          sub.dataset.layerId = layer.id;
+          sub.dataset.ownerLayerId = layer.id;
           sub.tabIndex = 0;
           sub.setAttribute('aria-label', `${mk.name || (mk.mode === 'layer' ? 'Layer Mask' : 'AI Mask')} mask`);
           const sVis = document.createElement('button');
