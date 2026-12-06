@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TTS_JS = ROOT / "static" / "js" / "tts-ai.js"
 CHAT_CSS = ROOT / "static" / "css" / "03-agent-chat.css"
 TTS_VERSION = "20261105ttsscroll1"
-CSS_VERSION = "20261203themebubble5"
+CSS_VERSION = "20261205quicksearchlabel1"
 
 
 def test_readalong_highlights_the_existing_answer_in_place():

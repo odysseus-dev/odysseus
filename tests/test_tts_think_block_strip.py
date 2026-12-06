@@ -55,6 +55,13 @@ def _extract_plain_text(content: str) -> str:
           };
         }
 
+        function extractThinkingBlocks(text) {
+          let cleaned = String(text).replace(/<think(?:ing)?(?:\s+[^>]*)?>[\s\S]*?<\/think(?:ing)?>/gi, '');
+          const unclosed = cleaned.search(/<think(?:ing)?(?:\s+[^>]*)?>/i);
+          if (unclosed >= 0) cleaned = cleaned.slice(0, unclosed);
+          return { content: cleaned };
+        }
+
         const source = fs.readFileSync('./static/js/tts-ai.js', 'utf8');
         const marker = 'extractPlainText(content) {';
         const start = source.indexOf(marker);
@@ -73,8 +80,9 @@ def _extract_plain_text(content: str) -> str:
         const body = source.slice(brace, end + 1);
         const extract = new Function(
           'document',
+          'extractThinkingBlocks',
           'return function extractPlainText(content) ' + body + ';'
-        )(makeDocument());
+        )(makeDocument(), extractThinkingBlocks);
         const input = JSON.parse(process.argv[1]);
         console.log(JSON.stringify({ out: extract(input) }));
         """
