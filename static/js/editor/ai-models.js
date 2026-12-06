@@ -183,15 +183,16 @@ function syncCommandModel(value) {
     updateFooterEditModel();
   }
 }
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && !window.__odysseusModelPickerListenersBound) {
+  window.__odysseusModelPickerListenersBound = true;
   window.addEventListener('ge-ai-command-model-change', e => syncCommandModel(e.detail?.value || ''));
   window.addEventListener('storage', e => {
     if (e.key === 'ge-ai-command-model') syncCommandModel(e.newValue || '');
   });
+  window.addEventListener('ge:model-endpoints-updated', e => {
+    document.getElementById('ge-ai-command-model')?._refreshAIModels?.(e.detail?.baseUrl || '');
+  });
 }
-globalThis.window?.addEventListener('ge:model-endpoints-updated', e => {
-  document.getElementById('ge-ai-command-model')?._refreshAIModels?.(e.detail?.baseUrl || '');
-});
 
 export function wireAIModelSelectors({ container, apiBase = '', openCookbookForImg2img = () => {} } = {}) {
   const root = container || document;
