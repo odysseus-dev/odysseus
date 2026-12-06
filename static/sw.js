@@ -267,7 +267,7 @@ const PRECACHE = [
   '/static/js/features/notes/ui/filters.js',
   '/static/js/features/notes/ui/cardRendering.js',
   '/static/js/features/notes/ui/layout.js',
-  '/static/js/features/notes/ui/quickAdd.js?v=20261202notesnewform2',
+  '/static/js/features/notes/ui/quickAdd.js',
   '/static/js/features/notes/ui/cardInteractions.js',
   '/static/js/features/notes/ui/cardChecklist.js',
   '/static/js/features/notes/ui/cardReorder.js',
