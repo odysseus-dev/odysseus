@@ -1077,12 +1077,7 @@ async def test_generated_runner_preflight_retires_stale_shim_before_backend_sele
     monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
     monkeypatch.setattr("core.database.SessionLocal", MagicMock())
 
-    class _Proc:
-        returncode = 0
-        stderr = None
-        async def wait(self):
-            return 0
-    monkeypatch.setattr(cookbook_routes.asyncio, "create_subprocess_shell", AsyncMock(return_value=_Proc()))
+    monkeypatch.setattr(cookbook_routes, "run_local_tmux_launch_async", AsyncMock(return_value=(0, b"", b"")))
 
     router = cookbook_routes.setup_cookbook_routes()
     endpoint = None
@@ -1303,12 +1298,7 @@ async def test_generated_runner_broken_first_healthy_second_e2e(monkeypatch, tmp
     monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
     monkeypatch.setattr("core.database.SessionLocal", MagicMock())
 
-    class _Proc:
-        returncode = 0
-        stderr = None
-        async def wait(self):
-            return 0
-    monkeypatch.setattr(cookbook_routes.asyncio, "create_subprocess_shell", AsyncMock(return_value=_Proc()))
+    monkeypatch.setattr(cookbook_routes, "run_local_tmux_launch_async", AsyncMock(return_value=(0, b"", b"")))
 
     router = cookbook_routes.setup_cookbook_routes()
     endpoint = None

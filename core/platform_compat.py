@@ -381,6 +381,27 @@ def get_wsl_windows_user_profile() -> Optional[str]:
     return None
 
 
+def _validate_ssh_target(remote: str, ssh_port: str | None) -> tuple[str, str | None]:
+    """Validate and normalize an SSH destination and optional TCP port."""
+    remote_value = str(remote or "").strip()
+    remote_host = remote_value.rsplit("@", 1)[-1]
+    if (
+        not remote_value
+        or remote_value.startswith("-")
+        or not remote_host
+        or remote_host.startswith("-")
+        or any(ch.isspace() or ord(ch) < 32 or ch == "\x7f" for ch in remote_value)
+    ):
+        raise ValueError("Invalid SSH remote host")
+    port_value: str | None = None
+    if ssh_port is not None and str(ssh_port).strip() != "":
+        raw_port = str(ssh_port).strip()
+        if not raw_port.isdigit() or not (1 <= int(raw_port) <= 65535):
+            raise ValueError("Invalid SSH port")
+        port_value = raw_port
+    return remote_value, port_value
+
+
 def _ssh_exec_argv(
     remote: str,
     ssh_port: str | None,
@@ -390,10 +411,7 @@ def _ssh_exec_argv(
     strict_host_key_checking: bool | None = None,
 ) -> list[str]:
     """Build a consistent ssh argv for remote command execution."""
-    remote_value = str(remote or "").strip()
-    remote_host = remote_value.rsplit("@", 1)[-1]
-    if not remote_value or remote_value.startswith("-") or not remote_host or remote_host.startswith("-"):
-        raise ValueError("Invalid SSH remote host")
+    remote_value, port_value = _validate_ssh_target(remote, ssh_port)
     argv = ["ssh"]
     if connect_timeout is not None:
         argv.extend(["-o", f"ConnectTimeout={int(connect_timeout)}"])
@@ -406,11 +424,44 @@ def _ssh_exec_argv(
                 else "StrictHostKeyChecking=no",
             ]
         )
-    if ssh_port and ssh_port != "22":
-        argv.extend(["-p", str(ssh_port)])
-    argv.append(remote)
+    if port_value and port_value != "22":
+        argv.extend(["-p", port_value])
+    argv.append(remote_value)
     if remote_cmd is not None:
         argv.append(remote_cmd)
+    return argv
+
+
+def _scp_exec_argv(
+    local_path: str | os.PathLike,
+    remote: str,
+    remote_path: str,
+    ssh_port: str | None = None,
+    *,
+    connect_timeout: int | None = None,
+    strict_host_key_checking: bool | None = None,
+) -> list[str]:
+    """Build a consistent scp argv for uploading a local file to a remote host."""
+    remote_value, port_value = _validate_ssh_target(remote, ssh_port)
+    src = os.fspath(local_path)
+    dst = str(remote_path or "").strip()
+    if not src or "\x00" in src or not dst or "\x00" in dst or any(c in dst for c in ("\n", "\r")):
+        raise ValueError("Invalid SCP path")
+    argv = ["scp", "-O"]
+    if connect_timeout is not None:
+        argv.extend(["-o", f"ConnectTimeout={int(connect_timeout)}"])
+    if strict_host_key_checking is not None:
+        argv.extend(
+            [
+                "-o",
+                "StrictHostKeyChecking=yes"
+                if strict_host_key_checking
+                else "StrictHostKeyChecking=no",
+            ]
+        )
+    if port_value and port_value != "22":
+        argv.extend(["-P", port_value])
+    argv.extend(["-q", src, f"{remote_value}:{dst}"])
     return argv
 
 

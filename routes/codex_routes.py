@@ -41,21 +41,20 @@ CHAT_READ_SCOPES = {"chat"}
 WRITE_ACTIONS = {"add", "create", "new", "save", "remind", "update", "delete", "toggle_item", "remove", "remove_item"}
 
 
-def _ssh_prefix_for_task(task: dict) -> tuple[str, str]:
-    """Resolve a cookbook task's stored SSH target into ``(host, port_flag)``.
-
-    ``host`` is ``""`` for a local task. ``remoteHost`` / ``sshPort`` come from
-    cookbook_state.json and get interpolated into an ``ssh`` command string, so
-    validate them the same way the cookbook routes do. A tampered entry with
-    shell metacharacters in ``remoteHost`` is rejected with 400 rather than
-    injected.
-    """
+def _ssh_target_for_task(task: dict) -> tuple[str, str | None]:
+    """Resolve a cookbook task's stored SSH target into ``(host, ssh_port)``."""
     raw_host = task.get("remoteHost")
     raw_port = task.get("sshPort")
     host_value = str(raw_host).strip() if raw_host is not None else None
     port_value = str(raw_port).strip() if raw_port is not None else None
     host = validate_remote_host(host_value or None) or ""
-    ssh_port = validate_ssh_port(port_value or None) or ""
+    ssh_port = validate_ssh_port(port_value or None)
+    return host, ssh_port
+
+
+def _ssh_prefix_for_task(task: dict) -> tuple[str, str]:
+    """Resolve a cookbook task's stored SSH target into ``(host, port_flag)``."""
+    host, ssh_port = _ssh_target_for_task(task)
     port_flag = f"-p {ssh_port} " if ssh_port and ssh_port != "22" else ""
     return host, port_flag
 
@@ -597,12 +596,12 @@ def setup_codex_routes(
     # allowlist (vllm/python3/sglang/llama-server/etc., no shell metachars)
     # keeps the agent inside the same sandbox the UI uses.
 
-    async def _run_shell(cmd: str, timeout: float = 15.0) -> dict:
-        """Run a shell command, return {exit_code, stdout, stderr}."""
+    async def _run_argv(argv: list[str], timeout: float = 15.0) -> dict:
+        """Run a subprocess via argv list (no shell), return {exit_code, stdout, stderr}."""
         import asyncio as _asyncio
         try:
-            proc = await _asyncio.create_subprocess_shell(
-                cmd,
+            proc = await _asyncio.create_subprocess_exec(
+                *argv,
                 stdout=_asyncio.subprocess.PIPE,
                 stderr=_asyncio.subprocess.PIPE,
             )
@@ -610,6 +609,7 @@ def setup_codex_routes(
                 stdout_b, stderr_b = await _asyncio.wait_for(proc.communicate(), timeout=timeout)
             except _asyncio.TimeoutError:
                 proc.kill()
+                await proc.communicate()
                 return {"exit_code": -1, "stdout": "", "stderr": "timed out"}
             return {
                 "exit_code": proc.returncode,
@@ -617,7 +617,8 @@ def setup_codex_routes(
                 "stderr": stderr_b.decode(errors="replace"),
             }
         except Exception as exc:
-            return {"exit_code": -1, "stdout": "", "stderr": str(exc)}
+            logger.warning("Subprocess execution failed: %s", exc)
+            return {"exit_code": -1, "stdout": "", "stderr": "Subprocess execution failed"}
 
     def _read_cookbook_state() -> dict:
         from pathlib import Path as _Path
@@ -682,23 +683,48 @@ def setup_codex_routes(
         task = next((t for t in tasks if t.get("sessionId") == session_id), None)
         if task is None:
             raise HTTPException(404, "task not found")
-        host, port_flag = _ssh_prefix_for_task(task)
+        host, ssh_port = _ssh_target_for_task(task)
         # Prefer the persisted log file over the tmux pane. The pane gets
         # overwritten by the post-crash neofetch banner + bash prompt the
         # moment vllm exits; the log file is the raw stdout/stderr and
         # survives unchanged. Falls back to pane for older tasks predating
         # the tee-to-log runner change.
         log_path = f"/tmp/odysseus-tmux/{session_id}.log"
-        inner = (
-            f"if [ -s {log_path} ]; then tail -n {tail} {log_path}; "
-            f"else tmux capture-pane -t {session_id} -p -S -{tail}; fi"
-        )
         if host:
-            import shlex
-            cmd = f"ssh {port_flag}{host} {shlex.quote(inner)}"
+            from routes.cookbook_helpers import run_ssh_command_async
+            inner = (
+                f"if [ -s {log_path} ]; then tail -n {tail} {log_path}; "
+                f"else tmux capture-pane -t {session_id} -p -S -{tail}; fi"
+            )
+            try:
+                rc, stdout_b, stderr_b = await run_ssh_command_async(
+                    host, ssh_port, inner, timeout=15.0
+                )
+                result = {
+                    "exit_code": rc,
+                    "stdout": stdout_b.decode(errors="replace"),
+                    "stderr": stderr_b.decode(errors="replace"),
+                }
+            except Exception as exc:
+                logger.warning("Remote cookbook output fetch failed: %s", exc)
+                result = {"exit_code": -1, "stdout": "", "stderr": "Failed to fetch output"}
         else:
-            cmd = inner
-        result = await _run_shell(cmd, timeout=15)
+            from src.path_confinement import confine
+            local_output = None
+            try:
+                confined_log = Path(confine("/tmp/odysseus-tmux", f"{session_id}.log", allow_root=False))
+                if confined_log.is_file() and confined_log.stat().st_size > 0:
+                    lines = confined_log.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+                    local_output = "".join(lines[-tail:])
+            except (ValueError, OSError):
+                local_output = None
+            if local_output is not None:
+                result = {"exit_code": 0, "stdout": local_output, "stderr": ""}
+            else:
+                result = await _run_argv(
+                    ["tmux", "capture-pane", "-t", session_id, "-p", "-S", f"-{tail}"],
+                    timeout=15.0,
+                )
         return {
             "session_id": session_id,
             "host": host or "local",
@@ -755,12 +781,23 @@ def setup_codex_routes(
         state = _read_cookbook_state()
         tasks = state.get("tasks") or []
         task = next((t for t in tasks if t.get("sessionId") == session_id), None)
-        host, port_flag = _ssh_prefix_for_task(task or {})
+        host, ssh_port = _ssh_target_for_task(task or {})
         if host:
-            cmd = f"ssh {port_flag}{host} \"tmux kill-session -t {session_id}\""
+            from routes.cookbook_helpers import run_ssh_command_async
+            try:
+                rc, stdout_b, stderr_b = await run_ssh_command_async(
+                    host, ssh_port, f"tmux kill-session -t {session_id}", timeout=10.0
+                )
+                result = {
+                    "exit_code": rc,
+                    "stdout": stdout_b.decode(errors="replace"),
+                    "stderr": stderr_b.decode(errors="replace"),
+                }
+            except Exception as exc:
+                logger.warning("Remote cookbook stop failed: %s", exc)
+                result = {"exit_code": -1, "stdout": "", "stderr": "Failed to stop session"}
         else:
-            cmd = f"tmux kill-session -t {session_id}"
-        result = await _run_shell(cmd, timeout=10)
+            result = await _run_argv(["tmux", "kill-session", "-t", session_id], timeout=10.0)
         return {"session_id": session_id, "exit_code": result.get("exit_code"), "host": host or "local"}
 
     @router.get("/cookbook/cached")
@@ -914,12 +951,18 @@ def setup_codex_routes(
         if not model:
             raise HTTPException(400, "model required")
         # Verify the tmux session exists on the target host before adopting.
-        import shlex
         if host:
-            check = f"ssh {shlex.quote(host)} 'tmux has-session -t {shlex.quote(sess)}'"
+            from routes.cookbook_helpers import run_ssh_command_async
+            try:
+                rc, _, _ = await run_ssh_command_async(
+                    host, None, f"tmux has-session -t {sess}", timeout=8.0
+                )
+                chk = {"exit_code": rc}
+            except Exception as exc:
+                logger.warning("Remote cookbook adopt check failed: %s", exc)
+                chk = {"exit_code": -1}
         else:
-            check = f"tmux has-session -t {shlex.quote(sess)}"
-        chk = await _run_shell(check, timeout=8)
+            chk = await _run_argv(["tmux", "has-session", "-t", sess], timeout=8.0)
         if chk.get("exit_code") not in (0, None):
             raise HTTPException(404, f"tmux session {sess!r} not found on {host or 'local'}")
         # Write into cookbook_state.json.

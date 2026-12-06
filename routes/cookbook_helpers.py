@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from routes._validators import validate_remote_host, validate_ssh_port
 from routes.cookbook_output import HF_PARTIAL_BLOB_HELPER
-from core.platform_compat import _ssh_exec_argv
+from core.platform_compat import _scp_exec_argv, _ssh_exec_argv
 
 logger = logging.getLogger(__name__)
 
@@ -1662,6 +1662,82 @@ async def run_ssh_command_async(
         stdout, stderr = await asyncio.wait_for(
             proc.communicate(input=stdin_data), timeout=timeout
         )
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.communicate()
+        raise
+    return proc.returncode or 0, stdout, stderr
+
+
+async def run_scp_async(
+    local_path: str | Path,
+    remote: str,
+    remote_path: str,
+    ssh_port: str | None = None,
+    *,
+    timeout: float = 60.0,
+    connect_timeout: int | None = None,
+    strict_host_key_checking: bool | None = None,
+) -> tuple[int, bytes, bytes]:
+    """Copy a local file to a remote host via scp using an argv list (no shell)."""
+    import asyncio
+    proc = await asyncio.create_subprocess_exec(
+        *_scp_exec_argv(
+            local_path,
+            remote,
+            remote_path,
+            ssh_port,
+            connect_timeout=connect_timeout,
+            strict_host_key_checking=strict_host_key_checking,
+        ),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.communicate()
+        raise
+    return proc.returncode or 0, stdout, stderr
+
+
+async def run_local_tmux_launch_async(
+    session_id: str,
+    script_path: str | Path,
+    *,
+    timeout: float = 30.0,
+) -> tuple[int, bytes, bytes]:
+    """Create a detached local tmux session running *script_path* without a shell."""
+    import asyncio
+    if not _SESSION_ID_RE.fullmatch(str(session_id or "")):
+        raise ValueError("Invalid tmux session id")
+    # Best-effort history-limit bump, matching the previous shell snippet.
+    try:
+        opt_proc = await asyncio.create_subprocess_exec(
+            "tmux",
+            "set-option",
+            "-g",
+            "history-limit",
+            "100000",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(opt_proc.wait(), timeout=5.0)
+    except Exception:
+        pass
+    proc = await asyncio.create_subprocess_exec(
+        "tmux",
+        "new-session",
+        "-d",
+        "-s",
+        session_id,
+        str(script_path),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
         proc.kill()
         await proc.communicate()

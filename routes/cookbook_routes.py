@@ -58,7 +58,7 @@ from routes.cookbook_helpers import (
     load_stored_hf_token,
     _append_vllm_linux_preflight_lines, _ollama_bind_from_cmd, _pip_install_fallback_chain,
     _pip_install_no_cache, _user_shell_path_bootstrap, _venv_safe_local_pip_install_cmd,
-    _diagnose_serve_output, run_ssh_command_async,
+    _diagnose_serve_output, run_ssh_command_async, run_scp_async, run_local_tmux_launch_async,
     _ollama_bind_from_cmd, _pip_install_fallback_chain, _pip_install_no_cache,
     _append_pip_install_runner_lines, _pip_install_command_without_break_system_packages,
     _normalize_llama_cpp_python_cache_types,
@@ -1095,20 +1095,17 @@ def setup_cookbook_routes() -> APIRouter:
             runner_path.write_text("\r\n".join(ps_lines) + "\r\n", encoding="utf-8")
 
             # scp the .ps1 script, then launch it as a detached process with log + pid files
-            _port = req.ssh_port
-            _Pf = f"-P {_port} " if _port and _port != "22" else ""
-            _pf = f"-p {_port} " if _port and _port != "22" else ""
-            # Start-Process creates a fully detached process that survives SSH disconnect
             launch_ps = (
-                "$sd = \\\"$env:TEMP\\odysseus-sessions\\\"; "
+                '$sd = "$env:TEMP\\odysseus-sessions"; '
                 f"Start-Process powershell -ArgumentList '-ExecutionPolicy','Bypass','-File','$HOME\\{remote_runner}' "
-                f"-RedirectStandardOutput \\\"$sd\\{session_id}.log\\\" "
-                f"-RedirectStandardError \\\"$sd\\{session_id}.err.log\\\" "
-                f"-NoNewWindow -PassThru | ForEach-Object {{ $_.Id | Out-File \\\"$sd\\{session_id}.pid\\\" }}"
+                f'-RedirectStandardOutput "$sd\\{session_id}.log" '
+                f'-RedirectStandardError "$sd\\{session_id}.err.log" '
+                f'-NoNewWindow -PassThru | ForEach-Object {{ $_.Id | Out-File "$sd\\{session_id}.pid" }}'
             )
-            setup_cmd = (
-                f"scp -O {_Pf}-q '{runner_path}' {remote}:{remote_runner} && "
-                f'ssh {_pf}{remote} "powershell -Command \\"{launch_ps}\\""'
+            launch_spec = (
+                "remote",
+                [(runner_path, remote_runner)],
+                f'powershell -Command "{launch_ps.replace(chr(34), chr(92) + chr(34))}"',
             )
 
         elif remote:
@@ -1203,12 +1200,10 @@ def setup_cookbook_routes() -> APIRouter:
             safe_chmod(runner_path, 0o755)
 
             # scp the runner script, then create tmux session on the remote
-            _port = req.ssh_port
-            _pf = f"-P {_port} " if _port and _port != "22" else ""
-            _spf = f"-p {_port} " if _port and _port != "22" else ""
-            setup_cmd = (
-                f"scp -O {_pf}-q '{runner_path}' {remote}:{remote_runner} && "
-                f"ssh {_spf}{remote} {shlex.quote(_remote_tmux_launch_command(session_id, remote_runner))}"
+            launch_spec = (
+                "remote",
+                [(runner_path, remote_runner)],
+                _remote_tmux_launch_command(session_id, remote_runner),
             )
         else:
             # Local: run hf download in the background (tmux on POSIX, a detached
@@ -1240,29 +1235,35 @@ def setup_cookbook_routes() -> APIRouter:
                 lines.append('exec "${SHELL:-/bin/bash}"')
                 wrapper_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
                 wrapper_script.chmod(0o755)
-            setup_cmd = None if IS_WINDOWS else f"tmux set-option -g history-limit 100000 2>/dev/null; tmux new-session -d -s {session_id} {shlex.quote(str(wrapper_script))}"
+            launch_spec = None if IS_WINDOWS else ("local_tmux", wrapper_script)
 
         logger.info(f"Model download: {req.repo_id} (backend={'ollama' if is_ollama_download else 'hf'}, include={req.include}, session={session_id}, remote={remote})")
-        logger.info(f"Download setup_cmd: {setup_cmd}")
 
-        if setup_cmd is None:
-            # LOCAL Windows: launch the bash wrapper detached; no tmux setup_cmd.
+        if launch_spec is None:
+            # LOCAL Windows: launch the bash wrapper detached; no tmux launch.
             try:
                 _launch_local_detached(session_id, lines)
             except Exception as e:
                 logger.error(f"Local detached download launch failed: {e}")
-                return {"ok": False, "error": str(e), "session_id": session_id}
+                return {"ok": False, "error": "Failed to launch local download process", "session_id": session_id}
+        elif launch_spec[0] == "remote":
+            _, scp_pairs, remote_launch_cmd = launch_spec
+            for local_file, remote_dest in scp_pairs:
+                rc, _, stderr_b = await run_scp_async(local_file, remote, remote_dest, req.ssh_port, timeout=60)
+                if rc != 0:
+                    stderr = stderr_b.decode(errors="replace")
+                    logger.error(f"Download scp failed (rc={rc}): {stderr}")
+                    return {"ok": False, "error": stderr, "session_id": session_id}
+            rc, _, stderr_b = await run_ssh_command_async(remote, req.ssh_port, remote_launch_cmd, timeout=60)
+            if rc != 0:
+                stderr = stderr_b.decode(errors="replace")
+                logger.error(f"Download failed (rc={rc}): {stderr}")
+                return {"ok": False, "error": stderr, "session_id": session_id}
         else:
-            proc = await asyncio.create_subprocess_shell(
-                setup_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await proc.wait()
-
-            if proc.returncode != 0:
-                stderr = (await proc.stderr.read()).decode(errors="replace")
-                logger.error(f"Download failed (rc={proc.returncode}): {stderr}")
+            rc, _, stderr_b = await run_local_tmux_launch_async(session_id, launch_spec[1], timeout=30)
+            if rc != 0:
+                stderr = stderr_b.decode(errors="replace")
+                logger.error(f"Download failed (rc={rc}): {stderr}")
                 return {"ok": False, "error": stderr, "session_id": session_id}
 
         # Log to assistant
@@ -1761,19 +1762,17 @@ def setup_cookbook_routes() -> APIRouter:
             runner_path = TMUX_LOG_DIR / f"{session_id}_run.ps1"
             runner_path.write_text("\r\n".join(ps_lines) + "\r\n", encoding="utf-8")
 
-            _port = req.ssh_port
-            _Pf = f"-P {_port} " if _port and _port != "22" else ""
-            _pf = f"-p {_port} " if _port and _port != "22" else ""
             launch_ps = (
-                "$sd = \\\"$env:TEMP\\odysseus-sessions\\\"; "
+                '$sd = "$env:TEMP\\odysseus-sessions"; '
                 f"Start-Process powershell -ArgumentList '-ExecutionPolicy','Bypass','-File','$HOME\\{remote_runner}' "
-                f"-RedirectStandardOutput \\\"$sd\\{session_id}.log\\\" "
-                f"-RedirectStandardError \\\"$sd\\{session_id}.err.log\\\" "
-                f"-NoNewWindow -PassThru | ForEach-Object {{ $_.Id | Out-File \\\"$sd\\{session_id}.pid\\\" }}"
+                f'-RedirectStandardOutput "$sd\\{session_id}.log" '
+                f'-RedirectStandardError "$sd\\{session_id}.err.log" '
+                f'-NoNewWindow -PassThru | ForEach-Object {{ $_.Id | Out-File "$sd\\{session_id}.pid" }}'
             )
-            setup_cmd = (
-                f"scp -O {_Pf}-q '{runner_path}' {remote}:{remote_runner} && "
-                f'ssh {_pf}{remote} "powershell -Command \\"{launch_ps}\\""'
+            serve_launch_spec = (
+                "remote",
+                [(runner_path, remote_runner)],
+                f'powershell -Command "{launch_ps.replace(chr(34), chr(92) + chr(34))}"',
             )
         else:
             # ── Linux/Termux: bash + tmux (existing flow) ──
@@ -2337,50 +2336,53 @@ def setup_cookbook_routes() -> APIRouter:
 
             if local_windows:
                 # LOCAL Windows: launch the bash runner detached (tmux replacement).
-                setup_cmd = None
+                serve_launch_spec = None
             elif remote:
                 remote_runner = f".{session_id}_run.sh"
                 # If command references scripts/, scp those too
-                scp_extras = ""
-                _port = req.ssh_port
-                _Pf = f"-P {_port} " if _port and _port != "22" else ""
-                _pf = f"-p {_port} " if _port and _port != "22" else ""
+                scp_pairs: list[tuple[Path, str]] = []
                 if "scripts/diffusion_server.py" in req.cmd:
                     from core.constants import BASE_DIR
                     diff_script = Path(BASE_DIR) / "scripts" / "diffusion_server.py"
                     if diff_script.exists():
-                        scp_extras = f"scp -O {_Pf}-q '{diff_script}' {remote}:.diffusion_server.py && "
+                        scp_pairs.append((diff_script, ".diffusion_server.py"))
                         runner_path.write_text(
                             runner_path.read_text(encoding="utf-8").replace(
                                 "scripts/diffusion_server.py", ".diffusion_server.py"
                             ),
                             encoding="utf-8",
                         )
-                setup_cmd = (
-                    f"{scp_extras}"
-                    f"scp -O {_Pf}-q '{runner_path}' {remote}:{remote_runner} && "
-                    f"ssh {_pf}{remote} {shlex.quote(_remote_tmux_launch_command(session_id, remote_runner))}"
+                scp_pairs.append((runner_path, remote_runner))
+                serve_launch_spec = (
+                    "remote",
+                    scp_pairs,
+                    _remote_tmux_launch_command(session_id, remote_runner),
                 )
             else:
-                setup_cmd = f"tmux set-option -g history-limit 100000 2>/dev/null; tmux new-session -d -s {session_id} {shlex.quote(str(runner_path))}"
+                serve_launch_spec = ("local_tmux", runner_path)
 
-        if setup_cmd is None:
-            # LOCAL Windows: launch the bash runner detached; no tmux setup_cmd.
+        if serve_launch_spec is None:
+            # LOCAL Windows: launch the bash runner detached; no tmux launch.
             try:
                 _launch_local_detached(session_id, runner_lines)
             except Exception as e:
                 logger.error(f"Local detached serve launch failed: {e}")
-                return {"ok": False, "error": str(e), "session_id": session_id}
+                return {"ok": False, "error": "Failed to launch local serve process", "session_id": session_id}
+        elif serve_launch_spec[0] == "remote":
+            _, scp_pairs, remote_launch_cmd = serve_launch_spec
+            for local_file, remote_dest in scp_pairs:
+                rc, _, stderr_b = await run_scp_async(local_file, remote, remote_dest, req.ssh_port, timeout=60)
+                if rc != 0:
+                    stderr = stderr_b.decode(errors="replace")
+                    return {"ok": False, "error": stderr, "session_id": session_id}
+            rc, _, stderr_b = await run_ssh_command_async(remote, req.ssh_port, remote_launch_cmd, timeout=60)
+            if rc != 0:
+                stderr = stderr_b.decode(errors="replace")
+                return {"ok": False, "error": stderr, "session_id": session_id}
         else:
-            proc = await asyncio.create_subprocess_shell(
-                setup_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await proc.wait()
-
-            if proc.returncode != 0:
-                stderr = (await proc.stderr.read()).decode(errors="replace")
+            rc, _, stderr_b = await run_local_tmux_launch_async(session_id, serve_launch_spec[1], timeout=30)
+            if rc != 0:
+                stderr = stderr_b.decode(errors="replace")
                 return {"ok": False, "error": stderr, "session_id": session_id}
 
         # Auto-register a model endpoint so the served model shows up in the model
@@ -2452,29 +2454,23 @@ def setup_cookbook_routes() -> APIRouter:
         host = validate_remote_host(req.host)
         if not host:
             raise HTTPException(400, "host is required")
-        port = req.ssh_port
-        port = validate_ssh_port(port)
-        pf = f"-p {port} " if port and port != "22" else ""
+        port = validate_ssh_port(req.ssh_port)
 
-        # Detect platform: Windows first (echo %OS% → Windows_NT), then Termux, then Linux
-        detect_cmd = f'ssh {pf}{host} "echo %OS%"'
+        # Detect platform: Windows first (echo %OS% -> Windows_NT), then Termux, then Linux
         platform = "linux"
         try:
-            proc = await asyncio.create_subprocess_shell(
-                detect_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
-            out = stdout.decode().strip()
+            _, stdout, _ = await run_ssh_command_async(host, port, "echo %OS%", timeout=10)
+            out = stdout.decode(errors="replace").strip()
             if "Windows_NT" in out:
                 platform = "windows"
             else:
-                # Check for Termux
-                detect_cmd2 = f"ssh {pf}{host} 'test -d /data/data/com.termux && echo termux || echo linux'"
-                proc2 = await asyncio.create_subprocess_shell(
-                    detect_cmd2, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+                _, stdout2, _ = await run_ssh_command_async(
+                    host,
+                    port,
+                    "test -d /data/data/com.termux && echo termux || echo linux",
+                    timeout=10,
                 )
-                stdout2, _ = await asyncio.wait_for(proc2.communicate(), timeout=10)
-                platform = stdout2.decode().strip()
+                platform = stdout2.decode(errors="replace").strip() or "linux"
         except Exception:
             platform = "linux"
 
@@ -2484,12 +2480,11 @@ def setup_cookbook_routes() -> APIRouter:
             setup_script = (
                 'powershell -Command "'
                 "New-Item -ItemType Directory -Force -Path $env:TEMP\\odysseus-sessions | Out-Null; "
-                "try { python --version } catch { Write-Host 'ERROR: Python not found — install from python.org'; exit 1 }; "
+                "try { python --version } catch { Write-Host 'ERROR: Python not found - install from python.org'; exit 1 }; "
                 "python -m pip install -q huggingface-hub 2>$null; "
-                "python -c \\\"from huggingface_hub import snapshot_download; print('OK')\\\""
+                'python -c \\"from huggingface_hub import snapshot_download; print(\'OK\')\\"'
                 '"'
             )
-            cmd = f'ssh {pf}{host} {setup_script}'
         elif platform == "termux":
             setup_script = (
                 "pkg install -y python tmux 2>/dev/null; "
@@ -2497,13 +2492,12 @@ def setup_cookbook_routes() -> APIRouter:
                 "pip install -q filelock fsspec packaging pyyaml tqdm typer httpx requests 2>/dev/null; "
                 "python3 -c 'from huggingface_hub import snapshot_download; print(\"OK\")'"
             )
-            cmd = f"ssh {pf}{host} '{setup_script}'"
         else:
             # Linux: auto-install tmux (via whichever package manager is available)
             # and huggingface_hub + hf_transfer (falling back to --user/--break-system-packages
             # on PEP-668 locked distros like Arch / newer Debian).
             setup_script = (
-                # Install tmux if missing — try common package managers; skip if no sudo
+                # Install tmux if missing - try common package managers; skip if no sudo
                 "if ! command -v tmux >/dev/null 2>&1; then "
                 "  if command -v apt-get >/dev/null 2>&1; then sudo -n apt-get install -y tmux 2>/dev/null; "
                 "  elif command -v pacman >/dev/null 2>&1; then sudo -n pacman -S --noconfirm tmux 2>/dev/null; "
@@ -2519,73 +2513,87 @@ def setup_cookbook_routes() -> APIRouter:
                 "pip3 install --user --break-system-packages -q huggingface_hub hf_transfer 2>/dev/null; "
                 "python3 -c 'from huggingface_hub import snapshot_download; print(\"OK\")'"
             )
-            cmd = f"ssh {pf}{host} '{setup_script}'"
 
         try:
-            proc = await asyncio.create_subprocess_shell(
-                cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
-            output = stdout.decode() + stderr.decode()
+            _, stdout, stderr = await run_ssh_command_async(host, port, setup_script, timeout=120)
+            output = stdout.decode(errors="replace") + stderr.decode(errors="replace")
             ok = "OK" in output
             return {"ok": ok, "output": output.strip(), "platform": platform}
         except asyncio.TimeoutError:
             return {"ok": False, "error": "Setup timed out (120s)", "platform": platform}
         except Exception as e:
-            return {"ok": False, "error": str(e), "platform": platform}
+            logger.error("Remote server setup failed for %s: %s", host, e)
+            return {"ok": False, "error": "Remote server setup failed", "platform": platform}
 
-    # ── GPU availability probe ──
+    # -- GPU availability probe --
 
     async def _run_nvidia_smi(query: str, host: str | None, ssh_port: str | None, timeout: int = 8):
         """Run nvidia-smi locally or over SSH. Returns (stdout, error_or_None)."""
-        if host:
-            pf = f"-p {ssh_port} " if ssh_port and ssh_port != "22" else ""
-            cmd = f"ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=no {pf}{host} '{query}'"
-            proc = await asyncio.create_subprocess_shell(
-                cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-        else:
-            proc = await asyncio.create_subprocess_exec(
-                *shlex.split(query),
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            if host:
+                rc, stdout, stderr = await run_ssh_command_async(
+                    host,
+                    ssh_port,
+                    query,
+                    timeout=timeout,
+                    connect_timeout=5,
+                    strict_host_key_checking=False,
+                )
+            else:
+                proc = await asyncio.create_subprocess_exec(
+                    *shlex.split(query),
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                try:
+                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.communicate()
+                    raise
+                rc = proc.returncode or 0
         except asyncio.TimeoutError:
-            proc.kill()
             return None, "nvidia-smi timed out"
-        if proc.returncode != 0:
+        if rc != 0:
             err = (stderr.decode("utf-8", errors="replace") or "").strip()[:200]
             return None, err or "nvidia-smi failed"
         return stdout.decode("utf-8", errors="replace"), None
 
     async def _run_gpu_shell(cmd_text: str, host: str | None, ssh_port: str | None, timeout: int = 8):
         """Run a small GPU probe shell command locally or over SSH."""
-        if host:
-            pf = f"-p {ssh_port} " if ssh_port and ssh_port != "22" else ""
-            quoted_cmd = shlex.quote(cmd_text)
-            remote_cmd = (
-                f"if command -v sh >/dev/null 2>&1; then sh -lc {quoted_cmd}; "
-                f"elif command -v bash >/dev/null 2>&1; then bash -lc {quoted_cmd}; "
-                f"elif command -v zsh >/dev/null 2>&1; then zsh -lc {quoted_cmd}; "
-                "else echo 'No POSIX shell found for GPU probe' >&2; exit 127; fi"
-            )
-            cmd = f"ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=no {pf}{host} {shlex.quote(remote_cmd)}"
-            proc = await asyncio.create_subprocess_shell(
-                cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-        else:
-            proc = await asyncio.create_subprocess_shell(
-                cmd_text, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            if host:
+                quoted_cmd = shlex.quote(cmd_text)
+                remote_cmd = (
+                    f"if command -v sh >/dev/null 2>&1; then sh -lc {quoted_cmd}; "
+                    f"elif command -v bash >/dev/null 2>&1; then bash -lc {quoted_cmd}; "
+                    f"elif command -v zsh >/dev/null 2>&1; then zsh -lc {quoted_cmd}; "
+                    "else echo 'No POSIX shell found for GPU probe' >&2; exit 127; fi"
+                )
+                rc, stdout, stderr = await run_ssh_command_async(
+                    host,
+                    ssh_port,
+                    remote_cmd,
+                    timeout=timeout,
+                    connect_timeout=5,
+                    strict_host_key_checking=False,
+                )
+            else:
+                proc = await asyncio.create_subprocess_exec(
+                    "/bin/sh", "-c", cmd_text,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                try:
+                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.communicate()
+                    raise
+                rc = proc.returncode or 0
         except asyncio.TimeoutError:
-            proc.kill()
             return None, "GPU probe timed out"
-        if proc.returncode != 0:
+        if rc != 0:
             err = (stderr.decode("utf-8", errors="replace") or "").strip()[:200]
-            return None, err or f"GPU probe failed ({proc.returncode})"
+            return None, err or f"GPU probe failed ({rc})"
         return stdout.decode("utf-8", errors="replace"), None
 
     async def _gpu_read_file(path: str, host: str | None, ssh_port: str | None) -> str | None:
@@ -2943,16 +2951,19 @@ def setup_cookbook_routes() -> APIRouter:
         kill_cmd = f"kill -{sig} {req.pid}"
         try:
             if host:
-                pf = f"-p {req.ssh_port} " if req.ssh_port and req.ssh_port != "22" else ""
-                cmd = f"ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=no {pf}{host} '{kill_cmd}'"
-                proc = await asyncio.create_subprocess_shell(
-                    cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+                rc, _, stderr = await run_ssh_command_async(
+                    host,
+                    req.ssh_port,
+                    kill_cmd,
+                    timeout=5,
+                    connect_timeout=5,
+                    strict_host_key_checking=False,
                 )
             elif IS_WINDOWS:
                 # No `kill` binary / POSIX signals on Windows. taskkill /F /T tears
                 # down the PID and its children. There's no graceful-vs-force
                 # distinction, so TERM/KILL/INT all map to the same forced kill.
-                # NB: never use os.kill(pid, 0) to probe here — on Windows that
+                # NB: never use os.kill(pid, 0) to probe here - on Windows that
                 # routes to TerminateProcess and would kill the process.
                 if not pid_alive(req.pid):
                     return {"ok": False, "error": f"PID {req.pid} is not running"}
@@ -2963,15 +2974,17 @@ def setup_cookbook_routes() -> APIRouter:
                     "kill", f"-{sig}", str(req.pid),
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5)
-            if proc.returncode != 0:
+                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=5)
+                rc = proc.returncode or 0
+            if rc != 0:
                 err = (stderr.decode("utf-8", errors="replace") or "").strip()[:200]
-                return {"ok": False, "error": err or f"kill returned {proc.returncode}"}
+                return {"ok": False, "error": err or f"kill returned {rc}"}
             return {"ok": True, "pid": req.pid, "signal": sig}
         except asyncio.TimeoutError:
             return {"ok": False, "error": "kill command timed out"}
         except Exception as e:
-            return {"ok": False, "error": str(e)[:200]}
+            logger.error("kill_process failed for pid %s: %s", req.pid, e)
+            return {"ok": False, "error": "Failed to signal process"}
 
     # ── Cookbook state persistence (cross-device sync) ──
 

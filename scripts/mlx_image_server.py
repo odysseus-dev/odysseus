@@ -327,6 +327,8 @@ def list_models():
 
 @app.post("/v1/images/generations")
 def generate(req: ImageRequest):
+    if "\x00" in (req.prompt or ""):
+        raise HTTPException(400, "Prompt must not contain NUL bytes")
     # The served model is the one this process was launched with. `req.model`
     # is accepted for OpenAI wire compatibility and ignored, matching
     # scripts/diffusion_server.py: honouring it would let a caller point the

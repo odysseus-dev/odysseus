@@ -1,0 +1,143 @@
+"""Behavioral regression tests for subprocess and SSH/SCP argv boundaries."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from starlette.requests import Request
+
+from core.platform_compat import _scp_exec_argv, _ssh_exec_argv
+from routes import codex_routes, cookbook_helpers, cookbook_routes
+
+
+@pytest.mark.parametrize(
+    "bad_remote",
+    [
+        "",
+        "   ",
+        "-oProxyCommand=id",
+        "user@-oProxyCommand=id",
+        "user@host extra",
+        "user@host\nid",
+        "user@host\x00evil",
+    ],
+)
+def test_ssh_and_scp_argv_reject_invalid_remote(bad_remote):
+    with pytest.raises(ValueError):
+        _ssh_exec_argv(bad_remote, None, remote_cmd="true")
+    with pytest.raises(ValueError):
+        _scp_exec_argv("/tmp/a.sh", bad_remote, ".a.sh")
+
+
+@pytest.mark.parametrize("bad_port", ["0", "65536", "-1", "22;id", "abc", "22 -oProxyCommand=sh"])
+def test_ssh_and_scp_argv_reject_invalid_port(bad_port):
+    with pytest.raises(ValueError):
+        _ssh_exec_argv("alice@gpu-box", bad_port, remote_cmd="true")
+    with pytest.raises(ValueError):
+        _scp_exec_argv("/tmp/a.sh", "alice@gpu-box", ".a.sh", bad_port)
+
+
+def test_scp_exec_argv_builds_validated_argv():
+    assert _scp_exec_argv("/tmp/run.sh", "alice@gpu-box", ".run.sh", "2222") == [
+        "scp",
+        "-O",
+        "-P",
+        "2222",
+        "-q",
+        "/tmp/run.sh",
+        "alice@gpu-box:.run.sh",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cookbook_server_setup_uses_exec_not_shell(monkeypatch):
+    seen_exec = []
+
+    async def fail_shell(*args, **kwargs):
+        raise AssertionError("create_subprocess_shell must not be used for SSH setup")
+
+    class _Proc:
+        returncode = 0
+
+        async def communicate(self, input=None):
+            return b"linux\nOK\n", b""
+
+    async def fake_exec(*argv, **kwargs):
+        seen_exec.append(list(argv))
+        return _Proc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", fail_shell)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(cookbook_routes, "require_admin", lambda req: None)
+
+    router = cookbook_routes.setup_cookbook_routes()
+    endpoint = next(
+        r.endpoint for r in router.routes
+        if r.path == "/api/cookbook/setup" and "POST" in r.methods
+    )
+    req_model = endpoint.__annotations__["req"]
+    res = await endpoint(
+        Request({"type": "http", "headers": []}),
+        req_model(host="alice@gpu-box", ssh_port="2222"),
+    )
+    assert res["ok"] is True
+    assert seen_exec
+    assert all(argv[0] == "ssh" and "-p" in argv and "2222" in argv for argv in seen_exec)
+
+
+@pytest.mark.asyncio
+async def test_codex_cookbook_stop_uses_exec_not_shell(monkeypatch, tmp_path):
+    seen_exec = []
+    state_file = tmp_path / "cookbook_state.json"
+    state_file.write_text('{"tasks": [{"sessionId": "serve-abc123", "remoteHost": ""}]}', encoding="utf-8")
+
+    async def fail_shell(*args, **kwargs):
+        raise AssertionError("create_subprocess_shell must not be used in codex cookbook routes")
+
+    class _Proc:
+        returncode = 0
+
+        async def communicate(self, input=None):
+            return b"", b""
+
+    async def fake_exec(*argv, **kwargs):
+        seen_exec.append(list(argv))
+        return _Proc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", fail_shell)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(codex_routes, "COOKBOOK_STATE_FILE", str(state_file))
+
+    router = codex_routes.setup_codex_routes()
+    endpoint = next(
+        r.endpoint for r in router.routes
+        if r.path == "/api/codex/cookbook/stop/{session_id}" and "POST" in r.methods
+    )
+    req = SimpleNamespace(
+        state=SimpleNamespace(
+            api_token=True,
+            api_token_owner="admin",
+            api_token_scopes=["cookbook:launch"],
+            current_user="admin",
+            local_model_authority=True,
+        ),
+        headers={},
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                auth_manager=SimpleNamespace(
+                    is_configured=True,
+                    is_admin=lambda u: u == "admin",
+                )
+            )
+        ),
+    )
+    res = await endpoint(req, "serve-abc123")
+    assert res["exit_code"] == 0
+    assert seen_exec == [["tmux", "kill-session", "-t", "serve-abc123"]]
+
+
+@pytest.mark.asyncio
+async def test_run_local_tmux_launch_rejects_invalid_session_id():
+    with pytest.raises(ValueError):
+        await cookbook_helpers.run_local_tmux_launch_async("bad;id", "/tmp/run.sh")
