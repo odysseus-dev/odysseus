@@ -91,6 +91,27 @@ def test_browser_image_includes_multilingual_font_support():
     assert "fontconfig" in dockerfile
 
 
+def test_dockerfile_defines_healthcheck_for_bridge_and_host_network_modes():
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+    assert "HEALTHCHECK " in dockerfile
+    assert "/api/health" in dockerfile
+    assert "ODYSSEUS_CONTAINER_NETWORK_MODE" in dockerfile
+    assert '--noproxy "*"' in dockerfile
+    assert "chmod 0755 /usr/local/bin/entrypoint.sh" in dockerfile
+    assert "chmod 0644 /etc/chromium/policies/managed/odysseus-emudhra.json" in dockerfile
+
+
+def test_docker_entrypoint_supports_direct_non_root_execution():
+    script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+
+    assert 'if [ "$(id -u)" -eq 0 ]; then' in script
+    assert 'groupmod -g "$PGID" odysseus' in script
+    assert 'usermod -u "$PUID" -g "$PGID" odysseus' in script
+    assert '"$PYTHON_BIN" /app/setup.py || true' in script
+    assert 'exec "$@"' in script
+
+
 def test_host_docker_overlay_mounts_socket_and_adds_docker_group():
     overlay = yaml.safe_load(HOST_DOCKER_OVERLAY.read_text(encoding="utf-8"))
     service = overlay["services"]["odysseus"]

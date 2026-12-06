@@ -7,3 +7,6 @@ RUN /usr/local/searxng/.venv/bin/python /opt/odysseus-trust/validate_image.py
 
 FROM validation AS live-validation
 RUN /usr/local/searxng/.venv/bin/python /opt/odysseus-trust/validate_image.py --live
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD /usr/local/searxng/.venv/bin/python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4).read(1)"
+USER searxng

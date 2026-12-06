@@ -18,31 +18,41 @@ PYTHON_BIN="$(command -v python)"
 
 # Reuse an existing matching group/user if the host's UID/GID already
 # corresponds to one in /etc/passwd (e.g. when the image is rebuilt
-# and "odysseus" already exists at the same id). Otherwise create.
-if ! getent group "$PGID" >/dev/null 2>&1; then
-    groupadd -g "$PGID" odysseus
-fi
-if ! getent passwd "$PUID" >/dev/null 2>&1; then
-    useradd -u "$PUID" -g "$PGID" -M -s /bin/sh -d /app odysseus
-fi
-
-ODY_USER="$(getent passwd "$PUID" | cut -d: -f1)"
-[ -z "$ODY_USER" ] && ODY_USER=odysseus
-
-# Docker-socket group plumbing for the explicit host-Docker overlay. When
-# opted in, the socket is owned by root:<host docker gid>. Add the app user
-# to that group and later call gosu by username so supplementary groups are
-# retained.
-DOCKER_SOCK="${DOCKER_SOCK:-/var/run/docker.sock}"
-if [ "${ODYSSEUS_ENABLE_HOST_DOCKER:-}" = "true" ] && [ -S "$DOCKER_SOCK" ]; then
-    SOCK_GID="$(stat -c '%g' "$DOCKER_SOCK" 2>/dev/null || echo '')"
-    if [ -n "$SOCK_GID" ] && [ "$SOCK_GID" != "0" ]; then
-        if ! getent group "$SOCK_GID" >/dev/null 2>&1; then
-            groupadd -g "$SOCK_GID" docker_host || true
+# and "odysseus" already exists at the same id). Otherwise update or create.
+if [ "$(id -u)" -eq 0 ]; then
+    if ! getent group "$PGID" >/dev/null 2>&1; then
+        if getent group odysseus >/dev/null 2>&1; then
+            groupmod -g "$PGID" odysseus
+        else
+            groupadd -g "$PGID" odysseus
         fi
-        SOCK_GROUP="$(getent group "$SOCK_GID" | cut -d: -f1)"
-        if [ -n "$SOCK_GROUP" ]; then
-            usermod -aG "$SOCK_GROUP" "$ODY_USER" 2>/dev/null || true
+    fi
+    if ! getent passwd "$PUID" >/dev/null 2>&1; then
+        if getent passwd odysseus >/dev/null 2>&1; then
+            usermod -u "$PUID" -g "$PGID" odysseus
+        else
+            useradd -u "$PUID" -g "$PGID" -M -s /bin/sh -d /app odysseus
+        fi
+    fi
+
+    ODY_USER="$(getent passwd "$PUID" | cut -d: -f1)"
+    [ -z "$ODY_USER" ] && ODY_USER=odysseus
+
+    # Docker-socket group plumbing for the explicit host-Docker overlay. When
+    # opted in, the socket is owned by root:<host docker gid>. Add the app user
+    # to that group and later call gosu by username so supplementary groups are
+    # retained.
+    DOCKER_SOCK="${DOCKER_SOCK:-/var/run/docker.sock}"
+    if [ "${ODYSSEUS_ENABLE_HOST_DOCKER:-}" = "true" ] && [ -S "$DOCKER_SOCK" ]; then
+        SOCK_GID="$(stat -c '%g' "$DOCKER_SOCK" 2>/dev/null || echo '')"
+        if [ -n "$SOCK_GID" ] && [ "$SOCK_GID" != "0" ]; then
+            if ! getent group "$SOCK_GID" >/dev/null 2>&1; then
+                groupadd -g "$SOCK_GID" docker_host || true
+            fi
+            SOCK_GROUP="$(getent group "$SOCK_GID" | cut -d: -f1)"
+            if [ -n "$SOCK_GROUP" ]; then
+                usermod -aG "$SOCK_GROUP" "$ODY_USER" 2>/dev/null || true
+            fi
         fi
     fi
 fi
@@ -94,7 +104,8 @@ repair_bind_mount_ownership() {
 }
 
 # Repair image-owned writable paths without walking into bind-mounted host
-# trees, then repair the app-owned mount roots separately.
+# trees, then repair the app-owned mount roots separately (root init only).
+if [ "$(id -u)" -eq 0 ]; then
 repair_app_tree_ownership
 # Docker creates the parent of the HuggingFace bind mount as root before this
 # entrypoint runs. Repair only the parent directory itself so app-user caches
@@ -108,6 +119,7 @@ chown "$PUID:$PGID" /app/.cache/huggingface 2>/dev/null || true
 for dir in /app/data /app/logs /app/.ssh /app/.local; do
     repair_bind_mount_ownership "$dir"
 done
+fi
 
 # Cookbook installs vllm/etc. via `pip install --user`, which pulls
 # nvidia-cuda-* wheels into /app/.local but does not set CUDA_HOME or
@@ -145,11 +157,16 @@ export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 export PATH="/app/.local/bin:$PATH"
 
 # Run first-time setup as the app user so data/ files get the right ownership.
-# setup.py is idempotent — skips auth.json / .env if they already exist.
+# setup.py is idempotent (skips auth.json / .env if they already exist).
 # || true so a setup failure never prevents the container from starting.
-"$GOSU_BIN" "$ODY_USER" "$PYTHON_BIN" /app/setup.py || true
+if [ "$(id -u)" -eq 0 ]; then
+    "$GOSU_BIN" "$ODY_USER" "$PYTHON_BIN" /app/setup.py || true
 
-# Drop root and run the actual app. `gosu` is preferred over `su` /
-# `sudo` because it cleans up the process tree (no extra shell layer)
-# so signals (SIGTERM from `docker stop`) reach uvicorn directly.
-exec "$GOSU_BIN" "$ODY_USER" "$@"
+    # Drop root and run the actual app. `gosu` is preferred over `su` /
+    # `sudo` because it cleans up the process tree (no extra shell layer)
+    # so signals (SIGTERM from `docker stop`) reach uvicorn directly.
+    exec "$GOSU_BIN" "$ODY_USER" "$@"
+fi
+
+"$PYTHON_BIN" /app/setup.py || true
+exec "$@"

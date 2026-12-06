@@ -1,13 +1,20 @@
 # Both stages need the fixed native decoder, including curl in the builder and
 # distro Node in the runtime. A cached Python base may predate the Debian fix.
-FROM python:3.14.9-slim AS brotli-base
+FROM python:3.14.10-slim AS brotli-base
 COPY scripts/check_brotli.py /usr/local/bin/check-brotli.py
 COPY scripts/check_ca_trust.py /usr/local/bin/check-ca-trust.py
 # Check inherited trust before the first HTTPS package request, retaining Debian's
-# signed archive verification. Refresh only the explicit native dependency.
+# signed archive verification. Refresh explicit base security packages cleanly
+# without using apt-get upgrade (keeps hadolint DL3005 clean).
 RUN python /usr/local/bin/check-ca-trust.py --system \
     && sed -i 's|http://deb.debian.org/|https://deb.debian.org/|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends libbrotli1 \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        libbrotli1 \
+        apt \
+        libapt-pkg7.0 \
+        libzstd1 \
+        login.defs \
+        passwd \
     && python /usr/local/bin/check-brotli.py \
     && rm -rf /var/lib/apt/lists/*
 
@@ -106,8 +113,9 @@ RUN npm install -g agent-browser@0.35.0 --omit=dev --loglevel=error
 # /var/run/docker.sock mount). The Debian `docker.io` package ships
 # dockerd but not the client binary on slim, so grab the static client
 # tarball from download.docker.com instead.
-# 29.9.2 includes Go 1.26.10's eMudhra intermediate-key distrust.
-ARG DOCKER_CLI_VERSION=29.9.2
+# 29.10.1 is built with Go 1.27.4 (retains eMudhra intermediate-key distrust
+# and resolves CVE-2026-97054 from Go 1.26.10).
+ARG DOCKER_CLI_VERSION=29.10.1
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "$ARCH" in \
          amd64) DARCH=x86_64 ;; \
@@ -155,19 +163,31 @@ COPY . .
 COPY licenses/ ./licenses/
 COPY THIRD_PARTY_PROVENANCE.json ACKNOWLEDGMENTS.md ./
 
-# Create data directory (mount a volume here for persistence)
-RUN mkdir -p data logs services/cache/search
+# Create data directory (mount a volume here for persistence) and pre-create the
+# default non-root app user (1000:1000) so explicit `--user 1000:1000` runs work
+# out of the box alongside default root->gosu PUID/PGID ownership repair.
+RUN groupadd -g 1000 odysseus \
+    && useradd -u 1000 -g 1000 -M -s /bin/sh -d /app odysseus \
+    && mkdir -p data logs services/cache/search \
+    && chown -R 1000:1000 /app
 
 # Entrypoint that drops to PUID/PGID (default 1000:1000) and repairs
-# ownership on the bind-mounted /app/data and /app/logs. Without this,
-# the container runs as root and writes root-owned files into host
-# bind mounts — any later non-root run (or a host user trying to
-# update them) silently fails on EPERM, breaking skill extraction,
-# prefs persistence, mail attachments, etc.
+# ownership on the bind-mounted /app/data and /app/logs. Without starting as
+# root in the entrypoint, dynamic PUID/PGID mapping and host bind-mount
+# ownership repair fail on EPERM. Steady-state uvicorn always runs as non-root
+# PUID:PGID via gosu; deployments with pre-owned volumes may also start directly
+# with `--user 1000:1000`.
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+# Enforce explicit world-readable permissions regardless of host checkout umask
+# so non-root `--user` runs can read entrypoint.sh and non-root Chromium always
+# reads the managed eMudhra distrust policy.
+RUN chmod 0755 /usr/local/bin/entrypoint.sh \
+    && chmod 0644 /etc/chromium/policies/managed/odysseus-emudhra.json
 
 EXPOSE 7000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD sh -c 'if [ "${ODYSSEUS_CONTAINER_NETWORK_MODE:-}" = "host" ]; then port="${APP_PORT:-7011}"; host="${APP_BIND:-127.0.0.1}"; case "$host" in ""|0.0.0.0|::) host=127.0.0.1 ;; esac; else port=7000; host=127.0.0.1; fi; curl -fsS --max-time 4 --noproxy "*" "http://${host}:${port}/api/health" >/dev/null'
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "7000"]
