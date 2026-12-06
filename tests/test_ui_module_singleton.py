@@ -24,5 +24,5 @@ def test_app_bundle_cache_key_was_bumped_for_the_ui_fix():
     sw = (ROOT / "static/sw.js").read_text(encoding="utf-8")
     app = (ROOT / "static/app.js").read_text(encoding="utf-8")
     assert "import uiModule from './js/ui.js?v=20261121spacefix1';" in app
-    assert "/static/app.js?v=20261128lbcontrols1" in index
-    assert "/static/app.js?v=20261128lbcontrols1" in sw
+    assert "/static/app.js?v=20261205livededupe1" in index
+    assert "/static/app.js?v=20261205livededupe1" in sw

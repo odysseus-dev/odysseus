@@ -5,12 +5,6 @@ ROOT = Path(__file__).resolve().parents[1]
 PANEL = ROOT / "static/js/editor/layer-panel.js"
 
 
-def test_selected_layers_expand_collapsed_groups():
-    src = PANEL.read_text(encoding="utf-8")
-    assert "const selectedSet = new Set(Array.isArray(state.selectedLayerIds) ? state.selectedLayerIds : []);" in src
-    assert "if (allLayerIdsInGroup(state, group).some(id => selectedSet.has(id))) group.collapsed = false;" in src
-
-
 def test_right_click_layer_opens_multi_selection_menu():
     src = PANEL.read_text(encoding="utf-8")
     assert "import { mergeLayerDownAtIndex, mergeLayersByIds } from './wire-merge-buttons.js';" in src

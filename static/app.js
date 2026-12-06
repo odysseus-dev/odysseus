@@ -38,16 +38,16 @@ import tasksModule from './js/tasks.js?v=20261128tasksgallery15';
 import calendarModule from './js/calendar.js?v=20260914emailsource11';
 import notesModule from './js/notes.js?v=20261205opennotefix1';
 import adminModule from './js/admin.js?v=20261205quicksearchlabel1';
-import settingsModule from './js/settings.js?v=20261205researchglyph1';
+import settingsModule from './js/settings.js?v=20261205bubbleactions2';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import './js/modalManager.js';
-import './js/whatsapp.js?v=20261128lbcontrols1';
+import './js/whatsapp.js?v=20261205quicksearchlabel1';
 import './js/linkPreview.js?v=20261204preloadlinks1';
 import './js/chipScroll.js?v=20260903calendarchips1';
 import './js/mobileBulkSelect.js?v=20260910selecthold1';
 // Desktop window tiling — drag a modal near an edge/corner to snap.
 import './js/tileManager.js?v=20260910responsivebounds1';
-import themeModule from './js/theme.js?v=20260911organsrain1';
+import themeModule from './js/theme.js?v=20261119appicon1';
 // IMPORTANT: import cookbook.js with NO ?v= query — the same plain specifier
 // every other importer (cookbook-hwfit.js / cookbook-diagnosis.js) uses. A query
 // mismatch makes the browser load cookbook.js twice as separate modules (two

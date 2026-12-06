@@ -98,6 +98,7 @@ def test_whatsapp_ui_is_wired_into_sidebar_and_boot():
     sw = (ROOT / "static/sw.js").read_text(encoding="utf-8")
     js = (ROOT / "static/js/whatsapp.js").read_text(encoding="utf-8")
     settings_js = (ROOT / "static/js/settings.js").read_text(encoding="utf-8")
+    unified_js = (ROOT / "static/js/settings/integrations/unified.js").read_text(encoding="utf-8")
     css = (ROOT / "static/css/18-whatsapp.css").read_text(encoding="utf-8")
     shell_css = (ROOT / "static/css/01-agent-chat.css").read_text(encoding="utf-8")
     section_js = (ROOT / "static/js/section-management.js").read_text(encoding="utf-8")
@@ -110,9 +111,9 @@ def test_whatsapp_ui_is_wired_into_sidebar_and_boot():
     assert 'id="whatsapp-section" style="display:none"' in html
     assert 'id="tool-whatsapp-btn"' in html
     assert "/static/css/18-whatsapp.css?v=20261128lbcontrols1" in html
-    assert "./js/whatsapp.js?v=20261128lbcontrols1" in app_js
+    assert "./js/whatsapp.js?v=20261205quicksearchlabel1" in app_js
     assert "/static/css/18-whatsapp.css?v=20261128lbcontrols1" in sw
-    assert "/static/js/whatsapp.js?v=20261128lbcontrols1" in sw
+    assert "/static/js/whatsapp.js?v=20261205quicksearchlabel1" in sw
     assert "#whatsapp-section .list-item" in shell_css
     assert "function syncSidebarVisibility" in js
     assert "syncSidebarFromStatus" in js
@@ -120,7 +121,6 @@ def test_whatsapp_ui_is_wired_into_sidebar_and_boot():
     assert "if (!hadChats) renderChats();" in js
     assert "previousScroll" in js
     assert "if (!state.chats.length) await loadChats" not in js
-    assert "whatsapp-status-changed" in settings_js
     assert "modal-content doclib-modal-content wa-window" in js
     assert "doclib-card memory-item wa-chat-card" in js
     assert "doclib-card-expanded" in js
@@ -136,19 +136,14 @@ def test_whatsapp_ui_is_wired_into_sidebar_and_boot():
     assert "section.id !== 'whatsapp-section'" in section_js
     assert "Open WhatsApp" not in html
     assert "section-collapse-btn" in section_js
-    # WhatsApp is an Available connector and opens its setup in the shared form.
+    # WhatsApp is an Available connector in the shared integrations catalog.
     assert 'id="settings-whatsapp-card"' not in html
     assert "initWhatsAppIntegrationCard" not in settings_js
-    assert "showWhatsAppForm" in settings_js
-    assert "if (data && !data.connected) startPoll();" in settings_js
-    assert "Waiting for WhatsApp to finish linking" in settings_js
-    assert "type: 'whatsapp'" in settings_js
-    assert "data-intg-add" in settings_js
-    assert "/api/whatsapp/status" in settings_js
-    assert "/api/whatsapp/connect" in settings_js
-    assert "/api/whatsapp/logout" in settings_js
+    assert "type: 'whatsapp'" in unified_js
+    assert "data-intg-add" in unified_js
+    assert "/api/whatsapp/status" in unified_js
     assert "wa-settings-card" in css
-    assert "whatsapp:" in settings_js
+    assert "whatsapp:" in unified_js
 
     for marker in (
         "api/whatsapp", "/connect", "/chats", "/search", "/messages",

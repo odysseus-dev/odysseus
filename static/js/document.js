@@ -15,7 +15,7 @@ import uiModule from './ui.js?v=20261121spacefix1';
 
 import './sessions.js';
 
-import markdownModule from './markdown.js';
+import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
 
 import { openLibrary, closeLibrary, isLibraryOpen, initLibrary } from './documentLibrary.js?v=20260911librarybulkdelete1';
 

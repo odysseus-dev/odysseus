@@ -2593,7 +2593,7 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
     }},
     { id: 'compare', icon: COMPARE_ICON, html: true, title: 'Compare with another model', cls: 'msg-action-btn', handler(e) {
       e.stopPropagation();
-      import('./inlineCompare.js?v=20261119inlinecolor1').then(m => m.compareMessage(msgElement)).catch(err => console.error('[compare]', err));
+      import('./inlineCompare.js?v=20261119inlinepersist1').then(m => m.compareMessage(msgElement)).catch(err => console.error('[compare]', err));
     }},
     { id: 'edit', icon: '\u270E', title: 'Edit', cls: 'msg-action-btn', handler(e) {
       e.stopPropagation();

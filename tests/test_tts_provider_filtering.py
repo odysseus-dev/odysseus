@@ -153,11 +153,11 @@ def test_tts_assets_use_ttsclean_cache_bust():
     settings = (ROOT / "static/js/settings.js").read_text(encoding="utf-8")
     speech = (ROOT / "static/js/settings/speech.js").read_text(encoding="utf-8")
     sw = (ROOT / "static/sw.js").read_text(encoding="utf-8")
-    index = (ROOT / "static/index.html").read_text(encoding="utf-8")
+    app = (ROOT / "static/app.js").read_text(encoding="utf-8")
 
     assert "settings/speech.js?v=20261103ttsclean1" in settings
     assert "ttsVoices.js?v=20261103ttsclean1" in speech
-    assert "settings.js?v=20261203browsername1" in index
+    assert "settings.js?v=20261205bubbleactions2" in app
     assert "/static/js/settings/speech.js?v=20261103ttsclean1" in sw
     assert "/static/js/settings/ttsVoices.js?v=20261103ttsclean1" in sw
     assert "CACHE_NAME = 'odysseus-v" in sw

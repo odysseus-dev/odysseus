@@ -1,4 +1,4 @@
-import './tts-ai.js';
+import './tts-ai.js?v=20261105ttsscroll1';
 
 const manager = window.aiTTSManager;
 const toolbarButton = document.getElementById('btn-listen');

@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1419-pr40-editor-precache';
+const CACHE_NAME = 'odysseus-v1420-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -169,7 +169,7 @@ const PRECACHE = [
   '/static/js/theme.js?v=20261119appicon1',
   '/static/js/bgEffectClock.js',
   '/static/js/censor.js',
-  '/static/js/settings.js?v=20261205researchglyph1',
+  '/static/js/settings.js?v=20261205bubbleactions2',
   // Static import graph of settings.js. A module graph fails to load if any
   // member is absent, so offline Settings needs every module listed here, at
   // the exact URL the importing module requests.
@@ -226,18 +226,18 @@ const PRECACHE = [
   '/static/js/init.js?v=20260829chatstyle12',
   '/static/js/slashCommands.js?v=20261205livededupe1',
   '/static/js/research/jobs.js?v=20260910researcherrorpersist1',
-  '/static/js/emailInbox.js?v=20261205quicksearchlabel1',
-  '/static/js/emailLibrary/index.js?v=20261205quicksearchlabel1',
-  '/static/js/emailLibrary/aiReply.js',
-  '/static/js/emailLibrary/attachments.js',
-  '/static/js/emailLibrary/bodyRender.js',
-  '/static/js/emailLibrary/menus.js',
-  '/static/js/emailLibrary/reader.js',
-  '/static/js/emailLibrary/settingsPage.js',
-  '/static/js/emailLibrary/unsubscribe.js',
-  '/static/js/emailLibrary/utils.js',
-  '/static/js/emailLibrary/signatureFold.js',
-  '/static/js/emailLibrary/state.js',
+  '/static/js/emailInbox.js?v=20261205bubbleactions2',
+  '/static/js/emailLibrary/index.js?v=20261205bubbleactions2',
+  '/static/js/emailLibrary/aiReply.js?v=20261205bubbleactions2',
+  '/static/js/emailLibrary/attachments.js?v=20261205bubbleactions2',
+  '/static/js/emailLibrary/bodyRender.js?v=20261205bubbleactions2',
+  '/static/js/emailLibrary/menus.js?v=20261205bubbleactions2',
+  '/static/js/emailLibrary/reader.js?v=20261205bubbleactions2',
+  '/static/js/emailLibrary/settingsPage.js?v=20261129emailbackright1',
+  '/static/js/emailLibrary/unsubscribe.js?v=20261205bubbleactions2',
+  '/static/js/emailLibrary/utils.js?v=20261205bubbleactions2',
+  '/static/js/emailLibrary/signatureFold.js?v=20261205bubbleactions2',
+  '/static/js/emailLibrary/state.js?v=20261205bubbleactions2',
   // emailInbox.js has always imported this one; it was never precached.
   '/static/js/emailLibrary/replyRecipients.js',
   '/static/js/notes.js?v=20261205opennotefix1',

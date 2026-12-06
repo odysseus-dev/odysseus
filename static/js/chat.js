@@ -19,7 +19,7 @@ import presetsModule from './presets.js?v=20260908personaname1';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import searchModule from './search.js';
 import documentModule from './document.js?v=20261202recipientdraft2';
-import * as emailInbox from './emailInbox.js?v=20261205quicksearchlabel1';
+import * as emailInbox from './emailInbox.js?v=20261205bubbleactions2';
 import codeRunnerModule from './codeRunner.js?v=20260831richtexttools91';
 import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261205livededupe1';
 import createResearchSynapse from './researchSynapse.js?v=20260910roundlabels2';
@@ -39,7 +39,7 @@ import {
 } from './chatModelProvenance.js';
 import { createTerminalStreamError, isRecoverableStreamError } from './chatStreamErrors.js';
 import { providerLabel, providerBillingUrl } from './providers.js';
-import settingsModule from './settings.js?v=20261205quicksearchlabel1';
+import settingsModule from './settings.js?v=20261205bubbleactions2';
 import { loadPanel } from './panels.js?v=20261130wsdefault1';
 import { invalidateSettings } from './appConfig.js';
 
@@ -5047,7 +5047,7 @@ import { invalidateSettings } from './appConfig.js';
                 // value so the pill stops claiming a confinement that is not in
                 // effect, and tell the user.
                 const _wsPath = (json.data && json.data.path) || '';
-                import('./workspace.js').then((m) => {
+                import('./workspace.js?v=20261203workspacemenu1').then((m) => {
                   const ws = m.default || m;
                   if (ws && ws.setWorkspace) ws.setWorkspace('');
                 });
@@ -5735,7 +5735,7 @@ import { invalidateSettings } from './appConfig.js';
 
               } else if (json.type === 'email_open') {
                 if (_isBg) continue;
-                import('./emailLibrary.js?v=20261205quicksearchlabel1').then(mod =>
+                import('./emailLibrary.js?v=20261205bubbleactions2').then(mod =>
                   mod.openEmailFromTool(json, () => sessionModule.getCurrentSessionId() === streamSessionId)
                 ).catch(err => uiModule.showToast(`Could not open email: ${err.message}`));
 

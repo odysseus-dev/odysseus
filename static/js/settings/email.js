@@ -12,7 +12,7 @@ export async function initEmailAccountsSettings({ openSettings }) {
   if (emailPreferences && emailPreferences.dataset.emailSettingsBound !== '1') {
     emailPreferences.dataset.emailSettingsBound = '1';
     try {
-      const mod = await import('../emailLibrary.js?v=20260915trashmove2');
+      const mod = await import('../emailLibrary.js?v=20261205bubbleactions2');
       if (typeof mod.mountEmailSettings === 'function') {
         await mod.mountEmailSettings(emailPreferences);
       }
@@ -30,7 +30,7 @@ export async function initEmailAccountsSettings({ openSettings }) {
     tasksBtn.dataset.bound = '1';
     tasksBtn.addEventListener('click', async () => {
       try {
-        const mod = await import('../tasks.js?v=20260914taskmodel1');
+        const mod = await import('../tasks.js?v=20261128tasksgallery15');
         const openTasks = mod.openTasks || (mod.default && mod.default.openTasks);
         if (typeof openTasks === 'function') openTasks(null, { filter: 'Email' });
         else document.getElementById('tool-tasks-btn')?.click();
