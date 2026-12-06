@@ -2839,6 +2839,12 @@ def setup_model_routes(model_discovery):
                 ep.model_tool_modes = json.dumps(modes) if modes else None
             db.commit()
             _invalidate_models_cache()
+            try:
+                from src.agent_loop import clear_model_tool_surface_cache
+
+                clear_model_tool_surface_cache()
+            except Exception:
+                pass
             hidden_count = len(json.loads(ep.hidden_models)) if ep.hidden_models else 0
             pinned_count = len(json.loads(ep.pinned_models)) if ep.pinned_models else 0
             return {

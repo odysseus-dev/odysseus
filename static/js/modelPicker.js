@@ -2,7 +2,7 @@
 // Extracted from sessions.js
 
 import uiModule from './ui.js?v=20261121spacefix1';
-import settingsModule from './settings.js?v=20261203browsername1';
+import settingsModule from './settings.js?v=20261205bubbleactions2';
 import { providerLogo, providerLabel } from './providers.js';
 import { sortModelObjects } from './modelSort.js';
 import spinnerModule from './spinner.js';
