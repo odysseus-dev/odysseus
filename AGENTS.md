@@ -13,6 +13,10 @@ clone this repository on a different machine tomorrow.
 - **No secrets or private data.** Never commit `.env` files, API keys, tokens,
   cookies, auth files, session dumps, email/WhatsApp content, browser profiles,
   logs, personal documents, or generated `data/` state. Use placeholders.
+- **Never hardcode private information.** Do not put real names, addresses,
+  emails, phone numbers, account identifiers, message content, or other personal
+  data into code, tests, fixtures, docs, examples, comments, screenshots, or
+  error messages. Always use clearly synthetic placeholders.
 - **Public defaults must work out of the box.** A fresh clone and the Docker
   compose setup must run without editing a local `.env` for basic behavior.
   Deployment overrides belong in documented environment variables, exactly
