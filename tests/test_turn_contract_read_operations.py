@@ -238,6 +238,16 @@ def test_approximate_calendar_count_is_a_contract_limit():
     )
 
 
+def test_bare_email_discovery_keeps_the_email_family_available():
+    message = "show emails"
+    contract = resolve(message)
+    offered = {name.rsplit("__", 1)[-1] for name in contract.offered}
+    # The sealed start operation is still required, but the follow-up list and
+    # read calls must remain on the surface for discovery to complete.
+    assert {"list_email_accounts", "list_emails", "search_emails", "read_email"} <= offered
+    assert {name.rsplit("__", 1)[-1] for name in contract.required} == {"list_email_accounts"}
+
+
 def test_explicit_email_attachment_read_is_sealed_and_available():
     message = "open attachment 0 on email UID 112 and tell me what it is"
     assert selected_tools_for_request(message) == {"download_attachment"}

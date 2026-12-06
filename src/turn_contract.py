@@ -1062,6 +1062,12 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
         return frozenset({'create_document'})
     if re.search(r"(?<![A-Za-z0-9_])private_browser(?![A-Za-z0-9_])", raw_text, re.I):
         return frozenset({"private_browser"})
+    if (re.search(r"\b(?:browser|browse)\b", raw_text, re.I)
+            and re.search(r"\b(?:search|find|look\s+up|latest|news|open|go\s+to|visit|navigate)\b",
+                          raw_text, re.I)):
+        # "search X in the browser" is a browser turn. Without this, the
+        # generic search rules below pick web_search and hide private_browser.
+        return frozenset({"private_browser"})
     explicitly_named_web = {
         name
         for name in ("web_search", "web_fetch")
@@ -6363,11 +6369,18 @@ class TurnContract:
         return result
 
 
-def resolve_full_inventory_contract(*, schemas: Iterable[dict], policy: ToolPolicy) -> TurnContract:
-    """Experimental trained inventory: permissions filter offers; model chooses actions."""
-    families = frozenset({"calendar", "notes", "tasks", "skills", "memory", "documents",
-                          "email", "search_browser", "shell_files", "cookbook_admin",
-                          "image_editing", "image_generation", "photo_editor"})
+def resolve_full_inventory_contract(*, schemas: Iterable[dict], policy: ToolPolicy,
+                                    unrestricted: bool = False) -> TurnContract:
+    """Experimental trained inventory: permissions filter offers; model chooses actions.
+
+    With ``unrestricted`` the executable policy-filtered inventory is offered
+    in full, for trusted owners who have explicitly enabled full access.
+    """
+    families = (frozenset(FAMILY_TOOLS) if unrestricted else frozenset({
+        "calendar", "notes", "tasks", "skills", "memory", "documents",
+        "email", "search_browser", "shell_files", "cookbook_admin",
+        "image_editing", "image_generation", "photo_editor",
+    }))
     # ``ui_control`` is the executable bridge for explicit client-interface
     # requests (for example, opening the gallery).  It is not one of the ten
     # persisted-data families, but omitting it here makes the full-inventory
@@ -6385,7 +6398,8 @@ def resolve_full_inventory_contract(*, schemas: Iterable[dict], policy: ToolPoli
     inventory = {s["function"]["name"]: s for s in schemas if isinstance(s.get("function"), dict)}
     executable = frozenset(n for n in inventory if canonical_tool(n) not in denied
                            and not policy.blocks(n))
-    offered = frozenset(n for n in executable if canonical_tool(n) in trained)
+    offered = (executable if unrestricted
+               else frozenset(n for n in executable if canonical_tool(n) in trained))
     offered = frozenset(n for n in offered if n.startswith("mcp__") or "mcp__email__" + n not in offered)
     return TurnContract(families, frozenset(), offered, executable, frozenset(),
                         tuple(json.dumps(inventory[n], sort_keys=True) for n in sorted(offered)),
@@ -6446,10 +6460,11 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
             selected = requested
         else:
             selected.intersection_update(requested)
-    elif operation is not None:
-        # A server-sealed safe read is an operation, not merely a family hint.
-        # Offer exactly that reader so the model cannot drift to a sibling
-        # search/mutation tool after the router has already resolved intent.
+    elif operation is not None and operation.args:
+        # A bound record read (UID, document id, ...) is sealed to its exact
+        # reader so the model cannot drift. A bare discovery read ("show
+        # emails") carries no arguments; keep the active family available for
+        # the follow-up list/read calls that discovery necessarily implies.
         selected.intersection_update({canonical_tool(operation.tool)})
     elif not families:
         selected.update(CONTRACT_CORE_TOOLS)
@@ -6465,6 +6480,11 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
         # Browser is not core. It is a bounded recovery capability for a web
         # turn when static search/fetch cannot read the named site.
         selected.add("private_browser")
+    # A sealed read names the operation the turn must start with, not the
+    # whole permission surface. Unless the classifier narrowed tools
+    # explicitly (selected_tools), keep the active family available so a
+    # request like "show emails" can list accounts and then read messages.
+    # Execution grants remain bounded by request authority.
     # Email headers discover records; they are not a complete reading surface.
     # Keep the read-only continuation available after exact search narrowing.
     # The executable intersection below still enforces disabled tools/accounts.

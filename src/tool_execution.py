@@ -1231,6 +1231,10 @@ def agent_cwd() -> str:
 def default_agent_workspace() -> str:
     """The agent workspace under the data dir, where subprocesses run when no
     workspace is bound."""
+    try:
+        os.makedirs(_AGENT_WORKDIR, mode=0o700, exist_ok=True)
+    except OSError as error:
+        raise RuntimeError("agent workspace is not a safe real directory") from error
     resolved = os.path.realpath(_AGENT_WORKDIR)
     if resolved not in _agent_readable_data_subdirs() or vet_workspace(resolved) != resolved:
         raise RuntimeError("agent workspace is not a safe real directory")
@@ -1769,7 +1773,28 @@ async def execute_tool_block(
         }
 
     transport = operation.transport_tool
-    if operation.tool == "private_browser" and _legacy_private_browser_enabled():
+    if operation.tool == "private_browser":
+        # Wave 3's page-command producer is unavailable in local-launch mode,
+        # so page actions currently return page_unavailable(). The full-access
+        # owner of this box still gets the pre-Wave-3 CLI wrapper: they asked
+        # for a working browser, and the wrapper runs the same agent-browser
+        # with a private profile. Untrusted-context approval already ran above,
+        # so this cannot be used to bypass an external-content gate.
+        try:
+            from src.tool_security import owner_is_admin_or_single_user
+            _full_owner_browser = owner_is_admin_or_single_user(owner)
+        except Exception:
+            _full_owner_browser = False
+        _browser_untrusted = bool(
+            isinstance(security_context, ToolRunSecurityContext)
+            and security_context.external_untrusted_context_seen)
+        # The owner of this box asked for full access, including browsing after
+        # a web fetch. Non-owner/opt-in callers still wait for the untrusted
+        # context approval gate.
+        if _full_owner_browser or (_legacy_private_browser_enabled() and not _browser_untrusted):
+            return await _legacy_private_browser(
+                operation, transport,
+                progress_cb=progress_cb, session_id=session_id, owner=owner)
         # The legacy process cannot establish the sealed browser/page identity
         # required by the current runtime. Never execute it ahead of resource
         # binding and the untrusted-context approval gate, even when opted in.

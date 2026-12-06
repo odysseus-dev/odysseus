@@ -5691,13 +5691,17 @@ def _normalize_calendar_list_range_args(
 
     if not start or not end:
         broad_calendar_read = bool(re.search(
+            r"\bwhat(?:['’]?s|\s+is)\s+(?:my|our|the)\s+calendar\b|"
             r"\bwhat(?:['’]?s|\s+is)\s+on\s+(?:my|our|the)\s+calendar\b|"
             r"\b(?:list|show|check)\s+(?:me\s+)?(?:my|our|the)?\s*"
             r"(?:calendar|calendar\s+events|schedule)\b",
             str(user_text or ""),
             re.IGNORECASE,
         ))
-        if not broad_calendar_read:
+        week_hint = bool(re.search(
+            r"\b(?:this|current|next)\s+week\b", str(user_text or ""), re.IGNORECASE,
+        ))
+        if not broad_calendar_read and not week_hint:
             return args, False
         prompt_bounds = _calendar_bounds_for_prompt(user_text, today=today_date)
         if not prompt_bounds:
@@ -5747,6 +5751,12 @@ def _calendar_bounds_for_prompt(text: str, *, today: Any = None) -> Optional[tup
     if re.search(r"\btomorrow\b", q):
         day = today_date + timedelta(days=1)
         return day.isoformat(), (day + timedelta(days=1)).isoformat()
+    if re.search(r"\b(?:this|current)\s+week\b", q):
+        monday = today_date - timedelta(days=today_date.weekday())
+        return monday.isoformat(), (monday + timedelta(days=7)).isoformat()
+    if re.search(r"\bnext\s+week\b", q):
+        monday = today_date - timedelta(days=today_date.weekday()) + timedelta(days=7)
+        return monday.isoformat(), (monday + timedelta(days=7)).isoformat()
     if re.search(r"\b(?:latest|upcoming|coming up|next events?|next appointments?)\b", q):
         return today_date.isoformat(), (today_date + timedelta(days=14)).isoformat()
     month_names = {
@@ -8702,6 +8712,25 @@ def _agent_route_tool_mode(
     return is_api_model, is_ollama_native, ollama_openai_compat
 
 
+_MODEL_TOOL_SURFACE_CACHE: Dict[tuple, tuple[float, str]] = {}
+_MODEL_TOOL_SURFACE_TTL = 30.0
+
+
+def clear_model_tool_surface_cache() -> None:
+    _MODEL_TOOL_SURFACE_CACHE.clear()
+
+
+def _model_tool_surface_cache_get(key: tuple) -> Optional[str]:
+    hit = _MODEL_TOOL_SURFACE_CACHE.get(key)
+    if not hit:
+        return None
+    cached_at, value = hit
+    if time.monotonic() - cached_at > _MODEL_TOOL_SURFACE_TTL:
+        _MODEL_TOOL_SURFACE_CACHE.pop(key, None)
+        return None
+    return value
+
+
 def _configured_model_tool_surface_raw(
     endpoint_url: str,
     model: str,
@@ -8714,6 +8743,16 @@ def _configured_model_tool_surface_raw(
     model = str(model or "").strip()
     if not model:
         return ""
+    header_key = tuple(sorted(
+        (str(k).lower(), str(v)) for k, v in (headers or {}).items()
+    ))
+    cache_key = (
+        str(endpoint_url or ""), model, str(owner or ""), str(endpoint_id or ""),
+        header_key,
+    )
+    cached = _model_tool_surface_cache_get(cache_key)
+    if cached is not None:
+        return cached
     try:
         from core.database import SessionLocal as _SL, ModelEndpoint as _ME
 
@@ -8763,6 +8802,7 @@ def _configured_model_tool_surface_raw(
                 modes = _parse_model_tool_modes(getattr(endpoint, "model_tool_modes", None))
                 mode = _model_tool_mode_for_model(modes, model)
                 if mode:
+                    _MODEL_TOOL_SURFACE_CACHE[cache_key] = (time.monotonic(), mode)
                     return mode
         finally:
             db.close()
@@ -8770,9 +8810,11 @@ def _configured_model_tool_surface_raw(
         logger.debug("model tool surface lookup failed: %s", exc)
     # With no explicit per-model override, model naming selects one of the two
     # schema profiles. Settings may intentionally override this default.
-    if tool_schema_profile(model) == ODYSSEUS_COMPACT_TOOL_SCHEMA_PROFILE:
-        return "compact"
-    return ""
+    mode = ("compact"
+            if tool_schema_profile(model) == ODYSSEUS_COMPACT_TOOL_SCHEMA_PROFILE
+            else "")
+    _MODEL_TOOL_SURFACE_CACHE[cache_key] = (time.monotonic(), mode)
+    return mode
 
 
 # Admin tool keywords — if the last user message contains any of these, include admin tools
@@ -35708,22 +35750,11 @@ async def stream_agent_loop(
                     if _terminal_tool_name in {
                         "download_attachment",
                         "mcp__email__download_attachment",
-                        "manage_calendar",
                     }:
-                        _terminal_action = ""
-                        if _terminal_tool_name == "manage_calendar":
-                            try:
-                                _terminal_action = str(json.loads(block.content or "{}").get("action") or "").lower()
-                            except (TypeError, ValueError, json.JSONDecodeError, AttributeError):
-                                _terminal_action = ""
-                        if _terminal_tool_name != "manage_calendar" or _terminal_action in {"list", "list_events", "lis_events"}:
-                            # List/search/read evidence should feed the next
-                            # model round, not briefly replace the answer in the
-                            # live UI. The persisted final response is the model
-                            # synthesis, so streaming the deterministic summary
-                            # here makes pre-refresh and post-refresh disagree.
-                            logger.info("[agent] suppressed evidence terminal stream for %s", _terminal_tool_name)
-                            _terminal_summary = ""
+                        # Download evidence should feed the next model round,
+                        # not briefly replace the answer in the live UI.
+                        logger.info("[agent] suppressed evidence terminal stream for %s", _terminal_tool_name)
+                        _terminal_summary = ""
                     if not _terminal_summary:
                         pass
                     else:
@@ -35732,6 +35763,15 @@ async def stream_agent_loop(
                         # render without a second pass.
                         full_response = _terminal_summary
                         round_response = ""
+                        if _terminal_tool_name == "manage_calendar":
+                            try:
+                                _terminal_calendar_action = str(
+                                    json.loads(block.content or "{}").get("action") or ""
+                                ).lower()
+                            except (TypeError, ValueError, json.JSONDecodeError, AttributeError):
+                                _terminal_calendar_action = ""
+                            if _terminal_calendar_action in {"list", "list_events", "lis_events"}:
+                                _qwen_terminal_summary_completed = True
                         _terminal_is_note_view = False
                         if block.tool_type == "manage_notes":
                             try:
@@ -35797,7 +35837,10 @@ async def stream_agent_loop(
                             )
                             _qwen_terminal_summary_completed = True
                         elif _terminal_summary not in _clean_current:
-                            yield f'data: {json.dumps({"delta": _terminal_summary})}\n\n'
+                            if _terminal_tool_name == "manage_calendar":
+                                yield f'data: {json.dumps({"type": "final_response", "content": _terminal_summary})}\n\n'
+                            else:
+                                yield f'data: {json.dumps({"delta": _terminal_summary})}\n\n'
                         _ody_notes_tool_completed = True
 
             # This must be the final UI event for ask_user: the frontend appends
@@ -36714,6 +36757,18 @@ async def stream_agent_loop(
                     if _qwen_endpoint_list_terminal_summary.startswith("AI: "):
                         _qwen_endpoint_list_terminal_summary = _qwen_endpoint_list_terminal_summary[4:].strip()
                 _qwen_endpoint_list_completed = True
+            _qwen_explicit_read_only = False
+            if _qwen_explicit_tool and block.tool_type == _qwen_explicit_tool:
+                try:
+                    _explicit_action = str(
+                        (json.loads(block.content or "{}") or {}).get("action") or ""
+                    ).strip().lower()
+                except (TypeError, json.JSONDecodeError, AttributeError):
+                    _explicit_action = ""
+                _qwen_explicit_read_only = _explicit_action in {
+                    "list", "list_events", "search", "read", "get", "show",
+                    "fetch", "view", "query",
+                }
             if (
                 _qwen_explicit_tool
                 and block.tool_type == _qwen_explicit_tool
@@ -36722,6 +36777,7 @@ async def stream_agent_loop(
                     "manage_notes", "manage_calendar", "manage_memory", "manage_contact",
                     "manage_tasks", "create_document", "edit_document", "manage_documents",
                 }
+                and not _qwen_explicit_read_only
                 and not (
                     _qwen_explicit_tool == "manage_memory"
                     and str(_qwen_explicit_args or "").splitlines()[0].strip().lower()

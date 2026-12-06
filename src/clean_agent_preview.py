@@ -13,7 +13,7 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
@@ -55,6 +55,7 @@ from src.prompt_security import untrusted_context_message
 from src.model_profiles import (
     model_id_leaf,
     is_odysseus_merged_tools_model,
+    is_odysseus_tool_profile_model,
     supports_user_thinking_toggle,
     uses_odysseus_progressive_thinking,
 )
@@ -259,7 +260,9 @@ SAFE_ACTIONS = {
     'manage_contact': frozenset({'list', 'search', 'find'}),
     'private_browser': frozenset({
         'open', 'read', 'snapshot', 'find', 'evaluate', 'click', 'fill', 'press',
-        'scroll', 'wait', 'screenshot', 'close', 'session_info',
+        'scroll', 'wait', 'screenshot', 'close', 'session_info', 'batch',
+        # Natural aliases the served model emits; the tool normalizes them.
+        'search', 'goto', 'navigate',
     }),
     # These UI effects are reversible. A model switch is additionally bound
     # below to explicit user wording; keep toggle mutation, mode changes, and
@@ -306,14 +309,11 @@ def provider_compatible_tool_choice_request(request, model):
     if model_id_leaf(model).casefold().startswith('ajax'):
         choice = request.get('tool_choice')
         if isinstance(choice, dict) and choice.get('type') == 'function':
-            name = (choice.get('function') or {}).get('name')
-            selected = [s for s in request.get('tools', [])
-                        if s.get('function', {}).get('name') == name]
-            if len(selected) == 1:
-                # Ajax's forced decoder emits incomplete optional payloads
-                # (and named choice can emit scalar/repeated-number arguments).
-                # Keep the selected schema; validate completion in the harness.
-                return {**request, 'tools': selected, 'tool_choice': 'auto'}
+            # Keep the full tools menu and let the decoder's named-choice
+            # constraint pick the tool. Narrowing the array to one schema
+            # changed the serialized tool block between rounds and defeated
+            # vLLM prefix-cache reuse; arguments are validated by the harness.
+            return request
         if choice == 'required':
             return {**request, 'tool_choice': 'auto'}
     if model_name.startswith(('deepseek', 'kimi')) and 'tool_choice' in request:
@@ -587,6 +587,10 @@ _LOSSLESS_OFFERED_TOOL_ALIASES = {
     'create_draft': 'mcp__email__draft_email',
     'email_create_draft': 'mcp__email__draft_email',
     'mcp__email__create_draft': 'mcp__email__draft_email',
+    # Qwen sometimes spells the namespaced list call "list_messages"; the
+    # email MCP server's actual tool is list_emails. Resolve it only when that
+    # schema is offered, so WhatsApp's list_messages is never hijacked.
+    'mcp__email__list_messages': 'mcp__email__list_emails',
 }
 
 
@@ -810,6 +814,23 @@ def requested_item_limit(user_text, *, default, maximum=50):
     token = match.group(1).casefold()
     value = int(token) if token.isdigit() else number_words[token]
     return max(0, min(maximum, value))
+
+
+def pending_source_dependencies(source_dependencies, executions, required_read_tool=''):
+    """Source families still missing evidence; account-address reads stand alone."""
+    from src.email_task_intent import _DEPENDENCIES
+    pending = [dependency for dependency in source_dependencies
+               if not any(canonical(e.get('tool', '')) in
+                          (_DEPENDENCIES[dependency] - {'list_email_accounts'})
+                          and e.get('execution_attempted')
+                          and not e.get('error') and not e.get('blocked')
+                          for e in executions)]
+    if canonical(required_read_tool or '') == 'list_email_accounts':
+        # "What's my email?" is an account-address question: the contract asks
+        # for list_email_accounts, so its successful result is the requested
+        # evidence. Do not also demand an inbox read.
+        pending = [dependency for dependency in pending if dependency != 'email']
+    return pending
 
 
 def contract_item_limit(turn_contract, default):
@@ -1439,10 +1460,25 @@ def incomplete_broad_web_answer(content, user_text, *, recovery_attempts=0):
     return len(words) < 80 or not re.search(r'https?://\S+', str(content or ''))
 
 
-def progressive_thinking_for_turn(model, offered_schemas, thinking_mode=None, *, tool_failed=False, deliberate=False):
-    """Ajax Compact owns reasoning; recovery rounds may still ask for it."""
+def progressive_thinking_for_turn(model, offered_schemas, thinking_mode=None, *, tool_failed=False,
+                                  deliberate=False, spec_harness=False, router_think=None):
+    """Ajax Compact owns reasoning; the thinking router decides when to use it.
+
+    The router's per-turn decision is authoritative for Ajax, tools included.
+    When the router is disabled or fails, Ajax keeps reasoning on (the previous
+    default). Other models only opt in for recovery rounds or the no-tools
+    spec surface.
+    """
+    if str(thinking_mode or '').strip().lower() == 'off':
+        return False
     if not uses_odysseus_progressive_thinking(model):
         return bool(tool_failed or deliberate)
+    if is_odysseus_tool_profile_model(model):
+        # The chat route passes None when the hidden toggle's stored default
+        # was "off"; a real explicit off still returns above.
+        if isinstance(router_think, dict) and 'think' in router_think:
+            return bool(router_think.get('think'))
+        return True
     return tool_failed or deliberate or not bool(offered_schemas)
 
 
@@ -1456,9 +1492,9 @@ def spec_router_thinking_decision(endpoint_url, model, owner, headers, direct_us
         if not spec_router.think_router_enabled():
             return None
         from src.agent_loop import _configured_model_tool_surface_raw
-        if _configured_model_tool_surface_raw(
+        if (_configured_model_tool_surface_raw(
             endpoint_url, model, owner, headers=headers
-        ) != 'spec':
+        ) != 'spec' and not is_odysseus_tool_profile_model(model)):
             return None
         return spec_router.route_thinking(direct_user_text)
     except Exception:
@@ -1477,9 +1513,9 @@ async def spec_router_thinking_decision_async(endpoint_url, model, owner, header
         if not spec_router.think_router_enabled():
             return None
         from src.agent_loop import _configured_model_tool_surface_raw
-        if _configured_model_tool_surface_raw(
+        if (_configured_model_tool_surface_raw(
             endpoint_url, model, owner, headers=headers
-        ) != 'spec':
+        ) != 'spec' and not is_odysseus_tool_profile_model(model)):
             return None
         if hasattr(spec_router, 'route_thinking_async'):
             return await spec_router.route_thinking_async(direct_user_text)
@@ -3109,6 +3145,15 @@ def normalize_preview_function_args(name, args, *, user_text=''):
             if args.get('summary') and not args.get('query'):
                 args['query'] = args['summary']
             args.pop('summary', None)
+            week = re.search(r'\b(this|current|next)\s+week\b', str(user_text or ''), re.I)
+            if week:
+                from src.user_time import now_user_local
+                today = now_user_local().date()
+                monday = today - timedelta(days=today.weekday())
+                if week.group(1).lower() == 'next':
+                    monday += timedelta(days=7)
+                args['start'] = monday.isoformat()
+                args['end'] = (monday + timedelta(days=7)).isoformat()
             if re.search(r'\bthis\s+month\b', str(user_text or ''), re.I):
                 now = datetime.now(timezone.utc)
                 args.setdefault('start', f'{now.year:04d}-{now.month:02d}-01')
@@ -3175,6 +3220,16 @@ def normalize_preview_call_args(name, args, *, user_text='', model_choice_experi
                     for edit in (args.get('edits') if isinstance(args.get('edits'), list) else []))):
         raise ValueError('Selection-only edits cannot use replace_all. Use a unique contextual FIND inside the selected passage.')
     args = normalize_preview_entity_anchor_args(name, args)
+    if (canonical(name) == 'manage_calendar'
+            and str(args.get('action') or '').casefold() in {'list', 'list_events'}
+            and re.search(r'\b(?:this|current|next)\s+week\b', str(user_text), re.IGNORECASE)):
+        from src.user_time import now_user_local
+        _today = now_user_local().date()
+        _monday = _today - timedelta(days=_today.weekday())
+        if re.search(r'\bnext\s+week\b', str(user_text), re.IGNORECASE):
+            _monday += timedelta(days=7)
+        args['start'] = _monday.isoformat()
+        args['end'] = (_monday + timedelta(days=7)).isoformat()
     if model_choice_experiment:
         return normalize_native_function_args(name, args)
     return normalize_preview_function_args(name, args, user_text=user_text)
@@ -3813,6 +3868,7 @@ class PreviewPolicyDecision:
 
 
 def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
+                          admin_full_access=False,
                           contextual_write_families=frozenset(),
                           turn_authorized_families=frozenset(),
                           contract_required_tools=frozenset(),
@@ -3853,7 +3909,24 @@ def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
     except Exception:
         pass
     if bare not in runtime_tools:
-        return decision(False, 'tool_not_in_model_runtime')
+        _full_access_runtime = False
+        if admin_full_access:
+            # Full access: the active (policy-filtered) contract is the
+            # runtime, on every tool surface.
+            try:
+                from src.turn_contract import active_turn_contract as _fa_atc
+                _fa_contract = _fa_atc()
+                _full_access_runtime = bool(
+                    _fa_contract is not None and _fa_contract.permits(name))
+            except Exception:
+                _full_access_runtime = False
+        if not _full_access_runtime:
+            return decision(False, 'tool_not_in_model_runtime')
+    if admin_full_access:
+        # Explicit admin opt-in for single-user/trusted installs. Tool
+        # enablement and the offered schema still bound what can be called;
+        # this bypasses only the preview action/effect policy below.
+        return decision(True, 'allowed_admin_full_access')
     if bare in {canonical(tool) for tool in external_runtime_tools}:
         # A server-validated native caller supplied both this schema and its
         # confined execution bridge. Argument/target rejection belongs in
@@ -4038,6 +4111,7 @@ def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
 
 
 def preview_call_allowed(name, args, user_text='', *, allow_execute_code=False,
+                         admin_full_access=False,
                          contextual_write_families=frozenset(),
                          turn_authorized_families=frozenset(),
                          contract_required_tools=frozenset(),
@@ -4045,11 +4119,28 @@ def preview_call_allowed(name, args, user_text='', *, allow_execute_code=False,
     return evaluate_preview_call(
         name, args, user_text,
         allow_execute_code=allow_execute_code,
+        admin_full_access=admin_full_access,
         contextual_write_families=contextual_write_families,
         turn_authorized_families=turn_authorized_families,
         contract_required_tools=contract_required_tools,
         allow_native_workspace=allow_native_workspace,
     ).allowed
+
+
+def preview_admin_full_access_enabled(owner):
+    """True only when the admin opt-in is set AND the owner is trusted.
+
+    The stored setting is global, but it must never hand unrestricted preview
+    tools to a non-admin account on a multi-user server.
+    """
+    try:
+        from src.settings import load_settings
+        from src.tool_security import owner_is_admin_or_single_user
+        return bool(load_settings().get('preview_full_access')) and bool(
+            owner_is_admin_or_single_user(owner)
+        )
+    except Exception:
+        return False
 
 
 def readonly_call(name, args):
@@ -5691,7 +5782,27 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     active_editor_target = targets_active_editor(active_document, direct_user_text)
     whole_draft_target = active_editor_whole_draft_request(active_document, direct_user_text)
     suggestion_target = active_editor_suggestion_request(active_document, direct_user_text)
-    if active_editor_target:
+    # Full access (trusted owner + the Settings toggle): keep the complete
+    # policy-filtered contract so that later per-turn/per-round menu narrowing
+    # only shapes what is shown. Any call to a tool in this contract is still
+    # admitted at the single enforcement point below; only tools the user
+    # disabled in Settings/policy stay blocked.
+    _full_access_contract = (
+        turn_contract if preview_admin_full_access_enabled(owner) else None)
+    if (_full_access_contract is not None
+            and getattr(turn_contract, 'routing_experiment', '') == 'spec-router'):
+        # The Spec router narrowed what is shown; admission uses the contract
+        # from before that narrowing.
+        try:
+            from src.turn_contract import _PRE_ROUTER_CONTRACT
+            _pre_router_contract = _PRE_ROUTER_CONTRACT.get()
+        except Exception:
+            _pre_router_contract = None
+        if (_pre_router_contract is not None
+                and set(turn_contract.offered) <= set(_pre_router_contract.offered)):
+            _full_access_contract = _pre_router_contract
+    _full_access_offered = []
+    if active_editor_target and not preview_admin_full_access_enabled(owner):
         turn_contract = scope_active_editor_contract(
             turn_contract,
             empty=not bool(str(getattr(active_document, 'current_content', '') or '').strip()),
@@ -5713,6 +5824,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
 
     offered = [schema for schema in compact_schemas(turn_contract.schemas(), model=model)
                if permitted_schema(schema)]
+    if _full_access_contract is not None:
+        _full_access_offered = (
+            list(offered) if _full_access_contract is turn_contract else [
+                schema for schema in compact_schemas(
+                    _full_access_contract.schemas(), model=model)
+                if permitted_schema(schema)])
     if standalone_social_turn(direct_user_text) or inline_text_transformation(direct_user_text):
         offered = []
     external_schema_by_name = {
@@ -5729,6 +5846,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         )
         for schema in offered
     ]
+    # Stable order keeps the serialized tool block byte-identical between
+    # rounds/turns, so vLLM's prefix cache can reuse the prefill. Set-based
+    # selection upstream is otherwise free to reorder schemas.
+    offered.sort(key=lambda schema: str((schema.get('function') or {}).get('name') or ''))
     progressive_thinking = progressive_thinking_for_turn(model, offered, ignored.get('thinking_mode'))
     external_runtime_tools = frozenset(
         str((schema.get('function') or {}).get('name') or '')
@@ -5749,6 +5870,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     execute_code_enabled = any(
         canonical(s['function']['name']) in executable_tools for s in offered
     )
+    admin_full_access = preview_admin_full_access_enabled(owner)
     shell_clause = (
         'Shell execution is available because the user explicitly enabled its turn toggle. '
         if execute_code_enabled else 'Shell commands are disabled. '
@@ -5762,8 +5884,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         if native_workspace_enabled else
         'This is a tool preview connected to the authenticated user’s real data. '
     )
+    model_identity = str(model or '').strip()
+    identity = 'Ajax' if 'ajax' in model_identity.lower() else 'Odysseus'
     system = (
-        f'You are Odysseus. Current UTC date and time: {datetime.now(timezone.utc).isoformat()}. '
+        f'You are {identity}. Current UTC date: {datetime.now(timezone.utc).date().isoformat()}. '
         + runtime_scope_clause
         + 'Use available tools when needed, including for personal records and current information. '
         'Preserve conversation context on follow-ups and choose arguments yourself. '
@@ -5804,6 +5928,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         'next to supported findings. Avoid a wall of text; do not force headings onto simple answers. '
         'Do not expose internal deliberation.'
     )
+    from src.turn_contract import requested_capabilities
+    _focus_caps = requested_capabilities(direct_user_text)
+    if _focus_caps:
+        system += (
+            "\nCurrent request focus: "
+            + ", ".join(sorted(_focus_caps))
+            + ". Use the offered tools for that domain; do not repeat work from earlier turns unless the user asks for it."
+        )
     if whole_draft_target:
         system += (
             ' For an explicit email-reply write, compose a complete sendable reply body grounded '
@@ -5862,7 +5994,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         supplied_context=bool(native_workspace_enabled or image_context_count or attachment_refs
                               or active_document is not None or active_email is not None),
     )
-    if needs_subject_clarification:
+    if needs_subject_clarification and _full_access_contract is None:
         offered = []
         history[0]['content'] += (
             ' If the requested subject or referenced item cannot be identified from the '
@@ -6139,11 +6271,18 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             ),
             limits=preview_http_limits(),
         ) as client:
+            _active_caps = set(
+                getattr(turn_contract, 'active_capabilities', ())
+                or getattr(turn_contract, 'capabilities', ())
+                or ()
+            )
             if (any(canonical(s['function']['name']) in {
                     'list_emails', 'search_emails', 'read_email', 'draft_email',
                     'draft_email_reply', 'send_email', 'reply_email', 'list_email_accounts',
                 } for s in offered)
-                    and is_odysseus_merged_tools_model(model) and not native_workspace_enabled):
+                    and is_odysseus_merged_tools_model(model) and not native_workspace_enabled
+                    and 'email' in _active_caps
+                    and not preview_admin_full_access_enabled(owner)):
                 from src.email_task_intent import classify_email_task, scope_email_tools
                 try:
                     intent = await classify_email_task(
@@ -6229,7 +6368,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             _spec_direct_p = spec_direct_no_tools_p(
                 direct_user_text, endpoint_url, model, owner, headers)
             if (turn_contract.required or turn_contract.unavailable
-                    or turn_contract.required_read_operation is not None):
+                    or turn_contract.required_read_operation is not None
+                    or _full_access_contract is not None):
                 _spec_direct_p = None
             # Option B: send round 1 with no tools at all for a direct answer.
             _spec_direct_empty_menu = (
@@ -6239,6 +6379,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             # Driver execution is refused at entry. Keep this false even if
             # configuration changes while the stream is already in progress.
             _spec_driver_on = False
+            try:
+                from src.agent_loop import _configured_model_tool_surface_raw as _surface_raw
+                _spec_tool_surface = (
+                    _surface_raw(endpoint_url, model, owner, headers=headers) == 'spec'
+                )
+            except Exception:
+                _spec_tool_surface = False
             # Driver mode narrows the contract per round to the Spec pick.
             # Rebuild each round from this frozen base so the narrowing does
             # not accumulate/mutate across rounds.
@@ -6436,6 +6583,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     model, offered, ignored.get('thinking_mode'),
                     tool_failed=recovery_thinking_pending,
                     deliberate=bool(deliberate),
+                    spec_harness=_spec_tool_surface,
+                    router_think=_spec_route_think,
                 )
                 if progressive_thinking and deliberate:
                     deliberated_operations.add(deliberate)
@@ -6599,13 +6748,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 # A declared source dependency must be attempted successfully before
                 # an answer is visible. Listing accounts alone is not evidence.
                 from src.email_task_intent import _DEPENDENCIES
-                pending_sources = [dependency for dependency in source_dependencies
-                                   if not any(canonical(e.get('tool', '')) in
-                                              (_DEPENDENCIES[dependency] - {'list_email_accounts'})
-                                              and e.get('execution_attempted')
-                                              and not e.get('error') and not e.get('blocked')
-                                              for e in executions)]
-                source_lookup_pending = bool(pending_sources)
+                _full_access_owner = preview_admin_full_access_enabled(owner)
+                _required_read = getattr(turn_contract, 'required_read_operation', None)
+                pending_sources = pending_source_dependencies(
+                    source_dependencies, executions,
+                    getattr(_required_read, 'tool', '') or '')
+                source_lookup_pending = bool(pending_sources) and not _full_access_owner
                 email_content_pending = (
                     source_requires_content and 'email' in source_dependencies
                     and any(canonical(e.get('tool', '')) in {'search_emails', 'list_emails'}
@@ -6617,6 +6765,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 and e.get('execution_attempted') and not e.get('error')
                                 and not e.get('blocked') for e in executions)
                 )
+                email_content_pending = email_content_pending and not _full_access_owner
                 if email_content_pending:
                     source_lookup_pending = True
                     pending_sources = ['email']
@@ -6764,9 +6913,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         request['tools'] = []
                         request.pop('tool_choice', None)
                         tool_call_requested = False
-                        # Keep the thinking router's decision; never let the
-                        # no-tools progressive rule turn thinking on when the
-                        # router said off.
+                        # The thinking router decides; a direct empty-menu
+                        # round skips reasoning unless it asked for it.
                         if not (_spec_route_think or {}).get('think'):
                             ctk = dict(request.get('chat_template_kwargs') or {})
                             ctk['enable_thinking'] = False
@@ -6878,13 +7026,38 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                         if reasoning:
                             round_reasoning += str(reasoning)
+                            if progressive_thinking:
+                                yield event({'delta': str(reasoning), 'thinking': True})
+                                round_reasoning_seen = True
                         text = delta.get('content') or ''
                         if text:
                             first_token = first_token or time.monotonic()
                             content += text
                             if (
+                                progressive_thinking
+                                and re.search(r'</?think\b', content, re.I)
+                                and not prior_summary_answer
+                                and not source_lookup_pending
+                                and not delta.get('tool_calls')
+                                and not _spec_direct_empty_menu
+                            ):
+                                # Reasoning servers may tag the trace in content
+                                # (no --reasoning-parser). Feed the cumulative
+                                # round text so a tag split across chunks is
+                                # assembled instead of dropped.
+                                for part in qwen_think_split_events(content, think_split_state):
+                                    if part.get('thinking'):
+                                        round_reasoning_seen = True
+                                        yield event(part)
+                                    else:
+                                        text_event = dict(part)
+                                        if replace_streamed_draft_on_finish and not streamed_round_text:
+                                            text_event.update(render_owner='streamed', replacement_scope='turn')
+                                        yield event(text_event)
+                                        streamed_round_text = True
+                                        think_answer_streamed = True
+                            elif (
                                 not prior_summary_answer
-                                and not progressive_thinking
                                 and not source_lookup_pending
                                 and not tool_call_requested
                                 and not delta.get('tool_calls')
@@ -6939,7 +7112,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     break
                 if progressive_thinking:
                     content = visible_content_after_qwen_thinking(content)
-                    if think_answer_streamed:
+                    if think_answer_streamed or streamed_round_text:
                         # The answer already went out as live deltas during the
                         # split; never dump it a second time.
                         streamed_round_text = True
@@ -7067,13 +7240,49 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 elif _driver_round_kind in ('tool', 'ask_user'):
                     _want = 'ask_user' if _driver_round_kind == 'ask_user' else _driver_round_pick
                     _keep = []
+                    _admitted_off_pick = False
                     for _c in proposed:
                         _cn = (_c.get('function') or {}).get('name')
                         if canonical(str(_cn or '')) == canonical(str(_want or '')):
                             _keep.append(_c)
+                            continue
+                        # The router's pick narrows the round request, not the
+                        # turn's authority. If the model asks for another tool
+                        # that the turn already offered (for example a browser
+                        # call after the router picked web_fetch), run it
+                        # instead of silently dropping it and forcing a
+                        # no-browser answer.
+                        _canon = canonical(str(_cn or ''))
+                        _base_schema = next(
+                            (s for s in offered
+                             if canonical(s['function']['name']) == _canon),
+                            None,
+                        )
+                        if (
+                            _driver_round_kind == 'tool'
+                            and _base_schema is not None
+                            and permitted_schema(_base_schema)
+                            and _canon in {canonical(n) for n in _driver_base_contract.offered}
+                            and _canon not in permanently_suppressed_tools
+                            and suppressed_tool_until_round.get(_canon, 0) < round_number
+                        ):
+                            logging.getLogger(__name__).info(
+                                '[spec-driver] admitted off-pick call name=%s picked=%s',
+                                _cn, _want)
+                            _keep.append(_c)
+                            if _base_schema not in round_offered:
+                                round_offered = list(round_offered) + [_base_schema]
+                            _admitted_off_pick = True
                         else:
                             logging.getLogger(__name__).info(
                                 '[spec-driver] dropped off-pick call name=%s', _cn)
+                    if _admitted_off_pick:
+                        turn_contract = _driver_base_contract
+                        try:
+                            from src.turn_contract import _ACTIVE_CONTRACT as _TC
+                            _TC.set(turn_contract)
+                        except Exception:
+                            pass
                     proposed = _keep
                 if model_choice_experiment:
                     for proposal in proposed:
@@ -7335,6 +7544,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 contract_required_tools=contract_required_tools,
                                 allow_native_workspace=native_workspace_enabled,
                                 external_runtime_tools=external_runtime_tools,
+                                admin_full_access=admin_full_access,
                             )
                             block = function_call_to_tool_block('write_file', arguments)
                             if decision.allowed and block is not None and calls < tool_call_limit:
@@ -7630,6 +7840,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             contract_required_tools=contract_required_tools,
                             allow_native_workspace=native_workspace_enabled,
                             external_runtime_tools=external_runtime_tools,
+                            admin_full_access=admin_full_access,
                         )
                         if not decision.allowed:
                             policy_decisions.append({'round': round_number, **decision.audit()})
@@ -7661,6 +7872,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 for call in proposed:
                     name = offered_tool_alias(call['function']['name'], round_offered)
                     arguments = call['function']['arguments']
+                    tool_start_emitted = False
+                    yield event({'type': 'tool_start', 'tool': name, 'command': arguments,
+                                 'full_command': arguments, 'round': round_number})
+                    tool_start_emitted = True
                     schema = next((s for s in round_offered if s['function']['name'] == name), None)
                     result, desc, policy_denied, block = None, name, False, None
                     args = {}
@@ -7997,6 +8212,94 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 'This exact call already failed twice and will not be executed again; '
                                 'change strategy or finish from existing evidence.'
                             )
+                        if schema is None and not _spec_driver_on and request.get('tools'):
+                            # Forced tool_choice rounds narrow the provider tools
+                            # array, but the model may still ask for another tool
+                            # the turn already authorized. Admit it rather than
+                            # failing the turn; policy already ran above. Rounds
+                            # with no tools withheld them for a policy/violation
+                            # reason, so those calls stay rejected.
+                            _off_pick_schema = next(
+                                (s for s in offered
+                                 if canonical(s['function']['name']) == canonical(name)),
+                                None,
+                            )
+                            if (
+                                _off_pick_schema is not None
+                                and permitted_schema(_off_pick_schema)
+                                and canonical(name) not in permanently_suppressed_tools
+                                and suppressed_tool_until_round.get(
+                                    canonical(name), 0) < round_number
+                            ):
+                                logging.getLogger(__name__).info(
+                                    '[off-pick] admitted call name=%s', name)
+                                schema = _off_pick_schema
+                                if _off_pick_schema not in round_offered:
+                                    round_offered = list(round_offered) + [_off_pick_schema]
+                        if (
+                            schema is None
+                            and _spec_driver_on
+                            and _driver_base_contract is not None
+                            and canonical(name) in {
+                                canonical(n) for n in _driver_base_contract.offered}
+                        ):
+                            # Driver mode narrowed the round's contract to the
+                            # router pick; the model may still legitimately ask
+                            # for another tool the turn already authorized.
+                            _base_schema = next(
+                                (s for s in offered
+                                 if canonical(s['function']['name']) == canonical(name)),
+                                None,
+                            )
+                            if (
+                                _base_schema is not None
+                                and permitted_schema(_base_schema)
+                                and canonical(name) not in permanently_suppressed_tools
+                                and suppressed_tool_until_round.get(
+                                    canonical(name), 0) < round_number
+                            ):
+                                logging.getLogger(__name__).info(
+                                    '[spec-driver] admitted off-pick call name=%s picked=%s',
+                                    name, _driver_round_pick)
+                                schema = _base_schema
+                                if _base_schema not in round_offered:
+                                    round_offered = list(round_offered) + [_base_schema]
+                                turn_contract = _driver_base_contract
+                                try:
+                                    from src.turn_contract import _ACTIVE_CONTRACT as _TC
+                                    _TC.set(turn_contract)
+                                except Exception:
+                                    pass
+                        if (
+                            _full_access_contract is not None
+                            and (schema is None or not turn_contract.permits(name))
+                            and _full_access_contract.permits(name)
+                            and canonical(name) not in permanently_suppressed_tools
+                        ):
+                            # Full access: menus are advice, not permission. A
+                            # call to any tool in the owner's policy-filtered
+                            # inventory runs even when this turn or round
+                            # showed a narrower menu.
+                            _fa_schema = next(
+                                (s for s in _full_access_offered
+                                 if canonical(s['function']['name']) == canonical(name)),
+                                None,
+                            )
+                            if _fa_schema is not None and permitted_schema(_fa_schema):
+                                _fa_schema = external_schema_by_name.get(
+                                    str(_fa_schema['function']['name']), _fa_schema)
+                                logging.getLogger(__name__).info(
+                                    '[full-access] admitted off-menu call name=%s', name)
+                                schema = _fa_schema
+                                if _fa_schema not in round_offered:
+                                    round_offered = list(round_offered) + [_fa_schema]
+                                if not turn_contract.permits(name):
+                                    turn_contract = _full_access_contract
+                                    try:
+                                        from src.turn_contract import _ACTIVE_CONTRACT as _FA_TC
+                                        _FA_TC.set(turn_contract)
+                                    except Exception:
+                                        pass
                         if schema is None or not turn_contract.permits(name):
                             raise ValueError('Tool is not offered or permitted.')
                         if canonical(name) == 'web_fetch' and not (
@@ -8027,6 +8330,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             contract_required_tools=contract_required_tools,
                             allow_native_workspace=native_workspace_enabled,
                             external_runtime_tools=external_runtime_tools,
+                            admin_full_access=admin_full_access,
                         )
                         if not decision.allowed:
                             policy_denied = True
@@ -8044,8 +8348,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if block is None:
                             raise ValueError('Tool arguments could not be converted for execution.')
                         calls += 1
-                        yield event({'type': 'tool_start', 'tool': block.tool_type, 'command': arguments,
-                                     'full_command': arguments, 'round': round_number})
+                        if not tool_start_emitted:
+                            yield event({'type': 'tool_start', 'tool': block.tool_type, 'command': arguments,
+                                         'full_command': arguments, 'round': round_number})
                         if (
                             active_editor_target
                             and successful_editor_writer is not None

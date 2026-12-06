@@ -341,7 +341,8 @@ def bind_process_operation(operation):
             # One fresh authoritative scan for each execution binding. Resolution
             # and producer entry retain cheap exact identity checks; no scan is
             # reused across independent bindings or persisted in an approval.
-            guard_launch_workspace(operation.launch.scope.root)
+            guard_launch_workspace(
+                operation.launch.scope.root, owner=operation.launch.owner)
     token = _ACTIVE.set(operation)
     try:
         yield operation
@@ -376,12 +377,18 @@ def require_process_admission(bound):
             raise ResourceIdentityError("Producer operation has no request admission or exact claim")
 
 
-def guard_launch_workspace(root):
+def guard_launch_workspace(root, *, owner=None):
     """Reject a boundary containing execution control state or its aliases.
 
     These are pathname/inode observations, not an atomic kernel access policy.
     They do not claim freedom from concurrent link replacement after checking.
+    Admins and single-user installs get full access to their own box unless
+    they explicitly restrict agents; for them the boundary is advisory.
     """
+    if owner is not None:
+        from src.tool_security import owner_is_admin_or_single_user
+        if owner_is_admin_or_single_user(owner):
+            return
     from src import bg_jobs, containment, constants
     from src import browser_identity
     from src.agent_runtime.resources import _control_plane_path, _control_plane_snapshot

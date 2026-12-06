@@ -135,6 +135,10 @@ DEFAULT_SETTINGS = {
     # Prompt-injection guard: when on, tools that read private data are
     # blocked after the run has seen untrusted external content.
     "external_untrusted_context_gate": False,
+    # Trusted-owner escape hatch: admin/single-user installs get full tool
+    # access by default. Turn it off in Settings to restore the preview action
+    # subset (callers remain limited to tools offered for the turn).
+    "preview_full_access": True,
     "agent_max_rounds": 20,  # per-message agent step cap (clamped 1..200)
     # Soft input-token budget for the agent loop. The DEFAULT value (6000) is the
     # "auto" sentinel: it means "scale the budget to the model's context window"

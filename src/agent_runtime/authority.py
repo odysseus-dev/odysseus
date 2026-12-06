@@ -521,20 +521,52 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         # narrowing is skipped for the same reason.
         families |= frozenset(FAMILY_TOOLS)
     tools = set().union(*(FAMILY_TOOLS.get(f, ()) for f in families))
-    selected = None if spec_surface else intent.selected_tools
-    if selected is not None:
+    # Admins and single-user installs have full access to their own box.
+    try:
+        from src.tool_security import owner_is_admin_or_single_user
+        full_owner = owner_is_admin_or_single_user(owner)
+    except Exception:
+        full_owner = False
+    trusted_full_access = False
+    if full_owner:
+        try:
+            from src.settings import load_settings
+            trusted_full_access = bool(load_settings().get("preview_full_access"))
+        except Exception:
+            trusted_full_access = False
+    if trusted_full_access:
+        # Trusted owners with full access enabled may use any built-in tool;
+        # explicit admin disables still apply through the policy restriction.
+        families |= frozenset(FAMILY_TOOLS)
+        tools = set().union(*(FAMILY_TOOLS.get(f, ()) for f in families))
+    # A browser pick names the starting call, not the permission surface: if
+    # the page is blocked (captcha, dead endpoint) the model must be able to
+    # fall back to search/fetch for every caller. Other explicit picks keep
+    # their narrower grant; real restrictions come from settings policy.
+    selected = None if (spec_surface or trusted_full_access) else intent.selected_tools
+    if selected is not None and not (set(selected) & {"private_browser"}):
         tools = tools & set(selected) if families else set(selected)
-        if "web_search" in tools:
-            # Search selection narrows to the query tool, but reading a source
-            # it surfaces is the same bounded read operation. Without the
-            # sibling reader every discovered result is a dead end and the
-            # turn fails closed on the first web_fetch of a found URL.
-            tools.add("web_fetch")
-        if tools & {"web_search", "web_fetch"}:
-            tools.add("private_browser")
+    # Sibling additions for a selected read: searching without reading its
+    # results is a dead end, and a browser is the fallback when the query tool
+    # hits a captcha.
+    if "web_search" in tools:
+        tools.add("web_fetch")
+    if tools & {"web_search", "web_fetch"}:
+        tools.add("private_browser")
+    if "shell_files" in families and tools & {"ls", "get_workspace"}:
+        # `ls`/`get_workspace` are native aliases for a shell read, but an
+        # interactive turn may only offer `bash` (no workspace bridge), so the
+        # same shell read would be authorized for a tool the model cannot call.
+        tools.add("bash")
     operation = intent.required_read
-    if operation is not None and canonical_tool(operation.tool) in {canonical_tool(n) for n in tools}:
-        tools = {canonical_tool(operation.tool)}
+    # The request still names the starting read, but it must not seal the
+    # grant to that one call or to the exact arguments the parser inferred.
+    # Otherwise a natural follow-up (another page, a different date range) is
+    # denied even though the tool itself is permitted.
+    if (operation is not None
+            and canonical_tool(operation.tool) in {canonical_tool(n) for n in tools}):
+        if not full_owner:
+            tools = {canonical_tool(operation.tool)}
     else:
         operation = None
     tools.update(_trusted_local_mcp_request_tools(request_text, intent))
@@ -550,16 +582,15 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         actions = inputs = None
         if name == "private_browser":
             actions = _BROWSER_READ_ACTIONS
-            if spec_surface:
-                # The strict router itself offered a working browser: admit its
-                # interaction classes too, not only when the verb is in the text.
+            if (spec_surface or full_owner
+                    or re.search(r"\b(?:browser|browse|private_browser)\b", request_text, re.I)):
+                # A browser the user asked for (or the full owner's browser)
+                # must be able to follow the page: clicking a search result is
+                # part of browsing, not a separate verb the text has to name.
+                # A browser offered only as static-Web fallback stays read-only.
                 actions |= _BROWSER_INTERACTION_ACTIONS
-            elif re.search(r"\b(?:browser|browse|private_browser)\b", request_text, re.I):
-                # Explicit interaction intent admits its operation class. A
-                # browser offered only as static-Web fallback gets no such grant.
-                actions |= frozenset(action for action in ("click", "fill", "type", "press", "evaluate", "select")
-                                     if re.search(r"\b" + action + r"\b", request_text, re.I))
-        if operation is not None and name == canonical_tool(operation.tool):
+        if (operation is not None and not full_owner
+                and name == canonical_tool(operation.tool)):
             inputs = frozenset({ExactOperation.normalize(name, _json(dict(operation.args))).input})
         grants.append(OperationGrant(name, actions, inputs))
     authority = RequestAuthority(uuid4().hex, _owner(owner), str(session_id or ""),
