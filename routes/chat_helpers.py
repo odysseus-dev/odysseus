@@ -80,7 +80,7 @@ def clean_repeated_assistant_content(text: object) -> str:
 
     # Interrupted/rejoined streams can leave a short suffix before a closing
     # think tag at the edge of visible prose, e.g. "ls.\n</think>\n\nHere's...".
-    edge_close_re = re.compile(r"(?is)^\s*(?!<\s*think\b)[^<\n]{0,120}\s*</\s*think\s*>\s*")
+    edge_close_re = re.compile(r"(?is)^(?!<\s*think\b)[^<\n]{0,120}(?:\r?\n[ \t]*)?</\s*think\s*>")
     while True:
         cleaned = edge_close_re.sub("", value, count=1).strip()
         if cleaned == value:
@@ -1475,17 +1475,12 @@ def _normalize_thinking(text: str) -> str:
 
     # Handle garbled <think> tags: reasoning text followed by <think> as separator
     # e.g. "The user said...I should respond.\n<think>Hey! What's up?"
-    # Linear form of `^([\s\S]+?)\n*<think>\s*([\s\S]*?)(?:</think>)?\s*$`:
-    # the lookbehind stops the lazy prefix re-scanning a newline run from every
-    # offset, and the optional trailing closer is dropped after the match
-    # instead of being retried at every body offset (both were quadratic).
-    garbled = re.match(
-        r'^([\s\S]+?)(?<![\s\S]\n)\n*<think(?:ing)?>\s*([\s\S]*)$',
-        text, re.IGNORECASE
-    )
-    if garbled:
-        before = garbled.group(1).strip()
-        after = re.sub(r'</think(?:ing)?>$', '', garbled.group(2).rstrip(), flags=re.IGNORECASE).strip()
+    # Search for the first <think>/<thinking> delimiter linearly without regex
+    # backtracking across preceding newlines.
+    garbled = re.search(r'<think(?:ing)?>', text, re.IGNORECASE)
+    if garbled and garbled.start() > 0:
+        before = text[:garbled.start()].strip()
+        after = re.sub(r'</think(?:ing)?>$', '', text[garbled.end():].rstrip(), flags=re.IGNORECASE).strip()
         # Only treat as garbled if the part before <think> looks like reasoning
         reasoning_starts = (
             'The user ', 'I need ', 'I should ', 'I will ',

@@ -438,8 +438,8 @@ def parse_due_for_user(s: str) -> str:
     lower = s.lower().strip()
 
     def _parse_time(t):
-        t = _re.sub(r'\b([ap])(?:\s*\.)?\s*m\.?\b', r'\1m', t.strip(), flags=_re.IGNORECASE)
-        m = _re.match(r'^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*$', t, _re.IGNORECASE)
+        t = _re.sub(r'\b([ap])(?:\s*\.)?\s*m\.?\b', r'\1m', t.strip(), flags=_re.IGNORECASE).strip()
+        m = _re.match(r'^(\d{1,2})(?::(\d{2}))?[ \t]*(am|pm)?$', t, _re.IGNORECASE)
         if not m: return None
         h = int(m.group(1)); mn = int(m.group(2) or 0); ampm = (m.group(3) or "").lower()
         if ampm == "pm" and h < 12: h += 12
@@ -449,9 +449,12 @@ def parse_due_for_user(s: str) -> str:
 
     today = user_now.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    m = _re.match(r'^(today|tonight|tomorrow|tmrw|yesterday)(?:\s+at)?\s*(.*)$', lower)
+    m = _re.match(r'^(today|tonight|tomorrow|tmrw|yesterday)(?=$|\s)', lower)
     if m:
-        word, rest = m.group(1), m.group(2).strip()
+        word = m.group(1)
+        rest = lower[m.end():].strip()
+        if rest.startswith("at") and (len(rest) == 2 or rest[2].isspace()):
+            rest = rest[2:].lstrip()
         base = today
         if word in ("tomorrow", "tmrw"): base = today + _td(days=1)
         elif word == "yesterday":         base = today - _td(days=1)
@@ -563,8 +566,8 @@ def _parse_dt(s: str, *, preserve_timezone: bool = False) -> datetime:
 
     def _parse_time(t: str):
         """Return (hour, minute) from '1pm', '1:30 PM', '13:00', etc., or None."""
-        t = _re.sub(r'\b([ap])(?:\s*\.)?\s*m\.?\b', r'\1m', t.strip(), flags=_re.IGNORECASE)
-        m = _re.match(r'^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*$', t, _re.IGNORECASE)
+        t = _re.sub(r'\b([ap])(?:\s*\.)?\s*m\.?\b', r'\1m', t.strip(), flags=_re.IGNORECASE).strip()
+        m = _re.match(r'^(\d{1,2})(?::(\d{2}))?[ \t]*(am|pm)?$', t, _re.IGNORECASE)
         if not m:
             return None
         h = int(m.group(1))
@@ -579,9 +582,12 @@ def _parse_dt(s: str, *, preserve_timezone: bool = False) -> datetime:
         return h, mn
 
     # today/tonight/tomorrow/yesterday [at] TIME
-    m = _re.match(r'^(today|tonight|tomorrow|tmrw|yesterday)(?:\s+at)?\s*(.*)$', lower)
+    m = _re.match(r'^(today|tonight|tomorrow|tmrw|yesterday)(?=$|\s)', lower)
     if m:
-        word, rest = m.group(1), m.group(2).strip()
+        word = m.group(1)
+        rest = lower[m.end():].strip()
+        if rest.startswith("at") and (len(rest) == 2 or rest[2].isspace()):
+            rest = rest[2:].lstrip()
         base = today
         if word in ("tomorrow", "tmrw"):
             base = today + timedelta(days=1)
@@ -609,12 +615,14 @@ def _parse_dt(s: str, *, preserve_timezone: bool = False) -> datetime:
 
     # next <weekday> [at] TIME
     weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-    m = _re.match(r'^next\s+(\w+)(?:\s+at)?\s*(.*)$', lower)
+    m = _re.match(r'^next\s+(\w+)(?=$|\s)', lower)
     if m and m.group(1) in weekdays:
         target_dow = weekdays.index(m.group(1))
         days = (target_dow - today.weekday()) % 7 or 7
         base = today + timedelta(days=days)
-        rest = m.group(2).strip()
+        rest = lower[m.end():].strip()
+        if rest.startswith("at") and (len(rest) == 2 or rest[2].isspace()):
+            rest = rest[2:].lstrip()
         if not rest:
             return base
         t = _parse_time(rest)
@@ -1977,11 +1985,12 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
         # would otherwise be displayed verbatim in reminder notifications
         # that fire much later, when "in 29 min" is no longer true. The
         # actual timing lives in dtstart/dtend.
-        summary = _re.sub(r'\bin\s+\d+\s*(min|minute|hour|hr|day)s?\b', '', summary, flags=_re.IGNORECASE)
-        summary = _re.sub(r'\(\s*\d{1,2}:\d{2}\s*\)', '', summary)
-        summary = _re.sub(r'\b\d{1,2}(:\d{2})?\s*(am|pm)\b', '', summary, flags=_re.IGNORECASE)
-        summary = _re.sub(r'\s+@\s+(?=\d)', ' ', summary)  # drop "@" when right before a time
-        summary = _re.sub(r'\s+', ' ', summary).strip(' -—,@')
+        summary = " ".join(summary.split())
+        summary = _re.sub(r'\bin \d+ ?(?:min|minute|hour|hr|day)s?\b', '', summary, flags=_re.IGNORECASE)
+        summary = _re.sub(r'\( ?\d{1,2}:\d{2} ?\)', '', summary)
+        summary = _re.sub(r'\b\d{1,2}(?::\d{2})? ?(?:am|pm)\b', '', summary, flags=_re.IGNORECASE)
+        summary = _re.sub(r' @ (?=\d)', ' ', summary)  # drop "@" when right before a time
+        summary = " ".join(summary.split()).strip(' -—,@')
         all_day = bool(parsed.get("all_day"))
         dtstart = (parsed.get("dtstart") or "").strip()
         dtend   = (parsed.get("dtend") or "").strip()

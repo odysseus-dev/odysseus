@@ -1622,22 +1622,22 @@ def _md_to_email_html(text: str) -> str:
     parts: list[str] = []
     in_ul = in_ol = False
     for ln in (text or "").split("\n"):
-        m_h = re.match(r"^(#{1,3})\s+(.*)$", ln)
-        m_ul = re.match(r"^\s*[-*]\s+(.*)$", ln)
-        m_ol = re.match(r"^\s*\d+\.\s+(.*)$", ln)
+        m_h = re.match(r"^(#{1,3})\s+", ln)
+        m_ul = re.match(r"^\s*[-*]\s+", ln)
+        m_ol = re.match(r"^\s*\d+\.\s+", ln)
         if m_h:
             if in_ul: parts.append("</ul>"); in_ul = False
             if in_ol: parts.append("</ol>"); in_ol = False
             lvl = len(m_h.group(1))
-            parts.append(f"<h{lvl}>{_inline(m_h.group(2))}</h{lvl}>")
+            parts.append(f"<h{lvl}>{_inline(ln[m_h.end():])}</h{lvl}>")
         elif m_ul:
             if in_ol: parts.append("</ol>"); in_ol = False
             if not in_ul: parts.append("<ul>"); in_ul = True
-            parts.append(f"<li>{_inline(m_ul.group(1))}</li>")
+            parts.append(f"<li>{_inline(ln[m_ul.end():])}</li>")
         elif m_ol:
             if in_ul: parts.append("</ul>"); in_ul = False
             if not in_ol: parts.append("<ol>"); in_ol = True
-            parts.append(f"<li>{_inline(m_ol.group(1))}</li>")
+            parts.append(f"<li>{_inline(ln[m_ol.end():])}</li>")
         else:
             if in_ul: parts.append("</ul>"); in_ul = False
             if in_ol: parts.append("</ol>"); in_ol = False

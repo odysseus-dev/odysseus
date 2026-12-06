@@ -368,10 +368,10 @@ def _prefers_structured_document_tools(text: str) -> bool:
 
 def _is_contextual_web_link_followup(history: List[ChatMessage], text: str) -> bool:
     """Enable web for terse link follow-ups only when prior chat gives a web topic."""
-    latest = str(text or "").strip().lower()
+    latest = " ".join(str(text or "").strip().lower().split())
     if not re.fullmatch(
-        r"(?:send|sned|share|give|show)?\s*(?:me\s+)?(?:the\s+)?"
-        r"(?:links?|urls?|sources?)\s*(?:please|pls)?[.!?]?",
+        r"(?:(?:send|sned|share|give|show) )?(?:me )?(?:the )?"
+        r"(?:links?|urls?|sources?)(?: (?:please|pls))?[.!?]?",
         latest,
     ):
         return False
@@ -1503,16 +1503,32 @@ def _ensure_current_request_is_latest_user(messages: List[Dict[str, Any]], curre
     return repaired
 
 
-_WEB_FOLLOWUP_RE = re.compile(
-    r"^\s*(?:now\s+)?(?:(?:can|could|would|will)\s+you\s+)?"
-    r"(?:check|try\s+again|look(?:\s+now|\s+it\s+up)?|search(?:\s+now|\s+online|\s+it)?|"
-    r"grab\s+(?:the\s+)?(?:top|first|second|third|next)\s+(?:story|result|link|article)\s+and\s+(?:open|read|summarize)\s+it|"
-    r"(?:pull|get|read|check)\s+.{1,160}\b(?:off|from)\s+(?:that|this|the)\s+(?:link|page|result)|"
-    r"tell\s+me\s+more(?:\s+about\s+.{1,120})?|more\s+about\s+.{1,120}|"
-    r"what\s+else(?:\s+did\s+(?:it|this|that)\s+say)?(?:\s+about\s+.{1,120})?|"
-    r"what\s+(?:did|does)\s+(?:it|this|that)\s+say(?:\s+about\s+.{1,120})?|"
-    r"do\s+it|again|approved|approve(?:d)?|yes|ok(?:ay)?|proceed|go\s+ahead|"
-    r"send(?:\s+it)?|submit(?:\s+it)?|email(?:\s+them|\s+it)?)\??\s*$",
+class _NormalizedMatcher:
+    """Regex matcher that collapses whitespace once in O(N) before matching."""
+
+    def __init__(self, pattern: str, flags: int = 0) -> None:
+        self._pattern = re.compile(pattern, flags)
+
+    def _norm(self, text: str) -> str:
+        return " ".join(str(text or "").split())
+
+    def search(self, text: str):
+        return self._pattern.fullmatch(self._norm(text))
+
+    def fullmatch(self, text: str):
+        return self._pattern.fullmatch(self._norm(text))
+
+
+_WEB_FOLLOWUP_RE = _NormalizedMatcher(
+    r"(?:now )?(?:(?:can|could|would|will) you )?"
+    r"(?:check|try again|look(?: now| it up)?|search(?: now| online| it)?|"
+    r"grab (?:the )?(?:top|first|second|third|next) (?:story|result|link|article) and (?:open|read|summarize) it|"
+    r"(?:pull|get|read|check) .{1,160}\b(?:off|from) (?:that|this|the) (?:link|page|result)|"
+    r"tell me more(?: about .{1,120})?|more about .{1,120}|"
+    r"what else(?: did (?:it|this|that) say)?(?: about .{1,120})?|"
+    r"what (?:did|does) (?:it|this|that) say(?: about .{1,120})?|"
+    r"do it|again|approved|approve(?:d)?|yes|ok(?:ay)?|proceed|go ahead|"
+    r"send(?:\s+it)?|submit(?:\s+it)?|email(?:\s+them|\s+it)?)\??",
     re.I,
 )
 _RECENT_WEB_CONTEXT_RE = re.compile(

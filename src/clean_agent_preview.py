@@ -1230,7 +1230,25 @@ def tasks_terminal_response(raw, *, user_text='', max_items=20):
     text = str(payload or '').strip()
     rows = []
     for line in text.splitlines():
-        match = re.match(r'^\s*\d+\.\s(.*?)\s\(([^()]+)\)\s+—\s+(.+)$', line)
+        head_m = re.match(r'^\s*\d+\.\s', line)
+        if not head_m:
+            continue
+        rest_line = line[head_m.end():]
+        sep_idx = rest_line.find(' — ')
+        if sep_idx < 0:
+            continue
+        left_part = rest_line[:sep_idx].rstrip()
+        details = rest_line[sep_idx + 3:].strip()
+        if not details or not left_part.endswith(')'):
+            continue
+        open_paren = left_part.rfind(' (')
+        if open_paren < 0:
+            continue
+        title_part = left_part[:open_paren]
+        inner_meta = left_part[open_paren + 2:-1]
+        if not inner_meta or '(' in inner_meta or ')' in inner_meta:
+            continue
+        match = (None, title_part, inner_meta, details)
         if match:
             details = match[3].strip()
             rows.append({
@@ -3378,12 +3396,13 @@ def search_embedded_article_urls(output):
     """Identify substantial article bodies actually delivered in search output."""
     text = str(output or '')
     urls = []
-    for match in re.finditer(
-        r'\[CONTENT(?: \d+)?\] From: (https?://\S+)\nTitle: [^\n]*\n-+\n'
-        r'([\s\S]*?)(?=\n\[CONTENT|\n(?:Key Points:|TL;DR:|Important Quotes:|Data / Statistics:|={5,})|\Z)',
-        text,
-    ):
-        url, body = match.groups()
+    _content_hdr_re = re.compile(r'\[CONTENT(?: \d+)?\] From: (https?://\S+)\nTitle: [^\n]*\n-+\n')
+    _content_stop_re = re.compile(r'\n(?:\[CONTENT|Key Points:|TL;DR:|Important Quotes:|Data / Statistics:|={5,})')
+    for match in _content_hdr_re.finditer(text):
+        url = match.group(1)
+        body_start = match.end()
+        stop = _content_stop_re.search(text, body_start)
+        body = text[body_start:stop.start()] if stop else text[body_start:]
         if (len(body.split()) >= 80
                 and not browser_observation_access_blocked(body)
                 and not browser_observation_page_missing(body)
@@ -3621,7 +3640,7 @@ def email_identifier_error(name, args, *, user_text='', history=()):
         if not identifier:
             continue
         placeholder = bool(
-            re.fullmatch(r'<[^>]+>', identifier)
+            (len(identifier) >= 3 and identifier[0] == '<' and identifier[-1] == '>' and '>' not in identifier[1:-1])
             or identifier.casefold() in {
                 'uid', 'id', 'message-id', 'message_id', 'msg-id', 'msg_id',
                 'unknown', 'placeholder', '1',
@@ -4453,10 +4472,10 @@ _DOCUMENT_EXPANSION_REQUEST = re.compile(
     re.I,
 )
 _DOCUMENT_PLACEHOLDER_ADDITION = re.compile(
-    r'^\s*(?:(?:this|here)\s+(?:is|are)\s+)?'
-    r'(?:(?:a|an|the)\s+)?(?:new|another|additional|extra|more)?\s*'
+    r'(?:(?:this|here) (?:is|are) )?'
+    r'(?:(?:a|an|the) )?(?:(?:new|another|additional|extra|more) )?'
     r'(?:paragraph|section|content|text|details?)'
-    r'(?:\s+(?:goes?|belongs?)\s+here|\s+(?:was|is|has been)\s+added)?[.!]?\s*$',
+    r'(?: (?:goes?|belongs?) here| (?:was|is|has been) added)?[.!]?',
     re.I,
 )
 
@@ -5066,7 +5085,12 @@ def email_search_result_empty(value):
         try:
             decoded = json.loads(value)
         except (TypeError, ValueError):
-            return bool(re.fullmatch(r'\s*No emails matched [^\n]+(?:\n\s*)?', value, re.I))
+            stripped = str(value or '').strip()
+            return bool(
+                stripped.lower().startswith('no emails matched ')
+                and '\n' not in stripped
+                and len(stripped) > len('no emails matched ')
+            )
         if decoded == value:
             return False
         value = decoded
@@ -5098,7 +5122,7 @@ def note_search_result_empty(value):
         decoded = None
     if isinstance(decoded, dict):
         text = str(decoded.get('response') or decoded.get('results') or decoded.get('output') or '')
-    return bool(re.fullmatch(r'\s*(?:no\s+notes?\s+found\.?|found\s+0\s+notes?\.?)\s*', text, re.I))
+    return bool(re.fullmatch(r'(?:no notes? found\.?|found 0 notes?\.?)', " ".join(text.split()), re.I))
 
 
 def note_referent_error(name, args, *, user_text='', history=()):
@@ -5344,8 +5368,17 @@ def is_google_sorry_url(url):
     """Recognize Google's rate-limit interstitial."""
     # Matching the host separately keeps this linear; one combined pattern
     # rescans the host from every dot.
+    def _is_google_host(h: str) -> bool:
+        hl = h.lower()
+        if '/' in hl:
+            return False
+        if hl.startswith('google.'):
+            return len(hl) > len('google.')
+        idx = hl.find('.google.')
+        return idx > 0 and idx + len('.google.') < len(hl)
+
     return any(
-        re.fullmatch(r'(?:[^/]+\.)?google\.[^/]+', host[1], re.I)
+        _is_google_host(host[1])
         for host in re.finditer(r'https?://([^/]+)/sorry/', url, re.I)
     )
 
