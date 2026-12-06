@@ -627,10 +627,17 @@ def _import_vcards(text: str) -> Dict:
         vcard = block.replace("\n", "\r\n") + "\r\n"
         url = base_url + "/" + quote(uid, safe="") + ".vcf"
         try:
-            r = httpx.put(
-                url, data=vcard.encode("utf-8"),
+            from src.url_safety import safe_httpx_request
+            r = safe_httpx_request(
+                "PUT",
+                url,
+                block_private=False,
+                follow_redirects=False,
+                httpx_module=httpx,
+                content=vcard.encode("utf-8"),
                 headers={"Content-Type": "text/vcard; charset=utf-8"},
-                auth=auth, timeout=15,
+                auth=auth,
+                timeout=15,
             )
             if r.status_code in (200, 201, 204):
                 imported += 1
@@ -799,11 +806,16 @@ def _update_contact(uid: str, name: str, emails: List[str], phones: List[str], a
     # Use the real resource href (handles externally-created contacts whose
     # filename != UID); falls back to the <uid>.vcf guess.
     try:
+        from src.url_safety import safe_httpx_request
         url = _resolve_resource_url(uid)
         auth = (cfg["username"], cfg["password"]) if cfg["username"] else None
-        r = httpx.put(
+        r = safe_httpx_request(
+            "PUT",
             url,
-            data=vcard.encode("utf-8"),
+            block_private=False,
+            follow_redirects=False,
+            httpx_module=httpx,
+            content=vcard.encode("utf-8"),
             headers={"Content-Type": "text/vcard; charset=utf-8"},
             auth=auth,
             timeout=10,
@@ -832,9 +844,18 @@ def _delete_contact(uid: str, owner: Optional[str] = None) -> bool:
         return True
 
     try:
+        from src.url_safety import safe_httpx_request
         url = _resolve_resource_url(uid)
         auth = (cfg["username"], cfg["password"]) if cfg["username"] else None
-        r = httpx.delete(url, auth=auth, timeout=10)
+        r = safe_httpx_request(
+            "DELETE",
+            url,
+            block_private=False,
+            follow_redirects=False,
+            httpx_module=httpx,
+            auth=auth,
+            timeout=10,
+        )
         if r.status_code in (200, 204, 404):
             # Invalidate cache so the next fetch sees the server truth.
             _contact_cache["fetched_at"] = None

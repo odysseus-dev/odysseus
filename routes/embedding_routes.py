@@ -263,26 +263,32 @@ def setup_embedding_routes():
         # request. Local-first means loopback/LAN endpoints are allowed by
         # default; non-HTTP(S) schemes and the cloud metadata range are always
         # rejected. Set EMBEDDING_BLOCK_PRIVATE_IPS=true for full lockdown.
-        from src.url_safety import check_outbound_url
+        from src.url_safety import check_outbound_url, safe_httpx_request
+        block_private = os.getenv("EMBEDDING_BLOCK_PRIVATE_IPS", "false").lower() == "true"
         ok, reason = check_outbound_url(
             url,
-            block_private=os.getenv("EMBEDDING_BLOCK_PRIVATE_IPS", "false").lower() == "true",
+            block_private=block_private,
         )
         if not ok:
             raise HTTPException(400, f"Rejected endpoint URL: {reason}")
 
-        # Quick health check
+        # Quick health check (pinned connect-time IP policy, no redirects)
         try:
             import httpx
-            resp = httpx.post(
+            resp = safe_httpx_request(
+                "POST",
                 url,
+                block_private=block_private,
+                follow_redirects=False,
+                httpx_module=httpx,
                 json={"input": ["test"], "model": model or "test"},
                 headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
                 timeout=10,
             )
             resp.raise_for_status()
         except Exception as e:
-            raise HTTPException(400, f"Endpoint unreachable: {e}")
+            logger.warning("Embedding endpoint health check failed: %s", type(e).__name__)
+            raise HTTPException(400, "Endpoint unreachable")
 
         # Persist and set in environment for immediate use
         data = {"url": url}

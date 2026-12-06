@@ -3157,15 +3157,22 @@ def setup_cookbook_routes() -> APIRouter:
         import re
         import httpx
 
+        pipeline = (pipeline or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pipeline):
+            raise HTTPException(400, "Invalid pipeline filter")
         # Fetch a larger pool so we have enough to filter from (we drop ~80%)
         pool_size = max(limit * 15, 100)
-        url = (
-            "https://huggingface.co/api/models"
-            f"?sort=trendingScore&direction=-1&limit={pool_size}&filter={pipeline}"
-        )
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
-                resp = await client.get(url)
+            async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+                resp = await client.get(
+                    "https://huggingface.co/api/models",
+                    params={
+                        "sort": "trendingScore",
+                        "direction": "-1",
+                        "limit": str(pool_size),
+                        "filter": pipeline,
+                    },
+                )
                 if resp.status_code != 200:
                     return {"models": [], "error": f"HF API HTTP {resp.status_code}"}
                 raw = resp.json()

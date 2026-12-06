@@ -827,8 +827,19 @@ def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 1
             payload["tools"] = _test_tools
 
     try:
+        from src.url_safety import safe_httpx_request
         t0 = _time.time()
-        r = httpx.post(target_url, headers=h, json=payload, timeout=timeout, verify=llm_verify())
+        r = safe_httpx_request(
+            "POST",
+            target_url,
+            block_private=False,
+            verify=llm_verify(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            headers=h,
+            json=payload,
+            timeout=timeout,
+        )
         latency = round((_time.time() - t0) * 1000)
         if r.is_success:
             return {"status": "ok", "latency_ms": latency}
@@ -1076,7 +1087,17 @@ def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> Lis
         if api_key:
             headers["x-api-key"] = api_key
         try:
-            r = httpx.get(url, headers=headers, timeout=timeout, verify=llm_verify())
+            from src.url_safety import safe_httpx_request
+            r = safe_httpx_request(
+                "GET",
+                url,
+                block_private=False,
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                headers=headers,
+                timeout=timeout,
+            )
             r.raise_for_status()
             data = r.json()
             models = _openai_model_ids(data)
@@ -1139,8 +1160,17 @@ def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> Lis
     try:
         parsed = urlparse(base)
         if parsed.port == 11434 or "ollama" in (parsed.hostname or "").lower():
+            from src.url_safety import safe_httpx_request
             root = base[:-3].rstrip("/") if base.endswith("/v1") else base
-            r = httpx.get(root + "/api/tags", timeout=timeout, verify=llm_verify())
+            r = safe_httpx_request(
+                "GET",
+                root + "/api/tags",
+                block_private=False,
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                timeout=timeout,
+            )
             r.raise_for_status()
             data = r.json()
             models = _ollama_model_names(data)
@@ -1209,10 +1239,20 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
     last_error: Optional[str] = None
 
     if _host_match(base, "featherless.ai") or _safe_detect_provider(base) == "featherless":
+        from src.url_safety import safe_httpx_request
         plan_base = base if base.endswith("/v1") else f"{base}/v1"
         plan_url = f"{plan_base}/plan"
         try:
-            r = httpx.get(plan_url, headers=headers, timeout=timeout, verify=llm_verify())
+            r = safe_httpx_request(
+                "GET",
+                plan_url,
+                block_private=False,
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                headers=headers,
+                timeout=timeout,
+            )
             result = _result_from_response(r)
             if result["reachable"]:
                 return result
@@ -1223,7 +1263,16 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
 
         try:
             models_url = f"{plan_base}/models?available_on_current_plan=true&status=active&conversational=true&page=1&per_page=1"
-            r = httpx.get(models_url, headers=headers, timeout=timeout, verify=llm_verify())
+            r = safe_httpx_request(
+                "GET",
+                models_url,
+                block_private=False,
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                headers=headers,
+                timeout=timeout,
+            )
             result = _result_from_response(r)
             if result["reachable"]:
                 return result
@@ -1233,6 +1282,7 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
         except Exception as e:
             return {"reachable": False, "status_code": None, "error": str(e)[:120]}
 
+    from src.url_safety import safe_httpx_request
     try:
         if looks_like_ollama:
             root = base
@@ -1242,7 +1292,15 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
                     break
             for path in ("/api/version", "/api/tags"):
                 try:
-                    r = httpx.get(root + path, timeout=timeout, verify=llm_verify())
+                    r = safe_httpx_request(
+                        "GET",
+                        root + path,
+                        block_private=False,
+                        verify=llm_verify(),
+                        follow_redirects=False,
+                        httpx_module=httpx,
+                        timeout=timeout,
+                    )
                     result = _result_from_response(r)
                     if result["reachable"]:
                         return result
@@ -1253,7 +1311,16 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
         pass
 
     try:
-        r = httpx.get(base, headers=headers, timeout=timeout, verify=llm_verify())
+        r = safe_httpx_request(
+            "GET",
+            base,
+            block_private=False,
+            verify=llm_verify(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            headers=headers,
+            timeout=timeout,
+        )
         result = _result_from_response(r)
         if result["reachable"]:
             return result
@@ -1261,7 +1328,16 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
         if 400 <= sc < 500 and sc not in (401, 403):
             models_url = _safe_build_models_url(base)
             try:
-                r2 = httpx.get(models_url, headers=headers,timeout=timeout, verify=llm_verify())
+                r2 = safe_httpx_request(
+                    "GET",
+                    models_url,
+                    block_private=False,
+                    verify=llm_verify(),
+                    follow_redirects=False,
+                    httpx_module=httpx,
+                    headers=headers,
+                    timeout=timeout,
+                )
                 result2 = _result_from_response(r2)
                 if result2["reachable"]:
                     return result2

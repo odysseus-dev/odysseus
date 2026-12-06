@@ -54,10 +54,11 @@ def setup_search_routes(config) -> APIRouter:
         # would close this inline <script> and inject markup (reflected XSS).
         # Unicode-escape them; the JS string value is unchanged.
         q_json = (
-            json.dumps(safe_q)
+            json.dumps(safe_q, ensure_ascii=True)
             .replace("<", "\\u003c")
             .replace(">", "\\u003e")
             .replace("&", "\\u0026")
+            .replace("/", "\\/")
         )
         page = f"""<!doctype html>
 <html>
