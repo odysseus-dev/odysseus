@@ -4417,17 +4417,21 @@ def _note_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
         raw = nested.strip()
     titles: list[str] = []
     for line in raw.splitlines():
-        m = re.match(r"^\s*-\s+\[([^\]]+)\]\s+\*\*(.*?)\*\*(.*)$", line)
-        if not m:
+        m_pre = re.match(r"^\s*-\s+\[([^\]]+)\]\s+\*\*", line)
+        if not m_pre:
             continue
-        note_id = re.sub(r"\s+", " ", m.group(1)).strip()
-        title = re.sub(r"\s+", " ", m.group(2)).strip()
-        suffix = re.sub(r"\s+", " ", m.group(3) or "").strip()
+        rest_line = line[m_pre.end():]
+        close_bold = rest_line.find("**")
+        if close_bold < 0:
+            continue
+        note_id = " ".join(m_pre.group(1).split())
+        title = " ".join(rest_line[:close_bold].split())
+        suffix = " ".join(rest_line[close_bold + 2:].split())
         is_checklist = bool(re.search(r"\[checklist\]", suffix, re.IGNORECASE))
         is_pinned = bool(re.search(r"\[PINNED\]", suffix, re.IGNORECASE))
-        suffix = re.sub(r"\s*\[checklist\]\s*", " ", suffix, flags=re.IGNORECASE)
-        suffix = re.sub(r"\s*\[PINNED\]\s*", " ", suffix, flags=re.IGNORECASE)
-        suffix = re.sub(r"\s+", " ", suffix).strip()
+        suffix = re.sub(r"\[checklist\]", " ", suffix, flags=re.IGNORECASE)
+        suffix = re.sub(r"\[PINNED\]", " ", suffix, flags=re.IGNORECASE)
+        suffix = " ".join(suffix.split())
         prefix = "☑️" if is_checklist else "📝"
         pinned = " 📌" if is_pinned else ""
         label = f"{prefix} [{title}](#note-{note_id}){pinned} {suffix}".strip()
@@ -4842,8 +4846,8 @@ def _memory_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
     # complete answer so the agent does not spend a second round asking the
     # model to summarize an answer that is already summarized.
     compact_match = re.fullmatch(
-        r"Memory:\s+\d+\s+saved\s+entries?(?:\s+\([^\n]+\))?\.?",
-        raw.strip(),
+        r"Memory: \d+ saved entries?(?: \([^\n]+\))?\.?",
+        " ".join(raw.split()),
         re.IGNORECASE,
     )
     if compact_match:
@@ -4863,14 +4867,11 @@ def _memory_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
         match = re.match(r"^\s*-\s+\[([^\]]+)\]", line)
         if match:
             categories[match.group(1).strip().lower()] += 1
-        item_match = re.match(
-            r"^\s*-\s+\[([^\]]+)\]\s+`([^`]+)`\s+[—-]\s+(.+?)\s*$",
-            line,
-        )
-        if item_match:
-            category = item_match.group(1).strip()
-            memory_id = item_match.group(2).strip()
-            text = re.sub(r"\s+", " ", item_match.group(3)).strip()
+        item_pre = re.match(r"^\s*-\s+\[([^\]]+)\]\s+`([^`]+)`\s+[—-]\s+", line)
+        if item_pre and line[item_pre.end():].strip():
+            category = item_pre.group(1).strip()
+            memory_id = item_pre.group(2).strip()
+            text = " ".join(line[item_pre.end():].split())
             row = f"- [{category} {memory_id}](#memory-{quote(memory_id, safe='')}) — {text}"
             all_items.append(row)
             if len(items) < max_items:
@@ -5304,7 +5305,7 @@ def _calendar_list_summary_from_tool_output(
             except ValueError:
                 return raw_when
 
-        parts = re.split(r"\s*->\s*", raw_when, maxsplit=1)
+        parts = [p.strip() for p in raw_when.split("->", 1)]
         if len(parts) != 2:
             return raw_when
         try:
@@ -6017,34 +6018,32 @@ def _email_list_summary_from_tool_output(
     parsed: list[dict[str, str]] = []
     current: dict[str, str] | None = None
     for line in raw.splitlines():
-        m = re.match(r"^\s*\d+\.\s+\*\*(.*?)\*\*\s*$", line)
-        if m:
+        s_line = line.strip()
+        m_pre = re.match(r"^\d+\.\s+\*\*", s_line)
+        if m_pre and s_line.endswith("**") and len(s_line) >= m_pre.end() + 2:
             if current:
                 parsed.append(current)
-            current = {"subject": re.sub(r"\s+", " ", m.group(1)).strip()}
+            current = {"subject": " ".join(s_line[m_pre.end():-2].split())}
             continue
         if current is None:
             continue
-        fm = re.match(r"^\s*From:\s*(.+?)\s*$", line)
-        if fm:
-            current["from"] = re.sub(r"\s+", " ", fm.group(1)).strip()
+        if s_line.startswith("From:") and s_line[5:].strip():
+            current["from"] = " ".join(s_line[5:].split())
             continue
-        dm = re.match(r"^\s*Date:\s*(.+?)\s*$", line)
-        if dm:
-            current["date"] = re.sub(r"\s+", " ", dm.group(1)).strip()
+        if s_line.startswith("Date:") and s_line[5:].strip():
+            current["date"] = " ".join(s_line[5:].split())
             continue
-        um = re.match(r"^\s*UID:\s*(.+?)\s*$", line)
-        if um:
-            current["uid"] = re.sub(r"\s+", " ", um.group(1)).strip()
+        if s_line.startswith("UID:") and s_line[4:].strip():
+            current["uid"] = " ".join(s_line[4:].split())
             continue
-        am = re.match(r"^\s*Account:\s*(.+?)\s*$", line)
-        if am:
-            current["account"] = re.sub(r"\s+", " ", am.group(1)).strip()
+        if s_line.startswith("Account:") and s_line[8:].strip():
+            current["account"] = " ".join(s_line[8:].split())
             continue
-        atm = re.match(r"^\s*Attachments?:\s*(.+?)\s*$", line, re.IGNORECASE)
-        if atm:
-            current["attachments"] = re.sub(r"\s+", " ", atm.group(1)).strip()
-            continue
+        if (s_line.lower().startswith("attachments:") or s_line.lower().startswith("attachment:")):
+            att_val = s_line.split(":", 1)[1].strip()
+            if att_val:
+                current["attachments"] = " ".join(att_val.split())
+                continue
         sm = re.match(r"^\s*Summary:\s*(.+?)\s*$", line)
         if sm:
             current["summary"] = re.sub(r"\s+", " ", sm.group(1)).strip()
@@ -6166,20 +6165,26 @@ def _email_subject_uid_pairs_from_tool_output(raw: str) -> list[tuple[str, str]]
         current_uid = ""
 
     for line in raw.splitlines():
-        list_match = re.match(r"^\s*\d+\.\s+\*\*(.*?)\*\*\s*$", line)
-        if list_match:
+        s_line = line.strip()
+        list_pre = re.match(r"^\d+\.\s+\*\*", s_line)
+        if list_pre and s_line.endswith("**") and len(s_line) >= list_pre.end() + 2:
             flush_current()
-            current_subject = list_match.group(1).strip()
+            current_subject = s_line[list_pre.end():-2].strip()
             continue
-        subject_match = re.match(r"^\s*\*\*Subject:\*\*\s*(.*?)\s*$", line)
-        if subject_match:
+        if s_line.startswith("**Subject:**"):
             flush_current()
-            current_subject = subject_match.group(1).strip()
+            current_subject = s_line[len("**Subject:**"):].strip()
             continue
-        uid_match = re.match(r"^\s*(?:\*\*)?UID(?:\*\*)?:\s*(.+?)\s*$", line)
-        if uid_match:
-            current_uid = uid_match.group(1).strip()
-            continue
+        if s_line.startswith("**UID**:"):
+            uid_val = s_line[len("**UID**:"):].strip()
+            if uid_val:
+                current_uid = uid_val
+                continue
+        elif s_line.startswith("UID:"):
+            uid_val = s_line[4:].strip()
+            if uid_val:
+                current_uid = uid_val
+                continue
     flush_current()
     return pairs
 
@@ -6442,21 +6447,17 @@ def _email_read_summary_from_tool_output(raw: str) -> str:
         if in_body:
             body_lines.append(line)
             continue
-        m = re.match(r"^\*\*Subject:\*\*\s*(.*)$", line)
-        if m:
-            subject = re.sub(r"\s+", " ", m.group(1)).strip()
+        if line.startswith("**Subject:**"):
+            subject = " ".join(line[len("**Subject:**"):].split())
             continue
-        m = re.match(r"^\*\*From:\*\*\s*(.*)$", line)
-        if m:
-            from_ = re.sub(r"\s+", " ", m.group(1)).strip()
+        if line.startswith("**From:**"):
+            from_ = " ".join(line[len("**From:**"):].split())
             continue
-        m = re.match(r"^\*\*Date:\*\*\s*(.*)$", line)
-        if m:
-            date = re.sub(r"\s+", " ", m.group(1)).strip()
+        if line.startswith("**Date:**"):
+            date = " ".join(line[len("**Date:**"):].split())
             continue
-        m = re.match(r"^\*\*UID:\*\*\s*(.*)$", line)
-        if m:
-            uid = re.sub(r"\s+", " ", m.group(1)).strip()
+        if line.startswith("**UID:**"):
+            uid = " ".join(line[len("**UID:**"):].split())
             continue
     if not any((subject, from_, date, uid, body_lines)):
         return ""
@@ -6512,18 +6513,21 @@ def _email_attachment_summary_from_tool_output(raw: str) -> str:
         if in_content:
             content_lines.append(line)
             continue
-        m = re.match(r"^Attachment downloaded to:\s*`?(.+?)`?\s*$", line)
-        if m:
-            path = m.group(1).strip()
-            continue
-        m = re.match(r"^Filename:\s*(.+?)\s*$", line)
-        if m:
-            filename = m.group(1).strip()
-            continue
-        m = re.match(r"^Size:\s*(.+?)\s*$", line)
-        if m:
-            size = m.group(1).strip()
-            continue
+        if line.startswith("Attachment downloaded to:"):
+            att_p = line[len("Attachment downloaded to:"):].strip().strip("`")
+            if att_p:
+                path = att_p
+                continue
+        if line.startswith("Filename:"):
+            fn_val = line[len("Filename:"):].strip()
+            if fn_val:
+                filename = fn_val
+                continue
+        if line.startswith("Size:"):
+            sz_val = line[len("Size:"):].strip()
+            if sz_val:
+                size = sz_val
+                continue
         if line.strip() == "Content:":
             in_content = True
             continue
@@ -6838,14 +6842,17 @@ def _email_accounts_summary_from_tool_output(raw: str, max_items: int = 8) -> st
         stripped = line.strip()
         if not stripped:
             continue
-        m = re.match(r"^-\s+\*\*(.*?)\*\*(.*)$", stripped)
-        if m:
-            if current:
-                rows.append(current)
-                if len(rows) >= max_items:
-                    break
-            current = re.sub(r"\s+", " ", (m.group(1) + m.group(2)).strip())
-            continue
+        m_pre = re.match(r"^-\s+\*\*", stripped)
+        if m_pre:
+            rest_b = stripped[m_pre.end():]
+            end_b = rest_b.find("**")
+            if end_b >= 0:
+                if current:
+                    rows.append(current)
+                    if len(rows) >= max_items:
+                        break
+                current = " ".join((rest_b[:end_b] + rest_b[end_b + 2:]).split())
+                continue
         if current and stripped.lower().startswith("email:"):
             email = stripped.split(":", 1)[1].strip()
             if email and email not in current:
@@ -11748,9 +11755,13 @@ def _recent_mentioned_email_reference(messages: List[Dict]) -> dict[str, str]:
             continue
         uid = ordered_refs[-1]
         ref: dict[str, str] = {"uid": uid, "folder": "INBOX"}
-        account_match = re.search(r"\bAccount:\s*(?:[^<\n]*<([^>\n]+)>|([^\n]+))", text)
-        if account_match:
-            account = (account_match.group(1) or account_match.group(2) or "").strip()
+        acc_m = re.search(r"\bAccount:", text)
+        if acc_m:
+            line_end = text.find("\n", acc_m.end())
+            acc_tail = (text[acc_m.end():line_end] if line_end >= 0 else text[acc_m.end():]).strip()
+            lt = acc_tail.find("<")
+            gt = acc_tail.find(">", lt + 1) if lt >= 0 else -1
+            account = acc_tail[lt + 1:gt].strip() if (lt >= 0 and gt > lt) else acc_tail
             if account:
                 ref["account"] = account
         return ref
@@ -12740,13 +12751,12 @@ def _recent_odysseus_note_title(messages: List[Dict], history_session: Any = Non
             if not skipped_latest_user:
                 skipped_latest_user = True
             else:
-                match = re.search(
-                    r"\bnote\s+(?:titled|called|named)\s+(.+?)(?:\s+with\b|[.!?]\s*$|$)",
-                    content,
-                    re.IGNORECASE,
-                )
-                if match:
-                    title = match.group(1).strip(" .\"'")
+                nm_pre = re.search(r"\bnote\s+(?:titled|called|named)\s+", content, re.IGNORECASE)
+                if nm_pre:
+                    tail_c = content[nm_pre.end():]
+                    end_m = re.search(r"\s+with\b|[.!?]\s*$", tail_c, re.IGNORECASE)
+                    cand_title = tail_c[:end_m.start()] if end_m else tail_c
+                    title = cand_title.strip(" .\"'")
                     if title:
                         return title
         metadata = message.get("metadata") if isinstance(message, dict) else getattr(message, "metadata", None)
@@ -13082,7 +13092,7 @@ def _contextual_reply_body_from_recent_email_context(messages: List[Dict]) -> st
         if not isinstance(message, dict) or message.get("role") != "assistant":
             continue
         text = str(message.get("content") or "")
-        if not re.search(r"#email-\d+|\bUID\s*:?\s*\d+\b", text, re.IGNORECASE):
+        if not re.search(r"#email-\d+|\bUID[ \t]*:[ \t]*\d+\b|\bUID[ \t]*\d+\b", text, re.IGNORECASE):
             continue
         subject = ""
         summary = ""
@@ -14311,28 +14321,36 @@ def _tui_bounded_host_read_command(command: str) -> Optional[tuple[str, str]]:
     if not text or any(token in text for token in ("|", ";", "`", "$(")):
         return None
 
-    find_match = re.fullmatch(
-        r"(?P<prefix>(?:(?:pwd|cd\s+[^&|;]+)\s*&&\s*)?)"
-        r"find\s+(?P<root>\S+)(?P<rest>.*)",
-        text,
-        re.IGNORECASE,
-    )
-    if find_match and not re.search(
+    # Split optional leading "pwd &&" or "cd <dir> &&" linearly before matching find/cat
+    prefix = ""
+    cmd_body = text
+    if "&&" in text:
+        head_p, _, tail_p = text.partition("&&")
+        head_s = head_p.strip()
+        if re.fullmatch(r"pwd|cd\s+[^&|;]+", head_s, re.IGNORECASE):
+            prefix = head_p + "&& "
+            cmd_body = tail_p.lstrip()
+
+    find_pre = re.match(r"^find\s+(\S+)", cmd_body, re.IGNORECASE)
+    if find_pre and not re.search(
         r"(?:^|\s)-(?:maxdepth|mindepth)\b", text, re.IGNORECASE
     ):
-        root = find_match.group("root")
-        rest = find_match.group("rest").strip()
+        root = find_pre.group(1)
+        rest = cmd_body[find_pre.end():].strip()
         bounded = (
-            f"{find_match.group('prefix')}find {root} -maxdepth 2"
+            f"{prefix}find {root} -maxdepth 2"
             f"{(' ' + rest) if rest else ''}"
         )
         return bounded, "find limited to -maxdepth 2"
 
-    cat_match = re.fullmatch(
-        r"(?P<prefix>(?:cd\s+[^&]+&&\s*)?)cat\s+(?P<path>.+)",
-        text,
-        re.IGNORECASE,
-    )
+    cat_pre = re.match(r"^cat\s+", cmd_body, re.IGNORECASE)
+    if cat_pre and cmd_body[cat_pre.end():].strip():
+        class _CatMatch:
+            def group(self, name):
+                return prefix if name == "prefix" else cmd_body[cat_pre.end():]
+        cat_match = _CatMatch()
+    else:
+        cat_match = None
     if cat_match:
         try:
             parts = shlex.split(cat_match.group("path"))
@@ -16634,10 +16652,10 @@ def _direct_source_media_extraction_requested(
     # needs the normal media mutation surface (typically ffmpeg via Bash),
     # while plain frame extraction remains on the provenance-safe exporter.
     if re.search(
-        r"\b(?:\d+(?:\.\d+)?x\s*(?:speed|faster|slower)|speed\s*up|slow\s*down|"
+        r"\b(?:\d+(?:\.\d+)?x[ \t]*(?:speed|faster|slower)|speed[ \t]*up|slow[ \t]*down|"
         r"accelerat(?:e|ed|ion)|decelerat(?:e|ed|ion)|reverse|time[- ]?lapse|"
-        r"transcod(?:e|ed|ing)|re[- ]?encod(?:e|ed|ing)|apply\s+(?:a\s+)?filter)\b|"
-        r"(?:\d+(?:\.\d+)?\s*倍速|倍速|加速|减速|慢放|快放|倒放|变速|滤镜)",
+        r"transcod(?:e|ed|ing)|re[- ]?encod(?:e|ed|ing)|apply[ \t]+(?:a[ \t]+)?filter)\b|"
+        r"(?:(?<!\d)\d+(?:\.\d+)?[ \t]*倍速|倍速|加速|减速|慢放|快放|倒放|变速|滤镜)",
         value,
         re.IGNORECASE,
     ):
@@ -19143,7 +19161,7 @@ def _looks_like_web_preamble_only_response(text: str) -> bool:
         return False
     parts = [
         part.strip(" -")
-        for part in re.split(r"\n{2,}|(?<=[.!?])\s+(?=(?:Let me|I['’]?ll|I will|I need|I should|Going to|Let's)\b)", visible)
+        for part in re.split(r"\n{2,}|(?<=[.!?])[ \t]+(?=(?:Let me|I['’]?ll|I will|I need|I should|Going to|Let's)\b)", visible)
         if part.strip(" -")
     ]
     if not parts:
@@ -20789,12 +20807,12 @@ def _browser_render_recovery_blocks(
             if isinstance(payload, Mapping):
                 candidate = str(payload.get("path") or "").strip()
         elif tool == "apply_patch":
-            match = re.search(
-                r"^\*\*\* (?:Add|Update) File:\s*(?P<path>[^\n]+)$",
-                command,
-                re.MULTILINE,
-            )
-            candidate = match.group("path").strip() if match else ""
+            candidate = ""
+            for _pl in (command or "").splitlines():
+                _pm = re.match(r"^\*\*\* (?:Add|Update) File:", _pl)
+                if _pm:
+                    candidate = _pl[_pm.end():].strip()
+                    break
         if Path(candidate).suffix.lower() in {".html", ".htm", ".xhtml"}:
             html_source = candidate
             break
@@ -20861,12 +20879,12 @@ def _svg_render_recovery_blocks(
             if isinstance(payload, Mapping):
                 candidate = str(payload.get("path") or "").strip()
         elif tool == "apply_patch":
-            match = re.search(
-                r"^\*\*\* (?:Add|Update) File:\s*(?P<path>[^\n]+)$",
-                command,
-                re.MULTILINE,
-            )
-            candidate = match.group("path").strip() if match else ""
+            candidate = ""
+            for _pl in (command or "").splitlines():
+                _pm = re.match(r"^\*\*\* (?:Add|Update) File:", _pl)
+                if _pm:
+                    candidate = _pl[_pm.end():].strip()
+                    break
         if Path(candidate).suffix.lower() == ".svg":
             svg_source = candidate
             break
@@ -20945,12 +20963,12 @@ def _artifact_generator_execution_block(
             if isinstance(payload, Mapping):
                 candidate = str(payload.get("path") or "").strip()
         elif tool_name == "apply_patch":
-            match = re.search(
-                r"^\*\*\* (?:Add|Update) File:\s*(?P<path>[^\n]+)$",
-                command,
-                re.MULTILINE,
-            )
-            candidate = match.group("path").strip() if match else ""
+            candidate = ""
+            for _pl in (command or "").splitlines():
+                _pm = re.match(r"^\*\*\* (?:Add|Update) File:", _pl)
+                if _pm:
+                    candidate = _pl[_pm.end():].strip()
+                    break
         return candidate if (
             candidate.startswith("/workspace/")
             and candidate.casefold().endswith(".py")
