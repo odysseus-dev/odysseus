@@ -55,7 +55,7 @@ import { applyEdgeDock, clearDockSide } from '/static/js/modalSnap.js';
 import { nextToolWindowZ, topToolWindowZ, topPortalZ } from '/static/js/toolWindowZOrder.js';
 import { bindMenuDismiss, dismissOrRemove } from '/static/js/escMenuStack.js';
 import { bindTourHintDismiss } from '/static/js/tourHintDismiss.js';
-import { mdToHtml, noteImageSrc } from '/static/js/markdown.js';
+import { mdToHtml, noteImageSrc } from '/static/js/markdown.js?v=20261205eventsmorecalendar1';
 
 const rawApi = createNotesApi({ origin: window.location.origin, request: (...args) => fetch(...args) });
 const persistence = createNotesPersistence({ storage: typeof localStorage === 'undefined' ? undefined : localStorage });
