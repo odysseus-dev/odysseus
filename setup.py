@@ -75,8 +75,9 @@ def _prompt_admin_credentials():
         if not password:
             print("  Password cannot be empty.")
             continue
-        if len(password) < PASSWORD_MIN_LENGTH:
-            print(f"  Password must be at least {PASSWORD_MIN_LENGTH} characters.")
+        min_len = int(PASSWORD_MIN_LENGTH)
+        if len(password) < min_len:
+            print(f"  Password must be at least {min_len} characters.")
             continue
         confirm = getpass.getpass("  Confirm password: ")
         if password != confirm:
@@ -107,8 +108,9 @@ def create_default_admin():
             if username in RESERVED_USERNAMES:
                 print(f"  [error] ODYSSEUS_ADMIN_USER '{username}' is a reserved username")
                 return "failed"
-            if len(password) < PASSWORD_MIN_LENGTH:
-                print(f"  [error] ODYSSEUS_ADMIN_PASSWORD must be at least {PASSWORD_MIN_LENGTH} characters")
+            min_len = int(PASSWORD_MIN_LENGTH)
+            if len(password) < min_len:
+                print(f"  [error] ODYSSEUS_ADMIN_PASSWORD must be at least {min_len} characters")
                 return "failed"
         elif sys.stdin.isatty() and not os.getenv("ODYSSEUS_SKIP_ADMIN_PROMPT"):
             # Interactive terminal — ask the user
@@ -130,14 +132,28 @@ def create_default_admin():
         }
         with open(auth_path, "w", encoding="utf-8") as f:
             json.dump(auth_data, f, indent=2)
+        try:
+            from core.platform_compat import safe_chmod
+            safe_chmod(auth_path, 0o600)
+        except Exception:
+            pass
 
         if sys.stdin.isatty() and not os.getenv("ODYSSEUS_ADMIN_PASSWORD"):
             print(f"  [ok] Admin account created ({username})")
         else:
             print(f"  [ok] Initial admin user created ({username})")
             if not os.getenv("ODYSSEUS_ADMIN_PASSWORD"):
-                print(f"        Temporary password: {password}")
-                print(f"        ** Change it after first login. Set ODYSSEUS_ADMIN_PASSWORD to choose your own. **")
+                pw_path = os.path.join(os.path.dirname(auth_path), ".initial_admin_password")
+                fd = os.open(pw_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as pw_file:
+                        fd = None
+                        pw_file.write(password + "\n")
+                finally:
+                    if fd is not None:
+                        os.close(fd)
+                print(f"        Temporary password written to {pw_path} (mode 0600).")
+                print("        ** Change it after first login and delete that file, or set ODYSSEUS_ADMIN_PASSWORD. **")
         return "created"
     except ImportError as e:
         if "incompatible architecture" in str(e).lower():

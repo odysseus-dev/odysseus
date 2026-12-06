@@ -233,7 +233,8 @@ def setup_hwfit_routes():
             try:
                 catalog_refresh = refresh_dynamic_catalogs(force=True)
             except Exception as e:
-                catalog_refresh = {"error": str(e)}
+                logger.warning("Dynamic catalog refresh failed: %s", e)
+                catalog_refresh = {"error": f"Catalog refresh failed ({type(e).__name__})"}
         if not get_models():
             return {
                 "system": system,

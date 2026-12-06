@@ -105,8 +105,10 @@ def _load_custom_endpoint() -> dict:
 
 
 def _save_custom_endpoint(data: dict):
+    from core.platform_compat import safe_chmod
     Path(_ENDPOINT_FILE).parent.mkdir(parents=True, exist_ok=True)
     Path(_ENDPOINT_FILE).write_text(json.dumps(data, indent=2), encoding="utf-8")
+    safe_chmod(_ENDPOINT_FILE, 0o600)
 
 
 def setup_embedding_routes():

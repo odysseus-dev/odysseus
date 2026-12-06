@@ -375,7 +375,8 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         try:
             from src.agent_loop import TOOL_SECTIONS, get_builtin_overrides
         except Exception as e:
-            return {"builtin": [], "count": 0, "error": str(e)}
+            from core.log_safety import safe_error_message
+            return {"builtin": [], "count": 0, "error": safe_error_message("Failed to load built-in skills", e, logger=logger)}
 
         overrides = get_builtin_overrides()
         out = []

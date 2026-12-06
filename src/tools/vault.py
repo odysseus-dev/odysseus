@@ -13,12 +13,17 @@ from src.tools._common import _parse_tool_args
 
 
 def _load_vault_config() -> Dict:
-    """Load Vaultwarden config from data/vault.json."""
+    """Load Vaultwarden config from data/vault.json (decrypting encrypted session)."""
     from pathlib import Path
     p = Path(VAULT_FILE)
     if p.exists():
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                if data.get("session"):
+                    from src.secret_storage import decrypt
+                    data["session"] = decrypt(str(data["session"]))
+                return data
         except Exception:
             pass
     return {}
@@ -171,23 +176,24 @@ async def do_vault_unlock(content: str, owner: Optional[str] = None) -> Dict:
     if not session:
         return {"error": "bw returned empty session", "exit_code": 1}
 
-    # Save session to vault.json
+    # Save session to vault.json (encrypted via secret_storage)
     from pathlib import Path
+    from core.platform_compat import safe_chmod
+    from src.secret_storage import encrypt
     p = Path(VAULT_FILE)
+    p.parent.mkdir(parents=True, exist_ok=True)
     cfg = {}
     if p.exists():
         try:
-            cfg = json.loads(p.read_text(encoding="utf-8"))
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                cfg = loaded
         except Exception:
             pass
-    cfg["session"] = session
+    cfg["session"] = encrypt(session)
     from datetime import datetime as _dt
     cfg["unlocked_at"] = _dt.utcnow().isoformat()
     p.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-    try:
-        import os as _os
-        _os.chmod(str(p), 0o600)
-    except Exception:
-        pass
+    safe_chmod(str(p), 0o600)
 
     return {"output": "Vault unlocked. Session saved.", "exit_code": 0}

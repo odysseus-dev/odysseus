@@ -164,8 +164,8 @@ def setup_search_routes(config) -> APIRouter:
             )
             return {"context": context, "sources": sources}
         except Exception as e:
-            logger.error(f"Standalone web search failed: {e}")
-            return {"context": "", "sources": [], "error": str(e)}
+            from core.log_safety import safe_error_message
+            return {"context": "", "sources": [], "error": safe_error_message("Web search failed", e, logger=logger)}
 
     @router.get("/api/search/providers")
     async def list_search_providers():
@@ -206,8 +206,8 @@ def setup_search_routes(config) -> APIRouter:
             elapsed = round(time.time() - t0, 2)
             return {"results": results, "provider": provider, "time": elapsed}
         except Exception as e:
+            from core.log_safety import safe_error_message
             elapsed = round(time.time() - t0, 2)
-            logger.error(f"Search provider {provider} failed: {e}")
-            return {"results": [], "provider": provider, "time": elapsed, "error": str(e)}
+            return {"results": [], "provider": provider, "time": elapsed, "error": safe_error_message("Search provider failed", e, logger=logger)}
 
     return router

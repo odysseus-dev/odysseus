@@ -3395,7 +3395,8 @@ def setup_email_routes():
                 **({"delete_error": delete_error} if delete_error else {}),
             }
         except ValueError as e:
-            return {"success": False, "error": str(e)}
+            logger.warning("unsubscribe execute rejected uid=%s: %s", uid, e)
+            return {"success": False, "error": "Invalid unsubscribe request"}
         except Exception as e:
             logger.error(f"unsubscribe execute failed uid={uid}: {e}")
             return {"success": False, "error": "Mail operation failed"}
@@ -6166,7 +6167,7 @@ def setup_email_routes():
             cfg = _resolve_send_config(req.account_id, owner=owner)
         except Exception as e:
             logger.warning(f"No SMTP-capable account resolved: {e}")
-            return {"success": False, "error": str(e) or "No SMTP-capable email account configured"}
+            return {"success": False, "error": "No SMTP-capable email account configured"}
 
         # Use 'mixed' if we have attachments, 'alternative' otherwise
         has_attachments = bool(req.attachments)
@@ -7125,9 +7126,9 @@ def setup_email_routes():
                         thinking_mode='off',
                     )
             except Exception as e:
-                detail = getattr(e, "detail", None) or str(e)
                 _attempted = ", ".join(f"{m}@{u.split('/')[2] if '/' in u else u}" for u, m, _ in _candidates) or "no candidates"
-                return {"success": False, "error": f"AI reply failed ({_attempted}): {detail}"}
+                logger.error("AI reply call failed (%s): %s", _attempted, e)
+                return {"success": False, "error": f"AI reply failed ({_attempted}): {type(e).__name__}"}
 
             from src.email_reply_stream import reply_body
             reply = _apply_email_style_mechanics(reply_body(reply_raw or "", complete=True))
@@ -7202,15 +7203,8 @@ def setup_email_routes():
 
             return {"success": True, "reply": reply, "model_used": model}
         except Exception as e:
-            # Keep the browser error actionable. Do not return a raw traceback
-            # or unbounded provider response, but do preserve the exception
-            # class/message so configuration and response-shape failures can
-            # be distinguished from an empty model reply.
-            detail = str(e or "").strip()
-            detail = re.sub(r"(?i)(api[_ -]?key|authorization|token)\s*[=:]\s*[^\s,;]+", r"\1=[redacted]", detail)
-            detail = detail[:320] if detail else type(e).__name__
-            logger.exception("Failed to generate AI reply: %s", detail)
-            return {"success": False, "error": f"AI reply failed ({type(e).__name__}): {detail}"}
+            logger.exception("Failed to generate AI reply: %s", e)
+            return {"success": False, "error": f"AI reply failed ({type(e).__name__})"}
 
     @router.get("/style")
     async def get_writing_style(

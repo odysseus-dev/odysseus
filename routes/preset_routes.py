@@ -113,8 +113,8 @@ def setup_preset_routes(preset_manager) -> APIRouter:
             result = await llm_call_async(url, model, messages, temperature=0.8, max_tokens=500, headers=headers)
             return {"success": True, "prompt": result.strip()}
         except Exception as e:
-            logger.error(f"Expand prompt failed: {e}")
-            return {"success": False, "message": str(e)}
+            from core.log_safety import safe_error_message
+            return {"success": False, "message": safe_error_message("Expand prompt failed", e, logger=logger)}
 
     # ── Group presets ──
     @router.get("/api/presets/groups")

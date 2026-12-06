@@ -1234,7 +1234,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
         try:
             url = validate_caldav_url(url)
         except ValueError as e:
-            return {"ok": False, "error": str(e)}
+            from core.log_safety import safe_error_message
+            return {"ok": False, "error": safe_error_message("Invalid CalDAV URL", e, logger=logger, public_message="Invalid CalDAV URL")}
         import httpx
         propfind_body = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -1292,11 +1293,13 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 return {"ok": False, "error": "Redirects are not followed for CalDAV safety; use the final URL"}
             return {"ok": False, "error": f"HTTP {r.status_code}"}
         except httpx.ConnectError as e:
-            return {"ok": False, "error": f"Connection refused: {e}"[:200]}
+            from core.log_safety import safe_error_message
+            return {"ok": False, "error": safe_error_message("Connection refused", e, logger=logger, public_message="Connection refused")}
         except httpx.TimeoutException:
             return {"ok": False, "error": "Connection timed out"}
         except Exception as e:
-            return {"ok": False, "error": str(e)[:200]}
+            from core.log_safety import safe_error_message
+            return {"ok": False, "error": safe_error_message("CalDAV connection failed", e, logger=logger)}
 
     @router.post("/sync")
     async def sync_caldav_endpoint(request: Request, direction: str = "pull"):
@@ -1953,7 +1956,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 timeout=20,
             )
         except Exception as e:
-            return {"ok": False, "error": f"LLM call failed: {e}"}
+            from core.log_safety import safe_error_message
+            return {"ok": False, "error": safe_error_message("LLM call failed", e, logger=logger)}
 
         cleaned = strip_think(raw or "", prose=False, prompt_echo=True)
         cleaned = _re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=_re.MULTILINE).strip()
@@ -1963,7 +1967,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
         try:
             parsed = _json.loads(m.group())
         except Exception as e:
-            return {"ok": False, "error": f"Invalid JSON: {e}", "raw": cleaned[:400]}
+            from core.log_safety import safe_error_message
+            return {"ok": False, "error": safe_error_message("Invalid JSON response", e, logger=logger, public_message="Invalid JSON"), "raw": cleaned[:400]}
 
         # Light validation / defaults so the frontend can trust the shape.
         summary = (parsed.get("summary") or text)[:200]

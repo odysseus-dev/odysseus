@@ -64,7 +64,11 @@ def _load_config() -> dict:
     if VAULT_FILE.exists():
         try:
             data = json.loads(VAULT_FILE.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
+            if isinstance(data, dict):
+                if data.get("session"):
+                    from src.secret_storage import decrypt
+                    data["session"] = decrypt(str(data["session"]))
+                return data
         except Exception:
             pass
     return {}
@@ -72,7 +76,11 @@ def _load_config() -> dict:
 
 def _save_config(cfg: dict):
     VAULT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    VAULT_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    to_store = dict(cfg)
+    if to_store.get("session"):
+        from src.secret_storage import encrypt
+        to_store["session"] = encrypt(str(to_store["session"]))
+    VAULT_FILE.write_text(json.dumps(to_store, indent=2), encoding="utf-8")
     # POSIX: restrict the BW_SESSION store to 0o600. Windows: no-op (profile dir
     # is ACL-restricted already).
     safe_chmod(str(VAULT_FILE), 0o600)

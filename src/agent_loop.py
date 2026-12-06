@@ -27161,7 +27161,7 @@ async def stream_agent_loop(
                                 logger.warning("Preemptive topic bulk email failed: %s", _topic_bulk_exc)
                                 _topic_bulk_desc = f"{_topic_bulk_block.tool_type}: ERROR"
                                 _topic_bulk_result = {
-                                    "error": str(_topic_bulk_exc),
+                                    "error": f"Tool execution failed ({type(_topic_bulk_exc).__name__})",
                                     "exit_code": 1,
                                     "output": "",
                                 }
@@ -34211,7 +34211,8 @@ async def stream_agent_loop(
                             client_runtime_context=client_runtime_context,
                         )
                     except Exception as _browser_exc:
-                        _browser_result = {"error": str(_browser_exc), "exit_code": 1}
+                        logger.warning("Private browser fallback failed: %s", _browser_exc)
+                        _browser_result = {"error": f"Browser fallback failed ({type(_browser_exc).__name__})", "exit_code": 1}
                     _browser_output = str(_browser_result.get("output") or _browser_result.get("error") or "")
                     yield f'data: {json.dumps({"type": "tool_output", "tool": "private_browser", "command": _browser_url, "output": _truncate(_browser_output), "exit_code": _browser_result.get("exit_code")})}\n\n'
                     if (
@@ -37882,7 +37883,7 @@ async def stream_agent_loop(
                 logger.warning("[agent] web retry-preamble fallback failed: %s", _retry_exc)
                 _retry_desc = "web_search"
                 _retry_result = {
-                    "error": str(_retry_exc),
+                    "error": f"Web retry fallback failed ({type(_retry_exc).__name__})",
                     "exit_code": 1,
                     "output": "",
                 }

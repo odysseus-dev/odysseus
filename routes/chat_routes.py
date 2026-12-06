@@ -4088,8 +4088,9 @@ def setup_chat_routes(
             # Run research as a background task (survives page refresh)
             if effective_do_research:
                 _r_ep, _r_model, _r_headers = _resolve_research_endpoint(sess)
-                _auth_keys = list(_r_headers.keys()) if _r_headers else []
-                logger.info(f"Research endpoint resolved: model={_r_model}, endpoint={redact_url(_r_ep)}, auth_keys={_auth_keys}, sess_headers_keys={list(sess.headers.keys()) if isinstance(sess.headers, dict) else type(sess.headers)}")
+                _header_names = sorted(str(k) for k in (_r_headers or ()))
+                _sess_header_names = sorted(str(k) for k in sess.headers) if isinstance(sess.headers, dict) else type(sess.headers).__name__
+                logger.info("Research endpoint resolved: model=%s, endpoint=%s, headers=%s, sess_headers=%s", _r_model, redact_url(_r_ep), _header_names, _sess_header_names)
 
                 # Clarification round: only for very short/vague queries on first research message.
                 # Skip in compare mode — each pane is a fresh session, so every one would
@@ -5503,8 +5504,9 @@ def setup_chat_routes(
                             session_manager.save_sessions()
                         yield chunk
             except Exception as e:
-                logger.error("Rewrite stream error: %s", e)
-                yield f'event: error\ndata: {json.dumps({"error": str(e), "status": 500})}\n\n'
+                from core.log_safety import safe_error_message
+                err_msg = safe_error_message("Rewrite stream failed", e, logger=logger)
+                yield f'event: error\ndata: {json.dumps({"error": err_msg, "status": 500})}\n\n'
 
         return StreamingResponse(stream_rewrite(), media_type="text/event-stream")
 

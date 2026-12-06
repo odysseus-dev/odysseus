@@ -40,7 +40,7 @@ try:
 except ImportError as exc:
     fcntl = None
     pty = None
-    _PTY_IMPORT_ERROR = exc
+    _PTY_IMPORT_ERROR = type(exc).__name__
 else:
     _PTY_IMPORT_ERROR = None
 
@@ -950,8 +950,9 @@ async def _generate_pty(cmd: str, timeout: int, request: Request):
         yield f"data: {json.dumps({'exit_code': proc.returncode})}\n\n"
 
     except Exception as e:
+        logger.error("PTY stream error: %s", e)
         await _terminate_pty_session_quietly(proc)
-        yield f"data: {json.dumps({'stream': 'stderr', 'data': str(e)})}\n\n"
+        yield f"data: {json.dumps({'stream': 'stderr', 'data': f'PTY stream error ({type(e).__name__})'})}\n\n"
         yield f"data: {json.dumps({'exit_code': -1})}\n\n"
     finally:
         wait_task.cancel()
@@ -1135,7 +1136,8 @@ async def _generate_win_detached(cmd: str, request: Request):
             **detached_popen_kwargs(),
         )
     except Exception as e:
-        yield f"data: {json.dumps({'stream': 'stderr', 'data': f'Failed to launch background job: {e}'})}\n\n"
+        logger.error("Failed to launch background job: %s", e)
+        yield f"data: {json.dumps({'stream': 'stderr', 'data': f'Failed to launch background job ({type(e).__name__})'})}\n\n"
         yield f"data: {json.dumps({'exit_code': -1})}\n\n"
         return
 
@@ -1335,7 +1337,8 @@ def setup_shell_routes() -> APIRouter:
                 yield f"data: {json.dumps({'stream': 'stderr', 'data': f'Command timed out after {timeout}s'})}\n\n"
                 yield f"data: {json.dumps({'exit_code': -1})}\n\n"
             except Exception as e:
-                yield f"data: {json.dumps({'stream': 'stderr', 'data': str(e)})}\n\n"
+                logger.error("Shell stream error: %s", e)
+                yield f"data: {json.dumps({'stream': 'stderr', 'data': f'Shell stream error ({type(e).__name__})'})}\n\n"
                 yield f"data: {json.dumps({'exit_code': -1})}\n\n"
             finally:
                 for t in reader_tasks:

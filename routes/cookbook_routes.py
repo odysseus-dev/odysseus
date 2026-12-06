@@ -856,7 +856,8 @@ def setup_cookbook_routes() -> APIRouter:
         except asyncio.TimeoutError:
             return {"stdout": "", "stderr": "SSH test timed out", "exit_code": 124}
         except Exception as e:
-            return {"stdout": "", "stderr": str(e), "exit_code": -1}
+            from core.log_safety import safe_error_message
+            return {"stdout": "", "stderr": safe_error_message("SSH connection test failed", e, logger=logger), "exit_code": -1}
         return {
             "stdout": stdout.decode("utf-8", errors="replace"),
             "stderr": stderr.decode("utf-8", errors="replace"),
@@ -1407,7 +1408,7 @@ def setup_cookbook_routes() -> APIRouter:
             logger.warning(f"Failed to parse cached models host={host or 'local'}: {e}")
             if stderr_txt:
                 logger.warning(f"stderr: {stderr_txt[:500]}")
-            msg = stderr_txt or stdout_txt[:500] or str(e)
+            msg = stderr_txt or stdout_txt[:500] or f"Failed to parse cached models ({type(e).__name__})"
             return {"models": [], "host": host or "local", "error": msg}
 
         return {"models": models, "host": host or "local"}
@@ -2790,7 +2791,8 @@ def setup_cookbook_routes() -> APIRouter:
             nvidia_error = "nvidia-smi not found"
             gpu_out = ""
         except Exception as e:
-            nvidia_error = str(e)[:200]
+            from core.log_safety import safe_error_message
+            nvidia_error = safe_error_message("GPU probe failed", e, logger=logger)
             gpu_out = ""
 
         gpus = []
@@ -3137,7 +3139,8 @@ def setup_cookbook_routes() -> APIRouter:
                 pass
             return {"ok": True, "preserved": len(preserved)}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            from core.log_safety import safe_error_message
+            return {"ok": False, "error": safe_error_message("Failed to save cookbook state", e, logger=logger)}
 
     @router.get("/api/cookbook/hf-latest")
     async def hf_latest(
@@ -3177,7 +3180,8 @@ def setup_cookbook_routes() -> APIRouter:
                     return {"models": [], "error": f"HF API HTTP {resp.status_code}"}
                 raw = resp.json()
         except Exception as e:
-            return {"models": [], "error": str(e)}
+            from core.log_safety import safe_error_message
+            return {"models": [], "error": safe_error_message("HuggingFace catalog fetch failed", e, logger=logger)}
 
         # Estimate VRAM from the model id. Looks for patterns like "7B", "70B", "1.5B" etc.
         # Returns approx VRAM in GB at fp16 (params*2). Caller adjusts for quant.
@@ -3643,7 +3647,8 @@ def setup_cookbook_routes() -> APIRouter:
                 else:
                     err = f"HTTP {resp.status_code}"
             except Exception as e:
-                err = str(e)[:160]
+                from core.log_safety import safe_error_message
+                err = safe_error_message("Ollama library fetch failed", e, logger=logger)
             # Merge curated fallback so classics (qwen2.5, llama3, deepseek-r1,
             # …) stay reachable even when ollama.com's front page is dominated
             # by brand-new releases the user might not be looking for.
@@ -3777,7 +3782,8 @@ def setup_cookbook_routes() -> APIRouter:
         try:
             doc = _yaml.safe_load(text) or {}
         except Exception as e:
-            return {"exists": False, "error": f"yaml parse: {e}"}
+            from core.log_safety import safe_error_message
+            return {"exists": False, "error": safe_error_message("Recipe YAML parse failed", e, logger=logger)}
 
         meta = doc.get("meta") or {}
         model = doc.get("model") or {}

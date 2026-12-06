@@ -603,18 +603,21 @@ def setup_mcp_routes(mcp_manager: McpManager):
                 )
 
             if resp.status_code != 200:
-                err = resp.text
-                logger.error(f"OAuth token exchange failed: {err}")
-                return HTMLResponse(_oauth_result_page("Authorization Failed", f"Google returned an error: {err}"), status_code=400)
+                logger.error("OAuth token exchange failed for server %s with HTTP %s", server_id, resp.status_code)
+                return HTMLResponse(
+                    _oauth_result_page("Authorization Failed", f"OAuth provider returned HTTP {resp.status_code}."),
+                    status_code=400,
+                )
 
             tokens = resp.json()
-            logger.info(f"OAuth tokens received for server {server_id}")
+            logger.info("OAuth tokens received for server %s", server_id)
 
             # Save tokens to the file the MCP package expects
             os.makedirs(os.path.dirname(token_file), exist_ok=True)
             with open(token_file, "w", encoding="utf-8") as f:
                 json.dump(tokens, f, indent=2)
-            logger.info(f"Saved OAuth tokens to {token_file}")
+            safe_chmod(token_file, 0o600)
+            logger.info("Saved OAuth tokens for server %s", server_id)
 
             # Attempt to connect the MCP server now
             args = json.loads(srv.args) if srv.args else []
@@ -647,8 +650,8 @@ def setup_mcp_routes(mcp_manager: McpManager):
             logger.warning(f"OAuth callback rejected: {e.detail}")
             return HTMLResponse(_oauth_result_page("Error", str(e.detail)), status_code=e.status_code)
         except Exception as e:
-            logger.exception(f"OAuth callback error: {e}")
-            return HTMLResponse(_oauth_result_page("Error", str(e)), status_code=500)
+            logger.exception("OAuth callback error for server %s: %s", server_id, e)
+            return HTMLResponse(_oauth_result_page("Error", "OAuth authorization failed. Check server logs."), status_code=500)
         finally:
             db.close()
 

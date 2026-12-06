@@ -4,6 +4,7 @@ import os
 import re
 import uuid
 import json
+import functools
 import hashlib
 import ipaddress
 import socket
@@ -860,7 +861,8 @@ def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 1
     except httpx.TimeoutException:
         return {"status": "timeout", "latency_ms": timeout * 1000, "error": f"Timed out ({timeout}s)"}
     except Exception as e:
-        return {"status": "fail", "error": str(e)[:80]}
+        from core.log_safety import safe_error_message
+        return {"status": "fail", "error": safe_error_message("Endpoint probe failed", e, logger=logger)}
 
 
 # Hostnames / IP prefixes that indicate a local endpoint
@@ -1259,7 +1261,8 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
             if r.status_code in (401, 403):
                 return {"reachable": False, "status_code": r.status_code, "error": "Featherless API key invalid or unauthorized"}
         except Exception as e:
-            last_error = str(e)[:120]
+            logger.debug("Featherless /plan probe failed: %s", e)
+            last_error = f"Request failed ({type(e).__name__})"
 
         try:
             models_url = f"{plan_base}/models?available_on_current_plan=true&status=active&conversational=true&page=1&per_page=1"
@@ -1280,7 +1283,8 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
                 return {"reachable": False, "status_code": r.status_code, "error": "Featherless API key invalid or unauthorized"}
             return result
         except Exception as e:
-            return {"reachable": False, "status_code": None, "error": str(e)[:120]}
+            logger.debug("Featherless /models probe failed: %s", e)
+            return {"reachable": False, "status_code": None, "error": f"Request failed ({type(e).__name__})"}
 
     from src.url_safety import safe_httpx_request
     try:
@@ -1306,7 +1310,8 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
                         return result
                     last_error = result.get("error")
                 except Exception as e:
-                    last_error = str(e)[:120]
+                    logger.debug("Ollama ping probe failed: %s", e)
+                    last_error = f"Request failed ({type(e).__name__})"
     except Exception:
         pass
 
@@ -1347,7 +1352,8 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
             return result
         last_error = result.get("error") or last_error
     except Exception as e:
-        last_error = str(e)[:120]
+        logger.debug("Endpoint ping probe failed: %s", e)
+        last_error = f"Request failed ({type(e).__name__})"
 
     return {"reachable": False, "status_code": None, "error": last_error}
 
@@ -1588,12 +1594,22 @@ def _provider_account_metadata(ep: Any) -> Dict[str, Any]:
     return {"provider_auth_id": auth_id, "provider": provider, "account_label": account_label}
 
 
+@functools.lru_cache(maxsize=256)
+def _api_key_fingerprint_cached(key: str) -> str:
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        key.encode("utf-8"),
+        b"odysseus-api-key-fp-v1",
+        100_000,
+    ).hex()[:8]
+
+
 def _api_key_fingerprint(api_key: Optional[str]) -> str:
     """Stable, non-secret label for distinguishing same-URL credentials."""
     key = (api_key or "").strip()
     if not key:
         return ""
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
+    return _api_key_fingerprint_cached(key)
 
 
 def setup_model_routes(model_discovery):
@@ -2147,7 +2163,8 @@ def setup_model_routes(model_discovery):
                         "error": ping.get("error"),
                     }
                 except Exception as e:
-                    return {"alive": False, "latency_ms": None, "status_code": None, "error": str(e)[:120]}
+                    logger.debug("Local endpoint health probe failed: %s", e)
+                    return {"alive": False, "latency_ms": None, "status_code": None, "error": f"Probe failed ({type(e).__name__})"}
 
             results_list = await _asyncio.gather(
                 *[_probe_one(data) for data in grouped.values()],

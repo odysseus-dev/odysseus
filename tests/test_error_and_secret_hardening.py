@@ -1,0 +1,124 @@
+"""Behavioral regression tests for safe error responses, secret encryption, and hashing."""
+
+import asyncio
+import importlib.util
+import json
+import logging
+import os
+import stat
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from core.log_safety import safe_error_message
+from routes import model_routes
+from routes.search import search_routes
+from routes.vault import vault_routes
+from src import secret_storage
+from src.tools import vault as vault_tool
+
+_SECRET = "postgresql://odysseus:supersecret99@10.0.0.7/prod /srv/private/key.pem"
+
+
+def test_safe_error_message_logs_detail_and_hides_secret(caplog):
+    log = logging.getLogger("test.safe_error_message")
+    with caplog.at_level(logging.ERROR, logger="test.safe_error_message"):
+        msg = safe_error_message("Database query failed", RuntimeError(_SECRET), logger=log)
+    assert msg == "Database query failed (RuntimeError)"
+    assert "supersecret99" not in msg
+    assert "/srv/private/key.pem" not in msg
+    assert "supersecret99" in caplog.text
+
+
+def test_vault_session_is_encrypted_on_disk_and_legacy_plaintext_migrates(tmp_path, monkeypatch):
+    vault_file = tmp_path / "vault.json"
+    key_file = tmp_path / ".app_key"
+    monkeypatch.setattr(secret_storage, "_KEY_PATH", key_file)
+    monkeypatch.setattr(secret_storage, "_fernet", None)
+    monkeypatch.setattr(vault_routes, "VAULT_FILE", vault_file)
+    monkeypatch.setattr(vault_tool, "VAULT_FILE", str(vault_file))
+
+    # 1. Saving via vault_routes encrypts BW_SESSION on disk
+    vault_routes._save_config({"owner": "alice", "email": "a@example.com", "session": "bw-secret-session-token"})
+    raw_on_disk = vault_file.read_text(encoding="utf-8")
+    assert "bw-secret-session-token" not in raw_on_disk
+    parsed = json.loads(raw_on_disk)
+    assert parsed["session"].startswith("enc:")
+    if os.name != "nt":
+        assert stat.S_IMODE(vault_file.stat().st_mode) == 0o600
+
+    # 2. Both vault_routes and src/tools/vault decrypt transparently
+    assert vault_routes._load_config()["session"] == "bw-secret-session-token"
+    assert vault_tool._load_vault_config()["session"] == "bw-secret-session-token"
+
+    # 3. Legacy plaintext vault.json remains readable and upgrades on next save
+    vault_file.write_text(json.dumps({"owner": "alice", "session": "legacy-plain-session"}), encoding="utf-8")
+    assert vault_routes._load_config()["session"] == "legacy-plain-session"
+    assert vault_tool._load_vault_config()["session"] == "legacy-plain-session"
+    cfg = vault_routes._load_config()
+    vault_routes._save_config(cfg)
+    assert "legacy-plain-session" not in vault_file.read_text(encoding="utf-8")
+    assert vault_routes._load_config()["session"] == "legacy-plain-session"
+
+
+def test_setup_non_interactive_password_not_printed_to_stdout(tmp_path, monkeypatch, capsys):
+    spec = importlib.util.spec_from_file_location("setup_security_test", Path("setup.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    auth_file = tmp_path / "auth.json"
+    monkeypatch.setattr(mod, "AUTH_FILE", str(auth_file))
+    monkeypatch.delenv("ODYSSEUS_ADMIN_USER", raising=False)
+    monkeypatch.delenv("ODYSSEUS_ADMIN_PASSWORD", raising=False)
+    monkeypatch.setenv("ODYSSEUS_SKIP_ADMIN_PROMPT", "1")
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: False)
+
+    result = mod.create_default_admin()
+    assert result == "created"
+    out = capsys.readouterr().out
+    pw_file = tmp_path / ".initial_admin_password"
+    assert pw_file.exists()
+    secret_pw = pw_file.read_text(encoding="utf-8").strip()
+    assert len(secret_pw) >= 8
+    assert secret_pw not in out
+    if os.name != "nt":
+        assert stat.S_IMODE(pw_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(auth_file.stat().st_mode) == 0o600
+
+
+def test_search_routes_hide_raw_exception_details(monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError(_SECRET)
+
+    monkeypatch.setattr(search_routes, "comprehensive_web_search", boom)
+    router = search_routes.setup_search_routes(SimpleNamespace())
+    endpoint = next(r.endpoint for r in router.routes if r.path == "/api/search")
+
+    class _Req:
+        query_params = {"query": "test"}
+        headers = {}
+
+        async def form(self):
+            return {}
+
+    res = asyncio.run(endpoint(_Req()))
+    assert res["sources"] == []
+    assert "supersecret99" not in res["error"]
+    assert "RuntimeError" in res["error"]
+
+
+def test_model_probe_and_fingerprint_harden_errors_and_hashing(monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError(_SECRET)
+
+    monkeypatch.setattr(model_routes.httpx, "get", boom)
+    res = model_routes._ping_endpoint("http://127.0.0.1:8000/v1", api_key="sk-secret")
+    assert res["reachable"] is False
+    assert "supersecret99" not in str(res.get("error") or "")
+
+    fp1 = model_routes._api_key_fingerprint("sk-test-alpha")
+    fp2 = model_routes._api_key_fingerprint("sk-test-beta")
+    assert len(fp1) == 8 and len(fp2) == 8
+    assert fp1 != fp2
+    assert fp1 == model_routes._api_key_fingerprint("  sk-test-alpha  ")
