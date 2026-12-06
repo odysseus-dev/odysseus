@@ -641,17 +641,37 @@ def _q(name: str) -> str:
     return '"' + (name or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _confine_compose_upload_path(token: str) -> Optional[Path]:
+    """Resolve a staged compose-upload token strictly inside COMPOSE_UPLOADS_DIR."""
+    if not isinstance(token, str):
+        return None
+    raw = token.strip()
+    if not raw or "\x00" in raw or "\n" in raw or "\r" in raw:
+        return None
+    safe_token = Path(raw).name
+    if not safe_token or safe_token in (".", ".."):
+        return None
+    from src.path_confinement import confine
+    try:
+        return Path(confine(COMPOSE_UPLOADS_DIR, safe_token, allow_root=False))
+    except (ValueError, OSError):
+        return None
+
+
 def _attach_compose_uploads(outer: MIMEMultipart, tokens) -> None:
     """Read each staged upload token, build a MIMEBase part, and attach to
-    `outer`. Tokens are sanitized via Path(token).name to prevent traversal.
+    `outer`. Tokens are confined inside COMPOSE_UPLOADS_DIR to prevent traversal.
     Missing files are skipped silently. Used by /send, scheduled delivery,
     and the agent send pipeline."""
     if not tokens:
         return
     for token in tokens:
-        safe_token = Path(token).name
-        path = COMPOSE_UPLOADS_DIR / safe_token
-        if not path.exists():
+        path = _confine_compose_upload_path(token)
+        if path is None:
+            logger.warning("Rejected invalid attachment token")
+            continue
+        safe_token = path.name
+        if not path.is_file():
             logger.warning(f"Attachment token not found: {safe_token}")
             continue
         ctype, encoding = mimetypes.guess_type(str(path))
@@ -674,7 +694,9 @@ def _cleanup_compose_uploads(tokens) -> None:
         return
     for token in tokens:
         try:
-            (COMPOSE_UPLOADS_DIR / Path(token).name).unlink(missing_ok=True)
+            path = _confine_compose_upload_path(token)
+            if path is not None:
+                path.unlink(missing_ok=True)
         except Exception:
             pass
 

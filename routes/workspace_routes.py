@@ -28,9 +28,12 @@ def setup_workspace_routes():
         if not owner_is_admin_or_single_user(owner):
             raise HTTPException(status_code=403, detail="Workspace browsing is admin-only")
 
+        raw_path = path.strip()
+        if "\x00" in raw_path or "\n" in raw_path or "\r" in raw_path:
+            raise HTTPException(status_code=400, detail="Invalid workspace path")
         # Resolve symlinks so the reported path is canonical and the UI navigates
         # real directories (defends against symlink games in displayed paths).
-        target = os.path.realpath(os.path.expanduser(path.strip() or "~"))
+        target = os.path.realpath(os.path.expanduser(raw_path or "~"))
         if not os.path.isdir(target):
             target = os.path.realpath(os.path.expanduser("~"))
 

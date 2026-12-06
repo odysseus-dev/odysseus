@@ -4721,13 +4721,13 @@ def missing_workspace_artifacts(user_text, workspace):
     """Resolve declared native paths against the confined runtime workspace."""
     if not workspace:
         return tuple()
-    root = Path(workspace).resolve()
+    from src.path_confinement import confine
     missing = []
     for declared in declared_workspace_artifacts(user_text):
-        candidate = (root / declared.removeprefix('/workspace/')).resolve()
+        rel = declared.removeprefix('/workspace/')
         try:
-            candidate.relative_to(root)
-        except ValueError:
+            candidate = Path(confine(workspace, rel, allow_root=False))
+        except (ValueError, OSError):
             continue
         if not workspace_artifact_is_usable(candidate):
             missing.append(declared)

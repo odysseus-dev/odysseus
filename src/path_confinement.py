@@ -185,4 +185,7 @@ def confine(root, candidate, *, allow_root: bool = True) -> str:
         raise PathEscape(base, candidate) from None
     if common != os.path.normcase(base):
         raise PathEscape(base, candidate)
+    prefix = base if base.endswith(os.sep) else base + os.sep
+    if not os.path.normcase(resolved).startswith(os.path.normcase(prefix)):
+        raise PathEscape(base, candidate)
     return resolved

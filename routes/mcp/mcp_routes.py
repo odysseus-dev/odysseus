@@ -14,8 +14,10 @@ import httpx
 
 from core.database import McpServer, SessionLocal
 from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN, require_admin
+from core.platform_compat import safe_chmod
 from src.constants import DATA_DIR, MCP_OAUTH_DIR
 from src.mcp_manager import McpManager
+from src.path_confinement import confine
 
 logger = logging.getLogger(__name__)
 
@@ -34,19 +36,13 @@ def _resolve_mcp_oauth_path(raw_path, field_name: str) -> str:
         return ""
 
     base = _mcp_oauth_base_dir()
-    path = Path(os.path.expanduser(raw))
-    if not path.is_absolute():
-        path = base / path
-    resolved = path.resolve(strict=False)
-
     try:
-        resolved.relative_to(base)
-    except ValueError as exc:
+        return confine(base, raw, allow_root=True)
+    except (ValueError, OSError) as exc:
         raise HTTPException(
             400,
             f"Invalid OAuth {field_name}: path must stay under {base}",
         ) from exc
-    return str(resolved)
 
 
 def _sanitize_mcp_oauth_config(oauth_cfg):
@@ -223,17 +219,19 @@ def setup_mcp_routes(mcp_manager: McpManager):
         _apply_mcp_oauth_env(parsed_env, parsed_oauth_config)
 
         # Write OAuth credentials file if provided (for Google MCP servers)
-        logger.info(f"MCP add_server: oauth_file={oauth_file!r}")
+        logger.info("MCP add_server: oauth_file_provided=%s", bool(oauth_file))
         if oauth_file:
             try:
                 oauth_data = json.loads(oauth_file)
                 oauth_dir = _resolve_mcp_oauth_path(oauth_data.get("dir", ""), "dir")
-                oauth_filename = oauth_data.get("filename", "")
+                oauth_filename = str(oauth_data.get("filename", "") or "").strip()
                 client_id = oauth_data.get("client_id", "")
                 client_secret = oauth_data.get("client_secret", "")
                 if oauth_dir and oauth_filename and client_id and client_secret:
+                    if oauth_filename in (".", "..") or "/" in oauth_filename or "\\" in oauth_filename:
+                        raise HTTPException(400, "Invalid OAuth filename")
                     filepath = _resolve_mcp_oauth_path(
-                        Path(oauth_dir) / str(oauth_filename),
+                        Path(oauth_dir) / oauth_filename,
                         "filename",
                     )
                     os.makedirs(os.path.dirname(filepath), exist_ok=True)
@@ -248,11 +246,12 @@ def setup_mcp_routes(mcp_manager: McpManager):
                     }
                     with open(filepath, "w", encoding="utf-8") as f:
                         json.dump(creds, f, indent=2)
-                    logger.info(f"Wrote OAuth credentials to {filepath}")
+                    safe_chmod(filepath, 0o600)
+                    logger.info("Wrote OAuth credentials file for MCP server %s", server_id)
                     parsed_env.pop("GOOGLE_CLIENT_ID", None)
                     parsed_env.pop("GOOGLE_CLIENT_SECRET", None)
             except (json.JSONDecodeError, OSError) as e:
-                logger.warning(f"Failed to write OAuth file: {e}")
+                logger.warning("Failed to write OAuth file for MCP server %s: %s", server_id, type(e).__name__)
 
         # Save to DB
         db = SessionLocal()

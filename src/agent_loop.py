@@ -4272,7 +4272,11 @@ def _workspace_agents_context_message(workspace: Optional[str]) -> Optional[Dict
     if not workspace:
         return None
     try:
-        current = Path(str(workspace)).expanduser().resolve(strict=True)
+        from src.tool_execution import vet_workspace
+        vetted = vet_workspace(str(workspace))
+        if not vetted:
+            return None
+        current = Path(vetted).resolve(strict=True)
         if not current.is_dir():
             return None
     except (OSError, RuntimeError):

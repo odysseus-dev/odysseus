@@ -52,7 +52,7 @@ from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTE
 from .email_helpers import (
     _strip_think, _extract_reply, _apply_email_style_mechanics, require_owner, require_user, _assert_owns_account,
     _account_visible_to_owner,
-    _q, _attach_compose_uploads, _cleanup_compose_uploads,
+    _q, _confine_compose_upload_path, _attach_compose_uploads, _cleanup_compose_uploads,
     _load_settings, _save_settings, _get_email_config,
     _send_smtp_message, _smtp_security_mode,
     _IMAP_TIMEOUT_SECONDS, _open_imap_connection,
@@ -4125,10 +4125,13 @@ def setup_email_routes():
         if fixture_att is not None:
             _row, att = fixture_att
             filename = str(att.get("filename") or f"attachment-{index}.txt")
-            safe_name = re.sub(r"[^\w\s\-.]", "_", filename).strip() or f"attachment-{index}.txt"
+            safe_name = re.sub(r"[^\w\s\-.]", "_", filename).strip()
+            if not safe_name or safe_name in (".", ".."):
+                safe_name = f"attachment-{index}.txt"
             target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
             target_dir.mkdir(parents=True, exist_ok=True)
-            filepath = target_dir / safe_name
+            from src.path_confinement import confine as _confine_path
+            filepath = Path(_confine_path(target_dir, safe_name, allow_root=False))
             filepath.write_bytes(str(att.get("content") or "").encode("utf-8"))
             return FileResponse(
                 path=str(filepath),
@@ -5174,10 +5177,13 @@ def setup_email_routes():
         if fixture_att is not None:
             _row, att = fixture_att
             filename = str(att.get("filename") or f"attachment-{index}.txt")
-            safe_name = re.sub(r"[^\w\s\-.]", "_", filename).strip() or f"attachment-{index}.txt"
+            safe_name = re.sub(r"[^\w\s\-.]", "_", filename).strip()
+            if not safe_name or safe_name in (".", ".."):
+                safe_name = f"attachment-{index}.txt"
             target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
             target_dir.mkdir(parents=True, exist_ok=True)
-            filepath = target_dir / safe_name
+            from src.path_confinement import confine as _confine_path
+            filepath = Path(_confine_path(target_dir, safe_name, allow_root=False))
             filepath.write_bytes(str(att.get("content") or "").encode("utf-8"))
             return {"path": str(filepath), "filename": filepath.name, "size": filepath.stat().st_size}
         try:
@@ -5866,10 +5872,8 @@ def setup_email_routes():
     async def delete_compose_upload(token: str, owner: str = Depends(require_owner)):
         """Delete a staged compose upload."""
         try:
-            # Prevent path traversal
-            safe_token = Path(token).name
-            filepath = COMPOSE_UPLOADS_DIR / safe_token
-            if filepath.exists():
+            filepath = _confine_compose_upload_path(token)
+            if filepath is not None and filepath.is_file():
                 filepath.unlink()
             return {"success": True}
         except Exception as e:
@@ -7362,9 +7366,13 @@ def setup_email_routes():
     async def get_email_urgency_state(owner: str = Depends(require_user)):
         from pathlib import Path as _P
         import json as _json
+        from src.path_confinement import confine as _confine_path
         _slug = "".join(c if (c.isalnum() or c in "-_.@") else "_" for c in (owner or "default"))
-        path = _P(DATA_DIR) / f"email_urgency_state_{_slug}.json"
-        if not path.exists():
+        try:
+            path = _P(_confine_path(DATA_DIR, f"email_urgency_state_{_slug}.json", allow_root=False))
+        except (ValueError, OSError):
+            return {"total_unread": 0, "total_urgent": 0, "max_score": 0, "per_uid": {}}
+        if not path.is_file():
             return {"total_unread": 0, "total_urgent": 0, "max_score": 0, "per_uid": {}}
         try:
             data = _json.loads(path.read_text(encoding="utf-8"))
