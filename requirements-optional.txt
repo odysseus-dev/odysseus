@@ -4,8 +4,9 @@ rapidocr==3.9.2
 onnxruntime>=1.20,<2
 # The app handles their absence gracefully (clear error message on first use).
 #
-# Note: chromadb-client + fastembed moved to requirements.txt — RAG, semantic
-# memory, and tool selection are core paths, so they ship by default now.
+# Note: chromadb-client + fastembed are core dependencies for RAG, semantic
+# memory, and tool selection. Speech-to-text remains optional because both
+# consumers lazy-load it and return an installation hint when it is absent.
 
 # Local speech-to-text (microphone -> text) via faster-whisper, for the
 # "local" STT provider. Runs on CPU out of the box (CTranslate2 backend, no
