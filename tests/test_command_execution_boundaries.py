@@ -21,6 +21,10 @@ from routes import codex_routes, cookbook_helpers, cookbook_routes
         "user@host extra",
         "user@host\nid",
         "user@host\x00evil",
+        "alice@box;id",
+        "dir/host:22",
+        "ssh://alice@box",
+        "alice@box%h",
     ],
 )
 def test_ssh_and_scp_argv_reject_invalid_remote(bad_remote):
@@ -45,9 +49,70 @@ def test_scp_exec_argv_builds_validated_argv():
         "-P",
         "2222",
         "-q",
+        "--",
         "/tmp/run.sh",
         "alice@gpu-box:.run.sh",
     ]
+    # Relative local path with ':' is prefixed with './' so scp never treats it as remote
+    assert _scp_exec_argv("dir:1/run.sh", "alice@gpu-box", ".run.sh")[-2] == "./dir:1/run.sh"
+
+
+@pytest.mark.parametrize(
+    "bad_local,bad_remote_path",
+    [
+        ("-oProxyCommand=id", ".run.sh"),
+        ("/tmp/a\x00b.sh", ".run.sh"),
+        ("/tmp/a.sh", ".run.sh;id"),
+        ("/tmp/a.sh", "$(id)"),
+        ("/tmp/a.sh", ".run.sh | cat"),
+        ("/tmp/a.sh", "-flag"),
+        ("/tmp/a.sh", "dir with spaces/a.sh"),
+    ],
+)
+def test_scp_exec_argv_rejects_option_and_remote_shell_injection(bad_local, bad_remote_path):
+    with pytest.raises(ValueError):
+        _scp_exec_argv(bad_local, "alice@gpu-box", bad_remote_path)
+
+
+def test_sanitized_subprocess_env_strips_app_secrets(monkeypatch):
+    from core.platform_compat import sanitized_subprocess_env
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-canary-openai")
+    monkeypatch.setenv("ODYSSEUS_ADMIN_PASSWORD", "canary-admin-pw")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:secret@db/app")
+    monkeypatch.setenv("HF_TOKEN", "hf_canary_secret")
+    monkeypatch.setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt")
+
+    env = sanitized_subprocess_env({"CUSTOM_SAFE": "1"})
+    assert "OPENAI_API_KEY" not in env
+    assert "ODYSSEUS_ADMIN_PASSWORD" not in env
+    assert "DATABASE_URL" not in env
+    assert "HF_TOKEN" not in env
+    assert env["SSL_CERT_FILE"] == "/etc/ssl/certs/ca-certificates.crt"
+    assert env["CUSTOM_SAFE"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_run_local_tmux_launch_uses_direct_bash_argv(monkeypatch):
+    seen = []
+
+    class _Proc:
+        returncode = 0
+
+        async def wait(self):
+            return 0
+
+        async def communicate(self):
+            return b"", b""
+
+    async def fake_exec(*argv, **kwargs):
+        seen.append(list(argv))
+        return _Proc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    rc, _, _ = await cookbook_helpers.run_local_tmux_launch_async("serve-1234", "/tmp/dir with space/run.sh")
+    assert rc == 0
+    assert ["tmux", "new-session", "-d", "-s", "serve-1234", "--", "bash", "/tmp/dir with space/run.sh"] in seen
 
 
 @pytest.mark.asyncio

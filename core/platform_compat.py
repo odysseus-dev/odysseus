@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import os
 import ntpath
+import re
 import shutil
 import subprocess
 from pathlib import Path
 import sys
-from typing import List, Optional
+from typing import Dict, List, Optional, Sequence
 import platform
 
 IS_WINDOWS = os.name == "nt"
@@ -381,17 +382,92 @@ def get_wsl_windows_user_profile() -> Optional[str]:
     return None
 
 
+_SSH_TARGET_RE = re.compile(
+    r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*@)?(?:[A-Za-z0-9][A-Za-z0-9._-]*|\[[0-9A-Fa-f:.]+\])$"
+)
+_SCP_REMOTE_PATH_RE = re.compile(r"^[A-Za-z0-9._/\\~-]+$")
+_WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+_SAFE_SUBPROCESS_ENV_KEYS = frozenset({
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LANGUAGE",
+    "TERM",
+    "COLORTERM",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "TZ",
+    "PWD",
+    "SHLVL",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "VIRTUAL_ENV",
+    "PYTHONPATH",
+    "PYTHONUTF8",
+    "PYTHONIOENCODING",
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_OPTIONS",
+    "NPM_CONFIG_CACHE",
+    "NPM_CONFIG_PREFIX",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XAUTHORITY",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PATHEXT",
+    "WINDIR",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "BITWARDENCLI_APPDATA_DIR",
+})
+_SAFE_SUBPROCESS_ENV_PREFIXES = ("LC_", "XDG_")
+
+
+def sanitized_subprocess_env(
+    extra: Optional[Dict[str, str]] = None,
+    *,
+    extra_allow: Sequence[str] = (),
+) -> Dict[str, str]:
+    """Return a minimal environment for child processes without app secrets.
+
+    Preserves standard OS, locale, TLS CA bundle, display, and runtime-path
+    variables while stripping application credentials (API keys, passwords,
+    tokens, database URLs) unless explicitly passed in ``extra``.
+    """
+    allowed_exact = _SAFE_SUBPROCESS_ENV_KEYS | {k.upper() for k in extra_allow}
+    out: Dict[str, str] = {}
+    for k, v in os.environ.items():
+        ku = k.upper()
+        if ku in allowed_exact or ku.startswith(_SAFE_SUBPROCESS_ENV_PREFIXES):
+            out[k] = v
+    if extra:
+        for k, v in extra.items():
+            if v is not None:
+                out[str(k)] = str(v)
+    return out
+
+
 def _validate_ssh_target(remote: str, ssh_port: str | None) -> tuple[str, str | None]:
     """Validate and normalize an SSH destination and optional TCP port."""
     remote_value = str(remote or "").strip()
-    remote_host = remote_value.rsplit("@", 1)[-1]
-    if (
-        not remote_value
-        or remote_value.startswith("-")
-        or not remote_host
-        or remote_host.startswith("-")
-        or any(ch.isspace() or ord(ch) < 32 or ch == "\x7f" for ch in remote_value)
-    ):
+    if not remote_value or not _SSH_TARGET_RE.fullmatch(remote_value):
         raise ValueError("Invalid SSH remote host")
     port_value: str | None = None
     if ssh_port is not None and str(ssh_port).strip() != "":
@@ -445,8 +521,30 @@ def _scp_exec_argv(
     remote_value, port_value = _validate_ssh_target(remote, ssh_port)
     src = os.fspath(local_path)
     dst = str(remote_path or "").strip()
-    if not src or "\x00" in src or not dst or "\x00" in dst or any(c in dst for c in ("\n", "\r")):
-        raise ValueError("Invalid SCP path")
+    if (
+        not src
+        or "\x00" in src
+        or "\n" in src
+        or "\r" in src
+        or src.startswith("-")
+    ):
+        raise ValueError("Invalid SCP local path")
+    # Prevent scp from misinterpreting a relative local path containing ':' as a remote spec.
+    if (
+        ":" in src
+        and not src.startswith("/")
+        and not src.startswith("./")
+        and not _WINDOWS_DRIVE_PREFIX_RE.match(src)
+    ):
+        src = "./" + src
+    # Legacy scp -O invokes remote `scp -t <dst>` through the remote login shell;
+    # enforce a strict shell-safe path allowlist and reject leading '-'.
+    if (
+        not dst
+        or dst.startswith("-")
+        or not _SCP_REMOTE_PATH_RE.fullmatch(dst)
+    ):
+        raise ValueError("Invalid SCP remote path")
     argv = ["scp", "-O"]
     if connect_timeout is not None:
         argv.extend(["-o", f"ConnectTimeout={int(connect_timeout)}"])
@@ -461,7 +559,7 @@ def _scp_exec_argv(
         )
     if port_value and port_value != "22":
         argv.extend(["-P", port_value])
-    argv.extend(["-q", src, f"{remote_value}:{dst}"])
+    argv.extend(["-q", "--", src, f"{remote_value}:{dst}"])
     return argv
 
 

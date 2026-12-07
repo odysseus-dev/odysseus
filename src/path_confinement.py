@@ -170,7 +170,12 @@ def confine(root, candidate, *, allow_root: bool = True) -> str:
     base = canonical_root(root)
     resolved = os.path.normpath(_canonical_candidate(base, candidate))
 
-    if resolved == base:
+    is_exact_root = (
+        os.path.normcase(resolved) == os.path.normcase(base)
+        if os.name == "nt"
+        else resolved == base
+    )
+    if is_exact_root:
         if allow_root:
             return base
         raise PathEscape(base, candidate, "the root itself, not a path inside it")

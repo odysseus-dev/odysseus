@@ -32,11 +32,8 @@ def _load_vault_config() -> Dict:
 async def _run_bw(args: list, session: Optional[str] = None, input_text: Optional[str] = None) -> tuple:
     """Run a bw CLI command with optional session + stdin. Returns (stdout, stderr, returncode)."""
     import asyncio
-    env = {}
-    import os as _os
-    env.update(_os.environ)
-    if session:
-        env["BW_SESSION"] = session
+    from core.platform_compat import sanitized_subprocess_env
+    env = sanitized_subprocess_env({"BW_SESSION": session} if session else None)
 
     proc = await asyncio.create_subprocess_exec(
         "bw", *args,

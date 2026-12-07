@@ -1249,23 +1249,35 @@ def setup_cookbook_routes() -> APIRouter:
                 return {"ok": False, "error": "Failed to launch local download process", "session_id": session_id}
         elif launch_spec[0] == "remote":
             _, scp_pairs, remote_launch_cmd = launch_spec
-            for local_file, remote_dest in scp_pairs:
-                rc, _, stderr_b = await run_scp_async(local_file, remote, remote_dest, req.ssh_port, timeout=60)
+            try:
+                for local_file, remote_dest in scp_pairs:
+                    rc, _, stderr_b = await run_scp_async(local_file, remote, remote_dest, req.ssh_port, timeout=60)
+                    if rc != 0:
+                        stderr = stderr_b.decode(errors="replace")
+                        logger.error(f"Download scp failed (rc={rc}): {stderr}")
+                        return {"ok": False, "error": stderr, "session_id": session_id}
+                rc, _, stderr_b = await run_ssh_command_async(remote, req.ssh_port, remote_launch_cmd, timeout=60)
                 if rc != 0:
                     stderr = stderr_b.decode(errors="replace")
-                    logger.error(f"Download scp failed (rc={rc}): {stderr}")
+                    logger.error(f"Download failed (rc={rc}): {stderr}")
                     return {"ok": False, "error": stderr, "session_id": session_id}
-            rc, _, stderr_b = await run_ssh_command_async(remote, req.ssh_port, remote_launch_cmd, timeout=60)
-            if rc != 0:
-                stderr = stderr_b.decode(errors="replace")
-                logger.error(f"Download failed (rc={rc}): {stderr}")
-                return {"ok": False, "error": stderr, "session_id": session_id}
+            except asyncio.TimeoutError:
+                return {"ok": False, "error": "Remote download launch timed out", "session_id": session_id}
+            except (OSError, ValueError) as e:
+                from core.log_safety import safe_error_message
+                return {"ok": False, "error": safe_error_message("Remote download launch failed", e, logger=logger), "session_id": session_id}
         else:
-            rc, _, stderr_b = await run_local_tmux_launch_async(session_id, launch_spec[1], timeout=30)
-            if rc != 0:
-                stderr = stderr_b.decode(errors="replace")
-                logger.error(f"Download failed (rc={rc}): {stderr}")
-                return {"ok": False, "error": stderr, "session_id": session_id}
+            try:
+                rc, _, stderr_b = await run_local_tmux_launch_async(session_id, launch_spec[1], timeout=30)
+                if rc != 0:
+                    stderr = stderr_b.decode(errors="replace")
+                    logger.error(f"Download failed (rc={rc}): {stderr}")
+                    return {"ok": False, "error": stderr, "session_id": session_id}
+            except asyncio.TimeoutError:
+                return {"ok": False, "error": "Local download launch timed out", "session_id": session_id}
+            except (OSError, ValueError) as e:
+                from core.log_safety import safe_error_message
+                return {"ok": False, "error": safe_error_message("Local download launch failed", e, logger=logger), "session_id": session_id}
 
         # Log to assistant
         try:
@@ -2371,20 +2383,32 @@ def setup_cookbook_routes() -> APIRouter:
                 return {"ok": False, "error": "Failed to launch local serve process", "session_id": session_id}
         elif serve_launch_spec[0] == "remote":
             _, scp_pairs, remote_launch_cmd = serve_launch_spec
-            for local_file, remote_dest in scp_pairs:
-                rc, _, stderr_b = await run_scp_async(local_file, remote, remote_dest, req.ssh_port, timeout=60)
+            try:
+                for local_file, remote_dest in scp_pairs:
+                    rc, _, stderr_b = await run_scp_async(local_file, remote, remote_dest, req.ssh_port, timeout=60)
+                    if rc != 0:
+                        stderr = stderr_b.decode(errors="replace")
+                        return {"ok": False, "error": stderr, "session_id": session_id}
+                rc, _, stderr_b = await run_ssh_command_async(remote, req.ssh_port, remote_launch_cmd, timeout=60)
                 if rc != 0:
                     stderr = stderr_b.decode(errors="replace")
                     return {"ok": False, "error": stderr, "session_id": session_id}
-            rc, _, stderr_b = await run_ssh_command_async(remote, req.ssh_port, remote_launch_cmd, timeout=60)
-            if rc != 0:
-                stderr = stderr_b.decode(errors="replace")
-                return {"ok": False, "error": stderr, "session_id": session_id}
+            except asyncio.TimeoutError:
+                return {"ok": False, "error": "Remote serve launch timed out", "session_id": session_id}
+            except (OSError, ValueError) as e:
+                from core.log_safety import safe_error_message
+                return {"ok": False, "error": safe_error_message("Remote serve launch failed", e, logger=logger), "session_id": session_id}
         else:
-            rc, _, stderr_b = await run_local_tmux_launch_async(session_id, serve_launch_spec[1], timeout=30)
-            if rc != 0:
-                stderr = stderr_b.decode(errors="replace")
-                return {"ok": False, "error": stderr, "session_id": session_id}
+            try:
+                rc, _, stderr_b = await run_local_tmux_launch_async(session_id, serve_launch_spec[1], timeout=30)
+                if rc != 0:
+                    stderr = stderr_b.decode(errors="replace")
+                    return {"ok": False, "error": stderr, "session_id": session_id}
+            except asyncio.TimeoutError:
+                return {"ok": False, "error": "Local serve launch timed out", "session_id": session_id}
+            except (OSError, ValueError) as e:
+                from core.log_safety import safe_error_message
+                return {"ok": False, "error": safe_error_message("Local serve launch failed", e, logger=logger), "session_id": session_id}
 
         # Auto-register a model endpoint so the served model shows up in the model
         # picker with no manual /setup step. Diffusion models get an image

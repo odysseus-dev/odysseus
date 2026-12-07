@@ -1712,6 +1712,9 @@ async def run_local_tmux_launch_async(
     import asyncio
     if not _SESSION_ID_RE.fullmatch(str(session_id or "")):
         raise ValueError("Invalid tmux session id")
+    script_str = os.fspath(script_path)
+    if not script_str or "\x00" in script_str or "\n" in script_str or "\r" in script_str:
+        raise ValueError("Invalid tmux script path")
     # Best-effort history-limit bump, matching the previous shell snippet.
     try:
         opt_proc = await asyncio.create_subprocess_exec(
@@ -1726,13 +1729,17 @@ async def run_local_tmux_launch_async(
         await asyncio.wait_for(opt_proc.wait(), timeout=5.0)
     except Exception:
         pass
+    # Pass multiple argv tokens ("bash", script_str) after "--" so tmux executes
+    # bash directly via execvp instead of passing a single command string to $SHELL -c.
     proc = await asyncio.create_subprocess_exec(
         "tmux",
         "new-session",
         "-d",
         "-s",
         session_id,
-        str(script_path),
+        "--",
+        "bash",
+        script_str,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )

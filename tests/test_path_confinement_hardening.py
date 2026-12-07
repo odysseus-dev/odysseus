@@ -132,3 +132,52 @@ def test_write_new_file_without_overwrite_is_never_world_writable(tmp_path):
     mode = stat.S_IMODE(target.stat().st_mode)
     assert (mode & stat.S_IWOTH) == 0
     assert target.read_text(encoding="utf-8") == "hello"
+
+
+def test_confine_windows_case_variant_exact_root_and_posix_strictness(monkeypatch):
+    from src import path_confinement
+
+    # Simulate Windows case-insensitive exact-root match
+    monkeypatch.setattr(path_confinement.os, "name", "nt")
+    monkeypatch.setattr(path_confinement.os, "sep", "\\")
+    monkeypatch.setattr(path_confinement, "canonical_root", lambda r: "C:\\Users\\Root")
+    monkeypatch.setattr(path_confinement, "_canonical_candidate", lambda b, c: "c:\\users\\root")
+    monkeypatch.setattr(path_confinement.os.path, "normpath", lambda p: p)
+    monkeypatch.setattr(path_confinement.os.path, "normcase", lambda p: p.lower())
+
+    assert path_confinement.confine("C:\\Users\\Root", "c:\\users\\root", allow_root=True) == "C:\\Users\\Root"
+    with pytest.raises(PathEscape):
+        path_confinement.confine("C:\\Users\\Root", "c:\\users\\root", allow_root=False)
+
+
+@pytest.mark.parametrize(
+    "sensitive_path",
+    [
+        "/app/data/.app_key",
+        "/app/data/.initial_admin_password",
+        "/app/data/sessions.json",
+        "/app/data/vault.json",
+        "/app/data/embedding_endpoint.json",
+        "/app/data/cookbook_state.json",
+        "/app/data/mcp_oauth/google_creds.json",
+        "/app/data/app.db-wal",
+        "/app/data/odysseus.db",
+        "/workspace/.env.production",
+        "C:\\Users\\alice\\.ssh\\id_rsa",
+        "data\\.app_key",
+        "data\\mcp_oauth\\tokens.json",
+        "data\\auth.json.",
+        "data\\SESSIONS.JSON ",
+    ],
+)
+def test_sensitive_path_policy_blocks_app_secret_stores_and_foreign_separators(sensitive_path):
+    from src.agent_runtime.path_policy import _is_sensitive_path
+
+    assert _is_sensitive_path(sensitive_path) is True
+
+
+def test_sensitive_path_policy_allows_env_example_and_normal_files():
+    from src.agent_runtime.path_policy import _is_sensitive_path
+
+    assert _is_sensitive_path("/workspace/.env.example") is False
+    assert _is_sensitive_path("/workspace/src/main.py") is False

@@ -215,10 +215,15 @@ class McpManager:
             from mcp.client.stdio import stdio_client
             from contextlib import AsyncExitStack
 
+            from core.platform_compat import sanitized_subprocess_env
+            child_env = sanitized_subprocess_env(
+                env or None,
+                extra_allow=("ODYSSEUS_MCP_MEMORY_OWNER", "ODYSSEUS_MEMORY_OWNER", "ODYSSEUS_DATA_DIR", "DATA_DIR"),
+            )
             server_params = StdioServerParameters(
                 command=command,
                 args=args,
-                env={**os.environ, **env} if env else None,
+                env=child_env,
             )
 
             stack = AsyncExitStack()
