@@ -27,13 +27,18 @@ from pathlib import Path
 import threading
 from typing import Any, Collection
 
-from sqlalchemy import delete, func
+from sqlalchemy import delete, func, inspect as sa_inspect
 
 from core.database import (
+    BackgroundToolJob as DbBackgroundToolJob,
     ChatMessage as DbChatMessage,
+    CrewMember as DbCrewMember,
     Document as DbDocument,
+    Memory as DbMemory,
+    ScheduledTask as DbScheduledTask,
     Session as DbSession,
     SessionLocal,
+    UserTool as DbUserTool,
     utcnow_naive,
 )
 from src.session_actions import is_session_recently_active
@@ -95,6 +100,16 @@ def delete_session_rows_in_tx(
     """
     deleted_pairs: list[tuple[str, str | None]] = []
     files_to_unlink: list[Path] = []
+    existing_tables: set[str] | None = None
+    try:
+        bind = db.get_bind() if hasattr(db, "get_bind") else getattr(db, "bind", None)
+        if bind is not None:
+            existing_tables = set(sa_inspect(bind).get_table_names())
+    except Exception:
+        existing_tables = None
+
+    def _has_table(table_name: str) -> bool:
+        return existing_tables is None or table_name in existing_tables
 
     for row in rows:
         sid = row.id
@@ -126,12 +141,19 @@ def delete_session_rows_in_tx(
             from src.session_image_cleanup import preserve_session_images
             preserve_session_images(sid, db=db)
 
-        db.query(DbDocument).filter(DbDocument.session_id == sid).update(
-            {DbDocument.session_id: None}, synchronize_session=False
-        )
-        db.query(DbChatMessage).filter(DbChatMessage.session_id == sid).delete(
-            synchronize_session=False
-        )
+        for ref_model in (DbDocument, DbUserTool, DbCrewMember, DbScheduledTask, DbMemory):
+            if _has_table(ref_model.__tablename__):
+                db.query(ref_model).filter(ref_model.session_id == sid).update(
+                    {ref_model.session_id: None}, synchronize_session=False
+                )
+        if _has_table(DbBackgroundToolJob.__tablename__):
+            db.query(DbBackgroundToolJob).filter(
+                DbBackgroundToolJob.session_id == sid
+            ).delete(synchronize_session=False)
+        if _has_table(DbChatMessage.__tablename__):
+            db.query(DbChatMessage).filter(DbChatMessage.session_id == sid).delete(
+                synchronize_session=False
+            )
         res = db.execute(delete(DbSession).where(*where_clauses))
         if getattr(res, "rowcount", 1):
             deleted_pairs.append((sid, row_owner))

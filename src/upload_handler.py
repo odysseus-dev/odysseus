@@ -1,4 +1,5 @@
 # src/upload_handler.py
+import contextlib
 import os
 import re
 import json
@@ -584,7 +585,7 @@ class UploadHandler:
             # Keep index mutation and file removal serialized with upload writes.
             # Each row removal is atomically persisted before the bytes are
             # deleted; if deletion fails, the previous index is restored.
-            with self._index_lock:
+            with self._index_transaction():
                 current_index = dict(self._load_upload_index(fail_on_error=True))
 
                 for root, dirs, files in os.walk(self.upload_dir, followlinks=False):
@@ -937,7 +938,7 @@ class UploadHandler:
             return None
 
         uploads_db_path = os.path.join(self.upload_dir, "uploads.json")
-        with self._index_lock:
+        with self._index_transaction():
             try:
                 current = dict(self._load_upload_index(fail_on_error=True))
             except Exception:
@@ -1105,7 +1106,7 @@ class UploadHandler:
             return 0
 
         uploads_db_path = os.path.join(self.upload_dir, "uploads.json")
-        with self._index_lock:
+        with self._index_transaction():
             current = self._load_upload_index()
             if not current:
                 return 0
@@ -1139,8 +1140,108 @@ class UploadHandler:
                 updated[new_key] = new_info
 
             if renamed:
-                self._atomic_write_json(uploads_db_path, updated)
+                self._atomic_write_json(uploads_db_path, updated, sync_backup=True)
             return renamed
+
+    @contextlib.contextmanager
+    def _cross_process_index_lock(self):
+        """Serialize uploads.json read-modify-write across processes."""
+        os.makedirs(self.upload_dir, exist_ok=True)
+        lock_path = os.path.join(self.upload_dir, ".uploads.json.lock")
+        with open(lock_path, "a+b") as handle:
+            if os.name == "nt":
+                import msvcrt
+                if os.fstat(handle.fileno()).st_size == 0:
+                    handle.write(b"0")
+                    handle.flush()
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if os.name == "nt":
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+
+    @contextlib.contextmanager
+    def _index_transaction(self):
+        """Serialize uploads.json read-modify-write across threads and processes."""
+        with self._index_lock:
+            with self._cross_process_index_lock():
+                yield
+
+    def purge_owner_entries(self, owner: str) -> int:
+        """Remove all uploads.json entries belonging to `owner` atomically.
+
+        Preserves other users' entries and ownerless (`owner is None` / empty)
+        shared rows. Synchronizes `uploads.json.bak` and the in-memory index
+        cache under both `_index_lock` and the cross-process lock, and fails
+        closed if an existing index file is corrupt or unreadable.
+        """
+        target_owner = str(owner or "").strip().lower()
+        if not target_owner:
+            return 0
+
+        uploads_db_path = os.path.join(self.upload_dir, "uploads.json")
+        bak_path = uploads_db_path + ".bak"
+
+        with self._index_transaction():
+            has_live = os.path.exists(uploads_db_path)
+            has_bak = os.path.exists(bak_path)
+            if not has_live and not has_bak:
+                return 0
+
+            if has_live:
+                current = self._load_upload_index(fail_on_error=True)
+                new_idx = {
+                    k: v for k, v in current.items()
+                    if not (
+                        isinstance(v, dict)
+                        and str(v.get("owner") or "").strip().lower() == target_owner
+                    )
+                }
+                removed = len(current) - len(new_idx)
+                needs_backup_sync = False
+                if removed == 0 and has_bak:
+                    try:
+                        with open(bak_path, "r", encoding="utf-8") as fh:
+                            bak_data = json.load(fh)
+                        if not isinstance(bak_data, dict) or any(
+                            isinstance(v, dict)
+                            and str(v.get("owner") or "").strip().lower() == target_owner
+                            for v in bak_data.values()
+                        ):
+                            needs_backup_sync = True
+                    except Exception:
+                        needs_backup_sync = True
+                if removed > 0 or needs_backup_sync:
+                    self._atomic_write_json(uploads_db_path, new_idx, sync_backup=True)
+                return removed
+
+            # Backup file exists without live uploads.json: purge it directly
+            # so fallback reads cannot resurrect deleted-user metadata.
+            with open(bak_path, "r", encoding="utf-8") as fh:
+                bak_data = json.load(fh)
+            if not isinstance(bak_data, dict):
+                raise ValueError("uploads backup database root must be a JSON object")
+            new_bak = {
+                k: v for k, v in bak_data.items()
+                if not (
+                    isinstance(v, dict)
+                    and str(v.get("owner") or "").strip().lower() == target_owner
+                )
+            }
+            removed = len(bak_data) - len(new_bak)
+            if removed > 0:
+                self._atomic_write_json(bak_path, new_bak, sync_backup=False)
+                self._index_cache = None
+                self._index_signature = None
+            return removed
 
     def _find_upload_path(self, upload_id: str) -> Optional[str]:
         """Find an upload file by ID while staying inside upload_dir."""
@@ -1328,55 +1429,57 @@ class UploadHandler:
         existing_file = None
         existing_key = None
         with self._index_lock:
-            existing_files = self._load_upload_index()
-            stale_keys = []
-            for key, info in existing_files.items():
-                if info.get("hash") == file_hash and info.get("owner") == owner:
-                    stored_path = info.get("path")
-                    if stored_path and os.path.exists(stored_path) and self._inside_upload_dir(stored_path):
-                        existing_key = key
-                        existing_file = info
-                        break
-                    stale_keys.append(key)
-            if stale_keys:
-                for key in stale_keys:
-                    existing_files.pop(key, None)
-                try:
-                    self._atomic_write_json(uploads_db_path, existing_files)
-                    logger.info("Removed %d stale upload index entries for missing duplicates", len(stale_keys))
-                except Exception as e:
-                    logger.warning(f"Failed to remove stale upload index entries: {e}")
+            with self._cross_process_index_lock():
+                existing_files = self._load_upload_index()
+                stale_keys = []
+                for key, info in existing_files.items():
+                    if info.get("hash") == file_hash and info.get("owner") == owner:
+                        stored_path = info.get("path")
+                        if stored_path and os.path.exists(stored_path) and self._inside_upload_dir(stored_path):
+                            existing_key = key
+                            existing_file = info
+                            break
+                        stale_keys.append(key)
+                if stale_keys:
+                    for key in stale_keys:
+                        existing_files.pop(key, None)
+                    try:
+                        self._atomic_write_json(uploads_db_path, existing_files)
+                        logger.info("Removed %d stale upload index entries for missing duplicates", len(stale_keys))
+                    except Exception as e:
+                        logger.warning(f"Failed to remove stale upload index entries: {e}")
         if existing_file:
             logger.info(f"Duplicate file upload detected: {original_filename} -> {existing_file['id']}")
 
             existing_file["last_accessed"] = datetime.now().isoformat()
             with self._index_lock:
-                try:
-                    current = self._load_upload_index()
-                    # Re-resolve the key inside the lock: a concurrent
-                    # insert can have changed the dict's keys.
-                    live_key = existing_key
-                    if live_key not in current:
-                        for k, v in current.items():
-                            if v.get("hash") == file_hash and v.get("owner") == owner:
-                                live_key = k
-                                existing_file = v
-                                break
-                    if live_key is None:
-                        # No matching entry anymore (e.g. cleaned up between
-                        # the outer read and the write). Fall through to the
-                        # fresh-insert path below; release the lock first.
-                        raise LookupError("upload entry vanished mid-dedupe")
-                    existing_file["last_accessed"] = datetime.now().isoformat()
-                    existing_file.setdefault("checksum_sha256", file_hash)
-                    if existing_file.get("uploaded_at"):
-                        existing_file.setdefault("created_at", existing_file["uploaded_at"])
-                    current[live_key] = existing_file
-                    self._atomic_write_json(uploads_db_path, current)
-                except LookupError:
-                    existing_file = None
-                except Exception as e:
-                    logger.warning(f"Failed to update uploads database: {e}")
+                with self._cross_process_index_lock():
+                    try:
+                        current = self._load_upload_index()
+                        # Re-resolve the key inside the lock: a concurrent
+                        # insert can have changed the dict's keys.
+                        live_key = existing_key
+                        if live_key not in current:
+                            for k, v in current.items():
+                                if v.get("hash") == file_hash and v.get("owner") == owner:
+                                    live_key = k
+                                    existing_file = v
+                                    break
+                        if live_key is None:
+                            # No matching entry anymore (e.g. cleaned up between
+                            # the outer read and the write). Fall through to the
+                            # fresh-insert path below; release the lock first.
+                            raise LookupError("upload entry vanished mid-dedupe")
+                        existing_file["last_accessed"] = datetime.now().isoformat()
+                        existing_file.setdefault("checksum_sha256", file_hash)
+                        if existing_file.get("uploaded_at"):
+                            existing_file.setdefault("created_at", existing_file["uploaded_at"])
+                        current[live_key] = existing_file
+                        self._atomic_write_json(uploads_db_path, current)
+                    except LookupError:
+                        existing_file = None
+                    except Exception as e:
+                        logger.warning(f"Failed to update uploads database: {e}")
 
             if existing_file:
                 return {
@@ -1441,13 +1544,14 @@ class UploadHandler:
         
         # Update uploads database
         with self._index_lock:
-            try:
-                current = self._load_upload_index() if os.path.exists(uploads_db_path) else {}
-                storage_key = f"{owner}:{file_hash}" if owner else file_hash
-                current[storage_key] = file_metadata
-                self._atomic_write_json(uploads_db_path, current)
-            except Exception as e:
-                logger.warning(f"Failed to update uploads database: {e}")
+            with self._cross_process_index_lock():
+                try:
+                    current = self._load_upload_index() if os.path.exists(uploads_db_path) else {}
+                    storage_key = f"{owner}:{file_hash}" if owner else file_hash
+                    current[storage_key] = file_metadata
+                    self._atomic_write_json(uploads_db_path, current)
+                except Exception as e:
+                    logger.warning(f"Failed to update uploads database: {e}")
         
         logger.info(f"File uploaded successfully: {original_filename} ({file_size} bytes)")
         return file_metadata

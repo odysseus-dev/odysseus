@@ -1,5 +1,6 @@
 """User preferences API — per-user key/value store backed by a JSON file."""
 import json
+import os
 from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
@@ -27,6 +28,32 @@ def _load():
 
 def _save(prefs):
     atomic_write_json(PREFS_FILE, prefs, indent=2)
+
+
+@store_transaction(lambda: PREFS_FILE)
+def purge_user_prefs(target_owner: str) -> int:
+    """Remove all per-user preference entries matching target_owner.
+
+    Fails closed on unreadable or corrupt preference files so account deletion
+    cannot silently leave stale preferences behind for a reused username.
+    """
+    norm = str(target_owner or "").strip().lower()
+    if not norm or not os.path.exists(PREFS_FILE):
+        return 0
+    with open(PREFS_FILE, "r", encoding="utf-8") as f:
+        prefs = json.load(f)
+    if not isinstance(prefs, dict):
+        raise ValueError("Preferences store root must be a JSON object")
+    users_map = prefs.get("_users")
+    if not isinstance(users_map, dict):
+        return 0
+    keys_to_drop = [k for k in list(users_map) if str(k).strip().lower() == norm]
+    if not keys_to_drop:
+        return 0
+    for key in keys_to_drop:
+        users_map.pop(key, None)
+    _save(prefs)
+    return len(keys_to_drop)
 
 
 def _load_for_user(user: Optional[str] = None) -> dict:

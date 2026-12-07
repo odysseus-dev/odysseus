@@ -821,31 +821,57 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
             Never touches NULL or empty-owner shared/legacy rows. Runs inside
             the caller's transaction alongside note/token purges so partial
-            failures roll back atomically. Delegates DbSession cleanup (both
-            normal and explicit is_incognito rows, with deferred encrypted
-            headers) to src.incognito_cleanup.delete_session_rows_in_tx() and
-            returns post-commit session pairs and confined image paths so files
-            are unlinked only after db.commit() succeeds.
+            failures roll back atomically. Uses dialect-safe table inspection
+            (never catching SQLite-only error strings that would abort
+            PostgreSQL transactions) and deletes dependent child tables in
+            foreign-key-safe order before parent rows. Delegates DbSession
+            cleanup (both normal and explicit is_incognito rows, with deferred
+            encrypted headers) to src.incognito_cleanup.delete_session_rows_in_tx()
+            and returns post-commit session pairs and confined image paths so
+            files are unlinked only after db.commit() succeeds.
             """
             if not hasattr(db, "query"):
                 return 0, [], []
-            from sqlalchemy import func
+            from sqlalchemy import func, inspect as sa_inspect
             from core.database import (
                 ApiToken,
                 Base,
+                CalendarCal,
+                CalendarEvent,
                 Document,
                 DocumentVersion,
+                EmailAccountOwnerLock,
+                GalleryAlbum,
+                GalleryImage,
                 Note,
                 ScheduledTask,
                 Session as DbSession,
                 TaskRun,
+                UserTool,
+                UserToolData,
             )
             from src.incognito_cleanup import delete_session_rows_in_tx
+
+            existing_tables: set[str] | None = None
+            try:
+                bind = db.get_bind() if hasattr(db, "get_bind") else getattr(db, "bind", None)
+                if bind is not None:
+                    existing_tables = set(sa_inspect(bind).get_table_names())
+            except Exception:
+                existing_tables = None
+
+            def _has_table(table_name: str) -> bool:
+                return existing_tables is None or table_name in existing_tables
+
+            def _id_chunks(ids: list, size: int = 500):
+                for idx in range(0, len(ids), size):
+                    yield ids[idx:idx + size]
 
             removed_total = 0
             deleted_session_pairs: list[tuple[str, str | None]] = []
             files_to_unlink: list[Path] = []
-            try:
+
+            if _has_table(DbSession.__tablename__):
                 owned_sessions = (
                     db.query(DbSession)
                     .filter(
@@ -865,134 +891,213 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     # Flush ORM state changes (e.g. GalleryImage.is_active=False)
                     # before bulk synchronize_session=False deletes below.
                     db.flush()
-            except Exception as exc:
-                if "no such table" not in str(exc).lower():
-                    raise
 
-            try:
-                doc_ids = [
-                    r[0] for r in db.query(Document.id).filter(
-                        func.lower(func.trim(Document.owner)) == target_owner
+            # Pre-delete child rows that reference owner-scoped parent tables
+            # (bulk .delete() bypasses SQLAlchemy ORM cascades and CalendarEvent
+            # has no DB-level ON DELETE CASCADE).
+            if _has_table(CalendarCal.__tablename__) and _has_table(CalendarEvent.__tablename__):
+                cal_ids = [
+                    r[0] for r in db.query(CalendarCal.id).filter(
+                        CalendarCal.owner.isnot(None),
+                        func.lower(func.trim(CalendarCal.owner)) == target_owner,
                     ).all()
                 ]
-                if doc_ids:
-                    removed_total += db.query(DocumentVersion).filter(
-                        DocumentVersion.document_id.in_(doc_ids)
+                for chunk in _id_chunks(cal_ids):
+                    removed_total += db.query(CalendarEvent).filter(
+                        CalendarEvent.calendar_id.in_(chunk)
                     ).delete(synchronize_session=False)
-            except Exception as exc:
-                if "no such table" not in str(exc).lower():
-                    raise
 
-            try:
+            if _has_table(UserTool.__tablename__) and _has_table(UserToolData.__tablename__):
+                tool_ids = [
+                    r[0] for r in db.query(UserTool.id).filter(
+                        UserTool.owner.isnot(None),
+                        func.lower(func.trim(UserTool.owner)) == target_owner,
+                    ).all()
+                ]
+                for chunk in _id_chunks(tool_ids):
+                    removed_total += db.query(UserToolData).filter(
+                        UserToolData.tool_id.in_(chunk)
+                    ).delete(synchronize_session=False)
+
+            if _has_table(Document.__tablename__) and _has_table(DocumentVersion.__tablename__):
+                doc_ids = [
+                    r[0] for r in db.query(Document.id).filter(
+                        Document.owner.isnot(None),
+                        func.lower(func.trim(Document.owner)) == target_owner,
+                    ).all()
+                ]
+                for chunk in _id_chunks(doc_ids):
+                    removed_total += db.query(DocumentVersion).filter(
+                        DocumentVersion.document_id.in_(chunk)
+                    ).delete(synchronize_session=False)
+
+            if _has_table(ScheduledTask.__tablename__):
                 task_ids = [
                     r[0] for r in db.query(ScheduledTask.id).filter(
-                        func.lower(func.trim(ScheduledTask.owner)) == target_owner
+                        ScheduledTask.owner.isnot(None),
+                        func.lower(func.trim(ScheduledTask.owner)) == target_owner,
                     ).all()
                 ]
                 if task_ids:
-                    removed_total += db.query(TaskRun).filter(
-                        TaskRun.task_id.in_(task_ids)
-                    ).delete(synchronize_session=False)
-            except Exception as exc:
-                if "no such table" not in str(exc).lower():
-                    raise
+                    if _has_table(TaskRun.__tablename__):
+                        for chunk in _id_chunks(task_ids):
+                            removed_total += db.query(TaskRun).filter(
+                                TaskRun.task_id.in_(chunk)
+                            ).delete(synchronize_session=False)
+                    # Clear self-referential then_task_id links before deleting tasks.
+                    for chunk in _id_chunks(task_ids):
+                        db.query(ScheduledTask).filter(
+                            ScheduledTask.then_task_id.in_(chunk)
+                        ).update({ScheduledTask.then_task_id: None}, synchronize_session=False)
+
+            if _has_table(GalleryAlbum.__tablename__) and _has_table(GalleryImage.__tablename__):
+                album_ids = [
+                    r[0] for r in db.query(GalleryAlbum.id).filter(
+                        GalleryAlbum.owner.isnot(None),
+                        func.lower(func.trim(GalleryAlbum.owner)) == target_owner,
+                    ).all()
+                ]
+                for chunk in _id_chunks(album_ids):
+                    db.query(GalleryImage).filter(
+                        GalleryImage.album_id.in_(chunk)
+                    ).update({GalleryImage.album_id: None}, synchronize_session=False)
+
+            if _has_table(EmailAccountOwnerLock.__tablename__) and target_owner:
+                removed_total += db.query(EmailAccountOwnerLock).filter(
+                    EmailAccountOwnerLock.owner_key.isnot(None),
+                    func.lower(func.trim(EmailAccountOwnerLock.owner_key)) == target_owner,
+                ).delete(synchronize_session=False)
 
             skip_models = {Note, ApiToken, DbSession}
             for mapper in Base.registry.mappers:
                 model = mapper.class_
                 if model in skip_models or not hasattr(model, "owner"):
                     continue
-                try:
-                    removed_total += (
-                        db.query(model)
-                        .filter(
-                            model.owner.isnot(None),
-                            func.lower(func.trim(model.owner)) == target_owner,
-                        )
-                        .delete(synchronize_session=False)
+                if not _has_table(model.__tablename__):
+                    continue
+                removed_total += (
+                    db.query(model)
+                    .filter(
+                        model.owner.isnot(None),
+                        func.lower(func.trim(model.owner)) == target_owner,
                     )
-                except Exception as exc:
-                    if "no such table" not in str(exc).lower():
-                        raise
+                    .delete(synchronize_session=False)
+                )
             return removed_total, deleted_session_pairs, files_to_unlink
 
         def _purge_owned_user_data_non_sql(
             target_owner: str,
             deleted_session_pairs: list[tuple[str, str | None]] | None = None,
             files_to_unlink: list[Path] | None = None,
-        ) -> None:
+        ) -> list[str]:
             """Purge non-SQL owner-scoped artifacts for a deleted account so
             subsequent username reuse cannot inherit prior user data.
 
             Called ONLY after SQL commit succeeds; also runs post-commit
             session finalization (cache eviction, observer notification, and
-            confined generated-image unlinking).
+            confined generated-image unlinking). Attempts every independent
+            store and returns a list of failed stage names (empty on full
+            success) so callers fail closed and preserve the deletion
+            tombstone until retry succeeds.
             """
-            sm = getattr(getattr(request, "app", None), "state", None)
-            sm = getattr(sm, "session_manager", None) if sm is not None else None
-            if deleted_session_pairs or files_to_unlink:
-                try:
+            failed_stages: list[str] = []
+
+            try:
+                sm = getattr(getattr(request, "app", None), "state", None)
+                sm = getattr(sm, "session_manager", None) if sm is not None else None
+                if deleted_session_pairs or files_to_unlink:
                     from src.incognito_cleanup import finalize_deleted_sessions
                     finalize_deleted_sessions(
                         deleted_session_pairs or [],
                         files_to_unlink or [],
                         session_manager=sm,
                     )
-                except Exception as exc:
-                    logger.warning("Failed to finalize deleted sessions for %s: %s", target_owner, exc)
-            if sm is not None:
-                sessions_map = getattr(sm, "sessions", None)
-                if isinstance(sessions_map, dict):
-                    for sid in [
-                        k for k, v in list(sessions_map.items())
-                        if str(getattr(v, "owner", None) or "").strip().lower() == target_owner
-                    ]:
-                        sessions_map.pop(sid, None)
+                if sm is not None:
+                    sessions_map = getattr(sm, "sessions", None)
+                    if isinstance(sessions_map, dict):
+                        for sid in [
+                            k for k, v in list(sessions_map.items())
+                            if str(getattr(v, "owner", None) or "").strip().lower() == target_owner
+                        ]:
+                            sessions_map.pop(sid, None)
+            except Exception as exc:
+                logger.error("Failed to finalize deleted sessions for %s: %s", target_owner, exc)
+                failed_stages.append("session_finalization")
 
             try:
-                from routes.prefs_routes import _load as _load_prefs, _save as _save_prefs
-                prefs = _load_prefs()
-                users_map = prefs.get("_users") if isinstance(prefs, dict) else None
-                if isinstance(users_map, dict):
-                    keys_to_drop = [k for k in list(users_map) if str(k).strip().lower() == target_owner]
-                    if keys_to_drop:
-                        for k in keys_to_drop:
-                            users_map.pop(k, None)
-                        _save_prefs(prefs)
+                import routes.prefs_routes as _prefs_routes
+                purge_prefs_fn = getattr(_prefs_routes, "purge_user_prefs", None)
+                if callable(purge_prefs_fn):
+                    purge_prefs_fn(target_owner)
+                else:
+                    prefs = _prefs_routes._load()
+                    users_map = prefs.get("_users") if isinstance(prefs, dict) else None
+                    if isinstance(users_map, dict):
+                        keys_to_drop = [k for k in list(users_map) if str(k).strip().lower() == target_owner]
+                        if keys_to_drop:
+                            for k in keys_to_drop:
+                                users_map.pop(k, None)
+                            _prefs_routes._save(prefs)
             except Exception as exc:
-                logger.warning("Failed to purge prefs for deleted user %s: %s", target_owner, exc)
+                logger.error("Failed to purge prefs for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("prefs")
 
             try:
                 dr_dir = Path(DEEP_RESEARCH_DIR)
                 if dr_dir.is_dir():
-                    for p in dr_dir.glob("*.json"):
+                    dr_errors: list[Exception] = []
+                    for p in list(dr_dir.glob("*.json")):
                         try:
-                            d = json.loads(p.read_text(encoding="utf-8"))
-                            if isinstance(d, dict) and str(d.get("owner") or "").strip().lower() == target_owner:
-                                p.unlink(missing_ok=True)
-                        except Exception:
+                            raw_text = p.read_text(encoding="utf-8")
+                        except FileNotFoundError:
                             continue
+                        except OSError as exc:
+                            dr_errors.append(exc)
+                            continue
+                        try:
+                            d = json.loads(raw_text)
+                        except json.JSONDecodeError as exc:
+                            logger.warning("Skipping non-JSON file %s during research purge: %s", p.name, exc)
+                            continue
+                        if isinstance(d, dict) and str(d.get("owner") or "").strip().lower() == target_owner:
+                            try:
+                                p.unlink(missing_ok=True)
+                            except OSError as exc:
+                                dr_errors.append(exc)
+                    if dr_errors:
+                        raise dr_errors[0]
             except Exception as exc:
-                logger.warning("Failed to purge research reports for deleted user %s: %s", target_owner, exc)
+                logger.error("Failed to purge research reports for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("deep_research")
 
             try:
-                if os.path.isfile(MEMORY_FILE):
+                from core.atomic_io import store_transaction
+
+                @store_transaction(lambda: MEMORY_FILE)
+                def _purge_memory_locked() -> None:
+                    if not os.path.isfile(MEMORY_FILE):
+                        return
                     entries = json.loads(Path(MEMORY_FILE).read_text(encoding="utf-8"))
-                    if isinstance(entries, list):
-                        kept = [
-                            e for e in entries
-                            if not (isinstance(e, dict) and str(e.get("owner") or "").strip().lower() == target_owner)
-                        ]
-                        if len(kept) != len(entries):
-                            atomic_write_json(MEMORY_FILE, kept)
+                    if not isinstance(entries, list):
+                        raise ValueError("Memory store root must be a JSON array")
+                    kept = [
+                        e for e in entries
+                        if not (isinstance(e, dict) and str(e.get("owner") or "").strip().lower() == target_owner)
+                    ]
+                    if len(kept) != len(entries):
+                        atomic_write_json(MEMORY_FILE, kept)
+
+                if os.path.isfile(MEMORY_FILE):
+                    _purge_memory_locked()
             except Exception as exc:
-                logger.warning("Failed to purge memory entries for deleted user %s: %s", target_owner, exc)
+                logger.error("Failed to purge memory entries for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("memory")
 
             try:
                 import sqlite3 as _sql3
                 from routes.email.email_helpers import SCHEDULED_DB
                 if os.path.isfile(SCHEDULED_DB):
-                    sconn = _sql3.connect(SCHEDULED_DB)
+                    sconn = _sql3.connect(SCHEDULED_DB, timeout=10.0)
                     try:
                         tables = {
                             r[0] for r in sconn.execute(
@@ -1024,24 +1129,38 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     finally:
                         sconn.close()
             except Exception as exc:
-                logger.warning("Failed to purge email caches for deleted user %s: %s", target_owner, exc)
+                logger.error("Failed to purge email caches for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("email_caches")
 
             try:
                 app_state = getattr(getattr(request, "app", None), "state", None)
                 upload_handler = getattr(app_state, "upload_handler", None) if app_state is not None else None
-                if upload_handler is not None and hasattr(upload_handler, "upload_dir"):
-                    uploads_db_path = os.path.join(upload_handler.upload_dir, "uploads.json")
-                    if os.path.isfile(uploads_db_path):
-                        idx = json.loads(Path(uploads_db_path).read_text(encoding="utf-8"))
-                        if isinstance(idx, dict):
-                            new_idx = {
-                                k: v for k, v in idx.items()
-                                if not (isinstance(v, dict) and str(v.get("owner") or "").strip().lower() == target_owner)
-                            }
-                            if len(new_idx) != len(idx):
-                                atomic_write_json(uploads_db_path, new_idx)
+                if upload_handler is not None:
+                    purge_fn = getattr(upload_handler, "purge_owner_entries", None)
+                    if callable(purge_fn):
+                        purge_fn(target_owner)
+                    elif hasattr(upload_handler, "upload_dir"):
+                        uploads_db_path = os.path.join(upload_handler.upload_dir, "uploads.json")
+                        index_lock = getattr(upload_handler, "_index_lock", None) or contextlib.nullcontext()
+                        with index_lock:
+                            if os.path.isfile(uploads_db_path):
+                                idx = json.loads(Path(uploads_db_path).read_text(encoding="utf-8"))
+                                if not isinstance(idx, dict):
+                                    raise ValueError("Upload index root must be a JSON object")
+                                new_idx = {
+                                    k: v for k, v in idx.items()
+                                    if not (isinstance(v, dict) and str(v.get("owner") or "").strip().lower() == target_owner)
+                                }
+                                if len(new_idx) != len(idx):
+                                    atomic_write_json(uploads_db_path, new_idx)
+                                    bak_path = uploads_db_path + ".bak"
+                                    if os.path.isfile(bak_path):
+                                        atomic_write_json(bak_path, new_idx)
             except Exception as exc:
-                logger.warning("Failed to purge upload metadata for deleted user %s: %s", target_owner, exc)
+                logger.error("Failed to purge upload metadata for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("uploads")
+
+            return failed_stages
 
         deletion_guard = auth_manager.account_deletion_guard(norm_name) if hasattr(auth_manager, "account_deletion_guard") else contextlib.nullcontext()
         with deletion_guard:
@@ -1076,7 +1195,14 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     raise HTTPException(500, "Failed to clean up account data during retry; operation aborted")
 
                 if was_deleting:
-                    _purge_owned_user_data_non_sql(norm_name, deleted_session_pairs, files_to_unlink)
+                    failed_stages = _purge_owned_user_data_non_sql(norm_name, deleted_session_pairs, files_to_unlink)
+                    if failed_stages:
+                        _invalidate_api_token_cache()
+                        raise HTTPException(
+                            500,
+                            f"Account deletion retry is incomplete: failed to clean up {', '.join(failed_stages)}. "
+                            "The username remains locked against reuse; retry deletion once the issue is resolved.",
+                        )
                 _invalidate_api_token_cache()
                 if hasattr(auth_manager, "finish_delete_user"):
                     try:
@@ -1142,24 +1268,34 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 )
 
             # Stage 1b: Purge non-SQL owner-scoped artifacts & unlink confined
-            # generated images ONLY after SQL commit succeeds.
-            _purge_owned_user_data_non_sql(norm_name, deleted_session_pairs, files_to_unlink)
+            # generated images ONLY after SQL commit succeeds. Any failure keeps
+            # the deleting tombstone intact so the username cannot be reused until
+            # retry completes cleanup cleanly.
+            failed_stages = _purge_owned_user_data_non_sql(norm_name, deleted_session_pairs, files_to_unlink)
+            if failed_stages:
+                _invalidate_api_token_cache()
+                raise HTTPException(
+                    500,
+                    f"Account deletion is incomplete: failed to clean up {', '.join(failed_stages)}. "
+                    "The username remains locked against reuse; retry deletion once the issue is resolved.",
+                )
 
             # Stage 2: Finalize deletion tombstone in auth store.
-            # SQL commit has completed. Never call restore_user after SQL purge commits!
+            # SQL commit and all non-SQL cleanup stages have succeeded.
+            # Never call restore_user after SQL purge commits!
             _invalidate_api_token_cache()
             if hasattr(auth_manager, "finish_delete_user"):
                 try:
                     res = auth_manager.finish_delete_user(norm_name)
                     if res is False:
-                        raise HTTPException(500, "Account notes were removed, but finalizing account deletion in the authentication store failed. Please retry account deletion.")
+                        raise HTTPException(500, "Account data was removed, but finalizing account deletion in the authentication store failed. Please retry account deletion.")
                 except HTTPException:
                     raise
                 except Exception as e:
                     logger.error("Failed to finalize deletion of %s in auth store: %s", norm_name, e)
-                    raise HTTPException(500, "Account notes were removed, but finalizing account deletion in the authentication store failed. Please retry account deletion.")
+                    raise HTTPException(500, "Account data was removed, but finalizing account deletion in the authentication store failed. Please retry account deletion.")
 
-            logger.info("Removed account notes and tokens")
+            logger.info("Removed account data, notes, and tokens")
             return {"ok": True}
 
     # ---- Feature visibility (admin-managed) ----
