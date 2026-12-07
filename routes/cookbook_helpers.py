@@ -625,11 +625,15 @@ _SERVE_CMD_ALLOWLIST = {
 #   [ -f "$MODEL_FILE" ]; } || { echo "ERROR…"; exit 1; } && <serve> || <serve>
 # That legitimately needs $(...)/&&/||, so we recognise this exact shape and
 # validate the serve binaries it guards rather than rejecting it wholesale.
-_SAFE_SUBSHELL_TEXT = r"[^'\n;&|`$()<>]+"
-_SAFE_SUBSHELL_DQ_HOME_PATH = r'"\$HOME/[^"\n;&|`()<>]*"'
-_SAFE_SUBSHELL_PATH_ARG = rf"(?:'{_SAFE_SUBSHELL_TEXT}'|{_SAFE_SUBSHELL_DQ_HOME_PATH}|{_SAFE_SUBSHELL_TEXT})"
+_SAFE_SUBSHELL_SQ_TEXT = r"[^'\n\r;&|`$()<>]+"
+_SAFE_SUBSHELL_SQ_PATH = r"[^'\n\r;&|`$()<>-][^'\n\r;&|`$()<>]*"
+_SAFE_SUBSHELL_DQ_HOME_PATH = r'"\$HOME/[^"\n\r;&|`$()<>\\]*"'
+_SAFE_SUBSHELL_UNQUOTED_PATH = r"[A-Za-z0-9._/~][A-Za-z0-9._/~:-]*"
+_SAFE_SUBSHELL_PATH_ARG = (
+    rf"(?:'{_SAFE_SUBSHELL_SQ_PATH}'|{_SAFE_SUBSHELL_DQ_HOME_PATH}|{_SAFE_SUBSHELL_UNQUOTED_PATH})"
+)
 _SAFE_PRINTF_SUBSHELL_RE = re.compile(
-    rf"^\$\(printf[ \t]+%s[ \t]+(?:'{_SAFE_SUBSHELL_TEXT}'|\$\{{HOME\}}'/{_SAFE_SUBSHELL_TEXT}')\)$"
+    rf"^\$\(printf[ \t]+%s[ \t]+(?:'{_SAFE_SUBSHELL_SQ_TEXT}'|\$\{{HOME\}}'/{_SAFE_SUBSHELL_SQ_TEXT}')\)$"
 )
 _SAFE_FIND_MMPROJ_SUBSHELL_RE = re.compile(
     rf"^\$\(find[ \t]+{_SAFE_SUBSHELL_PATH_ARG}"
@@ -645,9 +649,9 @@ _SAFE_GGUF_FIND_SUBSHELL_RE = re.compile(
     rf"^\$\(\{{[ \t]*{_SAFE_GGUF_FIND_BRANCH}(?:[ \t]*;[ \t]*{_SAFE_GGUF_FIND_BRANCH})*[ \t]*;[ \t]*\}}[ \t]*\|[ \t]*head[ \t]+-1\)$"
 )
 _GGUF_PRELUDE_RE = re.compile(
-    r'^MODEL_FILE=(?P<assign>\$\([^\n]*?\))[ \t]*&&[ \t]*'
+    r'^MODEL_FILE=(?P<assign>\$\([^()\n\r]*\))[ \t]*&&[ \t]*'
     r'\{[ \t]*\[[ \t]+-n[ \t]+"\$MODEL_FILE"[ \t]+\][ \t]*&&[ \t]*\[[ \t]+-f[ \t]+"\$MODEL_FILE"[ \t]+\][ \t]*;[ \t]*\}[ \t]*'
-    r'\|\|[ \t]*\{[ \t]*echo[ \t]+"[^"\n$`\\;|&<>]+?"[ \t]*;[ \t]*exit[ \t]+1[ \t]*;[ \t]*\}[ \t]*&&[ \t]*'
+    r'\|\|[ \t]*\{[ \t]*echo[ \t]+"[^"\n\r$`\\;|&<>]+"[ \t]*;[ \t]*exit[ \t]+1[ \t]*;[ \t]*\}[ \t]*&&[ \t]*'
 )
 _OLLAMA_HOST_ASSIGNMENT_RE = re.compile(r"(?:^|\s)OLLAMA_HOST=([^\s]+)")
 _OLLAMA_BIND_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$|^([^:]+):(\d+)$")
@@ -752,6 +756,87 @@ def _check_serve_binary(seg: str) -> None:
             f"cmd binary '{base or '(empty)'}' is not allowed. Must start with one of: "
             f"{', '.join(sorted(_SERVE_CMD_ALLOWLIST))}",
         )
+    if base in {"python", "python3"}:
+        _reject_inline_python_exec(tokens[idx + 1:])
+    elif base == "node":
+        _reject_inline_node_exec(tokens[idx + 1:])
+
+
+def _reject_inline_python_exec(args: list[str]) -> None:
+    """Reject python -c / stdin inline code execution while preserving -m and script launches."""
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            break
+        if tok == "-":
+            raise HTTPException(400, "Inline python execution is not allowed in cmd")
+        if not tok.startswith("-"):
+            break
+        if tok == "-m" or tok.startswith("-m"):
+            break
+        if tok == "-c" or tok.startswith("-c") or tok == "--command":
+            raise HTTPException(400, "Inline python execution is not allowed in cmd")
+        if tok in {"-W", "-X", "-Q"} and i + 1 < len(args):
+            i += 2
+            continue
+        i += 1
+
+
+def _reject_inline_node_exec(args: list[str]) -> None:
+    """Reject node -e / --eval / -p / --print inline code execution."""
+    for tok in args:
+        if tok == "--":
+            break
+        if not tok.startswith("-"):
+            break
+        if (
+            tok in {"-e", "--eval", "-p", "--print"}
+            or tok.startswith("--eval=")
+            or tok.startswith("--print=")
+        ):
+            raise HTTPException(400, "Inline node execution is not allowed in cmd")
+
+
+def _has_unquoted_shell_operator(text: str) -> bool:
+    """Return True if text contains unquoted shell operators/redirections or subshells."""
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+                i += 1
+                continue
+            if ch == "`" or (ch == "$" and i + 1 < n and text[i + 1] == "("):
+                return True
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch in ";|&<>()`\n\r":
+            return True
+        if ch == "$" and i + 1 < n and text[i + 1] == "(":
+            return True
+        i += 1
+    return False
 
 
 def _is_safe_serve_subshell(subshell: str) -> bool:
@@ -775,7 +860,7 @@ def _validate_single_serve_invocation(cmd: str) -> None:
         return "/placeholder/safe/path" if _is_safe_serve_subshell(subshell) else subshell
 
     cleaned_v = re.sub(r"\$\([^()]*\)", _replace_safe_subshell, cmd)
-    if any(c in cleaned_v for c in (";", "&&", "||", "$(", "|")):
+    if "$(" in cleaned_v or _has_unquoted_shell_operator(cleaned_v):
         raise HTTPException(400, "Invalid characters in cmd")
     _check_serve_binary(cmd)
 

@@ -261,6 +261,19 @@ def test_validate_serve_cmd_accepts_strict_gguf_find_prelude():
         'MODEL_FILE=$(printf %s \'/tmp/a.gguf\') && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$MODEL_FILE"; id',
         'MODEL_FILE=$(printf %s \'/tmp/a.gguf\') && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$MODEL_FILE" && id',
         'MODEL_FILE=$(printf %s \'/tmp/a.gguf\') && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$(id)"',
+        'MODEL_FILE=$({ find /tmp -maxdepth 0 -exec /bin/id + -name \'*.gguf\' | sort; } | head -1) && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$MODEL_FILE"',
+        'MODEL_FILE=$({ find /tmp -execdir /bin/sh -c "touch /tmp/pwn" + -name \'*.gguf\' | sort; } | head -1) && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$MODEL_FILE"',
+        'MODEL_FILE=$({ find /tmp -delete -name \'*.gguf\' | sort; } | head -1) && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$MODEL_FILE"',
+        'MODEL_FILE=$({ find \'-exec\' -name \'*.gguf\' | sort; } | head -1) && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$MODEL_FILE"',
+        'MODEL_FILE=$({ find "$HOME/$INJECT" -name \'*.gguf\' | sort; } | head -1) && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$MODEL_FILE"',
+        "llama-server --mmproj $(find /tmp -maxdepth 0 -exec /bin/id + -iname 'mmproj*.gguf' | sort | head -1)",
+        "llama-server --model foo.gguf & /bin/id",
+        "llama-server --model foo.gguf > /tmp/pwn",
+        "llama-server --model foo.gguf < /etc/passwd",
+        'python3 -c "__import__(\'os\').system(\'id\')"',
+        'python3 -c"print(1)"',
+        'node -e "process.exit(1)"',
+        'node --eval="process.exit(1)"',
     ],
 )
 def test_validate_serve_cmd_rejects_gguf_prelude_and_find_exec_injections(malicious_cmd):
@@ -268,3 +281,15 @@ def test_validate_serve_cmd_rejects_gguf_prelude_and_find_exec_injections(malici
 
     with pytest.raises(HTTPException):
         cookbook_helpers._validate_serve_cmd(malicious_cmd)
+
+
+def test_validate_serve_cmd_preserves_quoted_pip_specifiers_and_python_module_c_flag():
+    pip_cmd = 'python -m pip install -U "transformers>=4.57.0,<6.0" huggingface_hub'
+    assert cookbook_helpers._validate_serve_cmd(pip_cmd) == pip_cmd
+    llama_py = 'python3 -m llama_cpp.server --model /tmp/model.gguf -c 8192 --port 8080'
+    assert cookbook_helpers._validate_serve_cmd(llama_py) == llama_py
+    quoted_space_find = (
+        "llama-server --model /tmp/a.gguf "
+        "--mmproj \"$(find '/Users/My User/.cache/models' -iname 'mmproj*.gguf' 2>/dev/null | sort | head -1)\""
+    )
+    assert cookbook_helpers._validate_serve_cmd(quoted_space_find) == quoted_space_find
