@@ -816,20 +816,23 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         if norm_name in RESERVED_USERNAMES:
             raise HTTPException(403, "Cannot delete reserved username")
 
-        def _purge_owned_user_data_sql(db, target_owner: str) -> int:
+        def _purge_owned_user_data_sql(db, target_owner: str) -> tuple[int, list[tuple[str, str | None]], list[Path]]:
             """Delete all owner-scoped SQL rows strictly matching `target_owner`.
 
             Never touches NULL or empty-owner shared/legacy rows. Runs inside
             the caller's transaction alongside note/token purges so partial
-            failures roll back atomically.
+            failures roll back atomically. Delegates DbSession cleanup (both
+            normal and explicit is_incognito rows, with deferred encrypted
+            headers) to src.incognito_cleanup.delete_session_rows_in_tx() and
+            returns post-commit session pairs and confined image paths so files
+            are unlinked only after db.commit() succeeds.
             """
             if not hasattr(db, "query"):
-                return 0
+                return 0, [], []
             from sqlalchemy import func
             from core.database import (
                 ApiToken,
                 Base,
-                ChatMessage,
                 Document,
                 DocumentVersion,
                 Note,
@@ -837,18 +840,31 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 Session as DbSession,
                 TaskRun,
             )
+            from src.incognito_cleanup import delete_session_rows_in_tx
 
             removed_total = 0
+            deleted_session_pairs: list[tuple[str, str | None]] = []
+            files_to_unlink: list[Path] = []
             try:
-                sess_ids = [
-                    r[0] for r in db.query(DbSession.id).filter(
-                        func.lower(func.trim(DbSession.owner)) == target_owner
-                    ).all()
-                ]
-                if sess_ids:
-                    removed_total += db.query(ChatMessage).filter(
-                        ChatMessage.session_id.in_(sess_ids)
-                    ).delete(synchronize_session=False)
+                owned_sessions = (
+                    db.query(DbSession)
+                    .filter(
+                        DbSession.owner.isnot(None),
+                        func.lower(func.trim(DbSession.owner)) == target_owner,
+                    )
+                    .all()
+                )
+                if owned_sessions:
+                    deleted_session_pairs, files_to_unlink = delete_session_rows_in_tx(
+                        db,
+                        owned_sessions,
+                        delete_images=True,
+                        require_incognito=False,
+                    )
+                    removed_total += len(deleted_session_pairs)
+                    # Flush ORM state changes (e.g. GalleryImage.is_active=False)
+                    # before bulk synchronize_session=False deletes below.
+                    db.flush()
             except Exception as exc:
                 if "no such table" not in str(exc).lower():
                     raise
@@ -881,7 +897,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 if "no such table" not in str(exc).lower():
                     raise
 
-            skip_models = {Note, ApiToken}
+            skip_models = {Note, ApiToken, DbSession}
             for mapper in Base.registry.mappers:
                 model = mapper.class_
                 if model in skip_models or not hasattr(model, "owner"):
@@ -889,19 +905,41 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 try:
                     removed_total += (
                         db.query(model)
-                        .filter(func.lower(func.trim(model.owner)) == target_owner)
+                        .filter(
+                            model.owner.isnot(None),
+                            func.lower(func.trim(model.owner)) == target_owner,
+                        )
                         .delete(synchronize_session=False)
                     )
                 except Exception as exc:
                     if "no such table" not in str(exc).lower():
                         raise
-            return removed_total
+            return removed_total, deleted_session_pairs, files_to_unlink
 
-        def _purge_owned_user_data_non_sql(target_owner: str) -> None:
+        def _purge_owned_user_data_non_sql(
+            target_owner: str,
+            deleted_session_pairs: list[tuple[str, str | None]] | None = None,
+            files_to_unlink: list[Path] | None = None,
+        ) -> None:
             """Purge non-SQL owner-scoped artifacts for a deleted account so
-            subsequent username reuse cannot inherit prior user data."""
+            subsequent username reuse cannot inherit prior user data.
+
+            Called ONLY after SQL commit succeeds; also runs post-commit
+            session finalization (cache eviction, observer notification, and
+            confined generated-image unlinking).
+            """
             sm = getattr(getattr(request, "app", None), "state", None)
             sm = getattr(sm, "session_manager", None) if sm is not None else None
+            if deleted_session_pairs or files_to_unlink:
+                try:
+                    from src.incognito_cleanup import finalize_deleted_sessions
+                    finalize_deleted_sessions(
+                        deleted_session_pairs or [],
+                        files_to_unlink or [],
+                        session_manager=sm,
+                    )
+                except Exception as exc:
+                    logger.warning("Failed to finalize deleted sessions for %s: %s", target_owner, exc)
             if sm is not None:
                 sessions_map = getattr(sm, "sessions", None)
                 if isinstance(sessions_map, dict):
@@ -1016,22 +1054,29 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # Case A: Retry of user already in deleting tombstone or interrupted deletion
             if norm_name not in users_dict:
                 was_deleting = norm_name in deleting_dict
+                deleted_session_pairs: list[tuple[str, str | None]] = []
+                files_to_unlink: list[Path] = []
                 try:
                     from core.database import SessionLocal
                     from core.notes_sharing import purge_notes_owned_by
                     from core.auth import delete_api_tokens_for_user
-                    with SessionLocal() as db:
-                        purged = purge_notes_owned_by(norm_name, db=db)
-                        removed_tokens = delete_api_tokens_for_user(db, norm_name)
-                        removed_owned = _purge_owned_user_data_sql(db, norm_name) if was_deleting else 0
-                        db.commit()
+                    from src.incognito_cleanup import _CLEANUP_LOCK
+                    with _CLEANUP_LOCK:
+                        with SessionLocal() as db:
+                            purged = purge_notes_owned_by(norm_name, db=db)
+                            removed_tokens = delete_api_tokens_for_user(db, norm_name)
+                            if was_deleting:
+                                removed_owned, deleted_session_pairs, files_to_unlink = _purge_owned_user_data_sql(db, norm_name)
+                            else:
+                                removed_owned = 0
+                            db.commit()
                 except Exception as e:
                     logger.error("Administrative retry failed to clean up data for %s: %s", norm_name, e)
                     _invalidate_api_token_cache()
                     raise HTTPException(500, "Failed to clean up account data during retry; operation aborted")
 
                 if was_deleting:
-                    _purge_owned_user_data_non_sql(norm_name)
+                    _purge_owned_user_data_non_sql(norm_name, deleted_session_pairs, files_to_unlink)
                 _invalidate_api_token_cache()
                 if hasattr(auth_manager, "finish_delete_user"):
                     try:
@@ -1063,17 +1108,22 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 raise HTTPException(400, "Cannot delete user")
 
             # Stage 1: Purge all owner-scoped SQL rows (notes, tokens, sessions,
-            # email accounts, documents, tasks, etc.) in one shared transaction.
+            # email accounts, documents, tasks, etc.) in one shared transaction
+            # under deterministic lock order (account_deletion_guard -> _CLEANUP_LOCK).
             sql_purge_committed = False
+            deleted_session_pairs = []
+            files_to_unlink = []
             try:
                 from core.database import SessionLocal
                 from core.notes_sharing import purge_notes_owned_by
                 from core.auth import delete_api_tokens_for_user
-                with SessionLocal() as db:
-                    purge_notes_owned_by(norm_name, db=db)
-                    delete_api_tokens_for_user(db, norm_name)
-                    _purge_owned_user_data_sql(db, norm_name)
-                    db.commit()
+                from src.incognito_cleanup import _CLEANUP_LOCK
+                with _CLEANUP_LOCK:
+                    with SessionLocal() as db:
+                        purge_notes_owned_by(norm_name, db=db)
+                        delete_api_tokens_for_user(db, norm_name)
+                        _removed_owned, deleted_session_pairs, files_to_unlink = _purge_owned_user_data_sql(db, norm_name)
+                        db.commit()
                 sql_purge_committed = True
             except HTTPException:
                 _invalidate_api_token_cache()
@@ -1091,8 +1141,9 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     "Check the server log and try again.",
                 )
 
-            # Stage 1b: Purge non-SQL owner-scoped artifacts while tombstone is active.
-            _purge_owned_user_data_non_sql(norm_name)
+            # Stage 1b: Purge non-SQL owner-scoped artifacts & unlink confined
+            # generated images ONLY after SQL commit succeeds.
+            _purge_owned_user_data_non_sql(norm_name, deleted_session_pairs, files_to_unlink)
 
             # Stage 2: Finalize deletion tombstone in auth store.
             # SQL commit has completed. Never call restore_user after SQL purge commits!

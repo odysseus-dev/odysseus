@@ -27,7 +27,7 @@ from pathlib import Path
 import threading
 from typing import Any, Collection
 
-from sqlalchemy import delete
+from sqlalchemy import delete, func
 
 from core.database import (
     ChatMessage as DbChatMessage,
@@ -199,7 +199,7 @@ def purge_incognito_sessions(
             q = db.query(DbSession).filter(DbSession.is_incognito == True)
             if not startup_mode:
                 if clean_owner is not None:
-                    q = q.filter(DbSession.owner == clean_owner)
+                    q = q.filter(func.lower(func.trim(DbSession.owner)) == clean_owner.lower())
                 else:
                     # Single-user mode only cleans unowned sessions, never named users.
                     q = q.filter(DbSession.owner.is_(None))
