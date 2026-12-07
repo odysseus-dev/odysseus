@@ -293,7 +293,8 @@ def _venv_safe_local_pip_install_cmd(cmd: str, *, local: bool, in_venv: bool) ->
     """
     if not local or not in_venv:
         return cmd
-    if "pip install" not in (cmd or ""):
+    from src.realesrgan_wheel_builder import is_pip_install_command
+    if not cmd or not is_pip_install_command(cmd):
         return cmd
     try:
         parts = shlex.split(cmd)

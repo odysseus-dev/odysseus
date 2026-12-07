@@ -1653,14 +1653,26 @@ def setup_cookbook_routes() -> APIRouter:
             local=not bool(req.remote_host),
             in_venv=sys.prefix != sys.base_prefix,
         )
-        is_pip_install = bool(req.cmd and "pip install" in req.cmd)
+        from src.realesrgan_wheel_builder import (
+            BASICSR_FAMILY_PACKAGES,
+            _normalize_pkg_name,
+            build_local_install_command,
+            inspect_pip_install_basicsr_policy,
+        )
+        pip_inspection = inspect_pip_install_basicsr_policy(req.cmd)
+        is_pip_install = pip_inspection.is_pip_install
         if is_pip_install:
-            from src.realesrgan_wheel_builder import (
-                build_local_install_command,
-                detect_basicsr_family_targets,
-            )
-            basicsr_targets = detect_basicsr_family_targets(req.cmd)
-            if basicsr_targets:
+            repo_pkg = _normalize_pkg_name(req.repo_id or "")
+            basicsr_targets = list(pip_inspection.targets)
+            if pip_inspection.uses_requirement_file:
+                raise HTTPException(
+                    400,
+                    "pip requirements files (-r/--requirement) are not permitted in /api/model/serve "
+                    "because they bypass BasicSR package provenance verification (CVE-2024-27763). "
+                    "Specify packages explicitly, or use python -m src.realesrgan_wheel_builder install "
+                    "--target realesrgan for BasicSR-family packages.",
+                )
+            if basicsr_targets or repo_pkg in BASICSR_FAMILY_PACKAGES:
                 if req.remote_host:
                     raise HTTPException(
                         400,
@@ -1668,6 +1680,17 @@ def setup_cookbook_routes() -> APIRouter:
                         "because upstream PyPI basicsr==1.4.2 contains CVE-2024-27763. "
                         "Build and install verified patched wheels using docker/build-realesrgan-wheels.sh "
                         "or python -m src.realesrgan_wheel_builder on the target host.",
+                    )
+                if pip_inspection.unsupported_reasons or not basicsr_targets:
+                    reason_text = "; ".join(pip_inspection.unsupported_reasons) or (
+                        "could not safely map BasicSR-family install invocation to the patched wheel builder"
+                    )
+                    raise HTTPException(
+                        400,
+                        f"Unsafe or unsupported BasicSR-family pip installation blocked (CVE-2024-27763): "
+                        f"{reason_text}. Use standard local installation (`python3 -m pip install realesrgan`), "
+                        f"`python -m src.realesrgan_wheel_builder install --target <pkg>`, or "
+                        f"`docker/build-realesrgan-wheels.sh`.",
                     )
                 req.cmd = build_local_install_command(
                     req.cmd,

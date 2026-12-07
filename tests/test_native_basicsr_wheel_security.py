@@ -30,7 +30,8 @@ def _make_tar_gz(files: dict[str, bytes]) -> bytes:
     return buf.getvalue()
 
 
-def _synthetic_setup_py(pkg_name: str, version: str) -> bytes:
+def _synthetic_setup_py(pkg_name: str, version: str, packages: list[str] | None = None) -> bytes:
+    pkg_list = packages or [pkg_name]
     return (
         "from setuptools import setup\n"
         f"version_file = '{pkg_name}/version.py'\n"
@@ -38,7 +39,7 @@ def _synthetic_setup_py(pkg_name: str, version: str) -> bytes:
         "    with open(version_file, 'r') as f:\n"
         "        exec(compile(f.read(), version_file, 'exec'))\n"
         "    return locals()['__version__']\n"
-        f"setup(name='{pkg_name}', version=get_version(), packages=['{pkg_name}'])\n"
+        f"setup(name='{pkg_name}', version=get_version(), packages={pkg_list!r})\n"
     ).encode("utf-8")
 
 
@@ -226,13 +227,182 @@ def test_cookbook_serve_route_blocks_remote_plain_realesrgan_pip_install(tmp_pat
     from routes.cookbook_routes import setup_cookbook_routes
 
     client = _make_admin_client(tmp_path, setup_cookbook_routes())
+    for cmd in (
+        "python3 -m pip install realesrgan",
+        "python3 -m pip --no-cache-dir install realesrgan",
+        "python3 -u -m pip -q --timeout 30 install BasicSR==1.4.2",
+        "uv pip install realesrgan",
+    ):
+        resp = client.post(
+            "/api/model/serve",
+            json={
+                "repo_id": "realesrgan",
+                "cmd": cmd,
+                "remote_host": "gpu-box.local",
+            },
+        )
+        assert resp.status_code == 400, f"expected 400 for {cmd}, got {resp.status_code}"
+        assert "CVE-2024-27763" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "cmd,expected_targets",
+    [
+        ("python3 -m pip --no-cache-dir install realesrgan", ["realesrgan"]),
+        ("python3 -u -m pip -q --isolated install realesrgan", ["realesrgan"]),
+        ("python3 -um pip --timeout 30 install BasicSR==1.4.2", ["basicsr"]),
+        ("PIP_NO_CACHE_DIR=1 /usr/bin/python3 -m pip --no-cache-dir install gfpgan", ["gfpgan"]),
+        ("pip3 install realesrgan", ["realesrgan"]),
+        ("uv pip install realesrgan", ["realesrgan"]),
+        ("pip install -e basicsr", ["basicsr"]),
+        ("pip install --editable=basicsr", ["basicsr"]),
+        ("pip install -ebasicsr", ["basicsr"]),
+        ("pip install -e git+https://github.com/XPixelGroup/BasicSR.git", ["basicsr"]),
+        ("pip install --editable git+https://github.com/XPixelGroup/BasicSR.git#egg=basicsr", ["basicsr"]),
+        ("pip install -e ./BasicSR", ["basicsr"]),
+        ("pip install basicsr @ git+https://github.com/XPixelGroup/BasicSR.git", ["basicsr"]),
+        ("pip install https://files.pythonhosted.org/packages/a/b/basicsr-1.4.2.tar.gz", ["basicsr"]),
+    ],
+)
+def test_detect_basicsr_across_pip_invocation_and_editable_variants(cmd, expected_targets):
+    """BLOCKER-6 regression: pip global flags, uv pip, pip3, editable, and VCS/URL
+    forms must all be detected."""
+    assert builder.is_pip_install_command(cmd) is True
+    assert builder.detect_basicsr_family_targets(cmd) == expected_targets
+
+
+@pytest.mark.parametrize(
+    "cmd,repo_id",
+    [
+        ("python3 -m pip install -e basicsr", "basicsr"),
+        ("python3 -m pip install --editable=basicsr", "basicsr"),
+        ("python3 -m pip install -e git+https://github.com/XPixelGroup/BasicSR.git", "basicsr"),
+        ("python3 -m pip --no-cache-dir install -e ./BasicSR", "basicsr"),
+        ("python3 -m pip install basicsr @ git+https://github.com/XPixelGroup/BasicSR.git", "basicsr"),
+        ("python3 -m pip install https://files.pythonhosted.org/packages/x/basicsr-1.4.2.tar.gz", "basicsr"),
+        ("python3 -m pip --no-cache-dir install --index-url https://evil.example/simple realesrgan", "realesrgan"),
+        ("python3 -m pip install --no-deps realesrgan", "realesrgan"),
+        ("python3 -m pip install realesrgan pillow", "realesrgan"),
+        ("python3 -m pip install -r /tmp/requirements.txt", "realesrgan"),
+        ("python3 -m pip --no-cache-dir install --requirement=/tmp/requirements.txt", "vllm"),
+    ],
+)
+def test_cookbook_serve_route_fails_closed_on_unsafe_or_editable_basicsr_forms(tmp_path, cmd, repo_id):
+    """BLOCKER-6 regression: editable, VCS, direct URL, requirements-file, mixed,
+    and custom-index BasicSR installs must fail closed with actionable guidance."""
+    from routes.cookbook_routes import setup_cookbook_routes
+
+    client = _make_admin_client(tmp_path, setup_cookbook_routes())
     resp = client.post(
         "/api/model/serve",
-        json={
-            "repo_id": "realesrgan",
-            "cmd": "python3 -m pip install realesrgan",
-            "remote_host": "gpu-box.local",
-        },
+        json={"repo_id": repo_id, "cmd": cmd},
     )
-    assert resp.status_code == 400
-    assert "CVE-2024-27763" in resp.json()["detail"]
+    assert resp.status_code == 400, f"expected 400 for {cmd}, got {resp.status_code}: {resp.text}"
+    detail = resp.json()["detail"]
+    assert "CVE-2024-27763" in detail
+    assert "realesrgan_wheel_builder" in detail
+
+
+def test_cookbook_serve_route_preserves_legitimate_non_basicsr_pip_with_global_flags():
+    """Legitimate non-BasicSR pip installs with global options remain supported."""
+    insp = builder.inspect_pip_install_basicsr_policy(
+        "python3 -m pip --no-cache-dir install -U vllm"
+    )
+    assert insp.is_pip_install is True
+    assert insp.targets == ()
+    assert insp.unsupported_reasons == ()
+    assert insp.uses_requirement_file is False
+
+
+def test_isolated_patched_wheel_build_and_install_verifies_installed_source_content(tmp_path, monkeypatch):
+    """BLOCKER-6 qualification: build patched wheel from offline sdist, install
+    into an isolated directory, and verify actual installed dist_util.py and
+    options.py source content (not merely the package version)."""
+    import shutil
+    import subprocess
+    import sys
+
+    pip_python = None
+    for candidate in (sys.executable, shutil.which("python3"), shutil.which("python")):
+        if not candidate:
+            continue
+        probe = subprocess.run(
+            [candidate, "-m", "pip", "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if probe.returncode == 0:
+            pip_python = candidate
+            break
+    if pip_python is None:
+        pytest.skip("no Python interpreter with pip available")
+
+    sdist_cache = tmp_path / "sdist_cache"
+    sdist_cache.mkdir()
+    wheel_out = tmp_path / "wheels"
+    install_target = tmp_path / "site_packages"
+    install_target.mkdir()
+
+    specs = []
+    for pkg, ver in (("basicsr", "1.4.2"), ("gfpgan", "1.3.8"), ("facexlib", "0.3.0")):
+        pkgs = ["basicsr", "basicsr.utils"] if pkg == "basicsr" else [pkg]
+        files = {
+            f"{pkg}-{ver}/setup.py": _synthetic_setup_py(pkg, ver, packages=pkgs),
+            f"{pkg}-{ver}/{pkg}/__init__.py": f"__version__ = '{ver}'\n".encode("utf-8"),
+            f"{pkg}-{ver}/{pkg}/version.py": f"__version__ = '{ver}'\n".encode("utf-8"),
+        }
+        if pkg == "basicsr":
+            files[f"{pkg}-{ver}/basicsr/utils/__init__.py"] = b""
+            files[f"{pkg}-{ver}/basicsr/utils/dist_util.py"] = ORIG_DIST_UTIL.encode("utf-8")
+            files[f"{pkg}-{ver}/basicsr/utils/options.py"] = ORIG_OPTIONS.encode("utf-8")
+        tar_bytes = _make_tar_gz(files)
+        (sdist_cache / f"{pkg}-{ver}.tar.gz").write_bytes(tar_bytes)
+        specs.append((pkg, ver, hashlib.sha256(tar_bytes).hexdigest()))
+
+    monkeypatch.setattr(builder, "SDIST_SPECS", tuple(specs))
+    # For synthetic test sdists (stripped headers vs upstream PyPI files), verify
+    # patched structural security checks while running the real wheel build + pip install.
+    real_verify = builder._verify_basicsr_files_hardened
+    monkeypatch.setattr(
+        builder,
+        "_verify_basicsr_files_hardened",
+        lambda du, op, *, require_exact_sha=True: real_verify(du, op, require_exact_sha=False),
+    )
+
+    wheels = builder.build_patched_wheels(wheel_out, python_exe=pip_python, sdist_cache_dir=sdist_cache)
+    assert len(wheels) == 3
+
+    proc = subprocess.run(
+        [
+            pip_python,
+            "-m",
+            "pip",
+            "install",
+            "--no-cache-dir",
+            "--no-deps",
+            "--no-index",
+            "--find-links",
+            str(wheel_out),
+            "--target",
+            str(install_target),
+            *(str(w) for w in wheels),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"isolated wheel install failed: {proc.stderr}"
+
+    installed_dist = install_target / "basicsr" / "utils" / "dist_util.py"
+    installed_opts = install_target / "basicsr" / "utils" / "options.py"
+    assert installed_dist.is_file()
+    assert installed_opts.is_file()
+    assert real_verify(installed_dist, installed_opts, require_exact_sha=False) is True
+    dist_src = installed_dist.read_text(encoding="utf-8")
+    opts_src = installed_opts.read_text(encoding="utf-8")
+    assert "subprocess.getoutput(" not in dist_src
+    assert "timeout=10" in dist_src
+    assert "OrderedSafeLoader" in opts_src
+    assert "ast.literal_eval" in opts_src
+    assert "exec(eval_str)" not in opts_src

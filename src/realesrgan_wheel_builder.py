@@ -31,6 +31,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
 # Exact pinned sdist specifications matching docker/build-realesrgan-wheels.sh
@@ -64,6 +65,119 @@ BASICSR_FAMILY_PACKAGES = frozenset({"realesrgan", "gfpgan", "basicsr", "facexli
 ALLOWED_DOWNLOAD_HOSTS = frozenset({"pypi.org", "files.pythonhosted.org"})
 
 _PEP508_NAME_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)")
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$", re.IGNORECASE)
+_PIP_BIN_RE = re.compile(r"^pip(?:\d+(?:\.\d+)*)?(?:\.exe)?$", re.IGNORECASE)
+_UV_BIN_RE = re.compile(r"^uv(?:\.exe)?$", re.IGNORECASE)
+
+_PYTHON_VALUE_SHORT_FLAGS = frozenset({"W", "X", "Q"})
+_PYTHON_VALUE_LONG_FLAGS = frozenset({"--check-hash-based-pycs"})
+
+_PIP_GLOBAL_VALUE_FLAGS = frozenset({
+    "--cache-dir",
+    "--cert",
+    "--client-cert",
+    "--config-file",
+    "--exists-action",
+    "--keyring-provider",
+    "--log",
+    "--log-file",
+    "--proxy",
+    "--python",
+    "--retries",
+    "--timeout",
+    "--trusted-host",
+    "--use-deprecated",
+    "--use-feature",
+})
+
+_UV_GLOBAL_VALUE_FLAGS = frozenset({
+    "--cache-dir",
+    "--config-file",
+    "--directory",
+    "--native-tls",
+    "--project",
+    "--python",
+    "-C",
+    "-p",
+})
+
+_PIP_INSTALL_VALUE_FLAGS = frozenset({
+    "--abi",
+    "--cache-dir",
+    "--cert",
+    "--client-cert",
+    "--config-file",
+    "--config-settings",
+    "--exists-action",
+    "--extra-index-url",
+    "--find-links",
+    "--global-option",
+    "--implementation",
+    "--index-url",
+    "--install-option",
+    "--keyring-provider",
+    "--log",
+    "--log-file",
+    "--no-binary",
+    "--only-binary",
+    "--platform",
+    "--prefix",
+    "--progress-bar",
+    "--proxy",
+    "--python",
+    "--python-version",
+    "--report",
+    "--retries",
+    "--root",
+    "--root-user-action",
+    "--src",
+    "--target",
+    "--timeout",
+    "--torch-backend",
+    "--trusted-host",
+    "--uploaded-prior-to",
+    "--use-deprecated",
+    "--use-feature",
+    "-C",
+    "-f",
+    "-i",
+    "-t",
+})
+
+_UNSAFE_BASICSR_INSTALL_FLAGS = frozenset({
+    "--extra-index-url",
+    "--find-links",
+    "--force-reinstall",
+    "--ignore-installed",
+    "--index-url",
+    "--no-deps",
+    "--no-index",
+    "--pre",
+    "--target",
+    "-I",
+    "-f",
+    "-i",
+    "-t",
+})
+
+_REQUIREMENT_FILE_FLAGS = frozenset({"-r", "--requirement"})
+_CONSTRAINT_FILE_FLAGS = frozenset({"-c", "--constraint"})
+
+
+@dataclass(frozen=True)
+class BasicSRInstallInspection:
+    """Structured analysis of a pip install invocation for BasicSR security policy."""
+
+    is_pip_install: bool
+    targets: tuple[str, ...] = ()
+    editable_targets: tuple[str, ...] = ()
+    direct_or_vcs_targets: tuple[str, ...] = ()
+    other_targets: tuple[str, ...] = ()
+    uses_requirement_file: bool = False
+    uses_constraint_file: bool = False
+    unsafe_flags: tuple[str, ...] = ()
+    unsupported_reasons: tuple[str, ...] = ()
 
 _OLD_EXEC = "exec(compile(f.read(), version_file, 'exec'))"
 _NEW_EXEC = "_ver_ns = {}\n        exec(compile(f.read(), version_file, 'exec'), _ver_ns)"
@@ -186,44 +300,290 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest().lower()
 
 
+def _match_basicsr_in_path_or_url(cleaned: str) -> str:
+    lower = cleaned.lower()
+    for pkg in BASICSR_FAMILY_PACKAGES:
+        if re.search(rf"(?:^|[/\\#=@:\s._-]){re.escape(pkg)}(?:$|[^a-z0-9])", lower):
+            return pkg
+    return ""
+
+
+def _is_direct_url_or_path_spec(cleaned: str) -> bool:
+    if (
+        "://" in cleaned
+        or cleaned.startswith(("git+", "hg+", "svn+", "bzr+", "file:", "/", "./", "../", "~/", ".\\", "..\\"))
+        or " @ " in cleaned
+        or "@" in cleaned.split("[", 1)[0]
+    ):
+        return True
+    lower = cleaned.lower()
+    if lower.endswith((".whl", ".tar.gz", ".tgz", ".zip", ".tar.bz2", ".tar.xz")):
+        return True
+    if "/" in cleaned or "\\" in cleaned:
+        return True
+    return False
+
+
 def _normalize_pkg_name(token: str) -> str:
-    """Normalize a PEP 508 requirement or package name token."""
+    """Normalize a PEP 508 requirement, VCS/URL, or local path token."""
     cleaned = token.strip().strip("'\"")
     if not cleaned or cleaned.startswith("-"):
         return ""
-    if "://" in cleaned or cleaned.startswith("git+"):
-        lower = cleaned.lower()
-        for pkg in BASICSR_FAMILY_PACKAGES:
-            if re.search(rf"(?:^|[/#=@\s]){re.escape(pkg)}(?:$|[^a-z0-9_-])", lower):
-                return pkg
-        return ""
+    if _is_direct_url_or_path_spec(cleaned):
+        # Handle PEP 508 `pkg @ url` first so explicit package name wins.
+        if "@" in cleaned:
+            left = cleaned.split("@", 1)[0].strip()
+            m_left = _PEP508_NAME_RE.match(left)
+            if m_left:
+                norm_left = re.sub(r"[-_.]+", "-", m_left.group(1).lower())
+                if norm_left in BASICSR_FAMILY_PACKAGES:
+                    return norm_left
+        return _match_basicsr_in_path_or_url(cleaned)
     m = _PEP508_NAME_RE.match(cleaned)
     if not m:
         return ""
     return re.sub(r"[-_.]+", "-", m.group(1).lower())
 
 
-def detect_basicsr_family_targets(cmd: str) -> list[str]:
-    """Return sorted unique BasicSR-family package names referenced in a pip install command."""
-    if not cmd or "pip" not in cmd:
-        return []
+def _consume_pip_global_options(tokens: list[str], start: int) -> int | None:
+    """Advance past pip global options until the `install` subcommand."""
+    i = start
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "install":
+            return i + 1
+        if not tok.startswith("-"):
+            # Another pip subcommand (e.g., uninstall, show, freeze, wheel)
+            return None
+        opt_name = tok.split("=", 1)[0]
+        if "=" not in tok and opt_name in _PIP_GLOBAL_VALUE_FLAGS and i + 1 < len(tokens):
+            i += 2
+            continue
+        i += 1
+    return None
+
+
+def parse_pip_install_invocation(cmd: str) -> list[str] | None:
+    """Return the argument list after `install` if `cmd` invokes pip install, else None.
+
+    Recognizes:
+    - `pip [global-opts] install ...` / `pip3 ...` / `pip3.X ...`
+    - `python [py-opts] -m pip [global-opts] install ...` (including `-um pip`, `-mpip`)
+    - `uv [uv-opts] pip [global-opts] install ...`
+    with optional leading `VAR=VALUE` environment assignments.
+    """
+    if not cmd or not cmd.strip():
+        return None
     try:
         tokens = shlex.split(cmd)
     except ValueError:
         tokens = cmd.split()
-    found: list[str] = []
-    skip_next = False
-    for tok in tokens:
-        if skip_next:
-            skip_next = False
+    if not tokens:
+        return None
+
+    idx = 0
+    while idx < len(tokens) and _ENV_ASSIGN_RE.match(tokens[idx]):
+        idx += 1
+    if idx >= len(tokens):
+        return None
+
+    base = os.path.basename(tokens[idx])
+
+    if _PIP_BIN_RE.match(base):
+        after_install = _consume_pip_global_options(tokens, idx + 1)
+        return tokens[after_install:] if after_install is not None else None
+
+    if _UV_BIN_RE.match(base):
+        i = idx + 1
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "pip":
+                after_install = _consume_pip_global_options(tokens, i + 1)
+                return tokens[after_install:] if after_install is not None else None
+            if not tok.startswith("-"):
+                return None
+            opt_name = tok.split("=", 1)[0]
+            if "=" not in tok and opt_name in _UV_GLOBAL_VALUE_FLAGS and i + 1 < len(tokens):
+                i += 2
+                continue
+            i += 1
+        return None
+
+    if _PYTHON_BIN_RE.match(base):
+        i = idx + 1
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "--" or not tok.startswith("-") or tok == "-":
+                return None
+            if tok.startswith("--"):
+                opt_name = tok.split("=", 1)[0]
+                if "=" not in tok and opt_name in _PYTHON_VALUE_LONG_FLAGS and i + 1 < len(tokens):
+                    i += 2
+                    continue
+                i += 1
+                continue
+            cluster = tok[1:]
+            consumed_next = False
+            for pos, ch in enumerate(cluster):
+                if ch == "c":
+                    return None
+                if ch == "m":
+                    mod_name = cluster[pos + 1:]
+                    next_idx = i + 1
+                    if not mod_name:
+                        if next_idx >= len(tokens):
+                            return None
+                        mod_name = tokens[next_idx]
+                        next_idx += 1
+                    if mod_name == "pip":
+                        after_install = _consume_pip_global_options(tokens, next_idx)
+                        return tokens[after_install:] if after_install is not None else None
+                    return None
+                if ch in _PYTHON_VALUE_SHORT_FLAGS:
+                    if pos + 1 >= len(cluster) and i + 1 < len(tokens):
+                        consumed_next = True
+                    break
+            i += 2 if consumed_next else 1
+    return None
+
+
+def is_pip_install_command(cmd: str) -> bool:
+    """Return True if `cmd` is a pip/uv-pip install invocation."""
+    return parse_pip_install_invocation(cmd) is not None
+
+
+def inspect_pip_install_basicsr_policy(cmd: str) -> BasicSRInstallInspection:
+    """Analyze a pip install command for BasicSR-family targets and unsafe modes."""
+    install_args = parse_pip_install_invocation(cmd)
+    if install_args is None:
+        return BasicSRInstallInspection(is_pip_install=False)
+
+    targets: list[str] = []
+    editable_targets: list[str] = []
+    direct_or_vcs_targets: list[str] = []
+    other_targets: list[str] = []
+    unsafe_flags: list[str] = []
+    uses_requirement_file = False
+    uses_constraint_file = False
+
+    def _record_spec(spec: str, *, editable: bool) -> None:
+        cleaned = spec.strip().strip("'\"")
+        if not cleaned:
+            return
+        is_direct = _is_direct_url_or_path_spec(cleaned)
+        norm = _normalize_pkg_name(cleaned)
+        if norm in BASICSR_FAMILY_PACKAGES:
+            if norm not in targets:
+                targets.append(norm)
+            if editable and norm not in editable_targets:
+                editable_targets.append(norm)
+            if is_direct and norm not in direct_or_vcs_targets:
+                direct_or_vcs_targets.append(norm)
+        else:
+            if cleaned not in other_targets:
+                other_targets.append(cleaned)
+
+    i = 0
+    positional_only = False
+    while i < len(install_args):
+        tok = install_args[i]
+        if positional_only:
+            _record_spec(tok, editable=False)
+            i += 1
             continue
-        if tok in {"-r", "--requirement", "-c", "--constraint", "-e", "--editable", "--index-url", "--extra-index-url", "--find-links", "-f", "-t", "--target"}:
-            skip_next = True
+        if tok == "--":
+            positional_only = True
+            i += 1
             continue
-        norm = _normalize_pkg_name(tok)
-        if norm in BASICSR_FAMILY_PACKAGES and norm not in found:
-            found.append(norm)
-    return found
+        if tok in {"-e", "--editable"}:
+            if i + 1 < len(install_args):
+                _record_spec(install_args[i + 1], editable=True)
+                i += 2
+            else:
+                i += 1
+            continue
+        if tok.startswith("--editable="):
+            _record_spec(tok.split("=", 1)[1], editable=True)
+            i += 1
+            continue
+        if tok.startswith("-e") and len(tok) > 2:
+            _record_spec(tok[2:], editable=True)
+            i += 1
+            continue
+
+        if tok in _REQUIREMENT_FILE_FLAGS:
+            uses_requirement_file = True
+            i += 2 if i + 1 < len(install_args) else 1
+            continue
+        if tok.startswith("--requirement=") or (tok.startswith("-r") and len(tok) > 2):
+            uses_requirement_file = True
+            i += 1
+            continue
+
+        if tok in _CONSTRAINT_FILE_FLAGS:
+            uses_constraint_file = True
+            i += 2 if i + 1 < len(install_args) else 1
+            continue
+        if tok.startswith("--constraint=") or (tok.startswith("-c") and len(tok) > 2):
+            uses_constraint_file = True
+            i += 1
+            continue
+
+        if tok.startswith("-"):
+            opt_name = tok.split("=", 1)[0]
+            if opt_name in _UNSAFE_BASICSR_INSTALL_FLAGS and opt_name not in unsafe_flags:
+                unsafe_flags.append(opt_name)
+            if "=" not in tok and opt_name in _PIP_INSTALL_VALUE_FLAGS and i + 1 < len(install_args):
+                i += 2
+                continue
+            i += 1
+            continue
+
+        _record_spec(tok, editable=False)
+        i += 1
+
+    unsupported_reasons: list[str] = []
+    if targets:
+        if editable_targets:
+            unsupported_reasons.append(
+                f"editable installation (-e/--editable) of BasicSR-family package(s) "
+                f"({', '.join(editable_targets)}) is blocked"
+            )
+        if direct_or_vcs_targets:
+            unsupported_reasons.append(
+                f"direct URL, VCS, or local path installation of BasicSR-family package(s) "
+                f"({', '.join(direct_or_vcs_targets)}) is blocked"
+            )
+        if unsafe_flags:
+            unsupported_reasons.append(
+                f"custom pip resolver/index flag(s) ({', '.join(unsafe_flags)}) cannot be "
+                f"combined with BasicSR-family package installs"
+            )
+        if uses_requirement_file or uses_constraint_file:
+            unsupported_reasons.append(
+                "requirements/constraints files (-r/-c) cannot be combined with BasicSR-family package installs"
+            )
+        if other_targets:
+            unsupported_reasons.append(
+                "BasicSR-family packages must be installed separately from unrelated packages"
+            )
+
+    return BasicSRInstallInspection(
+        is_pip_install=True,
+        targets=tuple(targets),
+        editable_targets=tuple(editable_targets),
+        direct_or_vcs_targets=tuple(direct_or_vcs_targets),
+        other_targets=tuple(other_targets),
+        uses_requirement_file=uses_requirement_file,
+        uses_constraint_file=uses_constraint_file,
+        unsafe_flags=tuple(unsafe_flags),
+        unsupported_reasons=tuple(unsupported_reasons),
+    )
+
+
+def detect_basicsr_family_targets(cmd: str) -> list[str]:
+    """Return unique BasicSR-family package names referenced in a pip install command."""
+    return list(inspect_pip_install_basicsr_policy(cmd).targets)
 
 
 def build_local_install_command(
