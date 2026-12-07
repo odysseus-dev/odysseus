@@ -164,11 +164,38 @@ def test_setup_bootstrap_password_rejects_symlink_enforces_0600_and_cleans_up_on
         assert stat.S_IMODE(auth_file.stat().st_mode) == 0o600
 
     # 3. First admin login automatically consumes and removes .initial_admin_password
+    #    and persists sessions.json atomically with mode 0o600 even under umask 0.
     initial_pw = pw_file.read_text(encoding="utf-8").strip()
     am = AuthManager(auth_path=str(auth_file))
-    tok = am.create_session("admin", initial_pw)
+    old_umask = os.umask(0) if os.name != "nt" else None
+    try:
+        tok = am.create_session("admin", initial_pw)
+    finally:
+        if old_umask is not None:
+            os.umask(old_umask)
     assert tok is not None
     assert not pw_file.exists()
+    sessions_file = ok_dir / "sessions.json"
+    assert sessions_file.exists()
+    if os.name != "nt":
+        assert stat.S_IMODE(sessions_file.stat().st_mode) == 0o600
+
+        # Pre-existing permissive sessions.json is tightened to 0o600 on startup load
+        os.chmod(sessions_file, 0o644)
+        am_reload = AuthManager(auth_path=str(auth_file))
+        assert am_reload.validate_token(tok) is True
+        assert stat.S_IMODE(sessions_file.stat().st_mode) == 0o600
+
+        # Symlink at sessions.json must never be followed on save
+        victim_sess = ok_dir / "victim_sessions.txt"
+        victim_sess.write_text("KEEP_SESSIONS_VICTIM", encoding="utf-8")
+        sessions_file.unlink()
+        sessions_file.symlink_to(victim_sess)
+        am_reload._save_sessions()
+        assert victim_sess.read_text(encoding="utf-8") == "KEEP_SESSIONS_VICTIM"
+        sessions_file.unlink()
+        am_reload._save_sessions()
+        assert stat.S_IMODE(sessions_file.stat().st_mode) == 0o600
 
     # 4. Recreated bootstrap file is also removed on admin password rotation
     pw_file.write_text(initial_pw + "\n", encoding="utf-8")

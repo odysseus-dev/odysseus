@@ -575,6 +575,9 @@ class AuthManager:
         """Load persisted session tokens from disk, pruning expired ones."""
         try:
             if os.path.exists(self._sessions_path):
+                if not os.path.islink(self._sessions_path):
+                    from core.platform_compat import safe_chmod
+                    safe_chmod(self._sessions_path, 0o600)
                 with open(self._sessions_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 now = time.time()
@@ -588,11 +591,11 @@ class AuthManager:
             self._sessions = {}
 
     def _save_sessions(self):
-        """Persist session tokens to disk (atomic, lock-guarded)."""
+        """Persist session tokens to disk (atomic 0o600, symlink-safe, lock-guarded)."""
         try:
             with self._sessions_lock:
                 snapshot = dict(self._sessions)
-            _atomic_write_json(self._sessions_path, snapshot)
+            _atomic_write_json(self._sessions_path, snapshot, mode=0o600, reject_symlink=True)
         except Exception as e:
             logger.error(f"Failed to save sessions: {e}")
 
@@ -666,7 +669,7 @@ class AuthManager:
             pass
 
     def _save(self):
-        _atomic_write_json(self.auth_path, self._config, indent=2, mode=0o600)
+        _atomic_write_json(self.auth_path, self._config, indent=2, mode=0o600, reject_symlink=True)
         if self._config.get("users") or self._config.get("deleting"):
             # As _load does: once accounts are on disk, a store that later
             # disappears is a failure, not a first run.
