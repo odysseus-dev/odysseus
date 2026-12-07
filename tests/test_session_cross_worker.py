@@ -17,6 +17,8 @@ import time
 import types
 from pathlib import Path
 
+import pytest
+
 from tests.helpers.import_state import clear_module
 
 
@@ -213,7 +215,7 @@ def _stub_core_database(monkeypatch):
         def filter(self, *conds):
             return self
 
-        def delete(self):
+        def delete(self, synchronize_session="auto"):
             return 0
 
     class _StubSession:
@@ -334,8 +336,10 @@ class TestCrossWorkerAuthSnapshotSync:
         Path(auth_path).write_text("{ this is not json ]")
         assert worker_b.validate_token(token) is False
         assert worker_b.get_username_for_token(token) is None
-        # Snapshot not emptied...
-        assert "rootadmin" in worker_b.users
+        # Snapshot not emptied (and the public accessor fails closed)...
+        assert "rootadmin" in worker_b._config["users"]
+        with pytest.raises(RuntimeError):
+            worker_b.users
         # ...and no revocation persisted: the token is still on disk.
         persisted = json.loads((tmp_path / "sessions.json").read_text())
         assert token in persisted
@@ -381,7 +385,7 @@ class TestCrossWorkerAuthSnapshotSync:
         _, worker_a, worker_b, auth_path = _fresh_workers(tmp_path)
         data = json.loads(Path(auth_path).read_text())
         data["users"]["internal-tool"] = {
-            "password_hash": None, "created": time.time(), "is_admin": True,
+            "password_hash": "hash:x", "created": time.time(), "is_admin": True,
         }
         Path(auth_path).write_text(json.dumps(data))
         token = "cd" * 32
@@ -601,8 +605,11 @@ class TestCrossWorkerAuthSnapshotSync:
         # Fails closed: unauthenticated, but the session is not revoked...
         with worker_b._sessions_lock:
             assert token in worker_b._sessions
-        # ...and the last-good snapshot is intact.
-        assert "rootadmin" in worker_b.users
+        # ...and the last-good snapshot is intact (the public accessor fails
+        # closed on the vanished store).
+        assert "rootadmin" in worker_b._config["users"]
+        with pytest.raises(RuntimeError):
+            worker_b.users
 
     def test_reset_password_save_leaves_signature_unconfirmed(
         self, tmp_path, monkeypatch

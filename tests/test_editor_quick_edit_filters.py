@@ -5,21 +5,22 @@ map (pixelate, emboss, twirl, pinch, spherize, ripple, solarize, find-edges,
 crystallize, noise, despeckle, unsharp mask, ...), but the Quick Edit client
 fast path never routed them, so "pixelate the image" fell through to
 "No built-in quick action matched". These tests pin the new deterministic
-branch in galleryEditor.js `_executeQuickEditLocal`.
+branch in `_executeQuickEditLocal` (editor/quick-edit/quick-edit.js).
 """
 
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = (ROOT / "static" / "js" / "galleryEditor.js").read_text(encoding="utf-8")
+CONTROL_COMMANDS = (ROOT / "static" / "js" / "editor" / "control-commands.js").read_text(encoding="utf-8")
+QUICK_EDIT = (ROOT / "static" / "js" / "editor" / "quick-edit" / "quick-edit.js").read_text(encoding="utf-8")
 COVERAGE = (ROOT / "docs" / "QUICKEDIT_COVERAGE.md").read_text(encoding="utf-8")
 
 
 def test_specialty_filter_branch_exists():
-    assert "// --- Filter menu: specialty filters (deterministic, no model call) ---" in EDITOR
-    assert "const hit = SPECIALTY_FILTERS.find(([re]) => (re ? re.test(p) : _specNoise));" in EDITOR
-    assert "_runQuickControlOp('filters.apply', { id: hit[1] });" in EDITOR
-    assert "_setAiCommandStatus(`Applied the ${hit[2]} filter.`, 'done');" in EDITOR
+    assert "// --- Filter menu: specialty filters (deterministic, no model call) ---" in QUICK_EDIT
+    assert "const hit = SPECIALTY_FILTERS.find(([re]) => (re ? re.test(p) : _specNoise));" in QUICK_EDIT
+    assert "_runQuickControlOp('filters.apply', { id: hit[1] });" in QUICK_EDIT
+    assert "_setAiCommandStatus(`Applied the ${hit[2]} filter.`, 'done');" in QUICK_EDIT
 
 
 def test_specialty_filter_maps_every_id():
@@ -37,25 +38,25 @@ def test_specialty_filter_maps_every_id():
         "noise-despeckle",
         "noise-add",
     ):
-        assert f"'{filter_id}'" in EDITOR, filter_id
+        assert f"'{filter_id}'" in CONTROL_COMMANDS, filter_id
 
 
 def test_noise_requires_an_adding_verb():
-    assert "\\b(?:add|apply|give|more)\\b[^.]*\\b(?:film\\s+)?(?:noise|grain)\\b" in EDITOR
-    assert "|| /\\bfilm\\s+grain\\b/.test(p);" in EDITOR
+    assert "\\b(?:add|apply|give|more)\\b[^.]*\\b(?:film\\s+)?(?:noise|grain)\\b" in QUICK_EDIT
+    assert "|| /\\bfilm\\s+grain\\b/.test(p);" in QUICK_EDIT
 
 
 def test_filter_branch_guards_against_generative_and_ordering():
-    assert "if (hit && !_looksGenerative(p)) {" in EDITOR
-    vignette_idx = EDITOR.index("// Vignette / darken-edges.")
-    filter_idx = EDITOR.index("// --- Filter menu: specialty filters (deterministic, no model call) ---")
-    punch_idx = EDITOR.index('// "punchy / pop" → vibrance')
+    assert "if (hit && !_looksGenerative(p)) {" in QUICK_EDIT
+    vignette_idx = QUICK_EDIT.index("// Vignette / darken-edges.")
+    filter_idx = QUICK_EDIT.index("// --- Filter menu: specialty filters (deterministic, no model call) ---")
+    punch_idx = QUICK_EDIT.index('// "punchy / pop" → vibrance')
     assert vignette_idx < filter_idx < punch_idx
 
 
 def test_filters_apply_implements_every_id():
-    apply_idx = EDITOR.index("'filters.apply': {")
-    block = EDITOR[apply_idx:apply_idx + 4000]
+    apply_idx = CONTROL_COMMANDS.index("'filters.apply': {")
+    block = CONTROL_COMMANDS[apply_idx:apply_idx + 4000]
     for filter_id in (
         "unsharp-mask",
         "pixelate-mosaic",

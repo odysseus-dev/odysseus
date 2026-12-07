@@ -2,7 +2,10 @@
  * Gallery Module — photo backup + AI-generated image library.
  */
 
+import { formatRecentAge } from './shared/domain/relativeTime.js';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
+import { debounceTrailing } from './shared/platform/debounce.js';
+import { downloadBlob } from './shared/platform/downloads.js';
 import { loadPanel } from './panels.js?v=20260909movepicklayer1';
 import spinnerModule from './spinner.js';
 import { makeWindowDraggable } from './windowDrag.js';
@@ -27,6 +30,14 @@ let _galleryResizeHandler = null;
 let _editorMod = null;
 let _editorLoading = false;
 
+// True while the editor DOM is built in the Edit tab. _buildEditor() puts the
+// `gallery-editor` class on the container itself and closeEditor() leaves it
+// there, so neither that class nor a `.gallery-editor` descendant can tell the
+// editor from the landing. The editor body only exists while it is mounted.
+function _editorMounted() {
+  return !!document.querySelector('#gallery-editor-container > .ge-editor-body');
+}
+
 // The editor shell is mounted before the size prompt resolves. A cancellation
 // can therefore finish while the Gallery loader's transient flag is stale;
 // restore the visible landing from the DOM after the editor tears down.
@@ -34,7 +45,7 @@ if (!window.__galleryEditorSetupCancelHandler) {
   window.__galleryEditorSetupCancelHandler = () => {
     const container = document.getElementById('gallery-editor-container');
     const tab = document.querySelector('#gallery-editor-tab.active');
-    if (container && tab && !container.querySelector('.gallery-editor')) {
+    if (container && tab && !_editorMounted()) {
       _renderEditorLanding();
     }
   };
@@ -172,7 +183,10 @@ function _computeFetchLimit() {
   const rows = Math.ceil(gridH / ROW_H) + 2; // +2 buffer rows for scroll
   return Math.min(100, Math.max(24, cols * rows));
 }
-let _searchDebounce = null;
+const _searchDebounce = debounceTrailing((input) => {
+  _search = input.value.trim();
+  _fetchLibrary(false);
+}, 300);
 let _escHandler = null;
 let _albums = [];
 // Albums tab — search filter + multi-select state. Mirrors what the
@@ -623,13 +637,12 @@ function _ensureAlbumsToolbar(container) {
 
   // Wire search — debounced re-render, same pattern as Photos.
   const searchInput = container.querySelector('#gallery-albums-search');
-  let _albumSearchDebounce = null;
+  const albumSearchDebounce = debounceTrailing(() => {
+    _albumSearch = searchInput.value;
+    _renderAlbumsGrid();
+  }, 150);
   searchInput.addEventListener('input', () => {
-    clearTimeout(_albumSearchDebounce);
-    _albumSearchDebounce = setTimeout(() => {
-      _albumSearch = searchInput.value;
-      _renderAlbumsGrid();
-    }, 150);
+    albumSearchDebounce();
   });
 
   // Wire Select + bulk bar — Cancel restores the normal click-to-open
@@ -1228,9 +1241,8 @@ function _draftsWireOnce() {
 // Human-readable "x minutes ago" / "y days ago" for the drafts list.
 function _humanRelativeDate(when) {
   const diff = (Date.now() - when.getTime()) / 1000;
-  if (diff < 60) return 'just now';
-  if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
-  if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+  const recent = formatRecentAge(diff);
+  if (recent !== null) return recent;
   if (diff < 86400 * 30) return Math.floor(diff / 86400) + 'd ago';
   return when.toLocaleDateString();
 }
@@ -1516,14 +1528,7 @@ function _renderGrid() {
       try {
         const res = await fetch(url, { credentials: 'same-origin' });
         const blob = await res.blob();
-        const objUrl = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = objUrl;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+        downloadBlob(blob, filename, 1000);
       } catch (_) {
         const a = document.createElement('a');
         a.href = url;
@@ -1925,14 +1930,7 @@ function _openDetail(img) {
     try {
       const res = await fetch(img.url, { credentials: 'same-origin' });
       const blob = await res.blob();
-      const objUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = objUrl;
-      a.download = img.filename || `image-${img.id}.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+      downloadBlob(blob, img.filename || `image-${img.id}.png`, 1000);
     } catch (e) {
       // Fallback: direct link
       const a = document.createElement('a');
@@ -2236,17 +2234,22 @@ import * as Modals from './modalManager.js';
 
 // Module-owned listeners resolve the current picker; closed modals are never retained.
 window.addEventListener('ge-ai-command-model-change', (e) => {
-  const imageModelSelect = document.getElementById('gallery-image-model');
-  if (!imageModelSelect || !imageModelSelect._modelsReady) return;
   let val = (e && e.detail && typeof e.detail.value === 'string') ? e.detail.value : '';
-  if (val && ![...imageModelSelect.options].some(o => o.value === val)) {
-    if (localStorage.getItem('ge-ai-command-model') === val) localStorage.removeItem('ge-ai-command-model');
-    val = '';
+  const imageModelSelect = document.getElementById('gallery-image-model');
+  if (imageModelSelect && imageModelSelect._modelsReady) {
+    if (val && ![...imageModelSelect.options].some(o => o.value === val)) {
+      if (localStorage.getItem('ge-ai-command-model') === val) localStorage.removeItem('ge-ai-command-model');
+      val = '';
+    }
+    if (imageModelSelect.value !== val) {
+      imageModelSelect.value = val;
+      if (imageModelSelect.value !== val) imageModelSelect.value = '';
+    }
   }
-  if (imageModelSelect.value !== val) {
-    imageModelSelect.value = val;
-    if (imageModelSelect.value !== val) imageModelSelect.value = '';
-  }
+  try {
+    if (val) localStorage.setItem('ge-ai-command-model', val);
+    else localStorage.removeItem('ge-ai-command-model');
+  } catch (_) {}
 });
 window.addEventListener('storage', (e) => {
   const imageModelSelect = document.getElementById('gallery-image-model');
@@ -2274,7 +2277,11 @@ export function openGallery() {
     // A cancelled lazy-open or an external modal teardown can leave the
     // module flag set after the DOM node has gone away. Do not let that stale
     // flag permanently block opening or refresh restoration.
-    if (document.getElementById('gallery-modal')) return;
+    const existing = document.getElementById('gallery-modal');
+    if (existing) {
+      if (_isHiddenWithLiveEdit(existing)) _reshowGallery(existing);
+      return;
+    }
     _open = false;
   }
   _open = true;
@@ -2402,12 +2409,7 @@ export function openGallery() {
     </div>
   `;
   document.body.appendChild(modal);
-  Modals.register('gallery-modal', {
-    railBtnId: 'rail-gallery',
-    sidebarBtnId: 'tool-gallery-btn',
-    closeFn: () => _doCloseGallery(),
-    restoreFn: () => {},
-  });
+  _registerGalleryModal();
 
   // Allow dragging the modal by its header — same pattern as Email Library,
   // Sessions, etc. The tileManager (corner/edge snap-tiling) listens on
@@ -2522,11 +2524,7 @@ export function openGallery() {
 
   const searchInput = document.getElementById('gallery-search');
   searchInput.addEventListener('input', () => {
-    clearTimeout(_searchDebounce);
-    _searchDebounce = setTimeout(() => {
-      _search = searchInput.value.trim();
-      _fetchLibrary(false);
-    }, 300);
+    _searchDebounce(searchInput);
   });
   // Pressing Enter in the search box converts the current query into a
   // stacked tag-filter pill (strips a leading "#"), clears the box, and
@@ -2550,7 +2548,7 @@ export function openGallery() {
     }
     searchInput.value = '';
     _search = '';
-    clearTimeout(_searchDebounce);
+    _searchDebounce.cancel();
     _fetchLibrary(false);
     _renderAlbums();
   });
@@ -3101,14 +3099,7 @@ export function openGallery() {
         });
         if (!res.ok) throw new Error('zip failed');
         const blob = await res.blob();
-        const objUrl = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = objUrl;
-        a.download = 'gallery-photos.zip';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+        downloadBlob(blob, 'gallery-photos.zip', 2000);
         _exitSelectMode();
         if (uiModule) uiModule.showToast(`Downloaded ${ids.length} photos (zip)`);
       } catch (e) {
@@ -3124,14 +3115,7 @@ export function openGallery() {
       try {
         const res = await fetch(it.url, { credentials: 'same-origin' });
         const blob = await res.blob();
-        const objUrl = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = objUrl;
-        a.download = it.filename || `image-${it.id}.png`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+        downloadBlob(blob, it.filename || `image-${it.id}.png`, 1000);
         n++;
         // Stagger so the browser doesn't drop simultaneous downloads.
         await new Promise(r => setTimeout(r, 250));
@@ -3192,7 +3176,7 @@ export function openGallery() {
       const editorVisible = !!(
         editorContainer &&
         getComputedStyle(editorContainer).display !== 'none' &&
-        editorContainer.querySelector('.gallery-editor')
+        _editorMounted()
       );
       if (editorVisible || isEditorOpen()) {
         // The Gallery owns the earliest capture listener, so delegate to the
@@ -3321,14 +3305,49 @@ export async function openGalleryImage(imageId) {
   }
 }
 
+function _isEditLive() {
+  return !!(window.__galleryEditLive || isEditorOpen() || _editorMounted());
+}
+
+function _registerGalleryModal() {
+  Modals.register('gallery-modal', {
+    railBtnId: 'rail-gallery',
+    sidebarBtnId: 'tool-gallery-btn',
+    closeFn: () => _doCloseGallery(),
+    restoreFn: () => {},
+  });
+}
+
+// A swipe-dismiss (ui.js) hides the sheet without asking the gallery, and a
+// close refused because an edit is live still leaves Modals.close() hiding
+// the node. Either way the edit is alive behind a hidden sheet.
+function _isHiddenWithLiveEdit(modal) {
+  return !!modal && modal.classList.contains('hidden')
+    && !modal.classList.contains('modal-minimized') && _isEditLive();
+}
+
+function _reshowGallery(modal) {
+  const content = modal.querySelector('.modal-content');
+  if (content) {
+    content.classList.remove('modal-closing');
+    content.style.transform = '';
+    content.style.transition = '';
+  }
+  modal.style.display = '';
+  modal.classList.remove('hidden');
+  if (!Modals.isRegistered('gallery-modal')) _registerGalleryModal();
+  const btn = document.getElementById('tool-gallery-btn');
+  if (btn) btn.classList.add('active');
+}
+
 function _doCloseGallery() {
-  const editorMounted = !!document.querySelector('#gallery-editor-container .gallery-editor');
+  const editorMounted = _editorMounted();
   if ((window.__galleryEditLive || isEditorOpen() || editorMounted) && !window.__galleryAllowCloseEditor) {
     if (uiModule) uiModule.showToast('Close the edit tab first');
     return;
   }
   _open = false;
-  clearTimeout(_searchDebounce);
+  _searchDebounce.cancel();
   if (_galleryResizeHandler) {
     window.removeEventListener('resize', _galleryResizeHandler);
     _galleryResizeHandler = null;
@@ -3362,7 +3381,10 @@ function _doCloseGallery() {
 
 export function closeGallery() {
   if (!_open && !Modals.isMinimized('gallery-modal')) return;
-  if (Modals.isRegistered('gallery-modal')) {
+  // Modals.close() hides and unregisters the node even when closeFn refuses,
+  // which would strand a live edit. Let _doCloseGallery() refuse on its own.
+  const refused = _isEditLive() && !window.__galleryAllowCloseEditor;
+  if (!refused && Modals.isRegistered('gallery-modal')) {
     Modals.close('gallery-modal');
   } else {
     _doCloseGallery();
@@ -3371,6 +3393,7 @@ export function closeGallery() {
 
 export function isGalleryOpen() {
   if (Modals.isMinimized('gallery-modal')) return false;
+  if (_open && _isHiddenWithLiveEdit(document.getElementById('gallery-modal'))) return false;
   return _open;
 }
 

@@ -248,11 +248,10 @@ def test_list_users_includes_oidc_info(tmp_path):
 # set_oidc_user_admin
 # ---------------------------------------------------------------------------
 
-def test_set_oidc_user_admin_promotes(tmp_path):
+def test_set_oidc_user_admin_promotes(tmp_path, monkeypatch):
     mgr = _make_manager(tmp_path)
     # Disable auto-bootstrap so is_admin=False is respected
-    import os
-    os.environ["OIDC_FIRST_USER_IS_ADMIN"] = "false"
+    monkeypatch.setenv("OIDC_FIRST_USER_IS_ADMIN", "false")
     mgr.create_user_oidc("alice", sub="abc", issuer="https://idp.example.com",
                           is_admin=False)
     assert not mgr.is_admin("alice")
@@ -286,8 +285,10 @@ def test_set_oidc_user_admin_refuses_last_admin_demotion(tmp_path):
     assert mgr.is_admin("alice")
 
 
-def test_set_oidc_user_admin_noop_when_unchanged(tmp_path):
+def test_set_oidc_user_admin_noop_when_unchanged(tmp_path, monkeypatch):
     mgr = _make_manager(tmp_path)
+    # Disable auto-bootstrap so alice starts as a non-admin.
+    monkeypatch.setenv("OIDC_FIRST_USER_IS_ADMIN", "false")
     mgr.create_user_oidc("alice", sub="abc", issuer="https://idp.example.com",
                           is_admin=False)
     assert mgr.set_oidc_user_admin("alice", False)  # still returns True
@@ -1000,3 +1001,138 @@ def test_reset_password_route_answers_403_when_manager_refuses(tmp_path):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(endpoint("alice", ResetUserPasswordRequest(new_password="new-password123"), request))
     assert exc.value.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# A new OIDC account must not inherit data left under its username.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def orphan_db(tmp_path, monkeypatch):
+    """A disposable database wired into the two session factories cleanup uses."""
+    from contextlib import contextmanager
+
+    import core.database as cdb
+    from tests.helpers.database import disposable_database
+
+    with disposable_database(tmp_path) as factory:
+        monkeypatch.setattr(cdb, "SessionLocal", factory)
+
+        @contextmanager
+        def _get_db():
+            session = factory()
+            try:
+                yield session
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()
+
+        monkeypatch.setattr(cdb, "get_db_session", _get_db)
+        yield factory
+
+
+def _add_token_and_note(factory, owner):
+    from core.database import ApiToken, Note
+
+    with factory() as db:
+        db.add(ApiToken(id=f"tok-{owner}", token_prefix="orphpref", token_hash="hash",
+                        owner=owner, name="old-token", is_active=True))
+        db.add(Note(id=f"note-{owner}", owner=owner, title="Old", content="Secret"))
+        db.commit()
+
+
+def _token_and_note(factory, owner):
+    from core.database import ApiToken, Note
+
+    with factory() as db:
+        return db.get(ApiToken, f"tok-{owner}"), db.get(Note, f"note-{owner}")
+
+
+def test_create_user_oidc_purges_orphaned_tokens_and_notes(tmp_path, orphan_db):
+    mgr = _make_manager(tmp_path)
+    _add_token_and_note(orphan_db, "carol")
+
+    assert mgr.create_user_oidc("carol", sub="sub-c", issuer="https://idp.example.com") == "carol"
+
+    assert "carol" in mgr.users
+    assert _token_and_note(orphan_db, "carol") == (None, None)
+
+
+def test_create_user_oidc_fails_closed_when_cleanup_raises(tmp_path, orphan_db, monkeypatch):
+    import core.notes_sharing
+
+    def failing_purge(*args, **kwargs):
+        raise RuntimeError("notes store down")
+
+    monkeypatch.setattr(core.notes_sharing, "purge_notes_owned_by", failing_purge)
+    mgr = _make_manager(tmp_path)
+
+    assert mgr.create_user_oidc("carol", sub="sub-c", issuer="https://idp.example.com") is None
+    assert "carol" not in mgr.users
+
+
+def test_create_user_oidc_existing_identity_keeps_its_data(tmp_path, orphan_db):
+    mgr = _make_manager(tmp_path)
+    assert mgr.create_user_oidc("carol", sub="sub-c", issuer="https://idp.example.com") == "carol"
+    _add_token_and_note(orphan_db, "carol")
+
+    assert mgr.create_user_oidc("carol", sub="sub-c", issuer="https://idp.example.com") == "carol"
+
+    token, note = _token_and_note(orphan_db, "carol")
+    assert token is not None and note is not None
+
+
+def _write_pending_deletion(tmp_path, username):
+    """Persist a deletion tombstone; create_user_oidc reloads auth.json."""
+    (tmp_path / "auth.json").write_text(json.dumps({"deleting": {username: {"is_admin": False}}}))
+
+
+def test_create_user_oidc_skips_pending_deletion_name(tmp_path, orphan_db):
+    _write_pending_deletion(tmp_path, "carol")
+    mgr = _make_manager(tmp_path)
+    _add_token_and_note(orphan_db, "carol")
+
+    assert mgr.create_user_oidc("carol", sub="sub-c", issuer="https://idp.example.com") == "carol2"
+
+    assert "carol" not in mgr.users
+    assert "carol2" in mgr.users
+    token, note = _token_and_note(orphan_db, "carol")
+    assert token is not None and note is not None
+
+
+def test_create_user_oidc_bootstrap_ignored_while_deletion_pending(tmp_path, orphan_db, monkeypatch):
+    monkeypatch.delenv("OIDC_ADMIN_GROUPS", raising=False)
+    monkeypatch.setenv("OIDC_FIRST_USER_IS_ADMIN", "true")
+    _write_pending_deletion(tmp_path, "carol")
+    mgr = _make_manager(tmp_path)
+
+    assert mgr.create_user_oidc("dave", sub="sub-d", issuer="https://idp.example.com") == "dave"
+
+    assert mgr.is_admin("dave") is False
+
+
+def test_create_user_oidc_waits_for_lifecycle_write_lock(tmp_path, orphan_db):
+    import threading
+
+    mgr = _make_manager(tmp_path)
+    results = []
+    worker = threading.Thread(
+        target=lambda: results.append(
+            mgr.create_user_oidc("carol", sub="sub-c", issuer="https://idp.example.com")
+        ),
+        daemon=True,
+    )
+
+    with mgr._get_user_lifecycle_lock("carol").write_lock():
+        worker.start()
+        worker.join(timeout=0.5)
+        assert worker.is_alive()
+        assert "carol" not in _make_manager(tmp_path).users
+
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    assert results == ["carol"]

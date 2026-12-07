@@ -33,7 +33,7 @@ def test_text_controls_have_direction_and_warp():
 
 
 def test_gallery_wires_text_direction_and_warp():
-    src = read("static/js/galleryEditor.js")
+    src = read("static/js/editor/text-controls.js")
     assert "'ge-text-direction'" in src
     assert "'ge-text-warp'" in src
     assert "'ge-text-warp-amount'" in src

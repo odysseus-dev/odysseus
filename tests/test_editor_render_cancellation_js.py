@@ -7,6 +7,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = (ROOT / "static/js/editor/render-cancellation.js").as_uri()
 EDITOR_SOURCE = ROOT / "static/js/galleryEditor.js"
+COMPOSITE_SOURCE = ROOT / "static/js/editor/composite.js"
+PERSISTENCE_SOURCE = ROOT / "static/js/editor/draft-persistence.js"
 ADJUSTMENT_SOURCE = ROOT / "static/js/editor/adjustment-layer.js"
 EFFECTS_SOURCE = ROOT / "static/js/editor/effects.js"
 
@@ -51,7 +53,7 @@ def test_cancel_only_invalidates_the_cancelled_generation():
 
 
 def test_live_composite_coalesces_worker_generations_to_one_latest_rerender():
-    editor = EDITOR_SOURCE.read_text()
+    editor = COMPOSITE_SOURCE.read_text()
     assert "let _asyncCompositeInFlight = null;" in editor
     assert "let _asyncCompositeQueued = false;" in editor
     assert "_renderGeneration.invalidate();" in editor
@@ -63,9 +65,13 @@ def test_editor_close_invalidates_async_composite_lifecycle():
     editor = EDITOR_SOURCE.read_text()
     close_start = editor.index("export function closeEditor(")
     close_source = editor[close_start:]
-    assert "_renderGeneration.invalidate();" in close_source
-    assert "_asyncCompositeQueued = false;" in close_source
-    assert "_asyncCompositeInFlight = null;" in close_source
+    assert "_resetCompositeState();" in close_source
+    composite = COMPOSITE_SOURCE.read_text()
+    reset_start = composite.index("function _resetCompositeState() {")
+    reset_source = composite[reset_start:composite.index("\n  }\n", reset_start)]
+    assert "_renderGeneration.invalidate();" in reset_source
+    assert "_asyncCompositeQueued = false;" in reset_source
+    assert "_asyncCompositeInFlight = null;" in reset_source
 
 
 def test_stale_adjustment_worker_errors_do_not_run_full_resolution_fallback():
@@ -83,33 +89,34 @@ def test_stale_effect_worker_errors_do_not_run_full_resolution_fallback():
 
 
 def test_autosave_thumbnail_uses_only_a_completed_composite_surface():
-    editor = EDITOR_SOURCE.read_text()
+    editor = COMPOSITE_SOURCE.read_text()
     assert "state.documentRenderReady = false;" in editor
     assert "state.documentRenderReady = true;" in editor
-    assert "state.documentRenderReady && state.documentCompositeCanvas" in editor
-    assert ": flatten();" in editor
+    persistence = PERSISTENCE_SOURCE.read_text()
+    assert "state.documentRenderReady && state.documentCompositeCanvas" in persistence
+    assert ": flatten();" in persistence
 
 
 def test_autosave_thumbnail_encoding_can_leave_the_main_thread():
-    editor = EDITOR_SOURCE.read_text()
+    editor = PERSISTENCE_SOURCE.read_text()
     assert "async function _buildThumbnailAsync()" in editor
-    assert "new URL('./editor/thumbnail-worker.js', import.meta.url)" in editor
+    assert "new URL('./thumbnail-worker.js', import.meta.url)" in editor
     assert "const thumbnailPromise = _buildThumbnailAsync();" in editor
     assert "const savePromise = doSave();" in editor
     assert "state.persistInFlight = savePromise" in editor
 
 
 def test_autosave_serializes_canvas_payloads_from_an_immutable_metadata_snapshot():
-    editor = EDITOR_SOURCE.read_text()
+    editor = PERSISTENCE_SOURCE.read_text()
     assert "function _serializationSnapshot(source, canvasProxy)" in editor
-    assert "new URL('./editor/serialization-worker.js', import.meta.url)" in editor
+    assert "new URL('./serialization-worker.js', import.meta.url)" in editor
     assert "const payload = _serializeEditorDocument(snapshot);" in editor
     assert "const encoded = await _encodeSerializedCanvases(canvases);" in editor
     assert "const payloadPromise = _buildDraftPayloadAsync();" in editor
 
 
 def test_autosave_captures_payload_and_thumbnail_before_close_can_clear_state():
-    editor = EDITOR_SOURCE.read_text()
+    editor = PERSISTENCE_SOURCE.read_text()
     assert "const payloadPromise = _buildDraftPayloadAsync();" in editor
     assert "const thumbnailPromise = _buildThumbnailAsync();" in editor
     assert "const [payload, thumbnail] = await Promise.all([payloadPromise, thumbnailPromise]);" in editor
