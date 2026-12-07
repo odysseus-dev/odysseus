@@ -29,6 +29,13 @@ export function initAccount() {
         const initial = (d.username || '?')[0].toUpperCase();
         avatarEl.textContent = initial;
       }
+      // OIDC users don't have a password — hide password change and 2FA.
+      if (d.is_oidc) {
+        const pwCard = el('settings-pw-card');
+        const tfaCard = el('settings-2fa-card');
+        if (pwCard) pwCard.style.display = 'none';
+        if (tfaCard) tfaCard.style.display = 'none';
+      }
       const tokenCard = el('settings-api-tokens-card');
       if (tokenCard && d.authenticated) {
         tokenCard.style.display = '';
