@@ -52,14 +52,78 @@ def test_vault_session_is_encrypted_on_disk_and_legacy_plaintext_migrates(tmp_pa
     assert vault_routes._load_config()["session"] == "bw-secret-session-token"
     assert vault_tool._load_vault_config()["session"] == "bw-secret-session-token"
 
-    # 3. Legacy plaintext vault.json remains readable and upgrades on next save
+    # 3. Legacy plaintext vault.json auto-migrates to encrypted storage on read
     vault_file.write_text(json.dumps({"owner": "alice", "session": "legacy-plain-session"}), encoding="utf-8")
     assert vault_routes._load_config()["session"] == "legacy-plain-session"
+    migrated_raw = vault_file.read_text(encoding="utf-8")
+    assert "legacy-plain-session" not in migrated_raw
+    assert json.loads(migrated_raw)["session"].startswith("enc:")
+    if os.name != "nt":
+        assert stat.S_IMODE(vault_file.stat().st_mode) == 0o600
     assert vault_tool._load_vault_config()["session"] == "legacy-plain-session"
-    cfg = vault_routes._load_config()
-    vault_routes._save_config(cfg)
-    assert "legacy-plain-session" not in vault_file.read_text(encoding="utf-8")
-    assert vault_routes._load_config()["session"] == "legacy-plain-session"
+
+    # 4. Encryption failure on save must fail explicitly, never write plaintext
+    monkeypatch.setattr(secret_storage, "encrypt", lambda v: v)
+    with pytest.raises(RuntimeError):
+        vault_routes._save_config({"owner": "alice", "session": "must-not-write-plain"})
+    assert "must-not-write-plain" not in vault_file.read_text(encoding="utf-8")
+
+
+def test_setup_bootstrap_password_rejects_symlink_enforces_0600_and_cleans_up_on_login_or_rotation(tmp_path, monkeypatch):
+    from core.auth import AuthManager
+
+    spec = importlib.util.spec_from_file_location("setup_lifecycle_test", Path("setup.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. Symlink at .initial_admin_password must be refused without touching victim or auth.json
+    sym_dir = tmp_path / "symlink_case"
+    sym_dir.mkdir()
+    victim = sym_dir / "victim.txt"
+    victim.write_text("KEEP_INTACT", encoding="utf-8")
+    (sym_dir / ".initial_admin_password").symlink_to(victim)
+
+    monkeypatch.setattr(mod, "AUTH_FILE", str(sym_dir / "auth.json"))
+    monkeypatch.delenv("ODYSSEUS_ADMIN_USER", raising=False)
+    monkeypatch.delenv("ODYSSEUS_ADMIN_PASSWORD", raising=False)
+    monkeypatch.setenv("ODYSSEUS_SKIP_ADMIN_PROMPT", "1")
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: False)
+
+    assert mod.create_default_admin() == "failed"
+    assert victim.read_text(encoding="utf-8") == "KEEP_INTACT"
+    assert not (sym_dir / "auth.json").exists()
+
+    # 2. Pre-existing 0o644 .initial_admin_password is atomically replaced with 0o600 under umask 0
+    ok_dir = tmp_path / "normal_case"
+    ok_dir.mkdir()
+    pw_file = ok_dir / ".initial_admin_password"
+    pw_file.write_text("stale\n", encoding="utf-8")
+    if os.name != "nt":
+        os.chmod(pw_file, 0o644)
+    auth_file = ok_dir / "auth.json"
+    monkeypatch.setattr(mod, "AUTH_FILE", str(auth_file))
+
+    old_umask = os.umask(0) if os.name != "nt" else None
+    try:
+        assert mod.create_default_admin() == "created"
+    finally:
+        if old_umask is not None:
+            os.umask(old_umask)
+    if os.name != "nt":
+        assert stat.S_IMODE(pw_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(auth_file.stat().st_mode) == 0o600
+
+    # 3. First admin login automatically consumes and removes .initial_admin_password
+    initial_pw = pw_file.read_text(encoding="utf-8").strip()
+    am = AuthManager(auth_path=str(auth_file))
+    tok = am.create_session("admin", initial_pw)
+    assert tok is not None
+    assert not pw_file.exists()
+
+    # 4. Recreated bootstrap file is also removed on admin password rotation
+    pw_file.write_text(initial_pw + "\n", encoding="utf-8")
+    assert am.change_password("admin", initial_pw, "NewStrongPass!2026") is True
+    assert not pw_file.exists()
 
 
 def test_setup_non_interactive_password_not_printed_to_stdout(tmp_path, monkeypatch, capsys):

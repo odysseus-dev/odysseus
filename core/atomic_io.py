@@ -69,7 +69,39 @@ def store_transaction(path_factory):
     return decorate
 
 
-def atomic_write_json(path: str, data: Any, *, indent: Optional[int] = None) -> None:
+def _open_atomic_tmp(tmp: str, *, mode: Optional[int], binary: bool):
+    """Create a fresh temporary file exclusively, enforcing POSIX mode from open."""
+    if mode is None:
+        return open(tmp, "wb" if binary else "w", encoding=None if binary else "utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    if binary and hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(tmp, flags, mode)
+    try:
+        if os.name != "nt" and hasattr(os, "fchmod"):
+            os.fchmod(fd, mode)
+        return os.fdopen(fd, "wb" if binary else "w", encoding=None if binary else "utf-8")
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
+def _check_destination_symlink(path: str, reject_symlink: bool) -> None:
+    if reject_symlink and os.path.islink(path):
+        raise ValueError(f"Refusing to write through symlink destination: {path}")
+
+
+def atomic_write_json(
+    path: str,
+    data: Any,
+    *,
+    indent: Optional[int] = None,
+    mode: Optional[int] = None,
+    reject_symlink: bool = False,
+) -> None:
     """Atomically persist `data` as JSON at `path`.
 
     The temp file uses a random suffix so two concurrent writers saving the
@@ -78,11 +110,12 @@ def atomic_write_json(path: str, data: Any, *, indent: Optional[int] = None) -> 
     the same path within one process (or one single-process container, where
     the PID never changes at all) still race for the same temp file.
     """
+    _check_destination_symlink(path, reject_symlink)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = f"{path}.tmp.{uuid.uuid4().hex}"
 
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with _open_atomic_tmp(tmp, mode=mode, binary=False) as f:
             json.dump(data, f, indent=indent)
             f.flush()
             os.fsync(f.fileno())
@@ -96,14 +129,21 @@ def atomic_write_json(path: str, data: Any, *, indent: Optional[int] = None) -> 
             pass
 
 
-def atomic_write_text(path: str, text: str) -> None:
+def atomic_write_text(
+    path: str,
+    text: str,
+    *,
+    mode: Optional[int] = None,
+    reject_symlink: bool = False,
+) -> None:
     if not isinstance(text, str):
         raise TypeError("atomic_write_text expects a string")
+    _check_destination_symlink(path, reject_symlink)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = f"{path}.tmp.{uuid.uuid4().hex}"
 
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with _open_atomic_tmp(tmp, mode=mode, binary=False) as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
@@ -111,6 +151,32 @@ def atomic_write_text(path: str, text: str) -> None:
     finally:
         # Directly unlink to avoid a check-then-act race condition.
         # Swallows FileNotFoundError (on success path) and other cleanup OSErrors.
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def atomic_write_bytes(
+    path: str,
+    payload: bytes,
+    *,
+    mode: Optional[int] = None,
+    reject_symlink: bool = False,
+) -> None:
+    if not isinstance(payload, (bytes, bytearray)):
+        raise TypeError("atomic_write_bytes expects bytes")
+    _check_destination_symlink(path, reject_symlink)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = f"{path}.tmp.{uuid.uuid4().hex}"
+
+    try:
+        with _open_atomic_tmp(tmp, mode=mode, binary=True) as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
         try:
             os.unlink(tmp)
         except OSError:

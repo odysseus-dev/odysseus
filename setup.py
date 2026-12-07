@@ -130,30 +130,26 @@ def create_default_admin():
                 }
             }
         }
-        with open(auth_path, "w", encoding="utf-8") as f:
-            json.dump(auth_data, f, indent=2)
-        try:
-            from core.platform_compat import safe_chmod
-            safe_chmod(auth_path, 0o600)
-        except Exception:
-            pass
+        from core.atomic_io import atomic_write_json, atomic_write_text
+        needs_pw_file = not (sys.stdin.isatty() and not os.getenv("ODYSSEUS_ADMIN_PASSWORD")) and not os.getenv("ODYSSEUS_ADMIN_PASSWORD")
+        pw_path = os.path.join(os.path.dirname(auth_path), ".initial_admin_password")
+        if os.path.islink(auth_path):
+            print(f"  [error] Refusing to write auth store through symlink: {auth_path}")
+            return "failed"
+        if needs_pw_file and os.path.islink(pw_path):
+            print(f"  [error] Refusing to write bootstrap credential through symlink: {pw_path}")
+            return "failed"
+
+        atomic_write_json(auth_path, auth_data, indent=2, mode=0o600, reject_symlink=True)
 
         if sys.stdin.isatty() and not os.getenv("ODYSSEUS_ADMIN_PASSWORD"):
             print(f"  [ok] Admin account created ({username})")
         else:
             print(f"  [ok] Initial admin user created ({username})")
-            if not os.getenv("ODYSSEUS_ADMIN_PASSWORD"):
-                pw_path = os.path.join(os.path.dirname(auth_path), ".initial_admin_password")
-                fd = os.open(pw_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as pw_file:
-                        fd = None
-                        pw_file.write(password + "\n")
-                finally:
-                    if fd is not None:
-                        os.close(fd)
+            if needs_pw_file:
+                atomic_write_text(pw_path, password + "\n", mode=0o600, reject_symlink=True)
                 print(f"        Temporary password written to {pw_path} (mode 0600).")
-                print("        ** Change it after first login and delete that file, or set ODYSSEUS_ADMIN_PASSWORD. **")
+                print("        ** It is removed automatically after first admin login or password change, or set ODYSSEUS_ADMIN_PASSWORD. **")
         return "created"
     except ImportError as e:
         if "incompatible architecture" in str(e).lower():

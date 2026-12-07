@@ -656,8 +656,17 @@ class AuthManager:
         if changed:
             self._save()
 
+    def _clear_initial_admin_password_file(self) -> None:
+        """Remove the bootstrap temporary password file once consumed or rotated."""
+        pw_path = os.path.join(os.path.dirname(self.auth_path) or ".", ".initial_admin_password")
+        try:
+            if not os.path.islink(pw_path) and os.path.isfile(pw_path):
+                os.unlink(pw_path)
+        except OSError:
+            pass
+
     def _save(self):
-        _atomic_write_json(self.auth_path, self._config, indent=2)
+        _atomic_write_json(self.auth_path, self._config, indent=2, mode=0o600)
         if self._config.get("users") or self._config.get("deleting"):
             # As _load does: once accounts are on disk, a store that later
             # disappears is a failure, not a first run.
@@ -1120,6 +1129,8 @@ class AuthManager:
         with self._config_lock:
             self._config["users"][username]["password_hash"] = _hash_password(new_password)
             self._save()
+        if self.is_admin(username):
+            self._clear_initial_admin_password_file()
         return True
 
     # ------------------------------------------------------------------
@@ -1239,6 +1250,8 @@ class AuthManager:
                     "expiry": time.time() + TOKEN_TTL,
                 }
         self._save_sessions()
+        if self.is_admin(username):
+            self._clear_initial_admin_password_file()
         return token
 
     def validate_token(self, token: Optional[str]) -> bool:

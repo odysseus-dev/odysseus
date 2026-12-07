@@ -13,16 +13,30 @@ from src.tools._common import _parse_tool_args
 
 
 def _load_vault_config() -> Dict:
-    """Load Vaultwarden config from data/vault.json (decrypting encrypted session)."""
+    """Load Vaultwarden config from data/vault.json (decrypting and migrating legacy plaintext)."""
     from pathlib import Path
     p = Path(VAULT_FILE)
     if p.exists():
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                if data.get("session"):
-                    from src.secret_storage import decrypt
-                    data["session"] = decrypt(str(data["session"]))
+                raw_session = data.get("session")
+                if raw_session:
+                    from src.secret_storage import decrypt, encrypt, is_encrypted
+                    raw_str = str(raw_session)
+                    if is_encrypted(raw_str):
+                        data["session"] = decrypt(raw_str)
+                    else:
+                        data["session"] = raw_str
+                        try:
+                            from core.atomic_io import atomic_write_json
+                            migrated = dict(data)
+                            encrypted = encrypt(raw_str)
+                            if is_encrypted(encrypted):
+                                migrated["session"] = encrypted
+                                atomic_write_json(str(p), migrated, indent=2, mode=0o600, reject_symlink=True)
+                        except Exception:
+                            pass
                 return data
         except Exception:
             pass
@@ -173,12 +187,11 @@ async def do_vault_unlock(content: str, owner: Optional[str] = None) -> Dict:
     if not session:
         return {"error": "bw returned empty session", "exit_code": 1}
 
-    # Save session to vault.json (encrypted via secret_storage)
+    # Save session to vault.json (encrypted via secret_storage, atomic 0o600)
     from pathlib import Path
-    from core.platform_compat import safe_chmod
-    from src.secret_storage import encrypt
+    from core.atomic_io import atomic_write_json
+    from src.secret_storage import encrypt, is_encrypted
     p = Path(VAULT_FILE)
-    p.parent.mkdir(parents=True, exist_ok=True)
     cfg = {}
     if p.exists():
         try:
@@ -187,10 +200,12 @@ async def do_vault_unlock(content: str, owner: Optional[str] = None) -> Dict:
                 cfg = loaded
         except Exception:
             pass
-    cfg["session"] = encrypt(session)
+    encrypted = encrypt(session)
+    if not is_encrypted(encrypted):
+        return {"error": "Vault session encryption failed", "exit_code": 1}
+    cfg["session"] = encrypted
     from datetime import datetime as _dt
     cfg["unlocked_at"] = _dt.utcnow().isoformat()
-    p.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-    safe_chmod(str(p), 0o600)
+    atomic_write_json(str(p), cfg, indent=2, mode=0o600, reject_symlink=True)
 
     return {"output": "Vault unlocked. Session saved.", "exit_code": 0}

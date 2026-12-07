@@ -244,9 +244,8 @@ def setup_mcp_routes(mcp_manager: McpManager):
                             "token_uri": "https://accounts.google.com/o/oauth2/token",
                         }
                     }
-                    with open(filepath, "w", encoding="utf-8") as f:
-                        json.dump(creds, f, indent=2)
-                    safe_chmod(filepath, 0o600)
+                    from core.atomic_io import atomic_write_json
+                    atomic_write_json(filepath, creds, indent=2, mode=0o600, reject_symlink=True)
                     logger.info("Wrote OAuth credentials file for MCP server %s", server_id)
                     parsed_env.pop("GOOGLE_CLIENT_ID", None)
                     parsed_env.pop("GOOGLE_CLIENT_SECRET", None)
@@ -612,11 +611,9 @@ def setup_mcp_routes(mcp_manager: McpManager):
             tokens = resp.json()
             logger.info("OAuth tokens received for server %s", server_id)
 
-            # Save tokens to the file the MCP package expects
-            os.makedirs(os.path.dirname(token_file), exist_ok=True)
-            with open(token_file, "w", encoding="utf-8") as f:
-                json.dump(tokens, f, indent=2)
-            safe_chmod(token_file, 0o600)
+            # Save tokens to the file the MCP package expects (atomic 0o600 from first write)
+            from core.atomic_io import atomic_write_json
+            atomic_write_json(token_file, tokens, indent=2, mode=0o600, reject_symlink=True)
             logger.info("Saved OAuth tokens for server %s", server_id)
 
             # Attempt to connect the MCP server now

@@ -65,9 +65,20 @@ def _load_config() -> dict:
         try:
             data = json.loads(VAULT_FILE.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                if data.get("session"):
-                    from src.secret_storage import decrypt
-                    data["session"] = decrypt(str(data["session"]))
+                raw_session = data.get("session")
+                if raw_session:
+                    from src.secret_storage import decrypt, is_encrypted
+                    raw_str = str(raw_session)
+                    if is_encrypted(raw_str):
+                        data["session"] = decrypt(raw_str)
+                    else:
+                        # Migrate legacy plaintext BW_SESSION to encrypted on-disk storage.
+                        # Never discard the session or overwrite with plaintext if encryption fails.
+                        data["session"] = raw_str
+                        try:
+                            _save_config(data)
+                        except Exception as exc:
+                            logger.warning("Legacy vault session migration deferred: %s", type(exc).__name__)
                 return data
         except Exception:
             pass
@@ -75,15 +86,15 @@ def _load_config() -> dict:
 
 
 def _save_config(cfg: dict):
-    VAULT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    from core.atomic_io import atomic_write_json
     to_store = dict(cfg)
     if to_store.get("session"):
-        from src.secret_storage import encrypt
-        to_store["session"] = encrypt(str(to_store["session"]))
-    VAULT_FILE.write_text(json.dumps(to_store, indent=2), encoding="utf-8")
-    # POSIX: restrict the BW_SESSION store to 0o600. Windows: no-op (profile dir
-    # is ACL-restricted already).
-    safe_chmod(str(VAULT_FILE), 0o600)
+        from src.secret_storage import encrypt, is_encrypted
+        encrypted = encrypt(str(to_store["session"]))
+        if not is_encrypted(encrypted):
+            raise RuntimeError("Vault session encryption failed")
+        to_store["session"] = encrypted
+    atomic_write_json(str(VAULT_FILE), to_store, indent=2, mode=0o600, reject_symlink=True)
 
 
 def _bind_config_owner(cfg: dict, request: Request):

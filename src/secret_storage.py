@@ -36,14 +36,13 @@ _fernet: Fernet | None = None
 
 def _load_or_create_key() -> bytes:
     if _KEY_PATH.exists():
+        safe_chmod(_KEY_PATH, 0o600)
         return _KEY_PATH.read_bytes()
+    from core.atomic_io import atomic_write_bytes
     _KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
     key = Fernet.generate_key()
-    _KEY_PATH.write_bytes(key)
-    # POSIX: lock the key to 0o600. Windows: no-op (the user-profile data dir is
-    # already ACL-restricted); safe_chmod swallows both cases.
-    safe_chmod(_KEY_PATH, 0o600)
-    logger.info(f"Generated new app key at {_KEY_PATH}")
+    atomic_write_bytes(str(_KEY_PATH), key, mode=0o600, reject_symlink=True)
+    logger.info("Generated new app key at %s", _KEY_PATH)
     return key
 
 
