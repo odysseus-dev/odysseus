@@ -7,9 +7,14 @@ imports must be in the precache lists, shared modules included. The real
 browser upgrade/offline proof lives in
 tests/e2e/photo-editor/offline-upgrade.spec.js.
 """
+import json
 import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "static"
@@ -92,6 +97,21 @@ def test_every_module_in_the_settings_static_graph_is_precached_with_its_exact_u
     assert not missing, f"offline Settings needs these modules in the precache lists: {missing}"
 
 
+def test_every_module_in_the_markdown_static_graph_is_precached_with_its_exact_url():
+    graph = _static_import_graph("markdown.js")
+    assert any(module.endswith("dompurify/purify.es.mjs") for module in graph), graph
+    precached = _list("PRECACHE") | _list("PANEL_PRECACHE")
+    missing = sorted(
+        url for module in graph
+        for url in [
+            os.path.normpath("/static/js/" + module.split("?")[0])
+            + (("?" + module.split("?", 1)[1]) if "?" in module else "")
+        ]
+        if url not in precached
+    )
+    assert not missing, f"offline markdown.js needs these modules in the precache lists: {missing}"
+
+
 def test_no_precache_url_is_listed_twice():
     entries = re.findall(r"^\s+'(/[^']+)',$", SW, re.M)
     duplicates = sorted({url for url in entries if entries.count(url) > 1})
@@ -146,3 +166,113 @@ def test_activation_removes_every_other_cache_version():
     activate = SW[SW.index("self.addEventListener('activate'"):SW.index("async function cachedStaticFile")]
     assert "keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))" in activate
     assert "self.clients.claim()" in activate
+
+
+def test_mjs_assets_use_network_first_and_vary_origin_offline_fallback():
+    """Verify .mjs ES modules (including DOMPurify) are precached, served
+    network-first online, and resolved through cachedStaticFile() offline when
+    the cached response carries Vary: Origin."""
+    assert "/static/lib/dompurify/purify.es.mjs" in _list("PRECACHE")
+    if not shutil.which("node"):
+        pytest.skip("node is required to execute static/sw.js fetch handler")
+
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const handlers = {};
+const source = fs.readFileSync('static/sw.js', 'utf8');
+const current = source.match(/const CACHE_NAME = '([^']+)'/)[1];
+
+function makeResponse(body, headers = {}) {
+  const map = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+  const resp = {
+    ok: true,
+    status: 200,
+    body,
+    headers: { get: (k) => map.get(String(k).toLowerCase()) ?? null },
+    clone() { return makeResponse(body, headers); },
+  };
+  return resp;
+}
+
+let networkOnline = true;
+const cacheStore = new Map([
+  ['/static/lib/dompurify/purify.es.mjs', makeResponse('cached-purify', { Vary: 'Origin' })],
+  ['/static/lib/dompurify/purify.es.mjs?v=1', makeResponse('cached-purify-q', { Vary: 'Origin' })],
+  ['/static/js/markdown.js', makeResponse('cached-md', { Vary: 'Origin' })],
+]);
+
+const fakeCache = {
+  async match(req) {
+    // Simulate strict Vary: Origin mismatch when an Origin header is present on the module request.
+    if (req.originHeader) return undefined;
+    const key = new URL(req.url).pathname + new URL(req.url).search;
+    return cacheStore.get(key);
+  },
+  async matchAll(req, opts) {
+    if (!opts || !opts.ignoreVary) return [];
+    const key = new URL(req.url).pathname + new URL(req.url).search;
+    const hit = cacheStore.get(key);
+    return hit ? [hit] : [];
+  },
+  async put(req, res) {
+    const key = typeof req === 'string' ? req : (new URL(req.url).pathname + new URL(req.url).search);
+    cacheStore.set(key, res);
+  },
+};
+
+vm.runInNewContext(source, {
+  URL,
+  Response: { error: () => ({ ok: false, type: 'error' }) },
+  self: {
+    location: { origin: 'http://127.0.0.1:7000' },
+    addEventListener: (event, cb) => { handlers[event] = cb; },
+    skipWaiting() {},
+    clients: { claim: () => Promise.resolve() },
+  },
+  caches: {
+    async open(name) {
+      if (name !== current) throw new Error('unexpected cache ' + name);
+      return fakeCache;
+    },
+  },
+  async fetch(req) {
+    if (!networkOnline) throw new TypeError('offline');
+    const url = typeof req === 'string' ? req : req.url;
+    return makeResponse('network:' + new URL(url).pathname + new URL(url).search, { Vary: 'Origin' });
+  },
+});
+
+async function dispatch(pathWithQuery, originHeader = 'http://127.0.0.1:7000') {
+  let responsePromise = null;
+  handlers.fetch({
+    request: { url: 'http://127.0.0.1:7000' + pathWithQuery, method: 'GET', mode: 'cors', originHeader },
+    respondWith(p) { responsePromise = p; },
+  });
+  return await responsePromise;
+}
+
+(async () => {
+  const onlineMjs = await dispatch('/static/lib/dompurify/purify.es.mjs');
+  const onlineQueryMjs = await dispatch('/static/lib/dompurify/purify.es.mjs?v=1');
+  networkOnline = false;
+  const offlineMjs = await dispatch('/static/lib/dompurify/purify.es.mjs');
+  const offlineQueryMjs = await dispatch('/static/lib/dompurify/purify.es.mjs?v=1');
+  const offlineJs = await dispatch('/static/js/markdown.js');
+  process.stdout.write(JSON.stringify({
+    onlineMjs: onlineMjs.body,
+    onlineQueryMjs: onlineQueryMjs.body,
+    offlineMjs: offlineMjs.body,
+    offlineQueryMjs: offlineQueryMjs.body,
+    offlineJs: offlineJs.body,
+  }));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+    proc = subprocess.run(["node", "-e", script], cwd=ROOT, text=True, capture_output=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["onlineMjs"] == "network:/static/lib/dompurify/purify.es.mjs"
+    assert result["onlineQueryMjs"] == "network:/static/lib/dompurify/purify.es.mjs?v=1"
+    assert result["offlineMjs"] == "network:/static/lib/dompurify/purify.es.mjs"
+    assert result["offlineQueryMjs"] == "network:/static/lib/dompurify/purify.es.mjs?v=1"
+    assert result["offlineJs"] == "cached-md"

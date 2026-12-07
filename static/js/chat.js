@@ -8267,9 +8267,9 @@ import { invalidateSettings } from './appConfig.js';
         if (!res.ok) throw new Error('Server error ' + res.status);
 
         // Re-render body with markdown
-        markdownModule.replaceWithRenderedMarkdown(
+        markdownModule.replaceWithProcessedMarkdown(
           body,
-          markdownModule.processWithThinking(markdownModule.squashOutsideCode(newContent)),
+          markdownModule.squashOutsideCode(newContent),
         );
         msgElement.dataset.raw = newContent;
 

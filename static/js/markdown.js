@@ -436,16 +436,56 @@ const _ALLOWED_HTML_PURIFY_CONFIG = {
   ADD_ATTR: ['target', 'referrerpolicy'],
 };
 
+const _RENDERED_MARKDOWN_BAD_TAGS = new Set([
+  'IMAGE', 'USE', 'FEIMAGE', 'FOREIGNOBJECT',
+]);
+
 const _RENDERED_MARKDOWN_PURIFY_CONFIG = {
   RETURN_TRUSTED_TYPE: false,
   USE_PROFILES: { html: true, svg: true, mathMl: true },
   FORBID_TAGS: [
     'script', 'iframe', 'object', 'embed', 'link', 'meta',
     'style', 'base', 'form', 'noscript', 'template',
+    'image', 'use', 'feimage', 'foreignobject',
   ],
   FORBID_ATTR: ['srcdoc'],
   ADD_ATTR: ['target', 'referrerpolicy'],
 };
+
+let _purifyHooksInstalled = false;
+function _ensurePurifyHooks() {
+  if (_purifyHooksInstalled || !DOMPurify || typeof DOMPurify.addHook !== 'function') return;
+  _purifyHooksInstalled = true;
+  DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
+    const attrName = String(data?.attrName || '').toLowerCase();
+    if (attrName === 'referrerpolicy') {
+      if (String(data.attrValue || '').trim().toLowerCase() !== 'no-referrer') {
+        data.keepAttr = false;
+      } else {
+        data.attrValue = 'no-referrer';
+      }
+    } else if (attrName === 'target') {
+      const tag = String(node?.tagName || '').toUpperCase();
+      if (tag !== 'A' || String(data.attrValue || '').trim().toLowerCase() !== '_blank') {
+        data.keepAttr = false;
+      } else {
+        data.attrValue = '_blank';
+      }
+    }
+  });
+}
+
+function _randomSlotToken() {
+  if (globalThis.crypto?.randomUUID) {
+    return globalThis.crypto.randomUUID().replace(/-/g, '');
+  }
+  if (globalThis.crypto?.getRandomValues) {
+    const buf = new Uint32Array(4);
+    globalThis.crypto.getRandomValues(buf);
+    return Array.from(buf, n => n.toString(16).padStart(8, '0')).join('');
+  }
+  throw new Error('Secure random source unavailable for SVG preview slot generation');
+}
 
 function _stripHtmlTags(text) {
   const source = String(text || '');
@@ -479,12 +519,22 @@ function _enforceSafeElementAttributes(el, note) {
       el.removeAttribute(attr.name);
       continue;
     }
+    if (name === 'referrerpolicy') {
+      if (attr.value.trim().toLowerCase() !== 'no-referrer') {
+        el.removeAttribute(attr.name);
+      } else if (attr.value !== 'no-referrer') {
+        el.setAttribute('referrerpolicy', 'no-referrer');
+      }
+      continue;
+    }
     if (name === 'target') {
       if (el.tagName.toUpperCase() !== 'A' || attr.value.trim().toLowerCase() !== '_blank') {
         el.removeAttribute(attr.name);
       } else {
+        if (attr.value !== '_blank') el.setAttribute('target', '_blank');
         const relTokens = new Set(String(el.getAttribute('rel') || '').toLowerCase().split(/\s+/).filter(Boolean));
-        if (!relTokens.has('noopener') || !relTokens.has('noreferrer')) {
+        const hadOpener = relTokens.delete('opener');
+        if (hadOpener || !relTokens.has('noopener') || !relTokens.has('noreferrer')) {
           relTokens.add('noopener');
           relTokens.add('noreferrer');
           el.setAttribute('rel', Array.from(relTokens).join(' '));
@@ -513,6 +563,7 @@ function _cleanAllowedHtmlOnce(htmlString, note) {
   if (!DOMPurify || !DOMPurify.isSupported || typeof DOMPurify.sanitize !== 'function' || typeof DOMParser !== 'function') {
     return escapeHtml(String(htmlString || ''));
   }
+  _ensurePurifyHooks();
   // DOMPurify owns the untrusted parsing boundary. The project-specific pass
   // below further restricts elements, event handlers, note rules, and URL attributes.
   const purified = DOMPurify.sanitize(String(htmlString || ''), _ALLOWED_HTML_PURIFY_CONFIG);
@@ -550,11 +601,12 @@ export function replaceWithRenderedMarkdown(element, renderedHtml) {
     element.textContent = raw;
     return;
   }
+  _ensurePurifyHooks();
   const purified = DOMPurify.sanitize(raw, _RENDERED_MARKDOWN_PURIFY_CONFIG);
   const parsed = new DOMParser().parseFromString(purified, 'text/html');
   for (const el of Array.from(parsed.body.querySelectorAll('*'))) {
     const tag = el.tagName.toUpperCase();
-    if (_ALLOWED_HTML_BAD_TAGS.has(tag) && tag !== 'SVG' && tag !== 'MATH') {
+    if ((_ALLOWED_HTML_BAD_TAGS.has(tag) && tag !== 'SVG' && tag !== 'MATH') || _RENDERED_MARKDOWN_BAD_TAGS.has(tag)) {
       el.remove();
       continue;
     }
@@ -562,6 +614,32 @@ export function replaceWithRenderedMarkdown(element, renderedHtml) {
   }
   const nodes = Array.from(parsed.body.childNodes, node => document.importNode(node, true));
   element.replaceChildren(...nodes);
+}
+
+export function replaceWithProcessedMarkdown(element, rawMarkdown) {
+  const source = String(rawMarkdown == null ? '' : rawMarkdown);
+  if (!DOMPurify || !DOMPurify.isSupported || typeof DOMPurify.sanitize !== 'function' || typeof DOMParser !== 'function') {
+    element.textContent = source;
+    return;
+  }
+  const svgVisualSlots = new Map();
+  const svgVisualSlotNonce = _randomSlotToken();
+  const renderedHtml = processWithThinking(source, {
+    _svgVisualSlots: svgVisualSlots,
+    _svgVisualSlotNonce: svgVisualSlotNonce,
+  });
+  replaceWithRenderedMarkdown(element, renderedHtml);
+  if (svgVisualSlots.size === 0) return;
+  for (const placeholder of Array.from(element.querySelectorAll('[data-svg-visual-slot]'))) {
+    if (placeholder.tagName.toUpperCase() !== 'DIV' || placeholder.attributes.length !== 1 || placeholder.childNodes.length !== 0) {
+      continue;
+    }
+    const slotId = placeholder.getAttribute('data-svg-visual-slot');
+    if (!slotId || !svgVisualSlots.has(slotId)) continue;
+    const svgSource = svgVisualSlots.get(slotId);
+    svgVisualSlots.delete(slotId);
+    placeholder.replaceWith(_createSvgSandboxFigure(svgSource));
+  }
 }
 
 // `note` is mdToHtml's notes mode: link targets must pass noteLinkAllowed,
@@ -766,7 +844,7 @@ export function extractThinkingBlocks(text) {
 /**
  * Create a collapsible thinking section
  */
-function createThinkingSection(thinkingContent, index = 0, thinkingTime = null) {
+function createThinkingSection(thinkingContent, index = 0, thinkingTime = null, mdOpts = null) {
   const id = `thinking-${Date.now()}-${index}`;
   const timeHtml = thinkingTime ? `<span style="font-size:11px;opacity:0.4;font-variant-numeric:tabular-nums;">${thinkingTime}s</span>` : '';
   return `
@@ -782,7 +860,7 @@ function createThinkingSection(thinkingContent, index = 0, thinkingTime = null) 
       </div>
       <div class="thinking-content" id="${id}">
         <div class="thinking-content-inner">
-          ${mdToHtml(thinkingContent)}
+          ${mdToHtml(thinkingContent, mdOpts)}
         </div>
       </div>
     </div>
@@ -893,7 +971,7 @@ export function createCollapsible(contentMarkdown, label = 'details', expanded =
     </div>`;
 }
 
-export function processWithThinking(text) {
+export function processWithThinking(text, mdOpts = null) {
   const { thinkingBlocks, content, thinkingTime } = extractThinkingBlocks(text);
 
   let html = '';
@@ -903,7 +981,7 @@ export function processWithThinking(text) {
 
   // Add thinking sections (collapsed by default)
   thinkingBlocks.forEach((block, index) => {
-    html += createThinkingSection(block, index, thinkingTime);
+    html += createThinkingSection(block, index, thinkingTime, mdOpts);
   });
 
   // Add the actual content
@@ -911,7 +989,7 @@ export function processWithThinking(text) {
     html += createTaskCompletedMarker();
   } else {
     if (hadTrailingDone) visibleContent = visibleContent.replace(/\n?\s*\[DONE\]\s*$/i, '').trimEnd();
-    if (visibleContent) html += mdToHtml(visibleContent);
+    if (visibleContent) html += mdToHtml(visibleContent, mdOpts);
     if (hadTrailingDone) html += createTaskCompletedMarker();
   }
 
@@ -961,6 +1039,11 @@ function svgThemeCss() {
 }
 
 function renderSvgSandbox(source) {
+  const { ratio, title, srcdoc } = _buildSvgSandboxSpec(source);
+  return `<figure class="chat-svg-visual"><iframe class="chat-svg-preview" sandbox="" referrerpolicy="no-referrer" loading="lazy" title="${escapeHtml(title)}" style="aspect-ratio:${ratio}" srcdoc="${escapeHtml(srcdoc)}"></iframe></figure>`;
+}
+
+function _buildSvgSandboxSpec(source) {
   const cleaned = String(source || '').trim();
   const viewBox = cleaned.match(/\bviewBox\s*=\s*["']\s*[-+\d.]+\s+[-+\d.]+\s+([-+\d.]+)\s+([-+\d.]+)\s*["']/i);
   const width = viewBox ? Number(viewBox[1]) : 16;
@@ -995,7 +1078,23 @@ function renderSvgSandbox(source) {
   const title = extractedTitle || 'Visual explanation';
   const csp = "default-src 'none'; img-src 'none'; media-src 'none'; font-src 'none'; style-src 'unsafe-inline'";
   const srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>:root{${svgThemeCss()}}html,body{margin:0;min-height:100%;background:var(--bg);color:var(--fg);overflow:hidden}body{display:grid;place-items:center}svg{display:block;width:100%;height:100%;max-width:100%;background:var(--bg);color:var(--fg)}</style></head><body>${cleaned}</body></html>`;
-  return `<figure class="chat-svg-visual"><iframe class="chat-svg-preview" sandbox="" referrerpolicy="no-referrer" loading="lazy" title="${escapeHtml(title)}" style="aspect-ratio:${ratio}" srcdoc="${escapeHtml(srcdoc)}"></iframe></figure>`;
+  return { ratio, title, srcdoc };
+}
+
+function _createSvgSandboxFigure(source) {
+  const { ratio, title, srcdoc } = _buildSvgSandboxSpec(source);
+  const figure = document.createElement('figure');
+  figure.className = 'chat-svg-visual';
+  const iframe = document.createElement('iframe');
+  iframe.className = 'chat-svg-preview';
+  iframe.setAttribute('sandbox', '');
+  iframe.setAttribute('referrerpolicy', 'no-referrer');
+  iframe.setAttribute('loading', 'lazy');
+  iframe.title = title;
+  iframe.style.aspectRatio = String(ratio);
+  iframe.srcdoc = srcdoc;
+  figure.appendChild(iframe);
+  return figure;
 }
 
 function replaceRawSvgBlocks(source, makePlaceholder) {
@@ -1414,6 +1513,18 @@ export function mdToHtml(src, opts) {
   const codeBlocks = [];
   const inlineCodeBlocks = [];
   const mermaidBlocks = [];
+  const svgVisualSlots = opts && opts._svgVisualSlots instanceof Map ? opts._svgVisualSlots : null;
+  const svgVisualSlotNonce = opts && typeof opts._svgVisualSlotNonce === 'string' && opts._svgVisualSlotNonce
+    ? opts._svgVisualSlotNonce
+    : '';
+  const emitSvgVisual = (svgSource) => {
+    if (svgVisualSlots && svgVisualSlotNonce) {
+      const slotId = `${svgVisualSlotNonce}-${svgVisualSlots.size}`;
+      svgVisualSlots.set(slotId, String(svgSource || ''));
+      return `<div data-svg-visual-slot="${slotId}"></div>`;
+    }
+    return renderSvgSandbox(svgSource);
+  };
   const svgBlocks = [];
   // Extract fenced code blocks before any markdown/HTML preservation passes.
   // Otherwise placeholders from the allowed-HTML sanitizer (e.g.
@@ -1442,7 +1553,7 @@ export function mdToHtml(src, opts) {
     // malformed SVG remains confined to the frame instead of entering chat DOM.
     if (lang && lang.toLowerCase() === 'svg') {
       const placeholder = `___SVG_BLOCK_${svgBlocks.length}___`;
-      svgBlocks.push(fenceSource ? island(fenceSource, renderSvgSandbox(cleaned), true) : renderSvgSandbox(cleaned));
+      svgBlocks.push(fenceSource ? island(fenceSource, emitSvgVisual(cleaned), true) : emitSvgVisual(cleaned));
       return placeholder;
     }
 
@@ -1548,7 +1659,7 @@ export function mdToHtml(src, opts) {
   // inline-code examples remain protected by the extraction passes above.
   s = replaceRawSvgBlocks(s, rawSvg => {
     const placeholder = `___SVG_BLOCK_${svgBlocks.length}___`;
-    svgBlocks.push(sourceMap ? island(rawSource(rawSvg), renderSvgSandbox(rawSvg), true) : renderSvgSandbox(rawSvg));
+    svgBlocks.push(sourceMap ? island(rawSource(rawSvg), emitSvgVisual(rawSvg), true) : emitSvgVisual(rawSvg));
     return placeholder;
   });
 
@@ -2033,6 +2144,7 @@ const markdownModule = {
   sanitizeAllowedHtml,
   replaceWithSanitizedHtml,
   replaceWithRenderedMarkdown,
+  replaceWithProcessedMarkdown,
   squashOutsideCode,
   renderContent,
   processWithThinking,
