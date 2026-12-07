@@ -51,17 +51,18 @@ UploadIndexSignature = tuple[UploadIndexFileSignature, ...]
 class UploadCleanupSafetyError(RuntimeError):
     """Raised when cleanup cannot prove that destructive work is safe."""
 
-# The extension is optional: save_upload builds the id as `{uuid.hex}{ext}`,
-# and a file with no extension (Dockerfile, README, ...) yields a bare 32-hex
-# id. Requiring `.ext` made those ids fail validation, so the stored file
-# could never be resolved or downloaded again.
-UPLOAD_ID_RE = re.compile(r"^[0-9a-fA-F]{32}(?:\.[A-Za-z0-9]{1,32})?$")
+# New IDs use shorter extensions. Legacy IDs can occupy the full 255 ASCII
+# characters of a supported filename component (32 hex digits plus a dot).
+_NEW_UPLOAD_EXTENSION_MAX = 32
+_LEGACY_UPLOAD_EXTENSION_MAX = 255 - 32 - 1
+_UPLOAD_ID_PATTERN = rf"[0-9a-fA-F]{{32}}(?:\.[A-Za-z0-9]{{1,{_LEGACY_UPLOAD_EXTENSION_MAX}}})?"
+UPLOAD_ID_RE = re.compile(rf"^{_UPLOAD_ID_PATTERN}$")
 UPLOAD_ID_TOKEN_RE = re.compile(
-    r"(?<![0-9a-fA-F])([0-9a-fA-F]{32}(?:\.[A-Za-z0-9]{1,32})?)(?![A-Za-z0-9])"
+    rf"(?<![0-9a-fA-F])({_UPLOAD_ID_PATTERN})(?![A-Za-z0-9]|\.[A-Za-z0-9])"
 )
 INTERNAL_UPLOAD_URL_RE = re.compile(
     r"(?:odysseus://attachment/|/api/upload/)"
-    r"([0-9a-fA-F]{32}(?:\.[A-Za-z0-9]{1,32})?)"
+    rf"({_UPLOAD_ID_PATTERN})"
     r"(?=$|[\s\"'<>\[\](){},;!?:&#]|\.(?![A-Za-z0-9]))"
 )
 # `<!--\s*pdf(?:_form)?_source\b[^>]*\bupload_id=["'](id)["'][^>]*-->` and
@@ -71,13 +72,13 @@ INTERNAL_UPLOAD_URL_RE = re.compile(
 # which is unbounded on persisted assistant output (CodeQL py/polynomial-redos).
 _PDF_SOURCE_OPEN_RE = re.compile(r"<!--\s*pdf(?:_form)?_source\b", re.IGNORECASE)
 _PDF_SOURCE_ID_RE = re.compile(
-    r"\bupload_id=[\"']([0-9a-fA-F]{32}(?:\.[A-Za-z0-9]{1,32})?)[\"']",
+    rf"\bupload_id=[\"']({_UPLOAD_ID_PATTERN})[\"']",
     re.IGNORECASE,
 )
 _ATTACHMENT_REFERENCE_OPEN_RE = re.compile(r"\[Attachment:", re.IGNORECASE)
 _ATTACHMENT_REFERENCE_STOP_RE = re.compile(r"[\]\r\n]")
 _ATTACHMENT_REFERENCE_TAIL_RE = re.compile(
-    r"\|\s*id=([0-9a-fA-F]{32}(?:\.[A-Za-z0-9]{1,32})?)(?:\s*\||\s*\])",
+    rf"\|\s*id=({_UPLOAD_ID_PATTERN})(?:\s*\||\s*\])",
     re.IGNORECASE,
 )
 
@@ -257,7 +258,7 @@ def _build_upload_id(safe_filename: str) -> str:
     extension to the single-alnum shape the id contract requires.
     """
     _, ext = os.path.splitext(safe_filename or "")
-    ext = re.sub(r"[^A-Za-z0-9]", "", ext)[:32]
+    ext = re.sub(r"[^A-Za-z0-9]", "", ext)[:_NEW_UPLOAD_EXTENSION_MAX]
     return uuid.uuid4().hex + (("." + ext) if ext else "")
 
 

@@ -1,6 +1,7 @@
 """Regression coverage for bounded media path resolution and indexing."""
 
 import concurrent.futures
+import hashlib
 import json
 import os
 import tempfile
@@ -19,16 +20,62 @@ def test_upload_id_rejects_oversized_extension_and_bounds_generated_ids():
     from src.upload_handler import _build_upload_id, is_valid_upload_id
 
     valid_32 = "a" * 32 + "." + ("b" * 32)
-    invalid_33 = "a" * 32 + "." + ("b" * 33)
+    legacy_222 = "a" * 32 + "." + ("b" * 222)
+    invalid_223 = legacy_222 + "b"
     invalid_5000 = "a" * 32 + "." + ("b" * 5000)
 
     assert is_valid_upload_id(valid_32) is True
-    assert is_valid_upload_id(invalid_33) is False
+    assert is_valid_upload_id(legacy_222) is True
+    assert is_valid_upload_id(invalid_223) is False
     assert is_valid_upload_id(invalid_5000) is False
 
     built = _build_upload_id("photo." + ("x" * 200))
     assert is_valid_upload_id(built) is True
     assert len(built.split(".", 1)[1]) == 32
+
+
+@pytest.mark.parametrize("extension_length", [33, 222])
+def test_legacy_upload_remains_readable_and_referenced_after_upgrade(tmp_path, extension_length):
+    from routes.upload_routes import resolve_upload_file_path
+    from src.upload_handler import UploadHandler, extract_internal_upload_ids, extract_upload_ids
+
+    upload_id = "a" * 32 + "." + "b" * extension_length
+    upload_dir = tmp_path / "uploads"
+    dated_dir = upload_dir / "2020" / "01" / "02"
+    dated_dir.mkdir(parents=True)
+    file_path = dated_dir / upload_id
+    payload = b"persisted upload"
+    file_path.write_bytes(payload)
+    checksum = hashlib.sha256(payload).hexdigest()
+    (upload_dir / "uploads.json").write_text(json.dumps({
+        checksum: {
+            "id": upload_id, "path": str(file_path), "owner": "alice",
+            "hash": checksum,
+            "created_at": "2020-01-02T00:00:00",
+            "uploaded_at": "2020-01-02T00:00:00",
+            "last_accessed": "2020-01-02T00:00:00",
+        },
+    }), encoding="utf-8")
+    handler = UploadHandler(str(tmp_path), str(upload_dir))
+    assert handler.get_upload_info(upload_id)["owner"] == "alice"
+    assert Path(resolve_upload_file_path(handler, upload_id)) == file_path
+
+    for reference in (
+        f"odysseus://attachment/{upload_id}",
+        f"/api/upload/{upload_id}",
+        f'<!-- pdf_source upload_id="{upload_id}" -->',
+        f"[Attachment: document | id={upload_id}]",
+    ):
+        assert extract_internal_upload_ids(reference) == {upload_id}
+        assert extract_upload_ids(reference) == {upload_id}
+
+    overlong_id = "a" * 32 + "." + "b" * 223
+    assert extract_internal_upload_ids(f"/api/upload/{overlong_id}") == set()
+    assert extract_upload_ids(f"/api/upload/{overlong_id}") == set()
+    assert handler.cleanup_old_uploads(extract_upload_ids(f"/api/upload/{upload_id}"), set()) == 0
+    assert file_path.read_bytes() == b"persisted upload"
+    assert handler.cleanup_old_uploads(set(), set()) == 1
+    assert not file_path.exists()
 
 
 def test_resolve_upload_file_path_skips_hidden_dirs_caches_misses_and_invalidates(tmp_path):
