@@ -477,3 +477,144 @@ def test_postgresql_json_column_migration_ddl(monkeypatch):
     changed = _ensure_postgresql_text_column(fake_engine)
     assert changed is True
     assert any("ALTER TABLE sessions ALTER COLUMN headers TYPE TEXT" in s for s in executed_sql)
+
+
+def test_multiprocess_concurrent_first_boot_key_initialization(tmp_path):
+    """BLOCKER-4 regression: competing OS processes starting simultaneously on an
+    empty data directory must publish complete key material atomically and
+    converge on one identical mode-0600 Fernet key with zero 0-byte reads."""
+    import subprocess
+    import sys
+    import time
+
+    repo_root = str(Path(__file__).resolve().parent.parent)
+    worker_code = (
+        "import json, os, sys, time\n"
+        "from pathlib import Path\n"
+        "ready_dir = Path(sys.argv[1])\n"
+        "go_file = Path(sys.argv[2])\n"
+        "worker_id = sys.argv[3]\n"
+        "from src import secret_storage\n"
+        "(ready_dir / f'{worker_id}.ready').write_text('1', encoding='utf-8')\n"
+        "deadline = time.monotonic() + 15.0\n"
+        "while not go_file.exists():\n"
+        "    if time.monotonic() > deadline:\n"
+        "        raise TimeoutError('go signal timeout')\n"
+        "    time.sleep(0.002)\n"
+        "key = secret_storage.get_app_key_bytes()\n"
+        "tok = secret_storage.encrypt(f'payload-{worker_id}')\n"
+        "print(json.dumps({'key': key.decode('ascii'), 'token': tok}))\n"
+    )
+
+    n_workers = 8
+    for iteration in range(3):
+        data_dir = tmp_path / f"run_{iteration}"
+        ready_dir = data_dir / "ready"
+        ready_dir.mkdir(parents=True)
+        go_file = data_dir / "go"
+
+        env = os.environ.copy()
+        env["ODYSSEUS_DATA_DIR"] = str(data_dir)
+        env["PYTHONPATH"] = repo_root
+
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-c", worker_code, str(ready_dir), str(go_file), str(i)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            for i in range(n_workers)
+        ]
+        try:
+            deadline = time.monotonic() + 15.0
+            while len(list(ready_dir.glob("*.ready"))) < n_workers:
+                assert time.monotonic() < deadline, "workers failed to reach barrier"
+                time.sleep(0.01)
+            go_file.write_text("go", encoding="utf-8")
+
+            results = []
+            for p in procs:
+                stdout, stderr = p.communicate(timeout=15)
+                assert p.returncode == 0, f"worker failed (rc={p.returncode}): {stderr}"
+                results.append(json.loads(stdout.strip()))
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(timeout=5)
+
+        keys = {r["key"] for r in results}
+        assert len(keys) == 1, f"expected 1 authoritative key, saw {len(keys)}"
+        authoritative_key = next(iter(keys)).encode("ascii")
+        fernet = Fernet(authoritative_key)
+        for idx, res in enumerate(results):
+            assert res["token"].startswith("enc:")
+            assert fernet.decrypt(res["token"][4:].encode("ascii")).decode("utf-8") == f"payload-{idx}"
+
+        key_file = data_dir / ".app_key"
+        assert key_file.is_file()
+        assert key_file.read_bytes().strip() == authoritative_key
+        if os.name == "posix":
+            assert (key_file.stat().st_mode & 0o777) == 0o600
+        # No leftover temporary key files after publication.
+        assert list(data_dir.glob("*.tmp")) == []
+
+
+def test_key_init_fallback_when_os_link_unsupported_and_corrupt_key_fails_closed(tmp_path, monkeypatch):
+    """BLOCKER-4 regression: lockfile fallback converges safely when os.link is
+    unsupported, and genuinely corrupt or symlinked keys always fail closed."""
+    import errno as _errno
+
+    key_path = _setup_isolated_key(tmp_path, monkeypatch)
+
+    def _unsupported_link(_src, _dst):
+        raise OSError(_errno.EOPNOTSUPP, "hard links unsupported")
+
+    monkeypatch.setattr(os, "link", _unsupported_link)
+
+    barrier = threading.Barrier(4)
+    keys: list[bytes] = []
+    errors: list[Exception] = []
+
+    def worker():
+        try:
+            barrier.wait(timeout=5)
+            keys.append(secret_storage._create_key_exclusively())
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert not errors
+    assert len(set(keys)) == 1
+    assert key_path.read_bytes().strip() == keys[0]
+
+    # Existing corrupt/empty key MUST fail closed and NEVER be regenerated.
+    corrupt_dir = tmp_path / "corrupt"
+    corrupt_dir.mkdir()
+    corrupt_key = _setup_isolated_key(corrupt_dir, monkeypatch)
+    corrupt_key.write_bytes(b"")
+    os.chmod(corrupt_key, 0o600)
+    with pytest.raises(SecretStorageError, match="malformed or unreadable"):
+        secret_storage.get_app_key_bytes()
+    assert corrupt_key.read_bytes() == b""
+
+    corrupt_key.write_bytes(b"corrupt-key-material")
+    with pytest.raises(SecretStorageError, match="malformed or unreadable"):
+        secret_storage._create_key_exclusively()
+    assert corrupt_key.read_bytes() == b"corrupt-key-material"
+
+    # Dangling symlink at .app_key MUST fail closed.
+    if os.name == "posix":
+        sym_dir = tmp_path / "sym"
+        sym_dir.mkdir()
+        sym_key = _setup_isolated_key(sym_dir, monkeypatch)
+        sym_key.symlink_to(tmp_path / "nonexistent_target")
+        with pytest.raises(SecretStorageError, match="symlink"):
+            secret_storage.get_app_key_bytes()

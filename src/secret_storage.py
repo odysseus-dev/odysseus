@@ -20,10 +20,14 @@ ciphertext rather than silently discarding credentials.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import json
 import logging
 import os
 from pathlib import Path
+import secrets
+import stat
 import threading
 from typing import Any
 
@@ -74,6 +78,67 @@ def _validate_key_bytes(raw: bytes) -> bytes:
     return cleaned
 
 
+def _fsync_parent_dir(path: Path) -> None:
+    """Best-effort directory fsync so newly published key links survive power loss."""
+    if os.name == "nt":
+        return
+    try:
+        dir_fd = os.open(str(path.parent), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(dir_fd)
+        except OSError:
+            pass
+
+
+@contextlib.contextmanager
+def _key_init_file_lock(key_path: Path):
+    """Exclusive cross-process lock used only as fallback when os.link is unavailable."""
+    lock_path = key_path.parent / f".{key_path.name}.init.lock"
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(lock_path), flags, 0o600)
+    fd_owned = True
+    try:
+        if os.name != "nt" and hasattr(os, "fchmod"):
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        handle = os.fdopen(fd, "r+b")
+        fd_owned = False
+        with handle:
+            if os.name == "nt":
+                import msvcrt
+                if os.fstat(handle.fileno()).st_size == 0:
+                    handle.write(b"0")
+                    handle.flush()
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if os.name == "nt":
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+    finally:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _read_existing_key() -> bytes:
     if _KEY_PATH.is_symlink():
         raise SecretStorageError(f"App encryption key path must not be a symlink: {_KEY_PATH}")
@@ -82,60 +147,142 @@ def _read_existing_key() -> bytes:
             f"App encryption key is missing at {_KEY_PATH}. "
             "Restore the original key file to read existing encrypted records."
         )
-    safe_chmod(_KEY_PATH, 0o600)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
     try:
-        raw = _KEY_PATH.read_bytes()
+        fd = os.open(str(_KEY_PATH), flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise SecretStorageError(f"App encryption key path must not be a symlink: {_KEY_PATH}") from exc
+        if exc.errno == errno.ENOENT:
+            raise SecretStorageError(
+                f"App encryption key is missing at {_KEY_PATH}. "
+                "Restore the original key file to read existing encrypted records."
+            ) from exc
+        raise SecretStorageError(
+            f"Cannot read app encryption key at {_KEY_PATH} ({type(exc).__name__})"
+        ) from exc
+    fd_owned = True
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise SecretStorageError(f"App encryption key path must be a regular file: {_KEY_PATH}")
+        if os.name != "nt" and hasattr(os, "fchmod"):
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        fh = os.fdopen(fd, "rb")
+        fd_owned = False
+        with fh:
+            raw = fh.read()
+    except SecretStorageError:
+        raise
     except OSError as exc:
         raise SecretStorageError(
             f"Cannot read app encryption key at {_KEY_PATH} ({type(exc).__name__})"
         ) from exc
+    finally:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    safe_chmod(_KEY_PATH, 0o600)
     return _validate_key_bytes(raw)
 
 
 def _create_key_exclusively() -> bytes:
-    """Create data/.app_key atomically with O_CREAT|O_EXCL|0o600.
+    """Create and publish data/.app_key atomically with complete key bytes.
 
-    If a concurrent process creates the key first, read and use its key so
-    simultaneous startups converge on a single shared key.
+    Writes and fsyncs the generated key to a mode-0o600 sibling temporary file
+    first, then publishes it without overwriting any existing key via
+    ``os.link(tmp, _KEY_PATH)``. Because the destination path only becomes
+    visible once the inode already holds the complete key, concurrent
+    first-boot processes can never observe a 0-byte or partially written key
+    file. Falls back to a cross-process lockfile + ``os.replace`` only if the
+    underlying filesystem does not support hard links.
     """
     _KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
     if _KEY_PATH.is_symlink():
         raise SecretStorageError(f"App encryption key path must not be a symlink: {_KEY_PATH}")
 
     key = Fernet.generate_key()
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
+    tmp_path = _KEY_PATH.parent / f".{_KEY_PATH.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+
+    fd = os.open(str(tmp_path), flags, 0o600)
+    fd_owned = True
     try:
-        fd = os.open(str(_KEY_PATH), flags, 0o600)
-    except FileExistsError:
-        return _read_existing_key()
-    try:
-        if hasattr(os, "fchmod"):
-            try:
-                os.fchmod(fd, 0o600)
-            except OSError:
-                pass
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(key)
-            fh.flush()
-            try:
-                os.fsync(fh.fileno())
-            except OSError:
-                pass
-    except BaseException:
         try:
-            _KEY_PATH.unlink()
+            if os.name != "nt" and hasattr(os, "fchmod"):
+                try:
+                    os.fchmod(fd, 0o600)
+                except OSError:
+                    pass
+            fh = os.fdopen(fd, "wb")
+            fd_owned = False
+            with fh:
+                fh.write(key)
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+        finally:
+            if fd_owned:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+        published = False
+        try:
+            os.link(str(tmp_path), str(_KEY_PATH))
+            published = True
+        except FileExistsError:
+            return _read_existing_key()
+        except (OSError, NotImplementedError) as exc:
+            link_unsupported = isinstance(exc, NotImplementedError) or exc.errno in {
+                errno.EPERM,
+                errno.EACCES,
+                errno.EOPNOTSUPP,
+                errno.ENOTSUP,
+                errno.EXDEV,
+                errno.EMLINK,
+            }
+            if not link_unsupported:
+                raise
+            with _key_init_file_lock(_KEY_PATH):
+                if _KEY_PATH.is_symlink():
+                    raise SecretStorageError(
+                        f"App encryption key path must not be a symlink: {_KEY_PATH}"
+                    )
+                if _KEY_PATH.exists():
+                    return _read_existing_key()
+                os.replace(str(tmp_path), str(_KEY_PATH))
+                published = True
+
+        if published:
+            _fsync_parent_dir(_KEY_PATH)
+            safe_chmod(_KEY_PATH, 0o600)
+            logger.info("Generated new app key at %s", _KEY_PATH)
+            return key
+    finally:
+        try:
+            tmp_path.unlink()
         except OSError:
             pass
-        raise
-    safe_chmod(_KEY_PATH, 0o600)
-    logger.info("Generated new app key at %s", _KEY_PATH)
-    return key
+    return _read_existing_key()
 
 
 def _load_or_create_key() -> bytes:
     with _KEY_LOCK:
+        if _KEY_PATH.is_symlink():
+            raise SecretStorageError(f"App encryption key path must not be a symlink: {_KEY_PATH}")
         if _KEY_PATH.exists():
             return _read_existing_key()
         return _create_key_exclusively()
