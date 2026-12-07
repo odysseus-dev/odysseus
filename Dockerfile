@@ -8,8 +8,7 @@ COPY scripts/check_ca_trust.py /usr/local/bin/check-ca-trust.py
 # without using apt-get upgrade (keeps hadolint DL3005 clean).
 RUN python /usr/local/bin/check-ca-trust.py --system \
     && sed -i 's|http://deb.debian.org/|https://deb.debian.org/|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends \
-        libbrotli1 \
+    && apt-get update && apt-get install -y --no-install-recommends libbrotli1 \
         apt \
         libapt-pkg7.0 \
         libzstd1 \
