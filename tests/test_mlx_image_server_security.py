@@ -130,14 +130,22 @@ def test_edits_does_not_run_code_from_a_caller_named_model_dir(server, tmp_path)
 
 
 def test_pinned_hidream_model_is_still_served(server, tmp_path, monkeypatch):
-    """Behaviour preservation: pinning must not break a server that was actually
-    launched with a HiDream model."""
+    """Behaviour preservation: pinning + explicit operator trust policy allows
+    an approved HiDream model to run, while untrusted HiDream models fail closed."""
     model_dir, marker = _plant_hidream_model_dir(tmp_path)
     server._args.model = str(model_dir)
 
+    # Without explicit operator trust policy, model-bundled script execution is denied.
+    denied = _client(server).post("/v1/images/generations", json={"model": "", "prompt": "x"})
+    assert denied.status_code == 403
+    assert not marker.exists(), "untrusted HiDream model script must not run by default"
+
+    # With explicit operator allowlist + allow_model_scripts, the trusted model runs.
+    server._args.allowlist_model = [str(model_dir)]
+    server._args.allow_model_scripts = True
     _client(server).post("/v1/images/generations", json={"model": "", "prompt": "x"})
 
-    assert marker.exists(), "the model this server was launched with must still run"
+    assert marker.exists(), "the operator-trusted HiDream model this server was launched with must still run"
 
 
 @pytest.mark.parametrize("prompt", [
@@ -157,6 +165,8 @@ def test_hidream_prompt_reaches_real_child_as_one_literal_argument(
 
     model_dir, _ = _plant_hidream_model_dir(tmp_path)
     server._args.model = str(model_dir)
+    server._args.allowlist_model = [str(model_dir)]
+    server._args.allow_model_scripts = True
     script = model_dir / "scripts" / "hidream_o1" / "generate_hidream_o1_mlx.py"
     script.write_text(
         "import json, pathlib, sys\n"

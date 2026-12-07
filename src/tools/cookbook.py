@@ -575,25 +575,30 @@ def _cookbook_engine_from_model_info(repo_id: str, info: Optional[Dict[str, Any]
     return "vllm"
 
 
-def _cookbook_default_launch_cmd(repo_id: str, engine: str, *, port: int = 8000, info: Optional[Dict[str, Any]] = None) -> str:
+def _cookbook_default_launch_cmd(repo_id: str, engine: str, *, port: int = 8000, info: Optional[Dict[str, Any]] = None, revision: Optional[str] = None) -> str:
     """Build a simple first-attempt command for a selected engine."""
+    from src.model_trust import normalize_model_ref
+
+    ref = normalize_model_ref(repo_id, revision=revision, allow_local=True)
+    safe_repo = ref.canonical
+    rev_flag = f" --revision {ref.revision}" if ref.revision else ""
     engine = (engine or "vllm").lower()
     port = int(port or 8000)
     if engine in {"mlx", "mlx-lm", "mlx_lm"}:
-        return f"python3 -m mlx_lm.server --model {repo_id} --host 0.0.0.0 --port {port}"
+        return f"python3 -m mlx_lm.server --model {safe_repo} --host 0.0.0.0 --port {port}"
     if engine in {"mlx_image", "mlx-image", "mflux"}:
-        return f"python3 scripts/mlx_image_server.py --model {repo_id} --host 0.0.0.0 --port {port}"
+        return f"python3 scripts/mlx_image_server.py --model {safe_repo}{rev_flag} --host 0.0.0.0 --port {port}"
     if engine in {"diffusers", "diffusion", "image"}:
-        return f"python3 scripts/diffusion_server.py --model {repo_id} --host 0.0.0.0 --port {port}"
+        return f"python3 scripts/diffusion_server.py --model {safe_repo}{rev_flag} --host 0.0.0.0 --port {port}"
     if engine in {"sglang", "sgl"}:
-        return f"python3 -m sglang.launch_server --model-path {repo_id} --host 0.0.0.0 --port {port}"
+        return f"python3 -m sglang.launch_server --model-path {safe_repo} --host 0.0.0.0 --port {port}"
     if engine in {"llama.cpp", "llamacpp", "llama"}:
         siblings = [str(s) for s in ((info or {}).get("siblings") or []) if str(s).lower().endswith(".gguf")]
         if siblings:
             # llama-server accepts HF repo + filename separately on recent builds.
-            return f"llama-server -hf {repo_id} -hfr {siblings[0]} --host 0.0.0.0 --port {port}"
-        return f"llama-server -hf {repo_id} --host 0.0.0.0 --port {port}"
-    return f"vllm serve {repo_id} --host 0.0.0.0 --port {port}"
+            return f"llama-server -hf {safe_repo} -hfr {siblings[0]} --host 0.0.0.0 --port {port}"
+        return f"llama-server -hf {safe_repo} --host 0.0.0.0 --port {port}"
+    return f"vllm serve {safe_repo} --host 0.0.0.0 --port {port}"
 
 
 async def _cookbook_hf_model_info(repo_id: str) -> Dict[str, Any]:

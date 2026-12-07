@@ -398,8 +398,24 @@ def _restore_local_b64(raw_b64, orig_size, model_size):
 
 
 def _load_sam_backend():
-    model_id = os.getenv("ODYSSEUS_SAM_MODEL", "facebook/sam-vit-base")
-    cached = _SAM_STATE.get(model_id)
+    from src.model_trust import ModelTrustError, authorize_model_load, load_model_trust_policy
+
+    raw_model_id = os.getenv("ODYSSEUS_SAM_MODEL", "facebook/sam-vit-base")
+    raw_revision = os.getenv("ODYSSEUS_SAM_REVISION") or None
+    try:
+        policy = load_model_trust_policy()
+        ref, _ = authorize_model_load(
+            raw_model_id,
+            policy=policy,
+            revision=raw_revision,
+            require_remote_code=False,
+            allow_local=True,
+        )
+    except ModelTrustError as exc:
+        raise HTTPException(403, f"SAM model denied by model trust policy: {exc}") from exc
+
+    cache_key = f"{ref.canonical}@{ref.revision or ''}"
+    cached = _SAM_STATE.get(cache_key)
     if cached:
         return cached
     try:
@@ -420,22 +436,41 @@ def _load_sam_backend():
     except Exception:
         device = "cpu"
 
+    load_kwargs = {"trust_remote_code": False, "local_files_only": bool(policy.offline)}
+    if ref.kind == "hf_repo" and ref.revision:
+        load_kwargs["revision"] = ref.revision
     try:
-        processor = SamProcessor.from_pretrained(model_id)
-        model = SamModel.from_pretrained(model_id)
+        processor = SamProcessor.from_pretrained(ref.canonical, **load_kwargs)
+        model = SamModel.from_pretrained(ref.canonical, **load_kwargs)
         model.to(device)
         model.eval()
     except Exception as exc:
-        raise HTTPException(500, f"Failed to load SAM model {model_id}: {exc}") from exc
+        raise HTTPException(500, f"Failed to load SAM model {ref.canonical}: {exc}") from exc
 
-    cached = {"torch": torch, "processor": processor, "model": model, "device": device, "model_id": model_id}
-    _SAM_STATE[model_id] = cached
+    cached = {"torch": torch, "processor": processor, "model": model, "device": device, "model_id": ref.canonical}
+    _SAM_STATE[cache_key] = cached
     return cached
 
 
 def _load_grounding_backend():
-    model_id = os.getenv("ODYSSEUS_GROUNDING_MODEL", "google/owlvit-base-patch32")
-    cached = _GROUNDING_STATE.get(model_id)
+    from src.model_trust import ModelTrustError, authorize_model_load, load_model_trust_policy
+
+    raw_model_id = os.getenv("ODYSSEUS_GROUNDING_MODEL", "google/owlvit-base-patch32")
+    raw_revision = os.getenv("ODYSSEUS_GROUNDING_REVISION") or None
+    try:
+        policy = load_model_trust_policy()
+        ref, _ = authorize_model_load(
+            raw_model_id,
+            policy=policy,
+            revision=raw_revision,
+            require_remote_code=False,
+            allow_local=True,
+        )
+    except ModelTrustError as exc:
+        raise HTTPException(403, f"Object mask model denied by model trust policy: {exc}") from exc
+
+    cache_key = f"{ref.canonical}@{ref.revision or ''}"
+    cached = _GROUNDING_STATE.get(cache_key)
     if cached:
         return cached
     try:
@@ -456,16 +491,19 @@ def _load_grounding_backend():
     except Exception:
         device = "cpu"
 
+    load_kwargs = {"trust_remote_code": False, "local_files_only": bool(policy.offline)}
+    if ref.kind == "hf_repo" and ref.revision:
+        load_kwargs["revision"] = ref.revision
     try:
-        processor = OwlViTProcessor.from_pretrained(model_id)
-        model = OwlViTForObjectDetection.from_pretrained(model_id)
+        processor = OwlViTProcessor.from_pretrained(ref.canonical, **load_kwargs)
+        model = OwlViTForObjectDetection.from_pretrained(ref.canonical, **load_kwargs)
         model.to(device)
         model.eval()
     except Exception as exc:
-        raise HTTPException(500, f"Failed to load object mask model {model_id}: {exc}") from exc
+        raise HTTPException(500, f"Failed to load object mask model {ref.canonical}: {exc}") from exc
 
-    cached = {"torch": torch, "processor": processor, "model": model, "device": device, "model_id": model_id}
-    _GROUNDING_STATE[model_id] = cached
+    cached = {"torch": torch, "processor": processor, "model": model, "device": device, "model_id": ref.canonical}
+    _GROUNDING_STATE[cache_key] = cached
     return cached
 
 
@@ -2549,22 +2587,29 @@ def setup_gallery_routes() -> APIRouter:
             return {"error": "realesrgan not installed. Install it from Cookbook → Dependencies (search 'realesrgan')."}
         try:
             # General-purpose lightweight model with denoise control.
+            from src.model_trust import ModelTrustError, resolve_verified_checkpoint, safe_torch_load_context
             from realesrgan.archs.srvgg_arch import SRVGGNetCompact
+
+            verified_ckpt = resolve_verified_checkpoint("realesr-general-x4v3")
             model = SRVGGNetCompact(num_in_ch=3, num_out_ch=3, num_feat=64,
                                     num_conv=32, upscale=4, act_type='prelu')
-            upsampler = RealESRGANer(
-                scale=4,
-                model_path='https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth',
-                dni_weight=[strength, 1.0 - strength],
-                model=model,
-                tile=400, tile_pad=10, pre_pad=0, half=False,
-            )
+            with safe_torch_load_context():
+                upsampler = RealESRGANer(
+                    scale=4,
+                    model_path=str(verified_ckpt),
+                    dni_weight=[strength, 1.0 - strength],
+                    model=model,
+                    tile=400, tile_pad=10, pre_pad=0, half=False,
+                )
             arr = np.array(src)
             output, _ = upsampler.enhance(arr, outscale=1)
             out_img = Image.fromarray(output)
             buf = io.BytesIO()
             out_img.save(buf, format="PNG")
             return {"image": base64.b64encode(buf.getvalue()).decode()}
+        except ModelTrustError as exc:
+            logger.warning("Denoise checkpoint blocked by model trust policy: %s", exc)
+            return {"error": str(exc)}
         except Exception:
             logger.warning("Denoise failed", exc_info=True)
             return {"error": "Denoise failed"}
@@ -2601,20 +2646,27 @@ def setup_gallery_routes() -> APIRouter:
         except ImportError:
             return {"error": "realesrgan not installed. Install it from Cookbook → Dependencies (search 'realesrgan')."}
         try:
+            from src.model_trust import ModelTrustError, resolve_verified_checkpoint, safe_torch_load_context
+
+            verified_ckpt = resolve_verified_checkpoint("realesrgan-x4plus")
             model = RRDBNet(num_in_ch=3, num_out_ch=3, num_feat=64,
                             num_block=23, num_grow_ch=32, scale=4)
-            upsampler = RealESRGANer(
-                scale=4,
-                model_path='https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth',
-                model=model,
-                tile=400, tile_pad=10, pre_pad=0, half=False,
-            )
+            with safe_torch_load_context():
+                upsampler = RealESRGANer(
+                    scale=4,
+                    model_path=str(verified_ckpt),
+                    model=model,
+                    tile=400, tile_pad=10, pre_pad=0, half=False,
+                )
             arr = np.array(src)
             output, _ = upsampler.enhance(arr, outscale=scale)
             out_img = Image.fromarray(output)
             buf = io.BytesIO()
             out_img.save(buf, format="PNG")
             return {"image": base64.b64encode(buf.getvalue()).decode()}
+        except ModelTrustError as exc:
+            logger.warning("AI upscale checkpoint blocked by model trust policy: %s", exc)
+            return {"error": str(exc)}
         except Exception:
             logger.warning("AI upscale failed", exc_info=True)
             return {"error": "AI upscale failed"}
@@ -2888,13 +2940,42 @@ def setup_gallery_routes() -> APIRouter:
             cut = await run_in_threadpool(remove, crop)
         except ImportError:
             try:
+                from src.model_trust import ModelTrustError, authorize_model_load, load_model_trust_policy
                 from transformers import pipeline
                 from starlette.concurrency import run_in_threadpool
-                pipe = await run_in_threadpool(pipeline, "image-segmentation", model="briaai/RMBG-1.4", trust_remote_code=True)
+
+                rmbg_model = os.getenv("ODYSSEUS_RMBG_MODEL", "briaai/RMBG-1.4")
+                rmbg_revision = os.getenv("ODYSSEUS_RMBG_REVISION") or None
+                policy = load_model_trust_policy()
+                ref, _ = authorize_model_load(
+                    rmbg_model,
+                    policy=policy,
+                    revision=rmbg_revision,
+                    require_remote_code=True,
+                    allow_local=True,
+                )
+                pipe_kwargs = {
+                    "model": ref.canonical,
+                    "trust_remote_code": True,
+                }
+                if ref.kind == "hf_repo" and ref.revision:
+                    pipe_kwargs["revision"] = ref.revision
+                if policy.offline:
+                    pipe_kwargs["model_kwargs"] = {"local_files_only": True}
+                pipe = await run_in_threadpool(pipeline, "image-segmentation", **pipe_kwargs)
                 mask_img = (await run_in_threadpool(pipe, crop, return_mask=True)).convert("L")
                 tmp = crop.copy()
                 tmp.putalpha(mask_img)
                 cut = tmp
+            except ModelTrustError as exc:
+                logger.warning("remove-bg remote-code fallback blocked by trust policy: %s", exc)
+                return {
+                    "error": (
+                        "No trusted background removal model available. "
+                        "Install rembg, or explicitly allowlist a pinned revision of briaai/RMBG-1.4 "
+                        "with allow_remote_code=true in model_trust_policy.json."
+                    )
+                }
             except Exception:
                 return {"error": "No background removal model available. Install rembg: pip install rembg"}
         finally:
@@ -2945,20 +3026,20 @@ def setup_gallery_routes() -> APIRouter:
         try:
             if not _local_image_models_enabled():
                 raise ImportError("local image models disabled")
+            from src.model_trust import ModelTrustError, resolve_verified_checkpoint, safe_torch_load_context
             from gfpgan import GFPGANer
             import cv2
 
-            model_path = os.path.join(tempfile.gettempdir(), "gfpgan_models")
-            os.makedirs(model_path, exist_ok=True)
-
-            restorer = GFPGANer(
-                model_path="https://github.com/TencentARC/GFPGAN/releases/download/v1.3.0/GFPGANv1.4.pth",
-                upscale=1,
-                arch="clean",
-                channel_multiplier=2,
-                bg_upsampler=None,
-                model_rootpath=model_path,
-            )
+            verified_ckpt = resolve_verified_checkpoint("gfpgan-v1.4")
+            with safe_torch_load_context():
+                restorer = GFPGANer(
+                    model_path=str(verified_ckpt),
+                    upscale=1,
+                    arch="clean",
+                    channel_multiplier=2,
+                    bg_upsampler=None,
+                    model_rootpath=str(verified_ckpt.parent),
+                )
 
             img_bgr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
             _, _, output = restorer.enhance(
@@ -2976,6 +3057,9 @@ def setup_gallery_routes() -> APIRouter:
             result_img.save(buf, format="PNG")
             return {"image": base64.b64encode(buf.getvalue()).decode()}
 
+        except ModelTrustError as exc:
+            logger.warning("enhance_face checkpoint blocked by model trust policy: %s", exc)
+            raise HTTPException(403, str(exc)) from exc
         except ImportError:
             # GFPGAN not available — use PIL-based enhancement (no AI, but works everywhere)
             logger.info("GFPGAN not available — using PIL enhancement fallback")
