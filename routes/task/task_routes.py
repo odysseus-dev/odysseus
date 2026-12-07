@@ -308,6 +308,9 @@ def setup_task_routes(task_scheduler) -> APIRouter:
     router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
     def _owner(request: Request):
+        from src.auth_helpers import is_delegated_credential
+        if is_delegated_credential(request):
+            raise HTTPException(403, "API tokens cannot access scheduled task routes")
         return get_current_user(request)
 
     def _notification_owner(request: Request):
@@ -478,6 +481,14 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         # uses subprocess.run(shell=True) and ssh_command / run_script run
         # arbitrary commands.
         _require_admin_for_task_action(user, req.task_type, req.action)
+        if req.model:
+            from src.model_policy import require_model_allowed_for_owner
+            require_model_allowed_for_owner(
+                user,
+                req.model,
+                auth_manager=getattr(getattr(request, "app", None), "state", None)
+                and getattr(request.app.state, "auth_manager", None),
+            )
         if req.trigger_type == "schedule" and not req.schedule:
             raise HTTPException(400, "Schedule is required for schedule-triggered tasks")
         if req.trigger_type == "schedule" and req.schedule == "cron" and not req.cron_expression:
@@ -765,6 +776,14 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             if req.output_target is not None:
                 task.output_target = req.output_target
             if req.model is not None:
+                if req.model:
+                    from src.model_policy import require_model_allowed_for_owner
+                    require_model_allowed_for_owner(
+                        user,
+                        req.model,
+                        auth_manager=getattr(getattr(request, "app", None), "state", None)
+                        and getattr(request.app.state, "auth_manager", None),
+                    )
                 task.model = req.model or None
             if req.endpoint_url is not None:
                 try:

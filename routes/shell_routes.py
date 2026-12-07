@@ -2036,8 +2036,9 @@ def setup_shell_routes() -> APIRouter:
 
     @router.post("/api/cookbook/packages/install")
     async def install_package(request: Request):
-        """Install a package via pip. Admin only — pip install is effectively code exec."""
+        """Install a package via pip. Admin only - pip install is effectively code exec."""
         _require_admin(request)
+        _reject_cross_site(request)
         import sys as _sys
 
         body = await request.json()
@@ -2224,6 +2225,7 @@ def setup_shell_routes() -> APIRouter:
         stuck on a CPU-only llama-server.
         """
         _require_admin(request)
+        _reject_cross_site(request)
         from routes.cookbook_helpers import _llama_cpp_rebuild_cmd
 
         body = await request.json()

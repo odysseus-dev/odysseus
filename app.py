@@ -599,11 +599,20 @@ async def serve_generated_image(filename: str, request: Request):
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     # 2. Ownership verification:
-    # If auth is enabled, verify caller identity and ownership BEFORE probing disk,
-    # preventing existence oracles during outages or unauthorized requests.
-    from src.auth_helpers import auth_disabled, effective_user
+    # If auth is enabled, verify caller identity, delegated token scope, and
+    # ownership BEFORE probing disk, preventing existence oracles during
+    # outages or unauthorized requests.
+    from src.auth_helpers import (
+        auth_disabled,
+        effective_user,
+        is_delegated_credential,
+        require_api_token_scope,
+    )
     if not auth_disabled():
-        _user = effective_user(request)
+        if is_delegated_credential(request):
+            _user = require_api_token_scope(request, "chat")
+        else:
+            _user = effective_user(request)
         if not _user:
             raise HTTPException(status_code=401, detail="Not authenticated")
 

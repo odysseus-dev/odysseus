@@ -3098,6 +3098,9 @@ def setup_model_routes(model_discovery):
 
     @router.get("/default-chat")
     def get_default_chat(request: Request):
+        from src.auth_helpers import is_delegated_credential, require_chat_api_token_scope
+        if is_delegated_credential(request):
+            require_chat_api_token_scope(request)
         # SECURITY: resolve the default endpoint + model from the CALLER's
         # per-user prefs ONLY. We deliberately do NOT fall back to the
         # global `default_model` / `default_endpoint_id` in settings.json
@@ -3426,8 +3429,11 @@ def setup_model_routes(model_discovery):
     # ── Tool management ──
 
     @router.get("/tools")
-    def list_tools():
+    def list_tools(request: Request):
         """List all available tools with their enabled/disabled status."""
+        from src.auth_helpers import is_delegated_credential, require_chat_api_token_scope
+        if is_delegated_credential(request):
+            require_chat_api_token_scope(request)
         from src.agent_tools import TOOL_TAGS
         settings = _load_settings()
         disabled = set(settings.get("disabled_tools", []))

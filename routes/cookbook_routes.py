@@ -3707,10 +3707,11 @@ def setup_cookbook_routes() -> APIRouter:
     _vllm_recipe_manifest: dict = {"fetched_at": 0.0, "models": set(), "error": ""}
 
     @router.get("/api/cookbook/vllm-recipe-manifest")
-    async def vllm_recipe_manifest(refresh: int = 0):
+    async def vllm_recipe_manifest(request: Request, refresh: int = 0):
         """Return the set of <org>/<model> ids known to have a vLLM recipe.
         One GitHub Tree API call, 12h cache. The frontend uses this to badge
         rows in the model list before the user expands them."""
+        require_admin(request)
         import time as _time
         import httpx as _httpx
         TTL = 12 * 3600.0
@@ -3767,10 +3768,11 @@ def setup_cookbook_routes() -> APIRouter:
         }
 
     @router.get("/api/cookbook/vllm-recipe")
-    async def vllm_recipe(repo: str, refresh: int = 0):
+    async def vllm_recipe(repo: str, request: Request, refresh: int = 0):
         """Return the vLLM official recipe for a HuggingFace repo, if one
         exists at vllm-project/recipes. `repo` is the full HF id like
         'MiniMaxAI/MiniMax-M2'. Cached 6h."""
+        require_admin(request)
         import time as _time
         import httpx as _httpx
         import yaml as _yaml

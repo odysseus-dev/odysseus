@@ -883,43 +883,74 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
         return {"output": "\n".join(lines), "endpoints": rows, "exit_code": 0}
 
     # action == "call"
-    path = args.get("path") or ""
-    if not path:
+    import posixpath
+    from urllib.parse import unquote
+
+    raw_path = args.get("path") or ""
+    if not isinstance(raw_path, str) or not raw_path.strip():
         return {"error": "path is required (e.g. '/api/cookbook/gpus')", "exit_code": 1}
+    raw_path = raw_path.strip()
+    # Reject query/fragment smuggling, backslashes, and control characters in path.
+    if any(ch in raw_path for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_path):
+        return {"error": f"Invalid app_api path: {raw_path}", "exit_code": 1}
+    # Iteratively percent-decode to detect single/double-encoded traversal or slashes.
+    decoded = raw_path
+    for _ in range(3):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if any(ch in decoded for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        return {"error": f"Invalid encoded app_api path: {raw_path}", "exit_code": 1}
+    if not decoded.startswith("/"):
+        decoded = "/" + decoded
+    # Reject explicit dot-segments (.. or .) before collapsing slashes.
+    raw_segments = [seg for seg in decoded.split("/") if seg]
+    if any(seg in (".", "..") for seg in raw_segments):
+        return {"error": f"Path traversal is not allowed via app_api: {raw_path}", "exit_code": 1}
+    # Collapse repeated slashes (including POSIX-preserved leading '//') before normpath.
+    collapsed = "/" + "/".join(raw_segments)
+    path = posixpath.normpath(collapsed)
     if not path.startswith("/"):
         path = "/" + path
-    if any(path.startswith(p) for p in _APP_API_BLOCKLIST_PREFIXES):
+    path_lower = path.lower()
+
+    def _matches_prefix(candidate: str, prefix: str) -> bool:
+        p = prefix.rstrip("/").lower()
+        return candidate == p or candidate.startswith(p + "/")
+
+    if any(_matches_prefix(path_lower, p) for p in _APP_API_BLOCKLIST_PREFIXES):
         return {"error": f"Path blocked for safety: {path}. Sensitive endpoints are off-limits via app_api.", "exit_code": 1}
 
     method = (args.get("method") or "GET").upper()
     if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
         return {"error": f"Unsupported method: {method}", "exit_code": 1}
-    if any(method == m and path.startswith(p) for m, p in _APP_API_BLOCKLIST_METHOD_PATH):
-        if path.startswith("/api/tools"):
+    if any(method == m and _matches_prefix(path_lower, p) for m, p in _APP_API_BLOCKLIST_METHOD_PATH):
+        if _matches_prefix(path_lower, "/api/tools"):
             return {"error": "Tool policy cannot be replaced from chat. Re-enable tools in Settings > Agent Tools; use manage_settings to list or disable them.", "exit_code": 1}
-        if path.startswith("/api/mcp/servers"):
+        if _matches_prefix(path_lower, "/api/mcp/servers"):
             return {"error": "MCP server and tool policy cannot be changed from chat. Ask the user to change it in Settings > Integrations.", "exit_code": 1}
-        if "/api/email/accounts" in path:
-            return {"error": "Don't use /api/email/accounts via app_api — it is owner-filtered in tool context and may return empty. Use the `list_email_accounts` email tool, then pass `account` to list_emails/read_email.", "exit_code": 1}
-        if "/api/cookbook/packages/install" in path:
-            return {"error": "Don't POST /api/cookbook/packages/install via app_api — package installation is host code execution. Use the dedicated Cookbook dependency UI/flow instead.", "exit_code": 1}
-        if "/api/cookbook/rebuild-engine" in path:
-            return {"error": "Don't POST /api/cookbook/rebuild-engine via app_api — engine rebuild mutates local or remote host state. Use the dedicated Cookbook UI/flow instead.", "exit_code": 1}
-        if "/api/cookbook/kill-pid" in path:
-            return {"error": "Don't POST /api/cookbook/kill-pid via app_api — process signalling is host control. Use the dedicated Cookbook stop/diagnostic flow instead.", "exit_code": 1}
-        if "/api/model/download" in path:
-            return {"error": "Don't POST /api/model/download directly — use the `download_model` tool (it resolves the server name, sets the venv env_prefix, and registers the task so it shows in the UI).", "exit_code": 1}
-        if "/api/model/serve" in path:
-            return {"error": "Don't POST /api/model/serve directly — use the `serve_model` or `serve_preset` tool (handles host resolution, env_prefix, and cookbook tracking).", "exit_code": 1}
-        if "/api/research/start" in path:
-            return {"error": "Don't POST /api/research/start directly — use the `trigger_research` tool (it surfaces the session in the Deep Research sidebar).", "exit_code": 1}
-        if "/api/search" in path:
-            return {"error": "Don't hit /api/search via app_api — use the `web_search` tool for online lookups, or `web_fetch` for a specific URL.", "exit_code": 1}
-        if "/api/notes" in path:
-            return {"error": "Don't hit /api/notes via app_api — use the `manage_notes` tool. It accepts natural-language due_date ('11pm today', 'tomorrow at 9am'), fires reminders from the due_date itself (no separate calendar event), and uses the caller's timezone. The raw endpoint requires ISO-UTC + a separate calendar event, both of which the agent tends to get wrong.", "exit_code": 1}
-        if "/api/calendar/events" in path:
-            return {"error": "Don't hit /api/calendar/events via app_api — use the `manage_calendar` tool. It handles tz-aware natural-language datetimes and reminder_minutes correctly. If the user wants a note + reminder, prefer `manage_notes` with due_date — it bundles both.", "exit_code": 1}
-        return {"error": f"{method} {path} is blocked — it overwrites the whole cookbook state file. Use list_serve_presets / serve_preset / serve_model instead.", "exit_code": 1}
+        if "/api/email/accounts" in path_lower:
+            return {"error": "Don't use /api/email/accounts via app_api - it is owner-filtered in tool context and may return empty. Use the `list_email_accounts` email tool, then pass `account` to list_emails/read_email.", "exit_code": 1}
+        if "/api/cookbook/packages/install" in path_lower:
+            return {"error": "Don't POST /api/cookbook/packages/install via app_api - package installation is host code execution. Use the dedicated Cookbook dependency UI/flow instead.", "exit_code": 1}
+        if "/api/cookbook/rebuild-engine" in path_lower:
+            return {"error": "Don't POST /api/cookbook/rebuild-engine via app_api - engine rebuild mutates local or remote host state. Use the dedicated Cookbook UI/flow instead.", "exit_code": 1}
+        if "/api/cookbook/kill-pid" in path_lower:
+            return {"error": "Don't POST /api/cookbook/kill-pid via app_api - process signalling is host control. Use the dedicated Cookbook stop/diagnostic flow instead.", "exit_code": 1}
+        if "/api/model/download" in path_lower:
+            return {"error": "Don't POST /api/model/download directly - use the `download_model` tool (it resolves the server name, sets the venv env_prefix, and registers the task so it shows in the UI).", "exit_code": 1}
+        if "/api/model/serve" in path_lower:
+            return {"error": "Don't POST /api/model/serve directly - use the `serve_model` or `serve_preset` tool (handles host resolution, env_prefix, and cookbook tracking).", "exit_code": 1}
+        if "/api/research/start" in path_lower:
+            return {"error": "Don't POST /api/research/start directly - use the `trigger_research` tool (it surfaces the session in the Deep Research sidebar).", "exit_code": 1}
+        if "/api/search" in path_lower:
+            return {"error": "Don't hit /api/search via app_api - use the `web_search` tool for online lookups, or `web_fetch` for a specific URL.", "exit_code": 1}
+        if "/api/notes" in path_lower:
+            return {"error": "Don't hit /api/notes via app_api - use the `manage_notes` tool. It accepts natural-language due_date ('11pm today', 'tomorrow at 9am'), fires reminders from the due_date itself (no separate calendar event), and uses the caller's timezone. The raw endpoint requires ISO-UTC + a separate calendar event, both of which the agent tends to get wrong.", "exit_code": 1}
+        if "/api/calendar/events" in path_lower:
+            return {"error": "Don't hit /api/calendar/events via app_api - use the `manage_calendar` tool. It handles tz-aware natural-language datetimes and reminder_minutes correctly. If the user wants a note + reminder, prefer `manage_notes` with due_date - it bundles both.", "exit_code": 1}
+        return {"error": f"{method} {path} is blocked - it overwrites the whole cookbook state file. Use list_serve_presets / serve_preset / serve_model instead.", "exit_code": 1}
 
     body = args.get("body")
     query = args.get("query") or None

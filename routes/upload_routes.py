@@ -213,14 +213,14 @@ def setup_upload_routes(upload_handler):
     def _resolve_upload_path(file_id: str) -> str:
         return resolve_upload_file_path(upload_handler, file_id)
 
-    def _verify_upload_access(
+    def _verify_upload_caller(
         request: Request,
-        file_owner: str | None,
         *,
         write: bool = False,
-    ) -> None:
+    ) -> tuple[str | None, object | None, bool]:
+        """Validate authentication and delegated-token scope BEFORE any upload metadata lookup."""
         if auth_disabled():
-            return
+            return None, None, True
 
         auth_mgr = getattr(request.app.state, "auth_manager", None)
         if auth_mgr is None:
@@ -233,8 +233,6 @@ def setup_upload_routes(upload_handler):
         if not current_user or is_request_sentinel_owner(current_user):
             raise HTTPException(403, "Access denied")
 
-        # Delegated credentials (bearer API tokens):
-        # Establish token owner identity but NEVER inherit interactive administrator privileges.
         if is_delegated_credential(request):
             token_owner = getattr(request.state, "api_token_owner", None)
             if not token_owner or is_request_sentinel_owner(token_owner):
@@ -244,19 +242,36 @@ def setup_upload_routes(upload_handler):
             required_scopes = UPLOAD_WRITE_SCOPES if write else UPLOAD_READ_SCOPES
             if not token_scopes.intersection(required_scopes):
                 raise HTTPException(403, f"API token missing required scope: {' or '.join(sorted(required_scopes))}")
+            return current_user, auth_mgr, False
 
-            # Non-owners and legacy ownerless uploads are strictly forbidden for delegated tokens.
-            if file_owner is None or current_user != file_owner:
+        return current_user, auth_mgr, False
+
+    def _verify_upload_access(
+        request: Request,
+        file_owner: str | None,
+        *,
+        write: bool = False,
+    ) -> None:
+        current_user, auth_mgr, bypass = _verify_upload_caller(request, write=write)
+        if bypass:
+            return
+
+        current_norm = str(current_user or "").strip().lower()
+        owner_norm = str(file_owner or "").strip().lower() if file_owner is not None else None
+
+        # Delegated credentials (bearer API tokens):
+        # Non-owners and legacy ownerless uploads are strictly forbidden.
+        if is_delegated_credential(request):
+            if not owner_norm or current_norm != owner_norm:
                 raise HTTPException(404, "File not found")
             return
 
-        # Interactive session (cookie-authenticated human):
-        # Owner access
-        if file_owner is not None and current_user == file_owner:
+        # Interactive session (cookie-authenticated human): owner access
+        if owner_norm and current_norm == owner_norm:
             return
 
         # Non-owner or legacy ownerless upload: administrator only
-        if not (hasattr(auth_mgr, "is_admin") and auth_mgr.is_admin(current_user)):
+        if not (hasattr(auth_mgr, "is_admin") and auth_mgr.is_admin(current_norm)):
             raise HTTPException(404, "File not found")
 
     def _valid_session_id_for_owner(db, session_id: str | None, owner: str | None) -> str | None:
@@ -265,7 +280,9 @@ def setup_upload_routes(upload_handler):
         sess = db.query(DbSession).filter(DbSession.id == session_id).first()
         if not sess:
             return None
-        if owner and sess.owner and sess.owner != owner:
+        owner_norm = str(owner or "").strip().lower()
+        sess_owner_norm = str(sess.owner or "").strip().lower()
+        if owner_norm and (not sess_owner_norm or sess_owner_norm != owner_norm):
             return None
         return session_id
 
@@ -630,6 +647,9 @@ def setup_upload_routes(upload_handler):
     async def put_vision_text(request: Request, file_id: str):
         """Persist a user-edited vision/OCR text for an attachment. Stored in
         the same cache file so the chat send picks it up as the override."""
+        # Validate caller authentication and delegated-token scope BEFORE
+        # looking up file existence so wrong-scope tokens cannot probe IDs.
+        _verify_upload_caller(request, write=True)
         if not upload_handler.validate_upload_id(file_id):
             raise HTTPException(400, "Invalid file ID")
         info = _load_upload_info(file_id)
