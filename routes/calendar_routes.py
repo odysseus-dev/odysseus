@@ -1269,12 +1269,14 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 else:
                     logger.warning("CalDAV test: CA bundle %s not found, using system CAs", _ca_bundle)
             from src.url_safety import SafeAsyncTransport
-            _allow_private_caldav = _os.environ.get("ODYSSEUS_ALLOW_PRIVATE_CALDAV", "0").lower() in {"1", "true", "yes"}
+            from src.caldav_sync import _private_caldav_allowed
+            _allow_private_caldav = _private_caldav_allowed()
+            if not isinstance(_allow_private_caldav, bool):
+                _allow_private_caldav = False
             _caldav_transport = SafeAsyncTransport(block_private=not _allow_private_caldav, verify=_ssl_ctx)
             async with httpx.AsyncClient(
                 timeout=8.0,
-                follow_redirects=False,
-                trust_env=False,
+                follow_redirects=False, trust_env=False,
                 verify=_ssl_ctx,
                 transport=_caldav_transport,
             ) as cx:

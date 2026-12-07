@@ -316,9 +316,62 @@ def _build_dav_client(url: str, username: str, password: str):
     ca_bundle = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
     if ca_bundle and os.path.isfile(ca_bundle):
         client.session.verify = ca_bundle
-    adapter = _PinnedCalDAVAdapter()
-    client.session.mount("http://", adapter)
-    client.session.mount("https://", adapter)
+    if hasattr(client.session, "adapters") and isinstance(client.session.adapters, dict):
+        client.session.adapters.pop("http+unix://", None)
+    if hasattr(client.session, "resolver") and hasattr(client.session.resolver, "getaddrinfo"):
+        base_resolver_cls = type(client.session.resolver)
+
+        class _ValidatingCalDAVResolver(base_resolver_cls):
+            def getaddrinfo(
+                self,
+                host,
+                port,
+                family,
+                type,
+                proto=0,
+                flags=0,
+                *,
+                quic_upgrade_via_dns_rr=False,
+            ):
+                raw_host = (
+                    host.decode("ascii", errors="ignore")
+                    if isinstance(host, (bytes, bytearray))
+                    else str(host or "")
+                )
+                norm_host = raw_host.strip("[]").lower()
+                if not norm_host or norm_host in _BLOCKED_HOSTS or norm_host.endswith(".localhost"):
+                    raise ValueError("CalDAV URL host is not allowed")
+                _validate_caldav_ip(norm_host)
+                results = super().getaddrinfo(
+                    host,
+                    port,
+                    family,
+                    type,
+                    proto,
+                    flags,
+                    quic_upgrade_via_dns_rr=quic_upgrade_via_dns_rr,
+                )
+                if not results:
+                    raise ValueError("CalDAV URL host does not resolve")
+                for res_family, _socktype, _proto, _canon, sockaddr in results:
+                    if res_family in (socket.AF_INET, socket.AF_INET6) and sockaddr:
+                        _validate_caldav_address(
+                            ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
+                        )
+                return results
+
+        validating_resolver = _ValidatingCalDAVResolver()
+        client.session.resolver = validating_resolver
+        if hasattr(client.session, "mount") and hasattr(client.session, "adapters"):
+            existing_adapter = client.session.adapters.get("https://") or client.session.adapters.get("http://")
+            if existing_adapter is not None:
+                adapter = type(existing_adapter)(resolver=validating_resolver)
+                client.session.mount("http://", adapter)
+                client.session.mount("https://", adapter)
+    elif hasattr(client.session, "mount"):
+        adapter = _PinnedCalDAVAdapter()
+        client.session.mount("http://", adapter)
+        client.session.mount("https://", adapter)
     return client
 
 

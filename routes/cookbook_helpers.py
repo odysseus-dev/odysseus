@@ -625,18 +625,29 @@ _SERVE_CMD_ALLOWLIST = {
 #   [ -f "$MODEL_FILE" ]; } || { echo "ERROR…"; exit 1; } && <serve> || <serve>
 # That legitimately needs $(...)/&&/||, so we recognise this exact shape and
 # validate the serve binaries it guards rather than rejecting it wholesale.
-_GGUF_PRELUDE_RE = re.compile(
-    r'^MODEL_FILE=\$\([^\n]*?\)\s*&&\s*\{[^{}]*\}\s*\|\|\s*\{[^{}]*\}\s*&&\s*'
-)
 _SAFE_SUBSHELL_TEXT = r"[^'\n;&|`$()<>]+"
 _SAFE_SUBSHELL_DQ_HOME_PATH = r'"\$HOME/[^"\n;&|`()<>]*"'
+_SAFE_SUBSHELL_PATH_ARG = rf"(?:'{_SAFE_SUBSHELL_TEXT}'|{_SAFE_SUBSHELL_DQ_HOME_PATH}|{_SAFE_SUBSHELL_TEXT})"
 _SAFE_PRINTF_SUBSHELL_RE = re.compile(
     rf"^\$\(printf[ \t]+%s[ \t]+(?:'{_SAFE_SUBSHELL_TEXT}'|\$\{{HOME\}}'/{_SAFE_SUBSHELL_TEXT}')\)$"
 )
 _SAFE_FIND_MMPROJ_SUBSHELL_RE = re.compile(
-    rf"^\$\(find[ \t]+(?:'{_SAFE_SUBSHELL_TEXT}'|{_SAFE_SUBSHELL_DQ_HOME_PATH}|{_SAFE_SUBSHELL_TEXT})"
+    rf"^\$\(find[ \t]+{_SAFE_SUBSHELL_PATH_ARG}"
     r"[ \t]+-iname[ \t]+'mmproj\*\.gguf'"
     r"(?:[ \t]+2>/dev/null)?[ \t]*\|[ \t]*sort[ \t]*\|[ \t]*head[ \t]+-1\)$"
+)
+_SAFE_GGUF_FIND_BRANCH = (
+    rf"find[ \t]+{_SAFE_SUBSHELL_PATH_ARG}"
+    r"[ \t]+-name[ \t]+'(?:\*-00001-of-\*\.gguf|\*\.gguf)'"
+    r"(?:[ \t]+2>/dev/null)?[ \t]*\|[ \t]*sort"
+)
+_SAFE_GGUF_FIND_SUBSHELL_RE = re.compile(
+    rf"^\$\(\{{[ \t]*{_SAFE_GGUF_FIND_BRANCH}(?:[ \t]*;[ \t]*{_SAFE_GGUF_FIND_BRANCH})*[ \t]*;[ \t]*\}}[ \t]*\|[ \t]*head[ \t]+-1\)$"
+)
+_GGUF_PRELUDE_RE = re.compile(
+    r'^MODEL_FILE=(?P<assign>\$\([^\n]*?\))[ \t]*&&[ \t]*'
+    r'\{[ \t]*\[[ \t]+-n[ \t]+"\$MODEL_FILE"[ \t]+\][ \t]*&&[ \t]*\[[ \t]+-f[ \t]+"\$MODEL_FILE"[ \t]+\][ \t]*;[ \t]*\}[ \t]*'
+    r'\|\|[ \t]*\{[ \t]*echo[ \t]+"[^"\n$`\\;|&<>]+?"[ \t]*;[ \t]*exit[ \t]+1[ \t]*;[ \t]*\}[ \t]*&&[ \t]*'
 )
 _OLLAMA_HOST_ASSIGNMENT_RE = re.compile(r"(?:^|\s)OLLAMA_HOST=([^\s]+)")
 _OLLAMA_BIND_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$|^([^:]+):(\d+)$")
@@ -747,7 +758,26 @@ def _is_safe_serve_subshell(subshell: str) -> bool:
     return bool(
         _SAFE_PRINTF_SUBSHELL_RE.fullmatch(subshell)
         or _SAFE_FIND_MMPROJ_SUBSHELL_RE.fullmatch(subshell)
+        or _SAFE_GGUF_FIND_SUBSHELL_RE.fullmatch(subshell)
     )
+
+
+def _is_safe_gguf_prelude_assign(subshell: str) -> bool:
+    return bool(
+        _SAFE_PRINTF_SUBSHELL_RE.fullmatch(subshell)
+        or _SAFE_GGUF_FIND_SUBSHELL_RE.fullmatch(subshell)
+    )
+
+
+def _validate_single_serve_invocation(cmd: str) -> None:
+    def _replace_safe_subshell(match: re.Match[str]) -> str:
+        subshell = match.group(0)
+        return "/placeholder/safe/path" if _is_safe_serve_subshell(subshell) else subshell
+
+    cleaned_v = re.sub(r"\$\([^()]*\)", _replace_safe_subshell, cmd)
+    if any(c in cleaned_v for c in (";", "&&", "||", "$(", "|")):
+        raise HTTPException(400, "Invalid characters in cmd")
+    _check_serve_binary(cmd)
 
 
 def _validate_serve_cmd(v: str | None) -> str | None:
@@ -772,29 +802,23 @@ def _validate_serve_cmd(v: str | None) -> str | None:
     if any(c in v for c in ("`", "\n", "\r")):
         raise HTTPException(400, "Invalid characters in cmd")
 
-    # Known GGUF launcher prelude → validate the serve invocation(s) it guards.
+    # Known GGUF launcher prelude: strictly validate both the MODEL_FILE
+    # subshell expression and every guarded serve invocation.
     m = _GGUF_PRELUDE_RE.match(v)
     if m:
+        if not _is_safe_gguf_prelude_assign(m.group("assign")):
+            raise HTTPException(400, "Invalid MODEL_FILE expression in cmd")
         rest = v[m.end():]
-        # rest is `[ENV=…] python3 -m llama_cpp.server … || [ENV=…] llama-server …`
-        for part in rest.split("||"):
-            _check_serve_binary(part.strip())
+        # rest is `[ENV=...] python3 -m llama_cpp.server ... || [ENV=...] llama-server ...`
+        parts = [part.strip() for part in rest.split("||")]
+        if not parts or any(not part for part in parts):
+            raise HTTPException(400, "Invalid serve command after GGUF prelude")
+        for part in parts:
+            _validate_single_serve_invocation(part)
         return v
 
-    # Otherwise: a single invocation — no shell metacharacters allowed. Replace
-    # only the exact command substitutions emitted by the Cookbook UI:
-    # $(printf %s 'safe-path') and the mmproj lookup
-    # $(find <path> -iname 'mmproj*.gguf' 2>/dev/null | sort | head -1).
-    def _replace_safe_subshell(match: re.Match[str]) -> str:
-        subshell = match.group(0)
-        return "/placeholder/safe/path" if _is_safe_serve_subshell(subshell) else subshell
-
-    cleaned_v = re.sub(r"\$\([^()]*\)", _replace_safe_subshell, v)
-
-    # (`$(` was the original intent; bare `$` is fine for shell-safe paths.)
-    if any(c in cleaned_v for c in (";", "&&", "||", "$(")):
-        raise HTTPException(400, "Invalid characters in cmd")
-    _check_serve_binary(v)
+    # Otherwise: a single invocation — no shell metacharacters allowed.
+    _validate_single_serve_invocation(v)
     return v
 
 
@@ -1659,9 +1683,8 @@ async def run_ssh_command_async(
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(
-            proc.communicate(input=stdin_data), timeout=timeout
-        )
+        comm = proc.communicate(input=stdin_data) if stdin_data is not None else proc.communicate()
+        stdout, stderr = await asyncio.wait_for(comm, timeout=timeout)
     except asyncio.TimeoutError:
         proc.kill()
         await proc.communicate()

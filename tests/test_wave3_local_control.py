@@ -86,6 +86,10 @@ def control_app(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0, wait=wait, stderr=SimpleNamespace(read=read))
     monkeypatch.setattr(asyncio, 'create_subprocess_shell', spawn)
     async def remote_probe(*args, **kwargs):
+        if len(args) >= 2 and args[0] == 'tmux' and args[1] == 'new-session':
+            spawned.append(' '.join(str(a) for a in args))
+        elif args and args[0] == 'ssh' and any('new-session -d -s' in str(a) for a in args):
+            spawned.append(' '.join(str(a) for a in args))
         async def communicate(): return b'tmux', b''
         return SimpleNamespace(returncode=0, communicate=communicate)
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', remote_probe)

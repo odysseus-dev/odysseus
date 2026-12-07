@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import os
-import uuid
+import secrets
 import functools
 import threading
 from typing import Any, Optional
@@ -112,7 +112,7 @@ def atomic_write_json(
     """
     _check_destination_symlink(path, reject_symlink)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = f"{path}.tmp.{uuid.uuid4().hex}"
+    tmp = f"{path}.tmp.{secrets.token_hex(8)}"
 
     try:
         with _open_atomic_tmp(tmp, mode=mode, binary=False) as f:
@@ -140,7 +140,7 @@ def atomic_write_text(
         raise TypeError("atomic_write_text expects a string")
     _check_destination_symlink(path, reject_symlink)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = f"{path}.tmp.{uuid.uuid4().hex}"
+    tmp = f"{path}.tmp.{secrets.token_hex(8)}"
 
     try:
         with _open_atomic_tmp(tmp, mode=mode, binary=False) as f:
@@ -168,7 +168,7 @@ def atomic_write_bytes(
         raise TypeError("atomic_write_bytes expects bytes")
     _check_destination_symlink(path, reject_symlink)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = f"{path}.tmp.{uuid.uuid4().hex}"
+    tmp = f"{path}.tmp.{secrets.token_hex(8)}"
 
     try:
         with _open_atomic_tmp(tmp, mode=mode, binary=True) as f:

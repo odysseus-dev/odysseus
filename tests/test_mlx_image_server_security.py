@@ -180,8 +180,9 @@ def test_hidream_prompt_reaches_real_child_as_one_literal_argument(
 
     assert response.status_code == 200
     argv = json.loads(base64.b64decode(response.json()["data"][0]["b64_json"]))
-    assert argv[argv.index("--prompt") + 1] == prompt
-    assert len(argv) == 13
+    assert f"--prompt={prompt}" in argv
+    assert "--prompt" not in argv
+    assert len(argv) == 12
     assert argv[argv.index("--model-path") + 1] == str(model_dir)
     assert not marker.exists()
 
@@ -206,7 +207,8 @@ def test_mflux_prompt_is_one_argv_item_without_shell(server, monkeypatch):
     cmd, kwargs = seen[0]
     assert cmd[0] == "/operator/bin/mflux-generate"
     assert cmd[cmd.index("--model") + 1] == server._args.model
-    assert cmd[cmd.index("--prompt") + 1] == prompt
-    assert len(cmd) == 13
+    assert f"--prompt={prompt}" in cmd
+    assert "--prompt" not in cmd
+    assert len(cmd) == 12
     assert not kwargs.get("shell", False)
     assert "executable" not in kwargs

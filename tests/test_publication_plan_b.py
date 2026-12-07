@@ -113,7 +113,7 @@ def test_empty_catalog_route_gives_real_refresh_guidance(monkeypatch):
     result = endpoint(refresh_catalog=True)
     assert result['models'] == []
     assert 'Rescan' in result['error'] and 'offline' in result['error']
-    assert result['catalog_refresh'] == {'error': 'offline'}
+    assert result['catalog_refresh'] == {'error': 'Catalog refresh failed (OSError)'}
 
 
 def test_2fa_setup_still_generates_a_server_png():

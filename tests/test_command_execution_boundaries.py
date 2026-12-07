@@ -236,3 +236,35 @@ def test_mlx_image_server_uses_equals_prompt_flag_for_leading_dash(tmp_path, mon
     assert res["data"]
     assert seen_cmd
     assert "--prompt=--output /tmp/pwned.png draw a cat" in seen_cmd[0]
+
+
+def test_validate_serve_cmd_accepts_strict_gguf_find_prelude():
+    cmd = (
+        'MODEL_FILE=$({ find "$HOME/.cache/huggingface/hub/models--Qwen--Qwen3-GGUF/snapshots" '
+        "-name '*-00001-of-*.gguf' 2>/dev/null | sort; "
+        'find "$HOME/.cache/huggingface/hub/models--Qwen--Qwen3-GGUF/snapshots" '
+        "-name '*.gguf' 2>/dev/null | sort; } | head -1) "
+        '&& { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } '
+        '|| { echo "ERROR: No GGUF found on this host"; exit 1; } '
+        '&& llama-server --model "$MODEL_FILE" --host 0.0.0.0 --port 8080 -ngl 99 -c 8192'
+    )
+    assert cookbook_helpers._validate_serve_cmd(cmd) == cmd
+
+
+@pytest.mark.parametrize(
+    "malicious_cmd",
+    [
+        'MODEL_FILE=$(id) && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$MODEL_FILE"',
+        "MODEL_FILE=$({ find '/tmp' -name '*.gguf' -exec id \\; ; } | head -1) && { [ -n \"$MODEL_FILE\" ] && [ -f \"$MODEL_FILE\" ]; } || { echo \"ERROR: missing\"; exit 1; } && llama-server --model \"$MODEL_FILE\"",
+        'MODEL_FILE=$(printf %s \'/tmp/a.gguf\') && { id; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$MODEL_FILE"',
+        'MODEL_FILE=$(printf %s \'/tmp/a.gguf\') && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { id; exit 1; } && llama-server --model "$MODEL_FILE"',
+        'MODEL_FILE=$(printf %s \'/tmp/a.gguf\') && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$MODEL_FILE"; id',
+        'MODEL_FILE=$(printf %s \'/tmp/a.gguf\') && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$MODEL_FILE" && id',
+        'MODEL_FILE=$(printf %s \'/tmp/a.gguf\') && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo "ERROR: missing"; exit 1; } && llama-server --model "$(id)"',
+    ],
+)
+def test_validate_serve_cmd_rejects_gguf_prelude_and_find_exec_injections(malicious_cmd):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException):
+        cookbook_helpers._validate_serve_cmd(malicious_cmd)
