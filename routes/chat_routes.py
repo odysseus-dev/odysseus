@@ -2537,6 +2537,13 @@ def setup_chat_routes(
         form_data = await request.form()
         message = form_data.get("message")
         session = form_data.get("session")
+        _raw_msg_bound = message if message is not None else (
+            body.get("message") if isinstance(body, dict) else None
+        )
+        if isinstance(_raw_msg_bound, str) and (
+            len(_raw_msg_bound) > 100000 or len(_raw_msg_bound.strip()) > 50000
+        ):
+            raise HTTPException(status_code=400, detail="Message exceeds maximum length")
         selected_note_ids = _parse_selected_note_ids(form_data.get("selected_note_ids"))
         # A chat started from a note: its note, and the todo a per-item run
         # is about, come from the session row below. A request's own
@@ -2665,14 +2672,13 @@ def setup_chat_routes(
             # Browser automation is distinct from open-ended web search. This
             # is also used by reviewed email flows whose prompt contains an
             # exact unsubscribe URL and explicitly names private_browser.
+            _unsub_match = re.search(r"\bagent\s+unsubscribe\b", _msg_l)
             _explicit_private_browser_intent = bool(re.search(
                 r"\bprivate[_ -]?brow(?:ser|esr|sr)\b",
                 _msg_l,
-            )) or bool(re.search(
-                r"\bagent\s+unsubscribe\b.*\bhttps?://",
-                _msg_l,
-                re.DOTALL,
-            ))
+            )) or bool(
+                _unsub_match and re.search(r"\bhttps?://", _msg_l[_unsub_match.end():])
+            )
             if _explicit_private_browser_intent:
                 _explicit_browser_intent = True
                 # An exact browser workflow must not be downgraded to a
