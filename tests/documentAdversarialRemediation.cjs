@@ -5,7 +5,7 @@ const path = require('node:path');
 const {createRequire} = require('node:module');
 const {chromium} = createRequire(process.cwd()+'/package.json')('playwright');
 const root=process.cwd();
-const server=http.createServer(async(req,res)=>{try { const file=path.join(root,decodeURIComponent(new URL(req.url,'http://localhost').pathname)); const body=await fs.readFile(file);res.setHeader('Content-Type',file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':'text/plain');res.end(body);}catch{res.statusCode=404;res.end();}});
+const server=http.createServer(async(req,res)=>{try { const file=path.join(root,decodeURIComponent(new URL(req.url,'http://localhost').pathname)); const body=await fs.readFile(file);res.setHeader('Content-Type',(file.endsWith('.js')||file.endsWith('.mjs'))?'application/javascript':file.endsWith('.css')?'text/css':'text/plain');res.end(body);}catch{res.statusCode=404;res.end();}});
 (async()=>{
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const browser=await chromium.launch({headless:true});
