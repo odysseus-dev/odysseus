@@ -51,7 +51,8 @@ from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTE
 
 from .email_helpers import (
     _strip_think, _extract_reply, _apply_email_style_mechanics, require_owner, require_user,
-    require_email_browser_session, require_email_read, require_email_draft, require_email_send,
+    require_email_browser_session, require_email_browser_session_owner,
+    require_email_read, require_email_draft, require_email_send,
     _assert_owns_account,
     _account_visible_to_owner,
     _q, _confine_compose_upload_path, _attach_compose_uploads, _cleanup_compose_uploads,
@@ -471,6 +472,7 @@ def _record_email_received_events(owner: str, account_id: str | None, folder: st
                             account_id=account_id,
                             max_process=min(max(len(new_keys), 1), 5),
                             away_only=True,
+                            owner=owner,
                         )
                         logger.info("Auto away-reply pass after email_received account=%s: %s", account_id, result)
                     except Exception:
@@ -4268,6 +4270,7 @@ def setup_email_routes():
             added += 1
 
         remote_groups: dict[tuple[str | None, str], list[tuple[str, str]]] = {}
+        checked_accounts: set[str] = set()
         with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for raw in messages:
                 if not isinstance(raw, dict):
@@ -4277,6 +4280,9 @@ def setup_email_routes():
                     continue
                 folder = str(raw.get("folder") or "INBOX").strip() or "INBOX"
                 acct = str(raw.get("account_id") or raw.get("account") or "").strip() or None
+                if acct and acct not in checked_accounts:
+                    _assert_owns_account(acct, owner)
+                    checked_accounts.add(acct)
                 subject = str(raw.get("subject") or f"email-{uid}").strip() or f"email-{uid}"
                 email_folder_name = f"{uid}-{subject}"[:120]
 
@@ -4815,7 +4821,7 @@ def setup_email_routes():
             return {"error": "Mail operation failed"}
 
     @router.post("/attachment-as-doc/{uid}/{index}")
-    def attachment_as_doc(uid: str, index: int, request: Request, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session)):
+    def attachment_as_doc(uid: str, index: int, request: Request, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Extract an email attachment and open it in the document editor.
 
         Supported extensions:
@@ -5176,7 +5182,7 @@ def setup_email_routes():
             return {"error": "Mail operation failed"}
 
     @router.post("/attachment-path/{uid}/{index}")
-    async def get_attachment_path(uid: str, index: int, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session)):
+    async def get_attachment_path(uid: str, index: int, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Extract attachment to local disk and return the path (for AI to read via read_file)."""
         fixture_att = _fixture_attachment_source(uid, index, owner, folder)
         if fixture_att is not None:
@@ -5211,7 +5217,7 @@ def setup_email_routes():
             return {"error": "Mail operation failed"}
 
     @router.post("/mark-unread/{uid}")
-    async def mark_unread(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session)):
+    async def mark_unread(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Mark an email as unread (clear \\Seen flag)."""
         try:
             with _imap(account_id, owner=owner) as conn:
@@ -5227,7 +5233,7 @@ def setup_email_routes():
 
     @router.post("/flag/{uid}")
     async def flag_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None),
-                         on: bool = Query(True), owner: str = Depends(require_email_browser_session)):
+                         on: bool = Query(True), owner: str = Depends(require_email_browser_session_owner)):
         """Toggle the \\Flagged flag (a.k.a. favorite / star) on an email.
         Pass `on=true` to favorite, `on=false` to unfavorite."""
         fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, favorite=bool(on))
@@ -5246,7 +5252,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/mark-read/{uid}")
-    async def mark_read(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session)):
+    async def mark_read(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Mark an email as read (set \\Seen flag)."""
         fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, read=True)
         if fixture_ok is not None:
@@ -5266,7 +5272,7 @@ def setup_email_routes():
     @router.post("/archive/{uid}")
     # Sync def: blocking IMAP I/O with no awaits — see search_emails above. Runs in a
     # threadpool instead of blocking the event loop.
-    def archive_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session)):
+    def archive_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Move email to Archive folder."""
         fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, folder="Archive")
         if fixture_ok is not None:
@@ -5284,7 +5290,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.delete("/delete/{uid}")
-    async def delete_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), message_id: str | None = Query(None), owner: str = Depends(require_email_browser_session)):
+    async def delete_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), message_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Move email to Trash."""
         logger.info(
             "Email delete requested uid=%s folder=%s account=%s message_id=%s fixture=%s",
@@ -5335,7 +5341,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.delete("/delete-permanent/{uid}")
-    async def delete_email_permanent(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session)):
+    async def delete_email_permanent(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Permanently delete an email (no Trash)."""
         try:
             with _imap(account_id, owner=owner) as conn:
@@ -5470,7 +5476,7 @@ def setup_email_routes():
     async def delete_odysseus_reminder_emails(
         account_id: str | None = Query(None),
         permanent: bool = Query(False),
-        owner: str = Depends(require_email_browser_session),
+        owner: str = Depends(require_email_browser_session_owner),
     ):
         """Delete email messages stamped as Odysseus reminders."""
         if account_id:
@@ -5542,7 +5548,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/move/{uid}")
-    async def move_email(uid: str, folder: str = Query("INBOX"), dest: str = Query(...), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session)):
+    async def move_email(uid: str, folder: str = Query("INBOX"), dest: str = Query(...), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Move an email to another folder."""
         fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, folder=dest)
         if fixture_ok is not None:
@@ -5631,7 +5637,7 @@ def setup_email_routes():
             return {"folders": [], "error": "Mail operation failed"}
 
     @router.post("/mark-answered/{uid}")
-    async def mark_answered(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session)):
+    async def mark_answered(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Mark an email as answered (set \\Answered flag)."""
         try:
             with _imap(account_id, owner=owner) as conn:
@@ -5647,7 +5653,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/clear-answered/{uid}")
-    async def clear_answered(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session)):
+    async def clear_answered(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Clear the \\Answered flag from an email."""
         try:
             with _imap(account_id, owner=owner) as conn:
@@ -5839,7 +5845,7 @@ def setup_email_routes():
         index: int,
         folder: str = Query("INBOX"),
         account_id: str | None = Query(None),
-        owner: str = Depends(require_email_browser_session),
+        owner: str = Depends(require_email_browser_session_owner),
     ):
         """Stage an existing email attachment as a compose upload.
 
@@ -6066,7 +6072,7 @@ def setup_email_routes():
             return {"pending": [], "error": "Mail operation failed"}
 
     @router.post("/pending/{sid}/approve")
-    async def approve_agent_draft(sid: str, owner: str = Depends(require_email_send)):
+    async def approve_agent_draft(sid: str, owner: str = Depends(require_email_browser_session)):
         """Approve a draft staged by the agent: flip status → pending and
         backdate send_at so the scheduled-send poller picks it up
         immediately."""
@@ -6480,7 +6486,7 @@ def setup_email_routes():
     async def extract_writing_style(
         req: ExtractStyleRequest,
         account_id: str | None = Query(None),
-        owner: str = Depends(require_email_browser_session),
+        owner: str = Depends(require_email_browser_session_owner),
     ):
         """Extract writing style from sent emails using LLM.
 
@@ -7234,7 +7240,7 @@ def setup_email_routes():
     async def update_writing_style(
         data: dict,
         account_id: str | None = Query(None),
-        owner: str = Depends(require_email_browser_session),
+        owner: str = Depends(require_email_browser_session_owner),
     ):
         """Manually update the writing style prompt."""
         if account_id:
@@ -7247,7 +7253,7 @@ def setup_email_routes():
     @router.get("/config")
     async def get_email_config(
         account_id: str | None = Query(None),
-        owner: str = Depends(require_email_browser_session),
+        owner: str = Depends(require_email_browser_session_owner),
     ):
         """Get email configuration (passwords masked)."""
         if account_id is not None and not isinstance(account_id, str):
@@ -7292,7 +7298,7 @@ def setup_email_routes():
     async def update_email_config(
         data: dict,
         account_id: str | None = Query(None),
-        owner: str = Depends(require_email_browser_session),
+        owner: str = Depends(require_email_browser_session_owner),
     ):
         """Update email configuration.
 
@@ -7822,7 +7828,7 @@ def setup_email_routes():
     # ── Google OAuth2 routes ──
 
     @router.get("/oauth/google/authorize")
-    async def google_oauth_authorize(account_id: str = Query(...), request: Request = None, owner: str = Depends(require_email_browser_session)):
+    async def google_oauth_authorize(account_id: str = Query(...), request: Request = None, owner: str = Depends(require_email_browser_session_owner)):
         import urllib.parse
         _assert_owns_account(account_id, owner)
         client_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
@@ -7908,9 +7914,9 @@ def setup_email_routes():
             row = db.query(EmailAccount).filter(EmailAccount.id == account_id).first()
             if not row:
                 return _RR("/?section=integrations&email_oauth_error=account_not_found")
-            # SECURITY: verify the account belongs to the initiating user.
-            if owner and row.owner and row.owner != owner:
-                logger.warning("OAuth callback owner mismatch — rejecting token write")
+            # SECURITY: verify the account belongs to the initiating user (including legacy ownerless rows).
+            if owner and not _account_visible_to_owner(row, owner):
+                logger.warning("OAuth callback owner mismatch - rejecting token write")
                 return _RR("/?section=integrations&email_oauth_error=ownership_error")
 
             # A reconnect must prove that the token belongs to the mailbox

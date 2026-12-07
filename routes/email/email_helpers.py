@@ -593,16 +593,36 @@ def require_email_browser_session(request: Request) -> str:
             status_code=403,
             detail="Email account management requires an interactive session.",
         )
-    return require_owner(request, account_id=None)
+    return _require_auth(request)
+
+
+def require_email_browser_session_owner(
+    request: Request,
+    account_id: str | None = Query(None),
+) -> str:
+    """Require an interactive browser session and verify query account_id ownership."""
+    owner = require_email_browser_session(request)
+    if account_id:
+        _assert_owns_account(account_id, owner)
+    return owner
 
 
 def _require_email_scope(request: Request, scope: str, account_id: str | None = None) -> str:
-    """Enforce bearer token scope while preserving browser-session auth and account ownership checks."""
-    from src.auth_helpers import require_api_token_scope
+    """Enforce bearer token scope before any owner/account lookup.
 
-    owner = require_owner(request, account_id=account_id)
-    scoped_owner = require_api_token_scope(request, scope)
-    return scoped_owner if scoped_owner is not None else owner
+    Delegated API tokens validate required scope and non-empty token owner
+    before touching EmailAccount rows so wrong-scope tokens return 403 with
+    zero DB queries and valid scoped tokens resolve their real human owner.
+    """
+    from src.auth_helpers import is_delegated_credential, require_api_token_scope
+
+    if is_delegated_credential(request):
+        owner = require_api_token_scope(request, scope)
+    else:
+        owner = _require_auth(request)
+    if account_id:
+        _assert_owns_account(account_id, owner or "")
+    return owner or ""
 
 
 def require_email_read(request: Request, account_id: str | None = Query(None)) -> str:
@@ -656,18 +676,20 @@ def _account_visible_to_owner(row, owner: str) -> bool:
     Mirrors the SQL predicate in `_get_email_config`'s
     `_owner_or_matching_legacy_account`: a caller sees an account they own, or a
     legacy owner-less account (owner NULL/"") only when its own mailbox
-    (`imap_user` / `from_address`) is the caller's. `email_accounts` is the one
-    owner-scoped table deliberately left out of the legacy-owner migration
-    backfill, so ownerless rows persist on multi-user deploys — making this the
-    gate that keeps one tenant off another's imported mailbox and its decrypted
-    IMAP/SMTP credentials."""
-    row_owner = getattr(row, "owner", None) or ""
+    (`imap_user` / `from_address`) is the caller's. Comparisons are normalized
+    case-insensitively with surrounding whitespace stripped."""
+    owner_norm = str(owner or "").strip().lower()
+    if not owner_norm:
+        return True
+    row_owner = str(getattr(row, "owner", None) or "").strip().lower()
     if row_owner:
-        return row_owner == owner
-    return owner in {
-        getattr(row, "imap_user", None) or "",
-        getattr(row, "from_address", None) or "",
+        return row_owner == owner_norm
+    legacy_addrs = {
+        str(getattr(row, "imap_user", None) or "").strip().lower(),
+        str(getattr(row, "from_address", None) or "").strip().lower(),
     }
+    legacy_addrs.discard("")
+    return owner_norm in legacy_addrs
 
 def _q(name: str) -> str:
     """Quote an IMAP mailbox name. Defensive: escapes `\\` and `"` and wraps
@@ -1227,29 +1249,33 @@ def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
     from core.database import SessionLocal as _SL, EmailAccount as _EA
 
     def _owner_or_matching_legacy_account(query):
-        if not owner:
+        owner_norm = str(owner or "").strip().lower()
+        if not owner_norm:
             return query
-        from sqlalchemy import and_, or_
-        unowned = or_(_EA.owner == None, _EA.owner == "")  # noqa: E711
-        same_mailbox = or_(_EA.imap_user == owner, _EA.from_address == owner)
-        return query.filter(or_(_EA.owner == owner, and_(unowned, same_mailbox)))
+        from sqlalchemy import and_, func, or_
+        unowned = or_(_EA.owner == None, func.trim(_EA.owner) == "")  # noqa: E711
+        same_mailbox = or_(
+            func.lower(func.trim(_EA.imap_user)) == owner_norm,
+            func.lower(func.trim(_EA.from_address)) == owner_norm,
+        )
+        return query.filter(
+            or_(func.lower(func.trim(_EA.owner)) == owner_norm, and_(unowned, same_mailbox))
+        )
 
+    explicit_account_id = str(account_id or "").strip() or None
     resolved_id = None
     row = None
     try:
         db = _SL()
         try:
-            if account_id:
-                row = db.query(_EA).filter(_EA.id == account_id, _EA.enabled == True).first()  # noqa: E712
-                # If the resolved row isn't visible to this owner, treat as
-                # not-found rather than silently serving it. This is a defense
-                # in depth — `require_owner` already calls `_assert_owns_account`
-                # for query-param account_ids, but other callers (cookbook
-                # rules, scheduled poller) may not. Ownerless legacy rows are
-                # only visible on a mailbox match, same as the fallback below.
-                if row is not None and owner and not _account_visible_to_owner(row, owner):
-                    row = None
-            # Fallback path — restrict to this owner's accounts so we don't
+            if explicit_account_id:
+                row = db.query(_EA).filter(_EA.id == explicit_account_id, _EA.enabled == True).first()  # noqa: E712
+                if row is None or (owner and not _account_visible_to_owner(row, owner)):
+                    # Fail closed when a specific account_id was requested but
+                    # does not exist, is disabled, or belongs to another user.
+                    # Never silently fall back to default or legacy settings.json.
+                    raise EmailNotConfiguredError("Email account not found")
+            # Fallback path - restrict to this owner's accounts so we don't
             # leak another user's default mailbox to an unconfigured user.
             if row is None:
                 q = db.query(_EA).filter(_EA.is_default == True, _EA.enabled == True)  # noqa: E712
@@ -1291,7 +1317,11 @@ def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
                 return cfg
         finally:
             db.close()
+    except EmailNotConfiguredError:
+        raise
     except Exception as e:
+        if explicit_account_id:
+            raise EmailNotConfiguredError("Email account lookup unavailable") from e
         logger.debug(f"email_accounts lookup failed, falling back to settings.json: {e}")
 
     # Legacy fallback — flat keys in settings.json / env vars

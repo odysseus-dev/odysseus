@@ -1155,6 +1155,7 @@ async def action_summarize_emails(owner: str, **kwargs) -> Tuple[str, bool]:
             account_id=_email_task_account_id(kwargs),
             override_url=kwargs.get("endpoint_url"),
             override_model=kwargs.get("model"),
+            owner=owner,
         )
         if _result_is_config_error(result):
             return result, False
@@ -1178,6 +1179,7 @@ async def action_draft_email_replies(owner: str, **kwargs) -> Tuple[str, bool]:
             progress_cb=kwargs.get("progress_cb"),
             override_url=kwargs.get("endpoint_url"),
             override_model=kwargs.get("model"),
+            owner=owner,
         )
         if _result_is_config_error(result):
             return result, False
@@ -1714,6 +1716,7 @@ async def action_extract_email_events(owner: str, **kwargs) -> Tuple[str, bool]:
                         max_process=max_process,
                         override_url=kwargs.get("endpoint_url"),
                         override_model=kwargs.get("model"),
+                        owner=owner,
                     ),
                     timeout=timeout,
                 )

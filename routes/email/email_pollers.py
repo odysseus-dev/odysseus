@@ -33,6 +33,7 @@ from src.task_endpoint import resolve_task_candidates, task_llm_call_async
 
 from .email_helpers import (
     _strip_think, _extract_reply, _apply_email_style_mechanics, _load_settings, _save_settings, _get_email_config,
+    _account_visible_to_owner,
     _send_smtp_message,
     _imap_connect, _imap, _decode_header,
     _detect_sent_folder, _detect_spam_folder, _imap_move,
@@ -498,38 +499,33 @@ async def _run_auto_summarize_once(do_summary: bool = True, do_reply: bool = Tru
                                    account_id: str | None = None,
                                    max_process: int | None = None,
                                    progress_cb=None, override_url=None,
-                                   override_model=None, override_headers=None) -> str:
-    """One iteration of the email scan. Temporarily flips settings flags
-    so the existing background-loop logic runs exactly once for the requested ops."""
-    settings = _load_settings()
-    prev = {k: settings.get(k, False) for k in
-            ("email_auto_summarize", "email_auto_reply", "email_auto_tag",
-             "email_auto_spam", "email_auto_calendar", "_email_auto_reply_draft_only")}
-    settings["email_auto_summarize"] = bool(do_summary)
-    settings["email_auto_reply"] = bool(do_reply)
-    settings["_email_auto_reply_draft_only"] = bool(do_reply)
-    settings["email_auto_tag"] = bool(do_tag)
-    settings["email_auto_spam"] = bool(do_spam)
-    settings["email_auto_calendar"] = bool(do_calendar)
-    _save_settings(settings)
-    try:
-        return await _auto_summarize_pass(
-            days_back=days_back,
-            account_id=account_id,
-            max_process=max_process,
-            progress_cb=progress_cb,
-            override_url=override_url,
-            override_model=override_model,
-            override_headers=override_headers,
-        )
-    finally:
-        s2 = _load_settings()
-        for k, v in prev.items():
-            if v is None and k.startswith("_"):
-                s2.pop(k, None)
-            else:
-                s2[k] = v
-        _save_settings(s2)
+                                   override_model=None, override_headers=None,
+                                   owner: str | None = None) -> str:
+    """One iteration of the email scan using per-call operation flags.
+
+    Passes explicit operation overrides in-memory instead of mutating the
+    global settings.json file on disk (which raced across concurrent users)
+    and threads caller owner scoping through to mailbox enumeration.
+    """
+    ops_override = {
+        "email_auto_summarize": bool(do_summary),
+        "email_auto_reply": bool(do_reply),
+        "_email_auto_reply_draft_only": bool(do_reply),
+        "email_auto_tag": bool(do_tag),
+        "email_auto_spam": bool(do_spam),
+        "email_auto_calendar": bool(do_calendar),
+    }
+    return await _auto_summarize_pass(
+        days_back=days_back,
+        account_id=account_id,
+        max_process=max_process,
+        progress_cb=progress_cb,
+        override_url=override_url,
+        override_model=override_model,
+        override_headers=override_headers,
+        owner=owner,
+        ops_override=ops_override,
+    )
 
 
 def _latest_inbox_fallback_uids(conn, reconnect):
@@ -562,82 +558,115 @@ def _latest_inbox_fallback_uids(conn, reconnect):
         return [], reconnect()
 
 
-async def _auto_summarize_pass(days_back: int = 1, account_id: str | None = None, max_process: int | None = None, progress_cb=None, away_only: bool = False, override_url=None, override_model=None, override_headers=None) -> str:
+async def _auto_summarize_pass(days_back: int = 1, account_id: str | None = None, max_process: int | None = None, progress_cb=None, away_only: bool = False, override_url=None, override_model=None, override_headers=None, owner: str | None = None, ops_override: dict | None = None) -> str:
     """Single pass of the auto-summarize/reply scan.
 
-    When account_id is None, iterates over every enabled account in
-    email_accounts and runs one pass per account, concatenating the results.
+    When `owner` is supplied (all scheduled-task and user-triggered paths),
+    strictly restricts mailbox enumeration and explicit `account_id` targets
+    to accounts visible to `owner`.
     """
-    # Multi-account fan-out: if the caller didn't pick an account, hit them all.
-    if account_id is None:
-        try:
-            from core.database import SessionLocal as _SL, EmailAccount as _EA
-            db = _SL()
+    owner_norm = str(owner or "").strip()
+    if account_id is not None:
+        if owner_norm:
             try:
-                rows = (
-                    db.query(_EA)
-                    .filter(_EA.enabled == True)  # noqa: E712
-                    .order_by(_EA.is_default.desc(), _EA.created_at.asc())
-                    .all()
+                from core.database import SessionLocal as _SL, EmailAccount as _EA
+                db = _SL()
+                try:
+                    row = db.query(_EA).filter(_EA.id == account_id, _EA.enabled == True).first()  # noqa: E712
+                finally:
+                    db.close()
+                if row is None or not _account_visible_to_owner(row, owner_norm):
+                    return "Email account not found"
+            except Exception as exc:
+                logger.warning("Owner verification failed for scheduled email pass account=%s: %s", account_id, exc)
+                return "Email account check failed"
+        return await _auto_summarize_pass_single(
+            days_back=days_back,
+            account_id=account_id,
+            max_process=max_process,
+            progress_cb=progress_cb,
+            away_only=away_only,
+            override_url=override_url,
+            override_model=override_model,
+            override_headers=override_headers,
+            owner=owner_norm or None,
+            ops_override=ops_override,
+        )
+
+    # Multi-account fan-out: restrict to `owner_norm` when provided.
+    try:
+        from core.database import SessionLocal as _SL, EmailAccount as _EA
+        db = _SL()
+        try:
+            q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
+            if owner_norm:
+                from sqlalchemy import and_, func, or_
+                owner_low = owner_norm.lower()
+                unowned = or_(_EA.owner == None, func.trim(_EA.owner) == "")  # noqa: E711
+                same_mailbox = or_(
+                    func.lower(func.trim(_EA.imap_user)) == owner_low,
+                    func.lower(func.trim(_EA.from_address)) == owner_low,
                 )
-                ids = [r.id for r in rows]
-                names = {r.id: r.name for r in rows}
-            finally:
-                db.close()
-        except Exception:
-            ids = []
-            names = {}
-        if len(ids) <= 1:
-            # Single-account (or zero rows — fallback to legacy settings.json lookup)
-            return await _auto_summarize_pass_single(
+                q = q.filter(or_(func.lower(func.trim(_EA.owner)) == owner_low, and_(unowned, same_mailbox)))
+            rows = q.order_by(_EA.is_default.desc(), _EA.created_at.asc()).all()
+            ids = [r.id for r in rows]
+            names = {r.id: r.name for r in rows}
+        finally:
+            db.close()
+    except Exception:
+        if owner_norm:
+            return "Email account lookup failed"
+        ids = []
+        names = {}
+    if owner_norm and not ids:
+        return "No email accounts configured"
+    if len(ids) <= 1:
+        # Single-account (or zero rows in legacy single-user mode)
+        return await _auto_summarize_pass_single(
+            days_back=days_back,
+            account_id=(ids[0] if ids else None),
+            max_process=max_process,
+            progress_cb=progress_cb,
+            away_only=away_only,
+            override_url=override_url,
+            override_model=override_model,
+            override_headers=override_headers,
+            owner=owner_norm or None,
+            ops_override=ops_override,
+        )
+    outs = []
+    for idx, aid in enumerate(ids, start=1):
+        try:
+            await _emit_progress(progress_cb, f"{names.get(aid, aid[:8])}: starting ({idx}/{len(ids)})")
+            result = await _auto_summarize_pass_single(
                 days_back=days_back,
-                account_id=(ids[0] if ids else None),
+                account_id=aid,
                 max_process=max_process,
                 progress_cb=progress_cb,
                 away_only=away_only,
                 override_url=override_url,
                 override_model=override_model,
                 override_headers=override_headers,
+                owner=owner_norm or None,
+                ops_override=ops_override,
             )
-        outs = []
-        for idx, aid in enumerate(ids, start=1):
-            try:
-                await _emit_progress(progress_cb, f"{names.get(aid, aid[:8])}: starting ({idx}/{len(ids)})")
-                result = await _auto_summarize_pass_single(
-                    days_back=days_back,
-                    account_id=aid,
-                    max_process=max_process,
-                    progress_cb=progress_cb,
-                    away_only=away_only,
-                    override_url=override_url,
-                    override_model=override_model,
-                    override_headers=override_headers,
-                )
-                outs.append(f"[{names.get(aid, aid[:8])}] {result}")
-            except Exception as e:
-                logger.warning(f"auto-summarize pass failed for account {aid}: {e}")
-                outs.append(f"[{names.get(aid, aid[:8])}] error: {e}")
-        return "\n".join(outs)
-    return await _auto_summarize_pass_single(
-        days_back=days_back,
-        account_id=account_id,
-        max_process=max_process,
-        progress_cb=progress_cb,
-        away_only=away_only,
-        override_url=override_url,
-        override_model=override_model,
-        override_headers=override_headers,
-    )
+            outs.append(f"[{names.get(aid, aid[:8])}] {result}")
+        except Exception as e:
+            logger.warning(f"auto-summarize pass failed for account {aid}: {e}")
+            outs.append(f"[{names.get(aid, aid[:8])}] error: {e}")
+    return "\n".join(outs)
 
 
-async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None = None, max_process: int | None = None, progress_cb=None, away_only: bool = False, override_url=None, override_model=None, override_headers=None) -> str:
+async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None = None, max_process: int | None = None, progress_cb=None, away_only: bool = False, override_url=None, override_model=None, override_headers=None, owner: str | None = None, ops_override: dict | None = None) -> str:
     """Single pass of the auto-summarize/reply scan for ONE account.
-    Reads current settings flags."""
+    Reads current settings flags (with optional in-memory ops_override)."""
     import asyncio
     import sqlite3 as _sql3
     from src.llm_core import _uses_max_completion_tokens
 
     settings = _effective_settings_for_email_account(_load_settings(), account_id)
+    if isinstance(ops_override, dict):
+        settings.update(ops_override)
     auto_sum = settings.get("email_auto_summarize", False)
     auto_reply = settings.get("email_auto_reply", False)
     auto_reply_draft = bool(auto_reply and settings.get("_email_auto_reply_draft_only", False))
@@ -657,12 +686,24 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
     if not auto_sum and not auto_reply_draft and not auto_reply_away and not auto_tag and not auto_spam and not auto_cal and not calendar_attachment_scan:
         return "Nothing to do"
 
-    # Owner of the account being processed. All calendar + mailbox reads/writes
-    # below are scoped to this user: the multi-account fan-out runs every user's
-    # mailbox, so an unscoped pass would disclose/mutate other tenants' data.
-    # One resolution feeds both the mailbox path (account_owner) and upstream's
-    # calendar path (_acct_owner, which expects None rather than "").
-    account_owner = _owner_for_email_account(account_id)
+    # Owner of the account being processed. When `owner` is supplied by the
+    # caller (scheduled tasks, away-reply triggers), verify that `account_id`
+    # belongs to `owner` before touching IMAP or calendar state.
+    caller_owner = str(owner or "").strip()
+    if caller_owner and account_id:
+        try:
+            from core.database import SessionLocal as _SL, EmailAccount as _EA
+            _chk_db = _SL()
+            try:
+                _chk_row = _chk_db.query(_EA).filter(_EA.id == account_id, _EA.enabled == True).first()  # noqa: E712
+            finally:
+                _chk_db.close()
+            if _chk_row is None or not _account_visible_to_owner(_chk_row, caller_owner):
+                return "Email account not found"
+        except Exception as _chk_exc:
+            logger.warning("Account ownership check failed for %s: %s", account_id, _chk_exc)
+            return "Email account check failed"
+    account_owner = caller_owner or _owner_for_email_account(account_id)
     _acct_owner = account_owner or None
 
     conn = None
