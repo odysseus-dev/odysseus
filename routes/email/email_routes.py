@@ -3395,10 +3395,12 @@ def setup_email_routes():
                 **({"delete_error": delete_error} if delete_error else {}),
             }
         except ValueError as e:
-            logger.warning("unsubscribe execute rejected uid=%s: %s", uid, e)
+            from core.log_safety import sanitize_log_text
+            logger.warning("unsubscribe execute rejected uid=%s (%s): %s", sanitize_log_text(uid), type(e).__name__, sanitize_log_text(e))
             return {"success": False, "error": "Invalid unsubscribe request"}
         except Exception as e:
-            logger.error(f"unsubscribe execute failed uid={uid}: {e}")
+            from core.log_safety import sanitize_log_text
+            logger.error("unsubscribe execute failed uid=%s (%s): %s", sanitize_log_text(uid), type(e).__name__, sanitize_log_text(e))
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/unsubscribe/cleanup")
@@ -7126,8 +7128,9 @@ def setup_email_routes():
                         thinking_mode='off',
                     )
             except Exception as e:
+                from core.log_safety import sanitize_log_text
                 _attempted = ", ".join(f"{m}@{u.split('/')[2] if '/' in u else u}" for u, m, _ in _candidates) or "no candidates"
-                logger.error("AI reply call failed (%s): %s", _attempted, e)
+                logger.error("AI reply call failed (%s) (%s): %s", sanitize_log_text(_attempted), type(e).__name__, sanitize_log_text(e))
                 return {"success": False, "error": f"AI reply failed ({_attempted}): {type(e).__name__}"}
 
             from src.email_reply_stream import reply_body

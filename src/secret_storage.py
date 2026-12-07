@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 _KEY_PATH = Path(APP_KEY_FILE)
 _PREFIX = "enc:"
 _fernet: Fernet | None = None
+_key_bytes: bytes | None = None
 
 
 def _load_or_create_key() -> bytes:
@@ -46,10 +47,20 @@ def _load_or_create_key() -> bytes:
     return key
 
 
+def get_app_key_bytes() -> bytes:
+    """Return the instance secret key bytes from data/.app_key."""
+    global _fernet, _key_bytes
+    if _fernet is None or _key_bytes is None:
+        _key_bytes = _load_or_create_key()
+        _fernet = Fernet(_key_bytes)
+    return _key_bytes
+
+
 def _get_fernet() -> Fernet:
-    global _fernet
+    global _fernet, _key_bytes
     if _fernet is None:
-        _fernet = Fernet(_load_or_create_key())
+        _key_bytes = _load_or_create_key()
+        _fernet = Fernet(_key_bytes)
     return _fernet
 
 

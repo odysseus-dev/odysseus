@@ -602,19 +602,26 @@ def setup_mcp_routes(mcp_manager: McpManager):
                 )
 
             if resp.status_code != 200:
-                logger.error("OAuth token exchange failed for server %s with HTTP %s", server_id, resp.status_code)
+                from core.log_safety import sanitize_log_text
+                logger.error(
+                    "OAuth token exchange failed for server %s with HTTP %s",
+                    sanitize_log_text(server_id),
+                    resp.status_code,
+                )
                 return HTMLResponse(
                     _oauth_result_page("Authorization Failed", f"OAuth provider returned HTTP {resp.status_code}."),
                     status_code=400,
                 )
 
             tokens = resp.json()
-            logger.info("OAuth tokens received for server %s", server_id)
+            from core.log_safety import sanitize_log_text
+            safe_sid = sanitize_log_text(server_id)
+            logger.info("OAuth tokens received for server %s", safe_sid)
 
             # Save tokens to the file the MCP package expects (atomic 0o600 from first write)
             from core.atomic_io import atomic_write_json
             atomic_write_json(token_file, tokens, indent=2, mode=0o600, reject_symlink=True)
-            logger.info("Saved OAuth tokens for server %s", server_id)
+            logger.info("Saved OAuth tokens for server %s", safe_sid)
 
             # Attempt to connect the MCP server now
             args = json.loads(srv.args) if srv.args else []
@@ -647,7 +654,13 @@ def setup_mcp_routes(mcp_manager: McpManager):
             logger.warning(f"OAuth callback rejected: {e.detail}")
             return HTMLResponse(_oauth_result_page("Error", str(e.detail)), status_code=e.status_code)
         except Exception as e:
-            logger.exception("OAuth callback error for server %s: %s", server_id, e)
+            from core.log_safety import sanitize_log_text
+            logger.error(
+                "OAuth callback error for server %s (%s): %s",
+                sanitize_log_text(server_id),
+                type(e).__name__,
+                sanitize_log_text(e),
+            )
             return HTMLResponse(_oauth_result_page("Error", "OAuth authorization failed. Check server logs."), status_code=500)
         finally:
             db.close()

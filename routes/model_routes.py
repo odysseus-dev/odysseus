@@ -4,8 +4,8 @@ import os
 import re
 import uuid
 import json
-import functools
 import hashlib
+import hmac
 import ipaddress
 import socket
 import secrets
@@ -1610,22 +1610,22 @@ def _provider_account_metadata(ep: Any) -> Dict[str, Any]:
     return {"provider_auth_id": auth_id, "provider": provider, "account_label": account_label}
 
 
-@functools.lru_cache(maxsize=256)
-def _api_key_fingerprint_cached(key: str) -> str:
-    return hashlib.pbkdf2_hmac(
-        "sha256",
-        key.encode("utf-8"),
-        b"odysseus-api-key-fp-v1",
-        100_000,
-    ).hex()[:8]
-
-
 def _api_key_fingerprint(api_key: Optional[str]) -> str:
-    """Stable, non-secret label for distinguishing same-URL credentials."""
+    """Stable, non-secret label for distinguishing same-URL credentials.
+
+    Uses an uncached instance-keyed HMAC-SHA256 derived from the existing
+    data/.app_key secret so raw API keys are never retained in a global cache
+    and fingerprinting stays fast without static-salt password KDF overhead.
+    """
     key = (api_key or "").strip()
     if not key:
         return ""
-    return _api_key_fingerprint_cached(key)
+    from src.secret_storage import get_app_key_bytes
+    return hmac.new(
+        get_app_key_bytes(),
+        b"odysseus-api-key-fp-v1:" + key.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:8]
 
 
 def setup_model_routes(model_discovery):

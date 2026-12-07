@@ -92,10 +92,11 @@ from starlette.responses import RedirectResponse
 # ========= LOGGING =========
 import logging.handlers
 from core.constants import DATA_DIR
+from core.log_safety import SanitizingFormatter
 
 _root_logger = logging.getLogger()
 _root_logger.setLevel(logging.INFO)
-_formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+_formatter = SanitizingFormatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
 # Clear existing handlers to avoid duplicates
 for _h in list(_root_logger.handlers):

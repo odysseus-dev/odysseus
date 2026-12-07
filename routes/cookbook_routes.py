@@ -2547,7 +2547,8 @@ def setup_cookbook_routes() -> APIRouter:
         except asyncio.TimeoutError:
             return {"ok": False, "error": "Setup timed out (120s)", "platform": platform}
         except Exception as e:
-            logger.error("Remote server setup failed for %s: %s", host, e)
+            from core.log_safety import sanitize_log_text
+            logger.error("Remote server setup failed for %s (%s): %s", sanitize_log_text(host), type(e).__name__, sanitize_log_text(e))
             return {"ok": False, "error": "Remote server setup failed", "platform": platform}
 
     # -- GPU availability probe --
@@ -3009,7 +3010,8 @@ def setup_cookbook_routes() -> APIRouter:
         except asyncio.TimeoutError:
             return {"ok": False, "error": "kill command timed out"}
         except Exception as e:
-            logger.error("kill_process failed for pid %s: %s", req.pid, e)
+            from core.log_safety import sanitize_log_text
+            logger.error("kill_process failed for pid %s (%s): %s", req.pid, type(e).__name__, sanitize_log_text(e))
             return {"ok": False, "error": "Failed to signal process"}
 
     # ── Cookbook state persistence (cross-device sync) ──

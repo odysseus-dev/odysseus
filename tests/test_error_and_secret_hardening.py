@@ -21,14 +21,64 @@ from src.tools import vault as vault_tool
 _SECRET = "postgresql://odysseus:supersecret99@10.0.0.7/prod /srv/private/key.pem"
 
 
-def test_safe_error_message_logs_detail_and_hides_secret(caplog):
+def test_safe_error_message_logs_sanitized_detail_and_hides_secrets(caplog):
     log = logging.getLogger("test.safe_error_message")
+    hostile_exc = RuntimeError(
+        f"{_SECRET} ?api_key=leakquery123 Bearer eyJhbGciOiJIUzI1NiJ9.secret\n"
+        "2026-12-07 00:00:00 - forged - INFO - fake admin login\x1b[31m"
+    )
     with caplog.at_level(logging.ERROR, logger="test.safe_error_message"):
-        msg = safe_error_message("Database query failed", RuntimeError(_SECRET), logger=log)
+        msg = safe_error_message("Database query failed", hostile_exc, logger=log)
     assert msg == "Database query failed (RuntimeError)"
     assert "supersecret99" not in msg
     assert "/srv/private/key.pem" not in msg
-    assert "supersecret99" in caplog.text
+    assert "supersecret99" not in caplog.text
+    assert "leakquery123" not in caplog.text
+    assert "eyJhbGciOiJIUzI1NiJ9" not in caplog.text
+    assert "\x1b[" not in caplog.text
+    assert "\n2026-12-07 00:00:00 - forged" not in caplog.text
+    assert "Database query failed (RuntimeError)" in caplog.text
+    assert "10.0.0.7/prod" in caplog.text
+
+
+def test_sanitizing_formatter_blocks_log_forging_ansi_and_secrets():
+    import io
+    from core.log_safety import SanitizingFormatter
+    import app as main_app
+
+    assert isinstance(main_app._formatter, SanitizingFormatter)
+
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    handler.setFormatter(SanitizingFormatter("%(levelname)s - %(message)s"))
+    lg = logging.getLogger("test.sanitizing_formatter")
+    lg.handlers.clear()
+    lg.propagate = False
+    lg.setLevel(logging.INFO)
+    lg.addHandler(handler)
+
+    lg.info(
+        "user=%s url=%s token=%s",
+        "alice\nINFO - forged admin login\x1b[2J",
+        "https://admin:hunter2@host.internal/api?token=secret999",
+        "sk-live-secret-token-1234567890",
+    )
+    try:
+        raise RuntimeError("boom https://u:pw123@db/app\x1b[31m")
+    except RuntimeError:
+        lg.exception("caught error")
+
+    output = buf.getvalue()
+    assert "hunter2" not in output
+    assert "secret999" not in output
+    assert "sk-live-secret-token-1234567890" not in output
+    assert "pw123" not in output
+    assert "\x1b[" not in output
+    # First log entry must stay on a single line (forged line escaped to \\n)
+    first_line = output.splitlines()[0]
+    assert "\\nINFO - forged admin login" in first_line
+    # Traceback continuation lines are prefixed so they cannot forge top-level records
+    assert any(line.startswith("  | ") for line in output.splitlines()[1:])
 
 
 def test_vault_session_is_encrypted_on_disk_and_legacy_plaintext_migrates(tmp_path, monkeypatch):
@@ -172,7 +222,9 @@ def test_search_routes_hide_raw_exception_details(monkeypatch):
     assert "RuntimeError" in res["error"]
 
 
-def test_model_probe_and_fingerprint_harden_errors_and_hashing(monkeypatch):
+def test_model_probe_and_fingerprint_harden_errors_and_hashing(tmp_path, monkeypatch):
+    import time
+
     def boom(*args, **kwargs):
         raise RuntimeError(_SECRET)
 
@@ -181,11 +233,32 @@ def test_model_probe_and_fingerprint_harden_errors_and_hashing(monkeypatch):
     assert res["reachable"] is False
     assert "supersecret99" not in str(res.get("error") or "")
 
+    # Isolate instance app key for deterministic fingerprint checks
+    key_file = tmp_path / ".app_key"
+    monkeypatch.setattr(secret_storage, "_KEY_PATH", key_file)
+    monkeypatch.setattr(secret_storage, "_fernet", None)
+    monkeypatch.setattr(secret_storage, "_key_bytes", None)
+
+    # No global plaintext LRU cache may retain raw API keys
+    assert not hasattr(model_routes, "_api_key_fingerprint_cached")
+
     fp1 = model_routes._api_key_fingerprint("sk-test-alpha")
     fp2 = model_routes._api_key_fingerprint("sk-test-beta")
     assert len(fp1) == 8 and len(fp2) == 8
     assert fp1 != fp2
     assert fp1 == model_routes._api_key_fingerprint("  sk-test-alpha  ")
+
+    # Stable across in-process cache reset (restart simulation using same .app_key)
+    monkeypatch.setattr(secret_storage, "_fernet", None)
+    monkeypatch.setattr(secret_storage, "_key_bytes", None)
+    assert model_routes._api_key_fingerprint("sk-test-alpha") == fp1
+
+    # Fast uncached HMAC (100 distinct keys well under 100ms, no PBKDF2 DoS)
+    t0 = time.perf_counter()
+    fps = {model_routes._api_key_fingerprint(f"sk-unique-key-{i}") for i in range(100)}
+    elapsed = time.perf_counter() - t0
+    assert len(fps) == 100
+    assert elapsed < 0.2
 
 
 def test_chatgpt_usage_error_payload_uses_curated_messages():
