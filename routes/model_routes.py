@@ -2219,12 +2219,14 @@ def setup_model_routes(model_discovery):
                 entry["error"] = ping.get("error")
                 entry["model_count"] = cached_count or (len(ANTHROPIC_MODELS) if provider == "anthropic" else 0)
             except Exception as e:
+                from core.log_safety import safe_error_message
                 entry["latency_ms"] = None
                 entry["status"] = "online" if cached_count else "offline"
                 entry["error"] = safe_error_message(
+                    "Endpoint health check failed",
                     e,
-                    context="model_routes.endpoint_health",
-                    fallback="Endpoint health check failed",
+                    logger=logger,
+                    public_message="Endpoint health check failed",
                 )
                 entry["model_count"] = cached_count
             results.append(entry)

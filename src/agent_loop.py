@@ -19174,7 +19174,7 @@ def _looks_like_web_preamble_only_response(text: str) -> bool:
         for m in re.finditer(r"(?:Let me|I['’]?ll|I will|I need|I should|Going to|Let's)\b", block):
             pos = m.start()
             ws = pos
-            while ws > start and block[ws - 1] in " \t":
+            while ws > start and block[ws - 1].isspace():
                 ws -= 1
             if ws < pos and ws > start and block[ws - 1] in ".!?":
                 seg = block[start:ws].strip(" -")

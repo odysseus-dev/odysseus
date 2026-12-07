@@ -80,7 +80,7 @@ def clean_repeated_assistant_content(text: object) -> str:
 
     # Interrupted/rejoined streams can leave a short suffix before a closing
     # think tag at the edge of visible prose, e.g. "ls.\n</think>\n\nHere's...".
-    edge_close_re = re.compile(r"(?is)^(?!<\s*think\b)[^<\n]{0,120}(?:\r?\n[ \t]*)?</\s*think\s*>")
+    edge_close_re = re.compile(r"(?is)^(?!<\s*think\b)[^<\r\n]{0,120}(?:\r?\n[ \t]*)*</\s*think\s*>")
     while True:
         cleaned = edge_close_re.sub("", value, count=1).strip()
         if cleaned == value:

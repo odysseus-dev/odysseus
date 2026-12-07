@@ -133,6 +133,12 @@ def test_tool_routing_turn_contract_and_agent_loop_leaf_parsers_are_linear():
         agent_loop._looks_like_web_preamble_only_response,
         "Let me check." + "\t" * 550 + "x",
     )
+    # Single-newline sentence boundary inside a preamble block must match original semantics
+    assert agent_loop._looks_like_web_preamble_only_response("Let me check.\nLet me search that.") is True
+    assert agent_loop._looks_like_web_preamble_only_response("Let me check. Let me search that.") is True
+    assert agent_loop._looks_like_web_preamble_only_response("Let me check.\r\nI will verify now.") is True
+    assert route_chat_helpers.clean_repeated_assistant_content("ls.\n\n</think>\n\nHere is the answer.") == "Here is the answer."
+    _assert_fast(route_chat_helpers.clean_repeated_assistant_content, "a" + "\n" * 40_000 + "ok")
     _assert_fast(
         agent_loop._recent_odysseus_note_title,
         [

@@ -554,7 +554,7 @@ os.makedirs(STATIC_DIR, exist_ok=True)
 
 class _RevalidatingStatic(StaticFiles):
     """Serve static assets normally, but force the browser to REVALIDATE
-    source files (.js/.css/.html) on every load instead of serving a stale
+    source files (.js/.mjs/.css/.html) on every load instead of serving a stale
     copy from disk cache. The app ships raw ES modules with no build step or
     versioned URLs, so browsers were caching modules across deploys — a code
     change wouldn't appear without a manual hard-refresh. `no-cache` keeps the
@@ -563,7 +563,7 @@ class _RevalidatingStatic(StaticFiles):
 
     async def get_response(self, path, scope):
         resp = await super().get_response(path, scope)
-        if path.endswith((".js", ".css", ".html")):
+        if path.endswith((".js", ".mjs", ".css", ".html")):
             resp.headers["Cache-Control"] = "no-cache"
         return resp
 

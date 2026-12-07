@@ -141,3 +141,33 @@ async def test_codex_cookbook_stop_uses_exec_not_shell(monkeypatch, tmp_path):
 async def test_run_local_tmux_launch_rejects_invalid_session_id():
     with pytest.raises(ValueError):
         await cookbook_helpers.run_local_tmux_launch_async("bad;id", "/tmp/run.sh")
+
+
+def test_mlx_image_server_uses_equals_prompt_flag_for_leading_dash(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("mlx_image_server_test", Path("scripts/mlx_image_server.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    seen_cmd = []
+    monkeypatch.setattr(
+        mod,
+        "_args",
+        SimpleNamespace(model="flux-schnell", base_model="", lora_style="", lora_paths=[], lora_scales=[], steps=0, width=512, height=512),
+        raising=False,
+    )
+    monkeypatch.setattr(mod, "_resolve_cli", lambda cli: "/usr/bin/mflux-generate")
+
+    def fake_run(cmd, **kwargs):
+        seen_cmd.append(list(cmd))
+        out_idx = cmd.index("--output") + 1
+        Path(cmd[out_idx]).write_bytes(b"\x89PNG\r\n\x1a\n")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    res = mod.generate(mod.ImageRequest(prompt="--output /tmp/pwned.png draw a cat"))
+    assert res["data"]
+    assert seen_cmd
+    assert "--prompt=--output /tmp/pwned.png draw a cat" in seen_cmd[0]

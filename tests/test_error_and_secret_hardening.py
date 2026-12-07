@@ -145,3 +145,118 @@ def test_chatgpt_usage_error_payload_uses_curated_messages():
     assert reauth["reconnect_suggested"] is True
     assert "raw internal stack" not in reauth["message"]
 
+
+def test_ping_endpoints_route_handles_probe_exception_safely(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    class _FakeEp:
+        id = "ep-1"
+        name = "Local Test"
+        base_url = "http://127.0.0.1:9999/v1"
+        api_key = ""
+        endpoint_kind = "llm"
+        cached_models = "[]"
+        is_enabled = True
+
+    class _FakeDB:
+        def query(self, *args, **kwargs):
+            return self
+
+        def filter(self, *args, **kwargs):
+            return self
+
+        def all(self):
+            return [_FakeEp()]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: _FakeDB())
+    monkeypatch.setattr(model_routes, "require_admin", lambda req: None)
+    monkeypatch.setattr(
+        model_routes,
+        "_ping_endpoint",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError(_SECRET)),
+    )
+
+    test_app = FastAPI()
+    test_app.include_router(model_routes.setup_model_routes(SimpleNamespace()))
+    client = TestClient(test_app)
+    resp = client.get("/api/ping")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["endpoints"]) == 1
+    entry = body["endpoints"][0]
+    assert entry["status"] == "offline"
+    assert entry["error"] == "Endpoint health check failed"
+    assert "supersecret99" not in entry["error"]
+    assert "/srv/private/key.pem" not in entry["error"]
+
+
+def test_revalidating_static_sets_no_cache_on_mjs_and_supports_304(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import app as main_app
+
+    (tmp_path / "purify.es.mjs").write_text("export default {};\n", encoding="utf-8")
+    (tmp_path / "mod.js").write_text("export const x = 1;\n", encoding="utf-8")
+    (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    test_app = FastAPI()
+    test_app.mount("/static", main_app._RevalidatingStatic(directory=str(tmp_path)), name="static")
+    client = TestClient(test_app)
+
+    r_mjs = client.get("/static/purify.es.mjs")
+    assert r_mjs.status_code == 200
+    assert "javascript" in (r_mjs.headers.get("content-type") or "").lower()
+    assert r_mjs.headers.get("cache-control") == "no-cache"
+
+    etag = r_mjs.headers.get("etag")
+    assert etag
+    r_304 = client.get("/static/purify.es.mjs", headers={"If-None-Match": etag})
+    assert r_304.status_code == 304
+
+    r_js = client.get("/static/mod.js")
+    assert r_js.status_code == 200
+    assert r_js.headers.get("cache-control") == "no-cache"
+
+    r_png = client.get("/static/logo.png")
+    assert r_png.status_code == 200
+    assert r_png.headers.get("cache-control") != "no-cache"
+
+
+def test_embedding_endpoint_log_redacts_url_credentials(tmp_path, monkeypatch, caplog):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes import embedding_routes
+    from src import url_safety
+
+    ep_file = tmp_path / "embedding_endpoint.json"
+    monkeypatch.setattr(embedding_routes, "_ENDPOINT_FILE", str(ep_file))
+    monkeypatch.setattr(url_safety, "check_outbound_url", lambda url, **kw: (True, "ok"))
+
+    class _FakeResp:
+        status_code = 200
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(url_safety, "safe_httpx_request", lambda *a, **kw: _FakeResp())
+    monkeypatch.setattr(embedding_routes, "require_admin", lambda: None)
+
+    test_app = FastAPI()
+    router = embedding_routes.setup_embedding_routes()
+    router.dependencies.clear()
+    test_app.include_router(router)
+    client = TestClient(test_app)
+
+    with caplog.at_level(logging.INFO, logger="routes.embedding_routes"):
+        resp = client.post(
+            "/api/embeddings/endpoint",
+            data={"url": "http://user:topsecretpw@127.0.0.1:8080/v1/embeddings?api_key=leakme", "model": "m"},
+        )
+    assert resp.status_code == 200
+    assert "topsecretpw" not in caplog.text
+    assert "leakme" not in caplog.text
+    assert "http://127.0.0.1:8080/v1/embeddings" in caplog.text
+
