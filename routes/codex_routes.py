@@ -7,6 +7,7 @@ user data.
 
 import asyncio
 import json
+import logging
 import zipfile
 from io import BytesIO
 from pathlib import Path
@@ -22,6 +23,8 @@ from core.notes_markdown import null_folded_field_error
 from core.notes_sharing import AGENT_REFUSED_ACTIONS, SHARING_UI_ONLY_ERROR
 from src.constants import COOKBOOK_STATE_FILE
 from routes._validators import validate_remote_host, validate_ssh_port
+
+logger = logging.getLogger(__name__)
 
 
 COOKBOOK_READ_SCOPES = {"cookbook:read", "cookbook:launch"}
