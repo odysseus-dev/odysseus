@@ -178,10 +178,11 @@ RUN groupadd -g 1000 odysseus \
 # PUID:PGID via gosu; deployments with pre-owned volumes may also start directly
 # with `--user 1000:1000`.
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY docker/repair_ownership.py /usr/local/bin/repair-ownership.py
 # Enforce explicit world-readable permissions regardless of host checkout umask
 # so non-root `--user` runs can read entrypoint.sh and non-root Chromium always
 # reads the managed eMudhra distrust policy.
-RUN chmod 0755 /usr/local/bin/entrypoint.sh \
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/repair-ownership.py \
     && chmod 0644 /etc/chromium/policies/managed/odysseus-emudhra.json
 
 EXPOSE 7000

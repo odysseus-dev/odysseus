@@ -16,10 +16,40 @@ PGID="${PGID:-1000}"
 GOSU_BIN="$(command -v gosu)"
 PYTHON_BIN="$(command -v python)"
 
+validate_non_root_id() {
+    name="$1"
+    val="$2"
+    case "$val" in
+        ""|0*|*[!0-9]*)
+            echo "Invalid $name='$val': must be a positive base-10 integer (1..2147483647)." >&2
+            exit 1
+            ;;
+    esac
+    if [ "${#val}" -gt 10 ] || [ "$val" -gt 2147483647 ]; then
+        echo "Invalid $name='$val': root (0) and out-of-range IDs are not permitted; steady-state execution must be non-root." >&2
+        exit 1
+    fi
+}
+
+# Update a user's UID and/or primary GID via shadow-utils without letting
+# usermod recursively chown its HOME directory (/app or mounted volumes).
+usermod_no_home_walk() {
+    target_user="$1"
+    shift
+    orig_home="$(getent passwd "$target_user" | cut -d: -f6)"
+    nohome="/.odysseus-nohome-$$"
+    usermod -d "$nohome" "$target_user"
+    usermod "$@" "$target_user"
+    usermod -d "${orig_home:-/app}" "$target_user"
+}
+
 # Reuse an existing matching group/user if the host's UID/GID already
 # corresponds to one in /etc/passwd (e.g. when the image is rebuilt
 # and "odysseus" already exists at the same id). Otherwise update or create.
 if [ "$(id -u)" -eq 0 ]; then
+    validate_non_root_id PUID "$PUID"
+    validate_non_root_id PGID "$PGID"
+
     if ! getent group "$PGID" >/dev/null 2>&1; then
         if getent group odysseus >/dev/null 2>&1; then
             groupmod -g "$PGID" odysseus
@@ -29,7 +59,7 @@ if [ "$(id -u)" -eq 0 ]; then
     fi
     if ! getent passwd "$PUID" >/dev/null 2>&1; then
         if getent passwd odysseus >/dev/null 2>&1; then
-            usermod -u "$PUID" -g "$PGID" odysseus
+            usermod_no_home_walk odysseus -u "$PUID" -g "$PGID"
         else
             useradd -u "$PUID" -g "$PGID" -M -s /bin/sh -d /app odysseus
         fi
@@ -37,6 +67,13 @@ if [ "$(id -u)" -eq 0 ]; then
 
     ODY_USER="$(getent passwd "$PUID" | cut -d: -f1)"
     [ -z "$ODY_USER" ] && ODY_USER=odysseus
+
+    # Ensure primary GID matches PGID even when PUID already existed in
+    # /etc/passwd (for example pre-created odysseus 1000:1000 paired with
+    # existing group PGID=100 users).
+    if [ "$(id -g "$ODY_USER")" != "$PGID" ]; then
+        usermod_no_home_walk "$ODY_USER" -g "$PGID"
+    fi
 
     # Docker-socket group plumbing for the explicit host-Docker overlay. When
     # opted in, the socket is owned by root:<host docker gid>. Add the app user
@@ -55,70 +92,10 @@ if [ "$(id -u)" -eq 0 ]; then
             fi
         fi
     fi
-fi
 
-mount_root_for() {
-    awk -v target="$1" '$5 == target { print $4; exit }' /proc/self/mountinfo 2>/dev/null || true
-}
-
-is_broad_mount_root() {
-    case "$1" in
-        /|/home|/srv|/var|/usr|/opt|/tmp|/mnt|/media)
-            return 0
-            ;;
-    esac
-    return 1
-}
-
-repair_tree_ownership() {
-    dir="$1"
-    if [ -d "$dir" ]; then
-        find "$dir" -xdev -not -uid "$PUID" -print0 2>/dev/null \
-            | xargs -0 -r chown "$PUID:$PGID" 2>/dev/null || true
-    fi
-}
-
-repair_app_tree_ownership() {
-    if [ -d /app ]; then
-        find /app -xdev \
-            \( -path /app/data -o -path /app/logs -o -path /app/.ssh -o -path /app/.cache -o -path /app/.local \) -prune \
-            -o -not -uid "$PUID" -print0 2>/dev/null \
-            | xargs -0 -r chown "$PUID:$PGID" 2>/dev/null || true
-    fi
-}
-
-repair_bind_mount_ownership() {
-    dir="$1"
-    if [ ! -d "$dir" ]; then
-        return
-    fi
-
-    mount_root="$(mount_root_for "$dir")"
-    if is_broad_mount_root "$mount_root"; then
-        echo "Skipping recursive ownership repair for $dir because it maps to broad host path $mount_root" >&2
-        chown "$PUID:$PGID" "$dir" 2>/dev/null || true
-        return
-    fi
-
-    repair_tree_ownership "$dir"
-}
-
-# Repair image-owned writable paths without walking into bind-mounted host
-# trees, then repair the app-owned mount roots separately (root init only).
-if [ "$(id -u)" -eq 0 ]; then
-repair_app_tree_ownership
-# Docker creates the parent of the HuggingFace bind mount as root before this
-# entrypoint runs. Repair only the parent directory itself so app-user caches
-# such as /app/.cache/vllm and /app/.cache/flashinfer can be created without
-# recursively walking the mounted model cache.
-chown "$PUID:$PGID" /app/.cache 2>/dev/null || true
-# The Hugging Face cache can contain hundreds of gigabytes and is a nested
-# mount with its own ownership contract. Repair its mount root so new cache
-# entries are writable, but never traverse or rewrite existing model files.
-chown "$PUID:$PGID" /app/.cache/huggingface 2>/dev/null || true
-for dir in /app/data /app/logs /app/.ssh /app/.local; do
-    repair_bind_mount_ownership "$dir"
-done
+    # Repair image-owned writable paths and app-owned mount roots without
+    # dereferencing symlinks or crossing nested/broad mounts (root init only).
+    "$PYTHON_BIN" /usr/local/bin/repair-ownership.py --uid "$PUID" --gid "$PGID"
 fi
 
 # Cookbook installs vllm/etc. via `pip install --user`, which pulls
