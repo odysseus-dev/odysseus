@@ -334,6 +334,90 @@ def check_arch():
     sys.exit(1)
 
 
+def setup_container() -> int:
+    """Strict non-interactive container initialization hook for docker/container_setup.py.
+
+    Enforces the Python >= 3.11.5 floor and non-root execution (UID/GID != 0 on
+    POSIX), runs with stdin closed / non-interactive mode, preserves write-ahead
+    mode-0600 bootstrap credential persistence when ODYSSEUS_ADMIN_PASSWORD is
+    not pre-seeded, honors pre-seeded credentials when supplied, and fails
+    closed (non-zero return) on any initialization or permission error.
+    """
+    check_python_version()
+
+    if hasattr(os, "getuid") and (os.getuid() == 0 or os.getgid() == 0):
+        print(
+            "  [error] Container setup requires a non-root UID and GID.",
+            file=sys.stderr,
+        )
+        return 1
+
+    os.environ["ODYSSEUS_SKIP_ADMIN_PROMPT"] = "1"
+
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(os.path.join(BASE_DIR, ".env"), encoding="utf-8-sig")
+    except Exception as exc:
+        print(
+            f"  [error] Failed to load environment configuration ({type(exc).__name__}).",
+            file=sys.stderr,
+        )
+        return 1
+
+    auth_path = AUTH_FILE
+    if os.path.islink(auth_path) or (os.path.exists(auth_path) and not os.path.isfile(auth_path)):
+        print(
+            f"  [error] Refusing to use non-regular or symlink auth store: {auth_path}",
+            file=sys.stderr,
+        )
+        return 1
+
+    if os.path.isfile(auth_path) and not os.access(auth_path, os.R_OK | os.W_OK):
+        print(
+            f"  [error] Existing auth store is not readable and writable by service UID/GID: {auth_path}",
+            file=sys.stderr,
+        )
+        return 1
+
+    pw_path = os.path.join(os.path.dirname(auth_path) or ".", ".initial_admin_password")
+    if os.path.islink(pw_path):
+        print(
+            f"  [error] Refusing to use symlink bootstrap credential file: {pw_path}",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        create_dirs()
+        create_env()
+        init_database()
+    except Exception as exc:
+        print(
+            f"  [error] Container initialization failed ({type(exc).__name__}).",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        admin_status = create_default_admin()
+    except Exception as exc:
+        print(
+            f"  [error] Administrator initialization failed ({type(exc).__name__}).",
+            file=sys.stderr,
+        )
+        return 1
+
+    if admin_status not in {"exists", "created"}:
+        print(
+            "  [error] Administrator initialization did not complete; "
+            "check configured username, password policy, and data directory permissions.",
+            file=sys.stderr,
+        )
+        return 1
+
+    return 0
+
+
 def main():
     check_python_version()
     print("\n=== Odysseus Setup ===\n")
