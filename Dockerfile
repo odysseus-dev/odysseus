@@ -172,6 +172,7 @@ COPY THIRD_PARTY_PROVENANCE.json ACKNOWLEDGMENTS.md ./
 RUN groupadd -g 1000 odysseus \
     && useradd -u 1000 -g 1000 -M -s /bin/sh -d /app odysseus \
     && mkdir -p services/cache \
+    && chmod 0755 /app /app/services /app/services/cache \
     && install -d -o 1000 -g 1000 data logs .ssh .local .cache .npm services/cache/search \
     && install -m 0644 .env.example .env
 ENV HOME=/app

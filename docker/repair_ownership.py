@@ -49,10 +49,10 @@ def open_dir(path, stack, parent=None):
     return fd
 
 
-def trusted_parent(fd, app_mount):
+def trusted_parent(fd, app_mount, path):
     info = os.fstat(fd)
     if mount_id(fd) != app_mount or info.st_uid != 0 or info.st_mode & 0o022:
-        raise ValueError("expected an image-owned, non-writable parent directory")
+        raise ValueError(f"{path}: expected an image-owned parent directory writable only by root")
 
 
 def plan_repairs(stack, uid, gid):
@@ -62,11 +62,11 @@ def plan_repairs(stack, uid, gid):
     if mounts.get(app_mount, (None, None))[1] != "/":
         raise ValueError("could not verify the container root mount")
     app = open_dir("app", stack, root)
-    trusted_parent(app, app_mount)
+    trusted_parent(app, app_mount, "/app")
     services = open_dir("services", stack, app)
-    trusted_parent(services, app_mount)
+    trusted_parent(services, app_mount, "/app/services")
     search_parent = open_dir("cache", stack, services)
-    trusted_parent(search_parent, app_mount)
+    trusted_parent(search_parent, app_mount, "/app/services/cache")
     cache = open_dir(".cache", stack, app)
 
     planned = []
