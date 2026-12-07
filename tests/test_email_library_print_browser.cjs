@@ -180,7 +180,7 @@ async function run() {
         fd = fs.openSync(filePath, 'r');
         if (fs.fstatSync(fd).isFile()) {
           const ext = path.extname(filePath);
-          const mime = ext === '.js' ? 'application/javascript' : ext === '.html' ? 'text/html' : ext === '.css' ? 'text/css' : 'text/plain';
+          const mime = (ext === '.js' || ext === '.mjs') ? 'application/javascript' : ext === '.html' ? 'text/html' : ext === '.css' ? 'text/css' : 'text/plain';
           const body = fs.readFileSync(fd);
           res.writeHead(200, { 'Content-Type': mime });
           res.end(body);
