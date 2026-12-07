@@ -2073,7 +2073,16 @@ def setup_shell_routes() -> APIRouter:
         }
         if pip_name not in known:
             return {"ok": False, "error": f"Unknown package: {pip_name}"}
-        cmd = [_sys.executable, "-m", "pip", "install", pip_name]
+        if pip_name in {"realesrgan", "gfpgan"}:
+            # Never run plain `pip install realesrgan` / `gfpgan` against PyPI,
+            # which resolves vulnerable upstream basicsr==1.4.2 (CVE-2024-27763).
+            # Build/install provenance-verified patched wheels and fail closed.
+            builder_script = str(
+                Path(__file__).resolve().parents[1] / "src" / "realesrgan_wheel_builder.py"
+            )
+            cmd = [_sys.executable, builder_script, "install", "--target", pip_name]
+        else:
+            cmd = [_sys.executable, "-m", "pip", "install", pip_name]
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
         )

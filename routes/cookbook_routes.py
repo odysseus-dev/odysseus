@@ -1655,6 +1655,25 @@ def setup_cookbook_routes() -> APIRouter:
         )
         is_pip_install = bool(req.cmd and "pip install" in req.cmd)
         if is_pip_install:
+            from src.realesrgan_wheel_builder import (
+                build_local_install_command,
+                detect_basicsr_family_targets,
+            )
+            basicsr_targets = detect_basicsr_family_targets(req.cmd)
+            if basicsr_targets:
+                if req.remote_host:
+                    raise HTTPException(
+                        400,
+                        "Plain remote pip install of realesrgan/gfpgan/basicsr/facexlib is blocked "
+                        "because upstream PyPI basicsr==1.4.2 contains CVE-2024-27763. "
+                        "Build and install verified patched wheels using docker/build-realesrgan-wheels.sh "
+                        "or python -m src.realesrgan_wheel_builder on the target host.",
+                    )
+                req.cmd = build_local_install_command(
+                    req.cmd,
+                    targets=basicsr_targets,
+                    python_exe=sys.executable,
+                )
             # Keep big dependency wheel builds (vLLM, …) off the home filesystem's
             # pip cache so they don't fail mid-build with "No space left" (#1219)
             # and leave the dep installed-but-unusable (#1459).
