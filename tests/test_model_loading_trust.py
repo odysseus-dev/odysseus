@@ -1048,3 +1048,15 @@ def test_standalone_mode_rejects_ignored_policy_config_and_sanitizes_logs(tmp_pa
     assert "secret-token-12345678" not in rendered
     assert "Bearer ***" in rendered
 
+
+def test_checkpoint_registry_has_no_unverified_default_digests_and_fails_closed(tmp_path):
+    """S1-IC3 / M-14: registered checkpoints must fail closed without operator-pinned digests."""
+    from src.model_trust import CHECKPOINT_REGISTRY
+
+    empty_policy = load_model_trust_policy(policy_path=_write_policy(tmp_path, {"version": 1}), env={})
+    for ckpt_id, meta in CHECKPOINT_REGISTRY.items():
+        assert "sha256" not in meta, f"{ckpt_id} must not embed unverified built-in digest"
+        with pytest.raises(ModelTrustError, match=meta["env_sha256"]):
+            resolve_verified_checkpoint(ckpt_id, policy=empty_policy, cache_dir=tmp_path)
+
+

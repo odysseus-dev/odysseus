@@ -24,6 +24,26 @@ local model repositories, model-bundled Python scripts, or `.pth` checkpoints.
    `data/model_cache/` and loaded inside a thread-safe `torch.load(...,
    weights_only=True)` guard.
 
+## Checkpoint Provenance and Fail-Closed Policy (S1 / M-14)
+
+Upstream GitHub releases for the three registered `.pth` checkpoints
+(`xinntao/Real-ESRGAN` tags `v0.1.0` and `v0.2.5.0`, and `TencentARC/GFPGAN`
+tag `v1.3.0`) do not publish authoritative GitHub release asset SHA-256 digest
+metadata (`digest: null`). Odysseus therefore does **not** embed unverified
+built-in SHA-256 constants and does **not** support zero-config unverified
+checkpoint downloads.
+
+To enable Real-ESRGAN denoise/upscale or GFPGAN face restoration, an operator
+must verify each release artifact out-of-band and pin its 64-character SHA-256
+digest via `data/model_trust_policy.json` or the matching environment variable:
+
+- `realesr-general-x4v3` (`ODYSSEUS_CHECKPOINT_SHA256_REALESR_GENERAL_X4V3`):
+  `https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth`
+- `realesrgan-x4plus` (`ODYSSEUS_CHECKPOINT_SHA256_REALESRGAN_X4PLUS`):
+  `https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth`
+- `gfpgan-v1.4` (`ODYSSEUS_CHECKPOINT_SHA256_GFPGAN_V1_4`):
+  `https://github.com/TencentARC/GFPGAN/releases/download/v1.3.0/GFPGANv1.4.pth`
+
 ## Policy File Location and Schema
 
 Place the policy file at `data/model_trust_policy.json` (or specify
