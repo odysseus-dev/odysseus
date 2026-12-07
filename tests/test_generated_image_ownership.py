@@ -12,15 +12,16 @@ from src.generated_images import (
 
 
 class DummyState:
-    def __init__(self, current_user=None, api_token=False, api_token_owner=None):
+    def __init__(self, current_user=None, api_token=False, api_token_owner=None, api_token_scopes=None):
         self.current_user = current_user
         self.api_token = api_token
         self.api_token_owner = api_token_owner
+        self.api_token_scopes = api_token_scopes
 
 
-def _make_request(current_user=None, api_token=False, api_token_owner=None):
+def _make_request(current_user=None, api_token=False, api_token_owner=None, api_token_scopes=None):
     req = MagicMock(spec=Request)
-    req.state = DummyState(current_user, api_token, api_token_owner)
+    req.state = DummyState(current_user, api_token, api_token_owner, api_token_scopes)
     return req
 
 
@@ -59,7 +60,12 @@ async def test_authorized_cookie_session_owner(sample_image):
 @pytest.mark.asyncio
 async def test_authorized_api_token_owner(sample_image):
     """API token request matching image owner receives 200."""
-    req = _make_request(current_user="api", api_token=True, api_token_owner="alice")
+    req = _make_request(
+        current_user="api",
+        api_token=True,
+        api_token_owner="alice",
+        api_token_scopes=frozenset({"chat"}),
+    )
     mock_row = MagicMock()
     mock_row.owner = "alice"
     mock_row.filename = sample_image
@@ -97,7 +103,12 @@ async def test_cross_user_denial_returns_404(sample_image):
 @pytest.mark.asyncio
 async def test_cross_user_api_token_denial_returns_404(sample_image):
     """Bob's API token attempting to access Alice's image receives 404."""
-    req = _make_request(current_user="api", api_token=True, api_token_owner="bob")
+    req = _make_request(
+        current_user="api",
+        api_token=True,
+        api_token_owner="bob",
+        api_token_scopes=frozenset({"chat"}),
+    )
     mock_row = MagicMock()
     mock_row.owner = "alice"
     mock_row.filename = sample_image

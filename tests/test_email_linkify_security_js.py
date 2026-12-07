@@ -69,6 +69,7 @@ def test_email_url_scheme_checks_strip_embedded_controls():
         let source = fs.readFileSync('{_HELPER.as_posix()}', 'utf8');
         source = source
           .replace("'../shared/domain/urlSchemes.js'", "'{(_REPO / "static/js/shared/domain/urlSchemes.js").as_uri()}'")
+          .replace("'../document/domain/documentKinds.js'", "'{(_REPO / "static/js/document/domain/documentKinds.js").as_uri()}'")
           .replace('function _isDangerousUrl', 'export function _isDangerousUrl')
           .replace('function _isDangerousSrcset', 'export function _isDangerousSrcset');
 

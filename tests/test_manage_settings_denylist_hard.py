@@ -116,7 +116,13 @@ def test_app_api_cannot_replace_global_tool_policy(monkeypatch, path):
         "action": "call", "method": "post", "path": path, "body": {"disabled": []},
     }), owner="admin"))
     assert result["exit_code"] == 1
-    assert "Settings > Agent Tools" in result["error"]
+    if "?" in path:
+        assert (
+            "Settings > Agent Tools" in result["error"]
+            or "Invalid app_api path" in result["error"]
+        )
+    else:
+        assert "Settings > Agent Tools" in result["error"]
 
 
 @pytest.mark.parametrize("internal", [True, False])

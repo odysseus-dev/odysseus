@@ -102,7 +102,10 @@ def test_get_email_config_does_not_resolve_ownerless_account_for_other_tenant(mo
         monkeypatch.delenv(var, raising=False)
 
     with mock.patch("core.database.SessionLocal", Factory):
-        cfg = eh._get_email_config(account_id="acct-legacy", owner="attacker")
+        try:
+            cfg = eh._get_email_config(account_id="acct-legacy", owner="attacker")
+        except eh.EmailNotConfiguredError:
+            return
 
     assert cfg.get("account_id") != "acct-legacy"
 

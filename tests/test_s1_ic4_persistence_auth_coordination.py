@@ -57,12 +57,14 @@ def _make_isolated_db(tmp_path: Path, *, enforce_foreign_keys: bool = True):
 
 
 def _make_auth_client(tmp_path: Path, mgr: AuthManager, session_manager, upload_handler=None):
+    from routes import auth_routes as auth_routes_mod
+
     app = FastAPI()
     app.state.auth_manager = mgr
     app.state.session_manager = session_manager
     app.state.upload_handler = upload_handler
     app.state.invalidate_token_cache = lambda: None
-    app.include_router(setup_auth_routes(mgr))
+    app.include_router(auth_routes_mod.setup_auth_routes(mgr))
     client = TestClient(app)
     token = mgr.create_session_trusted("admin")
     assert token is not None
