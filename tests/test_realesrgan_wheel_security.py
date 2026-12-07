@@ -5,7 +5,9 @@ import os
 import pathlib
 import sys
 import tarfile
+import time
 import types
+import urllib.error
 import urllib.request
 from collections import OrderedDict
 from unittest.mock import patch
@@ -37,7 +39,7 @@ EXPECTED_SDIST_SHA256 = {
     name: spec[2] for name, spec in EXPECTED_SDIST_SPECS.items()
 }
 EXPECTED_PATCHED_DIST_UTIL_SHA256 = (
-    "78441c95da015d9af4a8242123777786ee0e49cb207508eb4170e4f3ee9f8820"
+    "a0e88e30fd654cf7e8ad776b06d6742cd0cad6a5895325884a584ef8ffb20b39"
 )
 EXPECTED_PATCHED_OPTIONS_SHA256 = (
     "3a278ea7dd747b96b0176f4ba4f89907dc65a42fa3e3fbf6a87843325928d71e"
@@ -144,12 +146,25 @@ ORIG_SETUP = """def get_version():
 """
 
 
-def _is_ci_environment() -> bool:
-    for var in ("CI", "GITHUB_ACTIONS", "ODYSSEUS_STRICT_SECURITY_TESTS"):
-        val = os.environ.get(var, "").strip().lower()
-        if val in ("1", "true", "yes", "on"):
-            return True
-    return False
+METADATA_TIMEOUT_SECONDS = 15
+SDIST_TIMEOUT_SECONDS = 30
+NETWORK_MAX_ATTEMPTS = 3
+NETWORK_BACKOFF_BASE_SECONDS = 0.5
+NETWORK_BACKOFF_CAP_SECONDS = 2.0
+
+
+def _env_flag(var: str) -> bool:
+    return os.environ.get(var, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _is_offline_mode() -> bool:
+    return _env_flag("ODYSSEUS_OFFLINE_TESTS")
+
+
+def _is_network_qualification_enabled() -> bool:
+    if _is_offline_mode():
+        return False
+    return _env_flag("ODYSSEUS_REALESRGAN_ALLOW_NETWORK")
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -170,13 +185,6 @@ def _candidate_archive_dirs() -> list[pathlib.Path]:
     if explicit_dir:
         dirs.append(pathlib.Path(explicit_dir).expanduser())
 
-    # Portable relative sibling path to the local remediation lab audit directory
-    dirs.append(
-        ODYSSEUS_ROOT.parent
-        / "odysseus-dependency-remediation-lab"
-        / "source-audit"
-    )
-
     cache_override = os.environ.get("ODYSSEUS_REALESRGAN_CACHE_DIR", "").strip()
     if cache_override:
         dirs.append(pathlib.Path(cache_override).expanduser())
@@ -187,6 +195,41 @@ def _candidate_archive_dirs() -> list[pathlib.Path]:
     return dirs
 
 
+def _urlopen_bytes(
+    url: str,
+    *,
+    timeout: float,
+    max_attempts: int = NETWORK_MAX_ATTEMPTS,
+    backoff_base: float = NETWORK_BACKOFF_BASE_SECONDS,
+) -> bytes:
+    if not url.startswith("https://"):
+        raise ValueError(f"Refusing non-HTTPS archive URL: {url!r}")
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be >= 1")
+
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code < 500 and exc.code not in (408, 429):
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+        if attempt < max_attempts:
+            delay = min(
+                backoff_base * (2 ** (attempt - 1)),
+                NETWORK_BACKOFF_CAP_SECONDS,
+            )
+            if delay > 0:
+                time.sleep(delay)
+
+    assert last_exc is not None
+    raise last_exc
+
+
 def _download_verified_sdist(
     archive_name: str, dest_dir: pathlib.Path
 ) -> pathlib.Path:
@@ -195,8 +238,10 @@ def _download_verified_sdist(
     dest_path = dest_dir / archive_name
 
     metadata_url = f"https://pypi.org/pypi/{pkg_name}/{version}/json"
-    with urllib.request.urlopen(metadata_url, timeout=30) as resp:
-        metadata = json.loads(resp.read().decode("utf-8"))
+    metadata_bytes = _urlopen_bytes(
+        metadata_url, timeout=METADATA_TIMEOUT_SECONDS
+    )
+    metadata = json.loads(metadata_bytes.decode("utf-8"))
 
     sdist_url = None
     for item in metadata.get("urls", []):
@@ -217,8 +262,8 @@ def _download_verified_sdist(
 
     tmp_path = dest_dir / f".{archive_name}.tmp.{os.getpid()}"
     try:
-        with urllib.request.urlopen(sdist_url, timeout=60) as resp:
-            tmp_path.write_bytes(resp.read())
+        sdist_bytes = _urlopen_bytes(sdist_url, timeout=SDIST_TIMEOUT_SECONDS)
+        tmp_path.write_bytes(sdist_bytes)
         actual_digest = _sha256_file(tmp_path)
         if actual_digest != expected_digest:
             raise AssertionError(
@@ -235,17 +280,14 @@ def _download_verified_sdist(
 
 def _resolve_sdist_archives(
     fallback_cache_dir: pathlib.Path,
-) -> tuple[dict[str, pathlib.Path], pathlib.Path | None]:
+) -> dict[str, pathlib.Path]:
     explicit_dir_env = os.environ.get(
         "ODYSSEUS_REALESRGAN_SDIST_DIR", ""
     ).strip()
     candidate_dirs = _candidate_archive_dirs()
     resolved: dict[str, pathlib.Path] = {}
-    audit_dir: pathlib.Path | None = None
 
     for candidate in candidate_dirs:
-        if (candidate / "patched").is_dir():
-            audit_dir = candidate
         for archive_name in EXPECTED_SDIST_SPECS:
             if archive_name not in resolved:
                 candidate_file = candidate / archive_name
@@ -261,12 +303,25 @@ def _resolve_sdist_archives(
 
     missing = [name for name in EXPECTED_SDIST_SPECS if name not in resolved]
     if missing:
-        offline_only = os.environ.get(
-            "ODYSSEUS_OFFLINE_TESTS", ""
-        ).strip().lower() in ("1", "true", "yes")
-        if offline_only and not _is_ci_environment():
+        if _is_offline_mode():
             pytest.skip(
-                f"Offline mode enabled and sdist archives not cached: {missing}"
+                f"Offline mode enabled (ODYSSEUS_OFFLINE_TESTS) and sdist "
+                f"archives not cached: {missing}"
+            )
+
+        if not _is_network_qualification_enabled():
+            if _env_flag("ODYSSEUS_STRICT_SECURITY_TESTS"):
+                pytest.fail(
+                    f"ODYSSEUS_STRICT_SECURITY_TESTS requires cached archives "
+                    f"(ODYSSEUS_REALESRGAN_SDIST_DIR) or explicit network "
+                    f"qualification (ODYSSEUS_REALESRGAN_ALLOW_NETWORK=1); "
+                    f"missing: {missing}"
+                )
+            pytest.skip(
+                f"Upstream sdist archives not cached locally ({missing}); "
+                f"set ODYSSEUS_REALESRGAN_SDIST_DIR or "
+                f"ODYSSEUS_REALESRGAN_ALLOW_NETWORK=1 to run archive-backed "
+                f"qualification."
             )
 
         download_dir = candidate_dirs[-1] if candidate_dirs else fallback_cache_dir
@@ -276,14 +331,9 @@ def _resolve_sdist_archives(
                     archive_name, download_dir
                 )
             except Exception as exc:
-                if _is_ci_environment():
-                    pytest.fail(
-                        f"Security-critical archive {archive_name} could not be "
-                        f"resolved or fetched in CI: {exc}"
-                    )
-                pytest.skip(
-                    f"Upstream sdist archive {archive_name} unavailable locally "
-                    f"and fetch failed ({exc}); set CI=1 to enforce failure."
+                pytest.fail(
+                    f"Explicit network qualification failed for {archive_name}: "
+                    f"{exc}"
                 )
 
     for archive_name, archive_path in resolved.items():
@@ -294,7 +344,7 @@ def _resolve_sdist_archives(
             f"{actual_digest} != {expected_digest}"
         )
 
-    return resolved, audit_dir
+    return resolved
 
 
 def _extract_inline_patch_python(script_path: pathlib.Path) -> str:
@@ -391,7 +441,7 @@ def synthetic_patched_modules(tmp_path_factory):
 @pytest.fixture(scope="module")
 def real_archive_patched_environment(tmp_path_factory):
     fallback_cache = tmp_path_factory.mktemp("sdist_cache")
-    archives, audit_dir = _resolve_sdist_archives(fallback_cache)
+    archives = _resolve_sdist_archives(fallback_cache)
 
     work = tmp_path_factory.mktemp("real_sdist_patch")
     for archive_name in EXPECTED_SDIST_SPECS:
@@ -409,7 +459,6 @@ def real_archive_patched_environment(tmp_path_factory):
     return {
         "work": work,
         "archives": archives,
-        "audit_dir": audit_dir,
         "dist_util_path": dist_util_path,
         "options_path": options_path,
         "dist_mod": dist_mod,
@@ -418,10 +467,92 @@ def real_archive_patched_environment(tmp_path_factory):
 
 
 def test_build_script_pins_all_sdist_sha256_digests():
-    text = BUILD_SCRIPT.read_text(encoding="utf-8").lower()
+    raw_text = BUILD_SCRIPT.read_text(encoding="utf-8")
     for expected_digest in EXPECTED_SDIST_SHA256.values():
-        assert expected_digest in text
-    assert "sha256sum -c -" in text
+        assert expected_digest == expected_digest.lower()
+        assert expected_digest in raw_text
+    assert "sha256sum -c -" in raw_text
+    assert "${expected_sha256,,}" not in raw_text
+
+
+def test_archive_resolution_is_offline_safe_by_default(monkeypatch, tmp_path):
+    empty_cache = tmp_path / "empty_cache"
+    monkeypatch.delenv("ODYSSEUS_REALESRGAN_SDIST_DIR", raising=False)
+    monkeypatch.delenv("ODYSSEUS_REALESRGAN_ALLOW_NETWORK", raising=False)
+    monkeypatch.delenv("ODYSSEUS_STRICT_SECURITY_TESTS", raising=False)
+    monkeypatch.delenv("ODYSSEUS_OFFLINE_TESTS", raising=False)
+    monkeypatch.setenv("ODYSSEUS_REALESRGAN_CACHE_DIR", str(empty_cache))
+    monkeypatch.setenv("CI", "true")
+
+    candidate_strs = [str(p) for p in _candidate_archive_dirs()]
+    assert all("odysseus-dependency-remediation-lab" not in s for s in candidate_strs)
+
+    with patch.object(urllib.request, "urlopen") as mock_open:
+        with pytest.raises(pytest.skip.Exception):
+            _resolve_sdist_archives(tmp_path / "fallback")
+    mock_open.assert_not_called()
+
+    # Maintained offline configuration overrides explicit network enablement.
+    monkeypatch.setenv("ODYSSEUS_OFFLINE_TESTS", "1")
+    monkeypatch.setenv("ODYSSEUS_REALESRGAN_ALLOW_NETWORK", "1")
+    with patch.object(urllib.request, "urlopen") as mock_open:
+        with pytest.raises(pytest.skip.Exception):
+            _resolve_sdist_archives(tmp_path / "fallback")
+    mock_open.assert_not_called()
+
+
+def test_urlopen_bytes_bounded_retries_and_https_only(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+
+    with pytest.raises(ValueError, match="non-HTTPS"):
+        _urlopen_bytes("http://pypi.org/pypi/basicsr/1.4.2/json", timeout=5)
+
+    class _FakeResp:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self) -> bytes:
+            return self._payload
+
+    calls = {"count": 0}
+
+    def _flaky_open(url, timeout=None):
+        calls["count"] += 1
+        assert timeout == 7
+        if calls["count"] < 3:
+            raise urllib.error.URLError("transient")
+        return _FakeResp(b"ok")
+
+    with patch.object(urllib.request, "urlopen", side_effect=_flaky_open):
+        assert _urlopen_bytes(
+            "https://pypi.org/pypi/basicsr/1.4.2/json",
+            timeout=7,
+            max_attempts=3,
+            backoff_base=0.1,
+        ) == b"ok"
+    assert calls["count"] == 3
+
+    fail_calls = {"count": 0}
+
+    def _always_fail(url, timeout=None):
+        fail_calls["count"] += 1
+        raise TimeoutError("timed out")
+
+    with patch.object(urllib.request, "urlopen", side_effect=_always_fail):
+        with pytest.raises(TimeoutError):
+            _urlopen_bytes(
+                "https://pypi.org/pypi/basicsr/1.4.2/json",
+                timeout=5,
+                max_attempts=2,
+                backoff_base=0.1,
+            )
+    assert fail_calls["count"] == 2
 
 
 def test_upstream_source_archives_match_pinned_sha256(
@@ -479,6 +610,32 @@ def test_synthetic_slurm_rejects_non_rfc1123_hostname(
             dist_mod._init_dist_slurm("gloo")
 
 
+def test_synthetic_slurm_enforces_timeout_and_wraps_timeout_expired(
+    synthetic_patched_modules,
+):
+    dist_mod, _ = synthetic_patched_modules
+    completed = dist_mod.subprocess.CompletedProcess(
+        args=[], returncode=0, stdout="node01\n", stderr=""
+    )
+    env = {"SLURM_PROCID": "0", "SLURM_NTASKS": "2", "SLURM_NODELIST": "node01"}
+    with (
+        patch.dict(os.environ, env, clear=False),
+        patch.object(dist_mod.subprocess, "run", return_value=completed) as run,
+    ):
+        dist_mod._init_dist_slurm("gloo")
+    assert run.call_args.kwargs.get("timeout") == 10
+
+    timeout_err = dist_mod.subprocess.TimeoutExpired(
+        cmd=["scontrol", "show", "hostname", "node01"], timeout=10
+    )
+    with (
+        patch.dict(os.environ, env, clear=False),
+        patch.object(dist_mod.subprocess, "run", side_effect=timeout_err),
+    ):
+        with pytest.raises(RuntimeError, match="Unable to resolve SLURM_NODELIST"):
+            dist_mod._init_dist_slurm("gloo")
+
+
 def test_synthetic_options_blocks_unsafe_yaml_eval_and_exec(
     synthetic_patched_modules, tmp_path
 ):
@@ -528,19 +685,6 @@ def test_real_archive_patched_files_match_verified_sha256_hashes(
 
     assert _sha256_bytes(dist_bytes) == EXPECTED_PATCHED_DIST_UTIL_SHA256
     assert _sha256_bytes(opt_bytes) == EXPECTED_PATCHED_OPTIONS_SHA256
-
-    audit_dir = real_archive_patched_environment["audit_dir"]
-    if audit_dir is not None:
-        ref_dist_path = audit_dir / "patched" / "dist_util.py"
-        ref_opt_path = audit_dir / "patched" / "options.py"
-        if ref_dist_path.is_file():
-            assert dist_bytes == ref_dist_path.read_bytes().replace(
-                b"\r\n", b"\n"
-            )
-        if ref_opt_path.is_file():
-            assert opt_bytes == ref_opt_path.read_bytes().replace(
-                b"\r\n", b"\n"
-            )
 
 
 def test_real_basicsr_slurm_hardening_end_to_end(

@@ -24,7 +24,7 @@ cd "$work"
 # Pinned to the versions Real-ESRGAN 0.3.0 resolves to, with verified PyPI sdist SHA-256 digests.
 SPECS=(
   "basicsr==1.4.2==b89b595a87ef964cda9913b4d99380ddb6554c965577c0c10cb7b78e31301e87"
-  "gfpgan==1.3.8==21618b06ce8ea6230448cb526b012004f23a9ab956b55C833F69B9FC8A60C4F9"
+  "gfpgan==1.3.8==21618b06ce8ea6230448cb526b012004f23a9ab956b55c833f69b9fc8a60c4f9"
   "facexlib==0.3.0==7ae784a520eb52e05583e8bf9f68f77f45083239ac754d646d635017b49e7763"
 )
 
@@ -33,7 +33,7 @@ for entry in "${SPECS[@]}"; do
   rest="${entry#*==}"
   ver="${rest%%==*}"
   expected_sha256="${rest##*==}"
-  expected_sha256="${expected_sha256,,}"
+  expected_sha256="$(printf '%s' "$expected_sha256" | tr '[:upper:]' '[:lower:]')"
 
   # pip download builds metadata (and trips the same bug), so fetch the raw
   # sdist URL from the PyPI JSON API instead. Use curl with retries to
@@ -109,8 +109,8 @@ new_slurm = "\n".join([
     "    if not node_list or len(node_list) > 4096 or node_list.startswith('-') or any(ord(c) < 32 or ord(c) == 127 or c.isspace() for c in node_list):",
     "        raise ValueError('Invalid SLURM_NODELIST')",
     "    try:",
-    "        result = subprocess.run(['scontrol', 'show', 'hostname', node_list], check=True, capture_output=True, text=True)",
-    "    except (OSError, subprocess.CalledProcessError) as exc:",
+    "        result = subprocess.run(['scontrol', 'show', 'hostname', node_list], check=True, capture_output=True, text=True, timeout=10)",
+    "    except (OSError, subprocess.SubprocessError) as exc:",
     "        raise RuntimeError('Unable to resolve SLURM_NODELIST using scontrol') from exc",
     "    hosts = result.stdout.splitlines()",
     "    if not hosts:",
