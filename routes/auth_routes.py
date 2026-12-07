@@ -16,9 +16,9 @@ from pathlib import Path
 from core.atomic_io import atomic_write_json, atomic_write_text
 from core.auth import AuthManager, RESERVED_USERNAMES, SetAdminResult, TOKEN_TTL, username_error
 from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, SKILLS_DIR
-from src.auth_helpers import _auth_disabled
+from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter
-from src.settings_scrub import scrub_settings
+from src.settings_scrub import project_user_settings, scrub_settings
 from src import tool_capabilities
 from src.settings import (
     load_settings as _load_settings,
@@ -923,10 +923,24 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
     @router.get("/settings")
     async def get_settings(request: Request):
-        """Returns app settings. Admins get the full set; non-admins get
-        a scrubbed copy with secret keys blanked. The frontend uses this
-        for keybinds + TTS prefs, so it stays callable without admin."""
+        """Return app settings according to explicit caller authorization.
+
+        - AUTH_ENABLED=false or admin browser session: full settings.
+        - Delegated API token: rejected with HTTP 403.
+        - Unauthenticated caller (auth enabled): rejected with HTTP 401.
+        - Authenticated non-admin user: explicit allowlisted client schema only.
+        """
+        if is_delegated_credential(request):
+            raise HTTPException(403, "Settings require an interactive session")
         user = _get_current_user(request)
+        if not user and not _auth_disabled():
+            if not getattr(auth_manager, "is_configured", False):
+                client = getattr(request, "client", None)
+                host = (client.host if client else "") or ""
+                if host not in ("127.0.0.1", "::1", "localhost"):
+                    raise HTTPException(401, "Not authenticated")
+            else:
+                raise HTTPException(401, "Not authenticated")
         settings = without_retired_settings(_load_settings())
         if _auth_disabled() or (user and auth_manager.is_admin(user)):
             # Deployment-level truth for the Tool approval row: a falsy
@@ -935,7 +949,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # admins instead of letting the row mislead them the other way.
             settings["tool_approval_gate_env_disabled"] = not tool_capabilities.TOOL_APPROVAL_GATE_ENABLED
             return settings
-        return scrub_settings(settings)
+        return project_user_settings(settings)
 
     @router.post("/settings")
     async def set_settings(request: Request):

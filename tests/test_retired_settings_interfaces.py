@@ -67,10 +67,11 @@ async def test_generic_settings_hide_and_preserve_retired_fallbacks(monkeypatch)
     get_settings = _route(router, "/api/auth/settings", "GET")
     set_settings = _route(router, "/api/auth/settings", "POST")
 
-    anonymous = await get_settings(_Request())
+    with pytest.raises(HTTPException) as anon_exc:
+        await get_settings(_Request())
+    assert anon_exc.value.status_code == 401
     admin = await get_settings(_Request(admin=True))
 
-    assert "default_model_fallbacks" not in anonymous
     assert "default_model_fallbacks" not in admin
     assert store["default_model_fallbacks"] == LEGACY_VALUE
 
@@ -174,6 +175,7 @@ async def test_settings_expose_gate_env_kill_switch_to_admins_only(monkeypatch):
     # The stored setting itself is untouched by the env kill-switch.
     assert response["tool_approval_mode"] == "ask"
 
-    # Unauthenticated/scrubbed callers must not learn the deployment gate state.
-    response = await get_settings(_Request())
-    assert "tool_approval_gate_env_disabled" not in response
+    # Unauthenticated callers are rejected with 401 and never learn deployment gate state.
+    with pytest.raises(HTTPException) as anon_exc:
+        await get_settings(_Request())
+    assert anon_exc.value.status_code == 401

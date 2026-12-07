@@ -68,3 +68,38 @@ def scrub_settings(settings: dict) -> dict:
     if not isinstance(settings, dict):
         return {}
     return {k: _scrub_value(k, v) for k, v in (settings or {}).items()}
+
+
+# Explicit client-safe settings schema exposed to authenticated non-admin users.
+# Any operational, infrastructure, personal-style, webhook, path-root, or
+# secret-bearing key NOT in this allowlist is omitted by default.
+USER_SETTINGS_ALLOWLIST = frozenset({
+    "agent_email_confirm",
+    "auto_compact_threshold_percent",
+    "image_gen_enabled",
+    "image_quality",
+    "keybinds",
+    "search_result_count",
+    "search_safesearch",
+    "stt_enabled",
+    "stt_language",
+    "stt_model",
+    "stt_provider",
+    "tts_enabled",
+    "tts_model",
+    "tts_provider",
+    "tts_speed",
+    "tts_voice",
+    "vision_enabled",
+})
+
+
+def project_user_settings(settings: dict) -> dict:
+    """Return ONLY the explicit allowlisted settings safe for authenticated non-admin users."""
+    if not isinstance(settings, dict):
+        return {}
+    projected = {
+        k: v for k, v in settings.items()
+        if k in USER_SETTINGS_ALLOWLIST
+    }
+    return scrub_settings(projected)
