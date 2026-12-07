@@ -107,6 +107,7 @@ class SessionManager:
         try:
             db_sessions = db.query(DbSession).filter(
                 DbSession.archived == False,
+                DbSession.is_incognito == False,
                 DbSession.messages.any(),
             ).order_by(DbSession.last_accessed.desc()).limit(100).all()
 
@@ -170,6 +171,7 @@ class SessionManager:
             history=[],
             owner=getattr(db_session, "owner", None),
             is_important=getattr(db_session, "is_important", False) or False,
+            is_incognito=bool(getattr(db_session, "is_incognito", False)),
             memory_extraction_enabled=getattr(db_session, "memory_extraction_enabled", True) is not False,
             memory_injection_enabled=getattr(db_session, "memory_injection_enabled", True) is not False,
             skill_injection_enabled=getattr(db_session, "skill_injection_enabled", True) is not False,
@@ -236,6 +238,7 @@ class SessionManager:
             history=history,
             owner=getattr(db_session, 'owner', None),
             is_important=getattr(db_session, 'is_important', False) or False,
+            is_incognito=bool(getattr(db_session, 'is_incognito', False)),
             memory_extraction_enabled=getattr(db_session, 'memory_extraction_enabled', True) is not False,
             memory_injection_enabled=getattr(db_session, 'memory_injection_enabled', True) is not False,
             skill_injection_enabled=getattr(db_session, 'skill_injection_enabled', True) is not False,
@@ -522,6 +525,7 @@ class SessionManager:
             session.archived = db_session.archived
             session.owner = getattr(db_session, "owner", None)
             session.is_important = getattr(db_session, "is_important", False) or False
+            session.is_incognito = bool(getattr(db_session, "is_incognito", False))
             session.cwd = getattr(db_session, "cwd", None) or None
             session.thinking_mode = getattr(db_session, "thinking_mode", "") or "off"
             session.temperature_override = getattr(db_session, "temperature_override", None)
@@ -597,12 +601,14 @@ class SessionManager:
         cwd: str = None,
         headers: Optional[Dict[str, str]] = None,
         endpoint_id: Optional[str] = None,
+        is_incognito: bool = False,
     ) -> Session:
         """Create a new session and save to database."""
         from src.chatgpt_subscription import is_chatgpt_subscription_base
         session_headers = {} if is_chatgpt_subscription_base(endpoint_url) else dict(headers or {})
         endpoint_id = (endpoint_id or "").strip() or None
         thinking_mode = _seeded_thinking_mode(endpoint_url, model)
+        incognito_flag = bool(is_incognito)
         db = SessionLocal()
         try:
             db_session = DbSession(
@@ -611,6 +617,7 @@ class SessionManager:
                 endpoint_url=endpoint_url,
                 model=model,
                 rag=rag,
+                is_incognito=incognito_flag,
                 headers=session_headers,
                 owner=owner,
                 cwd=cwd or None,
@@ -628,6 +635,7 @@ class SessionManager:
                 endpoint_url=endpoint_url,
                 model=model,
                 rag=rag,
+                is_incognito=incognito_flag,
                 headers=session_headers,
                 owner=owner,
                 cwd=cwd or None,

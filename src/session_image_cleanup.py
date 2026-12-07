@@ -77,27 +77,75 @@ def session_image_refs(db, session_id: str) -> tuple[set[str], set[str]]:
     return image_ids, filenames
 
 
-def session_gallery_images(db, session_id: str):
-    """Gallery images belonging to this chat, including legacy tool records."""
+_UNSET_OWNER = object()
+
+
+def session_gallery_images(db, session_id: str, *, expected_owner=_UNSET_OWNER):
+    """Gallery images belonging to this chat, strictly confined to its owner."""
     _, GalleryImage, _ = _database_models()
+    from core.database import Session
+    from sqlalchemy import or_
+
+    if expected_owner is _UNSET_OWNER:
+        owner_row = db.query(Session.owner).filter(Session.id == session_id).first()
+        if owner_row is None:
+            # Fail closed if the session row is gone and caller gave no explicit owner.
+            return db.query(GalleryImage).filter(GalleryImage.id == None)
+        owner_val = owner_row[0]
+    else:
+        owner_val = expected_owner
+
     image_ids, filenames = session_image_refs(db, session_id)
     query = db.query(GalleryImage).filter(GalleryImage.session_id == session_id)
     if image_ids or filenames:
-        from sqlalchemy import or_
-
         clauses = [GalleryImage.session_id == session_id]
         if image_ids:
             clauses.append(GalleryImage.id.in_(list(image_ids)))
         if filenames:
             clauses.append(GalleryImage.filename.in_(list(filenames)))
         query = db.query(GalleryImage).filter(or_(*clauses))
-    from core.database import Session
-    owner_row = db.query(Session.owner).filter(Session.id == session_id).first()
-    if owner_row is not None:
-        query = query.filter(GalleryImage.owner == owner_row[0])
+
+    if owner_val is None:
+        query = query.filter(GalleryImage.owner.is_(None))
+    else:
+        query = query.filter(GalleryImage.owner == owner_val)
     # A reference to an image belonging to another chat is not ownership.
-    from sqlalchemy import or_
     return query.filter(or_(GalleryImage.session_id == session_id, GalleryImage.session_id.is_(None)))
+
+
+def collect_session_image_files_for_cleanup(
+    db,
+    session_id: str,
+    *,
+    expected_owner=_UNSET_OWNER,
+) -> list[Path]:
+    """Soft-delete owner-scoped Gallery rows in the open tx and return confined paths to unlink post-commit."""
+    images = session_gallery_images(db, session_id, expected_owner=expected_owner).all()
+    paths: list[Path] = []
+    for img in images:
+        img.is_active = False
+        if img.filename:
+            path = _generated_image_path_for_cleanup(img.filename)
+            if path is not None:
+                paths.append(path)
+    return paths
+
+
+def unlink_confined_image_files(paths: list[Path]) -> int:
+    """Best-effort post-commit unlink of confined generated image files (idempotent)."""
+    removed = 0
+    for path in paths:
+        try:
+            if path.is_symlink():
+                continue
+            if path.exists():
+                path.unlink()
+                removed += 1
+        except FileNotFoundError:
+            continue
+        except Exception as exc:
+            logger.warning("Could not remove generated image %s: %s", path.name, type(exc).__name__)
+    return removed
 
 
 def preserve_session_images(session_id: str, db) -> None:

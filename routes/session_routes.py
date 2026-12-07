@@ -340,11 +340,14 @@ _HIDDEN_SYSTEM_SESSION_NAMES = {
 
 
 def _is_hidden_session_name(name: str | None) -> bool:
-    """Return whether a session should be omitted from the sidebar list."""
+    """Return whether a system session should be omitted from the sidebar list.
+
+    Incognito visibility is controlled by explicit persisted `is_incognito`
+    metadata, never by ordinary display names like Nobody or Incognito.
+    """
     clean = (name or "").strip()
     return (
-        clean in ("Nobody", "Incognito")
-        or clean in _HIDDEN_SYSTEM_SESSION_NAMES
+        clean in _HIDDEN_SYSTEM_SESSION_NAMES
         or clean.startswith("SFT trace batch ")
     )
 
@@ -388,41 +391,20 @@ def setup_session_routes(
     def list_sessions(request: Request):
         user = effective_user(request)
         active_incognito_id = str(request.query_params.get("active_incognito_id") or "").strip()
-        # Lazy purge: incognito sessions are ephemeral by design — wipe leftovers
-        # from the DB and session_manager so they vanish on the next page refresh.
-        # BUT: skip sessions that were created within the last 10 minutes.
-        # Without that guard, the purge nukes the active "Nobody" session on the
-        # very first /api/sessions call after creation, killing the in-flight
-        # chat. The frontend's own _cleanupIncognitoSessions handler knows which
-        # session is current and won't delete the live one — this server-side
-        # purge exists only to catch ghosts the frontend missed (tab close,
-        # crash). Only clean up rows old enough to be definitely orphaned.
+        # Lazy purge: clean up orphaned explicitly-marked incognito sessions for
+        # THIS owner only, protecting active streams, active runs, active_incognito_id,
+        # and recent sessions inside a single transaction.
         try:
-            from datetime import timedelta as _td
-            _cutoff = utcnow_naive() - _td(minutes=10)
-            _purge_db = SessionLocal()
-            try:
-                from core.database import ChatMessage as _DbMsg
-                _ghosts = _purge_db.query(DbSession).filter(
-                    DbSession.name.in_(("Nobody", "Incognito")),
-                    DbSession.created_at < _cutoff,
-                ).all()
-                for _g in _ghosts:
-                    if active_incognito_id and _g.id == active_incognito_id:
-                        continue
-                    _purge_db.query(_DbMsg).filter(_DbMsg.session_id == _g.id).delete()
-                    _purge_db.delete(_g)
-                    if hasattr(session_manager, "delete_session"):
-                        try:
-                            session_manager.delete_session(_g.id)
-                        except Exception:
-                            pass
-                if _ghosts:
-                    _purge_db.commit()
-            finally:
-                _purge_db.close()
-        except Exception:
-            pass
+            from src.incognito_cleanup import purge_incognito_sessions
+            purge_incognito_sessions(
+                owner=user,
+                single_user_mode=(not user and _auth_disabled()),
+                startup_mode=False,
+                active_incognito_id=active_incognito_id,
+                session_manager=session_manager,
+            )
+        except Exception as exc:
+            logger.debug("Lazy incognito purge skipped (%s)", type(exc).__name__)
         user_sessions = session_manager.get_sessions_for_user(user)
         # The sidebar must be backed by persisted DB rows. SessionManager only
         # hydrates a bounded recent cache at startup, so older-but-valid
@@ -432,7 +414,10 @@ def setup_session_routes(
         try:
             q = (
                 db.query(DbSession)
-                .filter(DbSession.archived == False)
+                .filter(
+                    DbSession.archived == False,
+                    DbSession.is_incognito == False,
+                )
                 .order_by(DbSession.is_important.desc(), DbSession.updated_at.desc())
             )
             q = owner_filter(q, DbSession, user)
@@ -498,6 +483,7 @@ def setup_session_routes(
                     "endpoint_name": selected_endpoint.name if selected_endpoint else None,
                     "rag": s.rag,
                     "archived": s.archived,
+                    "is_incognito": bool(getattr(s, "is_incognito", False)),
                     "folder": s.folder,
                     "cwd": s.cwd,
                     "total_tokens": (s.total_input_tokens or 0) + (s.total_output_tokens or 0),
@@ -532,8 +518,13 @@ def setup_session_routes(
         cwd: str = Form(None),
         note_id: str = Form(""),
         note_focus_task: str = Form(""),
+        incognito: str = Form(None),
     ):
         skip_val = str(skip_validation).lower() == "true"
+        is_incognito = (
+            incognito is True
+            or (isinstance(incognito, str) and incognito.strip().lower() in ("1", "true", "yes"))
+        )
         user = effective_user(request)
         # A chat started from a note: its agent may change that note only
         # (core.note_agent_scope). Runs are the owner's, so only the owner's
@@ -657,6 +648,7 @@ def setup_session_routes(
             owner=user,
             cwd=cwd or None,
             endpoint_id=endpoint_id.strip() if endpoint_id else None,
+            is_incognito=is_incognito,
         )
         if scope_note_id:
             from core.note_agent_scope import set_session_note_scope
@@ -700,6 +692,7 @@ def setup_session_routes(
             rag=str(rag).lower() == "true" if rag else False,
             archived=False,
             cwd=session.cwd,
+            is_incognito=is_incognito,
         )    
     @router.patch("/session/{sid}")
     def rename_session(
@@ -1375,53 +1368,91 @@ def setup_session_routes(
 
         # Saved conversations are never disposable based on their title or prompt.
         from core.database import ChatMessage as DbMsg
-        db = SessionLocal()
+        from src.incognito_cleanup import (
+            _CLEANUP_LOCK,
+            delete_session_rows_in_tx,
+            finalize_deleted_sessions,
+            is_session_live,
+        )
         deleted_empty = 0
         deleted_throwaway = 0
-        try:
-            rows_q = db.query(DbSession).filter(DbSession.archived == False)
-            if user:
-                rows_q = rows_q.filter(DbSession.owner == user)
-            elif not single_user_mode:
-                rows_q = rows_q.filter(DbSession.owner == user)
-            rows = rows_q.limit(2000).all()
-            folder_map = {r.id: r.folder for r in rows}
-            # Precompute per-session message counts in one aggregate query
-            # instead of 1–3 queries PER session — with many chats the per-row
-            # loop was doing thousands of round-trips and blowing the timeout.
-            from sqlalchemy import func as _sa_func
-            _counts = dict(db.query(DbMsg.session_id, _sa_func.count(DbMsg.id)).group_by(DbMsg.session_id).all())
-            cleanup_now = utcnow_naive()
-            for row in rows:
-                # Never delete important sessions
-                if getattr(row, 'is_important', False):
-                    continue
-                # Always delete incognito sessions during cleanup
-                if (row.name or "").strip() == "Incognito":
-                    should_delete = True
-                    deleted_throwaway += 1
-                    if hasattr(session_manager, 'delete_session'):
-                        session_manager.delete_session(row.id)
-                    else:
-                        db.delete(row)
-                    continue
-                if is_session_recently_active(row, now=cleanup_now):
-                    continue
-                msg_count = _counts.get(row.id, 0)
-                should_delete = False
-                if msg_count == 0:
-                    should_delete = True
-                    deleted_empty += 1
-                if should_delete:
-                    if hasattr(session_manager, 'delete_session'):
-                        session_manager.delete_session(row.id)
-                    else:
-                        db.delete(row)
-            if deleted_empty or deleted_throwaway:
-                db.commit()
-                logger.info(f"Auto-sort: deleted {deleted_empty} empty + {deleted_throwaway} throwaway sessions")
-        finally:
-            db.close()
+        deleted_pairs = []
+        files_to_unlink = []
+        folder_map = {}
+        with _CLEANUP_LOCK:
+            db = SessionLocal()
+            try:
+                rows_q = db.query(DbSession).filter(DbSession.archived == False)
+                if user:
+                    rows_q = rows_q.filter(DbSession.owner == user)
+                elif not single_user_mode:
+                    rows_q = rows_q.filter(DbSession.id == None)
+                rows = rows_q.limit(2000).all()
+                folder_map = {r.id: r.folder for r in rows}
+                from sqlalchemy import func as _sa_func
+                _counts = dict(
+                    db.query(DbMsg.session_id, _sa_func.count(DbMsg.id))
+                    .group_by(DbMsg.session_id)
+                    .all()
+                )
+                cleanup_now = utcnow_naive()
+                eligible_incognito = []
+                eligible_empty = []
+                for row in rows:
+                    if getattr(row, 'is_important', False):
+                        continue
+                    if is_session_live(row.id):
+                        continue
+                    if is_session_recently_active(row, now=cleanup_now):
+                        continue
+                    if bool(getattr(row, 'is_incognito', False)):
+                        eligible_incognito.append(row)
+                        continue
+                    msg_count = _counts.get(row.id, 0)
+                    if msg_count == 0:
+                        eligible_empty.append(row)
+
+                if eligible_incognito:
+                    inc_pairs, inc_files = delete_session_rows_in_tx(
+                        db,
+                        eligible_incognito,
+                        delete_images=True,
+                        require_incognito=True,
+                    )
+                    deleted_throwaway = len(inc_pairs)
+                    deleted_pairs.extend(inc_pairs)
+                    files_to_unlink.extend(inc_files)
+                if eligible_empty:
+                    emp_pairs, emp_files = delete_session_rows_in_tx(
+                        db,
+                        eligible_empty,
+                        delete_images=False,
+                        require_incognito=False,
+                    )
+                    deleted_empty = len(emp_pairs)
+                    deleted_pairs.extend(emp_pairs)
+                    files_to_unlink.extend(emp_files)
+                if deleted_pairs:
+                    db.commit()
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+
+        if deleted_pairs:
+            deleted_images = finalize_deleted_sessions(
+                deleted_pairs,
+                files_to_unlink,
+                session_manager=session_manager,
+            )
+            logger.info(
+                "auto_sort_cleanup: owner_scoped=%s deleted_empty=%d deleted_incognito=%d deleted_images=%d",
+                bool(user),
+                deleted_empty,
+                deleted_throwaway,
+                deleted_images,
+            )
 
         # Re-fetch after cleanup
         if deleted_empty or deleted_throwaway:
@@ -1450,7 +1481,7 @@ def setup_session_routes(
         TIDY_BATCH_SIZE = 15
         all_candidates = []
         for s in user_sessions.values():
-            if s.archived or s.name == "Incognito":
+            if s.archived or bool(getattr(s, "is_incognito", False)):
                 continue
             if folder_map.get(s.id):
                 # Already in a folder — skip on this pass.

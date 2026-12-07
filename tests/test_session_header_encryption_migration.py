@@ -176,6 +176,7 @@ def test_mixed_rows_migration_idempotency_and_post_migration_rw(tmp_path, monkey
     )
 
     stats1 = migrate_encrypt_session_headers(eng, batch_size=2)
+    cdb._migrate_add_session_is_incognito_column(eng)
     assert stats1["migrated"] == 2
     assert stats1["already_encrypted"] == 1
     assert stats1["empty"] == 2

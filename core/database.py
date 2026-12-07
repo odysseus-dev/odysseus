@@ -221,6 +221,7 @@ class Session(TimestampMixin, Base):
     # Configuration flags
     rag = Column(Boolean, default=False)
     archived = Column(Boolean, default=False)
+    is_incognito = Column(Boolean, default=False, nullable=False, index=True)
     memory_extraction_enabled = Column(Boolean, default=True)
     memory_injection_enabled = Column(Boolean, default=True)
     skill_injection_enabled = Column(Boolean, default=True)
@@ -292,6 +293,7 @@ class Session(TimestampMixin, Base):
             'endpoint_url': self.endpoint_url,
             'rag': self.rag,
             'archived': self.archived,
+            'is_incognito': bool(getattr(self, 'is_incognito', False)),
             'memory_extraction_enabled': self.memory_extraction_enabled is not False,
             'memory_injection_enabled': self.memory_injection_enabled is not False,
             'skill_injection_enabled': self.skill_injection_enabled is not False,
@@ -1897,6 +1899,36 @@ def _migrate_add_session_cwd_column():
         except Exception:
             pass
 
+def _migrate_add_session_is_incognito_column(target_engine=None):
+    """Add explicit `is_incognito` metadata column + index on sessions (SQLite & PostgreSQL).
+
+    NEVER infers incognito state from historical session display names (`Nobody`
+    or `Incognito`); all pre-existing sessions safely default to False.
+    """
+    eff_engine = target_engine if target_engine is not None else engine
+    with eff_engine.begin() as connection:
+        schema = inspect(connection)
+        if not schema.has_table("sessions"):
+            return
+        columns = {column["name"] for column in schema.get_columns("sessions")}
+        if "is_incognito" not in columns:
+            if connection.dialect.name == "postgresql":
+                connection.execute(
+                    text("ALTER TABLE sessions ADD COLUMN is_incognito BOOLEAN NOT NULL DEFAULT FALSE")
+                )
+            else:
+                connection.execute(
+                    text("ALTER TABLE sessions ADD COLUMN is_incognito BOOLEAN NOT NULL DEFAULT 0")
+                )
+            logger.info("Migrated: added 'is_incognito' column to sessions")
+        index = next(
+            (idx for idx in Session.__table__.indexes if idx.name == "ix_sessions_is_incognito"),
+            None,
+        )
+        if index is not None:
+            index.create(bind=connection, checkfirst=True)
+
+
 def _migrate_add_session_endpoint_id_column():
     """Add the nullable binding and index without rewriting existing sessions."""
     with engine.begin() as connection:
@@ -2874,6 +2906,7 @@ def init_db():
     _migrate_add_folder_column()
     _migrate_add_session_cwd_column()
     _migrate_add_session_endpoint_id_column()
+    _migrate_add_session_is_incognito_column()
     _migrate_add_token_columns()
     _migrate_add_total_cost_usd()
     _migrate_add_mode_column()

@@ -1271,23 +1271,17 @@ async def _startup_event():
             ) from e
 
     webhook_manager.set_loop(asyncio.get_running_loop())
-    # Wipe any leftover incognito sessions from previous process — they're
-    # ephemeral by design and must not survive a restart.
+    # Wipe any leftover explicitly-marked incognito sessions from previous process
+    # (never infers incognito state from display names like Nobody or Incognito).
     try:
-        from core.database import SessionLocal as _SL, Session as _DbSess, ChatMessage as _DbMsg
-        _db = _SL()
-        try:
-            _ghosts = _db.query(_DbSess).filter(_DbSess.name.in_(("Nobody", "Incognito"))).all()
-            for _g in _ghosts:
-                _db.query(_DbMsg).filter(_DbMsg.session_id == _g.id).delete()
-                _db.delete(_g)
-            if _ghosts:
-                _db.commit()
-                logger.info(f"Purged {len(_ghosts)} leftover incognito session(s)")
-        finally:
-            _db.close()
+        from src.incognito_cleanup import purge_incognito_sessions
+        purge_incognito_sessions(
+            startup_mode=True,
+            session_manager=session_manager,
+            limit=500,
+        )
     except Exception as e:
-        logger.debug(f"Incognito purge skipped: {e}")
+        logger.debug("Incognito purge skipped (%s)", type(e).__name__)
     # Strong refs to fire-and-forget startup tasks. Without this, Python may
     # GC tasks created with `asyncio.create_task(...)` before they finish.
     _startup_tasks: list[asyncio.Task] = getattr(app.state, "_startup_tasks", [])

@@ -1453,7 +1453,7 @@ function _renderSessionListImpl() {
 
   // Get saved order from localStorage
   const savedOrder = Storage.get('session-order');
-  let orderedSessions = sessions.filter(s => !s.archived && s.folder !== 'Assistant' && !_isUnsavedCompareSession(s) && !_isIncognitoSession(s.id) && (s.name || '').trim() !== 'Nobody' && (s.name || '').trim() !== 'Incognito');
+  let orderedSessions = sessions.filter(s => !s.archived && s.folder !== 'Assistant' && !_isUnsavedCompareSession(s) && !s.is_incognito && !_isIncognitoSession(s.id));
 
   if (savedOrder) {
     try {
@@ -2671,6 +2671,9 @@ export async function materializePendingSession() {
     fd.append('name', name);
     fd.append('endpoint_url', pending.url || '');
     fd.append('model', pending.modelId || '');
+    if (isIncognito) {
+      fd.append('incognito', 'true');
+    }
     if (pending.url && pending.modelId) {
       fd.append('skip_validation', 'true');
     }
