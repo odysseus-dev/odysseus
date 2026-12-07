@@ -21,7 +21,7 @@ described as a switch that turns something off, the read rejects `0`, `false`,
 `no` and `off` and treats everything else as on. The `Default` column is the
 value the code falls back to when the variable is unset, quoted from the source.
 
-The source tree reads **151** `ODYSSEUS_*` variables: 92 an operator may want to set, and 59 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
+The source tree reads **168** `ODYSSEUS_*` variables: 106 an operator may want to set, and 62 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
 
 > This page is generated. Edit `scripts/generate_env_reference.py` and
 > re-run it; `tests/test_env_reference.py` enforces that the committed page
@@ -42,7 +42,7 @@ The source tree reads **151** `ODYSSEUS_*` variables: 92 an operator may want to
 | `ODYSSEUS_INPROCESS_TASKS` | `'1'` | `app.py` | Set to 0, false, no or off to stop the in-process scheduled-task runner, for deployments where an external worker drives task firing. |
 | `ODYSSEUS_MODEL_KEEPALIVE` | `''` | `app.py` | Opt-in periodic model keep-alive pings. Off by default: the ping path runs model discovery, so stale LAN endpoints add background pressure. |
 | `ODYSSEUS_REQUIRE_TOOL_INDEX_READY` | `''` | `src/readiness.py` | Set truthy to make semantic tool-index readiness gate startup. Off by default so an install stays available on deterministic tool selection. |
-| `ODYSSEUS_SKIP_ADMIN_PROMPT` | *unset* | `setup.py` | Any non-empty value suppresses the interactive admin-credential prompt even on a TTY, for unattended installs. |
+| `ODYSSEUS_SKIP_ADMIN_PROMPT` | *unset* | `setup.py` (+1 more) | Any non-empty value suppresses the interactive admin-credential prompt even on a TTY, for unattended installs. |
 | `ODYSSEUS_SLOW_REQUEST_LOG_SECONDS` | `'0.75'` | `app.py` | Request duration in seconds above which the middleware logs a slow-request warning. |
 | `ODYSSEUS_STARTUP_WARMUPS` | `''` | `app.py` | Opt-in startup pings of the configured model endpoints. Off by default because they compete with the first seconds of UI use. |
 | `ODYSSEUS_TOOL_INDEX_PREWARM` | `'1'` | `src/tool_index.py` | Set to 0, false, no or off to skip background initialization of semantic tool retrieval at startup. |
@@ -53,6 +53,8 @@ The source tree reads **151** `ODYSSEUS_*` variables: 92 an operator may want to
 |---|---|---|---|
 | `ODYSSEUS_DATA_DIR` | `get_default_data_dir()` | `src/constants.py` (+1 more) | Root directory for every persisted file. Prefer this over the per-path overrides; the rest of `src/constants.py` derives from it. |
 | `ODYSSEUS_MAIL_ATTACHMENTS_DIR` | `os.path.join(DATA_DIR, 'mail-attachments')` | `src/constants.py` | Dedicated override for the mail attachment store, which otherwise lives under the data directory. |
+| `ODYSSEUS_REALESRGAN_CACHE_DIR` | `''` | `tests/test_realesrgan_wheel_security.py` | Override the cache directory used when building and storing patched BasicSR and Real-ESRGAN wheels. |
+| `ODYSSEUS_REALESRGAN_SDIST_DIR` | `''` | `tests/test_realesrgan_wheel_security.py` | Local directory containing pinned BasicSR source distributions for offline patched wheel builds. |
 
 ### Model routing and providers
 
@@ -172,9 +174,21 @@ The source tree reads **151** `ODYSSEUS_*` variables: 92 an operator may want to
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
+| `ODYSSEUS_ALLOWED_LOCAL_MODEL_ROOTS` | *unset* | `src/model_trust.py` | Path-separated directories permitted as local roots for on-disk model checkpoints under the model trust policy. |
+| `ODYSSEUS_ALLOW_MODEL_SCRIPTS` | `src_env` | `src/model_trust.py` | Explicitly allow loading model repositories that contain Python execution scripts; disabled by default under strict model trust. |
+| `ODYSSEUS_ALLOW_PICKLE_WEIGHTS` | `src_env` | `src/model_trust.py` (+1 more) | Explicitly allow loading legacy pickle-serialized model weights when safetensors are unavailable; disabled by default. |
 | `ODYSSEUS_GROUNDING_MODEL` | `'google/owlvit-base-patch32'` | `routes/gallery/gallery_routes.py` | Object-grounding model id the gallery loads for text-driven selection. |
+| `ODYSSEUS_GROUNDING_REVISION` | *unset* | `routes/gallery/gallery_routes.py` | Pinned Hugging Face commit revision for the Grounding DINO model used in gallery detection. |
+| `ODYSSEUS_MODEL_ALLOWLIST` | *unset* | `src/model_trust.py` (+2 more) | Comma-separated list of model identifiers permitted when model trust allowlist enforcement is enabled. |
+| `ODYSSEUS_MODEL_TRUST_ENFORCE_ALLOWLIST` | `src_env` | `src/model_trust.py` (+2 more) | Require local and remote model loads to match ODYSSEUS_MODEL_ALLOWLIST when set to a truthy value. |
+| `ODYSSEUS_MODEL_TRUST_POLICY` | *unset* | `src/model_trust.py` (+2 more) | Model loading trust policy mode controlling safetensors, revision pinning, and remote code execution checks. |
+| `ODYSSEUS_OFFLINE_MODELS` | `src_env` | `src/model_trust.py` (+2 more) | Restrict model loaders to cached local files and block outbound model downloads when set to a truthy value. |
+| `ODYSSEUS_RMBG_MODEL` | `'briaai/RMBG-1.4'` | `routes/gallery/gallery_routes.py` | Override the Hugging Face repository ID used for gallery background removal. |
+| `ODYSSEUS_RMBG_REVISION` | *unset* | `routes/gallery/gallery_routes.py` | Pinned Hugging Face commit revision for the gallery background-removal model. |
 | `ODYSSEUS_SAM_MODEL` | `'facebook/sam-vit-base'` | `routes/gallery/gallery_routes.py` | Segmentation model id the gallery loads for subject selection. |
+| `ODYSSEUS_SAM_REVISION` | *unset* | `routes/gallery/gallery_routes.py` | Pinned Hugging Face commit revision for the Segment Anything model used in gallery segmentation. |
 | `ODYSSEUS_STT_MODEL` | *unset* | `src/agent_tools/media_tools.py` | Default speech-to-text model for media transcription when the tool call does not name one. |
+| `ODYSSEUS_TRUST_REMOTE_CODE` | `src_env` | `src/model_trust.py` | Explicitly permit Hugging Face trust_remote_code execution during model loading; disabled by default. |
 | `ODYSSEUS_TTS_CACHE_MAX_BYTES` | `500 * 1024 * 1024` | `services/tts/tts_service.py` | Cap on the synthesized-speech cache. A non-numeric value falls back to the default. |
 
 ### Auth and internal API
@@ -257,6 +271,7 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | `ODYSSEUS_EDITOR_TEST_ENDPOINT` | *unset* | `tests/tools/editor_writing_smoke.py` (+1 more) | Chat-completions URL the opt-in editor-writing and organizer smoke tools drive. Both tools require it. |
 | `ODYSSEUS_EDITOR_TRACE` | *unset* | `tests/tools/editor_writing_smoke.py` | Any non-empty value prints every stream event after each editor-writing smoke action. |
 | `ODYSSEUS_LLAMA_SERVER` | `'llama-server'` | `scripts/odysseus_related_flow_audit.py` | Binary name or path to llama-server used by the related-flow audit script. |
+| `ODYSSEUS_OFFLINE_TESTS` | *unset* | `tests/test_realesrgan_wheel_security.py` | Run security wheel and dependency tests strictly offline without network downloads. |
 | `ODYSSEUS_ORGANIZER_AUTO_CHOICE` | *unset* | `tests/tools/organizer_smoke.py` | With organizer tracing on, any non-empty value replaces forced tool choice with auto on traced requests. |
 | `ODYSSEUS_ORGANIZER_CASES` | *unset* | `tests/tools/organizer_smoke.py` | Comma-separated organizer smoke case names to run. Unset runs every case. |
 | `ODYSSEUS_ORGANIZER_TRACE` | *unset* | `tests/tools/organizer_smoke.py` | Any non-empty value prints each provider request the organizer smoke tool sends. |
@@ -264,6 +279,7 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | `ODYSSEUS_QA_PASSWORD` | *unset* | `scripts/odysseus_related_flow_audit.py` (+6 more) | Account password passed to the related-flow audit script when authenticating. |
 | `ODYSSEUS_QA_TEACHER_ATTEMPTS` | `'3'` | `scripts/odysseus_conversation_qa.py` | Retry budget for the conversation-QA teacher model call. Clamped to 1-3. |
 | `ODYSSEUS_QA_TEACHER_TIMEOUT` | `'120'` | `scripts/odysseus_conversation_qa.py` | Timeout in seconds for that call. Clamped to 15-120. |
+| `ODYSSEUS_REALESRGAN_ALLOW_NETWORK` | *unset* | `tests/test_realesrgan_wheel_security.py` | Permit network fetches during Real-ESRGAN patched wheel security tests when explicitly enabled. |
 | `ODYSSEUS_RUNTIME_REVISION` | `''` | `routes/chat_helpers.py` (+1 more) | Revision string stamped into each captured SFT trace record, so a trace can be tied back to the build that produced it. |
 | `ODYSSEUS_SFT_DIR` | *unset* | `scripts/run_odysseus_search_teacher_pipeline.py` | Base directory containing SFT training datasets for the search teacher pipeline. |
 | `ODYSSEUS_SFT_DISABLE_WORKSPACE_TOOLS` | `'1'` | `src/agent_loop.py` | On by default. Keeps synthetic personal-assistant fixtures out of workspace mode; set 0, false, no or off to let them through. |
@@ -271,6 +287,7 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 | `ODYSSEUS_SFT_TRACE_CAPTURE` | `'1'` | `routes/chat_helpers.py` (+1 more) | On by default, but only for owners whose name starts with `sft_`. Set 0, false, no or off to stop writing training traces. |
 | `ODYSSEUS_SFT_TRACE_DIR` | *unset* | `routes/chat_helpers.py` (+1 more) | Directory the SFT trace JSONL files are written to. Defaults to `sft_traces` under the data directory. |
 | `ODYSSEUS_SKIP_RUN_HINT` | *unset* | `setup.py` | Any non-empty value suppresses the `start the server with` hint at the end of setup. `start-macos.sh` sets it because it starts the server itself. |
+| `ODYSSEUS_STRICT_SECURITY_TESTS` | *unset* | `tests/test_realesrgan_wheel_security.py` | Fail instead of skipping when optional build tools or caches are absent in security test suites. |
 | `ODYSSEUS_TEST_PG_URL` | *unset* | `tests/test_finding_a_revocation_race.py` (+1 more) | PostgreSQL connection URL for running concurrent database tests against a live PostgreSQL instance. |
 | `ODYSSEUS_TEST_STATIC_ORIGIN` | *unset* | `scripts/css_snapshot.py` (+4 more) | Origin an already-running static server is serving the repository from, so snapshot tooling reuses it instead of starting its own. |
 | `ODYSSEUS_TEST_STATIC_PORT` | *unset* | `tests/conftest.py` | Fixed port for the test suite's static server. Unset takes an ephemeral port, which is what keeps parallel runs from colliding. |
@@ -304,7 +321,7 @@ reads three ways, because no single pattern covers the codebase:
   lines, so one read lives inside a string literal.
 
 The three passes are not redundancy. A line-based grep for a direct
-`os.environ.get("ODYSSEUS_...` call finds 119 of the 151 variables on this
+`os.environ.get("ODYSSEUS_...` call finds 130 of the 168 variables on this
 page. What it misses is reads through an env-reader helper, reads whose call
 spans more than one line, reads whose variable name is held in a module
 constant, and reads through a mapping passed in as an argument - which is the

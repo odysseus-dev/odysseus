@@ -1385,11 +1385,19 @@ def setup_session_routes(
                 return sess_owner is None
             return False
 
-        def _scoped_sessions():
+        def _scoped_sessions(allowed_ids=None):
             raw_sessions = session_manager.get_sessions_for_user(None)
-            return {sid: s for sid, s in raw_sessions.items() if _in_owner_scope(s)}
-
-        user_sessions = _scoped_sessions()
+            scoped = {}
+            for sid, s in raw_sessions.items():
+                if allowed_ids is not None and sid not in allowed_ids:
+                    continue
+                if hasattr(s, "owner"):
+                    if not _in_owner_scope(s):
+                        continue
+                elif allowed_ids is None:
+                    continue
+                scoped[sid] = s
+            return scoped
 
         # Saved conversations are never disposable based on their title or prompt.
         from core.database import ChatMessage as DbMsg
@@ -1476,10 +1484,6 @@ def setup_session_routes(
                 deleted_images,
             )
 
-        # Re-fetch after cleanup
-        if deleted_empty or deleted_throwaway:
-            user_sessions = _scoped_sessions()
-
         # Short-circuit when the caller only wanted the cleanup phase
         # (the "Tidy (no AI)" path). Shape mirrors the post-Phase-1
         # branch below so the frontend can render the same toast.
@@ -1493,6 +1497,9 @@ def setup_session_routes(
                 "unfiled_remaining": 0,
                 "skipped_llm": True,
             }
+
+        surviving_ids = set(folder_map.keys()) - {sid for sid, _ in deleted_pairs}
+        user_sessions = _scoped_sessions(allowed_ids=surviving_ids)
 
         # Tidy works in batches: only sessions that don't already have a
         # folder, capped at TIDY_BATCH_SIZE (most recent first). Sending
