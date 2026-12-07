@@ -439,6 +439,7 @@ function _markIncognito(sid) {
   if (!ids.includes(sid)) { ids.push(sid); sessionStorage.setItem(_INCOGNITO_SESSIONS_KEY, JSON.stringify(ids)); }
 }
 function _isIncognitoSession(sid) { return _getIncognitoIds().includes(sid); }
+function _isIncognitoEntry(s) { return !!s && (!!s.is_incognito || _isIncognitoSession(s.id)); }
 async function _cleanupIncognitoSessions() {
   const ids = _getIncognitoIds();
   if (ids.length === 0) return;
@@ -1453,7 +1454,7 @@ function _renderSessionListImpl() {
 
   // Get saved order from localStorage
   const savedOrder = Storage.get('session-order');
-  let orderedSessions = sessions.filter(s => !s.archived && s.folder !== 'Assistant' && !_isUnsavedCompareSession(s) && !s.is_incognito && !_isIncognitoSession(s.id));
+  let orderedSessions = sessions.filter(s => !s.archived && s.folder !== 'Assistant' && !_isUnsavedCompareSession(s) && !_isIncognitoEntry(s));
 
   if (savedOrder) {
     try {
@@ -2040,7 +2041,8 @@ export async function loadSessions() {
       fetched = JSON.parse(prefetched);
     } else {
       let url = `${API_BASE}/api/sessions`;
-      if (currentSessionId && _isIncognitoSession(currentSessionId)) {
+      const _curIsIncognito = !!(currentSessionId && (_isIncognitoSession(currentSessionId) || sessions.some(s => s.id === currentSessionId && s.is_incognito)));
+      if (_curIsIncognito) {
         url += `?active_incognito_id=${encodeURIComponent(currentSessionId)}`;
       }
       const res = await fetch(url);
@@ -2065,19 +2067,19 @@ export async function loadSessions() {
     window.dispatchEvent(new CustomEvent('odysseus:sessions-loaded'));
 
     const sessionsSection = uiModule.el('sessions-section');
-    const visibleSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s));
+    const visibleSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s) && !_isIncognitoEntry(s));
     if (visibleSessions.length === 0) {
       sessionsSection.classList.add('hidden');
     } else {
       sessionsSection.classList.remove('hidden');
     }
 
-    const activeSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s));
+    const activeSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s) && !_isIncognitoEntry(s));
     // "Transient" sessions = the singleton Assistant chat + any task-output
-    // session. Treat them as not-restorable so coming back to the app lands
-    // on the user's last actual conversation, not whichever check-in task
-    // most recently appended a message.
-    const _isTransient = (s) => !!s && (s.folder === 'Assistant' || s.folder === 'Tasks' || _isUnsavedCompareSession(s));
+    // session + explicit incognito sessions. Treat them as not-restorable so
+    // coming back to the app lands on the user's last actual conversation, not
+    // an ephemeral incognito or check-in task session.
+    const _isTransient = (s) => !!s && (s.folder === 'Assistant' || s.folder === 'Tasks' || _isUnsavedCompareSession(s) || _isIncognitoEntry(s));
     const _realSessions = activeSessions.filter(s => !_isTransient(s));
     let hashId = window.location.hash.replace('#', '');
     if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) {
@@ -2094,7 +2096,7 @@ export async function loadSessions() {
     // If the persisted lastSessionId points to a transient session (legacy
     // state from before the persistence-guard was added), drop it.
     if (savedId) {
-      const _saved = activeSessions.find(s => s.id === savedId);
+      const _saved = sessions.find(s => s.id === savedId);
       if (_saved && _isTransient(_saved)) {
         Storage.remove('lastSessionId');
         savedId = null;
@@ -2234,13 +2236,16 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     // landing them on the auto-firing task-log chat instead of their last
     // real conversation.
     const _meta = sessions.find(s => s.id === id);
-    const _isTransientChat = !!_meta && (_meta.folder === 'Assistant' || _meta.folder === 'Tasks');
+    const _isIncognitoTarget = _isIncognitoEntry(_meta) || _isIncognitoSession(id);
+    const _isTransientChat = _isIncognitoTarget || (!!_meta && (_meta.folder === 'Assistant' || _meta.folder === 'Tasks'));
     if (!_isTransientChat) {
       Storage.set('lastSessionId', id);
       // Update URL hash without triggering hashchange handler
       if (window.location.hash !== '#' + id) _writeChatHash(id);
     }
-    _forceExitIncognitoUi();
+    if (!_isIncognitoTarget) {
+      _forceExitIncognitoUi();
+    }
     // Restore character preset for persistent chats
     try {
       const presetsModule = window.presetsModule || (await import('./presets.js?v=20260908personaname1')).default;
@@ -2769,7 +2774,7 @@ export function getCurrentSessionId() {
 }
 
 export function isCurrentSessionIncognito() {
-  return !!(currentSessionId && _isIncognitoSession(currentSessionId));
+  return !!(currentSessionId && (_isIncognitoSession(currentSessionId) || sessions.some(s => s.id === currentSessionId && s.is_incognito)));
 }
 
 export function getSessions() {
@@ -2973,7 +2978,7 @@ window.addEventListener('hashchange', () => {
   const hashId = window.location.hash.replace('#', '');
   if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) return;
   if (hashId && hashId !== currentSessionId) {
-    const target = sessions.find(s => s.id === hashId && !s.archived);
+    const target = sessions.find(s => s.id === hashId && !s.archived && !_isIncognitoEntry(s));
     if (target) selectSession(target.id);
   }
 });
