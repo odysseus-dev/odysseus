@@ -526,3 +526,122 @@ def test_python_min_version_enforcement_in_setup_and_app(capsys):
         assert main_app.check_python_version(good_ver) is None
 
 
+def test_setup_bootstrap_write_ahead_recovery_and_exit_contract(tmp_path, monkeypatch, capsys):
+    import bcrypt
+    import core.atomic_io as atomic_io
+    from core.auth import AuthManager
+
+    spec = importlib.util.spec_from_file_location("setup_recovery_test", Path("setup.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    monkeypatch.delenv("ODYSSEUS_ADMIN_USER", raising=False)
+    monkeypatch.delenv("ODYSSEUS_ADMIN_PASSWORD", raising=False)
+    monkeypatch.setenv("ODYSSEUS_SKIP_ADMIN_PROMPT", "1")
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: False)
+
+    # 1. Credential-file write failure must NOT leave auth.json committed
+    fail_pw_dir = tmp_path / "fail_pw"
+    fail_pw_dir.mkdir()
+    auth_fail_pw = fail_pw_dir / "auth.json"
+    pw_fail_pw = fail_pw_dir / ".initial_admin_password"
+    monkeypatch.setattr(mod, "AUTH_FILE", str(auth_fail_pw))
+
+    real_write_text = atomic_io.atomic_write_text
+    real_write_json = atomic_io.atomic_write_json
+
+    def boom_pw(*args, **kwargs):
+        raise OSError("ENOSPC writing credential file")
+
+    monkeypatch.setattr(atomic_io, "atomic_write_text", boom_pw)
+    assert mod.create_default_admin() == "failed"
+    captured = capsys.readouterr()
+    assert not auth_fail_pw.exists()
+    assert not pw_fail_pw.exists()
+    assert "Temporary password" not in captured.out
+
+    # Safe restart after storage recovers creates matching 0600 pair
+    monkeypatch.setattr(atomic_io, "atomic_write_text", real_write_text)
+    assert mod.create_default_admin() == "created"
+    assert auth_fail_pw.exists() and pw_fail_pw.exists()
+    recovered_pw = pw_fail_pw.read_text(encoding="utf-8").strip()
+    assert AuthManager(auth_path=str(auth_fail_pw)).verify_password("admin", recovered_pw) is True
+    # No silent reset on subsequent restart
+    orig_auth_bytes = auth_fail_pw.read_bytes()
+    assert mod.create_default_admin() == "exists"
+    assert auth_fail_pw.read_bytes() == orig_auth_bytes
+
+    # 2. auth.json commit failure rolls back the just-written .initial_admin_password
+    fail_auth_dir = tmp_path / "fail_auth"
+    fail_auth_dir.mkdir()
+    auth_fail = fail_auth_dir / "auth.json"
+    pw_fail = fail_auth_dir / ".initial_admin_password"
+    monkeypatch.setattr(mod, "AUTH_FILE", str(auth_fail))
+
+    write_order = []
+
+    def track_pw(*args, **kwargs):
+        write_order.append("pw")
+        return real_write_text(*args, **kwargs)
+
+    def boom_auth(*args, **kwargs):
+        write_order.append("auth")
+        assert pw_fail.exists(), ".initial_admin_password must be persisted BEFORE auth.json"
+        raise OSError("ENOSPC writing auth.json")
+
+    monkeypatch.setattr(atomic_io, "atomic_write_text", track_pw)
+    monkeypatch.setattr(atomic_io, "atomic_write_json", boom_auth)
+    assert mod.create_default_admin() == "failed"
+    assert write_order == ["pw", "auth"]
+    assert not auth_fail.exists()
+    assert not pw_fail.exists()
+
+    # 3. Interrupted initialization (orphaned .initial_admin_password without auth.json) recovers safely
+    monkeypatch.setattr(atomic_io, "atomic_write_text", real_write_text)
+    monkeypatch.setattr(atomic_io, "atomic_write_json", real_write_json)
+    pw_fail.write_text("stale-orphan-password\n", encoding="utf-8")
+    assert mod.create_default_admin() == "created"
+    fresh_pw = pw_fail.read_text(encoding="utf-8").strip()
+    assert fresh_pw != "stale-orphan-password"
+    assert AuthManager(auth_path=str(auth_fail)).verify_password("admin", fresh_pw) is True
+
+    # 4. ODYSSEUS_SKIP_ADMIN_PROMPT=1 on a TTY still persists .initial_admin_password
+    tty_dir = tmp_path / "tty_skip"
+    tty_dir.mkdir()
+    monkeypatch.setattr(mod, "AUTH_FILE", str(tty_dir / "auth.json"))
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: True)
+    assert mod.create_default_admin() == "created"
+    assert (tty_dir / ".initial_admin_password").exists()
+    tty_pw = (tty_dir / ".initial_admin_password").read_text(encoding="utf-8").strip()
+    assert AuthManager(auth_path=str(tty_dir / "auth.json")).verify_password("admin", tty_pw) is True
+
+    # 5. Explicit ODYSSEUS_ADMIN_PASSWORD preserves configured credential without writing .initial_admin_password
+    #    and clears any stale orphaned .initial_admin_password
+    env_dir = tmp_path / "explicit_env"
+    env_dir.mkdir()
+    stale_pw = env_dir / ".initial_admin_password"
+    stale_pw.write_text("stale\n", encoding="utf-8")
+    monkeypatch.setattr(mod, "AUTH_FILE", str(env_dir / "auth.json"))
+    monkeypatch.setenv("ODYSSEUS_ADMIN_PASSWORD", "ExplicitStrongPass!2026")
+    assert mod.create_default_admin() == "created"
+    assert not stale_pw.exists()
+    auth_json = json.loads((env_dir / "auth.json").read_text(encoding="utf-8"))
+    assert bcrypt.checkpw(b"ExplicitStrongPass!2026", auth_json["users"]["admin"]["password_hash"].encode())
+
+    # 6. setup.py:main() exits non-zero (1) when admin creation fails
+    fail_main_dir = tmp_path / "fail_main"
+    fail_main_dir.mkdir()
+    monkeypatch.setattr(mod, "BASE_DIR", str(fail_main_dir))
+    monkeypatch.setattr(mod, "AUTH_FILE", str(fail_main_dir / "auth.json"))
+    monkeypatch.setattr(mod, "check_arch", lambda: None)
+    monkeypatch.setattr(mod, "create_dirs", lambda: None)
+    monkeypatch.setattr(mod, "create_env", lambda: None)
+    monkeypatch.setattr(mod, "check_deps", lambda: None)
+    monkeypatch.setattr(mod, "init_database", lambda: None)
+    monkeypatch.setenv("ODYSSEUS_ADMIN_PASSWORD", "short")
+    with pytest.raises(SystemExit) as main_exc:
+        mod.main()
+    assert main_exc.value.code == 1
+    assert not (fail_main_dir / "auth.json").exists()
+
+
