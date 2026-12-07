@@ -1330,9 +1330,7 @@ class AuthManager:
                 with get_db_session() as db:
                     removed_tokens = delete_api_tokens_for_user(db, username)
                 if removed_tokens:
-                    logger.info(
-                        f"Revoked {removed_tokens} API token(s) owned by demoted OIDC admin '{username}'"
-                    )
+                    logger.info("Revoked API tokens for demoted OIDC admin")
             self._config["users"][username]["is_admin"] = is_admin
             if is_admin:
                 self._config["users"][username]["privileges"] = dict(ADMIN_PRIVILEGES)
