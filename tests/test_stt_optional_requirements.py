@@ -39,7 +39,27 @@ def test_faster_whisper_lives_in_optional_requirements_with_av_pin():
 
     assert all(not line.lower().startswith("faster-whisper") for line in core)
     assert any(line.lower().startswith("faster-whisper") for line in optional)
-    assert "av==18.1.0" in optional
+    assert "av==18.1.0" not in optional
+    assert "av==18.1.1" in optional
+
+
+def test_core_requirements_enforce_soupsieve_floor_and_launchers_enforce_python_3_11_5():
+    core = _requirement_lines("requirements.txt")
+    assert "soupsieve>=4.0.0" in core
+
+    start_macos = (ROOT / "start-macos.sh").read_text(encoding="utf-8")
+    assert "(3, 11, 5)" in start_macos
+    assert "sys.version_info[:2] >= (3, 11)" not in start_macos
+
+    launch_win = (ROOT / "launch-windows.ps1").read_text(encoding="utf-8")
+    assert "3.11.5" in launch_win
+    assert "Test-SupportedPythonVersion" in launch_win
+
+    build_win = (ROOT / "build-windows-portable.ps1").read_text(encoding="utf-8")
+    assert "3.11.5" in build_win
+
+    build_macos = (ROOT / "build-macos-app.sh").read_text(encoding="utf-8")
+    assert "(3, 11, 5)" in build_macos
 
 
 def test_stt_service_degrades_cleanly_when_faster_whisper_missing(monkeypatch, caplog):

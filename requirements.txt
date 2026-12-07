@@ -15,6 +15,10 @@ pypdfium2
 Pillow>=13.0.0
 pdfplumber
 beautifulsoup4
+# Resolve Soup Sieve DoS advisories (CVE-2026-126190, CVE-2026-126191,
+# CVE-2026-126193) and fail closed on Python <3.11.5 (soupsieve>=3.0.2
+# requires Python >=3.11.5; 4.0.0 was released 2026-11-03).
+soupsieve>=4.0.0
 charset-normalizer
 numpy
 # Vector store + local embeddings for RAG, semantic memory, and tool

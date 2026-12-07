@@ -66,23 +66,29 @@ if ! command -v brew >/dev/null 2>&1; then
     exit 1
 fi
 
-# 2. Find a Python 3.11+ to build the environment with.
+# 2. Find a Python 3.11.5+ to build the environment with (minimum security
+#    floor for soupsieve>=4.0.0; current maintained 3.11/3.12/3.13/3.14 patch
+#    releases are recommended).
 #    On Apple Silicon we require an *arm64* interpreter (Homebrew's, under
 #    /opt/homebrew). A universal2 or x86 Python — e.g. the python.org installer
 #    at /usr/local — produces a venv whose compiled extensions get loaded as the
 #    wrong architecture when launched from the .app bundle (Cookbook then dies
 #    with "incompatible architecture"). So on arm64 we only look under
 #    /opt/homebrew and install Homebrew's python@3.11 if it's missing. On Intel
-#    (or non-mac) we just use whatever Python 3.11+ is on PATH.
+#    (or non-mac) we just use whatever Python 3.11.5+ is on PATH.
+python_meets_min_version() {
+    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11, 5) else 1)' 2>/dev/null
+}
+
 PY=""
 if [ "$(uname -m)" = "arm64" ]; then
-    cands="/opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.11"
+    cands="/opt/homebrew/bin/python3.14 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.11"
 else
-    cands="python3 python3.13 python3.12 python3.11"
+    cands="python3 python3.14 python3.13 python3.12 python3.11"
 fi
 for cand in $cands; do
     p="$(command -v "$cand" 2>/dev/null)" || continue
-    if "$p" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 11) else 1)' 2>/dev/null; then
+    if python_meets_min_version "$p"; then
         PY="$p"; break
     fi
 done
@@ -125,9 +131,9 @@ brew_ensure tmux tmux
 brew_ensure llama-server llama.cpp
 brew_ensure apfel apfel
 
-if [ -z "$PY" ] || [ ! -x "$PY" ]; then
-    echo "✗ Couldn't find a Python 3.11+ to build the environment with."
-    echo "  Check: ls /opt/homebrew/bin/python3*  (or install one: brew install python@3.11)"
+if [ -z "$PY" ] || [ ! -x "$PY" ] || ! python_meets_min_version "$PY"; then
+    echo "✗ Couldn't find Python 3.11.5+ to build the environment with (current maintained patch release recommended)."
+    echo "  Check: ls /opt/homebrew/bin/python3*  (or install/upgrade: brew install python@3.11)"
     exit 1
 fi
 
@@ -135,6 +141,13 @@ fi
 #    Named `venv` to match the manual steps and build-macos-app.sh, so the
 #    clickable .app reuses this same environment.
 VENV_PY="./venv/bin/python3"
+if [ -x "$VENV_PY" ] && ! python_meets_min_version "$VENV_PY"; then
+    OLD_VER="$("$VENV_PY" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' 2>/dev/null || echo unknown)"
+    echo "✗ Existing venv uses Python $OLD_VER, which is below the minimum supported 3.11.5 (required for patched soupsieve>=4.0.0)."
+    echo "  Upgrade Python to a current maintained patch release, remove ./venv, and re-run ./start-macos.sh:"
+    echo "    rm -rf venv && ./start-macos.sh"
+    exit 1
+fi
 if [ ! -x "$VENV_PY" ] || ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
     [ -d venv ] && { echo "▶ Existing venv is incomplete (no working pip) — rebuilding…"; rm -rf venv; }
     echo "▶ Creating Python environment…"
