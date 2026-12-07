@@ -368,16 +368,26 @@ _ADDRESSBOOK_QUERY = (
 )
 
 
+def _carddav_block_private() -> bool:
+    return os.getenv("CARDDAV_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+
+
 def _fetch_via_report(cfg, auth):
     """Try a CardDAV REPORT addressbook-query — returns contacts WITH an
     `href` field, or None if the server doesn't support it / errors."""
     from defusedxml import ElementTree as ET
+    from src.url_safety import safe_httpx_request
     try:
-        r = httpx.request(
-            "REPORT", cfg["url"],
+        r = safe_httpx_request(
+            "REPORT",
+            cfg["url"],
+            block_private=_carddav_block_private(),
+            follow_redirects=False,
+            httpx_module=httpx,
             content=_ADDRESSBOOK_QUERY.encode("utf-8"),
             headers={"Content-Type": "application/xml; charset=utf-8", "Depth": "1"},
-            auth=auth, timeout=_CARDDAV_TIMEOUT,
+            auth=auth,
+            timeout=_CARDDAV_TIMEOUT,
         )
         if r.status_code not in (207, 200):
             return None
@@ -462,7 +472,16 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
         contacts = _fetch_via_report(cfg, auth)
         if contacts is None:
             # Fallback: plain GET, concatenated vCards, no hrefs.
-            r = httpx.get(cfg["url"], auth=auth, timeout=_CARDDAV_TIMEOUT)
+            from src.url_safety import safe_httpx_request
+            r = safe_httpx_request(
+                "GET",
+                cfg["url"],
+                block_private=_carddav_block_private(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                auth=auth,
+                timeout=_CARDDAV_TIMEOUT,
+            )
             if r.status_code != 200:
                 logger.warning(f"CardDAV returned {r.status_code}")
                 return _mark_contact_fetch_failure(owner_key)
@@ -537,9 +556,14 @@ def _create_contact(name: str, email: str = "", address: str = "", phones: Optio
         auth = None
         if cfg["username"]:
             auth = (cfg["username"], cfg["password"])
-        r = httpx.put(
+        from src.url_safety import safe_httpx_request
+        r = safe_httpx_request(
+            "PUT",
             url,
-            data=vcard.encode("utf-8"),
+            block_private=_carddav_block_private(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            content=vcard.encode("utf-8"),
             headers={"Content-Type": "text/vcard; charset=utf-8"},
             auth=auth,
             timeout=10,
@@ -631,7 +655,7 @@ def _import_vcards(text: str) -> Dict:
             r = safe_httpx_request(
                 "PUT",
                 url,
-                block_private=False,
+                block_private=_carddav_block_private(),
                 follow_redirects=False,
                 httpx_module=httpx,
                 content=vcard.encode("utf-8"),
@@ -812,7 +836,7 @@ def _update_contact(uid: str, name: str, emails: List[str], phones: List[str], a
         r = safe_httpx_request(
             "PUT",
             url,
-            block_private=False,
+            block_private=_carddav_block_private(),
             follow_redirects=False,
             httpx_module=httpx,
             content=vcard.encode("utf-8"),
@@ -850,7 +874,7 @@ def _delete_contact(uid: str, owner: Optional[str] = None) -> bool:
         r = safe_httpx_request(
             "DELETE",
             url,
-            block_private=False,
+            block_private=_carddav_block_private(),
             follow_redirects=False,
             httpx_module=httpx,
             auth=auth,

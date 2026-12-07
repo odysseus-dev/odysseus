@@ -53,18 +53,19 @@ def _private_caldav_allowed() -> bool:
 
 
 def _validate_caldav_address(addr: ipaddress._BaseAddress) -> None:
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
-    if (
-        addr.is_loopback
-        or addr.is_link_local
-        or addr.is_multicast
-        or addr.is_unspecified
-        or addr.is_reserved
-    ):
+    from src.url_safety import _classify
+
+    # Unwrap IPv4-mapped IPv6 first so loopback/private/CGNAT checks match IPv4.
+    check_addr = addr.ipv4_mapped if (isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None) else addr
+    if check_addr.is_loopback:
         raise ValueError("CalDAV URL host is not allowed")
-    if addr.is_private and not _private_caldav_allowed():
-        raise ValueError("Private CalDAV IPs require ODYSSEUS_ALLOW_PRIVATE_CALDAV=1")
+
+    allow_private = _private_caldav_allowed()
+    reason = _classify(addr, block_private=not allow_private)
+    if reason is not None:
+        if "private/shared/loopback" in reason:
+            raise ValueError("Private CalDAV IPs require ODYSSEUS_ALLOW_PRIVATE_CALDAV=1")
+        raise ValueError("CalDAV URL host is not allowed")
 
 
 def _validate_caldav_ip(host: str) -> None:
@@ -245,6 +246,65 @@ def _build_dav_client(url: str, username: str, password: str):
     after construction (the session is created in ``__init__``).
     """
     import caldav
+    import requests.adapters
+    import urllib3.connection
+    import urllib3.connectionpool
+
+    def _pin_caldav_connect(conn):
+        host = getattr(conn, "_dns_host", conn.host)
+        port = conn.port or conn.default_port
+        timeout = conn.timeout
+        source_address = getattr(conn, "source_address", None)
+        try:
+            infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except socket.gaierror as exc:
+            raise urllib3.exceptions.NameResolutionError(conn.host, conn, exc) from exc
+        if not infos:
+            raise urllib3.exceptions.NewConnectionError(conn, f"Host {host} did not resolve")
+        for _family, _socktype, _proto, _canon, sockaddr in infos:
+            ip = ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
+            _validate_caldav_address(ip)
+        last_err: OSError | None = None
+        for family, socktype, proto, _canon, sockaddr in infos:
+            sock = socket.socket(family, socktype, proto)
+            try:
+                if timeout is not None and timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(timeout)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(sockaddr)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                return sock
+            except OSError as exc:
+                last_err = exc
+                sock.close()
+        if last_err is not None:
+            raise urllib3.exceptions.NewConnectionError(
+                conn, f"Failed to establish a new connection: {last_err}"
+            ) from last_err
+        raise urllib3.exceptions.NewConnectionError(conn, f"Could not connect to {host}:{port}")
+
+    class _PinnedHTTPConnection(urllib3.connection.HTTPConnection):
+        def _new_conn(self):
+            return _pin_caldav_connect(self)
+
+    class _PinnedHTTPSConnection(urllib3.connection.HTTPSConnection):
+        def _new_conn(self):
+            return _pin_caldav_connect(self)
+
+    class _PinnedHTTPConnectionPool(urllib3.connectionpool.HTTPConnectionPool):
+        ConnectionCls = _PinnedHTTPConnection
+
+    class _PinnedHTTPSConnectionPool(urllib3.connectionpool.HTTPSConnectionPool):
+        ConnectionCls = _PinnedHTTPSConnection
+
+    class _PinnedCalDAVAdapter(requests.adapters.HTTPAdapter):
+        def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+            super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
+            self.poolmanager.pool_classes_by_scheme = {
+                "http": _PinnedHTTPConnectionPool,
+                "https": _PinnedHTTPSConnectionPool,
+            }
 
     client = caldav.DAVClient(url=url, username=username, password=password)
     # Unconditional: a redirect-disable that only sometimes applies is not a
@@ -252,6 +312,13 @@ def _build_dav_client(url: str, username: str, password: str):
     # test_build_dav_client_disables_redirects asserts it against installed
     # caldav in CI.
     client.session.max_redirects = 0
+    client.session.trust_env = False
+    ca_bundle = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
+    if ca_bundle and os.path.isfile(ca_bundle):
+        client.session.verify = ca_bundle
+    adapter = _PinnedCalDAVAdapter()
+    client.session.mount("http://", adapter)
+    client.session.mount("https://", adapter)
     return client
 
 

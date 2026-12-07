@@ -787,6 +787,11 @@ def _resolve_probe_key(ep) -> Optional[str]:
         return None
 
 
+def _model_endpoint_block_private() -> bool:
+    """Return True when operator lockdown blocks loopback/private model endpoints."""
+    return os.getenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+
+
 def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 10, with_tools: bool = False) -> dict:
     """Send a realistic completion request to a single model. Returns {status, latency_ms, error?}."""
     provider = _safe_detect_provider(base)
@@ -833,7 +838,7 @@ def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 1
         r = safe_httpx_request(
             "POST",
             target_url,
-            block_private=False,
+            block_private=_model_endpoint_block_private(),
             verify=llm_verify(),
             follow_redirects=False,
             httpx_module=httpx,
@@ -1041,7 +1046,18 @@ def _probe_google_models(base_url: str, api_key: str = None, timeout: int = 5, p
         request_params = dict(params)
         if page_token:
             request_params["pageToken"] = page_token
-        r = httpx.get(url, headers=headers, params=request_params, timeout=timeout, verify=llm_verify())
+        from src.url_safety import safe_httpx_request
+        r = safe_httpx_request(
+            "GET",
+            url,
+            block_private=_model_endpoint_block_private(),
+            verify=llm_verify(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            headers=headers,
+            params=request_params,
+            timeout=timeout,
+        )
         r.raise_for_status()
         data = r.json()
         for item in data.get("models") or []:
@@ -1093,7 +1109,7 @@ def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> Lis
             r = safe_httpx_request(
                 "GET",
                 url,
-                block_private=False,
+                block_private=_model_endpoint_block_private(),
                 verify=llm_verify(),
                 follow_redirects=False,
                 httpx_module=httpx,
@@ -1167,7 +1183,7 @@ def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> Lis
             r = safe_httpx_request(
                 "GET",
                 root + "/api/tags",
-                block_private=False,
+                block_private=_model_endpoint_block_private(),
                 verify=llm_verify(),
                 follow_redirects=False,
                 httpx_module=httpx,
@@ -1248,7 +1264,7 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
             r = safe_httpx_request(
                 "GET",
                 plan_url,
-                block_private=False,
+                block_private=_model_endpoint_block_private(),
                 verify=llm_verify(),
                 follow_redirects=False,
                 httpx_module=httpx,
@@ -1269,7 +1285,7 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
             r = safe_httpx_request(
                 "GET",
                 models_url,
-                block_private=False,
+                block_private=_model_endpoint_block_private(),
                 verify=llm_verify(),
                 follow_redirects=False,
                 httpx_module=httpx,
@@ -1299,7 +1315,7 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
                     r = safe_httpx_request(
                         "GET",
                         root + path,
-                        block_private=False,
+                        block_private=_model_endpoint_block_private(),
                         verify=llm_verify(),
                         follow_redirects=False,
                         httpx_module=httpx,
@@ -1319,7 +1335,7 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
         r = safe_httpx_request(
             "GET",
             base,
-            block_private=False,
+            block_private=_model_endpoint_block_private(),
             verify=llm_verify(),
             follow_redirects=False,
             httpx_module=httpx,
@@ -1336,7 +1352,7 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
                 r2 = safe_httpx_request(
                     "GET",
                     models_url,
-                    block_private=False,
+                    block_private=_model_endpoint_block_private(),
                     verify=llm_verify(),
                     follow_redirects=False,
                     httpx_module=httpx,
@@ -2991,7 +3007,19 @@ def setup_model_routes(model_discovery):
         }
 
         try:
-            async with httpx.AsyncClient(timeout=10.0, verify=llm_verify()) as client:
+            from src.url_safety import SafeAsyncTransport
+            _verify = llm_verify()
+            _transport = SafeAsyncTransport(
+                block_private=_model_endpoint_block_private(),
+                verify=_verify,
+            )
+            async with httpx.AsyncClient(
+                timeout=10.0,
+                verify=_verify,
+                follow_redirects=False,
+                trust_env=False,
+                transport=_transport,
+            ) as client:
                 r = await client.get(models_url, params=params, headers=headers)
                 if r.status_code in (401, 403):
                     raise HTTPException(r.status_code, "Featherless API key invalid or unauthorized")

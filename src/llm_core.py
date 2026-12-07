@@ -1007,6 +1007,10 @@ def _remember_kimi_code_user_agent(url: str, user_agent: str) -> None:
     _kimi_code_ua_cache[_kimi_code_base_key(url)] = user_agent
 
 
+def _model_endpoint_block_private() -> bool:
+    return os.getenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+
+
 def apply_kimi_code_headers(headers: Optional[Dict], url: str) -> Dict[str, str]:
     """Pick a Kimi Code User-Agent (cached probe when possible)."""
     h = dict(headers or {})
@@ -1027,7 +1031,7 @@ def apply_kimi_code_headers(headers: Optional[Dict], url: str) -> Dict[str, str]
             r = safe_httpx_request(
                 "GET",
                 models_url,
-                block_private=False,
+                block_private=_model_endpoint_block_private(),
                 verify=llm_verify(),
                 follow_redirects=False,
                 httpx_module=httpx,
@@ -1087,7 +1091,7 @@ def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
         return safe_httpx_request(
             "GET",
             url,
-            block_private=False,
+            block_private=_model_endpoint_block_private(),
             verify=verify,
             follow_redirects=follow_redirects,
             httpx_module=httpx,
@@ -1101,7 +1105,7 @@ def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
         last = safe_httpx_request(
             "GET",
             url,
-            block_private=False,
+            block_private=_model_endpoint_block_private(),
             verify=verify,
             follow_redirects=follow_redirects,
             httpx_module=httpx,
@@ -2326,7 +2330,7 @@ def list_model_ids(
                 r = safe_httpx_request(
                     "GET",
                     root + "/api/tags",
-                    block_private=False,
+                    block_private=_model_endpoint_block_private(),
                     follow_redirects=False,
                     httpx_module=httpx,
                     timeout=timeout,

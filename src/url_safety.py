@@ -87,7 +87,27 @@ def _classify(ip: ipaddress._BaseAddress, *, block_private: bool) -> Optional[st
     # IPv4-mapped IPv6 (e.g. ::ffff:169.254.169.254) — judge the embedded v4.
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    else:
+    elif isinstance(ip, ipaddress.IPv6Address):
+        # 6to4 (2002::/16) embeds an IPv4 destination; always evaluate under
+        # strict policy so transition addresses cannot tunnel into private,
+        # shared, loopback, or metadata IPv4 space.
+        if ip.sixtofour is not None:
+            reason = _classify(ip.sixtofour, block_private=True)
+            if reason:
+                return f"6to4 translated destination blocked: {reason}"
+            if block_private:
+                return f"IPv6 transition address blocked: {ip}"
+            return None
+        # Teredo (2001::/32) embeds (server_v4, client_v4); reject if either
+        # embedded IPv4 is non-public.
+        if ip.teredo is not None:
+            for embedded in ip.teredo:
+                reason = _classify(embedded, block_private=True)
+                if reason:
+                    return f"Teredo translated destination blocked: {reason}"
+            if block_private:
+                return f"IPv6 transition address blocked: {ip}"
+            return None
         # RFC 6052 Well-Known Prefix — judge the IPv4 destination the NAT64
         # translator will contact, always under the strict policy.
         translated = _nat64_well_known_embedded_ipv4(ip)
@@ -294,6 +314,27 @@ try:
         "patch": _httpx_mod.patch,
         "request": _httpx_mod.request,
     }
+    _HTTPCORE_TO_HTTPX_EXC = {
+        _httpcore_mod.ConnectError: _httpx_mod.ConnectError,
+        _httpcore_mod.ConnectTimeout: _httpx_mod.ConnectTimeout,
+        _httpcore_mod.LocalProtocolError: _httpx_mod.LocalProtocolError,
+        _httpcore_mod.NetworkError: _httpx_mod.NetworkError,
+        _httpcore_mod.PoolTimeout: _httpx_mod.PoolTimeout,
+        _httpcore_mod.ProtocolError: _httpx_mod.ProtocolError,
+        _httpcore_mod.ProxyError: _httpx_mod.ProxyError,
+        _httpcore_mod.ReadError: _httpx_mod.ReadError,
+        _httpcore_mod.ReadTimeout: _httpx_mod.ReadTimeout,
+        _httpcore_mod.RemoteProtocolError: _httpx_mod.RemoteProtocolError,
+        _httpcore_mod.TimeoutException: _httpx_mod.TimeoutException,
+        _httpcore_mod.UnsupportedProtocol: _httpx_mod.UnsupportedProtocol,
+        _httpcore_mod.WriteError: _httpx_mod.WriteError,
+        _httpcore_mod.WriteTimeout: _httpx_mod.WriteTimeout,
+    }
+    _BaseTransport = _httpx_mod.BaseTransport
+    _AsyncBaseTransport = _httpx_mod.AsyncBaseTransport
+    _SyncByteStream = _httpx_mod.SyncByteStream
+    _AsyncByteStream = _httpx_mod.AsyncByteStream
+    _AsyncNetworkBackend = _httpcore_mod.AsyncNetworkBackend
 except Exception:  # pragma: no cover - optional runtime imports
     _httpx_mod = None
     _httpcore_mod = None
@@ -303,6 +344,12 @@ except Exception:  # pragma: no cover - optional runtime imports
     _ConnectTimeout = TimeoutError
     _map_exceptions = None
     _ORIGINAL_HTTPX_METHODS = {}
+    _HTTPCORE_TO_HTTPX_EXC = {}
+    _BaseTransport = object
+    _AsyncBaseTransport = object
+    _SyncByteStream = object
+    _AsyncByteStream = object
+    _AsyncNetworkBackend = object
 
 
 class SafeOutboundBackend(_SyncBackend):
@@ -390,6 +437,197 @@ def _validate_url_syntax_and_literal_ip(url: str, *, block_private: bool = False
     return cleaned
 
 
+class _SafeSyncResponseStream(_SyncByteStream):
+    """Sync httpx byte stream that cleanly closes the underlying httpcore response."""
+
+    def __init__(self, core_response) -> None:
+        self._core_response = core_response
+
+    def __iter__(self):
+        try:
+            for chunk in self._core_response.stream:
+                yield chunk
+        except Exception as exc:
+            mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
+            if mapped is not None:
+                raise mapped(str(exc)) from exc
+            raise
+
+    def close(self) -> None:
+        self._core_response.close()
+
+
+class SafeSyncTransport(_BaseTransport):
+    """Sync httpx transport backed by a single DNS-pinned ConnectionPool."""
+
+    def __init__(self, *, block_private: bool = False, verify=True, httpx_module=None) -> None:
+        mod = httpx_module or _httpx_mod
+        if mod is None:
+            import httpx as mod
+        self._httpx = mod
+        ssl_context = mod.create_ssl_context(verify=verify, trust_env=False)
+        self._pool = _httpcore_mod.ConnectionPool(
+            ssl_context=ssl_context,
+            network_backend=SafeOutboundBackend(block_private=block_private),
+        )
+
+    def handle_request(self, request):
+        core_req = _httpcore_mod.Request(
+            method=request.method,
+            url=_httpcore_mod.URL(
+                scheme=request.url.raw_scheme,
+                host=request.url.raw_host,
+                port=request.url.port,
+                target=request.url.raw_path,
+            ),
+            headers=request.headers.raw,
+            content=request.stream,
+            extensions=request.extensions,
+        )
+        try:
+            core_resp = self._pool.handle_request(core_req)
+        except Exception as exc:
+            mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
+            if mapped is not None:
+                raise mapped(str(exc)) from exc
+            raise
+        return self._httpx.Response(
+            status_code=core_resp.status,
+            headers=core_resp.headers,
+            stream=_SafeSyncResponseStream(core_resp),
+            extensions=core_resp.extensions,
+        )
+
+    def close(self) -> None:
+        self._pool.close()
+
+
+class SafeAsyncOutboundBackend(_AsyncNetworkBackend):
+    """httpcore async network backend enforcing outbound IP policy at connect time."""
+
+    def __init__(self, *, block_private: bool = False) -> None:
+        self.block_private = bool(block_private)
+        self._real = _httpcore_mod.AnyIOBackend()
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: Optional[float] = None,
+        local_address: Optional[str] = None,
+        socket_options=None,
+    ):
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        try:
+            infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise _ConnectError(str(exc)) from exc
+        if not infos:
+            raise _ConnectError(f"Host {host} did not resolve")
+        vetted_ips: list[str] = []
+        seen: set[str] = set()
+        for _family, _socktype, _proto, _canon, sockaddr in infos:
+            ip_str = str(sockaddr[0]).split("%")[0]
+            try:
+                ip = ipaddress.ip_address(ip_str)
+            except ValueError as exc:
+                raise _ConnectError(f"Invalid resolved IP: {ip_str}") from exc
+            reason = _classify(ip, block_private=self.block_private)
+            if reason:
+                raise OutboundAddressBlocked(reason)
+            if ip_str not in seen:
+                seen.add(ip_str)
+                vetted_ips.append(ip_str)
+        last_err: Optional[Exception] = None
+        for ip_str in vetted_ips:
+            try:
+                return await self._real.connect_tcp(
+                    ip_str,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except Exception as exc:
+                last_err = exc
+        if last_err is not None:
+            raise last_err
+        raise _ConnectError(f"Could not connect to {host}:{port}")
+
+    async def connect_unix_socket(self, path: str, timeout: Optional[float] = None, socket_options=None):
+        raise OutboundAddressBlocked("Unix domain sockets are not allowed for outbound HTTP requests")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._real.sleep(seconds)
+
+
+class _SafeAsyncResponseStream(_AsyncByteStream):
+    """Async httpx byte stream that cleanly closes the underlying httpcore response."""
+
+    def __init__(self, core_response) -> None:
+        self._core_response = core_response
+
+    async def __aiter__(self):
+        try:
+            async for chunk in self._core_response.stream:
+                yield chunk
+        except Exception as exc:
+            mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
+            if mapped is not None:
+                raise mapped(str(exc)) from exc
+            raise
+
+    async def aclose(self) -> None:
+        await self._core_response.aclose()
+
+
+class SafeAsyncTransport(_AsyncBaseTransport):
+    """Async httpx transport backed by a single DNS-pinned AsyncConnectionPool."""
+
+    def __init__(self, *, block_private: bool = False, verify=True, httpx_module=None) -> None:
+        mod = httpx_module or _httpx_mod
+        if mod is None:
+            import httpx as mod
+        self._httpx = mod
+        ssl_context = mod.create_ssl_context(verify=verify, trust_env=False)
+        self._pool = _httpcore_mod.AsyncConnectionPool(
+            ssl_context=ssl_context,
+            network_backend=SafeAsyncOutboundBackend(block_private=block_private),
+        )
+
+    async def handle_async_request(self, request):
+        core_req = _httpcore_mod.Request(
+            method=request.method,
+            url=_httpcore_mod.URL(
+                scheme=request.url.raw_scheme,
+                host=request.url.raw_host,
+                port=request.url.port,
+                target=request.url.raw_path,
+            ),
+            headers=request.headers.raw,
+            content=request.stream,
+            extensions=request.extensions,
+        )
+        try:
+            core_resp = await self._pool.handle_async_request(core_req)
+        except Exception as exc:
+            mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
+            if mapped is not None:
+                raise mapped(str(exc)) from exc
+            raise
+        return self._httpx.Response(
+            status_code=core_resp.status,
+            headers=core_resp.headers,
+            stream=_SafeAsyncResponseStream(core_resp),
+            extensions=core_resp.extensions,
+        )
+
+    async def aclose(self) -> None:
+        await self._pool.aclose()
+
+
 def safe_httpx_request(
     method: str,
     url: str,
@@ -426,13 +664,7 @@ def safe_httpx_request(
         except TypeError:
             return target_fn(cleaned, **call_kwargs)
 
-    ssl_context = mod.create_ssl_context(verify=verify)
-    pool = _httpcore_mod.ConnectionPool(
-        ssl_context=ssl_context,
-        network_backend=SafeOutboundBackend(block_private=block_private),
-    )
-    transport = mod.HTTPTransport(verify=verify, trust_env=False)
-    transport._pool = pool
+    transport = SafeSyncTransport(block_private=block_private, verify=verify, httpx_module=mod)
     with mod.Client(
         transport=transport,
         follow_redirects=follow_redirects,

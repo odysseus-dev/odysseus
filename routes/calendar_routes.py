@@ -1268,7 +1268,16 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                     _ssl_ctx.load_verify_locations(_ca_bundle)
                 else:
                     logger.warning("CalDAV test: CA bundle %s not found, using system CAs", _ca_bundle)
-            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, trust_env=False, verify=_ssl_ctx) as cx:
+            from src.url_safety import SafeAsyncTransport
+            _allow_private_caldav = _os.environ.get("ODYSSEUS_ALLOW_PRIVATE_CALDAV", "0").lower() in {"1", "true", "yes"}
+            _caldav_transport = SafeAsyncTransport(block_private=not _allow_private_caldav, verify=_ssl_ctx)
+            async with httpx.AsyncClient(
+                timeout=8.0,
+                follow_redirects=False,
+                trust_env=False,
+                verify=_ssl_ctx,
+                transport=_caldav_transport,
+            ) as cx:
                 r = await cx.request(
                     "PROPFIND", url,
                     auth=(user, pw),

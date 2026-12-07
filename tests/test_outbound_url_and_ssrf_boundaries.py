@@ -120,3 +120,113 @@ async def test_cookbook_hf_latest_rejects_injected_pipeline_query():
     with pytest.raises(HTTPException) as exc:
         await endpoint(pipeline="text-generation&author=evil", owner="alice")
     assert exc.value.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "addr_str",
+    [
+        "100.64.0.1",
+        "100.127.255.254",
+        "::ffff:100.64.0.1",
+        "64:ff9b::100.64.0.1",
+        "2002:a9fe:a9fe::1",
+        "2002:6440:0001::1",
+        "2001:0000:4136:e378:8000:63bf:5601:5601",
+    ],
+)
+def test_cgnat_and_ipv6_transition_addresses_blocked_consistently(addr_str):
+    import ipaddress
+    from src import caldav_sync, outbound_fetch, url_safety, url_security, webhook_manager
+
+    ip = ipaddress.ip_address(addr_str)
+    assert url_safety._classify(ip, block_private=True) is not None
+    assert outbound_fetch._is_private_address(ip) is True
+    assert webhook_manager._ip_is_private(ip) is True
+    assert url_security._blocked_ip(ip) is True
+    with pytest.raises(ValueError):
+        caldav_sync._validate_caldav_address(ip)
+
+
+@pytest.mark.parametrize(
+    "transition_meta",
+    [
+        "http://[2002:a9fe:a9fe::1]/",
+        "http://[2002:6440:0001::1]/",
+        "http://[2001:0000:4136:e378:8000:63bf:5601:5601]/",
+    ],
+)
+def test_ipv6_transition_metadata_blocked_even_with_block_private_false(transition_meta):
+    with pytest.raises(OutboundAddressBlocked):
+        safe_httpx_request("GET", transition_meta, block_private=False, timeout=2)
+
+
+def test_model_endpoint_lockdown_blocks_loopback_at_connect_time(local_http_server, monkeypatch):
+    from routes import model_routes
+    from src import llm_core
+
+    monkeypatch.setenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "false")
+    res_open = model_routes._ping_endpoint(f"{local_http_server}/v1", timeout=2.0)
+    assert res_open["reachable"] is True
+
+    monkeypatch.setenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "true")
+    res_locked = model_routes._ping_endpoint(f"{local_http_server}/v1", timeout=2.0)
+    assert res_locked["reachable"] is False
+
+    with pytest.raises(OutboundAddressBlocked):
+        llm_core.httpx_get_kimi_aware(f"{local_http_server}/v1/models", headers={}, timeout=2.0)
+
+    with pytest.raises(OutboundAddressBlocked):
+        model_routes._probe_google_models(f"{local_http_server}/v1beta", timeout=2)
+
+
+def test_carddav_lockdown_blocks_loopback_at_connect_time(local_http_server, monkeypatch):
+    from routes.contacts import contacts_routes
+
+    monkeypatch.setenv("CARDDAV_BLOCK_PRIVATE_IPS", "true")
+    assert contacts_routes._fetch_via_report({"url": f"{local_http_server}/ab/"}, None) is None
+
+
+@pytest.mark.asyncio
+async def test_safe_async_transport_blocks_dns_rebinding_and_allows_local_when_permitted(local_http_server, monkeypatch):
+    import asyncio
+    import httpx
+    from src.url_safety import SafeAsyncTransport
+
+    async with httpx.AsyncClient(
+        transport=SafeAsyncTransport(block_private=False),
+        follow_redirects=False,
+        trust_env=False,
+    ) as client:
+        r = await client.get(f"{local_http_server}/health", timeout=5)
+        assert r.status_code == 200
+        assert r.json() == {"ok": True}
+
+    loop = asyncio.get_running_loop()
+
+    async def fake_getaddrinfo(host, port, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", port))]
+
+    monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)
+    async with httpx.AsyncClient(
+        transport=SafeAsyncTransport(block_private=False),
+        follow_redirects=False,
+        trust_env=False,
+    ) as client:
+        with pytest.raises(OutboundAddressBlocked):
+            await client.get("http://rebind.example/health", timeout=2)
+
+
+def test_caldav_build_dav_client_enforces_connect_time_pinning(monkeypatch):
+    from src import caldav_sync
+
+    client = caldav_sync._build_dav_client("https://cal.example/dav/", "u", "p")
+    assert client.session.max_redirects == 0
+    assert client.session.trust_env is False
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.0.1", port))]
+
+    monkeypatch.setattr(caldav_sync.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.delenv("ODYSSEUS_ALLOW_PRIVATE_CALDAV", raising=False)
+    with pytest.raises(ValueError, match="Private CalDAV IPs"):
+        client.session.get("http://rebind-cal.example/dav/", timeout=2)
