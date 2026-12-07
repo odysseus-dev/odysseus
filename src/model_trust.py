@@ -61,6 +61,8 @@ from pathlib import Path
 import re
 import secrets
 import tempfile
+import threading
+import time
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
@@ -88,6 +90,13 @@ _ALLOWED_CHECKPOINT_HOSTS = frozenset({
 })
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
+_STALE_TMP_AGE_SECONDS = 3600
+
+_CHECKPOINT_LOCKS_GUARD = threading.Lock()
+_CHECKPOINT_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+
+_TORCH_LOAD_LOCK = threading.RLock()
+_TORCH_LOAD_GUARDS: dict[int, dict[str, Any]] = {}
 
 CHECKPOINT_REGISTRY: dict[str, dict[str, str]] = {
     "realesr-general-x4v3": {
@@ -706,6 +715,41 @@ def _default_checkpoint_download(url: str, dest: Path, timeout: int = 120) -> No
                 out.write(chunk)
 
 
+def _checkpoint_lock(target_dir: Path, filename: str) -> threading.Lock:
+    key = (str(target_dir.resolve()), filename)
+    with _CHECKPOINT_LOCKS_GUARD:
+        lock = _CHECKPOINT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _CHECKPOINT_LOCKS[key] = lock
+        return lock
+
+
+def _cleanup_stale_checkpoint_temps(target_dir: Path, filename: str, *, max_age_seconds: int = _STALE_TMP_AGE_SECONDS) -> int:
+    """Remove stale orphaned temporary download files for a checkpoint."""
+    removed = 0
+    now = time.time()
+    prefix = f".{filename}."
+    try:
+        for item in target_dir.iterdir():
+            if not item.name.startswith(prefix) or not item.name.endswith(".tmp"):
+                continue
+            try:
+                if item.is_symlink():
+                    item.unlink()
+                    removed += 1
+                    continue
+                age = now - item.stat().st_mtime
+                if age >= max_age_seconds:
+                    item.unlink()
+                    removed += 1
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return removed
+
+
 def resolve_verified_checkpoint(
     checkpoint_id: str,
     *,
@@ -737,53 +781,67 @@ def resolve_verified_checkpoint(
 
     target_dir = _private_cache_dir(meta["subdir"], cache_dir=cache_dir)
     dest = target_dir / meta["filename"]
-    if dest.is_symlink():
-        raise ModelTrustError(f"Cached checkpoint must not be a symlink: {dest}")
 
-    if dest.exists():
-        actual = sha256_file(dest)
-        if not hmac.compare_digest(actual, entry.sha256):
+    lock = _checkpoint_lock(target_dir, meta["filename"])
+    with lock:
+        if dest.is_symlink():
+            raise ModelTrustError(f"Cached checkpoint must not be a symlink: {dest}")
+
+        if dest.exists():
+            actual = sha256_file(dest)
+            if not hmac.compare_digest(actual, entry.sha256):
+                raise ModelTrustError(
+                    f"Cached checkpoint {dest.name!r} failed SHA-256 verification "
+                    f"(expected {entry.sha256}, got {actual})"
+                )
+            return dest
+
+        if eff_policy.offline:
             raise ModelTrustError(
-                f"Cached checkpoint {dest.name!r} failed SHA-256 verification "
-                f"(expected {entry.sha256}, got {actual})"
+                f"Checkpoint {checkpoint_id!r} is not cached at {dest} and offline mode is enabled"
             )
-        return dest
 
-    if eff_policy.offline:
-        raise ModelTrustError(
-            f"Checkpoint {checkpoint_id!r} is not cached at {dest} and offline mode is enabled"
-        )
+        _cleanup_stale_checkpoint_temps(target_dir, meta["filename"])
 
-    dl = downloader or _default_checkpoint_download
-    tmp_path = target_dir / f".{meta['filename']}.{secrets.token_hex(8)}.tmp"
-    try:
-        dl(entry.url, tmp_path)
-        if not tmp_path.is_file() or tmp_path.is_symlink():
-            raise ModelTrustError(f"Downloaded checkpoint missing or symlink: {tmp_path}")
-        actual = sha256_file(tmp_path)
-        if not hmac.compare_digest(actual, entry.sha256):
-            raise ModelTrustError(
-                f"Downloaded checkpoint {checkpoint_id!r} failed SHA-256 verification "
-                f"(expected {entry.sha256}, got {actual})"
-            )
+        dl = downloader or _default_checkpoint_download
+        tmp_path = target_dir / f".{meta['filename']}.{secrets.token_hex(8)}.tmp"
         try:
-            os.chmod(tmp_path, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp_path, dest)
-        return dest
-    except Exception:
-        try:
-            if tmp_path.exists() or tmp_path.is_symlink():
-                tmp_path.unlink()
-        except OSError:
-            pass
-        raise
+            dl(entry.url, tmp_path)
+            if not tmp_path.is_file() or tmp_path.is_symlink():
+                raise ModelTrustError(f"Downloaded checkpoint missing or symlink: {tmp_path}")
+            actual = sha256_file(tmp_path)
+            if not hmac.compare_digest(actual, entry.sha256):
+                raise ModelTrustError(
+                    f"Downloaded checkpoint {checkpoint_id!r} failed SHA-256 verification "
+                    f"(expected {entry.sha256}, got {actual})"
+                )
+            try:
+                with tmp_path.open("rb") as fh:
+                    os.fsync(fh.fileno())
+            except OSError:
+                pass
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, dest)
+            return dest
+        except BaseException:
+            try:
+                if tmp_path.exists() or tmp_path.is_symlink():
+                    tmp_path.unlink()
+            except OSError:
+                pass
+            raise
 
 
 @contextmanager
 def safe_torch_load_context(torch_module: Any = None):
     """Force ``weights_only=True`` on ``torch.load`` for the duration of the block.
+
+    Thread-safe and re-entrant via reference-counted patching per torch module
+    instance, eliminating concurrent unguard windows and wrapper leaks when
+    multiple image requests load checkpoints simultaneously.
 
     Protects against arbitrary pickle execution on PyTorch < 2.6 and in
     third-party libraries (such as Real-ESRGAN, BasicSR, GFPGAN, and facexlib)
@@ -793,16 +851,36 @@ def safe_torch_load_context(torch_module: Any = None):
     if torch_module is None:
         import torch as torch_module
 
-    orig_load = torch_module.load
+    mod_key = id(torch_module)
+    with _TORCH_LOAD_LOCK:
+        state = _TORCH_LOAD_GUARDS.get(mod_key)
+        if state is None:
+            orig_load = torch_module.load
 
-    def _guarded_load(*args, **kwargs):
-        if "weights_only" in kwargs and kwargs["weights_only"] is not True:
-            raise ModelTrustError("Unsafe torch.load(weights_only=False) is blocked by model trust policy")
-        kwargs["weights_only"] = True
-        return orig_load(*args, **kwargs)
+            def _guarded_load(*args, **kwargs):
+                if "weights_only" in kwargs and kwargs["weights_only"] is not True:
+                    raise ModelTrustError(
+                        "Unsafe torch.load(weights_only=False) is blocked by model trust policy"
+                    )
+                kwargs["weights_only"] = True
+                return orig_load(*args, **kwargs)
 
-    torch_module.load = _guarded_load
+            torch_module.load = _guarded_load
+            _TORCH_LOAD_GUARDS[mod_key] = {
+                "orig": orig_load,
+                "wrapper": _guarded_load,
+                "count": 1,
+            }
+        else:
+            state["count"] += 1
+
     try:
         yield
     finally:
-        torch_module.load = orig_load
+        with _TORCH_LOAD_LOCK:
+            state = _TORCH_LOAD_GUARDS.get(mod_key)
+            if state is not None:
+                state["count"] -= 1
+                if state["count"] <= 0:
+                    _TORCH_LOAD_GUARDS.pop(mod_key, None)
+                    torch_module.load = state["orig"]

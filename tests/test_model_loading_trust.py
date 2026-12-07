@@ -910,3 +910,141 @@ def test_cookbook_default_launch_cmd_normalizes_and_rejects_hostile_repo():
     for bad in ("--evil", "https://evil.example/repo", "owner/repo;rm -rf /", "alias", "../escape"):
         with pytest.raises(ModelTrustError):
             _cookbook_default_launch_cmd(bad, "diffusers", port=8100)
+
+
+# ── 7. Concurrency, temp recovery, standalone policy fail-closed, log safety ─
+
+
+def test_safe_torch_load_context_concurrent_and_reentrant():
+    import threading
+
+    seen = []
+    fake_torch = types.SimpleNamespace(
+        load=lambda *a, **k: seen.append(dict(k)) or {"ok": True}
+    )
+    orig = fake_torch.load
+
+    b1 = threading.Barrier(2)
+    b2 = threading.Barrier(2)
+    errors = []
+
+    def worker_a():
+        try:
+            with safe_torch_load_context(fake_torch):
+                b1.wait(timeout=5)
+                # Exit while worker_b is still inside its context.
+            b2.wait(timeout=5)
+        except Exception as exc:
+            errors.append(exc)
+
+    def worker_b():
+        try:
+            with safe_torch_load_context(fake_torch):
+                b1.wait(timeout=5)
+                b2.wait(timeout=5)
+                # Even after worker_a exited, worker_b MUST still be guarded!
+                fake_torch.load("x.pth")
+                with pytest.raises(ModelTrustError):
+                    fake_torch.load("x.pth", weights_only=False)
+        except Exception as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=worker_a)
+    t2 = threading.Thread(target=worker_b)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+
+    assert not errors
+    assert seen == [{"weights_only": True}]
+    assert fake_torch.load is orig
+
+
+def test_checkpoint_concurrent_download_serialized_and_stale_tmp_cleaned(tmp_path):
+    import threading
+    import time
+
+    payload = b"concurrent-safe-checkpoint"
+    good_sha = hashlib.sha256(payload).hexdigest()
+    policy_path = _write_policy(
+        tmp_path,
+        {"version": 1, "checkpoints": {"realesrgan-x4plus": {"sha256": good_sha}}},
+    )
+    policy = load_model_trust_policy(policy_path=policy_path, env={})
+    cache_dir = tmp_path / "cache"
+    sub = cache_dir / "realesrgan"
+    sub.mkdir(parents=True)
+    stale_tmp = sub / ".RealESRGAN_x4plus.pth.deadbeef.tmp"
+    stale_tmp.write_bytes(b"abandoned")
+    old_time = time.time() - 7200
+    os.utime(stale_tmp, (old_time, old_time))
+
+    downloads = []
+
+    def slow_downloader(url: str, dest: Path):
+        downloads.append(url)
+        time.sleep(0.05)
+        dest.write_bytes(payload)
+
+    results = []
+    errors = []
+
+    def run_resolve():
+        try:
+            results.append(
+                resolve_verified_checkpoint(
+                    "realesrgan-x4plus",
+                    policy=policy,
+                    cache_dir=cache_dir,
+                    downloader=slow_downloader,
+                )
+            )
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run_resolve) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert not errors
+    assert len(results) == 3
+    assert len(set(results)) == 1
+    assert len(downloads) == 1, "concurrent callers must serialize to one download"
+    assert not stale_tmp.exists(), "stale orphaned .tmp file must be cleaned"
+
+
+def test_standalone_mode_rejects_ignored_policy_config_and_sanitizes_logs(tmp_path, monkeypatch):
+    import logging
+
+    mlx_mod = _load_mlx_module("mlx_standalone_policy_check")
+    monkeypatch.setattr(mlx_mod, "_import_model_trust", lambda: None)
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text("{}", encoding="utf-8")
+    mlx_mod._args = _mlx_args("mlx-community/flux-schnell", trust_policy=str(policy_file))
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc_info:
+        mlx_mod._authorize_mlx_model("mlx-community/flux-schnell")
+    assert exc_info.value.status_code == 403
+
+    # Verify standalone sanitizing formatter neutralizes CR/LF, ANSI, and Bearer secrets.
+    fmt = mlx_mod._StandaloneSanitizingFormatter("%(levelname)s:%(message)s")
+    rec = logging.LogRecord(
+        "mlx_image_server",
+        logging.INFO,
+        __file__,
+        1,
+        "prompt=hello\r\nFAKE_LOG \x1b[31mBearer secret-token-12345678\x1b[0m",
+        (),
+        None,
+    )
+    rendered = fmt.format(rec)
+    assert "\n" not in rendered
+    assert "\r" not in rendered
+    assert "\x1b" not in rendered
+    assert "secret-token-12345678" not in rendered
+    assert "Bearer ***" in rendered
+
