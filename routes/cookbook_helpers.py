@@ -733,6 +733,74 @@ def _normalize_llama_cpp_python_cache_types(cmd: str | None) -> str | None:
     return _LLAMA_CPP_PYTHON_TYPE_FLAG_RE.sub(repl, cmd)
 
 
+_DISALLOWED_SERVE_ENV_VARS = frozenset({
+    "BASH_ENV",
+    "DYLD_INSERT_LIBRARIES",
+    "LD_PRELOAD",
+    "NODE_OPTIONS",
+    "PYTHONINSPECT",
+    "PYTHONSTARTUP",
+})
+
+_PYTHON_VALUE_SHORT_FLAGS = frozenset({"W", "X", "Q"})
+_PYTHON_VALUE_LONG_FLAGS = frozenset({"--check-hash-based-pycs"})
+
+_NODE_DISALLOWED_SHORT_FLAGS = frozenset({"e", "p", "i", "r"})
+_NODE_VALUE_SHORT_FLAGS = frozenset({"C"})
+_NODE_DISALLOWED_LONG_FLAGS = frozenset({
+    "eval",
+    "print",
+    "interactive",
+    "require",
+    "import",
+    "loader",
+    "experimental-loader",
+    "run",
+})
+_NODE_VALUE_LONG_FLAGS = frozenset({
+    "allow-fs-read",
+    "allow-fs-write",
+    "build-snapshot-config",
+    "conditions",
+    "cpu-prof-dir",
+    "cpu-prof-interval",
+    "cpu-prof-name",
+    "diagnostic-dir",
+    "disable-proto",
+    "disable-warning",
+    "dns-result-order",
+    "env-file",
+    "env-file-if-exists",
+    "experimental-config-file",
+    "experimental-package-map",
+    "experimental-sea-config",
+    "heap-prof-dir",
+    "heap-prof-interval",
+    "heap-prof-name",
+    "heapsnapshot-signal",
+    "icu-data-dir",
+    "input-type",
+    "inspect-port",
+    "max-http-header-size",
+    "max-old-space-size",
+    "openssl-config",
+    "policy-integrity",
+    "redirect-warnings",
+    "report-dir",
+    "report-directory",
+    "report-filename",
+    "report-signal",
+    "title",
+    "tls-cipher-list",
+    "use-largepages",
+    "v8-pool-size",
+    "watch-path",
+})
+
+_NPX_VALUE_SHORT_FLAGS = frozenset({"p", "w"})
+_NPX_VALUE_LONG_FLAGS = frozenset({"package", "workspace"})
+
+
 def _check_serve_binary(seg: str) -> None:
     """Validate that a single command segment starts with an allowlisted binary
     (after skipping leading env-var assignments like `CUDA_VISIBLE_DEVICES=0`)."""
@@ -742,8 +810,15 @@ def _check_serve_binary(seg: str) -> None:
         raise HTTPException(400, "Invalid cmd — could not parse")
     if not tokens:
         return
-    env_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-    idx = next((i for i, t in enumerate(tokens) if not env_re.match(t)), len(tokens))
+    env_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
+    idx = 0
+    while idx < len(tokens):
+        env_match = env_re.match(tokens[idx])
+        if not env_match:
+            break
+        if env_match.group(1).upper() in _DISALLOWED_SERVE_ENV_VARS:
+            raise HTTPException(400, f"Environment variable '{env_match.group(1)}' is not allowed in cmd")
+        idx += 1
     first = tokens[idx] if idx < len(tokens) else ""
     base = os.path.basename(first)
     # The vLLM/SGLang Dependencies recipes install with `uv pip install …
@@ -760,42 +835,143 @@ def _check_serve_binary(seg: str) -> None:
         _reject_inline_python_exec(tokens[idx + 1:])
     elif base == "node":
         _reject_inline_node_exec(tokens[idx + 1:])
+    elif base == "npx":
+        _reject_inline_npx_exec(tokens[idx + 1:])
 
 
 def _reject_inline_python_exec(args: list[str]) -> None:
-    """Reject python -c / stdin inline code execution while preserving -m and script launches."""
+    """Reject python -c / stdin inline code execution using CPython's option grammar.
+
+    Preserves legitimate module launches (`-m`, `-um`, `-u -m`), script paths,
+    and warning/implementation flags (`-W`, `-X`, `-Q`) without false-positiving
+    on module/script arguments such as `python3 -m llama_cpp.server -c 8192`.
+    """
     i = 0
     while i < len(args):
         tok = args[i]
         if tok == "--":
+            if i + 1 >= len(args):
+                raise HTTPException(400, "Inline python execution is not allowed in cmd")
             break
         if tok == "-":
             raise HTTPException(400, "Inline python execution is not allowed in cmd")
         if not tok.startswith("-"):
             break
-        if tok == "-m" or tok.startswith("-m"):
-            break
-        if tok == "-c" or tok.startswith("-c") or tok == "--command":
-            raise HTTPException(400, "Inline python execution is not allowed in cmd")
-        if tok in {"-W", "-X", "-Q"} and i + 1 < len(args):
-            i += 2
+        if tok.startswith("--"):
+            opt_name = tok.split("=", 1)[0]
+            if opt_name == "--command":
+                raise HTTPException(400, "Inline python execution is not allowed in cmd")
+            if opt_name in _PYTHON_VALUE_LONG_FLAGS and "=" not in tok and i + 1 < len(args):
+                i += 2
+                continue
+            i += 1
             continue
-        i += 1
+
+        # Parse CPython short-option cluster character-by-character:
+        # `-m` terminates interpreter option parsing (remainder or next arg is module);
+        # `-c` terminates option parsing and executes inline code (must be rejected);
+        # `-W`/`-X`/`-Q` consume the remainder of the cluster or the next argv token.
+        cluster = tok[1:]
+        consumed_next = False
+        terminates_options = False
+        for pos, ch in enumerate(cluster):
+            if ch == "c":
+                raise HTTPException(400, "Inline python execution is not allowed in cmd")
+            if ch == "m":
+                terminates_options = True
+                break
+            if ch in _PYTHON_VALUE_SHORT_FLAGS:
+                if pos + 1 >= len(cluster) and i + 1 < len(args):
+                    consumed_next = True
+                break
+        if terminates_options:
+            break
+        i += 2 if consumed_next else 1
 
 
 def _reject_inline_node_exec(args: list[str]) -> None:
-    """Reject node -e / --eval / -p / --print inline code execution."""
-    for tok in args:
+    """Reject node inline code execution and preload flags using Node's option grammar.
+
+    Blocks `-e`/`--eval`, `-p`/`--print`, `-i`/`--interactive`, `-r`/`--require`,
+    `--import`, `--loader`, `--experimental-loader`, `--run`, stdin `-`, and
+    bundled short-flag combinations such as `-pe`, `-ep`, `-ce`, `-ip`, while
+    preserving legitimate `node [options] script.js [script-args]` launches.
+    """
+    i = 0
+    while i < len(args):
+        tok = args[i]
         if tok == "--":
+            if i + 1 >= len(args):
+                raise HTTPException(400, "Inline node execution is not allowed in cmd")
             break
+        if tok == "-":
+            raise HTTPException(400, "Inline node execution is not allowed in cmd")
         if not tok.startswith("-"):
             break
-        if (
-            tok in {"-e", "--eval", "-p", "--print"}
-            or tok.startswith("--eval=")
-            or tok.startswith("--print=")
-        ):
-            raise HTTPException(400, "Inline node execution is not allowed in cmd")
+        if tok.startswith("--"):
+            raw_name = tok[2:].split("=", 1)[0]
+            norm_name = raw_name.replace("_", "-")
+            if norm_name in _NODE_DISALLOWED_LONG_FLAGS:
+                raise HTTPException(400, "Inline node execution is not allowed in cmd")
+            if norm_name in _NODE_VALUE_LONG_FLAGS and "=" not in tok and i + 1 < len(args):
+                i += 2
+                continue
+            i += 1
+            continue
+
+        cluster = tok[1:]
+        consumed_next = False
+        for pos, ch in enumerate(cluster):
+            if ch in _NODE_DISALLOWED_SHORT_FLAGS:
+                raise HTTPException(400, "Inline node execution is not allowed in cmd")
+            if ch in _NODE_VALUE_SHORT_FLAGS:
+                if pos + 1 >= len(cluster) and i + 1 < len(args):
+                    consumed_next = True
+                break
+        i += 2 if consumed_next else 1
+
+
+def _reject_inline_npx_exec(args: list[str]) -> None:
+    """Reject npx inline shell evaluation (`-c` / `--call`, including bundled short flags)."""
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            rest = args[i + 1:]
+            if rest:
+                sub_base = os.path.basename(rest[0])
+                if sub_base in {"python", "python3"}:
+                    _reject_inline_python_exec(rest[1:])
+                elif sub_base == "node":
+                    _reject_inline_node_exec(rest[1:])
+            break
+        if not tok.startswith("-") or tok == "-":
+            sub_base = os.path.basename(tok)
+            if sub_base in {"python", "python3"}:
+                _reject_inline_python_exec(args[i + 1:])
+            elif sub_base == "node":
+                _reject_inline_node_exec(args[i + 1:])
+            break
+        if tok.startswith("--"):
+            norm_name = tok[2:].split("=", 1)[0].replace("_", "-")
+            if norm_name == "call":
+                raise HTTPException(400, "Inline npx execution is not allowed in cmd")
+            if norm_name in _NPX_VALUE_LONG_FLAGS and "=" not in tok and i + 1 < len(args):
+                i += 2
+                continue
+            i += 1
+            continue
+
+        cluster = tok[1:]
+        consumed_next = False
+        for pos, ch in enumerate(cluster):
+            if ch == "c":
+                raise HTTPException(400, "Inline npx execution is not allowed in cmd")
+            if ch in _NPX_VALUE_SHORT_FLAGS:
+                if pos + 1 >= len(cluster) and i + 1 < len(args):
+                    consumed_next = True
+                break
+        i += 2 if consumed_next else 1
 
 
 def _has_unquoted_shell_operator(text: str) -> bool:

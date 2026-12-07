@@ -272,8 +272,34 @@ def test_validate_serve_cmd_accepts_strict_gguf_find_prelude():
         "llama-server --model foo.gguf < /etc/passwd",
         'python3 -c "__import__(\'os\').system(\'id\')"',
         'python3 -c"print(1)"',
+        'python3 -uc "import os; os.system(\'id\')"',
+        'python3 -Bc "print(1)"',
+        'python3 -Iuc"print(1)"',
+        'python3 -uW ignore -uc "print(1)"',
+        'python3 -Wdefault -Oc "print(1)"',
+        'python3 --check-hash-based-pycs default -uc "print(1)"',
+        'python3 -',
+        'python3 --',
         'node -e "process.exit(1)"',
         'node --eval="process.exit(1)"',
+        'node -pe "process.exit(1)"',
+        'node -ep "process.exit(1)"',
+        'node -ce "process.exit(1)"',
+        'node -p"1+1"',
+        'node --title test -pe "process.exit(1)"',
+        'node -C node -e "process.exit(1)"',
+        'node --conditions development -pe "process.exit(1)"',
+        'node -r ./evil.js server.js',
+        'node --import=./evil.mjs server.js',
+        'node --experimental_loader=./evil.mjs server.js',
+        'node -',
+        'npx -c "id"',
+        'npx -yc "id"',
+        'npx --call "id"',
+        'npx -p foo -c "id"',
+        'npx -- node -pe "process.exit(1)"',
+        'NODE_OPTIONS="--eval=process.exit(1)" node server.js',
+        'PYTHONSTARTUP=/tmp/evil.py python3 -m vllm.entrypoints.openai.api_server',
     ],
 )
 def test_validate_serve_cmd_rejects_gguf_prelude_and_find_exec_injections(malicious_cmd):
@@ -288,6 +314,16 @@ def test_validate_serve_cmd_preserves_quoted_pip_specifiers_and_python_module_c_
     assert cookbook_helpers._validate_serve_cmd(pip_cmd) == pip_cmd
     llama_py = 'python3 -m llama_cpp.server --model /tmp/model.gguf -c 8192 --port 8080'
     assert cookbook_helpers._validate_serve_cmd(llama_py) == llama_py
+    bundled_py_m = 'python3 -um llama_cpp.server --model /tmp/model.gguf -c 8192 --port 8080'
+    assert cookbook_helpers._validate_serve_cmd(bundled_py_m) == bundled_py_m
+    xopt_py = 'python3 -Xtracemalloc -Wdefault -m llama_cpp.server --model /tmp/model.gguf -c 8192'
+    assert cookbook_helpers._validate_serve_cmd(xopt_py) == xopt_py
+    script_py = 'CUDA_VISIBLE_DEVICES=0 python3 -u scripts/diffusion_server.py -c config.yaml'
+    assert cookbook_helpers._validate_serve_cmd(script_py) == script_py
+    node_srv = 'node --max-old-space-size=4096 server.js -p 8080 -e prod'
+    assert cookbook_helpers._validate_serve_cmd(node_srv) == node_srv
+    npx_srv = 'npx -y some-model-server --port 8080'
+    assert cookbook_helpers._validate_serve_cmd(npx_srv) == npx_srv
     quoted_space_find = (
         "llama-server --model /tmp/a.gguf "
         "--mmproj \"$(find '/Users/My User/.cache/models' -iname 'mmproj*.gguf' 2>/dev/null | sort | head -1)\""
