@@ -9,6 +9,7 @@ Connects to local Dovecot IMAP and reads from the AI summary cache.
 import asyncio
 import imaplib
 import smtplib
+import ssl
 import email
 import email.header
 import email.utils
@@ -411,6 +412,7 @@ def _imap_connect(account: str | None = None):
         conn = imaplib.IMAP4_SSL(
             cfg["imap_host"],
             cfg["imap_port"],
+            ssl_context=ssl.create_default_context(),
             timeout=EMAIL_SOCKET_TIMEOUT,
         )
     else:
@@ -421,7 +423,7 @@ def _imap_connect(account: str | None = None):
         )
         if cfg["imap_starttls"]:
             try:
-                conn.starttls()
+                conn.starttls(ssl_context=ssl.create_default_context())
             except Exception:
                 # Don't leak the open plain socket on a rejected STARTTLS. (#3174)
                 try:
@@ -2534,7 +2536,7 @@ def _smtp_connect(account=None, cfg=None):
             timeout=EMAIL_SOCKET_TIMEOUT,
         )
         try:
-            conn.starttls()
+            conn.starttls(context=ssl.create_default_context())
         except Exception:
             # Don't leak the open plain socket on a rejected STARTTLS. SMTP has
             # no shutdown(); close() is the low-level socket close (no QUIT). (#3174)
@@ -2547,6 +2549,7 @@ def _smtp_connect(account=None, cfg=None):
         conn = smtplib.SMTP_SSL(
             cfg["smtp_host"],
             port,
+            context=ssl.create_default_context(),
             timeout=EMAIL_SOCKET_TIMEOUT,
         )
     else:

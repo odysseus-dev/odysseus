@@ -192,6 +192,11 @@ def _mail_socket_timeout(timeout):
     return socket._GLOBAL_DEFAULT_TIMEOUT if timeout is None else timeout
 
 
+def _default_mail_ssl_context() -> ssl.SSLContext:
+    """Return a verifying TLS context (CA chain and hostname checks enabled)."""
+    return ssl.create_default_context()
+
+
 class _PolicyIMAP4(imaplib.IMAP4):
     """IMAP4 whose socket comes from connect_outbound_tcp.
 
@@ -211,12 +216,19 @@ class _PolicyIMAP4(imaplib.IMAP4):
             self.host, self.port, timeout=_mail_socket_timeout(timeout), block_private=self._block_private,
         )
 
+    def starttls(self, ssl_context=None):
+        if ssl_context is None:
+            ssl_context = _default_mail_ssl_context()
+        return super().starttls(ssl_context=ssl_context)
+
 
 class _PolicyIMAP4_SSL(imaplib.IMAP4_SSL):
     """IMAP4_SSL over a policy-checked socket; TLS SNI/verification use the hostname."""
 
     def __init__(self, host, port, *, block_private: bool, timeout=None, ssl_context=None):
         self._block_private = block_private
+        if ssl_context is None:
+            ssl_context = _default_mail_ssl_context()
         super().__init__(host, port, ssl_context=ssl_context, timeout=timeout)
 
     def _create_socket(self, timeout):
@@ -239,12 +251,19 @@ class _PolicySMTP(smtplib.SMTP):
             source_address=self.source_address,
         )
 
+    def starttls(self, *, context=None):
+        if context is None:
+            context = _default_mail_ssl_context()
+        return super().starttls(context=context)
+
 
 class _PolicySMTP_SSL(smtplib.SMTP_SSL):
     """SMTP_SSL over a policy-checked socket; TLS SNI/verification use the hostname."""
 
     def __init__(self, host="", port=0, *, block_private: bool, **kwargs):
         self._block_private = block_private
+        if kwargs.get("context") is None:
+            kwargs["context"] = _default_mail_ssl_context()
         super().__init__(host, port, **kwargs)
 
     def _get_socket(self, host, port, timeout):
@@ -273,14 +292,15 @@ def _send_smtp_message(cfg: dict, from_addr: str, recipients: list[str], message
     block_private = _mail_private_blocked(cfg.get("owner"))
 
     if security == "ssl":
-        with _PolicySMTP_SSL(host, port, timeout=timeout, block_private=block_private) as smtp:
+        ssl_context = _default_mail_ssl_context()
+        with _PolicySMTP_SSL(host, port, timeout=timeout, block_private=block_private, context=ssl_context) as smtp:
             _auth_smtp(smtp)
             smtp.sendmail(from_addr, recipients, message)
         return
 
     with _PolicySMTP(host, port, timeout=timeout, block_private=block_private) as smtp:
         if security == "starttls":
-            smtp.starttls()
+            smtp.starttls(context=_default_mail_ssl_context())
         _auth_smtp(smtp)
         smtp.sendmail(from_addr, recipients, message)
 
@@ -1402,12 +1422,10 @@ def _open_imap_connection(
     port = int(port or 993)
     block_private = _mail_private_blocked(owner)
     if starttls:
+        effective_ssl_context = ssl_context if ssl_context is not None else _default_mail_ssl_context()
         conn = _PolicyIMAP4(host, port, timeout=timeout, block_private=block_private)
         try:
-            if ssl_context:
-                conn.starttls(ssl_context=ssl_context)
-            else:
-                conn.starttls()
+            conn.starttls(ssl_context=effective_ssl_context)
         except Exception:
             # Don't leak the open plain socket if the STARTTLS upgrade is
             # rejected; close it before propagating. (#3174)
@@ -1417,8 +1435,14 @@ def _open_imap_connection(
                 pass
             raise
     elif port == 993:
-        kwargs = {"ssl_context": ssl_context} if ssl_context else {}
-        conn = _PolicyIMAP4_SSL(host, port, timeout=timeout, block_private=block_private, **kwargs)
+        effective_ssl_context = ssl_context if ssl_context is not None else _default_mail_ssl_context()
+        conn = _PolicyIMAP4_SSL(
+            host,
+            port,
+            timeout=timeout,
+            block_private=block_private,
+            ssl_context=effective_ssl_context,
+        )
     else:
         conn = _PolicyIMAP4(host, port, timeout=timeout, block_private=block_private)
     try:

@@ -7606,11 +7606,7 @@ def setup_email_routes():
 
         google_token = None
         google_token_loaded = False
-        google_ssl_context = (
-            ssl.create_default_context()
-            if oauth_provider == "google"
-            else None
-        )
+        tls_ssl_context = ssl.create_default_context()
 
         def _google_token():
             nonlocal google_token, google_token_loaded
@@ -7642,9 +7638,8 @@ def setup_email_routes():
                     "starttls": imap_starttls,
                     "timeout": _IMAP_TIMEOUT_SECONDS,
                     "owner": owner,
+                    "ssl_context": tls_ssl_context,
                 }
-                if google_ssl_context:
-                    imap_kwargs["ssl_context"] = google_ssl_context
                 conn = _open_imap_connection(
                     imap_host,
                     imap_port,
@@ -7685,26 +7680,18 @@ def setup_email_routes():
             smtp = None
             try:
                 if smtp_security == "ssl":
-                    smtp_kwargs = (
-                        {"context": google_ssl_context}
-                        if google_ssl_context
-                        else {}
-                    )
                     smtp = _PolicySMTP_SSL(
                         smtp_host,
                         smtp_port,
                         timeout=10,
                         block_private=_mail_private_blocked(owner),
-                        **smtp_kwargs,
+                        context=tls_ssl_context,
                     )
                 else:
                     smtp = _PolicySMTP(smtp_host, smtp_port, timeout=10, block_private=_mail_private_blocked(owner))
                     if smtp_security == "starttls":
                         try:
-                            if google_ssl_context:
-                                smtp.starttls(context=google_ssl_context)
-                            else:
-                                smtp.starttls()
+                            smtp.starttls(context=tls_ssl_context)
                         except Exception:
                             # STARTTLS failed before the auth cleanup block.
                             # Close the still-open plaintext socket explicitly.
