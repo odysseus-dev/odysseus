@@ -11,6 +11,26 @@ import shutil
 import subprocess
 import sys
 
+MIN_PYTHON_VERSION = (3, 11, 5)
+
+
+def check_python_version(version_info=None) -> None:
+    """Fail fast on Python < 3.11.5 (required for patched soupsieve>=4.0.0)."""
+    current = tuple((version_info or sys.version_info)[:3])
+    if current < MIN_PYTHON_VERSION:
+        cur_str = ".".join(str(x) for x in current)
+        req_str = ".".join(str(x) for x in MIN_PYTHON_VERSION)
+        print(
+            f"  [error] Odysseus requires Python {req_str} or newer (found Python {cur_str}).\n"
+            f"          Python >= {req_str} is required for patched dependency constraints (soupsieve>=4.0.0).\n"
+            "          Upgrade Python (3.11.5+, 3.12, or 3.14) and recreate your virtual environment.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
+check_python_version()
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
 from src.constants import (
@@ -157,7 +177,7 @@ def create_default_admin():
             # same Apple Silicon mismatch check_arch() guards against, caught here
             # for the rarer case of an x86 wheel inside an arm64 venv.
             print("  [error] bcrypt loaded with the wrong CPU architecture.")
-            print("          Rebuild the venv with an arm64 Python:")
+            print("          Rebuild the venv with an arm64 Python 3.11.5+:")
             print("            rm -rf venv && /opt/homebrew/bin/python3.11 -m venv venv")
             print("            ./venv/bin/pip install -r requirements.txt")
             return "skipped"
@@ -239,8 +259,8 @@ def check_arch():
     print("          Intel (x86_64) Python through Rosetta. Compiled packages would")
     print('          load as the wrong architecture and crash with "incompatible')
     print('          architecture" later on.')
-    print("\n          Rebuild the environment with Homebrew's arm64 Python:")
-    print("            brew install python@3.11          # if you don't have it yet")
+    print("\n          Rebuild the environment with Homebrew's arm64 Python (3.11.5+):")
+    print("            brew install python@3.11          # ensure Python 3.11.5+ is installed")
     print("            rm -rf venv")
     print("            /opt/homebrew/bin/python3.11 -m venv venv")
     print("            ./venv/bin/pip install -r requirements.txt")
@@ -250,6 +270,7 @@ def check_arch():
 
 
 def main():
+    check_python_version()
     print("\n=== Odysseus Setup ===\n")
 
     # Load .env so pre-seeded ODYSSEUS_ADMIN_USER / ODYSSEUS_ADMIN_PASSWORD (and

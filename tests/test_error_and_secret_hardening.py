@@ -500,3 +500,29 @@ def test_standalone_sidecar_servers_configure_sanitizing_formatter(monkeypatch):
     assert isinstance(diff_mod._build_sanitizing_formatter(), SanitizingFormatter)
 
 
+def test_python_min_version_enforcement_in_setup_and_app(capsys):
+    import app as main_app
+
+    spec = importlib.util.spec_from_file_location("setup_pyver_test", Path("setup.py"))
+    setup_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup_mod)
+
+    assert setup_mod.MIN_PYTHON_VERSION == (3, 11, 5)
+    assert main_app.MIN_PYTHON_VERSION == (3, 11, 5)
+
+    for bad_ver in ((3, 10, 14), (3, 11, 0), (3, 11, 4)):
+        with pytest.raises(SystemExit) as setup_exc:
+            setup_mod.check_python_version(bad_ver)
+        assert setup_exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "3.11.5" in err
+
+        with pytest.raises(SystemExit) as app_exc:
+            main_app.check_python_version(bad_ver)
+        assert "3.11.5" in str(app_exc.value)
+
+    for good_ver in ((3, 11, 5), (3, 11, 17), (3, 12, 0), (3, 14, 4)):
+        assert setup_mod.check_python_version(good_ver) is None
+        assert main_app.check_python_version(good_ver) is None
+
+

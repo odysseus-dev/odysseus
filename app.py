@@ -7,6 +7,24 @@ import time
 import shutil
 import socket
 
+MIN_PYTHON_VERSION = (3, 11, 5)
+
+
+def check_python_version(version_info=None) -> None:
+    """Fail fast on Python < 3.11.5 (required for patched soupsieve>=4.0.0)."""
+    current = tuple((version_info or sys.version_info)[:3])
+    if current < MIN_PYTHON_VERSION:
+        cur_str = ".".join(str(x) for x in current)
+        req_str = ".".join(str(x) for x in MIN_PYTHON_VERSION)
+        raise SystemExit(
+            f"ERROR: Odysseus requires Python {req_str} or newer (found Python {cur_str}). "
+            f"Python >= {req_str} is required for patched dependency constraints (soupsieve>=4.0.0). "
+            "Upgrade Python and rebuild your virtual environment."
+        )
+
+
+check_python_version()
+
 # On Windows, asyncio.create_subprocess_exec/shell require the ProactorEventLoop.
 # When started via `python -m uvicorn` from a terminal, uvicorn sets this
 # automatically. But the VS Code debugger (and other non-uvicorn entrypoints)
