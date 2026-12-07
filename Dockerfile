@@ -167,26 +167,24 @@ COPY . .
 COPY licenses/ ./licenses/
 COPY THIRD_PARTY_PROVENANCE.json ACKNOWLEDGMENTS.md ./
 
-# Create data directory (mount a volume here for persistence) and pre-create the
-# default non-root app user (1000:1000) so explicit `--user 1000:1000` runs work
-# out of the box alongside default root->gosu PUID/PGID ownership repair.
+# Keep code and parents of image-owned state directories owned by root.
+# Pre-create writable roots so direct --user 1000:1000 also works.
 RUN groupadd -g 1000 odysseus \
     && useradd -u 1000 -g 1000 -M -s /bin/sh -d /app odysseus \
-    && mkdir -p data logs services/cache/search \
-    && chown -R 1000:1000 /app
+    && mkdir -p services/cache \
+    && install -d -o 1000 -g 1000 data logs .ssh .local .cache .npm services/cache/search \
+    && install -m 0644 .env.example .env
+ENV HOME=/app
 
-# Entrypoint that drops to PUID/PGID (default 1000:1000) and repairs
-# ownership on the bind-mounted /app/data and /app/logs. Without starting as
-# root in the entrypoint, dynamic PUID/PGID mapping and host bind-mount
-# ownership repair fail on EPERM. Steady-state uvicorn always runs as non-root
-# PUID:PGID via gosu; deployments with pre-owned volumes may also start directly
-# with `--user 1000:1000`.
+# Root initialization maps PUID/PGID and aligns dedicated directory roots.
+# Persisted descendants need compatible ownership before startup.
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/repair_ownership.py /usr/local/bin/repair-ownership.py
+COPY docker/container_setup.py /usr/local/bin/container-setup.py
 # Enforce explicit world-readable permissions regardless of host checkout umask
 # so non-root `--user` runs can read entrypoint.sh and non-root Chromium always
 # reads the managed eMudhra distrust policy.
-RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/repair-ownership.py \
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/repair-ownership.py /usr/local/bin/container-setup.py \
     && chmod 0644 /etc/chromium/policies/managed/odysseus-emudhra.json
 
 EXPOSE 7000

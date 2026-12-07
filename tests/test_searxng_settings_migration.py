@@ -296,21 +296,14 @@ def test_invalid_utf8_is_not_replaced(tmp_path):
     assert after.st_ino == before.st_ino
 
 
-def test_temporary_file_is_chmodded_before_it_is_chowned(tmp_path, monkeypatch):
-    # The Compose cap set is `cap_drop: ALL` plus CHOWN/SETGID/SETUID/
-    # DAC_OVERRIDE and carries no FOWNER, and searxng's entrypoint chowns
-    # /etc/searxng to searxng:searxng, so every retained settings file is owned
-    # by that user. Chowning the temporary file first therefore makes the chmod
-    # that follows fail with EPERM, and `set -eu` in the Compose entrypoint
-    # turns that into a container that never starts. The guard below refuses
-    # the chmod once the chown has landed, the way the kernel does.
+@pytest.mark.parametrize("effective_uid, expected", [(0, ["fchmod", "fchown"]), (977, ["fchmod"])])
+def test_temporary_file_ownership_and_mode(tmp_path, monkeypatch, effective_uid, expected):
     migration = _load_migration_module()
     settings = tmp_path / "settings.yml"
     settings.write_bytes(b"server:\n  secret_key: retained\n")
     settings.chmod(0o640)
     calls = []
     real_fchmod = migration.os.fchmod
-    real_fchown = migration.os.fchown
 
     def guarded_fchmod(fd, mode):
         if "fchown" in calls:
@@ -320,14 +313,14 @@ def test_temporary_file_is_chmodded_before_it_is_chowned(tmp_path, monkeypatch):
 
     def recording_fchown(fd, uid, gid):
         calls.append("fchown")
-        return real_fchown(fd, uid, gid)
 
+    monkeypatch.setattr(migration.os, "geteuid", lambda: effective_uid)
     monkeypatch.setattr(migration.os, "fchmod", guarded_fchmod)
     monkeypatch.setattr(migration.os, "fchown", recording_fchown)
 
     assert migration.migrate_settings(settings) is True
 
-    assert calls == ["fchmod", "fchown"]
+    assert calls == expected
     assert stat.S_IMODE(settings.stat().st_mode) == 0o640
     assert settings.read_bytes() == (
         b"use_default_settings: true\nserver:\n  secret_key: retained\n"
@@ -360,14 +353,7 @@ def test_replace_failure_preserves_original_and_removes_temporary_file(
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES, ids=lambda path: path.name)
 def test_compose_runs_migration_for_all_variants(compose_file):
     text = compose_file.read_text(encoding="utf-8")
-
-    # The `|| true` is load-bearing: the entrypoint runs under `set -eu`, so
-    # without it a settings file the migration cannot parse or rewrite stops
-    # searxng from starting at all instead of merely going unmigrated.
-    assert (
-        "/usr/local/searxng/.venv/bin/python /tmp/migrate-searxng-settings.py "
-        "/etc/searxng/settings.yml || true" in text
-    )
+    assert "docker/searxng/bootstrap.py:/tmp/searxng-bootstrap.py:ro,z" in text
     assert (
         "./scripts/migrate_searxng_settings.py:"
         "/tmp/migrate-searxng-settings.py:ro,z" in text

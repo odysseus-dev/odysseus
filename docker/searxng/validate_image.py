@@ -88,8 +88,7 @@ def check_boot(live=False):
                     log.seek(0)
                     raise RuntimeError("SearXNG failed boot smoke: " + log.read().decode(errors="replace")[-6000:])
                 print("SearXNG loopback healthcheck passed")
-                # Its root entrypoint regenerates system trust. Repeat the
-                # behavioral checks after that real startup path completes.
+                # Check the effective trust stores after upstream startup.
                 check_running(live=live, port=18888)
             finally:
                 if process.poll() is None:

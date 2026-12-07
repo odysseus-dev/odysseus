@@ -1,14 +1,6 @@
 #!/bin/sh
-# Entrypoint that fixes the #1 self-host footgun: a Docker container
-# that runs as root writes root-owned files into bind-mounted host
-# volumes, and the host user (or a non-root service user) then can't
-# update them — silently breaking skill extraction, prefs saves, mail
-# attachments, etc.
-#
-# Standard PUID/PGID pattern: pick the UID/GID we should drop to,
-# chown the writable bind-mounts so existing root-owned content gets
-# repaired on every start (idempotent), then exec the real command
-# as that user via gosu.
+# Align the service identity and dedicated directory roots before dropping
+# privileges. Contents of mounted volumes are managed by the operator.
 set -e
 
 PUID="${PUID:-1000}"
@@ -93,9 +85,7 @@ if [ "$(id -u)" -eq 0 ]; then
         fi
     fi
 
-    # Repair image-owned writable paths and app-owned mount roots without
-    # dereferencing symlinks or crossing nested/broad mounts (root init only).
-    "$PYTHON_BIN" /usr/local/bin/repair-ownership.py --uid "$PUID" --gid "$PGID"
+    "$PYTHON_BIN" -I /usr/local/bin/repair-ownership.py --uid "$PUID" --gid "$PGID"
 fi
 
 # Cookbook installs vllm/etc. via `pip install --user`, which pulls
@@ -133,11 +123,9 @@ export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 # vLLM and helper scripts land here because /app is the non-root user's HOME.
 export PATH="/app/.local/bin:$PATH"
 
-# Run first-time setup as the app user so data/ files get the right ownership.
-# setup.py is idempotent (skips auth.json / .env if they already exist).
-# || true so a setup failure never prevents the container from starting.
+# Setup must succeed as the service user before starting the server.
 if [ "$(id -u)" -eq 0 ]; then
-    "$GOSU_BIN" "$ODY_USER" "$PYTHON_BIN" /app/setup.py || true
+    "$GOSU_BIN" "$ODY_USER" "$PYTHON_BIN" -I /usr/local/bin/container-setup.py </dev/null
 
     # Drop root and run the actual app. `gosu` is preferred over `su` /
     # `sudo` because it cleans up the process tree (no extra shell layer)
@@ -145,5 +133,5 @@ if [ "$(id -u)" -eq 0 ]; then
     exec "$GOSU_BIN" "$ODY_USER" "$@"
 fi
 
-"$PYTHON_BIN" /app/setup.py || true
+"$PYTHON_BIN" -I /usr/local/bin/container-setup.py </dev/null
 exec "$@"
