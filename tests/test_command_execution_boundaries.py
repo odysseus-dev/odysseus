@@ -220,7 +220,7 @@ def test_mlx_image_server_uses_equals_prompt_flag_for_leading_dash(tmp_path, mon
     monkeypatch.setattr(
         mod,
         "_args",
-        SimpleNamespace(model="flux-schnell", base_model="", lora_style="", lora_paths=[], lora_scales=[], steps=0, width=512, height=512),
+        SimpleNamespace(model="black-forest-labs/FLUX.1-schnell", base_model="", lora_style="", lora_paths=[], lora_scales=[], steps=0, width=512, height=512),
         raising=False,
     )
     monkeypatch.setattr(mod, "_resolve_cli", lambda cli: "/usr/bin/mflux-generate")
