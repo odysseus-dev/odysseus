@@ -16556,17 +16556,48 @@ _LOCAL_MEDIA_EVIDENCE_TOOLS = frozenset({
 })
 
 
+_LOCAL_MEDIA_TOKEN_RE = re.compile(r"[^\s,，、;；]+")
+_LOCAL_MEDIA_PREFIX_RE = re.compile(r"(?:/workspace/|\.\.?/)")
+_LOCAL_MEDIA_SUFFIX_RE = re.compile(
+    r"\.(?:" + "|".join(re.escape(s.lstrip(".")) for s in sorted(_LOCAL_MEDIA_SUFFIXES)) + r")",
+    re.IGNORECASE,
+)
+
+
 def _explicit_local_media_files(text: str) -> list[str]:
-    """Return concrete local image/video paths named in the current request."""
-    suffixes = "|".join(
-        re.escape(suffix.lstrip(".")) for suffix in sorted(_LOCAL_MEDIA_SUFFIXES)
-    )
-    pattern = rf"(?P<path>(?:/workspace/|\.\.?/)[^\s,，、;；]+?\.(?:{suffixes}))"
+    """Return concrete local image/video paths named in the current request.
+
+    Scans each non-delimiter token linearly using pre-located suffix endpoints
+    so repeated path prefixes without a matching suffix cannot trigger
+    quadratic regex backtracking.
+    """
+    raw = str(text or "")
+    if not raw:
+        return []
     paths: list[str] = []
-    for match in re.finditer(pattern, str(text or ""), re.IGNORECASE):
-        path = match.group("path")
-        if path not in paths:
-            paths.append(path)
+    seen: set[str] = set()
+    for token_match in _LOCAL_MEDIA_TOKEN_RE.finditer(raw):
+        token = token_match.group(0)
+        suffix_matches = list(_LOCAL_MEDIA_SUFFIX_RE.finditer(token))
+        if not suffix_matches:
+            continue
+        end_idx = 0
+        pos = 0
+        while pos < len(token):
+            prefix_match = _LOCAL_MEDIA_PREFIX_RE.search(token, pos)
+            if prefix_match is None:
+                break
+            min_end_start = prefix_match.end() + 1
+            while end_idx < len(suffix_matches) and suffix_matches[end_idx].start() < min_end_start:
+                end_idx += 1
+            if end_idx >= len(suffix_matches):
+                break
+            match_end = suffix_matches[end_idx].end()
+            path = token[prefix_match.start():match_end]
+            if path not in seen:
+                seen.add(path)
+                paths.append(path)
+            pos = match_end
     return paths
 
 

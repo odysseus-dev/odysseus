@@ -4,6 +4,7 @@ import time
 import json
 import asyncio
 import shutil
+import threading
 import uuid
 from pathlib import Path
 from fastapi import APIRouter, Request, File, UploadFile, HTTPException, Form
@@ -39,6 +40,76 @@ router = APIRouter(prefix="/api/upload", tags=["upload"])
 UPLOAD_READ_SCOPES = frozenset({"chat", "documents:read", "documents:write"})
 UPLOAD_WRITE_SCOPES = frozenset({"chat", "documents:write"})
 UPLOAD_RESPONSE_HEADERS = {"X-Content-Type-Options": "nosniff"}
+
+_UPLOAD_WALK_MAX_DEPTH = 3
+_UPLOAD_WALK_CACHE_MAX_ROOTS = 16
+_UPLOAD_WALK_CACHE_MAX_FILES = 8192
+_UPLOAD_WALK_CACHE_LOCK = threading.Lock()
+# root -> (tuple[(dir_path, st_mtime_ns), ...], dict[filename, path] | None)
+_UPLOAD_WALK_CACHE: dict[str, tuple[tuple[tuple[str, int], ...], dict[str, str] | None]] = {}
+
+
+def _dir_signature_matches(dir_sig: tuple[tuple[str, int], ...]) -> bool:
+    for dir_path, expected_mtime in dir_sig:
+        try:
+            if os.stat(dir_path).st_mtime_ns != expected_mtime:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _walk_upload_tree_for_file(root: str, safe_id: str) -> str | None:
+    """Locate *safe_id* under *root* without walking hidden cache dirs or symlinks.
+
+    Uses a bounded, directory-mtime-validated index so repeated 404 probes
+    against nonexistent upload IDs do not trigger full directory walks on every
+    request while staying immediately coherent when any subdirectory changes.
+    """
+    with _UPLOAD_WALK_CACHE_LOCK:
+        cached = _UPLOAD_WALK_CACHE.get(root)
+    if cached is not None:
+        dir_sig, file_map = cached
+        if file_map is not None and _dir_signature_matches(dir_sig):
+            return file_map.get(safe_id)
+
+    is_junction = getattr(os.path, "isjunction", lambda _path: False)
+    base_depth = os.path.normpath(root).count(os.sep)
+    dir_sig_list: list[tuple[str, int]] = []
+    file_map: dict[str, str] | None = {}
+    matched_path: str | None = None
+
+    for walk_root, dirs, files in os.walk(root, followlinks=False):
+        try:
+            dir_sig_list.append((walk_root, os.stat(walk_root).st_mtime_ns))
+        except OSError:
+            file_map = None
+        depth = os.path.normpath(walk_root).count(os.sep) - base_depth
+        if depth >= _UPLOAD_WALK_MAX_DEPTH:
+            dirs[:] = []
+        else:
+            dirs[:] = [
+                d
+                for d in dirs
+                if not d.startswith(".")
+                and not os.path.islink(os.path.join(walk_root, d))
+                and not is_junction(os.path.join(walk_root, d))
+            ]
+        if matched_path is None and safe_id in files:
+            matched_path = os.path.normpath(os.path.join(walk_root, safe_id))
+        if file_map is not None:
+            if len(file_map) + len(files) > _UPLOAD_WALK_CACHE_MAX_FILES:
+                file_map = None
+            else:
+                for fname in files:
+                    file_map.setdefault(fname, os.path.normpath(os.path.join(walk_root, fname)))
+
+    if file_map is not None:
+        with _UPLOAD_WALK_CACHE_LOCK:
+            if len(_UPLOAD_WALK_CACHE) >= _UPLOAD_WALK_CACHE_MAX_ROOTS and root not in _UPLOAD_WALK_CACHE:
+                _UPLOAD_WALK_CACHE.pop(next(iter(_UPLOAD_WALK_CACHE)), None)
+            _UPLOAD_WALK_CACHE[root] = (tuple(dir_sig_list), file_map)
+    return matched_path
 
 def _upload_ids_from_persisted_text(value: object) -> set[str]:
     """Return canonical upload IDs embedded in persisted text.
@@ -185,10 +256,8 @@ def resolve_upload_file_path(upload_handler, file_id: str) -> str:
         except (PathEscape, ValueError):
             raise HTTPException(403, "Access denied")
 
-    for walk_root, _dirs, files in os.walk(root, followlinks=False):
-        if safe_id not in files:
-            continue
-        cand = os.path.normpath(os.path.join(walk_root, safe_id))
+    cand = _walk_upload_tree_for_file(root, safe_id)
+    if cand is not None:
         try:
             canonical_cand = confine(root, cand, allow_root=False)
         except (PathEscape, ValueError):

@@ -54,13 +54,13 @@ class UploadCleanupSafetyError(RuntimeError):
 # and a file with no extension (Dockerfile, README, ...) yields a bare 32-hex
 # id. Requiring `.ext` made those ids fail validation, so the stored file
 # could never be resolved or downloaded again.
-UPLOAD_ID_RE = re.compile(r"^[0-9a-fA-F]{32}(?:\.[A-Za-z0-9]+)?$")
+UPLOAD_ID_RE = re.compile(r"^[0-9a-fA-F]{32}(?:\.[A-Za-z0-9]{1,32})?$")
 UPLOAD_ID_TOKEN_RE = re.compile(
-    r"(?<![0-9a-fA-F])([0-9a-fA-F]{32}(?:\.[A-Za-z0-9]+)?)(?![A-Za-z0-9])"
+    r"(?<![0-9a-fA-F])([0-9a-fA-F]{32}(?:\.[A-Za-z0-9]{1,32})?)(?![A-Za-z0-9])"
 )
 INTERNAL_UPLOAD_URL_RE = re.compile(
     r"(?:odysseus://attachment/|/api/upload/)"
-    r"([0-9a-fA-F]{32}(?:\.[A-Za-z0-9]+)?)"
+    r"([0-9a-fA-F]{32}(?:\.[A-Za-z0-9]{1,32})?)"
     r"(?=$|[\s\"'<>\[\](){},;!?:&#]|\.(?![A-Za-z0-9]))"
 )
 # `<!--\s*pdf(?:_form)?_source\b[^>]*\bupload_id=["'](id)["'][^>]*-->` and
@@ -70,13 +70,13 @@ INTERNAL_UPLOAD_URL_RE = re.compile(
 # which is unbounded on persisted assistant output (CodeQL py/polynomial-redos).
 _PDF_SOURCE_OPEN_RE = re.compile(r"<!--\s*pdf(?:_form)?_source\b", re.IGNORECASE)
 _PDF_SOURCE_ID_RE = re.compile(
-    r"\bupload_id=[\"']([0-9a-fA-F]{32}(?:\.[A-Za-z0-9]+)?)[\"']",
+    r"\bupload_id=[\"']([0-9a-fA-F]{32}(?:\.[A-Za-z0-9]{1,32})?)[\"']",
     re.IGNORECASE,
 )
 _ATTACHMENT_REFERENCE_OPEN_RE = re.compile(r"\[Attachment:", re.IGNORECASE)
 _ATTACHMENT_REFERENCE_STOP_RE = re.compile(r"[\]\r\n]")
 _ATTACHMENT_REFERENCE_TAIL_RE = re.compile(
-    r"\|\s*id=([0-9a-fA-F]{32}(?:\.[A-Za-z0-9]+)?)(?:\s*\||\s*\])",
+    r"\|\s*id=([0-9a-fA-F]{32}(?:\.[A-Za-z0-9]{1,32})?)(?:\s*\||\s*\])",
     re.IGNORECASE,
 )
 
@@ -256,7 +256,7 @@ def _build_upload_id(safe_filename: str) -> str:
     extension to the single-alnum shape the id contract requires.
     """
     _, ext = os.path.splitext(safe_filename or "")
-    ext = re.sub(r"[^A-Za-z0-9]", "", ext)
+    ext = re.sub(r"[^A-Za-z0-9]", "", ext)[:32]
     return uuid.uuid4().hex + (("." + ext) if ext else "")
 
 
@@ -1152,14 +1152,20 @@ class UploadHandler:
         if os.path.isfile(direct) and self._inside_upload_dir(direct):
             candidates.append(os.path.realpath(direct))
 
+        base_depth = os.path.normpath(self.upload_dir).count(os.sep)
         for root, dirs, files in os.walk(self.upload_dir, followlinks=False):
             is_junction = getattr(os.path, "isjunction", lambda _path: False)
-            dirs[:] = [
-                directory
-                for directory in dirs
-                if not os.path.islink(os.path.join(root, directory))
-                and not is_junction(os.path.join(root, directory))
-            ]
+            depth = os.path.normpath(root).count(os.sep) - base_depth
+            if depth >= 3:
+                dirs[:] = []
+            else:
+                dirs[:] = [
+                    directory
+                    for directory in dirs
+                    if not directory.startswith(".")
+                    and not os.path.islink(os.path.join(root, directory))
+                    and not is_junction(os.path.join(root, directory))
+                ]
             if upload_id in files:
                 path = os.path.join(root, upload_id)
                 if os.path.isfile(path) and self._inside_upload_dir(path):
