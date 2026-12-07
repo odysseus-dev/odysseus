@@ -98,8 +98,28 @@ def test_dockerfile_defines_healthcheck_for_bridge_and_host_network_modes():
     assert "/api/health" in dockerfile
     assert "ODYSSEUS_CONTAINER_NETWORK_MODE" in dockerfile
     assert '--noproxy "*"' in dockerfile
+    assert "-fsSg" in dockerfile
+    assert "http://[::1]:" in dockerfile
+    assert 'http://[${host}]:' in dockerfile
+    assert "DOCKER_CLI_SHA256_AMD64=" in dockerfile
+    assert "DOCKER_CLI_SHA256_ARM64=" in dockerfile
+    assert "sha256sum -c -" in dockerfile
     assert "chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/repair-ownership.py" in dockerfile
     assert "chmod 0644 /etc/chromium/policies/managed/odysseus-emudhra.json" in dockerfile
+
+
+def test_searxng_healthchecks_bypass_proxy_and_validation_dockerfile_avoids_misleading_user():
+    searxng_df = (ROOT / "docker" / "searxng" / "Dockerfile").read_text(encoding="utf-8")
+    assert "ProxyHandler({})" in searxng_df
+    assert "http://127.0.0.1:8080/healthz" in searxng_df
+    assert "USER searxng" not in searxng_df
+
+    for path in COMPOSE_FILES:
+        compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+        hc = compose["services"]["searxng"]["healthcheck"]["test"]
+        cmd = " ".join(hc) if isinstance(hc, list) else str(hc)
+        assert "ProxyHandler({})" in cmd, path.name
+        assert "http://127.0.0.1:8080/healthz" in cmd, path.name
 
 
 def test_docker_entrypoint_supports_direct_non_root_execution():

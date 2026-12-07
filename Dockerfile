@@ -115,15 +115,19 @@ RUN npm install -g agent-browser@0.35.0 --omit=dev --loglevel=error
 # tarball from download.docker.com instead.
 # 29.10.1 is built with Go 1.27.4 (retains eMudhra intermediate-key distrust
 # and resolves CVE-2026-97054 from Go 1.26.10).
+# Checksums from official download.docker.com/linux/static/stable/{x86_64,aarch64}/docker-29.10.1.tgz.sha256.
 ARG DOCKER_CLI_VERSION=29.10.1
+ARG DOCKER_CLI_SHA256_AMD64=061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962
+ARG DOCKER_CLI_SHA256_ARM64=a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "$ARCH" in \
-         amd64) DARCH=x86_64 ;; \
-         arm64) DARCH=aarch64 ;; \
+         amd64) DARCH=x86_64; DSHA="${DOCKER_CLI_SHA256_AMD64}" ;; \
+         arm64) DARCH=aarch64; DSHA="${DOCKER_CLI_SHA256_ARM64}" ;; \
          *) echo "unsupported arch $ARCH"; exit 1 ;; \
        esac \
     && curl -fsSL "https://download.docker.com/linux/static/stable/${DARCH}/docker-${DOCKER_CLI_VERSION}.tgz" \
        -o /tmp/docker.tgz \
+    && printf '%s  /tmp/docker.tgz\n' "$DSHA" | sha256sum -c - \
     && tar -xzf /tmp/docker.tgz -C /tmp \
     && install -m 0755 /tmp/docker/docker /usr/local/bin/docker \
     && rm -rf /tmp/docker /tmp/docker.tgz
@@ -188,7 +192,7 @@ RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/repair-ownership.py \
 EXPOSE 7000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD sh -c 'if [ "${ODYSSEUS_CONTAINER_NETWORK_MODE:-}" = "host" ]; then port="${APP_PORT:-7011}"; host="${APP_BIND:-127.0.0.1}"; case "$host" in ""|0.0.0.0|::) host=127.0.0.1 ;; esac; else port=7000; host=127.0.0.1; fi; curl -fsS --max-time 4 --noproxy "*" "http://${host}:${port}/api/health" >/dev/null'
+    CMD sh -c 'if [ "${ODYSSEUS_CONTAINER_NETWORK_MODE:-}" = "host" ]; then port="${APP_PORT:-7011}"; host="${APP_BIND:-127.0.0.1}"; case "$host" in ""|0.0.0.0) url="http://127.0.0.1:${port}/api/health" ;; ::|"[::]") curl -fsSg --max-time 4 --noproxy "*" "http://[::1]:${port}/api/health" >/dev/null || curl -fsSg --max-time 4 --noproxy "*" "http://127.0.0.1:${port}/api/health" >/dev/null; exit $? ;; \[*\]) url="http://${host}:${port}/api/health" ;; *:*) url="http://[${host}]:${port}/api/health" ;; *) url="http://${host}:${port}/api/health" ;; esac; else url="http://127.0.0.1:7000/api/health"; fi; curl -fsSg --max-time 4 --noproxy "*" "$url" >/dev/null'
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "7000"]

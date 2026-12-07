@@ -174,7 +174,7 @@ services:
       - SETUID
       - DAC_OVERRIDE
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8080/', timeout=5).read(1)\""]
+      test: ["CMD-SHELL", "/usr/local/searxng/.venv/bin/python -c \"import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8080/healthz', timeout=5).read(1)\""]
       interval: 5s
       timeout: 6s
       retries: 20
