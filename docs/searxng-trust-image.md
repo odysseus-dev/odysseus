@@ -2,7 +2,7 @@
 
 SearXNG owns independent system and Python certificate stores. Updating Odysseus's Python environment does not update this sidecar. The base and both standalone GPU Compose files now select the official `docker.io/searxng/searxng:2026.10.24-ef0ec03da` image at immutable multiarch digest `sha256:7c7cbe509429e82755104b2a95f52085a98633c95d53f44e4e905fa3a59f08c8`. Its system and certifi stores remove the affected eMudhra trust. The [upstream certifi update](https://github.com/searxng/searxng/pull/6881) is included in this release.
 
-Deploy the upstream image directly. The validation Dockerfile adds public fixtures and diagnostics only; no repair layer, custom runtime image or project registry publisher is required. `scripts/check_ca_trust.py` owns the known-certificate inventory for both the application and SearXNG checks.
+Deploy the upstream image directly. Compose runs the upstream image with `cap_drop: ALL`, minimal initialization capabilities (`CHOWN`, `SETGID`, `SETUID`, `DAC_OVERRIDE`), and a proxy-bypassing loopback `/healthz` healthcheck. The validation Dockerfile (`docker/searxng/Dockerfile`) adds public fixtures and diagnostics only and does not build or claim a separate non-root production image; no repair layer, custom runtime image or project registry publisher is required. `scripts/check_ca_trust.py` owns the known-certificate inventory for both the application and SearXNG checks. Note that the pinned upstream SearXNG image omits an OS package database and OCI SBOM attestations, so Trivy scans only its Python virtual environment and does not establish that its underlying OS layer is vulnerability-free.
 
 ## Validate a pin update
 

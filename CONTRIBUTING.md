@@ -56,7 +56,7 @@ docker compose up -d --build
 </details>
 
 <details>
-<summary><strong>Manual Python development (Python 3.11+)</strong></summary>
+<summary><strong>Manual Python development (Python 3.11.5+; current maintained patch release recommended)</strong></summary>
 
 ```bash
 python3 -m venv venv
