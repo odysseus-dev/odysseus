@@ -381,7 +381,8 @@ def setup_upload_routes(upload_handler):
                 if not token_scopes.intersection(UPLOAD_WRITE_SCOPES):
                     raise HTTPException(403, f"API token missing required scope: {' or '.join(sorted(UPLOAD_WRITE_SCOPES))}")
             
-        client_ip = request.client.host if request.client else "unknown"
+        from src.rate_limiter import extract_client_ip
+        client_ip = extract_client_ip(request)
         out = []
 
         # Limit concurrent uploads per IP. Count genuine recent upload events —

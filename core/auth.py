@@ -140,8 +140,16 @@ def _hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
+# Constant dummy bcrypt hash evaluated when a login names a nonexistent user,
+# preventing fast-path timing differentials for username enumeration.
+_DUMMY_BCRYPT_HASH = _hash_password("odysseus-constant-time-dummy-password")
+
+
 def _verify_password(password: str, hashed: str) -> bool:
-    return bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
+    raw = password.encode("utf-8")
+    if len(raw) > 72:
+        return False
+    return bcrypt.checkpw(raw, hashed.encode("utf-8"))
 
 
 class SetAdminResult(enum.Enum):
@@ -536,25 +544,33 @@ class AuthManager:
                     raw = json.load(f)
 
                 validated = self._validate_auth_config(raw)
-                # Normalize all stored usernames to lowercase so they match
-                # the .strip().lower() applied at login/verify time. Fixes
-                # "Invalid credentials" when auth.json was written with
-                # mixed-case keys (e.g. via manual edit or a future migration).
+                # Normalize all stored usernames to lowercase and reject
+                # ambiguous mixed-case collisions instead of silently overwriting.
                 if "users" in validated:
-                    validated["users"] = {
-                        k.strip().lower(): v
-                        for k, v in validated["users"].items()
-                    }
+                    norm_users = {}
+                    for k, v in validated["users"].items():
+                        nk = k.strip().lower()
+                        if nk in norm_users:
+                            raise ValueError(f"Ambiguous duplicate username in auth config: '{nk}'")
+                        norm_users[nk] = v
+                    validated["users"] = norm_users
                 if "deleting" in validated:
-                    validated["deleting"] = {
-                        k.strip().lower(): v
-                        for k, v in validated["deleting"].items()
-                    }
+                    norm_deleting = {}
+                    for k, v in validated["deleting"].items():
+                        nk = k.strip().lower()
+                        if nk in norm_deleting:
+                            raise ValueError(f"Ambiguous duplicate deleting username in auth config: '{nk}'")
+                        norm_deleting[nk] = v
+                    validated["deleting"] = norm_deleting
                 self._config = validated
                 self._last_loaded_mtime = cur_mtime
                 self._last_loaded_size = cur_size
                 self._load_error = False
-                if len(self._config.get("users", {})) > 0 or len(self._config.get("deleting", {})) > 0:
+                if (
+                    len(self._config.get("users", {})) > 0
+                    or len(self._config.get("deleting", {})) > 0
+                    or bool(self._config.get("store_established"))
+                ):
                     self._store_established = True
                 logger.info("Auth config loaded")
             else:
@@ -628,21 +644,31 @@ class AuthManager:
         users = self._config.get("users")
         if not isinstance(users, dict):
             return
-        normalized = {}
         removed = []
-        for username, data in users.items():
-            key = str(username or "").strip().lower()
-            if not key:
-                continue
-            if key in RESERVED_USERNAMES:
-                removed.append(key)
-                continue
-            normalized[key] = data
-        if removed or normalized != users:
-            with self._config_lock:
+        with self._cross_process_lock():
+            users = self._config.get("users")
+            if not isinstance(users, dict):
+                return
+            normalized = {}
+            for username, data in users.items():
+                key = str(username or "").strip().lower()
+                if not key:
+                    continue
+                if key in RESERVED_USERNAMES:
+                    removed.append(key)
+                    continue
+                normalized[key] = data
+            if removed or normalized != users:
                 self._config["users"] = normalized
+                if removed and not normalized:
+                    # Dropping a reserved-only auth store must never reopen
+                    # unauthenticated first-run setup on the next restart.
+                    self._config["store_established"] = True
+                    self._store_established = True
                 self._save()
         if removed:
+            for reserved_name in sorted(set(removed)):
+                self.revoke_user_sessions(reserved_name)
             logger.warning(
                 "Removed reserved username(s) from auth config: %s",
                 ", ".join(sorted(set(removed))),
@@ -833,6 +859,9 @@ class AuthManager:
         notes) only for a deletion that is going ahead.
         """
         username = (username or "").strip().lower()
+        requesting_user = (requesting_user or "").strip().lower()
+        if not username or username in RESERVED_USERNAMES:
+            return False
         with self._config_lock:
             return (
                 username in self.users
@@ -848,7 +877,10 @@ class AuthManager:
         on the next request. Without this the user kept full access until
         their cookie expired naturally (default ~30 days).
         """
-        username = username.strip().lower()
+        username = (username or "").strip().lower()
+        requesting_user = (requesting_user or "").strip().lower()
+        if not username or username in RESERVED_USERNAMES:
+            return False
         with self._cross_process_lock():
             if username not in self.users:
                 return False
@@ -994,7 +1026,10 @@ class AuthManager:
         return True
 
     def is_admin(self, username: str) -> bool:
-        return self.users.get(username, {}).get("is_admin", False)
+        norm = (username or "").strip().lower()
+        if not norm:
+            return False
+        return bool(self.users.get(norm, {}).get("is_admin", False))
 
     def list_users(self) -> List[Dict[str, Any]]:
         return [
@@ -1004,7 +1039,8 @@ class AuthManager:
 
     def get_privileges(self, username: str) -> Dict[str, Any]:
         """Get privileges for a user. Admins get all privileges."""
-        user = self.users.get(username, {})
+        norm = (username or "").strip().lower()
+        user = self.users.get(norm, {}) if norm else {}
         if user.get("is_admin"):
             return dict(ADMIN_PRIVILEGES)
         # Merge stored privileges with defaults (in case new privileges were added)
@@ -1226,10 +1262,14 @@ class AuthManager:
     # ------------------------------------------------------------------
 
     def verify_password(self, username: str, password: str) -> bool:
-        username = username.strip().lower()
-        if username not in self.users:
+        username = (username or "").strip().lower()
+        user = self.users.get(username) if username else None
+        if not user or not isinstance(user, dict) or not user.get("password_hash"):
+            # Perform constant-time dummy bcrypt check so missing accounts do
+            # not short-circuit ~100x faster than existing accounts.
+            _verify_password(password, _DUMMY_BCRYPT_HASH)
             return False
-        return _verify_password(password, self.users[username]["password_hash"])
+        return _verify_password(password, user["password_hash"])
 
     def create_session(self, username: str, password: str) -> Optional[str]:
         """Verify credentials and return a session token, or None."""
@@ -1274,7 +1314,7 @@ class AuthManager:
                 # deleted them while their cookie was still valid), drop the
                 # session so the next request kicks them out instead of
                 # silently authenticating against a non-existent account.
-                if session.get("username") not in self.users:
+                if (session.get("username") or "").strip().lower() not in self.users:
                     self._sessions.pop(token, None)
                     deleted_user = True
         if expired or deleted_user:
@@ -1296,9 +1336,9 @@ class AuthManager:
                 self._sessions.pop(token, None)
                 expired = True
             else:
-                _u = session["username"]
-                # SECURITY: orphan check — same rationale as validate_token.
-                if _u not in self.users:
+                _u = (session.get("username") or "").strip().lower()
+                # SECURITY: orphan check - same rationale as validate_token.
+                if not _u or _u not in self.users:
                     self._sessions.pop(token, None)
                     deleted_user = True
                 else:

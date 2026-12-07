@@ -1,0 +1,219 @@
+"""Regression tests for auth identity normalization, reserved cleanup safety,
+username-reuse data purge, constant-time login, and trusted-proxy rate limiting."""
+
+from __future__ import annotations
+
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from core.auth import AuthManager
+from core.database import Base, EmailAccount, Session as DbSession
+from routes.auth_routes import SESSION_COOKIE, setup_auth_routes
+from src.rate_limiter import extract_client_ip
+
+
+def test_case_normalized_privileges_and_admin_checks(tmp_path):
+    """Case normalization preserves account authorization."""
+    mgr = AuthManager(str(tmp_path / "auth.json"))
+    mgr.setup("admin", "AdminPass12345!")
+    mgr.create_user("bob", "BobPass12345!", is_admin=False)
+    mgr.set_privileges("bob", {
+        "can_use_agent": False,
+        "can_use_research": False,
+        "block_all_models": True,
+        "allowed_models": ["tiny-model"],
+        "allowed_models_restricted": True,
+        "max_messages_per_day": 5,
+    })
+
+    for variant in ("bob", "Bob", "BOB", "  BoB  "):
+        privs = mgr.get_privileges(variant)
+        assert privs["can_use_agent"] is False
+        assert privs["can_use_research"] is False
+        assert privs["block_all_models"] is True
+        assert privs["allowed_models_restricted"] is True
+        assert privs["max_messages_per_day"] == 5
+
+    for variant in ("admin", "Admin", "ADMIN", " admin "):
+        assert mgr.is_admin(variant) is True
+
+
+def test_ambiguous_case_colliding_auth_json_fails_closed(tmp_path):
+    """Auth store refuses silent overwrite when auth.json contains colliding case variants."""
+    auth_path = tmp_path / "auth.json"
+    auth_path.write_text(json.dumps({
+        "users": {
+            "Alice": {"password_hash": "x", "is_admin": False},
+            "alice": {"password_hash": "y", "is_admin": True},
+        }
+    }))
+    mgr = AuthManager(str(auth_path))
+    assert mgr._load_error is True
+    assert mgr.is_configured is True
+
+
+def test_reserved_username_cleanup_protected_and_store_never_reopens_setup(tmp_path, monkeypatch):
+    """Account removal protects reserved identities and existing data."""
+    mgr = AuthManager(str(tmp_path / "auth.json"))
+    mgr.setup("admin", "AdminPass12345!")
+    admin_tok = mgr.create_session_trusted("admin")
+
+    purged = []
+    monkeypatch.setattr("core.notes_sharing.purge_notes_owned_by", lambda u, db=None: (purged.append(u), {})[1])
+    monkeypatch.setattr("core.auth.delete_api_tokens_for_user", lambda db, u: 0)
+
+    app = FastAPI()
+    app.state.auth_manager = mgr
+    app.include_router(setup_auth_routes(mgr))
+    client = TestClient(app)
+    client.cookies.set(SESSION_COOKIE, admin_tok)
+
+    for reserved in ("__odysseus_local__", "internal-tool", "api", "demo", "system", " __ODYSSEUS_LOCAL__ "):
+        r = client.request("DELETE", "/api/auth/users", json={"username": reserved})
+        assert r.status_code == 403
+    assert purged == []
+
+    # Reserved-only auth.json drops reserved user without reopening first-run setup:
+    res_auth = tmp_path / "reserved_only.json"
+    res_auth.write_text(json.dumps({"users": {"internal-tool": {"password_hash": "x", "is_admin": True}}}))
+    am1 = AuthManager(str(res_auth))
+    assert am1.users == {}
+    assert am1.is_configured is True
+
+    # Reload in a fresh process instance still stays configured (no setup takeover):
+    am2 = AuthManager(str(res_auth))
+    assert am2.is_configured is True
+
+
+def test_reserved_username_whitespace_variants_return_403_on_signup_and_rename(tmp_path):
+    """Username validation preserves reserved identities."""
+    mgr = AuthManager(str(tmp_path / "auth.json"))
+    mgr.setup("admin", "AdminPass12345!")
+    mgr.signup_enabled = True
+    mgr.create_user("alice", "AlicePass12345!", is_admin=False)
+    admin_tok = mgr.create_session_trusted("admin")
+
+    app = FastAPI()
+    app.state.auth_manager = mgr
+    app.include_router(setup_auth_routes(mgr))
+    client = TestClient(app)
+
+    r_signup = client.post("/api/auth/signup", json={"username": " internal-tool ", "password": "ValidPassword123!"})
+    assert r_signup.status_code == 403
+
+    client.cookies.set(SESSION_COOKIE, admin_tok)
+    r_rename = client.put("/api/auth/users/alice/rename", json={"username": " internal-tool "})
+    assert r_rename.status_code == 403
+
+
+def test_delete_user_purges_owned_data_preserving_shared_and_other_users(tmp_path, monkeypatch):
+    """Account deletion and recreation preserve owner isolation."""
+    db_path = tmp_path / "lifecycle.db"
+    engine = create_engine(f"sqlite:///{db_path}")
+    Base.metadata.create_all(engine)
+    TestSessionLocal = sessionmaker(bind=engine)
+
+    dr_dir = tmp_path / "deep_research"
+    dr_dir.mkdir()
+    (dr_dir / "rp-alice.json").write_text(json.dumps({"owner": "alice", "query": "secret"}))
+    (dr_dir / "rp-bob.json").write_text(json.dumps({"owner": "bob", "query": "keep"}))
+    mem_file = tmp_path / "memory.json"
+    mem_file.write_text(json.dumps([
+        {"owner": "alice", "text": "alice private"},
+        {"owner": "bob", "text": "bob private"},
+        {"owner": None, "text": "shared"},
+    ]))
+
+    mgr = AuthManager(str(tmp_path / "auth.json"))
+    mgr.setup("admin", "AdminPass12345!")
+    mgr.create_user("alice", "AlicePass12345!", is_admin=False)
+    mgr.create_user("bob", "BobPass12345!", is_admin=False)
+    admin_tok = mgr.create_session_trusted("admin")
+
+    with TestSessionLocal() as db:
+        db.add(DbSession(id="s-alice", name="Alice Chat", owner="alice", endpoint_url="http://x", model="m"))
+        db.add(DbSession(id="s-bob", name="Bob Chat", owner="bob", endpoint_url="http://x", model="m"))
+        db.add(DbSession(id="s-shared", name="Shared Chat", owner=None, endpoint_url="http://x", model="m"))
+        db.add(EmailAccount(id="e-alice", name="Alice Mail", owner="alice", imap_host="imap.x", imap_user="alice@x"))
+        db.add(EmailAccount(id="e-bob", name="Bob Mail", owner="bob", imap_host="imap.x", imap_user="bob@x"))
+        db.commit()
+
+    monkeypatch.setattr("core.database.SessionLocal", TestSessionLocal)
+    monkeypatch.setattr("routes.auth_routes.DEEP_RESEARCH_DIR", str(dr_dir))
+    monkeypatch.setattr("routes.auth_routes.MEMORY_FILE", str(mem_file))
+    monkeypatch.setattr("core.notes_sharing.purge_notes_owned_by", lambda u, db=None: {})
+    monkeypatch.setattr("core.auth.delete_api_tokens_for_user", lambda db, u: 0)
+
+    app = FastAPI()
+    app.state.auth_manager = mgr
+    app.include_router(setup_auth_routes(mgr))
+    client = TestClient(app)
+    client.cookies.set(SESSION_COOKIE, admin_tok)
+
+    resp = client.request("DELETE", "/api/auth/users", json={"username": "alice"})
+    assert resp.status_code == 200
+
+    # Recreate alice and prove zero prior data survived:
+    assert mgr.create_user("alice", "NewAlicePass12345!", is_admin=False, clean_orphaned=True)
+    with TestSessionLocal() as db:
+        assert db.query(DbSession).filter(DbSession.owner == "alice").count() == 0
+        assert db.query(EmailAccount).filter(EmailAccount.owner == "alice").count() == 0
+        # Bob and shared rows are untouched:
+        assert db.query(DbSession).filter(DbSession.id == "s-bob").count() == 1
+        assert db.query(DbSession).filter(DbSession.id == "s-shared").count() == 1
+        assert db.query(EmailAccount).filter(EmailAccount.id == "e-bob").count() == 1
+
+    assert not (dr_dir / "rp-alice.json").exists()
+    assert (dr_dir / "rp-bob.json").exists()
+    remaining_mem = json.loads(mem_file.read_text())
+    assert [m["owner"] for m in remaining_mem] == ["bob", None]
+
+
+def test_constant_time_verify_password_and_overlength_rejection(tmp_path):
+    """Authentication handles unknown accounts and oversized passwords consistently."""
+    mgr = AuthManager(str(tmp_path / "auth.json"))
+    mgr.setup("admin", "AdminPass12345!")
+
+    t0 = time.perf_counter()
+    assert mgr.verify_password("admin", "WrongPassword123!") is False
+    t_exist = time.perf_counter() - t0
+
+    t1 = time.perf_counter()
+    assert mgr.verify_password("nonexistent-account", "WrongPassword123!") is False
+    t_miss = time.perf_counter() - t1
+
+    # Both execute bcrypt (~100-300ms); missing account is no longer >10x faster:
+    assert t_miss > t_exist * 0.25
+
+    app = FastAPI()
+    app.state.auth_manager = mgr
+    app.include_router(setup_auth_routes(mgr))
+    client = TestClient(app)
+    r = client.post("/api/auth/login", json={"username": "admin", "password": "A" * 100})
+    assert r.status_code == 401
+
+
+def test_trusted_proxy_client_ip_extraction_and_spoof_resistance(monkeypatch):
+    """Forwarded headers require a trusted proxy."""
+    def _req(peer: str, xff: str = ""):
+        headers = {"x-forwarded-for": xff} if xff else {}
+        return SimpleNamespace(client=SimpleNamespace(host=peer), headers=headers)
+
+    # Default (TRUSTED_PROXIES unset): spoofed X-Forwarded-For is completely ignored:
+    monkeypatch.delenv("TRUSTED_PROXIES", raising=False)
+    assert extract_client_ip(_req("198.51.100.10", "1.2.3.4")) == "198.51.100.10"
+    assert extract_client_ip(_req("127.0.0.1", "203.0.113.9")) == "127.0.0.1"
+
+    # Explicit TRUSTED_PROXIES configured: walks right-to-left skipping trusted hops:
+    monkeypatch.setenv("TRUSTED_PROXIES", "127.0.0.1,10.0.0.0/8")
+    assert extract_client_ip(_req("127.0.0.1", "1.1.1.1, 203.0.113.55")) == "203.0.113.55"
+    assert extract_client_ip(_req("10.0.0.5", "1.1.1.1, 203.0.113.55, 10.0.0.9")) == "203.0.113.55"
+    # Untrusted peer still cannot spoof:
+    assert extract_client_ip(_req("198.51.100.10", "203.0.113.55")) == "198.51.100.10"

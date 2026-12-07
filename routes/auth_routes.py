@@ -17,7 +17,7 @@ from core.atomic_io import atomic_write_json, atomic_write_text
 from core.auth import AuthManager, RESERVED_USERNAMES, SetAdminResult, TOKEN_TTL, username_error
 from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, SKILLS_DIR
 from src.auth_helpers import _auth_disabled, is_delegated_credential
-from src.rate_limiter import RateLimiter
+from src.rate_limiter import RateLimiter, extract_client_ip
 from src.settings_scrub import project_user_settings, scrub_settings
 from src import tool_capabilities
 from src.settings import (
@@ -150,16 +150,18 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
     @router.post("/setup")
     async def first_run_setup(body: SetupRequest, request: Request):
         """Create initial admin account. Only works if no accounts exist."""
-        if not _setup_limiter.check(request.client.host):
-            raise HTTPException(429, "Too many requests — try again later")
+        if not _setup_limiter.check(extract_client_ip(request)):
+            raise HTTPException(429, "Too many requests - try again later")
         if auth_manager.is_configured:
             raise HTTPException(400, "Already configured")
         if len(body.password) < PASSWORD_MIN_LENGTH:
             raise HTTPException(400, f"Password must be at least {PASSWORD_MIN_LENGTH} characters")
+        if len(body.password.encode("utf-8")) > 72:
+            raise HTTPException(400, "Password must be at most 72 UTF-8 bytes")
         name_error = username_error(body.username)
         if name_error:
             raise HTTPException(400, name_error)
-        if body.username.lower() in RESERVED_USERNAMES:
+        if body.username.strip().lower() in RESERVED_USERNAMES:
             raise HTTPException(403, "Username is reserved")
         ok = await asyncio.to_thread(auth_manager.setup, body.username, body.password)
         if not ok:
@@ -169,20 +171,22 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
     @router.post("/signup")
     async def signup(body: SignupRequest, request: Request):
         """Create a new user account. Only works if signup is enabled by admin."""
-        if not _signup_limiter.check(request.client.host):
-            raise HTTPException(429, "Too many requests — try again later")
+        if not _signup_limiter.check(extract_client_ip(request)):
+            raise HTTPException(429, "Too many requests - try again later")
         if not auth_manager.is_configured:
             raise HTTPException(400, "Run setup first")
         if not auth_manager.signup_enabled:
             raise HTTPException(403, "Registration is disabled. Ask an admin for an account.")
         if len(body.password) < PASSWORD_MIN_LENGTH:
             raise HTTPException(400, f"Password must be at least {PASSWORD_MIN_LENGTH} characters")
+        if len(body.password.encode("utf-8")) > 72:
+            raise HTTPException(400, "Password must be at most 72 UTF-8 bytes")
         name_error = username_error(body.username)
         if name_error:
             raise HTTPException(400, name_error)
-        if body.username.lower() in RESERVED_USERNAMES:
-            raise HTTPException(403, "Username is reserved")
         norm_username = body.username.strip().lower()
+        if norm_username in RESERVED_USERNAMES:
+            raise HTTPException(403, "Username is reserved")
         users_dict = getattr(auth_manager, "users", {}) or {}
         deleting_dict = getattr(auth_manager, "deleting_users", {}) or {}
         if norm_username in users_dict or norm_username in deleting_dict:
@@ -207,8 +211,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
     @router.post("/login")
     async def login(body: LoginRequest, request: Request, response: Response):
-        if not _login_limiter.check(request.client.host):
-            raise HTTPException(429, "Too many requests — try again later")
+        if not _login_limiter.check(extract_client_ip(request)):
+            raise HTTPException(429, "Too many requests - try again later")
         # Verify password first
         username = body.username.strip().lower()
         if not await asyncio.to_thread(auth_manager.verify_password, username, body.password):
@@ -287,6 +291,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             raise HTTPException(401, "Not authenticated")
         if len(body.new_password) < PASSWORD_MIN_LENGTH:
             raise HTTPException(400, f"Password must be at least {PASSWORD_MIN_LENGTH} characters")
+        if len(body.new_password.encode("utf-8")) > 72:
+            raise HTTPException(400, "Password must be at most 72 UTF-8 bytes")
         current_token = request.cookies.get(SESSION_COOKIE)
         ok = await asyncio.to_thread(auth_manager.change_password, user, body.current_password, body.new_password)
         if not ok:
@@ -368,12 +374,14 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             raise HTTPException(403, "Admin only")
         if len(body.password) < PASSWORD_MIN_LENGTH:
             raise HTTPException(400, f"Password must be at least {PASSWORD_MIN_LENGTH} characters")
+        if len(body.password.encode("utf-8")) > 72:
+            raise HTTPException(400, "Password must be at most 72 UTF-8 bytes")
         name_error = username_error(body.username)
         if name_error:
             raise HTTPException(400, name_error)
-        if body.username.lower() in RESERVED_USERNAMES:
-            raise HTTPException(403, "Username is reserved")
         norm_username = body.username.strip().lower()
+        if norm_username in RESERVED_USERNAMES:
+            raise HTTPException(403, "Username is reserved")
         users_dict = getattr(auth_manager, "users", {}) or {}
         deleting_dict = getattr(auth_manager, "deleting_users", {}) or {}
         if norm_username in users_dict or norm_username in deleting_dict:
@@ -404,6 +412,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             raise HTTPException(400, f"Password must be at least {PASSWORD_MIN_LENGTH} characters")
         if len(body.new_password.encode("utf-8")) > 72:
             raise HTTPException(400, "Password must be at most 72 UTF-8 bytes")
+        if len(body.new_password.encode("utf-8")) > 72:
+            raise HTTPException(400, "Password must be at most 72 UTF-8 bytes")
         ok = await asyncio.to_thread(auth_manager.reset_user_password, username, body.new_password, user)
         if not ok:
             raise HTTPException(403, "Password reset is only available for existing non-admin accounts")
@@ -426,7 +436,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             raise HTTPException(400, str(e))
         if not ok:
             raise HTTPException(404, "User not found or is admin")
-        return {"ok": True, "privileges": auth_manager.get_privileges(username)}
+        return {"ok": True, "privileges": auth_manager.get_privileges(username.strip().lower())}
 
     @router.put("/users/{username}/rename")
     async def rename_user(username: str, body: RenameUserRequest, request: Request):
@@ -440,6 +450,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         name_error = username_error(new_username)
         if name_error:
             raise HTTPException(400, name_error)
+        if new_username in RESERVED_USERNAMES:
+            raise HTTPException(403, "Username is reserved")
         if old_username == new_username:
             return {"ok": True, "username": new_username, "renamed_self": old_username == user}
         # Both names stay locked from the auth change through the ownership
@@ -801,6 +813,197 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         norm_name = (body.username or "").strip().lower()
         if not norm_name:
             raise HTTPException(400, "Username is required")
+        if norm_name in RESERVED_USERNAMES:
+            raise HTTPException(403, "Cannot delete reserved username")
+
+        def _purge_owned_user_data_sql(db, target_owner: str) -> int:
+            """Delete all owner-scoped SQL rows strictly matching `target_owner`.
+
+            Never touches NULL or empty-owner shared/legacy rows. Runs inside
+            the caller's transaction alongside note/token purges so partial
+            failures roll back atomically.
+            """
+            if not hasattr(db, "query"):
+                return 0
+            from sqlalchemy import func
+            from core.database import (
+                ApiToken,
+                Base,
+                ChatMessage,
+                Document,
+                DocumentVersion,
+                Note,
+                ScheduledTask,
+                Session as DbSession,
+                TaskRun,
+            )
+
+            removed_total = 0
+            try:
+                sess_ids = [
+                    r[0] for r in db.query(DbSession.id).filter(
+                        func.lower(func.trim(DbSession.owner)) == target_owner
+                    ).all()
+                ]
+                if sess_ids:
+                    removed_total += db.query(ChatMessage).filter(
+                        ChatMessage.session_id.in_(sess_ids)
+                    ).delete(synchronize_session=False)
+            except Exception as exc:
+                if "no such table" not in str(exc).lower():
+                    raise
+
+            try:
+                doc_ids = [
+                    r[0] for r in db.query(Document.id).filter(
+                        func.lower(func.trim(Document.owner)) == target_owner
+                    ).all()
+                ]
+                if doc_ids:
+                    removed_total += db.query(DocumentVersion).filter(
+                        DocumentVersion.document_id.in_(doc_ids)
+                    ).delete(synchronize_session=False)
+            except Exception as exc:
+                if "no such table" not in str(exc).lower():
+                    raise
+
+            try:
+                task_ids = [
+                    r[0] for r in db.query(ScheduledTask.id).filter(
+                        func.lower(func.trim(ScheduledTask.owner)) == target_owner
+                    ).all()
+                ]
+                if task_ids:
+                    removed_total += db.query(TaskRun).filter(
+                        TaskRun.task_id.in_(task_ids)
+                    ).delete(synchronize_session=False)
+            except Exception as exc:
+                if "no such table" not in str(exc).lower():
+                    raise
+
+            skip_models = {Note, ApiToken}
+            for mapper in Base.registry.mappers:
+                model = mapper.class_
+                if model in skip_models or not hasattr(model, "owner"):
+                    continue
+                try:
+                    removed_total += (
+                        db.query(model)
+                        .filter(func.lower(func.trim(model.owner)) == target_owner)
+                        .delete(synchronize_session=False)
+                    )
+                except Exception as exc:
+                    if "no such table" not in str(exc).lower():
+                        raise
+            return removed_total
+
+        def _purge_owned_user_data_non_sql(target_owner: str) -> None:
+            """Purge non-SQL owner-scoped artifacts for a deleted account so
+            subsequent username reuse cannot inherit prior user data."""
+            sm = getattr(getattr(request, "app", None), "state", None)
+            sm = getattr(sm, "session_manager", None) if sm is not None else None
+            if sm is not None:
+                sessions_map = getattr(sm, "sessions", None)
+                if isinstance(sessions_map, dict):
+                    for sid in [
+                        k for k, v in list(sessions_map.items())
+                        if str(getattr(v, "owner", None) or "").strip().lower() == target_owner
+                    ]:
+                        sessions_map.pop(sid, None)
+
+            try:
+                from routes.prefs_routes import _load as _load_prefs, _save as _save_prefs
+                prefs = _load_prefs()
+                users_map = prefs.get("_users") if isinstance(prefs, dict) else None
+                if isinstance(users_map, dict):
+                    keys_to_drop = [k for k in list(users_map) if str(k).strip().lower() == target_owner]
+                    if keys_to_drop:
+                        for k in keys_to_drop:
+                            users_map.pop(k, None)
+                        _save_prefs(prefs)
+            except Exception as exc:
+                logger.warning("Failed to purge prefs for deleted user %s: %s", target_owner, exc)
+
+            try:
+                dr_dir = Path(DEEP_RESEARCH_DIR)
+                if dr_dir.is_dir():
+                    for p in dr_dir.glob("*.json"):
+                        try:
+                            d = json.loads(p.read_text(encoding="utf-8"))
+                            if isinstance(d, dict) and str(d.get("owner") or "").strip().lower() == target_owner:
+                                p.unlink(missing_ok=True)
+                        except Exception:
+                            continue
+            except Exception as exc:
+                logger.warning("Failed to purge research reports for deleted user %s: %s", target_owner, exc)
+
+            try:
+                if os.path.isfile(MEMORY_FILE):
+                    entries = json.loads(Path(MEMORY_FILE).read_text(encoding="utf-8"))
+                    if isinstance(entries, list):
+                        kept = [
+                            e for e in entries
+                            if not (isinstance(e, dict) and str(e.get("owner") or "").strip().lower() == target_owner)
+                        ]
+                        if len(kept) != len(entries):
+                            atomic_write_json(MEMORY_FILE, kept)
+            except Exception as exc:
+                logger.warning("Failed to purge memory entries for deleted user %s: %s", target_owner, exc)
+
+            try:
+                import sqlite3 as _sql3
+                from routes.email.email_helpers import SCHEDULED_DB
+                if os.path.isfile(SCHEDULED_DB):
+                    sconn = _sql3.connect(SCHEDULED_DB)
+                    try:
+                        tables = {
+                            r[0] for r in sconn.execute(
+                                "SELECT name FROM sqlite_master WHERE type='table'"
+                            ).fetchall()
+                        }
+                        for tbl in (
+                            "scheduled_emails",
+                            "email_summaries",
+                            "email_ai_replies",
+                            "email_translations",
+                            "email_tags",
+                            "email_calendar_extractions",
+                            "email_urgency_alerts",
+                            "sender_signatures",
+                            "email_away_replies",
+                            "email_message_index",
+                            "email_event_seen",
+                        ):
+                            if tbl not in tables:
+                                continue
+                            cols = {r[1] for r in sconn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                            if "owner" in cols:
+                                sconn.execute(
+                                    f"DELETE FROM {tbl} WHERE LOWER(TRIM(owner)) = ?",
+                                    (target_owner,),
+                                )
+                        sconn.commit()
+                    finally:
+                        sconn.close()
+            except Exception as exc:
+                logger.warning("Failed to purge email caches for deleted user %s: %s", target_owner, exc)
+
+            try:
+                app_state = getattr(getattr(request, "app", None), "state", None)
+                upload_handler = getattr(app_state, "upload_handler", None) if app_state is not None else None
+                if upload_handler is not None and hasattr(upload_handler, "upload_dir"):
+                    uploads_db_path = os.path.join(upload_handler.upload_dir, "uploads.json")
+                    if os.path.isfile(uploads_db_path):
+                        idx = json.loads(Path(uploads_db_path).read_text(encoding="utf-8"))
+                        if isinstance(idx, dict):
+                            new_idx = {
+                                k: v for k, v in idx.items()
+                                if not (isinstance(v, dict) and str(v.get("owner") or "").strip().lower() == target_owner)
+                            }
+                            if len(new_idx) != len(idx):
+                                atomic_write_json(uploads_db_path, new_idx)
+            except Exception as exc:
+                logger.warning("Failed to purge upload metadata for deleted user %s: %s", target_owner, exc)
 
         deletion_guard = auth_manager.account_deletion_guard(norm_name) if hasattr(auth_manager, "account_deletion_guard") else contextlib.nullcontext()
         with deletion_guard:
@@ -812,6 +1015,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
             # Case A: Retry of user already in deleting tombstone or interrupted deletion
             if norm_name not in users_dict:
+                was_deleting = norm_name in deleting_dict
                 try:
                     from core.database import SessionLocal
                     from core.notes_sharing import purge_notes_owned_by
@@ -819,14 +1023,16 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     with SessionLocal() as db:
                         purged = purge_notes_owned_by(norm_name, db=db)
                         removed_tokens = delete_api_tokens_for_user(db, norm_name)
+                        removed_owned = _purge_owned_user_data_sql(db, norm_name) if was_deleting else 0
                         db.commit()
                 except Exception as e:
                     logger.error("Administrative retry failed to clean up data for %s: %s", norm_name, e)
                     _invalidate_api_token_cache()
                     raise HTTPException(500, "Failed to clean up account data during retry; operation aborted")
 
+                if was_deleting:
+                    _purge_owned_user_data_non_sql(norm_name)
                 _invalidate_api_token_cache()
-                was_deleting = norm_name in deleting_dict
                 if hasattr(auth_manager, "finish_delete_user"):
                     try:
                         res = auth_manager.finish_delete_user(norm_name)
@@ -838,7 +1044,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                         logger.error("Failed to finalize deletion of %s in auth store on retry: %s", norm_name, e)
                         raise HTTPException(500, "Failed to finalize account deletion in authentication store")
 
-                if was_deleting or any(purged.values()) or removed_tokens:
+                if was_deleting or any(purged.values()) or removed_tokens or removed_owned:
                     logger.info("Cleaned up orphaned account data on deletion retry")
                     return {"ok": True}
                 raise HTTPException(400, "Cannot delete user")
@@ -856,7 +1062,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             if not ok:
                 raise HTTPException(400, "Cannot delete user")
 
-            # Stage 1: Purge notes and tokens belonging to the account in a shared database transaction
+            # Stage 1: Purge all owner-scoped SQL rows (notes, tokens, sessions,
+            # email accounts, documents, tasks, etc.) in one shared transaction.
             sql_purge_committed = False
             try:
                 from core.database import SessionLocal
@@ -865,6 +1072,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 with SessionLocal() as db:
                     purge_notes_owned_by(norm_name, db=db)
                     delete_api_tokens_for_user(db, norm_name)
+                    _purge_owned_user_data_sql(db, norm_name)
                     db.commit()
                 sql_purge_committed = True
             except HTTPException:
@@ -873,7 +1081,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     auth_manager.restore_user(norm_name, user_backup)
                 raise
             except Exception as e:
-                logger.error("Failed to remove notes/tokens of user %s before commit; restoring account: %s", norm_name, e)
+                logger.error("Failed to remove data of user %s before commit; restoring account: %s", norm_name, e)
                 _invalidate_api_token_cache()
                 if hasattr(auth_manager, "restore_user") and user_backup and not sql_purge_committed:
                     auth_manager.restore_user(norm_name, user_backup)
@@ -882,6 +1090,9 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     "The account's notes could not be removed, so the account was kept. "
                     "Check the server log and try again.",
                 )
+
+            # Stage 1b: Purge non-SQL owner-scoped artifacts while tombstone is active.
+            _purge_owned_user_data_non_sql(norm_name)
 
             # Stage 2: Finalize deletion tombstone in auth store.
             # SQL commit has completed. Never call restore_user after SQL purge commits!
