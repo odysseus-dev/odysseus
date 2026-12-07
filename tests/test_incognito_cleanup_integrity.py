@@ -505,7 +505,10 @@ def test_auto_sort_endpoint_single_user_and_auth_enabled_owner_isolation(tmp_pat
     mgr.sessions = _seed_sessions()
     mgr.upload_handler = None
 
+    from fastapi import APIRouter
+
     app = FastAPI()
+    monkeypatch.setattr(session_routes_mod, "router", APIRouter(prefix="/api"))
     app.include_router(session_routes_mod.setup_session_routes(mgr, {}))
     client = TestClient(app)
 
