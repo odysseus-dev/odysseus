@@ -472,3 +472,77 @@ async def test_non_google_account_test_enforces_tls_verification(monkeypatch, ce
     finally:
         imap_srv.close()
         smtp_srv.close()
+
+
+def test_odysseus_mail_cli_send_enforces_tls_verification(monkeypatch, cert_fixtures):
+    """SEC-6A CLI follow-up: scripts/odysseus-mail cmd_send must verify TLS
+    certificates and hostnames before transmitting SMTP credentials."""
+    import importlib.machinery
+    import importlib.util
+    import io
+    from types import SimpleNamespace
+
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "odysseus-mail"
+    loader = importlib.machinery.SourceFileLoader("odysseus_mail_cli_under_test", str(script_path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    cli_mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(cli_mod)
+
+    ca_valid, cert_valid, key_valid = cert_fixtures["valid"]
+    _, cert_ss, key_ss = cert_fixtures["self_signed"]
+    ca_wrong, cert_wrong, key_wrong = cert_fixtures["mismatch"]
+
+    def _run_send(port: int):
+        monkeypatch.setattr(cli_mod, "_get_email_config", lambda _acct=None: {
+            "account_name": "cli-test",
+            "smtp_host": "localhost",
+            "smtp_port": port,
+            "smtp_user": "alice@example.com",
+            "smtp_password": "cli-secret-password",
+            "from_address": "alice@example.com",
+        })
+        monkeypatch.setattr(cli_mod.sys, "stdin", io.StringIO("Hello from CLI"))
+        emitted = []
+        monkeypatch.setattr(cli_mod, "emit", lambda obj, _args: emitted.append(obj))
+        args = SimpleNamespace(
+            account=None,
+            to="bob@example.com",
+            cc="",
+            bcc="",
+            subject="TLS check",
+            allow_empty=False,
+            dry_run=False,
+            pretty=False,
+        )
+        cli_mod.cmd_send(args)
+        return emitted
+
+    # 1. Self-signed untrusted certificate must be rejected before AUTH.
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    ss_srv = _LocalMailServer("smtp", "ssl", cert_ss, key_ss)
+    try:
+        with pytest.raises(ssl.SSLCertVerificationError):
+            _run_send(ss_srv.port)
+        assert ss_srv.received_credentials == []
+    finally:
+        ss_srv.close()
+
+    # 2. Hostname mismatch must be rejected even when CA is trusted.
+    monkeypatch.setenv("SSL_CERT_FILE", ca_wrong)
+    wrong_srv = _LocalMailServer("smtp", "ssl", cert_wrong, key_wrong)
+    try:
+        with pytest.raises(ssl.SSLCertVerificationError):
+            _run_send(wrong_srv.port)
+        assert wrong_srv.received_credentials == []
+    finally:
+        wrong_srv.close()
+
+    # 3. Valid CA + matching hostname succeeds.
+    monkeypatch.setenv("SSL_CERT_FILE", ca_valid)
+    valid_srv = _LocalMailServer("smtp", "ssl", cert_valid, key_valid)
+    try:
+        emitted = _run_send(valid_srv.port)
+        assert emitted == [{"ok": True, "from": "alice@example.com", "recipients": ["bob@example.com"]}]
+    finally:
+        valid_srv.close()

@@ -300,6 +300,7 @@ def cmd_poll_summary(args) -> None:
 def cmd_send(args) -> None:
     """Send a message via SMTP. Body is read from stdin."""
     import smtplib
+    import ssl
     from email.mime.text import MIMEText
     from email.mime.multipart import MIMEMultipart
 
@@ -335,7 +336,12 @@ def cmd_send(args) -> None:
         }, args)
         return
 
-    with smtplib.SMTP_SSL(cfg["smtp_host"], int(cfg["smtp_port"] or 465)) as smtp:
+    tls_context = ssl.create_default_context()
+    with smtplib.SMTP_SSL(
+        cfg["smtp_host"],
+        int(cfg["smtp_port"] or 465),
+        context=tls_context,
+    ) as smtp:
         smtp.login(cfg["smtp_user"], cfg["smtp_password"])
         smtp.sendmail(cfg["from_address"], recipients, outer.as_string())
     emit({"ok": True, "from": cfg["from_address"], "recipients": recipients}, args)
