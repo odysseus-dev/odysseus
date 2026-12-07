@@ -402,3 +402,171 @@ def test_concurrent_incognito_cleanup_bounded_idempotent_and_observer_compatible
         owner="alice", session_factory=SL, session_manager=mgr, limit=10, active_streams=set()
     )
     assert again == {"deleted": 0, "skipped_active": 0, "deleted_images": 0}
+
+
+def test_auto_sort_endpoint_single_user_and_auth_enabled_owner_isolation(tmp_path, monkeypatch):
+    """BLOCKER-5 regression: POST /api/sessions/auto-sort enforces strict owner
+    isolation across Phase 1 cleanup and Phase 2 folder sorting in both
+    single-user (AUTH_ENABLED=false) and auth-enabled modes, while preserving
+    active, important, and recently active sessions."""
+    from types import SimpleNamespace
+
+    _, _, SL = _make_real_db(tmp_path, "autosort_isolation.db")
+    _patch_session_locals(monkeypatch, SL)
+
+    old = utcnow_naive() - timedelta(hours=2)
+    recent = utcnow_naive() - timedelta(seconds=30)
+
+    def _seed_sessions():
+        db = SL()
+        try:
+            db.query(DbChatMessage).delete()
+            db.query(DbSession).delete()
+            rows = [
+                # Ownerless (single-user) sessions
+                DbSession(id="u-empty", name="Unowned Empty", owner=None, endpoint_url="", model="", is_incognito=False, created_at=old, updated_at=old, last_accessed=old),
+                DbSession(id="u-incog", name="Unowned Incog", owner=None, endpoint_url="", model="", is_incognito=True, created_at=old, updated_at=old, last_accessed=old),
+                DbSession(id="u-active", name="Unowned Active", owner=None, endpoint_url="", model="", is_incognito=False, created_at=old, updated_at=old, last_accessed=old),
+                DbSession(id="u-imp", name="Unowned Important", owner=None, endpoint_url="", model="", is_incognito=False, is_important=True, created_at=old, updated_at=old, last_accessed=old),
+                DbSession(id="u-recent", name="Unowned Recent", owner=None, endpoint_url="", model="", is_incognito=False, created_at=recent, updated_at=recent, last_accessed=recent),
+                DbSession(id="u1-saved", name="Unowned Saved 1", owner=None, endpoint_url="", model="", is_incognito=False, created_at=old, updated_at=old, last_accessed=old),
+                DbSession(id="u2-saved", name="Unowned Saved 2", owner=None, endpoint_url="", model="", is_incognito=False, created_at=old, updated_at=old, last_accessed=old),
+                # Named user alice (including mixed-case legacy owner)
+                DbSession(id="a-empty", name="Alice Empty", owner="alice", endpoint_url="", model="", is_incognito=False, created_at=old, updated_at=old, last_accessed=old),
+                DbSession(id="a-incog", name="Alice Incog", owner="Alice", endpoint_url="", model="", is_incognito=True, created_at=old, updated_at=old, last_accessed=old),
+                DbSession(id="a-active", name="Alice Active", owner="alice", endpoint_url="", model="", is_incognito=False, created_at=old, updated_at=old, last_accessed=old),
+                DbSession(id="a1-saved", name="Alice Saved 1", owner="alice", endpoint_url="", model="", is_incognito=False, created_at=old, updated_at=old, last_accessed=old),
+                DbSession(id="a2-saved", name="Alice Saved 2", owner="Alice", endpoint_url="", model="", is_incognito=False, created_at=old, updated_at=old, last_accessed=old),
+                # Named user bob
+                DbSession(id="b-empty", name="Bob Empty", owner="bob", endpoint_url="", model="", is_incognito=False, created_at=old, updated_at=old, last_accessed=old),
+                DbSession(id="b1-saved", name="Bob Saved 1", owner="bob", endpoint_url="", model="", is_incognito=False, created_at=old, updated_at=old, last_accessed=old),
+            ]
+            db.add_all(rows)
+            db.add_all([
+                DbChatMessage(id="m-u1", session_id="u1-saved", role="user", content="hi"),
+                DbChatMessage(id="m-u2", session_id="u2-saved", role="user", content="hi"),
+                DbChatMessage(id="m-a1", session_id="a1-saved", role="user", content="hi"),
+                DbChatMessage(id="m-a2", session_id="a2-saved", role="user", content="hi"),
+                DbChatMessage(id="m-b1", session_id="b1-saved", role="user", content="hi"),
+            ])
+            db.commit()
+            return {
+                r.id: SimpleNamespace(
+                    id=r.id,
+                    name=r.name,
+                    owner=r.owner,
+                    archived=False,
+                    is_incognito=r.is_incognito,
+                    updated_at=r.updated_at.isoformat(),
+                    created_at=r.created_at.isoformat(),
+                )
+                for r in rows
+            }
+        finally:
+            db.close()
+
+    auth_state = {"user": None, "disabled": True}
+    monkeypatch.setattr(session_routes_mod, "effective_user", lambda _req: auth_state["user"])
+    monkeypatch.setattr(session_routes_mod, "_auth_disabled", lambda: auth_state["disabled"])
+    monkeypatch.setattr(
+        "routes.chat_routes._active_streams",
+        {"u-active", "a-active"},
+        raising=False,
+    )
+    monkeypatch.setattr(agent_runs_mod, "is_active", lambda _sid: False)
+
+    seen_prompts: list[str] = []
+    monkeypatch.setattr(
+        "src.task_endpoint.resolve_task_endpoint",
+        lambda owner=None: ("http://127.0.0.1:8080/v1/chat/completions", "test-model", {}),
+    )
+    monkeypatch.setattr(
+        "src.task_endpoint.resolve_task_candidates",
+        lambda **kwargs: [("http://127.0.0.1:8080/v1/chat/completions", "test-model", {})],
+    )
+    monkeypatch.setattr("src.utility_effort.effort_for_call", lambda *a, **k: None)
+
+    def _fake_llm_call(_candidates, messages, **kwargs):
+        seen_prompts.append(messages[0]["content"])
+        # Return folder assignments attempting to include both ownerless and alice/bob IDs.
+        return json.dumps({
+            "folders": {
+                "Sorted": [
+                    "u1-saved", "u2-saved",
+                    "a1-saved", "a2-saved",
+                    "b1-saved",
+                ]
+            }
+        })
+
+    monkeypatch.setattr("src.llm_core.llm_call_with_fallback", _fake_llm_call)
+
+    mgr = SessionManager.__new__(SessionManager)
+    mgr.sessions = _seed_sessions()
+    mgr.upload_handler = None
+
+    app = FastAPI()
+    app.include_router(session_routes_mod.setup_session_routes(mgr, {}))
+    client = TestClient(app)
+
+    # 1. Single-user mode (AUTH_ENABLED=false): Phase 1 + Phase 2 affect ONLY owner IS NULL.
+    resp_su = client.post("/api/sessions/auto-sort?skip_llm=false")
+    assert resp_su.status_code == 200, resp_su.text
+    body_su = resp_su.json()
+    assert body_su["deleted_empty"] == 1
+    assert body_su["deleted_throwaway"] == 1
+    assert body_su["updated"] == 2
+    # Prompt sent to LLM must never include named-user sessions in single-user mode.
+    assert len(seen_prompts) == 1
+    assert "Alice Saved" not in seen_prompts[0]
+    assert "Bob Saved" not in seen_prompts[0]
+
+    with SL() as db:
+        remaining = {r.id: r for r in db.query(DbSession).all()}
+        assert "u-empty" not in remaining
+        assert "u-incog" not in remaining
+        # Protected ownerless sessions survive.
+        assert {"u-active", "u-imp", "u-recent", "u1-saved", "u2-saved"}.issubset(remaining)
+        assert remaining["u1-saved"].folder == "Sorted"
+        assert remaining["u2-saved"].folder == "Sorted"
+        # Named-user sessions MUST be completely untouched (neither deleted nor sorted).
+        assert {"a-empty", "a-incog", "a-active", "a1-saved", "a2-saved", "b-empty", "b1-saved"}.issubset(remaining)
+        assert remaining["a1-saved"].folder is None
+        assert remaining["a2-saved"].folder is None
+        assert remaining["b1-saved"].folder is None
+
+    # 2. Auth enabled, unauthenticated caller: fails closed (deletes 0, sorts 0).
+    mgr.sessions = _seed_sessions()
+    seen_prompts.clear()
+    auth_state["disabled"] = False
+    auth_state["user"] = None
+    resp_unauth = client.post("/api/sessions/auto-sort?skip_llm=false")
+    assert resp_unauth.status_code == 200
+    assert resp_unauth.json()["status"] == "skipped"
+    assert seen_prompts == []
+    with SL() as db:
+        assert db.query(DbSession).count() == 14
+
+    # 3. Auth enabled, authenticated user 'alice': affects ONLY alice/Alice, preserving bob & owner IS NULL.
+    auth_state["user"] = "alice"
+    resp_alice = client.post("/api/sessions/auto-sort?skip_llm=false")
+    assert resp_alice.status_code == 200, resp_alice.text
+    body_alice = resp_alice.json()
+    assert body_alice["deleted_empty"] == 1
+    assert body_alice["deleted_throwaway"] == 1
+    assert body_alice["updated"] == 2
+    assert len(seen_prompts) == 1
+    assert "Unowned Saved" not in seen_prompts[0]
+    assert "Bob Saved" not in seen_prompts[0]
+
+    with SL() as db:
+        remaining = {r.id: r for r in db.query(DbSession).all()}
+        assert "a-empty" not in remaining
+        assert "a-incog" not in remaining
+        assert "a-active" in remaining
+        assert remaining["a1-saved"].folder == "Sorted"
+        assert remaining["a2-saved"].folder == "Sorted"
+        # Shared ownerless and bob rows are completely untouched.
+        assert {"u-empty", "u-incog", "u1-saved", "u2-saved", "b-empty", "b1-saved"}.issubset(remaining)
+        assert remaining["u1-saved"].folder is None
+        assert remaining["b1-saved"].folder is None

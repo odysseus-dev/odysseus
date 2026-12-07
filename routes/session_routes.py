@@ -1362,9 +1362,34 @@ def setup_session_routes(
         """
         from src.llm_core import llm_call, llm_call_with_fallback
         from src.utility_effort import effort_for_call
+        from sqlalchemy import func as _sa_func
         user = effective_user(request)
-        single_user_mode = not user and _auth_disabled()
-        user_sessions = session_manager.get_sessions_for_user(user)
+        clean_user = (user or "").strip().lower() or None
+        single_user_mode = clean_user is None and _auth_disabled()
+
+        def _apply_owner_scope(query):
+            if clean_user is not None:
+                return query.filter(
+                    DbSession.owner.isnot(None),
+                    _sa_func.lower(_sa_func.trim(DbSession.owner)) == clean_user,
+                )
+            if single_user_mode:
+                return query.filter(DbSession.owner.is_(None))
+            return query.filter(DbSession.id.is_(None))
+
+        def _in_owner_scope(sess_obj) -> bool:
+            sess_owner = getattr(sess_obj, "owner", None)
+            if clean_user is not None:
+                return sess_owner is not None and str(sess_owner).strip().lower() == clean_user
+            if single_user_mode:
+                return sess_owner is None
+            return False
+
+        def _scoped_sessions():
+            raw_sessions = session_manager.get_sessions_for_user(None)
+            return {sid: s for sid, s in raw_sessions.items() if _in_owner_scope(s)}
+
+        user_sessions = _scoped_sessions()
 
         # Saved conversations are never disposable based on their title or prompt.
         from core.database import ChatMessage as DbMsg
@@ -1382,14 +1407,11 @@ def setup_session_routes(
         with _CLEANUP_LOCK:
             db = SessionLocal()
             try:
-                rows_q = db.query(DbSession).filter(DbSession.archived == False)
-                if user:
-                    rows_q = rows_q.filter(DbSession.owner == user)
-                elif not single_user_mode:
-                    rows_q = rows_q.filter(DbSession.id == None)
+                rows_q = _apply_owner_scope(
+                    db.query(DbSession).filter(DbSession.archived == False)
+                )
                 rows = rows_q.limit(2000).all()
                 folder_map = {r.id: r.folder for r in rows}
-                from sqlalchemy import func as _sa_func
                 _counts = dict(
                     db.query(DbMsg.session_id, _sa_func.count(DbMsg.id))
                     .group_by(DbMsg.session_id)
@@ -1456,7 +1478,7 @@ def setup_session_routes(
 
         # Re-fetch after cleanup
         if deleted_empty or deleted_throwaway:
-            user_sessions = session_manager.get_sessions_for_user(user)
+            user_sessions = _scoped_sessions()
 
         # Short-circuit when the caller only wanted the cleanup phase
         # (the "Tidy (no AI)" path). Shape mirrors the post-Phase-1
@@ -1616,11 +1638,9 @@ def setup_session_routes(
         db = SessionLocal()
         try:
             for sid, folder_name in assignments.items():
-                db_session_q = db.query(DbSession).filter(DbSession.id == sid)
-                if user:
-                    db_session_q = db_session_q.filter(DbSession.owner == user)
-                elif not single_user_mode:
-                    db_session_q = db_session_q.filter(DbSession.owner == user)
+                db_session_q = _apply_owner_scope(
+                    db.query(DbSession).filter(DbSession.id == sid)
+                )
                 db_session = db_session_q.first()
                 if db_session:
                     db_session.folder = folder_name
