@@ -38,7 +38,79 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel
 
-logging.basicConfig(level=logging.INFO)
+def _build_sanitizing_formatter(fmt: str = "%(asctime)s - %(name)s - %(levelname)s - %(message)s") -> logging.Formatter:
+    """Use shared core.log_safety.SanitizingFormatter, with a standalone linear fallback."""
+    try:
+        from core.log_safety import SanitizingFormatter
+        return SanitizingFormatter(fmt)
+    except Exception:
+        repo_root = str(Path(__file__).resolve().parents[1])
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        try:
+            from core.log_safety import SanitizingFormatter
+            return SanitizingFormatter(fmt)
+        except Exception:
+            pass
+    import re as _re
+
+    _csi = _re.compile(r"\x1b\[[0-9;?]{0,32}[ -/]{0,4}[@-~]")
+    _osc = _re.compile(r"\x1b\][^\x07\x1b]{0,256}(?:\x07|\x1b\\)")
+    _userinfo = _re.compile(r"\b([a-z][a-z0-9+.-]{1,15}://)([^\s/@'\"`]{1,256})@", _re.IGNORECASE)
+    _query = _re.compile(
+        r"([?&](?:api[_-]?key|apikey|token|access[_-]?token|refresh[_-]?token|secret|password|passwd|auth|key)=)([^\s&'\"`#]{1,512})",
+        _re.IGNORECASE,
+    )
+    _bearer = _re.compile(r"\b(Bearer[ \t]+)([A-Za-z0-9._~+/=-]{8,512})", _re.IGNORECASE)
+    _tok = _re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,256}|ghp_[A-Za-z0-9]{20,256}|AIza[0-9A-Za-z_-]{20,256}|hf_[A-Za-z0-9]{20,256})")
+    _single = str.maketrans({**{i: "" for i in range(0x00, 0x20)}, **{i: "" for i in range(0x7F, 0xA0)}, ord("\r"): "\\r", ord("\n"): "\\n", ord("\t"): " "})
+    _multi = str.maketrans({**{i: "" for i in range(0x00, 0x20)}, **{i: "" for i in range(0x7F, 0xA0)}, ord("\r"): "", ord("\n"): "\n", ord("\t"): "  "})
+
+    def _clean(val, multiline=False):
+        s = str(val) if val is not None else ""
+        if not s:
+            return ""
+        s = _osc.sub("", _csi.sub("", s)).replace("\x1b", "")
+        s = _tok.sub("***", _bearer.sub(r"\1***", _query.sub(r"\1***", _userinfo.sub(r"\1***@", s))))
+        return s.translate(_multi if multiline else _single)
+
+    class _StandaloneSanitizingFormatter(logging.Formatter):
+        def format(self, record: logging.LogRecord) -> str:
+            saved_msg, saved_args, saved_exc = record.msg, record.args, record.exc_text
+            try:
+                record.msg = _clean(record.getMessage(), multiline=False)
+                record.args = None
+                if record.exc_info and not record.exc_text:
+                    record.exc_text = self.formatException(record.exc_info)
+                if record.exc_text:
+                    record.exc_text = "\n".join(
+                        f"  | {ln}" if ln else "  |"
+                        for ln in _clean(record.exc_text, multiline=True).splitlines()
+                    )
+                formatted = super().format(record)
+                if record.stack_info:
+                    formatted = _clean(formatted, multiline=True)
+                return formatted
+            finally:
+                record.msg, record.args, record.exc_text = saved_msg, saved_args, saved_exc
+
+    return _StandaloneSanitizingFormatter(fmt)
+
+
+def _configure_logging() -> None:
+    root = logging.getLogger()
+    fmt = _build_sanitizing_formatter()
+    if not root.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(fmt)
+        logging.basicConfig(level=logging.INFO, handlers=[handler])
+    else:
+        for h in root.handlers:
+            if type(h) is logging.StreamHandler and type(h.formatter) in (type(None), logging.Formatter):
+                h.setFormatter(fmt)
+
+
+_configure_logging()
 logger = logging.getLogger("diffusion_server")
 
 _pipe = None

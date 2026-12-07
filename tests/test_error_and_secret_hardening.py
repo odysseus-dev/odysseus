@@ -424,3 +424,79 @@ def test_embedding_endpoint_log_redacts_url_credentials(tmp_path, monkeypatch, c
     assert "leakme" not in caplog.text
     assert "http://127.0.0.1:8080/v1/embeddings" in caplog.text
 
+
+def test_search_error_logger_uses_sanitizing_formatter():
+    import io
+    from core.log_safety import SanitizingFormatter
+    from services.search import analytics
+
+    assert analytics.error_logger.propagate is False
+    file_handlers = [h for h in analytics.error_logger.handlers if type(h) is logging.FileHandler]
+    assert file_handlers
+    assert all(isinstance(h.formatter, SanitizingFormatter) for h in file_handlers)
+
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    handler.setFormatter(file_handlers[0].formatter)
+    rec = analytics.error_logger.makeRecord(
+        "search_engine_error",
+        logging.ERROR,
+        __file__,
+        1,
+        "Provider failed: https://u:pw99@host/api?api_key=leak99\nERROR forged\x1b[31m",
+        (),
+        None,
+    )
+    handler.emit(rec)
+    out = buf.getvalue()
+    assert "pw99" not in out
+    assert "leak99" not in out
+    assert "\x1b[" not in out
+    assert len(out.splitlines()) == 1
+
+
+def test_standalone_sidecar_servers_configure_sanitizing_formatter(monkeypatch):
+    import io
+    import sys
+    import core.log_safety as log_safety_mod
+    from core.log_safety import SanitizingFormatter
+
+    # 1. mlx_image_server uses shared SanitizingFormatter in-repo and standalone fallback when core is absent
+    mlx_spec = importlib.util.spec_from_file_location("mlx_log_test", Path("scripts/mlx_image_server.py"))
+    mlx_mod = importlib.util.module_from_spec(mlx_spec)
+    mlx_spec.loader.exec_module(mlx_mod)
+    assert isinstance(mlx_mod._build_sanitizing_formatter(), SanitizingFormatter)
+
+    # Simulate remote standalone execution without core.log_safety
+    monkeypatch.setitem(sys.modules, "core.log_safety", None)
+    fallback_fmt = mlx_mod._build_sanitizing_formatter("%(levelname)s - %(message)s")
+    buf = io.StringIO()
+    h = logging.StreamHandler(buf)
+    h.setFormatter(fallback_fmt)
+    rec = logging.LogRecord(
+        "mlx_image_server",
+        logging.ERROR,
+        __file__,
+        1,
+        "prompt=cat\nINFO - forged\x1b[2J https://u:secret99@h/p?token=tok99 sk-live-secret-token-1234567890",
+        (),
+        None,
+    )
+    h.emit(rec)
+    out = buf.getvalue()
+    assert "secret99" not in out
+    assert "tok99" not in out
+    assert "sk-live-secret-token-1234567890" not in out
+    assert "\x1b[" not in out
+    assert len(out.splitlines()) == 1
+
+    # 2. diffusion_server configures SanitizingFormatter (stub torch for CPU-only CI)
+    monkeypatch.setitem(sys.modules, "core.log_safety", log_safety_mod)
+    fake_torch = SimpleNamespace(bfloat16="bf16", float16="f16", float32="f32")
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    diff_spec = importlib.util.spec_from_file_location("diff_log_test", Path("scripts/diffusion_server.py"))
+    diff_mod = importlib.util.module_from_spec(diff_spec)
+    diff_spec.loader.exec_module(diff_mod)
+    assert isinstance(diff_mod._build_sanitizing_formatter(), SanitizingFormatter)
+
+
