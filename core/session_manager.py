@@ -124,6 +124,7 @@ class SessionManager:
                 )
 
             loaded_count = 0
+            from src.secret_storage import SecretDecryptionError
             for db_session in db_sessions:
                 try:
                     session = self._db_to_session_meta(db_session)
@@ -131,8 +132,14 @@ class SessionManager:
                         session.message_count = message_counts[db_session.id]
                         self.sessions[db_session.id] = session
                         loaded_count += 1
+                except SecretDecryptionError:
+                    logger.error(
+                        "Cannot decrypt stored headers for session %s; skipping startup hydration without modifying row",
+                        db_session.id,
+                    )
+                    continue
                 except Exception as e:
-                    logger.error(f"Error loading session {db_session.id}: {e}")
+                    logger.error("Error loading session %s (%s)", db_session.id, type(e).__name__)
                     continue
 
             logger.info(f"Loaded {loaded_count} session(s) (metadata only)")
@@ -147,11 +154,11 @@ class SessionManager:
         """Build a Session with empty history. `get_session` will hydrate
         messages from the DB on first read."""
         headers = db_session.headers
-        if isinstance(headers, str):
-            try:
-                headers = json.loads(headers)
-            except json.JSONDecodeError:
-                headers = {}
+        if headers is None:
+            headers = {}
+        elif isinstance(headers, str):
+            from src.secret_storage import decrypt_json_strict
+            headers = decrypt_json_strict(headers, context=f"sessions.headers[{db_session.id}]")
         session = Session(
             id=db_session.id,
             name=db_session.name,
@@ -210,13 +217,13 @@ class SessionManager:
         if not history:
             return None
 
-        # Parse headers
+        # Parse headers strictly (never silently discard unreadable encrypted headers)
         headers = db_session.headers
-        if isinstance(headers, str):
-            try:
-                headers = json.loads(headers)
-            except json.JSONDecodeError:
-                headers = {}
+        if headers is None:
+            headers = {}
+        elif isinstance(headers, str):
+            from src.secret_storage import decrypt_json_strict
+            headers = decrypt_json_strict(headers, context=f"sessions.headers[{db_session.id}]")
 
         session = Session(
             id=db_session.id,
@@ -501,16 +508,16 @@ class SessionManager:
             if db_session is None:
                 return False
             headers = db_session.headers
-            if isinstance(headers, str):
-                try:
-                    headers = json.loads(headers)
-                except json.JSONDecodeError:
-                    headers = {}
+            if headers is None:
+                headers = {}
+            elif isinstance(headers, str):
+                from src.secret_storage import decrypt_json_strict
+                headers = decrypt_json_strict(headers, context=f"sessions.headers[{session_id}]")
             session.name = db_session.name
             session.endpoint_url = db_session.endpoint_url or ""
             session.endpoint_id = getattr(db_session, "endpoint_id", None) or None
             session.model = db_session.model or ""
-            session.headers = headers or {}
+            session.headers = headers
             session.rag = db_session.rag
             session.archived = db_session.archived
             session.owner = getattr(db_session, "owner", None)
@@ -526,7 +533,14 @@ class SessionManager:
             )
             return True
         except Exception as e:
-            logger.error(f"Error syncing session metadata {session_id}: {e}")
+            from src.secret_storage import SecretStorageError
+            if isinstance(e, SecretStorageError):
+                logger.error(
+                    "Cannot decrypt stored headers while syncing session %s; preserving ciphertext",
+                    session_id,
+                )
+                raise
+            logger.error("Error syncing session metadata %s (%s)", session_id, type(e).__name__)
             return False
         finally:
             db.close()

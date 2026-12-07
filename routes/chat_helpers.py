@@ -1026,6 +1026,13 @@ def resolve_session_auth(sess, session_id: str, owner: Optional[str] = None):
         finally:
             db.close()
     except Exception as e:
+        from src.secret_storage import SecretStorageError
+        if isinstance(e, SecretStorageError):
+            logger.error(
+                "Cannot decrypt persisted headers for session %s; refusing silent overwrite",
+                session_id,
+            )
+            raise
         logger.warning("Failed to resolve session headers: %s", type(e).__name__)
 
 

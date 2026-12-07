@@ -9,7 +9,7 @@ from sqlalchemy import DDL, event, create_engine, Column, String, Text, Boolean,
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.ext.declarative import declarative_base, declared_attr
-from sqlalchemy.orm import relationship, sessionmaker, backref
+from sqlalchemy.orm import relationship, sessionmaker, backref, deferred
 
 from src.runtime_paths import get_app_root
 from core.platform_compat import safe_chmod, IS_WINDOWS
@@ -174,6 +174,34 @@ class EncryptedText(TypeDecorator):
         return decrypt(value)
 
 
+class EncryptedJSON(TypeDecorator):
+    """JSON dict column transparently encrypted at rest via src.secret_storage.
+
+    Uses TEXT storage (SQLite and PostgreSQL compatible). Non-empty dicts are
+    Fernet-encrypted with the `enc:` prefix; reads strictly decrypt and decode
+    via `decrypt_json_strict` so wrong/missing keys or corrupted ciphertext
+    raise `SecretDecryptionError` instead of silently discarding credentials.
+    """
+    impl = Text
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return "{}"
+        if isinstance(value, str):
+            from src.secret_storage import is_encrypted, decrypt_json_strict, encrypt_json
+            if is_encrypted(value):
+                return value
+            parsed = decrypt_json_strict(value, context="sessions.headers")
+            return encrypt_json(parsed)
+        from src.secret_storage import encrypt_json
+        return encrypt_json(value)
+
+    def process_result_value(self, value, dialect):
+        from src.secret_storage import decrypt_json_strict
+        return decrypt_json_strict(value, context="sessions.headers")
+
+
 class Session(TimestampMixin, Base):
     """
     SQLAlchemy model for Session table.
@@ -210,8 +238,9 @@ class Session(TimestampMixin, Base):
     # deterministic, owner-scoped resolution persists a binding.
     endpoint_id = Column(String, nullable=True, index=True)
     
-    # Headers stored as JSON
-    headers = Column(JSON, default=dict)
+    # Headers encrypted at rest via EncryptedJSON (deferred so listing/cleanup
+    # queries never decrypt or fail globally on a single unreadable row).
+    headers = deferred(Column(EncryptedJSON, default=dict))
     
     # Timestamps are provided by TimestampMixin
     last_accessed = Column(DateTime, default=func.now(), onupdate=func.now())
@@ -2882,6 +2911,7 @@ def init_db():
     _migrate_encrypt_email_passwords()
     _migrate_encrypt_signatures()
     _migrate_encrypt_endpoint_keys()
+    _migrate_encrypt_session_headers()
     _migrate_backfill_task_folders()
 
 
@@ -3073,6 +3103,19 @@ def _migrate_add_email_smtp_security():
             conn.close()
         except Exception:
             pass
+
+
+def _migrate_encrypt_session_headers(target_engine=None, *, batch_size: int = 100):
+    """Encrypt any plaintext session headers in `sessions.headers`.
+
+    Idempotent, dialect-aware (SQLite and PostgreSQL), and resumable in bounded
+    batches. Propagates `SecretStorageError` / `SecretDecryptionError` on key
+    loss or unreadable ciphertext so encrypted credentials are never silently
+    discarded.
+    """
+    from core.session_header_migration import migrate_encrypt_session_headers
+    eff_engine = target_engine if target_engine is not None else engine
+    return migrate_encrypt_session_headers(eff_engine, batch_size=batch_size)
 
 
 def _migrate_encrypt_endpoint_keys():
