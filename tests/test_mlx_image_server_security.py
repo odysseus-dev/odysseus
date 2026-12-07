@@ -222,3 +222,109 @@ def test_mflux_prompt_is_one_argv_item_without_shell(server, monkeypatch):
     assert len(cmd) == 12
     assert not kwargs.get("shell", False)
     assert "executable" not in kwargs
+
+
+def test_sidecar_logging_standalone_outside_repo_and_parity_with_core(tmp_path):
+    """S1-IC5: both sidecars run standalone outside repo root and match core.log_safety."""
+    import logging
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    from core.log_safety import SanitizingFormatter
+
+    repo_root = Path(__file__).resolve().parents[1]
+    standalone_dir = tmp_path / "remote_scp_host" / "bin"
+    standalone_dir.mkdir(parents=True)
+
+    for script_name in ("mlx_image_server.py", "diffusion_server.py"):
+        copied = standalone_dir / script_name
+        shutil.copy2(repo_root / "scripts" / script_name, copied)
+
+        probe_code = f"""
+import io, logging, sys, types
+from pathlib import Path
+import importlib.util
+
+# Stub torch for CPU-only diffusion_server import
+if {script_name!r} == "diffusion_server.py":
+    sys.modules["torch"] = types.SimpleNamespace(bfloat16="bf16", float16="f16", float32="f32")
+
+spec = importlib.util.spec_from_file_location("standalone_sidecar", Path({str(copied)!r}))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# Must NOT pollute sys.path with parent temp dir when repo package is absent
+assert str(Path({str(copied)!r}).resolve().parents[1]) not in sys.path
+
+fmt = mod._build_sanitizing_formatter("%(levelname)s:%(message)s")
+assert isinstance(fmt, mod._StandaloneSanitizingFormatter)
+
+# Test CR/LF, ANSI CSI + OSC, Bearer, API keys, URL userinfo + query secrets, and ordinary text
+payload = (
+    "ok_prefix=123 prompt=hello\\r\\nFORGED "
+    "\\x1b[31mRED\\x1b[0m \\x1b]0;title\\x07 "
+    "Bearer supersecretbearer1234 "
+    "sk-live-secret-token-9876543210 "
+    "hf_abcdefghijklmnopqrstuvwx "
+    "ghp_1234567890abcdefghijklmnop "
+    "AIzaSyD-1234567890abcdefghijk "
+    "https://alice:pw99@host.example/v1?api_key=qsecret99&ok=1"
+)
+rec = logging.LogRecord("sidecar", logging.ERROR, "standalone.py", 1, payload, (), None)
+out = fmt.format(rec)
+assert "ok_prefix=123" in out
+assert "\\n" not in out and "\\r" not in out and "\\x1b" not in out
+for secret in (
+    "supersecretbearer1234",
+    "sk-live-secret-token-9876543210",
+    "hf_abcdefghijklmnopqrstuvwx",
+    "ghp_1234567890abcdefghijklmnop",
+    "AIzaSyD-1234567890abcdefghijk",
+    "pw99",
+    "qsecret99",
+):
+    assert secret not in out, f"leaked {{secret}} in {{out}}"
+
+# Test multiline exception formatting redacts secrets and indents continuation lines
+try:
+    raise RuntimeError("boom https://u:excpass99@h/p?token=exctok99\\x1b[31m")
+except RuntimeError:
+    exc_rec = logging.LogRecord("sidecar", logging.ERROR, "standalone.py", 1, "failed", (), sys.exc_info())
+exc_out = fmt.format(exc_rec)
+assert "excpass99" not in exc_out
+assert "exctok99" not in exc_out
+assert "\\x1b" not in exc_out
+assert "  | " in exc_out
+print("STANDALONE_OK")
+"""
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c", probe_code],
+            cwd=str(standalone_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        assert proc.returncode == 0, f"{script_name} standalone failed: {proc.stderr}\n{proc.stdout}"
+        assert "STANDALONE_OK" in proc.stdout
+
+    # Parity check: core.log_safety.SanitizingFormatter produces matching sanitization
+    core_fmt = SanitizingFormatter("%(levelname)s:%(message)s")
+    rec = logging.LogRecord(
+        "sidecar",
+        logging.INFO,
+        __file__,
+        1,
+        "hello\r\nFORGED \x1b[31mBearer tok12345678\x1b[0m https://u:p@h/?api_key=k1",
+        (),
+        None,
+    )
+    rendered = core_fmt.format(rec)
+    assert "hello" in rendered
+    assert "\n" not in rendered and "\r" not in rendered and "\x1b" not in rendered
+    assert "tok12345678" not in rendered and "u:p@" not in rendered and "k1" not in rendered
+

@@ -91,14 +91,16 @@ def _build_sanitizing_formatter(fmt: str = "%(asctime)s - %(name)s - %(levelname
         from core.log_safety import SanitizingFormatter
         return SanitizingFormatter(fmt)
     except Exception:
-        repo_root = str(Path(__file__).resolve().parents[1])
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
-        try:
-            from core.log_safety import SanitizingFormatter
-            return SanitizingFormatter(fmt)
-        except Exception:
-            pass
+        candidate = Path(__file__).resolve().parents[1]
+        if (candidate / "core" / "log_safety.py").is_file():
+            repo_root = str(candidate)
+            if repo_root not in sys.path:
+                sys.path.insert(0, repo_root)
+            try:
+                from core.log_safety import SanitizingFormatter
+                return SanitizingFormatter(fmt)
+            except Exception:
+                pass
     return _StandaloneSanitizingFormatter(fmt)
 
 
@@ -133,14 +135,17 @@ def _import_model_trust():
         import src.model_trust as mt
         return mt
     except Exception:
-        repo_root = str(Path(__file__).resolve().parents[1])
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
-        try:
-            import src.model_trust as mt
-            return mt
-        except Exception:
-            return None
+        candidate = Path(__file__).resolve().parents[1]
+        if (candidate / "src" / "model_trust.py").is_file():
+            repo_root = str(candidate)
+            if repo_root not in sys.path:
+                sys.path.insert(0, repo_root)
+            try:
+                import src.model_trust as mt
+                return mt
+            except Exception:
+                return None
+        return None
 
 
 class _StandaloneTrustError(ValueError):
