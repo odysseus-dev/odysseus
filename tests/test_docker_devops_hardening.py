@@ -103,7 +103,7 @@ def test_dockerfile_defines_healthcheck_for_bridge_and_host_network_modes():
     assert 'http://[${host}]:' in dockerfile
     assert "DOCKER_CLI_SHA256_AMD64=" in dockerfile
     assert "DOCKER_CLI_SHA256_ARM64=" in dockerfile
-    assert "sha256sum -c -" in dockerfile
+    assert "sha256sum -c /tmp/docker.tgz.sha256" in dockerfile
     assert "chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/repair-ownership.py" in dockerfile
     assert "chmod 0644 /etc/chromium/policies/managed/odysseus-emudhra.json" in dockerfile
 
