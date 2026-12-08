@@ -54,8 +54,8 @@ def test_setup_container_fresh_boot_generates_0600_credential_and_consumes_on_lo
 
     generated = pw_path.read_text(encoding="utf-8").strip()
     assert len(generated) >= 16
-    assert generated not in captured.out
-    assert generated not in captured.err
+    if generated in captured.out or generated in captured.err:
+        pytest.fail("Generated credential appeared in bootstrap output", pytrace=False)
 
     # Restart preserves existing auth state without rotating or recreating password
     orig_auth = auth_path.read_bytes()
@@ -64,7 +64,8 @@ def test_setup_container_fresh_boot_generates_0600_credential_and_consumes_on_lo
 
     # First admin login (verify_password + create_session_trusted) consumes and removes .initial_admin_password
     mgr = AuthManager(auth_path=str(auth_path))
-    assert mgr.verify_password("admin", generated) is True
+    if not mgr.verify_password("admin", generated):
+        pytest.fail("Generated bootstrap credential was rejected", pytrace=False)
     assert mgr.create_session_trusted("admin") is not None
     assert not pw_path.exists()
 
@@ -112,7 +113,9 @@ def test_setup_container_failed_write_rollback_and_recovery(tmp_path, monkeypatc
     assert setup_mod.setup_container() == 0
     assert auth_path.is_file() and pw_path.is_file()
     recovered = pw_path.read_text(encoding="utf-8").strip()
-    assert AuthManager(auth_path=str(auth_path)).verify_password("admin", recovered) is True
+    mgr = AuthManager(auth_path=str(auth_path))
+    if not mgr.verify_password("admin", recovered):
+        pytest.fail("Recovered bootstrap credential was rejected", pytrace=False)
 
 
 def test_setup_container_refuses_root_symlinks_db_failure_and_unwritable_auth(tmp_path, monkeypatch):
