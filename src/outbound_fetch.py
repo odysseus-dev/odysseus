@@ -165,6 +165,58 @@ _HTTPCORE_TO_HTTPX_EXC = {
 }
 
 
+class BodyTooLargeError(Exception):
+    """The response body exceeded the hard fetch ceiling."""
+
+    def __init__(self, url: str, declared_bytes: int):
+        self.url = url
+        self.declared_bytes = declared_bytes
+        super().__init__(
+            f"response body is {declared_bytes:,} bytes, over the "
+            f"{WEB_FETCH_HARD_MAX_BYTES:,}-byte hard cap"
+        )
+
+
+def _map_httpcore_exception(exc: Exception) -> Exception:
+    mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
+    return mapped(str(exc)) if mapped is not None else exc
+
+
+class _PinnedResponseStream(httpx.SyncByteStream):
+    """Expose an httpcore stream without buffering and cap raw input."""
+
+    def __init__(self, stream: Iterable[bytes], url: str):
+        self._stream = stream
+        self._url = url
+        self._closed = False
+
+    def __iter__(self):
+        read = 0
+        try:
+            for chunk in self._stream:
+                read += len(chunk)
+                if read > WEB_FETCH_HARD_MAX_BYTES:
+                    self.close()
+                    raise BodyTooLargeError(self._url, read)
+                yield chunk
+        except BodyTooLargeError:
+            raise
+        except Exception as exc:
+            self.close()
+            mapped = _map_httpcore_exception(exc)
+            if mapped is exc:
+                raise
+            raise mapped from exc
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        close = getattr(self._stream, "close", None)
+        if close is not None:
+            close()
+
+
 class _PinnedTransport(httpx.BaseTransport):
     """Transport that pins every TCP connect to a pre-resolved IP."""
 
@@ -198,34 +250,23 @@ class _PinnedTransport(httpx.BaseTransport):
         )
         try:
             httpcore_resp = self._pool.handle_request(httpcore_req)
-            content = b"".join(cast(Iterable[bytes], httpcore_resp.stream))
         except Exception as exc:
-            mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
-            if mapped is not None:
-                raise mapped(str(exc)) from exc
-            raise
+            mapped = _map_httpcore_exception(exc)
+            if mapped is exc:
+                raise
+            raise mapped from exc
 
         return httpx.Response(
             status_code=httpcore_resp.status,
             headers=httpcore_resp.headers,
-            content=content,
+            stream=_PinnedResponseStream(
+                cast(Iterable[bytes], httpcore_resp.stream), str(request.url)
+            ),
             extensions=httpcore_resp.extensions,
         )
 
     def close(self) -> None:
         self._pool.close()
-
-
-class BodyTooLargeError(Exception):
-    """The server declared a body larger than the hard fetch ceiling."""
-
-    def __init__(self, url: str, declared_bytes: int):
-        self.url = url
-        self.declared_bytes = declared_bytes
-        super().__init__(
-            f"response body is {declared_bytes:,} bytes, over the "
-            f"{WEB_FETCH_HARD_MAX_BYTES:,}-byte hard cap"
-        )
 
 
 class _CappedFetch:

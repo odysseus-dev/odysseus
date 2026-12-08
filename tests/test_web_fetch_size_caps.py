@@ -135,6 +135,21 @@ def test_body_over_soft_cap_truncates_with_flags(monkeypatch, no_cache):
     assert len(r["content"]) == WEB_FETCH_SOFT_MAX_BYTES
 
 
+@pytest.mark.parametrize("declared", [None, 1])
+def test_missing_or_inaccurate_content_length_still_enforces_runtime_cap(
+    monkeypatch, no_cache, declared
+):
+    body = b"x" * (WEB_FETCH_SOFT_MAX_BYTES + 50_000)
+    fake = _patch_stream(
+        monkeypatch,
+        _FakeStream(body, content_length=declared, chunk=4096),
+    )
+    result = content_mod.fetch_webpage_content("https://example.com/lying.txt")
+    assert result["truncated"] is True
+    assert result["fetched_bytes"] == WEB_FETCH_SOFT_MAX_BYTES
+    assert fake.body_reads < len(body) // 4096 + 1
+
+
 def test_max_bytes_override_raises_budget(monkeypatch, no_cache):
     body = b"y" * (WEB_FETCH_SOFT_MAX_BYTES + 50_000)
     _patch_stream(monkeypatch, _FakeStream(body))
