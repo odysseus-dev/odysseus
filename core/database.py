@@ -69,13 +69,22 @@ def _normalize_sqlite_url(url: str) -> str:
     )
 
 
+def _normalize_database_url(url: str) -> str:
+    """Keep bare PostgreSQL URLs on the driver shipped with the application."""
+    # SQLAlchemy 2.1 changed its default to psycopg (version 3).
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + url.removeprefix("postgresql://")
+    return _normalize_sqlite_url(url)
+
+
 # Get database URL from environment, default to SQLite in DATA_DIR
-DATABASE_URL = _normalize_sqlite_url(os.getenv("DATABASE_URL", _default_database_url()))
+DATABASE_URL = _normalize_database_url(os.getenv("DATABASE_URL", _default_database_url()))
 
 # Create engine
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False, "timeout": 30} if "sqlite" in DATABASE_URL else {}
+    connect_args={"check_same_thread": False, "timeout": 30}
+    if make_url(DATABASE_URL).get_backend_name() == "sqlite" else {},
 )
 
 
@@ -2200,6 +2209,29 @@ def _migrate_assign_legacy_owner():
         logger.warning(f"user_prefs.json migration failed: {e}")
 
 
+def _migration_columns(conn, table_name: str) -> dict[str, dict]:
+    """Return portable column metadata for an existing migration table."""
+    schema = inspect(conn)
+    if not schema.has_table(table_name):
+        return {}
+    return {column["name"]: column for column in schema.get_columns(table_name)}
+
+
+def _migration_add_columns(conn, table_name: str, columns: dict[str, str]) -> set[str]:
+    """Add missing columns and return the names created in this transaction."""
+    if not inspect(conn).has_table(table_name):
+        return set()
+    existing = _migration_columns(conn, table_name)
+    added = set()
+    for column_name, column_definition in columns.items():
+        if column_name not in existing:
+            conn.execute(text(
+                f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_definition}"
+            ))
+            added.add(column_name)
+    return added
+
+
 def _migrate_backfill_document_owner_from_session():
     """Backfill documents.owner from the owner of the linked chat session.
 
@@ -2207,37 +2239,28 @@ def _migrate_backfill_document_owner_from_session():
     legacy-owner sweep, so session-linked docs get their *true* owner
     while only genuinely orphaned (sessionless) docs fall through to the
     admin assignment. Idempotent — only touches NULL-owner rows."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(documents)"))]
-            if "owner" not in cols:
-                return
-            res = conn.execute(text(
-                "UPDATE documents SET owner = ("
-                "  SELECT s.owner FROM sessions s WHERE s.id = documents.session_id"
-                ") WHERE owner IS NULL AND session_id IS NOT NULL "
-                "AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = documents.session_id "
-                "            AND s.owner IS NOT NULL)"
-            ))
-            conn.commit()
-            if res.rowcount:
-                logging.getLogger(__name__).info(
-                    f"Backfilled owner on {res.rowcount} session-linked documents")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"document owner backfill: {e}")
+    with engine.begin() as conn:
+        columns = _migration_columns(conn, "documents")
+        if not {"owner", "session_id"}.issubset(columns):
+            return
+        res = conn.execute(text(
+            "UPDATE documents SET owner = ("
+            "  SELECT s.owner FROM sessions s WHERE s.id = documents.session_id"
+            ") WHERE owner IS NULL AND session_id IS NOT NULL "
+            "AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = documents.session_id "
+            "            AND s.owner IS NOT NULL)"
+        ))
+        if res.rowcount:
+            logging.getLogger(__name__).info(
+                f"Backfilled owner on {res.rowcount} session-linked documents")
 
 
 def _migrate_add_tidy_verdict():
     """Add tidy_verdict column to documents table if missing."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(documents)"))]
-            if "tidy_verdict" not in cols:
-                conn.execute(text("ALTER TABLE documents ADD COLUMN tidy_verdict VARCHAR"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added tidy_verdict column to documents")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"tidy_verdict migration: {e}")
+    with engine.begin() as conn:
+        added = _migration_add_columns(conn, "documents", {"tidy_verdict": "VARCHAR"})
+        if added:
+            logging.getLogger(__name__).info("Added tidy_verdict column to documents")
 
 
 def _migrate_add_doc_source_email_cols():
@@ -2248,21 +2271,18 @@ def _migrate_add_doc_source_email_cols():
         "source_email_account_id": "VARCHAR",
         "source_email_message_id": "VARCHAR",
     }
-    try:
-        with engine.connect() as conn:
-            existing = {r[1] for r in conn.execute(text("PRAGMA table_info(documents)"))}
-            for col, spec in cols_to_add.items():
-                if col not in existing:
-                    conn.execute(text(f"ALTER TABLE documents ADD COLUMN {col} {spec}"))
-                    logging.getLogger(__name__).info(f"Added {col} column to documents")
-            # Index for lookup-by-message-id (the "find existing draft" path)
-            conn.execute(text(
-                "CREATE INDEX IF NOT EXISTS ix_documents_source_email_message_id "
-                "ON documents (source_email_message_id)"
-            ))
-            conn.commit()
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"doc source-email migration: {e}")
+    with engine.begin() as conn:
+        if not _migration_columns(conn, "documents"):
+            return
+        added = _migration_add_columns(conn, "documents", cols_to_add)
+        for column_name in sorted(added):
+            logging.getLogger(__name__).info(
+                f"Added {column_name} column to documents"
+            )
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_documents_source_email_message_id "
+            "ON documents (source_email_message_id)"
+        ))
 
 
 def _migrate_add_calendar_source_email_cols():
@@ -2273,19 +2293,17 @@ def _migrate_add_calendar_source_email_cols():
         "source_email_account_id": "VARCHAR",
         "source_email_message_id": "VARCHAR",
     }
-    try:
-        with engine.connect() as conn:
-            existing = {r[1] for r in conn.execute(text("PRAGMA table_info(calendar_events)"))}
-            for col, spec in cols_to_add.items():
-                if col not in existing:
-                    conn.execute(text(f"ALTER TABLE calendar_events ADD COLUMN {col} {spec}"))
+    with engine.begin() as conn:
+        if not _migration_columns(conn, "calendar_events"):
+            return
+        _migration_add_columns(conn, "calendar_events", cols_to_add)
+        for column_name in (
+            "source_email_uid", "source_email_account_id", "source_email_message_id"
+        ):
             conn.execute(text(
-                "CREATE INDEX IF NOT EXISTS ix_calendar_events_source_email_message_id "
-                "ON calendar_events (source_email_message_id)"
+                f"CREATE INDEX IF NOT EXISTS ix_calendar_events_{column_name} "
+                f"ON calendar_events ({column_name})"
             ))
-            conn.commit()
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"calendar source-email migration: {e}")
 
 def _migrate_add_task_automation_columns():
     """Add automation columns to scheduled_tasks table if missing."""
@@ -2298,19 +2316,31 @@ def _migrate_add_task_automation_columns():
         "trigger_counter": "INTEGER DEFAULT 0",
     }
     try:
-        with engine.connect() as conn:
-            cols_info = list(conn.execute(text("PRAGMA table_info(scheduled_tasks)")))
-            col_names = [r[1] for r in cols_info]
-            for col_name, col_def in new_cols.items():
-                if col_name not in col_names:
-                    conn.execute(text(f"ALTER TABLE scheduled_tasks ADD COLUMN {col_name} {col_def}"))
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "scheduled_tasks")
+            if not columns:
+                return
+            _migration_add_columns(conn, "scheduled_tasks", new_cols)
 
             # Check if prompt/schedule/scheduled_time are still NOT NULL — need table rebuild
-            notnull_map = {r[1]: r[3] for r in cols_info}
-            needs_rebuild = (
-                notnull_map.get("prompt", 0) == 1 or
-                notnull_map.get("schedule", 0) == 1 or
-                notnull_map.get("scheduled_time", 0) == 1
+            columns = _migration_columns(conn, "scheduled_tasks")
+            constrained_columns = [
+                column_name
+                for column_name in ("prompt", "schedule", "scheduled_time")
+                if column_name in columns and not columns[column_name].get("nullable", True)
+            ]
+            if constrained_columns and conn.dialect.name == "postgresql":
+                for column_name in constrained_columns:
+                    conn.execute(text(
+                        f"ALTER TABLE scheduled_tasks ALTER COLUMN {column_name} DROP NOT NULL"
+                    ))
+            elif constrained_columns and conn.dialect.name != "sqlite":
+                raise RuntimeError(
+                    "scheduled_tasks nullable migration is unsupported for database "
+                    f"dialect {conn.dialect.name}"
+                )
+            needs_rebuild = bool(
+                constrained_columns and conn.dialect.name == "sqlite"
             )
             if needs_rebuild:
                 logging.getLogger(__name__).info("Rebuilding scheduled_tasks to make prompt/schedule/scheduled_time nullable")
@@ -2355,53 +2385,44 @@ def _migrate_add_task_automation_columns():
                 """))
                 conn.execute(text("DROP TABLE _old_scheduled_tasks"))
 
-            conn.commit()
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_scheduled_tasks_due "
+                "ON scheduled_tasks (status, next_run)"
+            ))
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_scheduled_tasks_event "
+                "ON scheduled_tasks (trigger_type, trigger_event, status)"
+            ))
             logging.getLogger(__name__).info("Task automation columns migration complete")
     except Exception as e:
-        logging.getLogger(__name__).warning(f"task automation migration: {e}")
+        logging.getLogger(__name__).exception(f"task automation migration failed: {e}")
+        raise
 
 def _migrate_add_email_oauth_columns():
     """Add Google OAuth and display_name columns to email_accounts if missing."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(email_accounts)"))]
-            for col, typedef in [
-                ("oauth_provider",      "TEXT"),
-                ("oauth_access_token",  "TEXT"),
-                ("oauth_refresh_token", "TEXT"),
-                ("oauth_token_expiry",  "TEXT"),
-                ("display_name",        "TEXT"),
-            ]:
-                if col not in cols:
-                    conn.execute(text(f"ALTER TABLE email_accounts ADD COLUMN {col} {typedef}"))
-            conn.commit()
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"email oauth columns migration: {e}")
+    with engine.begin() as conn:
+        _migration_add_columns(conn, "email_accounts", {
+            "oauth_provider": "TEXT",
+            "oauth_access_token": "TEXT",
+            "oauth_refresh_token": "TEXT",
+            "oauth_token_expiry": "TEXT",
+            "display_name": "TEXT",
+        })
 
 
 def _migrate_add_oauth_config():
     """Add oauth_config column to mcp_servers table if missing."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(mcp_servers)"))]
-            if "oauth_config" not in cols:
-                conn.execute(text("ALTER TABLE mcp_servers ADD COLUMN oauth_config TEXT"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added oauth_config column to mcp_servers")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"oauth_config migration: {e}")
+    with engine.begin() as conn:
+        added = _migration_add_columns(conn, "mcp_servers", {"oauth_config": "TEXT"})
+        if added:
+            logging.getLogger(__name__).info("Added oauth_config column to mcp_servers")
 
 def _migrate_add_disabled_tools():
     """Add disabled_tools column to mcp_servers table if missing."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(mcp_servers)"))]
-            if "disabled_tools" not in cols:
-                conn.execute(text("ALTER TABLE mcp_servers ADD COLUMN disabled_tools TEXT"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added disabled_tools column to mcp_servers")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"disabled_tools migration: {e}")
+    with engine.begin() as conn:
+        added = _migration_add_columns(conn, "mcp_servers", {"disabled_tools": "TEXT"})
+        if added:
+            logging.getLogger(__name__).info("Added disabled_tools column to mcp_servers")
 
 def _migrate_add_mcp_oauth_tokens_column():
     """Add oauth_tokens column to mcp_servers table if missing.
@@ -2410,15 +2431,10 @@ def _migrate_add_mcp_oauth_tokens_column():
     TEXT on purpose: EncryptedText is a SQLAlchemy TypeDecorator that encrypts at
     the Python layer and stores the ciphertext as TEXT, so the DB column type is
     TEXT. This matches the existing encrypted columns (see _migrate_encrypt_*)."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(mcp_servers)"))]
-            if "oauth_tokens" not in cols:
-                conn.execute(text("ALTER TABLE mcp_servers ADD COLUMN oauth_tokens TEXT"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added oauth_tokens column to mcp_servers")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"oauth_tokens migration: {e}")
+    with engine.begin() as conn:
+        added = _migration_add_columns(conn, "mcp_servers", {"oauth_tokens": "TEXT"})
+        if added:
+            logging.getLogger(__name__).info("Added oauth_tokens column to mcp_servers")
 
 def _migrate_add_task_v2_columns():
     """Add cron_expression, then_task_id, webhook_token to scheduled_tasks."""
@@ -2427,18 +2443,28 @@ def _migrate_add_task_v2_columns():
         "then_task_id": "VARCHAR",
         "webhook_token": "VARCHAR",
     }
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(scheduled_tasks)"))]
-            for col_name, col_def in new_cols.items():
-                if col_name not in cols:
-                    conn.execute(text(f"ALTER TABLE scheduled_tasks ADD COLUMN {col_name} {col_def}"))
-            if "webhook_token" not in cols:
-                conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_scheduled_tasks_webhook ON scheduled_tasks(webhook_token)"))
-            conn.commit()
-            logging.getLogger(__name__).info("Task v2 columns migration complete")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"task v2 migration: {e}")
+    with engine.begin() as conn:
+        if not _migration_columns(conn, "scheduled_tasks"):
+            return
+        _migration_add_columns(conn, "scheduled_tasks", new_cols)
+        conn.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_scheduled_tasks_webhook "
+            "ON scheduled_tasks (webhook_token)"
+        ))
+        if conn.dialect.name == "postgresql":
+            then_task_fk = any(
+                fk.get("constrained_columns") == ["then_task_id"]
+                and fk.get("referred_table") == "scheduled_tasks"
+                for fk in inspect(conn).get_foreign_keys("scheduled_tasks")
+            )
+            if not then_task_fk:
+                conn.execute(text(
+                    "ALTER TABLE scheduled_tasks "
+                    "ADD CONSTRAINT fk_scheduled_tasks_then_task_id "
+                    "FOREIGN KEY (then_task_id) REFERENCES scheduled_tasks(id) "
+                    "ON DELETE SET NULL"
+                ))
+        logging.getLogger(__name__).info("Task v2 columns migration complete")
 
 def _migrate_drop_ping_notes_tasks():
     """One-time cleanup: ping_notes and ping_events used to be seeded as
@@ -2463,49 +2489,45 @@ def _migrate_drop_ping_notes_tasks():
 
 def _migrate_add_notifications_enabled():
     """Per-task notification on/off toggle (default ON)."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(scheduled_tasks)"))]
-            if "notifications_enabled" not in cols:
-                conn.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN notifications_enabled BOOLEAN DEFAULT 1"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added notifications_enabled column to scheduled_tasks")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"notifications_enabled migration: {e}")
+    with engine.begin() as conn:
+        added = _migration_add_columns(
+            conn, "scheduled_tasks", {"notifications_enabled": "BOOLEAN DEFAULT TRUE"}
+        )
+        if added:
+            logging.getLogger(__name__).info(
+                "Added notifications_enabled column to scheduled_tasks"
+            )
 
 
 def _migrate_add_crew_member_id():
     """Add crew_member_id column to sessions and scheduled_tasks tables if missing."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(sessions)"))]
-            if "crew_member_id" not in cols:
-                conn.execute(text("ALTER TABLE sessions ADD COLUMN crew_member_id TEXT"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added crew_member_id column to sessions")
-            cols2 = [r[1] for r in conn.execute(text("PRAGMA table_info(scheduled_tasks)"))]
-            if "crew_member_id" not in cols2:
-                conn.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN crew_member_id TEXT"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added crew_member_id column to scheduled_tasks")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"crew_member_id migration: {e}")
+    with engine.begin() as conn:
+        session_added = _migration_add_columns(
+            conn, "sessions", {"crew_member_id": "TEXT"}
+        )
+        task_added = _migration_add_columns(
+            conn, "scheduled_tasks", {"crew_member_id": "TEXT"}
+        )
+        if session_added:
+            logging.getLogger(__name__).info("Added crew_member_id column to sessions")
+        if task_added:
+            logging.getLogger(__name__).info(
+                "Added crew_member_id column to scheduled_tasks"
+            )
 
 def _migrate_add_assistant_columns():
     """Add is_default_assistant + timezone columns to crew_members for the personal-assistant feature."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(crew_members)"))]
-            if "is_default_assistant" not in cols:
-                conn.execute(text("ALTER TABLE crew_members ADD COLUMN is_default_assistant BOOLEAN DEFAULT 0"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added is_default_assistant column to crew_members")
-            if "timezone" not in cols:
-                conn.execute(text("ALTER TABLE crew_members ADD COLUMN timezone TEXT"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added timezone column to crew_members")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"assistant columns migration: {e}")
+    with engine.begin() as conn:
+        added = _migration_add_columns(conn, "crew_members", {
+            "is_default_assistant": "BOOLEAN DEFAULT FALSE",
+            "timezone": "TEXT",
+        })
+        if "is_default_assistant" in added:
+            logging.getLogger(__name__).info(
+                "Added is_default_assistant column to crew_members"
+            )
+        if "timezone" in added:
+            logging.getLogger(__name__).info("Added timezone column to crew_members")
 
 
 
@@ -2956,22 +2978,18 @@ def _migrate_backfill_task_folders():
     older sessions that predate that assignment.  Idempotent — only touches
     rows where folder is NULL or empty and the title matches known prefixes.
     """
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(sessions)"))]
-            if "folder" not in cols:
-                return
-            res = conn.execute(text(
-                "UPDATE sessions SET folder = 'Tasks' "
-                "WHERE (folder IS NULL OR folder = '') "
-                "AND (name LIKE '[Task] %' OR name LIKE '[Research] %')"
-            ))
-            conn.commit()
-            if res.rowcount:
-                logging.getLogger(__name__).info(
-                    f"Backfilled folder='Tasks' on {res.rowcount} task/research sessions")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"task folder backfill: {e}")
+    with engine.begin() as conn:
+        columns = _migration_columns(conn, "sessions")
+        if not {"folder", "name"}.issubset(columns):
+            return
+        res = conn.execute(text(
+            "UPDATE sessions SET folder = 'Tasks' "
+            "WHERE (folder IS NULL OR folder = '') "
+            "AND (name LIKE '[Task] %' OR name LIKE '[Research] %')"
+        ))
+        if res.rowcount:
+            logging.getLogger(__name__).info(
+                f"Backfilled folder='Tasks' on {res.rowcount} task/research sessions")
 
 
 def _migrate_chat_messages_fts():
