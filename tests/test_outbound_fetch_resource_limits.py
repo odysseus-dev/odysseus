@@ -6,6 +6,8 @@ import gzip
 import http.server
 import ipaddress
 import threading
+import zlib
+from contextlib import closing
 
 import httpcore
 import httpx
@@ -44,6 +46,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 self.server.client_disconnected.set()
             self.close_connection = True
+            return
+        if self.path == "/chunked":
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            try:
+                while True:
+                    self.wfile.write(b"4\r\ntext\r\n")
+            except (BrokenPipeError, ConnectionResetError):
+                self.server.client_disconnected.set()
             return
         self.send_error(404)
 
@@ -94,6 +106,67 @@ def test_local_runtime_compressed_response_uses_decoded_budget(local_server):
     assert response.content == b"z" * 1024
     assert response.truncated is True
     assert response.declared_bytes == len(gzip.compress(b"z" * 8192))
+
+
+def test_local_runtime_closes_chunked_response_without_a_final_chunk(local_server):
+    response = _local_fetch(local_server, "/chunked", 128)
+    assert response.content == b"text" * 32
+    assert response.truncated
+    assert response.declared_bytes is None
+    assert local_server.client_disconnected.wait(timeout=2)
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate", "raw-deflate"])
+def test_compressed_decoder_limits_output_before_allocation(monkeypatch, encoding):
+    plain = b"x" * 256
+    if encoding == "gzip":
+        compressed = gzip.compress(b"start") + gzip.compress(plain)
+        expected = b"start" + plain
+    else:
+        window = -zlib.MAX_WBITS if encoding == "raw-deflate" else zlib.MAX_WBITS
+        encoder = zlib.compressobj(wbits=window)
+        compressed = encoder.compress(plain) + encoder.flush()
+        expected = plain
+    wire_encoding = "deflate" if encoding == "raw-deflate" else encoding
+    original = zlib.decompressobj
+    limits = []
+
+    class ObservedDecoder:
+        def __init__(self, window):
+            self.decoder = original(window)
+
+        def __getattr__(self, name):
+            return getattr(self.decoder, name)
+
+        def decompress(self, data, max_length):
+            limits.append(max_length)
+            return self.decoder.decompress(data, max_length)
+
+    monkeypatch.setattr(zlib, "decompressobj", ObservedDecoder)
+    for cap in (16, len(expected), len(expected) + 10):
+        body = _TrackingCoreStream([compressed[:1], compressed[1:]])
+        response = httpx.Response(
+            200, stream=outbound_fetch._PinnedResponseStream(body, "http://example.test/")
+        )
+        with closing(response):
+            read = b"".join(outbound_fetch._iter_bounded_body(response, wire_encoding, cap))
+        assert read == expected[: cap + 1]
+        assert len(limits) >= 1
+        assert all(0 < limit <= cap + 1 for limit in limits)
+        limits.clear()
+
+
+@pytest.mark.parametrize("encoding", ["br", "zstd", "gzip, deflate"])
+def test_unbounded_codecs_are_rejected_before_body_reads(encoding):
+    body = _TrackingCoreStream([b"unused"])
+    url = "http://example.test/"
+    response = httpx.Response(
+        200, request=httpx.Request("GET", url),
+        stream=outbound_fetch._PinnedResponseStream(body, url),
+    )
+    with pytest.raises(httpx.DecodingError, match="Unsupported response content encoding"):
+        list(outbound_fetch._iter_bounded_body(response, encoding, 16))
+    assert body.reads == 0
 
 
 class _TrackingCoreStream:

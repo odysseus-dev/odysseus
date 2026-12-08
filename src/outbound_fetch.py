@@ -11,6 +11,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 import ssl
+import zlib
 from typing import Callable, Iterable, cast
 from urllib.parse import urljoin, urlparse
 
@@ -327,11 +328,12 @@ def _get_public_url(
     """Capped streaming GET with SSRF-guarded, DNS-pinned redirects."""
     resolve_public_ips = resolve_public_ips or _resolve_public_ips
     transport_factory = transport_factory or _PinnedTransport
-    cap = min(max_bytes or WEB_FETCH_SOFT_MAX_BYTES, WEB_FETCH_HARD_MAX_BYTES)
+    cap = max(0, min(max_bytes or WEB_FETCH_SOFT_MAX_BYTES, WEB_FETCH_HARD_MAX_BYTES))
     current = url
     for _ in range(max_redirects + 1):
         ips = resolve_public_ips(current)
-        req_headers = dict(headers or {})
+        req_headers = httpx.Headers(headers)
+        req_headers["Accept-Encoding"] = "gzip, deflate"
 
         with httpx.Client(
             headers=req_headers,
@@ -372,7 +374,7 @@ def _get_public_url(
                 chunks = []
                 read = 0
                 truncated = False
-                for chunk in response.iter_bytes():
+                for chunk in _iter_bounded_body(response, enc, cap):
                     read += len(chunk)
                     if read > cap:
                         keep = cap - (read - len(chunk))
@@ -395,3 +397,52 @@ def _get_public_url(
     raise httpx.RequestError(
         "Too many redirects", request=httpx.Request("GET", current)
     )
+
+
+def _iter_bounded_body(
+    response: httpx.Response, encoding: str, cap: int
+) -> Iterable[bytes]:
+    if encoding in ("", "identity"):
+        yield from response.iter_raw()
+        return
+    if encoding not in ("gzip", "deflate"):
+        raise httpx.DecodingError("Unsupported response content encoding", request=response.request)
+
+    gzip = encoding == "gzip"
+    window = zlib.MAX_WBITS
+    decoder = zlib.decompressobj(window | 16 if gzip else window)
+    remaining = cap + 1
+    started = False
+    prefix = b""
+    try:
+        for chunk in response.iter_raw():
+            if not gzip and not started and len(prefix) + len(chunk) < 2:
+                prefix += chunk
+                continue
+            if prefix:
+                chunk = prefix + chunk
+                prefix = b""
+            while chunk:
+                if decoder.eof:
+                    if not gzip:
+                        raise httpx.DecodingError("Unexpected data after deflate stream", request=response.request)
+                    decoder = zlib.decompressobj(window | 16)
+                try:
+                    decoded = decoder.decompress(chunk, remaining)
+                except zlib.error:
+                    if gzip or started:
+                        raise
+                    # Some servers send raw deflate without a zlib wrapper.
+                    decoder = zlib.decompressobj(-window)
+                    decoded = decoder.decompress(chunk, remaining)
+                started = True
+                remaining -= len(decoded)
+                if decoded:
+                    yield decoded
+                if remaining == 0:
+                    return
+                chunk = decoder.unused_data if decoder.eof else decoder.unconsumed_tail
+    except zlib.error as exc:
+        raise httpx.DecodingError("Invalid compressed response", request=response.request) from exc
+    if prefix or (started and not decoder.eof):
+        raise httpx.DecodingError("Incomplete compressed response", request=response.request)
