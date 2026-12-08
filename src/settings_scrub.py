@@ -1,15 +1,15 @@
-"""Secret-scrubbing for settings exposed to non-admin / unauthenticated callers.
+"""Secret-scrubbing and explicit projection for settings responses.
 
 Deliberately dependency-light (stdlib only) and separate from
 ``routes/auth_routes.py`` so it can be imported and unit-tested without dragging
 in the FastAPI app / auth / database import chain.
 
-``/api/auth/settings`` is auth-exempt — the frontend (and the pre-login page)
-read it for keybinds + TTS prefs, so non-admin and unauthenticated callers get a
-*scrubbed* copy. Secrets (provider API keys, IMAP/SMTP passwords, OAuth tokens)
-must NOT leak to them — load-bearing when the app is reachable over a Cloudflare
-tunnel / reverse proxy. Scrubbing is deep (recurses nested dicts/lists) and keyed
-on secret-shaped names.
+When ``AUTH_ENABLED=true``, ``GET /api/auth/settings`` requires authentication
+(unauthenticated callers receive 401 and delegated API tokens receive 403).
+Authenticated non-admin callers receive only the explicit client-safe schema in
+``USER_SETTINGS_ALLOWLIST`` via ``project_user_settings``, which also applies
+``scrub_settings`` as defense-in-depth deep secret masking keyed on
+secret-shaped names and sensitive capability handles.
 """
 
 import re

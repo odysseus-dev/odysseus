@@ -91,6 +91,7 @@ def test_get_settings_authorization_and_explicit_schema_matrix(monkeypatch):
         "imap_user": "ceo@internal.corp",
         "email_writing_style": "Private signoff",
         "reminder_email_to": "ops@internal.corp",
+        "reminder_ntfy_topic": "private-ops-alerts",
         "tool_path_extra_roots": ["/srv/private"],
         "search_url": "http://10.0.0.55:8080",
         "custom_webhook_url": "https://hooks.internal.corp?token=secret",
@@ -126,10 +127,12 @@ def test_get_settings_authorization_and_explicit_schema_matrix(monkeypatch):
     assert "keybinds" in body_user
     for forbidden in (
         "smtp_host", "imap_user", "email_writing_style", "reminder_email_to",
-        "tool_path_extra_roots", "search_url", "custom_webhook_url",
-        "brave_api_key", "tool_approval_mode", "reminder_webhook_integration_id",
+        "reminder_ntfy_topic", "tool_path_extra_roots", "search_url",
+        "custom_webhook_url", "brave_api_key", "tool_approval_mode",
+        "reminder_webhook_integration_id",
     ):
         assert forbidden not in body_user
+    assert "reminder_ntfy_topic" not in USER_SETTINGS_ALLOWLIST
 
     # 4. Admin -> full settings
     client.cookies.set("odysseus_session", "admin-token")
