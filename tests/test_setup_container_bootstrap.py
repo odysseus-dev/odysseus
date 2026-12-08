@@ -194,4 +194,3 @@ def test_container_setup_entrypoint_invokes_setup_container_without_preseeded_pa
 def test_dockerfile_normalizes_app_source_read_permissions_for_non_root():
     dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
     assert "chmod -R a+rX /app" in dockerfile
-

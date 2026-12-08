@@ -1058,5 +1058,3 @@ def test_checkpoint_registry_has_no_unverified_default_digests_and_fails_closed(
         assert "sha256" not in meta, f"{ckpt_id} must not embed unverified built-in digest"
         with pytest.raises(ModelTrustError, match=meta["env_sha256"]):
             resolve_verified_checkpoint(ckpt_id, policy=empty_policy, cache_dir=tmp_path)
-
-

@@ -327,4 +327,3 @@ print("STANDALONE_OK")
     assert "hello" in rendered
     assert "\n" not in rendered and "\r" not in rendered and "\x1b" not in rendered
     assert "tok12345678" not in rendered and "u:p@" not in rendered and "k1" not in rendered
-

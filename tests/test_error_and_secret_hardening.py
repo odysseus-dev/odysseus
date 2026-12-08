@@ -643,5 +643,3 @@ def test_setup_bootstrap_write_ahead_recovery_and_exit_contract(tmp_path, monkey
         mod.main()
     assert main_exc.value.code == 1
     assert not (fail_main_dir / "auth.json").exists()
-
-

@@ -151,4 +151,3 @@ def test_tool_routing_turn_contract_and_agent_loop_leaf_parsers_are_linear():
         "save frame " + "0" * 40_000,
         artifact_paths=("clip.mp4",),
     )
-
