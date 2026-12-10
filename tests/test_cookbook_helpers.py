@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 
+from tests.helpers.shell_argv import bash_argv
+
 from routes.cookbook_helpers import (
     _cached_model_scan_script,
     _append_llama_cpp_linux_accel_build_lines,
@@ -605,7 +607,14 @@ def test_validate_serve_cmd_accepts_llama_advanced_controls():
         '|| python3 -m llama_cpp.server --model "$MODEL_FILE" --host 0.0.0.0 --port 8000'
     )
 
-    assert _validate_serve_cmd(cmd) == cmd
+    validated = _validate_serve_cmd(cmd)
+    prelude_end = cmd.index("exit 1; } && ") + len("exit 1; } && ")
+    assert validated[:prelude_end] == cmd[:prelude_end]
+    original_parts = cmd[prelude_end:].split(" || ")
+    validated_parts = validated[prelude_end:].split(" || ")
+    assert len(validated_parts) == len(original_parts) == 2
+    for got, want in zip(validated_parts, original_parts):
+        assert bash_argv(got) == bash_argv(want)
 
 
 def test_validate_serve_cmd_accepts_windows_printf_format():
@@ -1040,7 +1049,7 @@ def test_validate_serve_cmd_accepts_single_line_dependency_recipes():
     assert 'uv pip install -U vllm --torch-backend auto' in cmds
     assert 'uv pip install -U "sglang[all]" --torch-backend auto' in cmds
     for cmd in cmds:
-        assert _validate_serve_cmd(cmd) == cmd
+        assert bash_argv(_validate_serve_cmd(cmd)) == bash_argv(cmd)
 
 
 @pytest.mark.parametrize("cmd", [

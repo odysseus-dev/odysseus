@@ -8,6 +8,8 @@ masking of secret-shaped keys and sensitive capability handles.
 Imports the stdlib-only `src.settings_scrub` directly, so the test does not pull
 in the FastAPI / auth / database import chain.
 """
+import pytest
+
 from src.settings_scrub import (
     USER_SETTINGS_ALLOWLIST,
     is_secret_key,
@@ -106,3 +108,24 @@ def test_project_user_settings_omits_reminder_ntfy_topic():
         "reminder_webhook_integration_id": "wh-1",
     })
     assert projected == {"keybinds": {"send": "Enter"}}
+
+
+# Non-secret display defaults that static/js reads from /api/auth/settings for
+# every signed-in user: the search provider label (static/js/search.js), the
+# email reminder bell (static/js/emailLibrary/index.js) and the Deep Research
+# panel defaults (static/js/research/panel.js).
+_USER_VISIBLE_DEFAULTS = {
+    "search_provider": "brave",
+    "reminder_channel": "email",
+    "research_endpoint_id": "ep-research",
+    "research_model": "qwen3:8b",
+}
+
+
+@pytest.mark.parametrize(("key", "value"), sorted(_USER_VISIBLE_DEFAULTS.items()))
+def test_project_user_settings_keeps_frontend_display_defaults(key, value):
+    projected = project_user_settings({
+        key: value,
+        "reminder_ntfy_topic": "private-ops-alerts",
+    })
+    assert projected == {key: value}

@@ -1465,14 +1465,13 @@ def _resolve_send_config(account_id: str | None = None, owner: str = "") -> dict
         raise ValueError(f"Email account {cfg.get('account_name') or account_id} has no SMTP configured")
     try:
         from core.database import SessionLocal as _SL, EmailAccount as _EA
-        from sqlalchemy import and_, or_
+        from sqlalchemy import func
         db = _SL()
         try:
             q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
             if owner:
-                unowned = or_(_EA.owner == None, _EA.owner == "")  # noqa: E711
-                same_mailbox = or_(_EA.imap_user == owner, _EA.from_address == owner)
-                q = q.filter(or_(_EA.owner == owner, and_(unowned, same_mailbox)))
+                owner_norm = str(owner).strip().lower()
+                q = q.filter(func.lower(func.trim(_EA.owner)) == owner_norm)
             for row in q.order_by(_EA.is_default.desc(), _EA.created_at.asc()).all():
                 trial = _get_email_config(account_id=row.id, owner=owner)
                 if _smtp_ready(trial):
@@ -7378,20 +7377,18 @@ def setup_email_routes():
     async def list_email_accounts(owner: str = Depends(require_email_browser_session)):
         """List all email accounts with credentials masked."""
         from core.database import SessionLocal, EmailAccount
-        from sqlalchemy import and_, or_
+        from sqlalchemy import func
         db = SessionLocal()
         try:
             out = []
             # SECURITY: scope to this user's accounts. Previously returned
             # every row in the EmailAccount table, leaking IMAP/SMTP hosts +
-            # usernames across users. Also show legacy unowned rows that match
-            # the logged-in mailbox; _get_email_config already accepts those,
-            # so Settings should not hide the active account.
+            # usernames across users. Legacy ownerless rows are assigned to the
+            # primary admin at startup and never claimed by mailbox matching.
             q = db.query(EmailAccount)
             if owner:
-                unowned = or_(EmailAccount.owner == None, EmailAccount.owner == "")  # noqa: E711
-                same_mailbox = or_(EmailAccount.imap_user == owner, EmailAccount.from_address == owner)
-                q = q.filter(or_(EmailAccount.owner == owner, and_(unowned, same_mailbox)))
+                owner_norm = str(owner).strip().lower()
+                q = q.filter(func.lower(func.trim(EmailAccount.owner)) == owner_norm)
             for r in q.order_by(
                 EmailAccount.is_default.desc(), EmailAccount.created_at.asc()
             ).all():

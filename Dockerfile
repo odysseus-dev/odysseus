@@ -170,12 +170,14 @@ COPY THIRD_PARTY_PROVENANCE.json ACKNOWLEDGMENTS.md ./
 # Keep code and parents of image-owned state directories owned by root,
 # with explicit world-readable permissions regardless of host checkout umask/ACLs.
 # Pre-create writable roots so direct --user 1000:1000 also works.
+# bin, .config and llama.cpp are where Cookbook runners install llama-server
+# under HOME=/app, which the service user cannot create entries in.
 RUN groupadd -g 1000 odysseus \
     && useradd -u 1000 -g 1000 -M -s /bin/sh -d /app odysseus \
     && chmod -R a+rX /app \
     && mkdir -p services/cache \
     && chmod 0755 /app /app/services /app/services/cache \
-    && install -d -o 1000 -g 1000 data logs .ssh .local .cache .npm services/cache/search \
+    && install -d -o 1000 -g 1000 data logs .ssh .local .cache .npm bin .config llama.cpp services/cache/search \
     && install -m 0644 .env.example .env
 ENV HOME=/app
 

@@ -255,6 +255,58 @@ def test_repair_ownership_reports_partial_root_alignment(monkeypatch, capsys):
     assert "Directory roots already changed: /app/data (0:0 to 1000:1000)" in output
 
 
+APP_MOUNT_ID = 1
+DATA_MOUNT_ID = 50
+
+
+def _plan_with_whole_filesystem_data_volume(monkeypatch, tmp_path, uid, gid):
+    """Run plan_repairs on a scratch /app whose data dir is a whole-filesystem mount.
+
+    The mountinfo root field is "/" for a bind of a dedicated disk or dataset,
+    which is the same string a bind of the host root produces.
+    """
+    mod = _load_repair_ownership_module()
+    app = tmp_path / "app"
+    for rel in (*mod.IMAGE_DIRS, *mod.VOLUME_DIRS):
+        (app / rel).mkdir(parents=True, exist_ok=True)
+    data_inode = (app / "data").stat().st_ino
+    real_open_dir = mod.open_dir
+
+    def open_dir(path, stack, parent=None):
+        if path == "/" and parent is None:
+            return real_open_dir(str(tmp_path), stack)
+        return real_open_dir(path, stack, parent)
+
+    def mount_id(fd):
+        return DATA_MOUNT_ID if os.fstat(fd).st_ino == data_inode else APP_MOUNT_ID
+
+    monkeypatch.setattr(mod, "open_dir", open_dir)
+    monkeypatch.setattr(mod, "mount_id", mount_id)
+    monkeypatch.setattr(mod, "trusted_parent", lambda *args: None)
+    monkeypatch.setattr(mod, "load_mounts", lambda: {
+        APP_MOUNT_ID: ("/", "/"),
+        DATA_MOUNT_ID: ("/", "/app/data"),
+    })
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        return mod.plan_repairs(stack, uid, gid)
+
+
+def test_repair_ownership_accepts_whole_filesystem_volume_with_matching_owner(monkeypatch, tmp_path):
+    planned = _plan_with_whole_filesystem_data_volume(
+        monkeypatch, tmp_path, os.getuid(), os.getgid()
+    )
+    assert planned == []
+
+
+def test_repair_ownership_refuses_chown_of_whole_filesystem_volume(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match=r"/app/data: expected a dedicated application volume"):
+        _plan_with_whole_filesystem_data_volume(
+            monkeypatch, tmp_path, os.getuid() + 1, os.getgid() + 1
+        )
+
+
 @pytest.mark.skipif(shutil.which("docker") is None, reason="Docker CLI is unavailable")
 def test_docker_entrypoint_cache_parent_with_nested_volume():
     """Run the real entrypoint against a disposable nested-volume layout."""
@@ -447,3 +499,40 @@ def test_testing_docs_use_project_venv_for_python_validation():
         text = path.read_text(encoding="utf-8")
         for stale in stale_patterns:
             assert stale not in text, f"{path.name} still contains {stale!r}"
+
+
+# Top-level $HOME entries the Cookbook runners only probe (venv activation
+# candidates); the runners never create them.
+COOKBOOK_HOME_READ_ONLY = frozenset({"venv", ".venv", "vllm-env"})
+HOME_ROOT_RE = re.compile(r"(?:~|\$HOME|\$\{HOME\})/([A-Za-z0-9_.-]+)")
+
+
+def _dockerfile_service_owned_dirs() -> set[str]:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    match = re.search(r"install -d -o 1000 -g 1000 ([^\\&\n]+)", dockerfile)
+    assert match, "Dockerfile no longer pre-creates service-owned /app directories"
+    return set(match.group(1).split())
+
+
+def test_image_precreates_every_home_root_written_by_cookbook_runners():
+    """Every $HOME root a Cookbook runner writes must be writable in the image.
+
+    The image keeps /app (HOME) root-owned, so a runner writing to a missing
+    top-level entry such as ~/bin, ~/llama.cpp or ~/.config fails with EACCES
+    as the service user. This is a source/Dockerfile check on purpose: the
+    image cannot be built in the unit suite, and the runner scripts are
+    generated text whose $HOME roots are only visible in the source.
+    """
+    sources = [ROOT / "routes" / "cookbook_helpers.py", ROOT / "routes" / "cookbook_routes.py"]
+    roots = set()
+    for path in sources:
+        roots |= set(HOME_ROOT_RE.findall(path.read_text(encoding="utf-8")))
+    written = roots - COOKBOOK_HOME_READ_ONLY
+    assert {"bin", "llama.cpp", ".config"} <= written
+
+    service_owned = _dockerfile_service_owned_dirs()
+    repair = _load_repair_ownership_module()
+    aligned = set(repair.IMAGE_DIRS) | set(repair.VOLUME_DIRS)
+
+    assert sorted(written - service_owned) == []
+    assert sorted(written - aligned) == []

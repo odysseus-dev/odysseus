@@ -305,15 +305,6 @@ try:
         map_exceptions as _map_exceptions,
     )
 
-    _ORIGINAL_HTTPX_METHODS = {
-        "get": _httpx_mod.get,
-        "post": _httpx_mod.post,
-        "put": _httpx_mod.put,
-        "delete": _httpx_mod.delete,
-        "head": _httpx_mod.head,
-        "patch": _httpx_mod.patch,
-        "request": _httpx_mod.request,
-    }
     _HTTPCORE_TO_HTTPX_EXC = {
         _httpcore_mod.ConnectError: _httpx_mod.ConnectError,
         _httpcore_mod.ConnectTimeout: _httpx_mod.ConnectTimeout,
@@ -343,7 +334,6 @@ except Exception:  # pragma: no cover - optional runtime imports
     _ConnectError = OSError
     _ConnectTimeout = TimeoutError
     _map_exceptions = None
-    _ORIGINAL_HTTPX_METHODS = {}
     _HTTPCORE_TO_HTTPX_EXC = {}
     _BaseTransport = object
     _AsyncBaseTransport = object
@@ -457,6 +447,18 @@ class _SafeSyncResponseStream(_SyncByteStream):
         self._core_response.close()
 
 
+def _pinned_ssl_context(mod, verify):
+    """Build the TLS context for the pinned transports.
+
+    Uses the same CA selection as a default httpx client: certifi, or the
+    operator's SSL_CERT_FILE / SSL_CERT_DIR when set. In create_ssl_context,
+    trust_env only selects those CA variables. Proxies are unaffected: the
+    pinned pool never uses one, and safe_httpx_request's client keeps
+    trust_env=False.
+    """
+    return mod.create_ssl_context(verify=verify, trust_env=True)
+
+
 class SafeSyncTransport(_BaseTransport):
     """Sync httpx transport backed by a single DNS-pinned ConnectionPool."""
 
@@ -465,7 +467,7 @@ class SafeSyncTransport(_BaseTransport):
         if mod is None:
             import httpx as mod
         self._httpx = mod
-        ssl_context = mod.create_ssl_context(verify=verify, trust_env=False)
+        ssl_context = _pinned_ssl_context(mod, verify)
         self._pool = _httpcore_mod.ConnectionPool(
             ssl_context=ssl_context,
             network_backend=SafeOutboundBackend(block_private=block_private),
@@ -591,7 +593,7 @@ class SafeAsyncTransport(_AsyncBaseTransport):
         if mod is None:
             import httpx as mod
         self._httpx = mod
-        ssl_context = mod.create_ssl_context(verify=verify, trust_env=False)
+        ssl_context = _pinned_ssl_context(mod, verify)
         self._pool = _httpcore_mod.AsyncConnectionPool(
             ssl_context=ssl_context,
             network_backend=SafeAsyncOutboundBackend(block_private=block_private),
@@ -650,19 +652,6 @@ def safe_httpx_request(
     mod = httpx_module or _httpx_mod
     if mod is None:
         import httpx as mod
-
-    # Preserve monkeypatchability in unit tests while still enforcing URL
-    # scheme and literal-IP policy above.
-    target_fn = getattr(mod, method_lower, None)
-    orig_fn = _ORIGINAL_HTTPX_METHODS.get(method_lower)
-    if target_fn is not None and orig_fn is not None and target_fn is not orig_fn:
-        call_kwargs = dict(kwargs)
-        if verify is not True:
-            call_kwargs.setdefault("verify", verify)
-        try:
-            return target_fn(cleaned, follow_redirects=follow_redirects, **call_kwargs)
-        except TypeError:
-            return target_fn(cleaned, **call_kwargs)
 
     transport = SafeSyncTransport(block_private=block_private, verify=verify, httpx_module=mod)
     with mod.Client(

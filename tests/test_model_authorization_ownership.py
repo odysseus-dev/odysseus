@@ -285,6 +285,41 @@ def test_foreground_fallback_filters_by_allowlist(auth_db, auth_prefs):
     assert len(blocked_policy.fallback_candidates) == 0
 
 
+def test_foreground_fallback_allowlist_is_case_insensitive(auth_db, auth_prefs):
+    from src.model_policy import allowed_models_from_privileges
+
+    with database.SessionLocal() as db:
+        db.add(database.ModelEndpoint(
+            id="ep-alice-mixed-case",
+            name="Alice Mixed Case",
+            owner="alice",
+            base_url="https://api.alice-mixed.example/v1",
+            api_key="alice-mixed-key",
+            is_enabled=True,
+            model_type="llm",
+            cached_models=json.dumps(["Qwen/Qwen3-8B", "Llama-3.1-8B"]),
+            pinned_models=json.dumps(["Qwen/Qwen3-8B", "Llama-3.1-8B"]),
+        ))
+        db.commit()
+    prefs_routes._update_for_user("alice", {
+        "foreground_fallback_enabled": True,
+        "foreground_model_fallbacks": [
+            {"endpoint_id": "ep-alice-mixed-case", "model": "Qwen/Qwen3-8B"},
+            {"endpoint_id": "ep-alice-mixed-case", "model": "Llama-3.1-8B"},
+        ],
+    })
+    # Same normalized set the chat routes pass in production.
+    allowed = allowed_models_from_privileges({"allowed_models": ["Qwen/Qwen3-8B"]})
+
+    policy = foreground_routing.resolve_foreground_model_policy(
+        owner="alice",
+        allowed_models=allowed,
+    )
+
+    assert policy.enabled is True
+    assert [candidate[1] for candidate in policy.fallback_candidates] == ["Qwen/Qwen3-8B"]
+
+
 # ── 3. Disabled Endpoints, Hidden Models, and Non-LLM Endpoints ──
 
 def test_disabled_endpoint_rejected_by_all_resolvers(auth_db, auth_prefs):

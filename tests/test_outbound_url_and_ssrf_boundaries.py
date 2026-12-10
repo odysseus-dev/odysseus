@@ -230,3 +230,83 @@ def test_caldav_build_dav_client_enforces_connect_time_pinning(monkeypatch):
     monkeypatch.delenv("ODYSSEUS_ALLOW_PRIVATE_CALDAV", raising=False)
     with pytest.raises(ValueError, match="Private CalDAV IPs"):
         client.session.get("http://rebind-cal.example/dav/", timeout=2)
+
+
+def test_patched_httpx_method_outside_pytest_still_uses_pinned_transport(local_http_server, monkeypatch):
+    import httpx
+
+    calls = []
+
+    def _wrapped_get(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("pinned transport was skipped for a wrapped httpx.get")
+
+    monkeypatch.setattr(httpx, "get", _wrapped_get)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    port = local_http_server.rsplit(":", 1)[1]
+    with pytest.raises(OutboundAddressBlocked):
+        safe_httpx_request("GET", f"http://localhost:{port}/health", block_private=True, timeout=5)
+    assert calls == []
+
+
+def test_patched_httpx_method_under_pytest_cannot_bypass_pinned_transport(
+    local_http_server, monkeypatch
+):
+    import httpx
+
+    calls = []
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: calls.append((a, kw)))
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/x.py::test_y (call)")
+    port = local_http_server.rsplit(":", 1)[1]
+    with pytest.raises(OutboundAddressBlocked):
+        safe_httpx_request(
+            "GET", f"http://localhost:{port}/health", block_private=True, timeout=5
+        )
+    assert calls == []
+
+
+def test_safe_httpx_request_allows_explicit_test_client_injection():
+    import httpx
+    from src.url_safety import SafeSyncTransport
+
+    sentinel = object()
+    observed = {}
+
+    class FakeClient:
+        def __init__(self, *, transport, follow_redirects, trust_env):
+            observed.update(
+                transport=transport,
+                follow_redirects=follow_redirects,
+                trust_env=trust_env,
+            )
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def request(self, method, url, **kwargs):
+            observed.update(method=method, url=url, kwargs=kwargs)
+            return sentinel
+
+    class FakeHttpx:
+        Client = FakeClient
+        Response = httpx.Response
+        create_ssl_context = staticmethod(httpx.create_ssl_context)
+
+    result = safe_httpx_request(
+        "POST",
+        "https://example.test/resource",
+        httpx_module=FakeHttpx,
+        follow_redirects=True,
+        timeout=7,
+    )
+
+    assert result is sentinel
+    assert isinstance(observed["transport"], SafeSyncTransport)
+    assert observed["follow_redirects"] is True
+    assert observed["trust_env"] is False
+    assert observed["method"] == "POST"
+    assert observed["url"] == "https://example.test/resource"
+    assert observed["kwargs"] == {"timeout": 7}

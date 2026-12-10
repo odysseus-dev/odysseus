@@ -1,4 +1,5 @@
 import os
+import json
 import logging
 import sqlite3
 from datetime import datetime, timezone
@@ -208,7 +209,9 @@ class EncryptedJSON(TypeDecorator):
 
     def process_result_value(self, value, dialect):
         from src.secret_storage import decrypt_json_strict
-        return decrypt_json_strict(value, context="sessions.headers")
+        from core.session_header_migration import runtime_session_headers
+        parsed = decrypt_json_strict(value, context="sessions.headers")
+        return runtime_session_headers(parsed)
 
 
 class Session(TimestampMixin, Base):
@@ -2847,6 +2850,83 @@ def _migrate_seed_email_account():
             db.close()
 
 
+def _migrate_assign_ownerless_email_accounts(target_engine=None, *, auth_file=None) -> int:
+    """Assign legacy ownerless mailboxes to the first configured admin.
+
+    Mailbox addresses are not account ownership evidence. This migration uses
+    only the durable authentication configuration and leaves explicit owners
+    unchanged. Default flags are reconciled before the owner update so a legacy
+    default cannot collide with an existing admin default.
+    """
+    import json as _json
+
+    path = Path(auth_file or AUTH_FILE)
+    try:
+        auth_data = _json.loads(path.read_text(encoding="utf-8"))
+        users = auth_data.get("users") if isinstance(auth_data, dict) else None
+        admin_owner = next(
+            (
+                str(username).strip().lower()
+                for username, record in (users or {}).items()
+                if isinstance(record, dict) and record.get("is_admin") is True
+            ),
+            "",
+        )
+    except Exception:
+        admin_owner = ""
+    if not admin_owner:
+        return 0
+
+    eff_engine = target_engine if target_engine is not None else engine
+    with eff_engine.begin() as conn:
+        inspector = inspect(conn)
+        if not inspector.has_table("email_accounts"):
+            return 0
+        columns = {column["name"] for column in inspector.get_columns("email_accounts")}
+        if not {"id", "owner", "is_default"} <= columns:
+            return 0
+        ownerless = "TRIM(COALESCE(owner, '')) = ''"
+        admin_has_default = conn.execute(
+            text(
+                "SELECT 1 FROM email_accounts "
+                "WHERE LOWER(TRIM(COALESCE(owner, ''))) = :owner "
+                "AND is_default IS TRUE LIMIT 1"
+            ),
+            {"owner": admin_owner},
+        ).first() is not None
+        legacy_defaults = [
+            row[0]
+            for row in conn.execute(
+                text(
+                    f"SELECT id FROM email_accounts WHERE {ownerless} "
+                    "AND is_default IS TRUE ORDER BY id"
+                )
+            ).fetchall()
+        ]
+        keep_default = None if admin_has_default else next(iter(legacy_defaults), None)
+        if legacy_defaults:
+            if keep_default is None:
+                conn.execute(
+                    text(f"UPDATE email_accounts SET is_default = FALSE WHERE {ownerless}")
+                )
+            else:
+                conn.execute(
+                    text(
+                        f"UPDATE email_accounts SET is_default = FALSE WHERE {ownerless} "
+                        "AND is_default IS TRUE AND id <> :keep"
+                    ),
+                    {"keep": keep_default},
+                )
+        result = conn.execute(
+            text(f"UPDATE email_accounts SET owner = :owner WHERE {ownerless}"),
+            {"owner": admin_owner},
+        )
+        migrated = int(result.rowcount or 0)
+    if migrated:
+        logger.info("Assigned %d legacy email account(s) to primary admin %s", migrated, admin_owner)
+    return migrated
+
+
 # WARNING: Foreign-key enforcement is enabled globally for all SQLite connections.
 # Any future migrations or schema changes that temporarily violate foreign-key
 # constraints will fail. To perform such operations, foreign_keys must be
@@ -2865,6 +2945,9 @@ def init_db():
     Initialize the database by creating all tables.
     Should be called when starting the application.
     """
+    # Before anything can call secret_storage.encrypt(), which would create a
+    # throwaway .app_key and hide the loss of the real one.
+    _preflight_app_key_for_encrypted_rows()
     _migrate_model_endpoints()
     Base.metadata.create_all(bind=engine)
     # Lock the DB file (and any SQLite sidecars) to 0o600 — it holds bearer-token
@@ -2954,6 +3037,7 @@ def init_db():
     _migrate_add_email_smtp_security()
     _migrate_email_account_default_invariant()
     _migrate_seed_email_account()
+    _migrate_assign_ownerless_email_accounts()
     _migrate_add_calendar_metadata()
     _migrate_add_calendar_is_utc()
     _migrate_add_calendar_origin()
@@ -3154,6 +3238,209 @@ def _migrate_add_email_smtp_security():
             conn.close()
         except Exception:
             pass
+
+
+# String columns that hold secret_storage ciphertext without an Encrypted*
+# column type. EncryptedText / EncryptedJSON columns are found from the models.
+_PLAIN_TYPED_ENCRYPTED_COLUMNS = (
+    ("email_accounts", "imap_password"),
+    ("email_accounts", "smtp_password"),
+    ("email_accounts", "oauth_access_token"),
+    ("email_accounts", "oauth_refresh_token"),
+)
+
+
+def _encrypted_columns() -> list[tuple[str, str]]:
+    """Every (table, column) whose values may carry the `enc:` prefix."""
+    columns = set(_PLAIN_TYPED_ENCRYPTED_COLUMNS)
+    for table in Base.metadata.sorted_tables:
+        for column in table.columns:
+            if isinstance(column.type, (EncryptedText, EncryptedJSON)):
+                columns.add((table.name, column.name))
+    return sorted(columns)
+
+
+def _app_key_file_paths() -> dict[str, Path]:
+    """Persistent JSON stores whose selected fields use the application key."""
+    from src.constants import (
+        COOKBOOK_STATE_FILE,
+        EMBEDDING_ENDPOINT_FILE,
+        INTEGRATIONS_FILE,
+        VAULT_FILE,
+    )
+
+    return {
+        "vault": Path(VAULT_FILE),
+        "settings": Path(SETTINGS_FILE),
+        "integrations": Path(INTEGRATIONS_FILE),
+        "embedding": Path(EMBEDDING_ENDPOINT_FILE),
+        "cookbook": Path(COOKBOOK_STATE_FILE),
+        "prefs": Path(USER_PREFS_FILE),
+    }
+
+
+def _file_app_key_values(store: str, data) -> list[tuple[str, object]]:
+    """Return only fields documented to contain app-key ciphertext."""
+    values: list[tuple[str, object]] = []
+    if store == "integrations":
+        if not isinstance(data, list):
+            raise ValueError("root must be a JSON array")
+        for item in data:
+            if isinstance(item, dict):
+                values.append(("integrations[].api_key", item.get("api_key")))
+        return values
+    if not isinstance(data, dict):
+        raise ValueError("root must be a JSON object")
+    if store == "vault":
+        return [("vault.session", data.get("session"))]
+    if store == "settings":
+        return [("settings.carddav_password", data.get("carddav_password"))]
+    if store == "embedding":
+        return [("embedding.api_key", data.get("api_key"))]
+    if store == "cookbook":
+        env = data.get("env")
+        return [("cookbook.env.hfToken", env.get("hfToken"))] if isinstance(env, dict) else []
+    if store == "prefs":
+        preference_sets = [data]
+        users = data.get("_users")
+        if isinstance(users, dict):
+            preference_sets.extend(value for value in users.values() if isinstance(value, dict))
+        for prefs in preference_sets:
+            legacy = prefs.get("caldav")
+            if isinstance(legacy, dict):
+                values.append(("prefs.caldav.password", legacy.get("password")))
+            accounts = prefs.get("caldav_accounts")
+            if isinstance(accounts, list):
+                for account in accounts:
+                    if isinstance(account, dict):
+                        values.append(("prefs.caldav_accounts[].password", account.get("password")))
+        return values
+    raise ValueError(f"unknown encrypted store kind: {store}")
+
+
+def _iter_file_app_key_ciphertexts(file_paths=None):
+    from src.secret_storage import SecretStorageError, is_encrypted
+
+    paths = _app_key_file_paths() if file_paths is None else file_paths
+    for store, raw_path in paths.items():
+        path = Path(raw_path)
+        if not path.exists():
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise SecretStorageError(f"Encrypted store {store} must be a regular non-symlink file: {path}")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            candidates = _file_app_key_values(store, data)
+        except SecretStorageError:
+            raise
+        except Exception as exc:
+            raise SecretStorageError(
+                f"Cannot inspect encrypted store {store} at {path} ({type(exc).__name__})"
+            ) from exc
+        for context, value in candidates:
+            if isinstance(value, str) and is_encrypted(value):
+                yield context, value
+
+
+def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None) -> None:
+    """Verify the key against persistent app-key ciphertext before writes.
+
+    Must run before any migration that encrypts: secret_storage.encrypt()
+    creates a new key when none exists, after which a missing key looks like a
+    wrong key and every value encrypted during that boot is lost once the
+    original key is restored. A present key must also decrypt stored
+    ciphertext, so migrations never write under an unintended replacement key.
+
+    Startup is refused when Fernet-shaped ciphertext exists and the key is
+    missing, or when none of it decrypts with the present key. Values that
+    only carry the `enc:` marker are not ciphertext under any key, and a value
+    that fails beside ciphertext the key does decrypt is corruption, not a
+    wrong key: both are left unchanged and reported by location, so one stored
+    value cannot stop the application from starting.
+    """
+    from src import secret_storage
+    from src.secret_storage import (
+        SecretDecryptionError,
+        SecretStorageError,
+        decrypt_strict,
+        is_encrypted,
+        is_fernet_shaped,
+    )
+
+    eff_engine = target_engine if target_engine is not None else engine
+    plain_pattern = secret_storage._PREFIX + "%"
+    json_pattern = '"' + secret_storage._PREFIX + '%"'
+    verified = 0
+    undecryptable: dict[str, int] = {}
+    first_failure: SecretDecryptionError | None = None
+    not_ciphertext: dict[str, int] = {}
+
+    def verify(value: str, context: str) -> None:
+        nonlocal verified, first_failure
+        if not is_fernet_shaped(value):
+            not_ciphertext[context] = not_ciphertext.get(context, 0) + 1
+            return
+        if not secret_storage.key_exists():
+            raise SecretStorageError(
+                f"Encrypted values exist in {context}, but the encryption key is missing at "
+                f"{secret_storage._KEY_PATH}. Refusing to generate a new mismatched key; "
+                "restore the original key file."
+            )
+        try:
+            decrypt_strict(value, context=context)
+        except SecretDecryptionError as exc:
+            undecryptable[context] = undecryptable.get(context, 0) + 1
+            if first_failure is None:
+                first_failure = exc
+            return
+        verified += 1
+
+    with eff_engine.connect() as conn:
+        inspector = inspect(conn)
+        for table, column in _encrypted_columns():
+            if not inspector.has_table(table):
+                continue
+            if column not in {c["name"] for c in inspector.get_columns(table)}:
+                continue
+            # The second pattern covers a legacy PostgreSQL JSON/JSONB scalar,
+            # whose text representation wraps the ciphertext in JSON quotes.
+            rows = conn.execute(
+                text(
+                    f'SELECT CAST("{column}" AS TEXT) FROM "{table}" '
+                    f'WHERE CAST("{column}" AS TEXT) LIKE :plain '
+                    f'OR CAST("{column}" AS TEXT) LIKE :json'
+                ),
+                {"plain": plain_pattern, "json": json_pattern},
+            ).fetchall()
+            for (raw_value,) in rows:
+                value = raw_value
+                if isinstance(raw_value, str) and not is_encrypted(raw_value):
+                    try:
+                        decoded = json.loads(raw_value)
+                    except (TypeError, ValueError):
+                        decoded = None
+                    if isinstance(decoded, str):
+                        value = decoded
+                if isinstance(value, str) and is_encrypted(value):
+                    verify(value, f"{table}.{column}")
+
+    for context, value in _iter_file_app_key_ciphertexts(file_paths):
+        verify(value, context)
+
+    if first_failure is not None and not verified:
+        raise first_failure
+    if undecryptable:
+        logger.warning(
+            "Left %d encrypted value(s) that do not decrypt with the active key unchanged: %s",
+            sum(undecryptable.values()),
+            ", ".join(f"{name} ({count})" for name, count in sorted(undecryptable.items())),
+        )
+    if not_ciphertext:
+        logger.warning(
+            "Left %d stored value(s) that carry the encryption marker but are not ciphertext unchanged: %s",
+            sum(not_ciphertext.values()),
+            ", ".join(f"{name} ({count})" for name, count in sorted(not_ciphertext.items())),
+        )
 
 
 def _migrate_encrypt_session_headers(target_engine=None, *, batch_size: int = 100):

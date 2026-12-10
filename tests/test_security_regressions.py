@@ -47,11 +47,13 @@ def test_untrusted_context_policy_marks_sources_as_data():
 
 def _import_secret_storage(tmp_path, monkeypatch):
     """Import src.secret_storage with the key file redirected to tmp."""
-    # Make sure a previous test's cached module doesn't reuse its key.
-    sys.modules.pop("src.secret_storage", None)
+    # Reset the shared module's cached key instead of evicting the module: a
+    # second module instance would leave later tests patching a copy that
+    # production code no longer uses.
     from src import secret_storage  # noqa: WPS433
     monkeypatch.setattr(secret_storage, "_KEY_PATH", tmp_path / ".app_key")
     monkeypatch.setattr(secret_storage, "_fernet", None)
+    monkeypatch.setattr(secret_storage, "_key_bytes", None)
     return secret_storage
 
 

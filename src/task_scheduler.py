@@ -1738,6 +1738,11 @@ class TaskScheduler:
             endpoint_url, model = self._resolve_defaults(db, task.owner)
         if not endpoint_url or not model:
             raise RuntimeError("No model/endpoint configured")
+        # Check the owner's model policy before any execution path. The agent
+        # loop checks too, but its failures fall back to a direct call below,
+        # so a 403 raised there would be retried with the same blocked model.
+        from src.model_policy import require_model_allowed_for_owner
+        require_model_allowed_for_owner(task.owner, model)
         # Authorize the original URL before normalization can erase a query,
         # fragment, or caller-selected path. Stored tasks do not themselves
         # grant permission to contact an endpoint.
@@ -2314,6 +2319,8 @@ class TaskScheduler:
             endpoint_url, model = self._resolve_defaults(db, task.owner)
         if not endpoint_url or not model:
             raise RuntimeError("No model/endpoint configured for research")
+        from src.model_policy import require_model_allowed_for_owner
+        require_model_allowed_for_owner(task.owner, model)
         # Record the resolved model for the run record (see _execute_task_locked).
         self._last_run_model = model
 

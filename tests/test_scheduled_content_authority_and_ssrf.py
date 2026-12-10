@@ -148,3 +148,73 @@ def test_scheduled_run_agent_loop_enforces_allowed_models(tmp_path, monkeypatch)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(scheduler._run_agent_loop("http://llm", "forbidden-opus", task, "s1"))
     assert exc.value.status_code == 403
+
+
+def _restricted_owner_manager(tmp_path, monkeypatch, privileges):
+    from core.auth import AuthManager
+
+    mgr = AuthManager(str(tmp_path / "auth.json"))
+    mgr.setup("admin", "AdminPass12345!")
+    mgr.create_user("bob", "BobPass12345!", is_admin=False)
+    mgr.set_privileges("bob", privileges)
+    monkeypatch.setattr("core.auth.get_auth_manager", lambda *a, **kw: mgr)
+    monkeypatch.setattr("src.model_policy.auth_disabled", lambda: False)
+    return mgr
+
+
+@pytest.mark.parametrize("privileges", [
+    {"allowed_models": ["cheap-mini"], "allowed_models_restricted": True, "block_all_models": False},
+    {"allowed_models": [], "allowed_models_restricted": False, "block_all_models": True},
+], ids=["allowlist", "block_all"])
+def test_scheduled_llm_task_blocked_model_does_not_reach_fallback_call(tmp_path, monkeypatch, privileges):
+    """A blocked model must fail the task, not retry through the unchecked fallback call."""
+    _restricted_owner_manager(tmp_path, monkeypatch, privileges)
+    monkeypatch.setattr("src.endpoint_resolver.resolve_owner_registered_endpoint", lambda *a, **kw: None)
+    monkeypatch.setattr("src.tool_index.get_tool_index", lambda: None)
+    fallback = AsyncMock(return_value="output from the blocked model")
+    monkeypatch.setattr("src.task_endpoint.task_llm_call_async", fallback)
+
+    scheduler = TaskScheduler(None)
+    task = SimpleNamespace(
+        id="t1", owner="bob", name="t", prompt="hi", task_type="llm", action=None,
+        max_steps=5, crew_member_id=None, endpoint_url="http://llm/v1",
+        model="forbidden-opus", session_id="s1", character_id=None, timezone=None,
+    )
+    db = MagicMock()
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(scheduler._execute_llm_task(task, db))
+
+    assert exc.value.status_code == 403
+    fallback.assert_not_called()
+    db.add.assert_not_called()
+
+
+def test_scheduled_research_task_enforces_allowed_models(tmp_path, monkeypatch):
+    """Scheduled research checks the resolved model before starting DeepResearcher."""
+    _restricted_owner_manager(tmp_path, monkeypatch, {
+        "allowed_models": ["cheap-mini"],
+        "allowed_models_restricted": True,
+        "block_all_models": False,
+    })
+    authority = MagicMock()
+    authority.restrict.return_value = authority
+    authority.permits.return_value = True
+    monkeypatch.setattr("src.agent_runtime.authority.restore_task_authority", lambda *a, **kw: authority)
+    monkeypatch.setattr("src.endpoint_resolver.resolve_owner_registered_endpoint", lambda *a, **kw: None)
+    monkeypatch.setattr("src.endpoint_resolver.resolve_endpoint_runtime", lambda *a, **kw: ("http://llm/v1", None))
+    research_init = MagicMock(side_effect=AssertionError("DeepResearcher started with a blocked model"))
+    monkeypatch.setattr("src.deep_research.DeepResearcher", research_init)
+
+    scheduler = TaskScheduler(None)
+    task = SimpleNamespace(
+        id="t1", owner="bob", name="t", prompt="research this", task_type="research",
+        action=None, request_authority_json=None, endpoint_url="http://llm/v1",
+        model="forbidden-opus", session_id="s1",
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(scheduler._execute_research_task(task, MagicMock()))
+
+    assert exc.value.status_code == 403
+    research_init.assert_not_called()

@@ -601,14 +601,9 @@ async def _auto_summarize_pass(days_back: int = 1, account_id: str | None = None
         try:
             q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
             if owner_norm:
-                from sqlalchemy import and_, func, or_
+                from sqlalchemy import func
                 owner_low = owner_norm.lower()
-                unowned = or_(_EA.owner == None, func.trim(_EA.owner) == "")  # noqa: E711
-                same_mailbox = or_(
-                    func.lower(func.trim(_EA.imap_user)) == owner_low,
-                    func.lower(func.trim(_EA.from_address)) == owner_low,
-                )
-                q = q.filter(or_(func.lower(func.trim(_EA.owner)) == owner_low, and_(unowned, same_mailbox)))
+                q = q.filter(func.lower(func.trim(_EA.owner)) == owner_low)
             rows = q.order_by(_EA.is_default.desc(), _EA.created_at.asc()).all()
             ids = [r.id for r in rows]
             names = {r.id: r.name for r in rows}
@@ -1277,7 +1272,11 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                                 "source_email_message_id": message_id,
                                             })
                                             try:
-                                                r = await do_manage_calendar(cal_args, owner=_acct_owner)
+                                                r = await do_manage_calendar(
+                                                    cal_args,
+                                                    owner=_acct_owner,
+                                                    repair_existing=False,
+                                                )
                                             except Exception:
                                                 _cal_persist_ok = False
                                                 raise

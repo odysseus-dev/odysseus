@@ -831,23 +831,14 @@ def _assert_owns_account(account_id: str, owner: str) -> None:
 def _account_visible_to_owner(row, owner: str) -> bool:
     """Whether an authenticated `owner` may act on this EmailAccount row.
 
-    Mirrors the SQL predicate in `_get_email_config`'s
-    `_owner_or_matching_legacy_account`: a caller sees an account they own, or a
-    legacy owner-less account (owner NULL/"") only when its own mailbox
-    (`imap_user` / `from_address`) is the caller's. Comparisons are normalized
-    case-insensitively with surrounding whitespace stripped."""
+    Mailbox addresses are user-controlled identifiers, not ownership evidence.
+    Authenticated callers therefore see only explicitly owned rows. Auth-disabled
+    single-user operation keeps its historical unscoped behavior."""
     owner_norm = str(owner or "").strip().lower()
     if not owner_norm:
         return True
     row_owner = str(getattr(row, "owner", None) or "").strip().lower()
-    if row_owner:
-        return row_owner == owner_norm
-    legacy_addrs = {
-        str(getattr(row, "imap_user", None) or "").strip().lower(),
-        str(getattr(row, "from_address", None) or "").strip().lower(),
-    }
-    legacy_addrs.discard("")
-    return owner_norm in legacy_addrs
+    return bool(row_owner) and row_owner == owner_norm
 
 def _q(name: str) -> str:
     """Quote an IMAP mailbox name. Defensive: escapes `\\` and `"` and wraps
@@ -1406,19 +1397,12 @@ def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
     import os
     from core.database import SessionLocal as _SL, EmailAccount as _EA
 
-    def _owner_or_matching_legacy_account(query):
+    def _owner_account(query):
         owner_norm = str(owner or "").strip().lower()
         if not owner_norm:
             return query
-        from sqlalchemy import and_, func, or_
-        unowned = or_(_EA.owner == None, func.trim(_EA.owner) == "")  # noqa: E711
-        same_mailbox = or_(
-            func.lower(func.trim(_EA.imap_user)) == owner_norm,
-            func.lower(func.trim(_EA.from_address)) == owner_norm,
-        )
-        return query.filter(
-            or_(func.lower(func.trim(_EA.owner)) == owner_norm, and_(unowned, same_mailbox))
-        )
+        from sqlalchemy import func
+        return query.filter(func.lower(func.trim(_EA.owner)) == owner_norm)
 
     explicit_account_id = str(account_id or "").strip() or None
     resolved_id = None
@@ -1437,11 +1421,11 @@ def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
             # leak another user's default mailbox to an unconfigured user.
             if row is None:
                 q = db.query(_EA).filter(_EA.is_default == True, _EA.enabled == True)  # noqa: E712
-                q = _owner_or_matching_legacy_account(q)
+                q = _owner_account(q)
                 row = q.first()
             if row is None:
                 q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
-                q = _owner_or_matching_legacy_account(q)
+                q = _owner_account(q)
                 row = q.order_by(_EA.created_at.asc()).first()
             if row is not None:
                 resolved_id = row.id

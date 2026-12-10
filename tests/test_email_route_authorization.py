@@ -285,10 +285,10 @@ def test_production_middleware_email_auth_and_account_isolation(tmp_path, monkey
     # 4. Valid email:read token with ?account_id=acct-alice passes ownership (does NOT 404 with "Account not found")
     email_helpers._assert_owns_account("acct-alice", "alice")
     email_helpers._assert_owns_account("acct-alice", "Alice")
-    email_helpers._assert_owns_account("acct-legacy-alice", "alice")
-    with pytest.raises(HTTPException) as exc:
-        email_helpers._assert_owns_account("acct-legacy-alice", "bob")
-    assert exc.value.status_code == 404
+    for claimant in ("alice", "bob"):
+        with pytest.raises(HTTPException) as exc:
+            email_helpers._assert_owns_account("acct-legacy-alice", claimant)
+        assert exc.value.status_code == 404
 
     # 5. Browser bob -> DELETE /delete-permanent/42?account_id=acct-alice -> 404 (F-7237-02 fixed)
     r_del = client.delete("/api/email/delete-permanent/42?account_id=acct-alice", headers={"X-Auth-Mode": "browser-bob"})
