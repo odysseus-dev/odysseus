@@ -615,6 +615,7 @@ async def do_manage_calendar(
                 owner,
                 event_description,
                 event_location,
+                db=db,
             )
             if missing_id:
                 return {
@@ -714,6 +715,7 @@ async def do_manage_calendar(
                 owner,
                 args.get("description"),
                 args.get("location"),
+                db=db,
             )
             if missing_id:
                 return {

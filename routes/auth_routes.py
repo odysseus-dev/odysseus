@@ -798,6 +798,18 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
     @router.delete("/users")
     async def admin_delete_user(body: DeleteUserRequest, request: Request):
+        from starlette.concurrency import run_in_threadpool
+        from src.upload_reference_guard import UploadReferenceBusy
+
+        # The lifecycle locks are thread-owned. Offload the entire synchronous
+        # operation, including authentication, DB session creation, commit,
+        # cleanup and finalization, rather than transferring held locks.
+        try:
+            return await run_in_threadpool(_delete_user_sync, body, request)
+        except UploadReferenceBusy as exc:
+            raise HTTPException(409, "Account upload writes are in progress; retry deletion") from exc
+
+    def _delete_user_sync(body: DeleteUserRequest, request: Request):
         user = _get_current_user(request)
         if not user or not auth_manager.is_admin(user):
             raise HTTPException(403, "Admin only")
@@ -1138,34 +1150,14 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 if upload_handler is not None:
                     purge_fn = getattr(upload_handler, "purge_owner_entries", None)
                     if callable(purge_fn):
-                        # Runs after the SQL commit, so the snapshot only sees
-                        # references that outlive this account. A failed scan
-                        # raises before any row is dropped, which keeps the
-                        # tombstone and lets a retry find the files again.
+                        # Discovery is lazy: no global scan without owned
+                        # obligations. The upload owner fence is held across
+                        # the SQL purge and cleanup; the index lock is not
+                        # held while the DB reference snapshot is collected.
                         from routes.upload_routes import _collect_persisted_upload_references
-                        referenced_ids, referenced_hashes = _collect_persisted_upload_references()
-                        purge_fn(
-                            target_owner,
-                            referenced_upload_ids=referenced_ids,
-                            referenced_upload_hashes=referenced_hashes,
-                        )
+                        purge_fn(target_owner, reference_collector=_collect_persisted_upload_references)
                     elif hasattr(upload_handler, "upload_dir"):
-                        uploads_db_path = os.path.join(upload_handler.upload_dir, "uploads.json")
-                        index_lock = getattr(upload_handler, "_index_lock", None) or contextlib.nullcontext()
-                        with index_lock:
-                            if os.path.isfile(uploads_db_path):
-                                idx = json.loads(Path(uploads_db_path).read_text(encoding="utf-8"))
-                                if not isinstance(idx, dict):
-                                    raise ValueError("Upload index root must be a JSON object")
-                                new_idx = {
-                                    k: v for k, v in idx.items()
-                                    if not (isinstance(v, dict) and str(v.get("owner") or "").strip().lower() == target_owner)
-                                }
-                                if len(new_idx) != len(idx):
-                                    atomic_write_json(uploads_db_path, new_idx)
-                                    bak_path = uploads_db_path + ".bak"
-                                    if os.path.isfile(bak_path):
-                                        atomic_write_json(bak_path, new_idx)
+                        raise RuntimeError("Upload handler cannot perform recoverable deletion")
             except Exception as exc:
                 logger.error("Failed to purge upload metadata for deleted user %s: %s", target_owner, exc)
                 failed_stages.append("uploads")
@@ -1173,7 +1165,10 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             return failed_stages
 
         deletion_guard = auth_manager.account_deletion_guard(norm_name) if hasattr(auth_manager, "account_deletion_guard") else contextlib.nullcontext()
-        with deletion_guard:
+        app_state = getattr(getattr(request, "app", None), "state", None)
+        upload_handler = getattr(app_state, "upload_handler", None)
+        reference_guard = getattr(upload_handler, "deletion_reference_guard", None)
+        with deletion_guard, (reference_guard(norm_name) if callable(reference_guard) else contextlib.nullcontext()):
             if hasattr(auth_manager, "_ensure_fresh_config"):
                 auth_manager._ensure_fresh_config()
             can_delete = getattr(auth_manager, "can_delete_user", None)
@@ -1211,7 +1206,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                         raise HTTPException(
                             500,
                             f"Account deletion retry is incomplete: failed to clean up {', '.join(failed_stages)}. "
-                            "The username remains locked against reuse; retry deletion once the issue is resolved.",
+                            "The account is disabled and the username remains locked against reuse; retry deletion after resolving the failed stages. For upload recovery see docs/account-deletion-recovery.md.",
                         )
                 _invalidate_api_token_cache()
                 if hasattr(auth_manager, "finish_delete_user"):
@@ -1287,7 +1282,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 raise HTTPException(
                     500,
                     f"Account deletion is incomplete: failed to clean up {', '.join(failed_stages)}. "
-                    "The username remains locked against reuse; retry deletion once the issue is resolved.",
+                    "The account is disabled and the username remains locked against reuse; retry deletion after resolving the failed stages. For upload recovery see docs/account-deletion-recovery.md.",
                 )
 
             # Stage 2: Finalize deletion tombstone in auth store.

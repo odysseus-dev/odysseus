@@ -20,6 +20,7 @@ from core.database import (
     DocumentVersion,
     GalleryImage,
     Note,
+    NoteVersion,
     Session as DbSession,
 )
 from src.auth_helpers import effective_user, is_delegated_credential
@@ -30,7 +31,7 @@ from src.path_confinement import PathEscape, canonical_root, confine, is_inside
 from src.upload_handler import (
     UploadCleanupSafetyError,
     count_recent_uploads,
-    extract_upload_ids,
+    extract_cleanup_upload_ids,
     secure_filename,
 )
 
@@ -119,7 +120,7 @@ def _upload_ids_from_persisted_text(value: object) -> set[str]:
     conservative: retaining an extra upload is safer than deleting referenced
     bytes.
     """
-    return extract_upload_ids(value)
+    return extract_cleanup_upload_ids(value)
 
 
 def _upload_ids_from_message_metadata(raw_metadata: object) -> set[str]:
@@ -167,6 +168,17 @@ def _collect_persisted_upload_references() -> tuple[set[str], set[str]]:
     referenced_hashes: set[str] = set()
     db = SessionLocal()
     try:
+        # Keep all table scans on one database snapshot. SQLite's legacy
+        # driver does not start a read transaction for a SELECT.
+        from sqlalchemy.orm import Session as OrmSession
+        if isinstance(db, OrmSession):
+            dialect = db.get_bind().dialect.name
+            if dialect == "postgresql":
+                db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            elif dialect == "sqlite":
+                connection = db.connection()
+                if not connection.connection.driver_connection.in_transaction:
+                    connection.exec_driver_sql("BEGIN")
         for content, raw_metadata in db.query(
             DbChatMessage.content,
             DbChatMessage.meta_data,
@@ -196,6 +208,9 @@ def _collect_persisted_upload_references() -> tuple[set[str], set[str]]:
         ).yield_per(500):
             for value in (image_url, color, content, items):
                 referenced_ids.update(_upload_ids_from_persisted_text(value))
+
+        for (fields,) in db.query(NoteVersion.fields).yield_per(500):
+            referenced_ids.update(_upload_ids_from_persisted_text(fields))
 
         for (color,) in db.query(CalendarCal.color).yield_per(500):
             referenced_ids.update(_upload_ids_from_persisted_text(color))
@@ -467,6 +482,15 @@ def setup_upload_routes(upload_handler):
                 if not token_scopes.intersection(UPLOAD_WRITE_SCOPES):
                     raise HTTPException(403, f"API token missing required scope: {' or '.join(sorted(UPLOAD_WRITE_SCOPES))}")
             
+        from src.upload_reference_guard import run_upload_lifecycle
+        owner = effective_user(request)
+        if is_request_sentinel_owner(owner):
+            owner = None
+        return await run_upload_lifecycle(
+            request, owner, upload_handler, _api_upload_sync, request, files, session_id, gallery_id, owner,
+        )
+
+    def _api_upload_sync(request, files, session_id, gallery_id, owner):
         from src.rate_limiter import extract_client_ip
         client_ip = extract_client_ip(request)
         out = []
@@ -489,9 +513,6 @@ def setup_upload_routes(upload_handler):
         
         for u in files:
             try:
-                owner = effective_user(request)
-                if is_request_sentinel_owner(owner):
-                    owner = None
                 meta = upload_handler.save_upload(u, client_ip, owner=owner)
                 promoted_gallery_id = _promote_chat_image_to_gallery(meta, owner, session_id, gallery_id)
                 item = {

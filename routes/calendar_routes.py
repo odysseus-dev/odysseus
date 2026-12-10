@@ -1006,11 +1006,12 @@ def _expand_rrule(
 def setup_calendar_routes(upload_handler=None) -> APIRouter:
     router = APIRouter(prefix="/api/calendar", tags=["calendar"])
 
-    def _reserve_calendar_uploads(request: Request, *values) -> None:
+    def _reserve_calendar_uploads(db, request: Request, *values) -> None:
         missing_id = reserve_upload_references(
             upload_handler,
             effective_user(request),
             *values,
+            db=db,
         )
         if missing_id:
             raise HTTPException(409, f"Referenced upload is no longer available: {missing_id}")
@@ -1442,9 +1443,9 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     @router.post("/events")
     async def create_event(request: Request, data: EventCreate):
         owner = _require_user(request)
-        _reserve_calendar_uploads(request, data.color, data.description, data.location)
         db = SessionLocal()
         try:
+            _reserve_calendar_uploads(db, request, data.color, data.description, data.location)
             cal = None
             if data.calendar_href:
                 cal = db.query(CalendarCal).filter(CalendarCal.id == data.calendar_href).first()
@@ -1524,13 +1525,13 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     @router.put("/events/{uid}")
     async def update_event(request: Request, uid: str, data: EventUpdate):
         owner = _require_user(request)
-        _reserve_calendar_uploads(request, data.color, data.description, data.location)
         try:
             base_uid = _resolve_base_uid(uid)
         except ValueError as e:
             raise HTTPException(400, str(e))
         db = SessionLocal()
         try:
+            _reserve_calendar_uploads(db, request, data.color, data.description, data.location)
             ev = _get_or_404_event(db, base_uid, owner)
             if data.summary is not None:
                 ev.summary = data.summary
@@ -1632,9 +1633,9 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     @router.post("/calendars")
     async def create_calendar(request: Request, name: str = "Imported", color: str = "#5b8abf"):
         owner = _require_user(request)
-        _reserve_calendar_uploads(request, color)
         db = SessionLocal()
         try:
+            _reserve_calendar_uploads(db, request, color)
             cal = CalendarCal(
                 id=str(uuid.uuid4()),
                 owner=owner,
@@ -1645,6 +1646,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             db.add(cal)
             db.commit()
             return {"ok": True, "id": cal.id, "name": cal.name, "color": cal.color}
+        except HTTPException:
+            raise
         except Exception as e:
             db.rollback()
             logger.error("Failed to create calendar: %s", e)
@@ -1655,9 +1658,9 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     @router.put("/calendars/{cal_id}")
     async def update_calendar(request: Request, cal_id: str, name: str = None, color: str = None):
         owner = _require_user(request)
-        _reserve_calendar_uploads(request, color)
         db = SessionLocal()
         try:
+            _reserve_calendar_uploads(db, request, color)
             cal = _get_or_404_calendar(db, cal_id, owner)
             if name is not None:
                 cal.name = name
