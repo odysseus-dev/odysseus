@@ -1201,9 +1201,13 @@ def _init_scheduled_db():
             event_uids TEXT DEFAULT '[]',
             events_created INTEGER DEFAULT 0,
             created_at TEXT NOT NULL,
+            settlement_json TEXT,
+            settlement_state TEXT,
+            settlement_account_id TEXT,
             PRIMARY KEY (message_id, owner)
         )
-    """, ["message_id", "owner", "uid", "event_uids", "events_created", "created_at"])
+    """, ["message_id", "owner", "uid", "event_uids", "events_created", "created_at",
+          "settlement_json", "settlement_state", "settlement_account_id"])
     _ensure_owner_scoped_email_cache_table(conn, "email_urgency_alerts", """
         CREATE TABLE IF NOT EXISTS email_urgency_alerts (
             message_id TEXT,

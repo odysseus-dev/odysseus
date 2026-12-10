@@ -617,8 +617,13 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
 
 
 def _event_payload(ev) -> dict:
+    from src.email_calendar_settlement import EMAIL_EVENT_UID_PREFIX
+
     return {
         "uid": ev.uid,
+        "_create_only": (
+            ev.uid.startswith(EMAIL_EVENT_UID_PREFIX) and ev.caldav_sync_pending == "create"
+        ),
         "summary": ev.summary,
         "description": ev.description,
         "location": ev.location,

@@ -636,8 +636,9 @@ async def test_scheduled_calendar_model_can_create_but_cannot_mutate_existing_ev
 
     writes: list[tuple[dict, str]] = []
 
-    async def fake_manage_calendar(args, owner="", repair_existing=True):
+    async def fake_manage_calendar(args, owner="", repair_existing=True, *, settlement_event_uid):
         assert repair_existing is False
+        assert settlement_event_uid.startswith("odysseus-email-")
         payload = json.loads(args)
         writes.append((payload, owner))
         return {"exit_code": 0, "uid": "created-event"}
@@ -722,10 +723,10 @@ async def test_scheduled_calendar_create_failure_remains_retryable(tmp_path, mon
         llm_calls += 1
         return '[{"action":"create","title":"Appointment","date":"2026-01-08T12:00:00"}]'
 
-    async def failing_manage_calendar(args, owner="", repair_existing=True):
+    async def failing_manage_calendar(args, owner="", repair_existing=True, *, settlement_event_uid):
         nonlocal write_calls
         write_calls += 1
-        return {"exit_code": 1, "error": "temporary database failure"}
+        return {"exit_code": 1, "error": "temporary database failure", "settlement_status": "retryable"}
 
     monkeypatch.setattr(email_pollers, "_load_settings", lambda: {"email_auto_calendar": True})
     monkeypatch.setattr(email_pollers, "_owner_for_email_account", lambda _aid: "alice")
@@ -747,10 +748,10 @@ async def test_scheduled_calendar_create_failure_remains_retryable(tmp_path, mon
     calls_after_first_pass = llm_calls
     await email_pollers._auto_summarize_pass_single(account_id="acct-alice")
     assert calls_after_first_pass > 0
-    assert llm_calls == calls_after_first_pass * 2
-    assert write_calls == llm_calls
+    assert llm_calls == calls_after_first_pass == 1
+    assert write_calls == 1
     with sqlite3.connect(db_path) as conn:
         assert conn.execute(
-            "SELECT COUNT(*) FROM email_calendar_extractions WHERE message_id=?",
+            "SELECT settlement_state FROM email_calendar_extractions WHERE message_id=?",
             ("<calendar-retry@external.example>",),
-        ).fetchone()[0] == 0
+        ).fetchone()[0] == "pending"

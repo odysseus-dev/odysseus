@@ -99,6 +99,7 @@ async def do_manage_calendar(
     *,
     import_event_uid: Optional[str] = None,
     repair_existing: bool = True,
+    settlement_event_uid: Optional[str] = None,
 ) -> Dict:
     """Handle manage_calendar tool calls: list/create/update/delete calendar events (local SQLite).
 
@@ -121,14 +122,38 @@ async def do_manage_calendar(
     )
     import uuid as _uuid
 
+    def _create_failure(error, status="terminal"):
+        result = {"error": error, "exit_code": 1}
+        if settlement_event_uid:
+            result["settlement_status"] = status
+        return result
+
     try:
         args = _parse_tool_args(content)
     except ValueError:
-        return {"error": "Invalid JSON arguments", "exit_code": 1}
+        return _create_failure("Invalid JSON arguments")
+    if settlement_event_uid:
+        from src.email_calendar_settlement import EMAIL_EVENT_UID_PREFIX
+
+        # This internal path may only create the event described by the
+        # poller. Even a malformed stored proposal must not acquire reminder,
+        # existing-event mutation, or calendar-selection authority.
+        allowed = {
+            "action", "summary", "dtstart", "dtend", "location", "description",
+            "source_email_uid", "source_email_folder", "source_email_account_id",
+            "source_email_message_id",
+        }
+        if (
+            repair_existing or import_event_uid or not owner
+            or not settlement_event_uid.startswith(EMAIL_EVENT_UID_PREFIX)
+            or args.get("action") != "create_event"
+            or set(args) - allowed
+        ):
+            return _create_failure("Invalid internal email settlement authority")
     try:
         args = _normalize_local_event_times(args)
     except (ValueError, TypeError) as exc:
-        return {"error": str(exc), "exit_code": 1}
+        return _create_failure(str(exc))
 
     # ── Batch normalization ──
     # Some models (e.g. deepseek-v4-flash) emit {"events": [{...}, ...]}
@@ -180,6 +205,7 @@ async def do_manage_calendar(
     }
     action = _ACTION_ALIASES.get(action, action)
     db = SessionLocal()
+    commit_attempted = False
 
     def _calendar_query():
         q = db.query(CalendarCal)
@@ -460,7 +486,7 @@ async def do_manage_calendar(
             dtstart_str = (args.get("dtstart") or args.get("start")
                            or args.get("start_time") or args.get("when"))
             if not summary or not dtstart_str:
-                return {"error": "summary and dtstart are required", "exit_code": 1}
+                return _create_failure("summary and dtstart are required")
 
             # Accept either an href OR a calendar name/short-id like "Main"
             # or "62e545d8" — saves the model from having to memorize hrefs
@@ -491,7 +517,7 @@ async def do_manage_calendar(
                     else _parse_event_dt(dtstart_str)
                 )
             except ValueError as e:
-                return {"error": f"Could not parse dtstart {dtstart_str!r}: {e}", "exit_code": 1}
+                return _create_failure(f"Could not parse dtstart {dtstart_str!r}: {e}")
             dtend_raw = args.get("dtend") or args.get("end") or args.get("end_time")
             if dtend_raw:
                 try:
@@ -502,7 +528,7 @@ async def do_manage_calendar(
                     )
                     dtstart_is_utc = dtstart_is_utc or dtend_is_utc
                 except ValueError as e:
-                    return {"error": f"Could not parse dtend {dtend_raw!r}: {e}", "exit_code": 1}
+                    return _create_failure(f"Could not parse dtend {dtend_raw!r}: {e}")
             else:
                 # Support duration: "1h", "30m", "90min", "1hr30m"
                 dur = (args.get("duration") or "").strip().lower()
@@ -527,17 +553,21 @@ async def do_manage_calendar(
             # same meeting. Compare case-insensitively since LLM-extracted titles
             # can vary in capitalisation.
             from sqlalchemy import func as _func
-            existing = (
-                _event_query()
-                .filter(
-                    *([CalendarEvent.uid == import_event_uid] if import_event_uid else [
-                        CalendarEvent.dtstart == dtstart,
-                        CalendarEvent.status != "cancelled",
-                        _func.lower(CalendarEvent.summary) == summary.lower(),
-                    ]),
+            existing = None
+            if settlement_event_uid:
+                existing = _event_query().filter(CalendarEvent.uid == settlement_event_uid).first()
+            if existing is None:
+                existing = (
+                    _event_query()
+                    .filter(
+                        *([CalendarEvent.uid == import_event_uid] if import_event_uid else [
+                            CalendarEvent.dtstart == dtstart,
+                            CalendarEvent.status != "cancelled",
+                            _func.lower(CalendarEvent.summary) == summary.lower(),
+                        ]),
+                    )
+                    .first()
                 )
-                .first()
-            )
             if existing is not None:
                 # Repair older email-imported events whose model-generated
                 # location was an unrelated map URL. A concrete meeting URL
@@ -567,7 +597,7 @@ async def do_manage_calendar(
                     db.commit()
                 reminder_note_id = None
                 reminder_skipped_reason = None
-                minutes_before = _reminder_minutes(args)
+                minutes_before = _reminder_minutes(args) if repair_existing else None
                 if minutes_before is not None:
                     reminder_note_id, reminder_skipped_reason = _create_calendar_reminder(
                         existing.summary or summary,
@@ -617,12 +647,9 @@ async def do_manage_calendar(
                 event_location,
             )
             if missing_id:
-                return {
-                    "error": f"Referenced upload is no longer available: {missing_id}",
-                    "exit_code": 1,
-                }
+                return _create_failure(f"Referenced upload is no longer available: {missing_id}")
 
-            uid = import_event_uid or str(_uuid.uuid4())
+            uid = settlement_event_uid or import_event_uid or str(_uuid.uuid4())
             ev = CalendarEvent(
                 uid=uid, calendar_id=cal.id, summary=summary,
                 description=event_description,
@@ -650,6 +677,7 @@ async def do_manage_calendar(
                     minutes_before,
                     dtstart_is_utc and not all_day,
                 )
+            commit_attempted = True
             db.commit()
             if cal.source == "caldav":
                 await _push_caldav_event_after_commit(owner, uid, "create")
@@ -857,6 +885,15 @@ async def do_manage_calendar(
 
     except Exception as e:
         db.rollback()
+        if settlement_event_uid:
+            from sqlalchemy.exc import OperationalError
+            # A commit failure can be ambiguous, even if rollback returns.
+            # Only a pre-commit operational failure is automatically retried.
+            status = "ambiguous" if commit_attempted else (
+                "retryable" if isinstance(e, OperationalError) else "terminal"
+            )
+            logger.warning("Calendar extraction write failed (%s)", status)
+            return _create_failure("Calendar extraction write failed", status)
         logger.error(f"manage_calendar error: {e}")
         return {"error": str(e), "exit_code": 1}
     finally:
