@@ -393,3 +393,22 @@ def test_validate_serve_cmd_keeps_quoted_braces_and_dollar_after_the_script():
     assert cookbook_helpers._validate_serve_cmd(module_env) == module_env
     node_env = 'node server.js --model "$HOME/models/x"'
     assert cookbook_helpers._validate_serve_cmd(node_env) == node_env
+
+
+@pytest.mark.parametrize(
+    "malicious_cmd",
+    [
+        "LD_AUDIT=/tmp/evil.so python3 -m vllm.entrypoints.openai.api_server",
+        "PYTHONHOME=/tmp/evil python3 -m vllm.entrypoints.openai.api_server",
+        "node --inspect=0.0.0.0:9229 server.js",
+        "node --inspect server.js",
+        "node --inspect-brk server.js",
+        "node --inspect-wait=9229 server.js",
+        "npx -- node --inspect=0.0.0.0 server.js",
+    ],
+)
+def test_validate_serve_cmd_rejects_loader_env_and_node_inspector(malicious_cmd):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException):
+        cookbook_helpers._validate_serve_cmd(malicious_cmd)

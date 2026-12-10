@@ -737,8 +737,10 @@ def _normalize_llama_cpp_python_cache_types(cmd: str | None) -> str | None:
 _DISALLOWED_SERVE_ENV_VARS = frozenset({
     "BASH_ENV",
     "DYLD_INSERT_LIBRARIES",
+    "LD_AUDIT",
     "LD_PRELOAD",
     "NODE_OPTIONS",
+    "PYTHONHOME",
     "PYTHONINSPECT",
     "PYTHONSTARTUP",
 })
@@ -761,6 +763,10 @@ _NODE_DISALLOWED_LONG_FLAGS = frozenset({
     "loader",
     "experimental-loader",
     "run",
+    # The inspector accepts arbitrary code from whoever reaches its port.
+    "inspect",
+    "inspect-brk",
+    "inspect-wait",
 })
 _NODE_VALUE_LONG_FLAGS = frozenset({
     "allow-fs-read",
