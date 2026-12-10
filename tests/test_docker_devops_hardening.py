@@ -236,7 +236,7 @@ def test_repair_ownership_reports_partial_root_alignment(monkeypatch, capsys):
     from types import SimpleNamespace
 
     mod = _load_repair_ownership_module()
-    monkeypatch.setattr(mod, "plan_repairs", lambda *args: [("data", 10, 0, 0), ("logs", 11, 0, 0)])
+    monkeypatch.setattr(mod, "plan_repairs", lambda *args: [("data", 10, 0, 0, False), ("logs", 11, 0, 0, False)])
 
     def fail_on_second_root(fd, uid, gid):
         if fd == 11:
@@ -280,6 +280,16 @@ def _plan_with_whole_filesystem_data_volume(monkeypatch, tmp_path, uid, gid):
     def mount_id(fd):
         return DATA_MOUNT_ID if os.fstat(fd).st_ino == data_inode else APP_MOUNT_ID
 
+    # The scratch image roots represent already aligned directories. Model
+    # their ownership independently of the test runner's numeric UID/GID.
+    from unittest.mock import Mock
+    from types import SimpleNamespace
+    simulated_os = Mock(wraps=os)
+    simulated_os.fstat.side_effect = lambda fd: (
+        os.fstat(fd) if os.fstat(fd).st_ino == data_inode
+        else SimpleNamespace(st_uid=uid, st_gid=gid)
+    )
+    monkeypatch.setattr(mod, "os", simulated_os)
     monkeypatch.setattr(mod, "open_dir", open_dir)
     monkeypatch.setattr(mod, "mount_id", mount_id)
     monkeypatch.setattr(mod, "trusted_parent", lambda *args: None)

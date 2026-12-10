@@ -3,6 +3,7 @@
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 APP = Path("/app")
@@ -12,19 +13,61 @@ class StartupError(RuntimeError):
     """An operator-facing error without credentials or raw exception data."""
 
 
+def check_writable_directory(directory):
+    """Prove the actual service identity can use a required writable root."""
+    if directory.is_symlink() or not directory.is_dir():
+        raise StartupError(f"{directory} must be a non-symlink directory")
+    if not os.access(directory, os.R_OK | os.W_OK | os.X_OK):
+        raise StartupError(f"{directory} must be readable and writable by the service UID/GID")
+    try:
+        # A named temporary file exercises creation and unlink, including on
+        # storage servers where mode bits alone do not describe access.
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".odysseus-access-") as probe:
+            probe.write(b"odysseus")
+            probe.flush()
+            probe.seek(0)
+            if probe.read() != b"odysseus":
+                raise OSError("directory access probe read failed")
+    except OSError as error:
+        raise StartupError(f"{directory} failed the service UID/GID access probe") from error
+
+
+def initialize_gpu_caches():
+    """Initialize only image-provided cache defaults, after dropping root."""
+    for name, relative in (
+        ("CUDA_CACHE_PATH", ".cache/cuda"),
+        ("TRITON_CACHE_DIR", ".cache/triton"),
+    ):
+        directory = APP / relative
+        if os.environ.get(name) == str(directory):
+            try:
+                directory.mkdir(exist_ok=True)
+            except OSError as error:
+                raise StartupError(f"{directory} could not be initialized") from error
+            check_writable_directory(directory)
+
+
 def main():
     if os.getuid() == 0 or os.getgid() == 0:
         raise StartupError("container setup requires a non-root UID and GID")
     os.environ["ODYSSEUS_SKIP_ADMIN_PROMPT"] = "1"
-    for path in ("data", "logs", ".ssh", ".local", ".cache", ".npm", "services/cache/search"):
-        directory = APP / path
-        if not directory.is_dir() or not os.access(directory, os.W_OK | os.X_OK):
-            raise StartupError(f"{directory} must be writable by the service UID/GID")
+    for path in (
+        "data", "logs", ".ssh", ".local", ".cache", ".npm", "bin",
+        ".config", "llama.cpp", "services/cache/search",
+    ):
+        check_writable_directory(APP / path)
     models = APP / ".cache/huggingface"
-    if models.is_dir():
-        mode = os.R_OK if os.statvfs(models).f_flag & os.ST_RDONLY else os.W_OK
-        if not os.access(models, mode | os.X_OK):
-            raise StartupError(f"{models} permissions do not match the model mount mode")
+    if models.is_symlink():
+        raise StartupError(f"{models} must be a non-symlink directory")
+    if models.exists():
+        if not models.is_dir():
+            raise StartupError(f"{models} must be a directory")
+        if os.statvfs(models).f_flag & os.ST_RDONLY:
+            if not os.access(models, os.R_OK | os.X_OK):
+                raise StartupError(f"{models} must be readable by the service UID/GID")
+        else:
+            check_writable_directory(models)
+    initialize_gpu_caches()
 
     sys.path.insert(0, str(APP))
     import setup
