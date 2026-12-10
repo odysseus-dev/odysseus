@@ -179,7 +179,12 @@ RUN groupadd -g 1000 odysseus \
     && chmod 0755 /app /app/services /app/services/cache \
     && install -d -o 1000 -g 1000 data logs .ssh .local .cache .npm bin .config llama.cpp services/cache/search \
     && install -m 0644 .env.example .env
-ENV HOME=/app
+# CUDA JIT and Triton otherwise default to new top-level directories under
+# the protected HOME. Keep their writable state in the existing cache root.
+ENV HOME=/app \
+    CUDA_CACHE_PATH=/app/.cache/cuda \
+    TRITON_HOME=/app/.cache \
+    TRITON_CACHE_DIR=/app/.cache/triton
 
 # Root initialization maps PUID/PGID and aligns dedicated directory roots.
 # Persisted descendants need compatible ownership before startup.

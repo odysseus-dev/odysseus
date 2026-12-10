@@ -167,7 +167,7 @@ def test_setup_container_refuses_root_symlinks_db_failure_and_unwritable_auth(tm
 
 def test_container_setup_entrypoint_invokes_setup_container_without_preseeded_password(tmp_path, monkeypatch):
     container_setup = _load_module("container_setup_ic1", Path("docker/container_setup.py"))
-    for rel in ("data", "logs", ".ssh", ".local", ".cache", ".npm", "services/cache/search"):
+    for rel in ("data", "logs", ".ssh", ".local", ".cache", ".npm", "bin", ".config", "llama.cpp", "services/cache/search"):
         (tmp_path / rel).mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(container_setup, "APP", tmp_path)
     monkeypatch.delenv("ODYSSEUS_ADMIN_PASSWORD", raising=False)

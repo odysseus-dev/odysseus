@@ -2,6 +2,7 @@
 """Align fixed writable directory roots without walking persisted content."""
 
 import argparse
+import errno
 import os
 import re
 import sys
@@ -15,6 +16,8 @@ BROAD_ROOTS = frozenset({
     "/etc", "/root", "/run", "/dev", "/proc", "/sys",
 })
 DIR_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_RDONLY
+# These failures may reflect the volume filesystem or server-side ownership policy.
+DEFERRED_CHOWN_ERRORS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS, errno.EOPNOTSUPP})
 
 
 def load_mounts():
@@ -77,10 +80,11 @@ def plan_repairs(stack, uid, gid):
             elif path == "services/cache/search":
                 fd = open_dir("search", stack, search_parent)
             elif path == ".cache/huggingface":
-                try:
-                    fd = open_dir("huggingface", stack, cache)
-                except FileNotFoundError:
+                # Never open a relocatable cache child as root unless the kernel
+                # reports a dedicated mount at this exact target.
+                if not any(target == "/app/.cache/huggingface" for _, target in mounts.values()):
                     continue
+                fd = open_dir("huggingface", stack, cache)
             else:
                 fd = open_dir(path, stack, app)
 
@@ -91,12 +95,12 @@ def plan_repairs(stack, uid, gid):
                     # The cache is writable after the drop. Never change a
                     # relocatable child of that directory as root.
                     continue
-            elif path in VOLUME_DIRS:
+            else:
+                # The fixed writable roots may also be operator-provisioned
+                # volumes; code and image-owned parents remain protected.
                 source, target = mounts.get(fd_mount, (None, None))
                 if target != f"/app/{path}" or not source:
                     raise ValueError("expected a dedicated application volume at this mount")
-            else:
-                raise ValueError("unexpected mount over an image-owned directory")
 
             if path == ".cache/huggingface" and os.fstatvfs(fd).f_flag & os.ST_RDONLY:
                 continue
@@ -109,8 +113,12 @@ def plan_repairs(stack, uid, gid):
             if source in BROAD_ROOTS:
                 raise ValueError("expected a dedicated application volume at this mount")
             if (info.st_uid, info.st_gid) != (0, 0) and info.st_uid != 1000:
+                if source is not None:
+                    # Do not change another owner's volume. Non-root setup
+                    # must prove it can actually use this directory.
+                    continue
                 raise ValueError(f"requires operator migration from UID/GID {info.st_uid}:{info.st_gid}")
-            planned.append((path, fd, info.st_uid, info.st_gid))
+            planned.append((path, fd, info.st_uid, info.st_gid, source is not None))
         except (OSError, ValueError) as error:
             raise ValueError(f"/app/{path}: {error}") from error
     return planned
@@ -127,13 +135,20 @@ def main():
     changed = []
     try:
         with ExitStack() as stack:
-            for path, fd, old_uid, old_gid in plan_repairs(stack, args.uid, args.gid):
+            for path, fd, old_uid, old_gid, mounted in plan_repairs(stack, args.uid, args.gid):
                 info = os.fstat(fd)
                 if (info.st_uid, info.st_gid) != (old_uid, old_gid):
                     raise ValueError(f"/app/{path}: directory ownership changed during initialization")
                 try:
                     os.fchown(fd, args.uid, args.gid)
                 except OSError as error:
+                    if mounted and error.errno in DEFERRED_CHOWN_ERRORS:
+                        print(
+                            f"/app/{path}: ownership alignment unavailable; "
+                            "requiring service-user access check before startup.",
+                            file=sys.stderr,
+                        )
+                        continue
                     raise ValueError(f"/app/{path}: {error}") from error
                 changed.append(f"/app/{path} ({old_uid}:{old_gid} to {args.uid}:{args.gid})")
     except (OSError, ValueError) as error:
