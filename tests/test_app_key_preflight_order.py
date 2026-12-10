@@ -140,7 +140,9 @@ def test_preflight_flags_enc_value_in_each_column(tmp_path, monkeypatch, table, 
     eng = create_engine(f"sqlite:///{tmp_path / 'probe.db'}", poolclass=NullPool)
     with eng.begin() as conn:
         conn.execute(text(f'CREATE TABLE "{table}" (id TEXT, "{column}" TEXT)'))
-        conn.execute(text(f'INSERT INTO "{table}" VALUES (\'r1\', \'plain\')'))
+        # Recovery-only column never accepts unencrypted content.
+        empty_value = None if column == "headers_quarantine" else "plain"
+        conn.execute(text(f'INSERT INTO "{table}" VALUES (\'r1\', :v)'), {"v": empty_value})
 
     # Plaintext only: nothing to protect, the migrations may create the key.
     cdb._preflight_app_key_for_encrypted_rows(eng, file_paths={})
@@ -148,7 +150,11 @@ def test_preflight_flags_enc_value_in_each_column(tmp_path, monkeypatch, table, 
     with eng.begin() as conn:
         conn.execute(
             text(f'INSERT INTO "{table}" VALUES (\'r2\', :v)'),
-            {"v": _encrypt_with(original_key, "stored-secret")},
+            {"v": _encrypt_with(original_key, json.dumps({
+                "__odysseus_session_headers_quarantine_v1__": {
+                    "reason": "fixture", "original": "fixture"
+                }
+            }) if column == "headers_quarantine" else "stored-secret")},
         )
     with pytest.raises(SecretStorageError, match=f"{table}.{column}"):
         cdb._preflight_app_key_for_encrypted_rows(eng, file_paths={})

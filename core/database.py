@@ -2,6 +2,7 @@ import os
 import json
 import logging
 import sqlite3
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -254,6 +255,9 @@ class Session(TimestampMixin, Base):
     # Headers encrypted at rest via EncryptedJSON (deferred so listing/cleanup
     # queries never decrypt or fail globally on a single unreadable row).
     headers = deferred(Column(EncryptedJSON, default=dict))
+    # Recovery-only encrypted bytes share the session's ownership/deletion
+    # lifecycle but are never included in normal header writes or reads.
+    _headers_quarantine = deferred(Column("headers_quarantine", Text, nullable=True))
     
     # Timestamps are provided by TimestampMixin
     last_accessed = Column(DateTime, default=func.now(), onupdate=func.now())
@@ -2947,7 +2951,7 @@ def init_db():
     """
     # Before anything can call secret_storage.encrypt(), which would create a
     # throwaway .app_key and hide the loss of the real one.
-    _preflight_app_key_for_encrypted_rows()
+    key_evidence = _preflight_app_key_for_encrypted_rows()
     _migrate_model_endpoints()
     Base.metadata.create_all(bind=engine)
     # Lock the DB file (and any SQLite sidecars) to 0o600 — it holds bearer-token
@@ -2985,6 +2989,8 @@ def init_db():
                     "Could not restrict %s to 0o600; it may expose DB pages.",
                     sidecar,
                 )
+    # Preserve the SQLite permission boundary before writing recovery data.
+    _migrate_encrypt_session_headers(verified_key_digest=key_evidence)
     _migrate_add_hidden_models_column()
     _migrate_add_cached_models_column()
     _migrate_add_pinned_models_column()
@@ -3050,7 +3056,6 @@ def init_db():
     _migrate_encrypt_email_passwords()
     _migrate_encrypt_signatures()
     _migrate_encrypt_endpoint_keys()
-    _migrate_encrypt_session_headers()
     _migrate_backfill_task_folders()
 
 
@@ -3243,6 +3248,7 @@ def _migrate_add_email_smtp_security():
 # String columns that hold secret_storage ciphertext without an Encrypted*
 # column type. EncryptedText / EncryptedJSON columns are found from the models.
 _PLAIN_TYPED_ENCRYPTED_COLUMNS = (
+    ("sessions", "headers_quarantine"),
     ("email_accounts", "imap_password"),
     ("email_accounts", "smtp_password"),
     ("email_accounts", "oauth_access_token"),
@@ -3318,31 +3324,82 @@ def _file_app_key_values(store: str, data) -> list[tuple[str, object]]:
     raise ValueError(f"unknown encrypted store kind: {store}")
 
 
+def _read_optional_app_key_store(path: Path) -> bytes | None:
+    """Read an existing regular leaf file, distinguishing absence from damage."""
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError("store must be a regular non-symlink file")
+
+    # O_NONBLOCK prevents a swapped FIFO from blocking before fstat.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+            raise ValueError("store changed during inspection")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            payload = handle.read()
+        after = os.fstat(fd)
+        if (
+            not os.path.samestat(after, path.lstat())
+            or opened.st_size != after.st_size
+            or opened.st_mtime_ns != after.st_mtime_ns
+        ):
+            raise ValueError("store changed during inspection")
+        return payload
+    finally:
+        os.close(fd)
+
+
+def _unique_store_object(pairs):
+    """JSON writers emit unique keys; duplicates make secret state ambiguous."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
+
+
 def _iter_file_app_key_ciphertexts(file_paths=None):
     from src.secret_storage import SecretStorageError, is_encrypted
 
     paths = _app_key_file_paths() if file_paths is None else file_paths
     for store, raw_path in paths.items():
         path = Path(raw_path)
-        if not path.exists():
-            continue
-        if path.is_symlink() or not path.is_file():
-            raise SecretStorageError(f"Encrypted store {store} must be a regular non-symlink file: {path}")
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            payload = _read_optional_app_key_store(path)
+            if payload is None:
+                continue
+            if not payload.strip():
+                # No secret bytes exist to verify. Leave the placeholder alone;
+                # do not manufacture a replacement config during preflight.
+                logger.warning(
+                    "Optional encrypted store %s is empty at %s; restore it from "
+                    "backup if data was expected, or remove the empty placeholder.",
+                    store, path,
+                )
+                continue
+            data = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_store_object)
             candidates = _file_app_key_values(store, data)
-        except SecretStorageError:
-            raise
         except Exception as exc:
+            # Unknown or inaccessible state is not equivalent to a missing
+            # optional file. Do not follow symlinks or replace it with defaults.
             raise SecretStorageError(
-                f"Cannot inspect encrypted store {store} at {path} ({type(exc).__name__})"
-            ) from exc
+                f"Cannot inspect encrypted store {store} at {path} ({type(exc).__name__}). "
+                "Keep the original file and app key; repair permissions or restore "
+                "a verified regular JSON file from backup before restarting."
+            ) from None
         for context, value in candidates:
             if isinstance(value, str) and is_encrypted(value):
                 yield context, value
 
 
-def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None) -> None:
+def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None) -> bytes | None:
     """Verify the key against persistent app-key ciphertext before writes.
 
     Must run before any migration that encrypts: secret_storage.encrypt()
@@ -3353,10 +3410,10 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
 
     Startup is refused when Fernet-shaped ciphertext exists and the key is
     missing, or when none of it decrypts with the present key. Values that
-    only carry the `enc:` marker are not ciphertext under any key, and a value
-    that fails beside ciphertext the key does decrypt is corruption, not a
-    wrong key: both are left unchanged and reported by location, so one stored
-    value cannot stop the application from starting.
+    only carry the `enc:` marker are not ciphertext under any key. Mixed
+    failures do not establish which key belongs to unreadable values; retain
+    them and report their locations. Return evidence of the exact key that
+    authenticated at least one stored token, not proof it decrypts every value.
     """
     from src import secret_storage
     from src.secret_storage import (
@@ -3402,6 +3459,21 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
                 continue
             if column not in {c["name"] for c in inspector.get_columns(table)}:
                 continue
+            if (table, column) == ("sessions", "headers_quarantine"):
+                from core.session_header_migration import _check_quarantine
+
+                for sid, raw in conn.execute(text(
+                    "SELECT id, headers_quarantine FROM sessions WHERE headers_quarantine IS NOT NULL"
+                ).execution_options(yield_per=1000)):
+                    if _check_quarantine(raw, sid):
+                        verified += 1
+                continue
+            if (table, column) == ("sessions", "headers"):
+                from core.session_header_migration import iter_session_header_ciphertexts
+
+                for _, value in iter_session_header_ciphertexts(conn):
+                    verify(value, f"{table}.{column}")
+                continue
             # The second pattern covers a legacy PostgreSQL JSON/JSONB scalar,
             # whose text representation wraps the ciphertext in JSON quotes.
             rows = conn.execute(
@@ -3409,9 +3481,9 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
                     f'SELECT CAST("{column}" AS TEXT) FROM "{table}" '
                     f'WHERE CAST("{column}" AS TEXT) LIKE :plain '
                     f'OR CAST("{column}" AS TEXT) LIKE :json'
-                ),
+                ).execution_options(yield_per=1000),
                 {"plain": plain_pattern, "json": json_pattern},
-            ).fetchall()
+            )
             for (raw_value,) in rows:
                 value = raw_value
                 if isinstance(raw_value, str) and not is_encrypted(raw_value):
@@ -3441,19 +3513,23 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
             sum(not_ciphertext.values()),
             ", ".join(f"{name} ({count})" for name, count in sorted(not_ciphertext.items())),
         )
+    return secret_storage.existing_key_digest() if verified else None
 
 
-def _migrate_encrypt_session_headers(target_engine=None, *, batch_size: int = 100):
+def _migrate_encrypt_session_headers(
+    target_engine=None, *, batch_size: int = 100, verified_key_digest: bytes | None = None
+):
     """Encrypt any plaintext session headers in `sessions.headers`.
 
     Idempotent, dialect-aware (SQLite and PostgreSQL), and resumable in bounded
-    batches. Propagates `SecretStorageError` / `SecretDecryptionError` on key
-    loss or unreadable ciphertext so encrypted credentials are never silently
-    discarded.
+    batches. Refuses missing or unverified keys; preserves mixed unreadable
+    headers in an encrypted same-row quarantine instead of discarding them.
     """
     from core.session_header_migration import migrate_encrypt_session_headers
     eff_engine = target_engine if target_engine is not None else engine
-    return migrate_encrypt_session_headers(eff_engine, batch_size=batch_size)
+    return migrate_encrypt_session_headers(
+        eff_engine, batch_size=batch_size, verified_key_digest=verified_key_digest
+    )
 
 
 def _migrate_encrypt_endpoint_keys():

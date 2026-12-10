@@ -636,8 +636,8 @@ def test_legacy_double_encoded_and_unusable_plaintext_rows_do_not_abort_migratio
 
     Double-encoded rows (a JSON string holding the object, see the unwrap in
     routes/email/email_routes.py) are unwrapped and encrypted. Anything else
-    that cannot be read as an object is encrypted in place as protected
-    quarantine data and logged by id only, so startup succeeds without losing
+    that cannot be read as an object is encrypted in the same-row recovery
+    column and logged by id only, so startup succeeds without losing
     the original value.
     """
     key = Fernet.generate_key()
@@ -686,8 +686,12 @@ def test_legacy_double_encoded_and_unusable_plaintext_rows_do_not_abort_migratio
         "s-g-number": "42",
         "s-h-too-deep": json.dumps(json.dumps(json.dumps(json.dumps({"z": "w"})))),
     }
+    quarantine_bytes = {}
     for sid, original in original_by_id.items():
-        raw = _raw_headers(db_path, sid)
+        assert _raw_headers(db_path, sid) == "{}"
+        with sqlite3.connect(db_path) as conn:
+            raw = conn.execute("SELECT headers_quarantine FROM sessions WHERE id = ?", (sid,)).fetchone()[0]
+        quarantine_bytes[sid] = raw
         assert raw.startswith("enc:"), sid
         recovered = secret_storage.decrypt_json_strict(raw, context=f"test[{sid}]")
         assert recovered == {
@@ -705,7 +709,10 @@ def test_legacy_double_encoded_and_unusable_plaintext_rows_do_not_abort_migratio
     stats2 = migrate_encrypt_session_headers(eng, batch_size=3)
     assert stats2["migrated"] == 0
     assert stats2["quarantined"] == 0
-    assert stats2["already_encrypted"] == 8
+    assert stats2["already_encrypted"] == 3
+    assert stats2["empty"] == 5
+    with sqlite3.connect(db_path) as conn:
+        assert dict(conn.execute("SELECT id, headers_quarantine FROM sessions WHERE headers_quarantine IS NOT NULL")) == quarantine_bytes
     assert verify_session_headers_readable(eng)["unreadable_ids"] == []
 
 
@@ -756,9 +763,10 @@ def test_import_core_database_survives_double_encoded_legacy_session_headers(tmp
         "rows = dict(conn.execute('SELECT id, headers FROM sessions').fetchall())\n"
         "assert rows['a'].startswith('enc:'), rows['a']\n"
         "assert rows['b'].startswith('enc:'), rows['b']\n"
-        "assert rows['c'].startswith('enc:'), rows['c']\n"
+        "assert rows['c'] == '{}'\n"
         "from src.secret_storage import decrypt_json_strict\n"
-        "q = decrypt_json_strict(rows['c'], context='startup-test')\n"
+        "raw_q = conn.execute(\"SELECT headers_quarantine FROM sessions WHERE id = 'c'\").fetchone()[0]\n"
+        "q = decrypt_json_strict(raw_q, context='startup-test')\n"
         "assert q['__odysseus_session_headers_quarantine_v1__']['original'] == '[1, 2]'\n"
         "print('ok')\n"
     )
