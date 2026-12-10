@@ -457,6 +457,18 @@ class _SafeSyncResponseStream(_SyncByteStream):
         self._core_response.close()
 
 
+def _pinned_ssl_context(mod, verify):
+    """Build the TLS context for the pinned transports.
+
+    Uses the same CA selection as a default httpx client: certifi, or the
+    operator's SSL_CERT_FILE / SSL_CERT_DIR when set. In create_ssl_context,
+    trust_env only selects those CA variables. Proxies are unaffected: the
+    pinned pool never uses one, and safe_httpx_request's client keeps
+    trust_env=False.
+    """
+    return mod.create_ssl_context(verify=verify, trust_env=True)
+
+
 class SafeSyncTransport(_BaseTransport):
     """Sync httpx transport backed by a single DNS-pinned ConnectionPool."""
 
@@ -465,7 +477,7 @@ class SafeSyncTransport(_BaseTransport):
         if mod is None:
             import httpx as mod
         self._httpx = mod
-        ssl_context = mod.create_ssl_context(verify=verify, trust_env=False)
+        ssl_context = _pinned_ssl_context(mod, verify)
         self._pool = _httpcore_mod.ConnectionPool(
             ssl_context=ssl_context,
             network_backend=SafeOutboundBackend(block_private=block_private),
@@ -591,7 +603,7 @@ class SafeAsyncTransport(_AsyncBaseTransport):
         if mod is None:
             import httpx as mod
         self._httpx = mod
-        ssl_context = mod.create_ssl_context(verify=verify, trust_env=False)
+        ssl_context = _pinned_ssl_context(mod, verify)
         self._pool = _httpcore_mod.AsyncConnectionPool(
             ssl_context=ssl_context,
             network_backend=SafeAsyncOutboundBackend(block_private=block_private),
