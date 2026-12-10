@@ -9,6 +9,7 @@ from starlette.requests import Request
 
 from core.platform_compat import _scp_exec_argv, _ssh_exec_argv
 from routes import codex_routes, cookbook_helpers, cookbook_routes
+from tests.helpers.shell_argv import bash_argv
 
 
 @pytest.mark.parametrize(
@@ -248,7 +249,10 @@ def test_validate_serve_cmd_accepts_strict_gguf_find_prelude():
         '|| { echo "ERROR: No GGUF found on this host"; exit 1; } '
         '&& llama-server --model "$MODEL_FILE" --host 0.0.0.0 --port 8080 -ngl 99 -c 8192'
     )
-    assert cookbook_helpers._validate_serve_cmd(cmd) == cmd
+    validated = cookbook_helpers._validate_serve_cmd(cmd)
+    prelude, _, guarded = cmd.rpartition('&& ')
+    assert validated.startswith(prelude + '&& ')
+    assert bash_argv(validated[len(prelude) + 3:]) == bash_argv(guarded)
 
 
 @pytest.mark.parametrize(
@@ -311,24 +315,24 @@ def test_validate_serve_cmd_rejects_gguf_prelude_and_find_exec_injections(malici
 
 def test_validate_serve_cmd_preserves_quoted_pip_specifiers_and_python_module_c_flag():
     pip_cmd = 'python -m pip install -U "transformers>=4.57.0,<6.0" huggingface_hub'
-    assert cookbook_helpers._validate_serve_cmd(pip_cmd) == pip_cmd
+    assert bash_argv(cookbook_helpers._validate_serve_cmd(pip_cmd)) == bash_argv(pip_cmd)
     llama_py = 'python3 -m llama_cpp.server --model /tmp/model.gguf -c 8192 --port 8080'
-    assert cookbook_helpers._validate_serve_cmd(llama_py) == llama_py
+    assert bash_argv(cookbook_helpers._validate_serve_cmd(llama_py)) == bash_argv(llama_py)
     bundled_py_m = 'python3 -um llama_cpp.server --model /tmp/model.gguf -c 8192 --port 8080'
-    assert cookbook_helpers._validate_serve_cmd(bundled_py_m) == bundled_py_m
+    assert bash_argv(cookbook_helpers._validate_serve_cmd(bundled_py_m)) == bash_argv(bundled_py_m)
     xopt_py = 'python3 -Xtracemalloc -Wdefault -m llama_cpp.server --model /tmp/model.gguf -c 8192'
-    assert cookbook_helpers._validate_serve_cmd(xopt_py) == xopt_py
+    assert bash_argv(cookbook_helpers._validate_serve_cmd(xopt_py)) == bash_argv(xopt_py)
     script_py = 'CUDA_VISIBLE_DEVICES=0 python3 -u scripts/diffusion_server.py -c config.yaml'
-    assert cookbook_helpers._validate_serve_cmd(script_py) == script_py
+    assert bash_argv(cookbook_helpers._validate_serve_cmd(script_py)) == bash_argv(script_py)
     node_srv = 'node --max-old-space-size=4096 server.js -p 8080 -e prod'
-    assert cookbook_helpers._validate_serve_cmd(node_srv) == node_srv
+    assert bash_argv(cookbook_helpers._validate_serve_cmd(node_srv)) == bash_argv(node_srv)
     npx_srv = 'npx -y some-model-server --port 8080'
-    assert cookbook_helpers._validate_serve_cmd(npx_srv) == npx_srv
+    assert bash_argv(cookbook_helpers._validate_serve_cmd(npx_srv)) == bash_argv(npx_srv)
     quoted_space_find = (
         "llama-server --model /tmp/a.gguf "
         "--mmproj \"$(find '/Users/My User/.cache/models' -iname 'mmproj*.gguf' 2>/dev/null | sort | head -1)\""
     )
-    assert cookbook_helpers._validate_serve_cmd(quoted_space_find) == quoted_space_find
+    assert bash_argv(cookbook_helpers._validate_serve_cmd(quoted_space_find)) == bash_argv(quoted_space_find)
 
 
 @pytest.mark.parametrize(
@@ -386,13 +390,13 @@ def test_validate_serve_cmd_keeps_quoted_braces_and_dollar_after_the_script():
         "vllm serve org/model --port 8000 "
         "--speculative-config '{\"method\":\"ngram\",\"num_speculative_tokens\":3}'"
     )
-    assert cookbook_helpers._validate_serve_cmd(spec) == spec
+    assert bash_argv(cookbook_helpers._validate_serve_cmd(spec)) == bash_argv(spec)
     script_env = 'python3 -u scripts/diffusion_server.py --model "$HOME/models/x" --port 8080'
-    assert cookbook_helpers._validate_serve_cmd(script_env) == script_env
+    assert bash_argv(cookbook_helpers._validate_serve_cmd(script_env)) == bash_argv(script_env)
     module_env = 'python3 -m llama_cpp.server --model "$MODEL_FILE" --port 8080'
-    assert cookbook_helpers._validate_serve_cmd(module_env) == module_env
+    assert bash_argv(cookbook_helpers._validate_serve_cmd(module_env)) == bash_argv(module_env)
     node_env = 'node server.js --model "$HOME/models/x"'
-    assert cookbook_helpers._validate_serve_cmd(node_env) == node_env
+    assert bash_argv(cookbook_helpers._validate_serve_cmd(node_env)) == bash_argv(node_env)
 
 
 @pytest.mark.parametrize(
@@ -412,3 +416,181 @@ def test_validate_serve_cmd_rejects_loader_env_and_node_inspector(malicious_cmd)
 
     with pytest.raises(HTTPException):
         cookbook_helpers._validate_serve_cmd(malicious_cmd)
+
+
+# The validator parses with POSIX rules, but the runner hands the command to
+# bash. Each payload below passed validation while bash read its quoting
+# differently and ran `touch` as a separate command.
+_BASH_REPARSE_PAYLOADS = [
+    pytest.param("\\' ; touch {marker} ; '\\'", id="unquoted-backslash"),
+    pytest.param("$'a\\' b' ; touch {marker} ; '\\'", id="ansi-c-quoting"),
+    pytest.param('"${{ touch {marker}; }}"', id="bash53-funsub"),
+    pytest.param('"${{| touch {marker}; }}"', id="bash53-valsub"),
+]
+
+
+@pytest.mark.parametrize("payload", _BASH_REPARSE_PAYLOADS)
+@pytest.mark.parametrize("prefix", ["vllm serve /models/m --port 8000", "node server.js --port 8080"])
+def test_validated_serve_cmd_runs_as_checked_argv_under_bash(tmp_path, prefix, payload):
+    marker = tmp_path / "injected"
+    validated = cookbook_helpers._validate_serve_cmd(f"{prefix} {payload.format(marker=marker)}")
+
+    observed = bash_argv(validated)
+
+    assert not marker.exists(), observed
+    assert observed.startswith(f"<{prefix.split()[0]}>"), observed
+    assert observed.count("\n") == 1, observed
+
+
+def _serve_admin_request() -> Request:
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/model/serve",
+            "headers": [],
+            "state": {},
+            "app": SimpleNamespace(state=SimpleNamespace(auth_manager=SimpleNamespace(
+                is_configured=True, is_admin=lambda user: user == "admin"))),
+        }
+    )
+    request.state.current_user = "admin"
+    return request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", _BASH_REPARSE_PAYLOADS)
+@pytest.mark.parametrize(
+    ("prefix", "eval_path"),
+    [("vllm serve /models/m --port 8000", True), ("node server.js --port 8080", False)],
+)
+async def test_model_serve_runner_executes_only_the_validated_argv(
+    monkeypatch, tmp_path, prefix, eval_path, payload
+):
+    from routes.cookbook_helpers import ServeRequest
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    runners = []
+
+    async def binary_available(*args, **kwargs):
+        return True
+
+    async def launch(session_id, script_path, **kwargs):
+        runners.append(script_path.read_text(encoding="utf-8"))
+        return 1, b"", b"launch intercepted"
+
+    monkeypatch.setattr(cookbook_routes, "_binary_available", binary_available)
+    monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
+    monkeypatch.setattr(cookbook_routes, "run_local_tmux_launch_async", launch)
+    endpoint = next(
+        route.endpoint
+        for route in cookbook_routes.setup_cookbook_routes().routes
+        if route.path == "/api/model/serve" and "POST" in route.methods
+    )
+    marker = tmp_path / "injected"
+
+    await endpoint(
+        _serve_admin_request(),
+        ServeRequest(repo_id="example/model", cmd=f"{prefix} {payload.format(marker=marker)}"),
+    )
+
+    assert len(runners) == 1
+    binary = prefix.split()[0]
+    if eval_path:
+        # The vLLM runner stores the command and later runs `eval "$ODYSSEUS_SERVE_CMD"`.
+        line = next(l for l in runners[0].splitlines() if l.startswith("ODYSSEUS_SERVE_CMD='"))
+        executed = f'{line}; eval "$ODYSSEUS_SERVE_CMD"'
+    else:
+        line = next(l for l in runners[0].splitlines() if l.startswith(f"{binary} "))
+        executed = line
+    observed = bash_argv(executed)
+
+    assert not marker.exists(), observed
+    assert observed.startswith(f"<{binary}>"), observed
+    assert observed.count("\n") == 1, observed
+
+
+# The remote Windows runner is a .ps1 script. PowerShell does not treat `\`
+# as an escape inside double quotes, so this POSIX-quoted argument used to end
+# early there and run `New-Item` as a separate statement.
+_POWERSHELL_REPARSE_CMD = (
+    'llama-server --model "a\\" ; New-Item -ItemType File {marker} | Out-Null ; "\\"'
+)
+
+
+def test_powershell_statement_passes_validated_words_as_literals():
+    statement = cookbook_helpers._powershell_serve_statement(
+        cookbook_helpers._validate_serve_cmd(_POWERSHELL_REPARSE_CMD.format(marker="/tmp/m"))
+    )
+    assert statement == (
+        "& 'llama-server' '--model' 'a\" ; New-Item -ItemType File /tmp/m | Out-Null ; \"'"
+    )
+    # PowerShell also closes single-quoted strings on typographic quotes.
+    smart = cookbook_helpers._powershell_serve_statement("llama-server --alias \"x’y\"")
+    assert smart == "& 'llama-server' '--alias' 'x’’y'"
+    env = cookbook_helpers._powershell_serve_statement(
+        'OLLAMA_HOST=127.0.0.1:11434 ollama serve --model "$HOME/m"'
+    )
+    assert env == "$env:OLLAMA_HOST = '127.0.0.1:11434'; & 'ollama' 'serve' '--model' ('' + $HOME + '/m')"
+
+
+def test_powershell_statement_refuses_bash_only_path_subshells():
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException):
+        cookbook_helpers._powershell_serve_statement(
+            "llama-server --model \"$(printf %s '/models/m.gguf')\""
+        )
+
+
+@pytest.mark.asyncio
+async def test_remote_windows_runner_executes_only_the_validated_argv(monkeypatch, tmp_path):
+    from routes.cookbook_helpers import ServeRequest
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    copied = []
+
+    async def scp(local_file, remote, remote_dest, ssh_port, **kwargs):
+        copied.append(local_file.read_text(encoding="utf-8"))
+        return 1, b"", b"copy intercepted"
+
+    monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
+    monkeypatch.setattr(cookbook_routes, "run_scp_async", scp)
+    endpoint = next(
+        route.endpoint
+        for route in cookbook_routes.setup_cookbook_routes().routes
+        if route.path == "/api/model/serve" and "POST" in route.methods
+    )
+    marker = "/tmp/odysseus-powershell-injected"
+    cmd = _POWERSHELL_REPARSE_CMD.format(marker=marker)
+
+    await endpoint(
+        _serve_admin_request(),
+        ServeRequest(repo_id="example/model", cmd=cmd, remote_host="winbox", platform="windows"),
+    )
+
+    assert len(copied) == 1
+    lines = copied[0].splitlines()
+    assert cmd not in lines
+    call = [line for line in lines if line.startswith("& 'llama-server'")]
+    assert call == [
+        f"& 'llama-server' '--model' 'a\" ; New-Item -ItemType File {marker} | Out-Null ; \"'"
+    ]
+
+    import shutil
+    import subprocess
+
+    pwsh = shutil.which("pwsh")
+    if pwsh is None:
+        return
+    script = tmp_path / "call.ps1"
+    script.write_text(
+        "function llama-server { Write-Output ('<' + ($args -join '><') + '>') }\n"
+        + call[0] + f"\nif (Test-Path '{marker}') {{ 'INJECTED' }}\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run([pwsh, "-NoProfile", "-File", str(script)], capture_output=True, text=True, timeout=60)
+    assert "INJECTED" not in proc.stdout
+    assert proc.stdout.startswith("<--model><a\" ; New-Item"), proc.stdout + proc.stderr

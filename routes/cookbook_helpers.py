@@ -7,6 +7,7 @@ import ntpath
 import os
 import posixpath
 import re
+import secrets
 import shlex
 from pathlib import Path
 
@@ -1073,6 +1074,262 @@ def _validate_single_serve_invocation(cmd: str) -> None:
     _check_serve_binary(cmd)
 
 
+_SERVE_VAR_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SERVE_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _serve_var_ref(text: str, i: int) -> tuple[str, str, int] | None:
+    """Match `$NAME` or `${NAME}` at `text[i]`: (name, source text, end index)."""
+    if text.startswith("${", i):
+        m = _SERVE_VAR_NAME_RE.match(text, i + 2)
+        if m and text.startswith("}", m.end()):
+            return m.group(0), text[i:m.end() + 1], m.end() + 1
+        return None
+    m = _SERVE_VAR_NAME_RE.match(text, i + 1)
+    if m:
+        return m.group(0), text[i:m.end()], m.end()
+    return None
+
+
+def _lex_serve_words(text: str) -> list[list[tuple[str, str, str]]]:
+    """Split one validated invocation into POSIX words of (kind, value, source) parts.
+
+    Quoting follows shlex in POSIX mode, so the words' source text equals the
+    argv the validator checked. Kinds: "lit" literal text, "var" a `$NAME` or
+    `${NAME}` written unquoted or in double quotes, and "home" an unquoted `~`
+    that starts a word and precedes `/` or the word's end.
+    """
+    words: list[list[tuple[str, str, str]]] = []
+    parts: list[tuple[str, str, str]] = []
+    lit: list[str] = []
+    in_word = False
+    word_start = 0
+    state = ""
+    i, n = 0, len(text)
+
+    def flush() -> None:
+        if lit:
+            value = "".join(lit)
+            parts.append(("lit", value, value))
+            lit.clear()
+
+    while i < n:
+        ch = text[i]
+        if state == "'":
+            if ch == "'":
+                state = ""
+            else:
+                lit.append(ch)
+            i += 1
+            continue
+        if state == '"':
+            if ch == "\\":
+                if i + 1 >= n:
+                    raise ValueError("No closing quotation")
+                nxt = text[i + 1]
+                if nxt not in '"\\':
+                    lit.append(ch)
+                lit.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                state = ""
+                i += 1
+                continue
+            ref = _serve_var_ref(text, i) if ch == "$" else None
+            if ref:
+                flush()
+                parts.append(("var", ref[0], ref[1]))
+                i = ref[2]
+                continue
+            lit.append(ch)
+            i += 1
+            continue
+        if ch in " \t\r\n":
+            if in_word:
+                flush()
+                words.append(parts)
+                parts = []
+                in_word = False
+            i += 1
+            continue
+        if not in_word:
+            in_word = True
+            word_start = i
+        if ch == "\\":
+            if i + 1 >= n:
+                raise ValueError("No escaped character")
+            lit.append(text[i + 1])
+            i += 2
+            continue
+        if ch in "'\"":
+            state = ch
+            i += 1
+            continue
+        if ch == "~" and i == word_start and (i + 1 >= n or text[i + 1] in "/ \t\r\n"):
+            parts.append(("home", "~", "~"))
+            i += 1
+            continue
+        ref = _serve_var_ref(text, i) if ch == "$" else None
+        if ref:
+            flush()
+            parts.append(("var", ref[0], ref[1]))
+            i = ref[2]
+            continue
+        lit.append(ch)
+        i += 1
+    if state:
+        raise ValueError("No closing quotation")
+    if in_word:
+        flush()
+        words.append(parts)
+    return words
+
+
+def _checked_serve_words(cmd: str):
+    """Lex one invocation and prove its words match the argv shlex produces.
+
+    Allowlisted path subshells are held out as opaque literal sentinels first.
+    Returns the words, the held subshells and the sentinel pattern. Any mismatch
+    between this lexer and shlex is refused rather than rendered.
+    """
+    subshells: list[str] = []
+    sentinel = f"odysseus{secrets.token_hex(8)}subshell"
+    sentinel_re = re.compile(rf"{sentinel}(\d+)x")
+
+    def _hold_subshell(match: re.Match[str]) -> str:
+        subshell = match.group(0)
+        if not _is_safe_serve_subshell(subshell):
+            raise HTTPException(400, "Invalid characters in cmd")
+        subshells.append(subshell)
+        return f"{sentinel}{len(subshells) - 1}x"
+
+    held = re.sub(r"\$\([^()]*\)", _hold_subshell, cmd)
+    try:
+        words = _lex_serve_words(held)
+        checked = shlex.split(held)
+    except ValueError:
+        raise HTTPException(400, "Invalid cmd — could not parse")
+    if ["".join(source for _, _, source in word) for word in words] != checked:
+        raise HTTPException(400, "Invalid cmd — could not parse")
+    return words, subshells, sentinel_re
+
+
+def _split_serve_assignments(words):
+    """Yield (name, value parts) for leading `NAME=` words, then (None, parts)."""
+    assignments = True
+    for word in words:
+        first_kind, first_value, _ = word[0] if word else ("lit", "", "")
+        m = _SERVE_ENV_ASSIGN_RE.match(first_value) if first_kind == "lit" else None
+        if assignments and m:
+            name = m.group(0)[:-1]
+            rest = first_value[len(name) + 1:]
+            value_parts = ([("lit", rest, rest)] if rest else []) + list(word[1:])
+            # bash expands a leading unquoted `~` in an assignment value too.
+            if rest == "~" or rest.startswith("~/"):
+                tail = rest[1:]
+                value_parts = [("home", "~", "~")] + ([("lit", tail, tail)] if tail else []) + list(word[1:])
+            yield name, value_parts
+            continue
+        assignments = False
+        yield None, list(word)
+
+
+_PS_SINGLE_QUOTE_CHARS = "'‘’‚‛"
+
+
+def _powershell_serve_statement(cmd: str) -> str:
+    """Render a validated POSIX serve command as one literal PowerShell call.
+
+    The remote Windows runner is a .ps1 script, and PowerShell reads POSIX
+    quoting differently (a backslash does not escape `"`), so the validated
+    text is never embedded as is. Leading `NAME=value` words become
+    `$env:NAME` assignments and the invocation becomes `& 'binary' 'arg' ...`
+    with single-quoted literals. `$HOME`/`~` map to PowerShell's `$HOME`, other
+    references to `$env:NAME`. The bash-only path subshells are refused.
+    """
+    words, subshells, _ = _checked_serve_words(cmd)
+    if subshells:
+        raise HTTPException(400, "Shell substitutions in cmd are not supported on Windows hosts")
+
+    def _literal(value: str) -> str:
+        return "'" + "".join(ch * 2 if ch in _PS_SINGLE_QUOTE_CHARS else ch for ch in value) + "'"
+
+    def _expr(parts) -> str:
+        pieces = []
+        for kind, value, _ in parts:
+            if kind == "home" or (kind == "var" and value == "HOME"):
+                pieces.append("$HOME")
+            elif kind == "var":
+                pieces.append(f"$env:{value}")
+            else:
+                pieces.append(_literal(value))
+        if not pieces:
+            return "''"
+        if len(pieces) == 1:
+            return pieces[0]
+        return "('' + " + " + ".join(pieces) + ")"
+
+    statements: list[str] = []
+    call: list[str] = []
+    for name, parts in _split_serve_assignments(words):
+        if name is not None:
+            statements.append(f"$env:{name} = {_expr(parts)}")
+        else:
+            call.append(_expr(parts))
+    if not call:
+        raise HTTPException(400, "Invalid cmd — no command to run")
+    statements.append("& " + " ".join(call))
+    return "; ".join(statements)
+
+
+def _canonical_serve_invocation(cmd: str) -> str:
+    """Re-render a validated invocation so bash runs exactly the checked argv.
+
+    The runner hands the command to bash (`eval` or a script line), whose
+    grammar differs from the POSIX rules the validator applies: `$'...'`
+    quoting, `${ cmd; }` substitution (bash 5.3), unquoted globs and
+    comments all re-split or rewrite text that validated as data. Every word
+    is therefore re-quoted. The only expansions kept are those the launcher
+    contract uses: `$NAME`/`${NAME}` references written unquoted or in double
+    quotes, a leading unquoted `~`, and the allowlisted `$(printf ...)` /
+    `$(find ...)` path subshells, each emitted inside double quotes so its
+    result stays one argument.
+    """
+    words, subshells, sentinel_re = _checked_serve_words(cmd)
+
+    def _render_literal(value: str) -> str:
+        out = []
+        pos = 0
+        for m in sentinel_re.finditer(value):
+            if m.start() > pos:
+                out.append(shlex.quote(value[pos:m.start()]))
+            out.append(f'"{subshells[int(m.group(1))]}"')
+            pos = m.end()
+        if pos < len(value):
+            out.append(shlex.quote(value[pos:]))
+        return "".join(out)
+
+    def _render_parts(parts: list[tuple[str, str, str]]) -> str:
+        out = []
+        for kind, value, _ in parts:
+            if kind == "home":
+                out.append('"${HOME}"')
+            elif kind == "var":
+                out.append(f'"${{{value}}}"')
+            else:
+                out.append(_render_literal(value))
+        return "".join(out) or "''"
+
+    rendered: list[str] = []
+    for name, parts in _split_serve_assignments(words):
+        if name is not None:
+            rendered.append(f"{name}=" + (_render_parts(parts) if parts else "''"))
+        else:
+            rendered.append(_render_parts(parts))
+    return " ".join(rendered)
+
+
 def _validate_serve_cmd(v: str | None) -> str | None:
     """Reject serve commands that aren't in the allowlist or contain shell metachars.
 
@@ -1108,11 +1365,12 @@ def _validate_serve_cmd(v: str | None) -> str | None:
             raise HTTPException(400, "Invalid serve command after GGUF prelude")
         for part in parts:
             _validate_single_serve_invocation(part)
-        return v
+        return v[:m.end()] + " || ".join(_canonical_serve_invocation(part) for part in parts)
 
-    # Otherwise: a single invocation — no shell metacharacters allowed.
+    # Otherwise: a single invocation — no shell metacharacters allowed. The
+    # returned text is the canonical rendering the runner executes.
     _validate_single_serve_invocation(v)
-    return v
+    return _canonical_serve_invocation(v)
 
 
 def _append_serve_preflight_exit_lines(runner_lines: list[str], *, keep_shell_open: bool) -> None:
