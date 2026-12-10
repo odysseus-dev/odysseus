@@ -1138,7 +1138,17 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 if upload_handler is not None:
                     purge_fn = getattr(upload_handler, "purge_owner_entries", None)
                     if callable(purge_fn):
-                        purge_fn(target_owner)
+                        # Runs after the SQL commit, so the snapshot only sees
+                        # references that outlive this account. A failed scan
+                        # raises before any row is dropped, which keeps the
+                        # tombstone and lets a retry find the files again.
+                        from routes.upload_routes import _collect_persisted_upload_references
+                        referenced_ids, referenced_hashes = _collect_persisted_upload_references()
+                        purge_fn(
+                            target_owner,
+                            referenced_upload_ids=referenced_ids,
+                            referenced_upload_hashes=referenced_hashes,
+                        )
                     elif hasattr(upload_handler, "upload_dir"):
                         uploads_db_path = os.path.join(upload_handler.upload_dir, "uploads.json")
                         index_lock = getattr(upload_handler, "_index_lock", None) or contextlib.nullcontext()
