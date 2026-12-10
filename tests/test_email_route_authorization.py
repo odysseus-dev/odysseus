@@ -76,7 +76,7 @@ EXPECTED_EMAIL_ROUTE_DEPS = {
     ("POST", "/api/email/summarize"): email_helpers.require_email_read,
     ("POST", "/api/email/translate"): email_helpers.require_email_read,
     ("POST", "/api/email/ai-reply"): email_helpers.require_email_draft,
-    ("GET", "/api/email/style"): email_helpers.require_email_read,
+    ("GET", "/api/email/style"): email_helpers.require_email_browser_session_owner,
     ("PUT", "/api/email/style"): email_helpers.require_email_browser_session_owner,
     ("GET", "/api/email/config"): email_helpers.require_email_browser_session_owner,
     ("PUT", "/api/email/config"): email_helpers.require_email_browser_session_owner,

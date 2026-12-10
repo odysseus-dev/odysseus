@@ -2,17 +2,22 @@
 import json
 import os
 from typing import Any, Optional
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 from core.atomic_io import atomic_write_json, store_transaction
-from src.auth_helpers import get_current_user
+from src.auth_helpers import get_current_user, is_delegated_credential
+from src.owner_identity import auth_disabled, owner_key, is_request_sentinel_owner, is_default_local_owner
+from src.document_writing_style import DOCUMENT_STYLE_KEY, MAX_PERSONAL_STYLE_CHARS
 from src.constants import USER_PREFS_FILE
 
 PREFS_FILE = USER_PREFS_FILE
 _MAX_PATCH_KEYS = 32
-_FOREGROUND_POLICY_KEYS = (
+# These values must not be inherited from, or written into, the first named
+# account when auth is disabled. A private prose style is not a shared default.
+_SINGLE_USER_SCOPED_KEYS = (
     "foreground_fallback_enabled",
     "foreground_model_fallbacks",
+    "document_writing_style",
 )
 
 
@@ -64,10 +69,9 @@ def _load_for_user(user: Optional[str] = None) -> dict:
         if user is None:
             # Auth disabled — return first user's prefs for backward compat
             prefs = dict(next(iter(users.values()), {}))
-            # Foreground fallback consent is never borrowed from a named
-            # owner. Auth-disabled operation has a separate flat/root opt-in
-            # that remains inert when authentication is enabled again.
-            for key in _FOREGROUND_POLICY_KEYS:
+            # Private style and foreground consent are never borrowed from
+            # a named owner. Auth-disabled values remain in the flat root.
+            for key in _SINGLE_USER_SCOPED_KEYS:
                 prefs.pop(key, None)
                 if key in all_prefs:
                     prefs[key] = all_prefs[key]
@@ -98,7 +102,7 @@ def _update_for_user(user: Optional[str], updates: dict) -> dict:
                     else {}
                 )
                 for key, val in updates.items():
-                    if key in _FOREGROUND_POLICY_KEYS:
+                    if key in _SINGLE_USER_SCOPED_KEYS:
                         if val is None:
                             all_prefs.pop(key, None)
                         else:
@@ -111,7 +115,7 @@ def _update_for_user(user: Optional[str], updates: dict) -> dict:
                 users[first_key] = existing_named
                 _save(all_prefs)
                 res = dict(existing_named)
-                for key in _FOREGROUND_POLICY_KEYS:
+                for key in _SINGLE_USER_SCOPED_KEYS:
                     res.pop(key, None)
                     if key in all_prefs:
                         res[key] = all_prefs[key]
@@ -178,11 +182,22 @@ def _mutate_for_user(user: Optional[str], mutator) -> Any:
                     if isinstance(existing_named, dict)
                     else {}
                 )
+                # Work on the local view, not on the named user's private
+                # scoped values. Restore those values after the mutation.
+                named_scoped = {key: target.pop(key) for key in _SINGLE_USER_SCOPED_KEYS if key in target}
+                for key in _SINGLE_USER_SCOPED_KEYS:
+                    if key in all_prefs:
+                        target[key] = all_prefs[key]
                 res = mutator(target)
-                for key in _FOREGROUND_POLICY_KEYS:
+                named_target = dict(target)
+                for key in _SINGLE_USER_SCOPED_KEYS:
                     if key in target:
-                        all_prefs[key] = target.pop(key)
-                users[first_key] = target
+                        all_prefs[key] = target[key]
+                        named_target.pop(key, None)
+                    else:
+                        all_prefs.pop(key, None)
+                named_target.update(named_scoped)
+                users[first_key] = named_target
                 _save(all_prefs)
                 return res
         all_prefs = dict(all_prefs)
@@ -227,18 +242,18 @@ def _save_for_user(user: Optional[str], prefs: dict):
                     if isinstance(existing_named, dict)
                     else {}
                 )
-                named_foreground = {
+                named_scoped = {
                     key: existing_named[key]
-                    for key in _FOREGROUND_POLICY_KEYS
+                    for key in _SINGLE_USER_SCOPED_KEYS
                     if key in existing_named
                 }
                 users[first_key] = {
                     key: value
                     for key, value in prefs.items()
-                    if key not in _FOREGROUND_POLICY_KEYS
+                    if key not in _SINGLE_USER_SCOPED_KEYS
                 }
-                users[first_key].update(named_foreground)
-                for key in _FOREGROUND_POLICY_KEYS:
+                users[first_key].update(named_scoped)
+                for key in _SINGLE_USER_SCOPED_KEYS:
                     if key in prefs:
                         all_prefs[key] = prefs[key]
                 _save(all_prefs)
@@ -255,17 +270,43 @@ def _save_for_user(user: Optional[str], prefs: dict):
     _save(all_prefs)
 
 
+def _private_style_access(request, user):
+    return not is_delegated_credential(request) and (
+        auth_disabled() or bool(owner_key(user) and not is_request_sentinel_owner(user)
+                                and not is_default_local_owner(user))
+    )
+
+
+def _validate_private_style_update(request, user, updates):
+    if DOCUMENT_STYLE_KEY not in updates:
+        return
+    if not _private_style_access(request, user):
+        raise HTTPException(403, "Writing style requires an interactive session")
+    style = updates[DOCUMENT_STYLE_KEY]
+    if style is not None and (not isinstance(style, str) or len(style) > MAX_PERSONAL_STYLE_CHARS):
+        raise HTTPException(400, "style must be a string of at most 8000 characters")
+
+
 def setup_prefs_routes():
     router = APIRouter(prefix="/api/prefs", tags=["preferences"])
 
     @router.get("")
-    async def get_all_prefs(request: Request):
+    async def get_all_prefs(request: Request, response: Response):
         user = get_current_user(request)
-        return _load_for_user(user)
+        prefs = _load_for_user(user)
+        if not _private_style_access(request, user):
+            prefs.pop(DOCUMENT_STYLE_KEY, None)
+        if DOCUMENT_STYLE_KEY in prefs:
+            response.headers["Cache-Control"] = "no-store"
+        return prefs
 
     @router.get("/{key}")
-    async def get_pref(request: Request, key: str):
+    async def get_pref(request: Request, response: Response, key: str):
         user = get_current_user(request)
+        if key == DOCUMENT_STYLE_KEY:
+            if not _private_style_access(request, user):
+                raise HTTPException(403, "Writing style requires an interactive session")
+            response.headers["Cache-Control"] = "no-store"
         prefs = _load_for_user(user)
         return {"key": key, "value": prefs.get(key)}
 
@@ -273,6 +314,7 @@ def setup_prefs_routes():
     async def set_pref(request: Request, key: str, body: dict):
         user = get_current_user(request)
         val = body.get("value") if isinstance(body, dict) else None
+        _validate_private_style_update(request, user, {key: val})
         prefs = await _update_off_loop(user, {key: val})
         return {"key": key, "value": prefs.get(key)}
 
@@ -293,6 +335,7 @@ def setup_prefs_routes():
         if not all(isinstance(key, str) and key.strip() for key in values):
             raise HTTPException(400, "preference keys must be non-empty strings")
         user = get_current_user(request)
+        _validate_private_style_update(request, user, values)
         prefs = await _update_off_loop(user, values)
         return {"values": {key: prefs.get(key) for key in values}}
 

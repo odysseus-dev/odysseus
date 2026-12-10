@@ -552,8 +552,13 @@ async def test_scheduled_auto_reply_drafting_uses_untrusted_boundary(tmp_path, m
     monkeypatch.setattr(
         email_pollers,
         "_load_settings",
-        lambda: {"email_auto_reply": True, "_email_auto_reply_draft_only": True},
+        lambda: {"email_auto_reply": True, "_email_auto_reply_draft_only": True,
+                 "email_writing_style": "ADMIN_PRIVATE_STYLE",
+                 "email_writing_styles_by_account": {"acct-alice": "ALICE_STYLE", "acct-bob": "BOB_STYLE"}},
     )
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(email_helpers, "_assert_owns_account",
+                        lambda account, owner: None if (account, owner) == ("acct-alice", "alice") else pytest.fail("unexpected account lookup"))
     monkeypatch.setattr(email_pollers, "_owner_for_email_account", lambda _aid: "alice")
     monkeypatch.setattr(email_pollers, "_imap_connect", lambda account_id=None, owner="": FakeImap())
     monkeypatch.setattr(email_pollers, "_get_email_config", lambda account_id=None, owner="": {"from_address": "alice@example.com"})
@@ -571,8 +576,12 @@ async def test_scheduled_auto_reply_drafting_uses_untrusted_boundary(tmp_path, m
     _assert_untrusted_boundary(
         captured[0],
         untrusted_markers=["SCHED_REPLY_INJECTION", "dana@external.example"],
-        expected_in_untrusted=["SCHED_REPLY_INJECTION", "dana@external.example"],
+        expected_in_untrusted=["SCHED_REPLY_INJECTION", "dana@external.example", "ALICE_STYLE"],
+        expected_in_trusted_user=[],
     )
+    assert "ALICE_STYLE" not in _system_text(captured[0])
+    assert "ADMIN_PRIVATE_STYLE" not in str(captured[0])
+    assert "BOB_STYLE" not in str(captured[0])
 
 
 @pytest.mark.asyncio

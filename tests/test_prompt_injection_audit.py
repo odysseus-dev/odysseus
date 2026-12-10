@@ -56,7 +56,8 @@ def _bust_prompt_cache():
 # ── 1. Email writing style ───────────────────────────────────────────────────
 
 def _patch_email_style(monkeypatch, style_text: str):
-    """Patch load_settings so email_writing_style returns style_text."""
+    """Exercise the explicit local-operator path for the legacy global style."""
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     fake_settings = types.ModuleType("src.settings")
     existing = sys.modules.get("src.settings")
 

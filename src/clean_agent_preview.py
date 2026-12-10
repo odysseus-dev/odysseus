@@ -5848,7 +5848,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         from src.settings import load_settings
         account = str(getattr(active_document, 'source_email_account_id', '') or
                       (active_email or {}).get('account_id') or (active_email or {}).get('account') or '')
-        style_context = email_style_context(load_settings(), account=account)
+        style_context = None if delegated_credential else email_style_context(load_settings(), account=account, owner=owner)
         if style_context:
             history.insert(max(1, len(history) - 1), style_context)
     if email_context:

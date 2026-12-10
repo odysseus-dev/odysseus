@@ -538,7 +538,14 @@ async function testMemberLoadFailureAndFallbackCompatibility(instance, cookies) 
 }
 
 async function testMemberScope(instance, cookies) {
-  const member = await pageAs(instance, cookies.memberCookie);
+  const member = await pageAs(instance, cookies.memberCookie, undefined, 'dark', {
+    beforeGoto: page => page.addInitScript(() => {
+      localStorage.setItem('odysseus-email-writing-style', 'PREVIOUS-OWNER-PRIVATE');
+      localStorage.setItem('odysseus-email-writing-style:old-account', 'PREVIOUS-MAILBOX-PRIVATE');
+    }),
+  });
+  await member.page.waitForFunction(() => !Object.keys(localStorage).some(key => key === 'odysseus-email-writing-style' || key.startsWith('odysseus-email-writing-style:')));
+  check('legacy origin-wide email style cache is removed', true);
   await openSettings(member.page, 'ai');
   await waitForAiDefaults(member.page);
 
@@ -547,15 +554,25 @@ async function testMemberScope(instance, cookies) {
   const options = await member.page.$$eval('#set-defaultEpSelect option', nodes => nodes.map(node => node.value));
   check('member chooses from the owner-scoped catalog with an unset option', options[0] === '' && options.includes('ep-alpha') && options.includes('ep-beta'), options.join(','));
 
-  for (const id of ['vision', 'writing-style']) {
+  for (const id of ['vision']) {
     const state = await cardState(member.page, id);
     check(`member sees the server-wide ${id} card locked`, state.badge === 'Set by admin' && state.locked && state.note && state.firstSelectInert !== false, JSON.stringify(state));
   }
   const visionToggleInert = await member.page.$eval('#set-visionEnabledToggle', node => Boolean(node.closest('[inert]')));
   check('locked card heading switch is not operable', visionToggleInert);
-  await member.page.waitForFunction(() => document.querySelectorAll('.settings-scope-locked').length >= 2, null, { timeout: 8000 });
+  await member.page.waitForFunction(() => document.querySelectorAll('.settings-scope-locked').length >= 1, null, { timeout: 8000 });
   const aiLocks = await lockedControlsOutsideInert(member.page);
-  check('every control in locked AI cards is inert after load', aiLocks.lockedCards >= 2 && aiLocks.leaks.length === 0, JSON.stringify(aiLocks));
+  check('every control in locked AI cards is inert after load', aiLocks.lockedCards >= 1 && aiLocks.leaks.length === 0, JSON.stringify(aiLocks));
+  await member.page.waitForFunction(() => !document.querySelector('#set-document-style-save').disabled, null, { timeout: 8000 });
+  const writingCard = await cardState(member.page, 'writing-style');
+  check('member writing style is personal and editable', writingCard.badge === 'Just you' && !writingCard.locked, JSON.stringify(writingCard));
+  check('member cannot access admin style extraction', await member.page.locator('#set-document-style-extract').isHidden());
+  const adminStyleBefore = (await api(instance, cookies.adminCookie, '/api/auth/settings/document-style')).body.style;
+  await member.page.fill('#set-document-style', 'Prefer short factual paragraphs.');
+  await member.page.click('#set-document-style-save');
+  await member.page.waitForFunction(() => document.querySelector('#set-document-style-msg').textContent.includes('Saved'), null, { timeout: 8000 });
+  check('member writing style persists privately', (await api(instance, cookies.memberCookie, '/api/auth/settings/document-style')).body.style === 'Prefer short factual paragraphs.');
+  check('member style save leaves admin style unchanged', (await api(instance, cookies.adminCookie, '/api/auth/settings/document-style')).body.style === adminStyleBefore);
   for (const tab of ['search', 'reminders']) {
     await member.page.click(`[data-settings-tab="${tab}"]`);
     await member.page.waitForSelector(`[data-settings-panel="${tab}"]:not(.hidden)`);
@@ -605,6 +622,34 @@ async function testMemberScope(instance, cookies) {
   await member.page.waitForFunction(() => document.querySelector('#set-defaultEpSelect').value === 'ep-beta', null, { timeout: 8000 }).catch(() => {});
   const reopened = await member.page.$eval('#set-defaultEpSelect', node => node.value);
   check('reopened Settings shows the persisted personal default', reopened === 'ep-beta', reopened);
+  await member.page.waitForFunction(() => document.querySelector('#set-document-style').value === 'Prefer short factual paragraphs.');
+  // Exercise the real document toolbar and its authenticated style request.
+  // Intercept only the final composer dispatch, not settings, documents or UI.
+  await member.page.evaluate(async () => (await import('/static/js/settings.js')).close());
+  const doc = await member.context.request.post(`${instance.baseUrl}/api/document`, {
+    data: { title: 'Private style fixture', content: 'Example paragraph.', language: 'markdown' },
+  });
+  if (!doc.ok()) throw new Error(`Could not create fixture document: ${doc.status()}`);
+  const createdDoc = await doc.json();
+  await member.page.evaluate(id => window.documentModule.loadDocument(id), createdDoc.id);
+  await member.page.waitForFunction(id => window.documentModule.getCurrentDocId() === id, createdDoc.id);
+  await member.page.evaluate(() => {
+    document.addEventListener('click', event => {
+      if (!event.target.closest('.send-btn')) return;
+      window.__stylePromptFixture = document.getElementById('message').value;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+  });
+  await member.page.locator('#doc-ai-writing-btn').click();
+  await screenshot(member.page, 'member-document-writing-menu');
+  await member.page.locator('[data-ai-writing-action="style"]').click();
+  await member.page.waitForFunction(() => typeof window.__stylePromptFixture === 'string');
+  const dispatchedStyle = await member.page.evaluate(() => window.__stylePromptFixture);
+  check('member document Style action dispatches personal suggestions', dispatchedStyle.includes('Prefer short factual paragraphs.') && dispatchedStyle.includes('create inline suggestions only') && (!adminStyleBefore || !dispatchedStyle.includes(adminStyleBefore)));
+  await member.page.evaluate(() => window.documentModule.closePanel());
+  await openSettings(member.page, 'ai');
+  await waitForAiDefaults(member.page);
 
   // Clearing removes the personal choice; any fallback is the server's call.
   await member.page.selectOption('#set-defaultEpSelect', '');

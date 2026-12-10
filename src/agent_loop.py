@@ -14488,6 +14488,7 @@ def _build_system_prompt(
     endpoint_url: Optional[str] = None,
     client_runtime_context: Optional[Dict[str, Any]] = None,
     preserve_conversation: bool = False,
+    delegated_credential: bool = False,
 ) -> List[Dict]:
     """Build agent system prompt, inject MCP/document context, merge consecutive system msgs."""
     global _cached_base_prompt, _cached_base_prompt_key
@@ -14659,8 +14660,9 @@ def _build_system_prompt(
         _doc_raw = active_document.current_content or ""
         _document_writing_style = ""
         try:
-            from src.settings import load_settings as _load_settings
-            _document_writing_style = (_load_settings().get("document_writing_style", "") or "").strip()
+            from src.document_writing_style import document_style_for_owner
+            if not delegated_credential:
+                _document_writing_style = document_style_for_owner(owner)[:8000]
         except Exception:
             _document_writing_style = ""
         _doc_title_l = (active_document.title or "").strip().lower()
@@ -14887,30 +14889,28 @@ def _build_system_prompt(
                 _c = " ".join(b.get("text", "") for b in _c if isinstance(b, dict))
             _last_user_text = str(_c).lower()
             break
-    if any(term in _last_user_text for term in ("writing style", "reply style")):
+    if _active_doc_is_email_doc or active_email:
         _inject_style = True
-    elif active_document and active_document.language == "email":
+    elif not active_document and any(term in _last_user_text for term in ("writing style", "reply style")):
         _inject_style = True
     elif relevant_tools and (_EMAIL_TOOL_HINTS & set(relevant_tools)):
         # Avoid adding email style for unrelated UI-only requests unless the
         # user's words are email-ish.
         _inject_style = any(tok in _last_user_text for tok in ("email", "mail", "reply", "send", "inbox"))
-    if _inject_style and not suppress_local_context:
+    if _inject_style and not suppress_local_context and not delegated_credential:
         try:
             from src.settings import load_settings as _load_settings
+            from src.document_writing_style import (
+                document_style_for_owner, email_style_for_owner,
+            )
             _settings = _load_settings()
             _style_account_id = ""
             if active_document is not None:
                 _style_account_id = str(getattr(active_document, "source_email_account_id", "") or "").strip()
             if not _style_account_id and active_email:
                 _style_account_id = str(active_email.get("account") or active_email.get("account_id") or "").strip()
-            _by_account = _settings.get("email_writing_styles_by_account") or {}
-            _style = ""
-            if _style_account_id and isinstance(_by_account, dict):
-                _style = str(_by_account.get(_style_account_id) or "").strip()
-            if not _style:
-                _style = (_settings.get("email_writing_style", "") or "").strip()
-            _general_style = (_settings.get("document_writing_style", "") or "").strip()
+            _style = email_style_for_owner(_settings, _style_account_id, owner)[:8000]
+            _general_style = document_style_for_owner(owner, settings=_settings)[:8000]
             if _style or _general_style:
                 # Hardcoded identity/style rules stay in the trusted system prompt.
                 agent_prompt += (
@@ -24708,6 +24708,7 @@ async def stream_agent_loop(
                 mcp_disabled_map=_mcp_disabled_map,
                 compact=prompt_compact,
                 owner=owner,
+                delegated_credential=delegated_credential,
                 suppress_local_context=guide_only,
                 suppress_skills=(
                     _session_skills_disabled
