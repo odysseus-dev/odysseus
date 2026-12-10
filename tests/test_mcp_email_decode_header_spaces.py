@@ -147,6 +147,21 @@ async def test_mcp_email_requires_owner_when_any_account_owner_exists(tmp_path, 
 
 
 @pytest.mark.asyncio
+async def test_mcp_email_single_user_mode_lists_owner_scoped_accounts(tmp_path, monkeypatch):
+    db_path = tmp_path / "app.db"
+    _init_accounts_db(db_path)
+    monkeypatch.setattr(es, "APP_DB", str(db_path))
+    es._ACCOUNT_CACHE.clear()
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+
+    out = await es.call_tool("list_email_accounts", {})
+    text = out[0].text
+
+    assert "requires an authenticated owner" not in text
+    assert "Alice Mail" in text
+
+
+@pytest.mark.asyncio
 async def test_mcp_email_configured_owner_filters_accounts(tmp_path, monkeypatch):
     db_path = tmp_path / "app.db"
     _init_accounts_db(db_path)
