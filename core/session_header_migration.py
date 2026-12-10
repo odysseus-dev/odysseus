@@ -298,15 +298,17 @@ def rotate_session_headers_key(
     *,
     old_key: bytes,
     new_key: bytes,
-    batch_size: int = 100,
 ) -> dict[str, int]:
     """Re-encrypt all encrypted `sessions.headers` rows from `old_key` to `new_key` atomically.
 
     All rows are rotated inside a single transaction so a partial failure rolls
     back cleanly without leaving mixed-key ciphertext.
+
+    This rotates `sessions.headers` only. It is not a full `.app_key` rotation:
+    email passwords, signatures, endpoint keys and every other `enc:` value
+    stay under `old_key`, so swapping the key file after calling this alone
+    makes those values unreadable.
     """
-    if batch_size < 1:
-        raise ValueError("batch_size must be >= 1")
     rotated = 0
     skipped = 0
     with target_engine.begin() as conn:

@@ -409,6 +409,12 @@ def test_key_rotation_backup_and_no_silent_plaintext_rollback(tmp_path, monkeypa
     assert json.loads(_raw_headers(db_path, "s-1")) == {"Authorization": "Bearer sk-rotate-me"}
 
 
+def test_rotate_session_headers_key_rejects_unused_batch_size():
+    """batch_size was accepted and ignored; it must not look like a real knob."""
+    with pytest.raises(TypeError):
+        rotate_session_headers_key(None, old_key=b"a", new_key=b"b", batch_size=10)
+
+
 def test_concurrent_startup_key_creation_and_migration(tmp_path, monkeypatch):
     key_path = _setup_isolated_key(tmp_path, monkeypatch)
     db_path = tmp_path / "concurrent.db"
