@@ -120,13 +120,13 @@ export function createApplyImageTool({
       }
       {
         saveState();
-        const layer = createLayer(layerName, state.imgWidth, state.imgHeight);
+        const layer = createLayer(data.method === 'pil' ? layerName + ' (non-AI)' : layerName, state.imgWidth, state.imgHeight);
         layer.ctx.drawImage(img, 0, 0);
         state.layers.push(layer);
         state.activeLayerId = layer.id;
         composite();
         renderLayerPanel();
-        if (uiModule) uiModule.showToast(layerName + ' complete', 4500);
+        if (uiModule) uiModule.showToast(data.warning || layerName + ' complete', 4500);
       }
     } catch (e) {
       if (operation.signal.aborted) return;

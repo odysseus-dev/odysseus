@@ -195,3 +195,27 @@ def test_private_upscale_does_not_save_image_or_gallery_record(monkeypatch, tmp_
     assert not db.committed
     assert list(tmp_path.iterdir()) == [source_path]
     assert source_path.read_bytes() == original
+
+
+def test_rembg_uses_shared_verified_adapter_and_never_saves_rejected_result(monkeypatch, tmp_path):
+    from src.model_trust import ModelTrustError
+    source_path = tmp_path / "source.png"
+    Image.new("RGB", (3, 2), "red").save(source_path)
+    db = _Db(_source(source_path.name))
+    monkeypatch.setattr("core.database.SessionLocal", lambda: db)
+    monkeypatch.setattr("src.constants.GENERATED_IMAGES_DIR", str(tmp_path))
+    def reject(image):
+        raise ModelTrustError("checkpoint failed SHA-256 verification")
+    monkeypatch.setattr("src.gallery_model_loading.remove_background_verified", reject)
+    args = '{"image_id":"source-id","action":"rembg"}'
+    result = asyncio.run(do_edit_image(args, owner="alice"))
+    assert result["exit_code"] == 1
+    assert "SHA-256" in result["error"]
+    assert db.rolled_back and not db.committed and not db.added
+    assert list(tmp_path.iterdir()) == [source_path]
+    monkeypatch.setattr("src.gallery_model_loading.remove_background_verified", lambda image: image.convert("RGBA"))
+    result = asyncio.run(do_edit_image(args, owner="alice", incognito=True))
+    assert result["exit_code"] == 0
+    assert result["image_url"].startswith("data:image/png;base64,")
+    assert not db.committed and not db.added
+    assert list(tmp_path.iterdir()) == [source_path]

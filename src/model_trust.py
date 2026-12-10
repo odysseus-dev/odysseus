@@ -64,6 +64,7 @@ import tempfile
 import threading
 import time
 from typing import Any, Callable, Iterable, Mapping
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
@@ -105,6 +106,12 @@ CHECKPOINT_REGISTRY: dict[str, dict[str, str]] = {
         "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth",
         "env_sha256": "ODYSSEUS_CHECKPOINT_SHA256_REALESR_GENERAL_X4V3",
     },
+    "realesr-general-wdn-x4v3": {
+        "filename": "realesr-general-wdn-x4v3.pth",
+        "subdir": "realesrgan",
+        "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth",
+        "env_sha256": "ODYSSEUS_CHECKPOINT_SHA256_REALESR_GENERAL_WDN_X4V3",
+    },
     "realesrgan-x4plus": {
         "filename": "RealESRGAN_x4plus.pth",
         "subdir": "realesrgan",
@@ -117,11 +124,33 @@ CHECKPOINT_REGISTRY: dict[str, dict[str, str]] = {
         "url": "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.0/GFPGANv1.4.pth",
         "env_sha256": "ODYSSEUS_CHECKPOINT_SHA256_GFPGAN_V1_4",
     },
+    "facexlib-retinaface-resnet50": {
+        "filename": "detection_Resnet50_Final.pth",
+        "subdir": "gfpgan",
+        "url": "https://github.com/xinntao/facexlib/releases/download/v0.1.0/detection_Resnet50_Final.pth",
+        "env_sha256": "ODYSSEUS_CHECKPOINT_SHA256_FACEXLIB_RETINAFACE_RESNET50",
+    },
+    "facexlib-parsenet": {
+        "filename": "parsing_parsenet.pth",
+        "subdir": "gfpgan",
+        "url": "https://github.com/xinntao/facexlib/releases/download/v0.2.2/parsing_parsenet.pth",
+        "env_sha256": "ODYSSEUS_CHECKPOINT_SHA256_FACEXLIB_PARSENET",
+    },
+    "rembg-u2net": {
+        "filename": "u2net.onnx",
+        "subdir": "rembg",
+        "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net.onnx",
+        "env_sha256": "ODYSSEUS_CHECKPOINT_SHA256_REMBG_U2NET",
+    },
 }
 
 
 class ModelTrustError(ValueError):
     """Raised when a model reference, revision, code hook, or checkpoint violates trust policy."""
+
+
+class CheckpointUnavailableError(ModelTrustError):
+    """A trusted checkpoint cannot be obtained; no integrity rejection occurred."""
 
 
 @dataclass(frozen=True)
@@ -773,7 +802,7 @@ def resolve_verified_checkpoint(
     eff_policy = policy if policy is not None else load_model_trust_policy()
     entry = eff_policy.checkpoints.get(checkpoint_id)
     if entry is None:
-        raise ModelTrustError(
+        raise CheckpointUnavailableError(
             f"Checkpoint {checkpoint_id!r} has no operator-pinned SHA-256 digest. "
             f"Pin it in model_trust_policy.json under checkpoints.{checkpoint_id}.sha256 "
             f"or set {meta['env_sha256']} before loading."
@@ -797,7 +826,7 @@ def resolve_verified_checkpoint(
             return dest
 
         if eff_policy.offline:
-            raise ModelTrustError(
+            raise CheckpointUnavailableError(
                 f"Checkpoint {checkpoint_id!r} is not cached at {dest} and offline mode is enabled"
             )
 
@@ -806,7 +835,15 @@ def resolve_verified_checkpoint(
         dl = downloader or _default_checkpoint_download
         tmp_path = target_dir / f".{meta['filename']}.{secrets.token_hex(8)}.tmp"
         try:
-            dl(entry.url, tmp_path)
+            try:
+                dl(entry.url, tmp_path)
+            except HTTPError as exc:
+                _validate_checkpoint_url(exc.geturl())
+                if exc.code in (404, 410):
+                    raise CheckpointUnavailableError(
+                        f"Checkpoint {checkpoint_id!r} is unavailable at the pinned release URL (HTTP {exc.code})"
+                    ) from exc
+                raise
             if not tmp_path.is_file() or tmp_path.is_symlink():
                 raise ModelTrustError(f"Downloaded checkpoint missing or symlink: {tmp_path}")
             actual = sha256_file(tmp_path)

@@ -1073,16 +1073,6 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Local directory containing pinned BasicSR source distributions for "
         "offline patched wheel builds.",
     ),
-    "ODYSSEUS_RMBG_MODEL": (
-        "Speech and vision models", USER,
-        "Override the Hugging Face repository ID used for gallery background "
-        "removal.",
-    ),
-    "ODYSSEUS_RMBG_REVISION": (
-        "Speech and vision models", USER,
-        "Pinned Hugging Face commit revision for the gallery background-removal "
-        "model.",
-    ),
     "ODYSSEUS_SAM_REVISION": (
         "Speech and vision models", USER,
         "Pinned Hugging Face commit revision for the Segment Anything model "

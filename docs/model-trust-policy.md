@@ -26,12 +26,10 @@ local model repositories, model-bundled Python scripts, or `.pth` checkpoints.
 
 ## Checkpoint Provenance and Fail-Closed Policy (S1 / M-14)
 
-Upstream GitHub releases for the three registered `.pth` checkpoints
-(`xinntao/Real-ESRGAN` tags `v0.1.0` and `v0.2.5.0`, and `TencentARC/GFPGAN`
-tag `v1.3.0`) do not publish authoritative GitHub release asset SHA-256 digest
-metadata (`digest: null`). Odysseus therefore does **not** embed unverified
-built-in SHA-256 constants and does **not** support zero-config unverified
-checkpoint downloads.
+The seven registered gallery checkpoints have no verified built-in SHA-256
+pins. See [the gallery artifact register](gallery-checkpoint-provenance.md)
+for release identities, metadata and local runtime qualification. Odysseus
+does not trust first downloads or mutable release tags as integrity evidence.
 
 To enable Real-ESRGAN denoise/upscale or GFPGAN face restoration, an operator
 must verify each release artifact out-of-band and pin its 64-character SHA-256
@@ -43,6 +41,17 @@ digest via `data/model_trust_policy.json` or the matching environment variable:
   `https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth`
 - `gfpgan-v1.4` (`ODYSSEUS_CHECKPOINT_SHA256_GFPGAN_V1_4`):
   `https://github.com/TencentARC/GFPGAN/releases/download/v1.3.0/GFPGANv1.4.pth`
+- `realesr-general-wdn-x4v3` (`ODYSSEUS_CHECKPOINT_SHA256_REALESR_GENERAL_WDN_X4V3`): weak-denoise interpolation checkpoint.
+- `facexlib-retinaface-resnet50` (`ODYSSEUS_CHECKPOINT_SHA256_FACEXLIB_RETINAFACE_RESNET50`): face detection.
+- `facexlib-parsenet` (`ODYSSEUS_CHECKPOINT_SHA256_FACEXLIB_PARSENET`): face parsing.
+- `rembg-u2net` (`ODYSSEUS_CHECKPOINT_SHA256_REMBG_U2NET`): U2Net ONNX background removal.
+
+Denoise requires both general and weak-denoise checkpoints. GFPGAN requires
+all three face checkpoints. RemBG requires the U2Net pin, including for agent
+image editing. The legacy RMBG-1.4 remote-code fallback is not enabled by a
+model allowlist entry alone: its complete code/weight chain must first be
+qualified. Missing pins or offline cache misses are availability failures;
+digest mismatch, symlink rejection and invalid trust policy are not.
 
 ## Policy File Location and Schema
 
@@ -60,12 +69,6 @@ Place the policy file at `data/model_trust_policy.json` (or specify
   ],
   "models": [
     {
-      "id": "briaai/RMBG-1.4",
-      "revision": "0123456789abcdef0123456789abcdef01234567",
-      "allow_remote_code": true,
-      "allow_model_scripts": false
-    },
-    {
       "path": "/mnt/models/hidream-o1-mlx",
       "allow_remote_code": false,
       "allow_model_scripts": true,
@@ -81,6 +84,18 @@ Place the policy file at `data/model_trust_policy.json` (or specify
     },
     "gfpgan-v1.4": {
       "sha256": "<64-hex-sha256-of-verified-GFPGANv1.4.pth>"
+    },
+    "realesr-general-wdn-x4v3": {
+      "sha256": "<verified-64-hex-sha256>"
+    },
+    "facexlib-retinaface-resnet50": {
+      "sha256": "<verified-64-hex-sha256>"
+    },
+    "facexlib-parsenet": {
+      "sha256": "<verified-64-hex-sha256>"
+    },
+    "rembg-u2net": {
+      "sha256": "<verified-64-hex-sha256>"
     }
   }
 }
@@ -100,10 +115,7 @@ Place the policy file at `data/model_trust_policy.json` (or specify
 - `ODYSSEUS_ALLOW_PICKLE_WEIGHTS=1` / `--allow-pickle-weights`: Opt in to
   legacy `.ckpt`/`.bin` single-file or LoRA weights (default: `.safetensors`
   only).
-- `ODYSSEUS_CHECKPOINT_SHA256_REALESRGAN_X4PLUS`,
-  `ODYSSEUS_CHECKPOINT_SHA256_REALESR_GENERAL_X4V3`,
-  `ODYSSEUS_CHECKPOINT_SHA256_GFPGAN_V1_4`: Environment overrides for pinning
-  verified checkpoint digests.
+- The seven `ODYSSEUS_CHECKPOINT_SHA256_*` variables listed above pin verified gallery checkpoint digests.
 
 ## Standalone Remote-Host Deployments (Cookbook SCP / Heredoc)
 
