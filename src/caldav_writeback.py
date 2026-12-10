@@ -134,10 +134,31 @@ def push_event(calendars, local_cal_id: str, ev: dict, *, delete: bool = False,
         return {"ok": False, "error": "remote calendar not found"}
     remote_url = str(getattr(remote, "url", "") or "")
 
-    try:
-        existing = remote.event_by_uid(uid)
-    except Exception:
-        existing = None
+    create_only = bool(ev.get("_create_only")) and not delete
+    if create_only:
+        from caldav.lib.error import NotFoundError
+
+        # A transport/authentication failure does not prove absence. The
+        # pending local event is retried by UID, not by a fresh model call.
+        try:
+            existing = remote.event_by_uid(uid)
+        except NotFoundError:
+            existing = None
+        else:
+            if existing is None:
+                return {"ok": False, "error": "CalDAV UID lookup returned no result"}
+            href = _resource_href(existing)
+            if not href:
+                return {"ok": False, "error": "CalDAV UID reconciliation lacks resource identity"}
+            return {
+                "ok": True, "reconciled": True, "calendar_url": remote_url,
+                "remote_href": href, "remote_etag": _resource_etag(existing),
+            }
+    else:
+        try:
+            existing = remote.event_by_uid(uid)
+        except Exception:
+            existing = None
 
     if delete:
         if existing is None:
@@ -161,7 +182,9 @@ def push_event(calendars, local_cal_id: str, ev: dict, *, delete: bool = False,
             "remote_href": _resource_href(existing),
             "remote_etag": _resource_etag(existing),
         }
-    created = remote.save_event(ical)
+    created = remote.save_event(ical, no_overwrite=True) if create_only else remote.save_event(ical)
+    if create_only and not _resource_href(created):
+        return {"ok": False, "error": "CalDAV create returned no resource identity"}
     return {
         "ok": True,
         "created": True,

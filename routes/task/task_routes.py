@@ -689,7 +689,21 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         try:
             for table in tables:
                 try:
-                    if table == "email_tags" and user:
+                    if table == "email_calendar_extractions":
+                        # Settlements represent side effects, not disposable
+                        # inference cache. Clearing them would replay effects.
+                        owner_clause, owner_params = _email_cache_owner_clause(user) if user else ("1=1", ())
+                        before = conn.execute(
+                            f"SELECT COUNT(*) FROM email_calendar_extractions "
+                            f"WHERE ({owner_clause}) AND settlement_json IS NULL",
+                            owner_params,
+                        ).fetchone()[0]
+                        conn.execute(
+                            f"DELETE FROM email_calendar_extractions "
+                            f"WHERE ({owner_clause}) AND settlement_json IS NULL",
+                            owner_params,
+                        )
+                    elif table == "email_tags" and user:
                         before = conn.execute(
                             "SELECT COUNT(*) FROM email_tags WHERE owner = ? OR owner = ''",
                             (user,),
