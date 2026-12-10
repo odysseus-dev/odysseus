@@ -2189,21 +2189,46 @@ _SAFE_READ_ARGS = {
     ("list_sessions", None): {},
     ("manage_contact", "list"): {},
     ("manage_contact", "search"): {"query": str},
-    ("app_api", "call"): {"method": str, "path": str},
+    ("app_api", "call"): {"method": str, "path": str, "query": dict},
 }
 
 _SAFE_APP_API_READ_PATHS = frozenset({
-    "/api/hwfit/models?fit_only=true&limit=10&sort=fit",
+    "/api/hwfit/models",
     "/api/hwfit/system",
     "/api/gallery/library",
 })
+_HWFIT_MODELS_READ_QUERY = MappingProxyType({"fit_only": True, "limit": 10, "sort": "fit"})
+
+
+def is_safe_app_api_read(args: Mapping[str, object]) -> bool:
+    """Match only the previously declared read operations, including query."""
+    path = args.get("path")
+    if (
+        args.get("action") != "call"
+        or args.get("method") != "GET"
+        or not isinstance(path, str)
+        or path not in _SAFE_APP_API_READ_PATHS
+    ):
+        return False
+    if path != "/api/hwfit/models":
+        return set(args) == {"action", "method", "path"}
+    if set(args) != {"action", "method", "path", "query"}:
+        return False
+    query = args["query"]
+    return (
+        isinstance(query, Mapping)
+        and set(query) == set(_HWFIT_MODELS_READ_QUERY)
+        and all(type(query[key]) is type(value) and query[key] == value
+                for key, value in _HWFIT_MODELS_READ_QUERY.items())
+    )
 
 
 @dataclass(frozen=True)
 class RequiredReadOperation:
     """An exact safe read, never a tool-family or mutation authorization.
 
-    args is a copied, immutable mapping of scalar schema arguments. max_items
+    args is a copied, immutable mapping of scalar schema arguments and, only
+    for the declared HW-fit read, an immutable typed query mapping. max_items
     is an optional result-presentation bound, not an invented tool argument.
     """
 
@@ -2221,16 +2246,19 @@ class RequiredReadOperation:
         allowed = _SAFE_READ_ARGS.get((canonical_tool(self.tool), action))
         if allowed is None:
             raise ValueError("Tool/action is not a declared safe read")
+        app_api = canonical_tool(self.tool) == "app_api"
+        if app_api and isinstance(args.get("query"), Mapping):
+            args["query"] = dict(args["query"])
         for key, value in args.items():
             if key == "action":
                 continue
             if key not in allowed or type(value) is not allowed[key]:
                 raise ValueError("Unsupported read argument or type")
-        if canonical_tool(self.tool) == "app_api" and (
-            args.get("method") != "GET"
-            or args.get("path") not in _SAFE_APP_API_READ_PATHS
-        ):
-            raise ValueError("app_api required reads are limited to declared GET endpoints")
+        if app_api:
+            if not is_safe_app_api_read(args):
+                raise ValueError("app_api required reads are limited to declared GET endpoints and queries")
+            if "query" in args:
+                args["query"] = MappingProxyType(args["query"])
         if action in {"view", "read"} and any(
             not isinstance(args.get(key), str) or not args[key].strip() for key in allowed
         ):
@@ -2244,8 +2272,15 @@ class RequiredReadOperation:
             raise ValueError("max_items must be a positive integer")
         object.__setattr__(self, "args", MappingProxyType(args))
 
+    def execution_args(self) -> dict:
+        """Return a detached JSON-ready copy, without exposing sealed state."""
+        args = dict(self.args)
+        if canonical_tool(self.tool) == "app_api" and "query" in args:
+            args["query"] = dict(args["query"])
+        return args
+
     def audit(self) -> dict:
-        return {"tool": self.tool, "args": dict(self.args), "max_items": self.max_items}
+        return {"tool": self.tool, "args": self.execution_args(), "max_items": self.max_items}
 
 
 _READ_LIST_TARGETS = {
@@ -3884,7 +3919,8 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
         return RequiredReadOperation("app_api", {
             "action": "call",
             "method": "GET",
-            "path": "/api/hwfit/models?fit_only=true&limit=10&sort=fit",
+            "path": "/api/hwfit/models",
+            "query": dict(_HWFIT_MODELS_READ_QUERY),
         })
     bare_personal_inventory = re.fullmatch(
         _REQUEST_PREFIX

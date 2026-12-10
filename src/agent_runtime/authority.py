@@ -529,7 +529,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                 actions |= frozenset(action for action in ("click", "fill", "type", "press", "evaluate", "select")
                                      if re.search(r"\b" + action + r"\b", request_text, re.I))
         if operation is not None and name == canonical_tool(operation.tool):
-            inputs = frozenset({ExactOperation.normalize(name, _json(dict(operation.args))).input})
+            inputs = frozenset({ExactOperation.normalize(name, _json(operation.execution_args())).input})
         grants.append(OperationGrant(name, actions, inputs))
     authority = RequestAuthority(uuid4().hex, _owner(owner), str(session_id or ""),
                                  str(workspace or ""), tuple(grants),
