@@ -298,6 +298,7 @@ class SessionManager:
                 getattr(db_session, "owner", None),
                 message.content,
                 message.metadata,
+                db=db,
             )
             if missing_upload_id:
                 raise ValueError(
@@ -410,6 +411,7 @@ class SessionManager:
                     getattr(db_session, "owner", None),
                     message.content,
                     message.metadata,
+                    db=db,
                 )
                 if missing_upload_id:
                     raise ValueError(
