@@ -3343,30 +3343,57 @@ def _iter_file_app_key_ciphertexts(file_paths=None):
 
 
 def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None) -> None:
-    """Verify the key against every persistent app-key ciphertext before writes.
+    """Verify the key against persistent app-key ciphertext before writes.
 
     Must run before any migration that encrypts: secret_storage.encrypt()
     creates a new key when none exists, after which a missing key looks like a
     wrong key and every value encrypted during that boot is lost once the
-    original key is restored. A present key is also checked against every
-    encrypted database and file-backed value so migrations never write under an
-    unintended replacement key.
+    original key is restored. A present key must also decrypt stored
+    ciphertext, so migrations never write under an unintended replacement key.
+
+    Startup is refused when Fernet-shaped ciphertext exists and the key is
+    missing, or when none of it decrypts with the present key. Values that
+    only carry the `enc:` marker are not ciphertext under any key, and a value
+    that fails beside ciphertext the key does decrypt is corruption, not a
+    wrong key: both are left unchanged and reported by location, so one stored
+    value cannot stop the application from starting.
     """
     from src import secret_storage
-    from src.secret_storage import SecretStorageError, decrypt_strict, is_encrypted
+    from src.secret_storage import (
+        SecretDecryptionError,
+        SecretStorageError,
+        decrypt_strict,
+        is_encrypted,
+        is_fernet_shaped,
+    )
 
     eff_engine = target_engine if target_engine is not None else engine
     plain_pattern = secret_storage._PREFIX + "%"
     json_pattern = '"' + secret_storage._PREFIX + '%"'
+    verified = 0
+    undecryptable: dict[str, int] = {}
+    first_failure: SecretDecryptionError | None = None
+    not_ciphertext: dict[str, int] = {}
 
     def verify(value: str, context: str) -> None:
+        nonlocal verified, first_failure
+        if not is_fernet_shaped(value):
+            not_ciphertext[context] = not_ciphertext.get(context, 0) + 1
+            return
         if not secret_storage.key_exists():
             raise SecretStorageError(
                 f"Encrypted values exist in {context}, but the encryption key is missing at "
                 f"{secret_storage._KEY_PATH}. Refusing to generate a new mismatched key; "
                 "restore the original key file."
             )
-        decrypt_strict(value, context=context)
+        try:
+            decrypt_strict(value, context=context)
+        except SecretDecryptionError as exc:
+            undecryptable[context] = undecryptable.get(context, 0) + 1
+            if first_failure is None:
+                first_failure = exc
+            return
+        verified += 1
 
     with eff_engine.connect() as conn:
         inspector = inspect(conn)
@@ -3399,6 +3426,21 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
 
     for context, value in _iter_file_app_key_ciphertexts(file_paths):
         verify(value, context)
+
+    if first_failure is not None and not verified:
+        raise first_failure
+    if undecryptable:
+        logger.warning(
+            "Left %d encrypted value(s) that do not decrypt with the active key unchanged: %s",
+            sum(undecryptable.values()),
+            ", ".join(f"{name} ({count})" for name, count in sorted(undecryptable.items())),
+        )
+    if not_ciphertext:
+        logger.warning(
+            "Left %d stored value(s) that carry the encryption marker but are not ciphertext unchanged: %s",
+            sum(not_ciphertext.values()),
+            ", ".join(f"{name} ({count})" for name, count in sorted(not_ciphertext.items())),
+        )
 
 
 def _migrate_encrypt_session_headers(target_engine=None, *, batch_size: int = 100):

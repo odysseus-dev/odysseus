@@ -11,8 +11,9 @@ container layer, sibling-tenant read). Does **not** protect against a live
 process compromise: anyone who can read this module's memory or the key file has
 plaintext.
 
-Encrypted values carry an `enc:` prefix so migrations are idempotent: passing an
-already-encrypted value to `encrypt()` is a no-op. Strict decryption helpers
+Encrypted values carry an `enc:` prefix so migrations are idempotent: passing
+ciphertext the active key decrypts to `encrypt()` is a no-op, while other text
+that only starts with the prefix is encrypted like any input. Strict decryption helpers
 (`decrypt_strict`, `decrypt_json_strict`) fail explicitly with
 `SecretDecryptionError` on missing keys, wrong/rotated keys, or corrupted
 ciphertext rather than silently discarding credentials.
@@ -20,6 +21,8 @@ ciphertext rather than silently discarding credentials.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import contextlib
 import errno
 import json
@@ -322,12 +325,54 @@ def _get_existing_fernet() -> Fernet:
         return _fernet
 
 
+# A Fernet token is URL-safe base64 of a 0x80 version byte, an 8-byte
+# timestamp, a 16-byte IV, at least one 16-byte AES block and a 32-byte HMAC.
+_FERNET_VERSION = 0x80
+_FERNET_OVERHEAD = 1 + 8 + 16 + 32
+_FERNET_MIN_BYTES = _FERNET_OVERHEAD + 16
+
+
+def is_fernet_shaped(value: Any) -> bool:
+    """Whether an `enc:` value is structurally a Fernet token.
+
+    Text that only starts with the marker cannot be ciphertext under any key.
+    Shape says nothing about which key produced a token.
+    """
+    if not is_encrypted(value):
+        return False
+    try:
+        raw = base64.urlsafe_b64decode(value[len(_PREFIX):].encode("ascii"))
+    except (binascii.Error, TypeError, ValueError):
+        return False
+    return (
+        len(raw) >= _FERNET_MIN_BYTES
+        and (len(raw) - _FERNET_OVERHEAD) % 16 == 0
+        and raw[0] == _FERNET_VERSION
+    )
+
+
+def _is_active_ciphertext(value: str) -> bool:
+    """Whether `value` decrypts under the key already in use (never creates one)."""
+    if not is_fernet_shaped(value):
+        return False
+    try:
+        _get_existing_fernet().decrypt(value[len(_PREFIX):].encode("ascii"))
+    except (InvalidToken, SecretStorageError):
+        return False
+    return True
+
+
 def encrypt(plaintext: str) -> str:
-    """Encrypt a string. Empty input passes through. Already-encrypted
-    values pass through unchanged so re-encrypting is a no-op."""
+    """Encrypt a string. Empty input passes through.
+
+    Ciphertext the active key decrypts passes through unchanged, so
+    re-encrypting is a no-op. Any other text is encrypted, including input
+    that merely starts with the `enc:` marker: storing that verbatim would let
+    ordinary input (a typed password) masquerade as ciphertext.
+    """
     if not plaintext:
         return plaintext or ""
-    if plaintext.startswith(_PREFIX):
+    if plaintext.startswith(_PREFIX) and _is_active_ciphertext(plaintext):
         return plaintext
     token = _get_fernet().encrypt(plaintext.encode("utf-8")).decode("ascii")
     return _PREFIX + token
