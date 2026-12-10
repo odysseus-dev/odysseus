@@ -166,11 +166,16 @@ def create_default_admin():
             generated_password = True
 
         username = username or "admin"
-        hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+        raw_password = password.encode("utf-8")
+        if len(raw_password) > 72:
+            print("  [error] Admin password must be at most 72 UTF-8 bytes", file=sys.stderr)
+            return "failed"
+        hashed = bcrypt.hashpw(raw_password, bcrypt.gensalt()).decode()
         auth_data = {
             "users": {
                 username: {
                     "password_hash": hashed,
+                    "password_policy": "bcrypt-72-v1",
                     "is_admin": True,
                 }
             }
