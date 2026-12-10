@@ -618,3 +618,129 @@ def test_key_init_fallback_when_os_link_unsupported_and_corrupt_key_fails_closed
         sym_key.symlink_to(tmp_path / "nonexistent_target")
         with pytest.raises(SecretStorageError, match="symlink"):
             secret_storage.get_app_key_bytes()
+
+
+def test_legacy_double_encoded_and_unusable_plaintext_rows_do_not_abort_migration(
+    tmp_path, monkeypatch, caplog
+):
+    """A legacy plaintext row that is not a JSON object must not stop startup.
+
+    Double-encoded rows (a JSON string holding the object, see the unwrap in
+    routes/email/email_routes.py) are unwrapped and encrypted. Anything else
+    that cannot be read as an object is reset to `{}` per row and logged by id
+    only, so one bad row cannot make `import core.database` fail on every start.
+    """
+    key = Fernet.generate_key()
+    _setup_isolated_key(tmp_path, monkeypatch, key_bytes=key)
+    secret = "sk-legacy-double-encoded-555"
+    obj = {"Authorization": f"Bearer {secret}"}
+    db_path = tmp_path / "legacy-odd.db"
+    eng = _create_legacy_plaintext_db(
+        db_path,
+        [
+            ("s-a-plain", "alice", json.dumps({"k": "v"})),
+            ("s-b-double", "alice", json.dumps(json.dumps(obj))),
+            ("s-c-triple", "alice", json.dumps(json.dumps(json.dumps({"x": "y"})))),
+            ("s-d-list", "bob", json.dumps(["sk-in-list-should-not-log"])),
+            ("s-e-scalar-str", "bob", json.dumps("sk-scalar-should-not-log")),
+            ("s-f-malformed", "bob", "{sk-malformed-should-not-log"),
+            ("s-g-number", "bob", "42"),
+            ("s-h-too-deep", "bob", json.dumps(json.dumps(json.dumps(json.dumps({"z": "w"}))))),
+        ],
+    )
+
+    with caplog.at_level(logging.WARNING, logger="core.session_header_migration"):
+        stats = migrate_encrypt_session_headers(eng, batch_size=3)
+    cdb._migrate_add_session_is_incognito_column(eng)
+
+    assert stats["migrated"] == 3
+    assert stats["quarantined"] == 5
+
+    SL = sessionmaker(bind=eng, autoflush=False, autocommit=False)
+    db = SL()
+    try:
+        assert db.query(DbSession).filter_by(id="s-a-plain").one().headers == {"k": "v"}
+        assert db.query(DbSession).filter_by(id="s-b-double").one().headers == obj
+        assert db.query(DbSession).filter_by(id="s-c-triple").one().headers == {"x": "y"}
+        for sid in ("s-d-list", "s-e-scalar-str", "s-f-malformed", "s-g-number", "s-h-too-deep"):
+            assert db.query(DbSession).filter_by(id=sid).one().headers == {}, sid
+    finally:
+        db.close()
+
+    raw_b = _raw_headers(db_path, "s-b-double")
+    assert raw_b.startswith("enc:") and secret not in raw_b
+    for sid in ("s-d-list", "s-e-scalar-str", "s-f-malformed", "s-g-number", "s-h-too-deep"):
+        assert _raw_headers(db_path, sid) == "{}", sid
+        assert sid in caplog.text
+    assert "should-not-log" not in caplog.text
+    assert secret not in caplog.text
+
+    # Idempotent: a second run leaves everything as is.
+    stats2 = migrate_encrypt_session_headers(eng, batch_size=3)
+    assert stats2["migrated"] == 0
+    assert stats2["quarantined"] == 0
+    assert stats2["already_encrypted"] == 3
+    assert verify_session_headers_readable(eng)["unreadable_ids"] == []
+
+
+def test_wrong_key_still_aborts_migration_alongside_unusable_plaintext_row(tmp_path, monkeypatch):
+    """Quarantine is for unreadable plaintext only; a wrong key stays a hard stop."""
+    _setup_isolated_key(tmp_path, monkeypatch, key_bytes=Fernet.generate_key())
+    foreign_ct = secret_storage.encrypt_json({"Authorization": "Bearer sk-other-key"})
+    key_path = _setup_isolated_key(tmp_path, monkeypatch, key_bytes=Fernet.generate_key())
+    assert key_path.exists()
+    db_path = tmp_path / "wrongkey.db"
+    eng = _create_legacy_plaintext_db(
+        db_path,
+        [
+            ("s-a-enc", "alice", foreign_ct),
+            ("s-b-list", "alice", json.dumps([1, 2])),
+        ],
+    )
+    with pytest.raises(SecretDecryptionError):
+        migrate_encrypt_session_headers(eng)
+    assert _raw_headers(db_path, "s-a-enc") == foreign_ct
+
+
+def test_import_core_database_survives_double_encoded_legacy_session_headers(tmp_path):
+    """Startup path: `import core.database` runs init_db() at import time."""
+    import subprocess
+    import sys
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _create_legacy_plaintext_db(
+        data_dir / "app.db",
+        [
+            ("a", "alice", json.dumps({"k": "v"})),
+            ("b", "alice", json.dumps(json.dumps({"k": "v"}))),
+            ("c", "alice", json.dumps([1, 2])),
+        ],
+    ).dispose()
+
+    repo_root = str(Path(__file__).resolve().parent.parent)
+    env = os.environ.copy()
+    env["ODYSSEUS_DATA_DIR"] = str(data_dir)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (repo_root, env.get("PYTHONPATH", "")) if p)
+    env.pop("DATABASE_URL", None)
+    code = (
+        "import sqlite3, sys\n"
+        "import core.database\n"
+        "conn = sqlite3.connect(sys.argv[1])\n"
+        "rows = dict(conn.execute('SELECT id, headers FROM sessions').fetchall())\n"
+        "assert rows['a'].startswith('enc:'), rows['a']\n"
+        "assert rows['b'].startswith('enc:'), rows['b']\n"
+        "assert rows['c'] == '{}', rows['c']\n"
+        "print('ok')\n"
+    )
+    for _ in range(2):  # second start must succeed too
+        proc = subprocess.run(
+            [sys.executable, "-c", code, str(data_dir / "app.db")],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=repo_root,
+            timeout=120,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert proc.stdout.strip().endswith("ok")
