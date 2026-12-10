@@ -47,6 +47,7 @@ from src.turn_contract import (
     _REQUEST_PREFIX,
     calendar_retiming_request,
     FAMILY_TOOLS, broad_web_briefing_request, required_read_operation_for_request,
+    is_safe_app_api_read,
     note_read_intent,
     targets_bound_editor_request, inline_text_transformation, editor_request_instructions,
     _bound_editor_requests_web_verification, scheduled_automation_request, creation_container_tool,
@@ -3497,7 +3498,7 @@ def sealed_read_arguments(turn_contract, name, args, *, calls=0, user_text='', h
     operation = getattr(turn_contract, 'required_read_operation', None)
     if operation is None or calls or canonical(name) != canonical(operation.tool):
         return args
-    sealed = dict(operation.args)
+    sealed = operation.execution_args()
     if canonical(name) == 'manage_calendar' and sealed.get('action') == 'list_events':
         # Relative date resolution belongs to the model/system-time context.
         # Preserve only declared read filters; the sealed operation still
@@ -3958,18 +3959,11 @@ def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
     if (
         contract_required
         and bare == 'app_api'
-        and str(args.get('action') or '').casefold() == 'call'
-        and str(args.get('method') or '').upper() == 'GET'
-        and str(args.get('path') or '') in {
-            '/api/hwfit/models?fit_only=true&limit=10&sort=fit',
-            '/api/hwfit/system',
-            '/api/gallery/library',
-        }
+        and is_safe_app_api_read(args)
     ):
         # app_api is conservatively classified as an admin tool because most
-        # of its surface can mutate product state. These two contract-sealed
-        # hardware inventory reads are GET-only and cannot inherit another
-        # path or method from model output.
+        # of its surface can mutate product state. The declared inventory
+        # reads are GET-only with exact path and query arguments.
         blocked_effects.remove(ToolEffect.ADMIN_CHANGE)
         allowed_effects.add(ToolEffect.ADMIN_CHANGE)
     if contract_required and bare in {'edit_image', 'generate_image'}:
