@@ -237,6 +237,39 @@ def _authorize_mlx_model(
         raise HTTPException(403, f"Model trust policy denied load: {exc}") from exc
 
 
+def _authorize_mflux_lora(raw: str) -> str:
+    """Validate the adapter identity without relaxing the shared model policy."""
+    token = _fallback_normalize_cli_token(raw, "LoRA reference")
+    if Path(token).is_absolute():
+        ref, entry, policy = _authorize_mlx_model(token)
+        path = ref.local_path
+        if (
+            ref.kind != "local" or path is None
+            or not (policy.allowed_local_roots or entry is not None)
+            or path.suffix.lower() != ".safetensors"
+            or ":" in str(path)
+            or not path.is_file()
+        ):
+            raise _StandaloneTrustError(
+                "Local LoRA must be an existing safetensors file within an allowed model root or exact allowlist entry"
+            )
+        return str(path)
+
+    repo, separator, filename = token.partition(":")
+    if separator and not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]*\.safetensors", filename):
+        raise _StandaloneTrustError("LoRA repository file must be a safetensors basename")
+    ref, _, _ = _authorize_mlx_model(repo)
+    if ref.kind != "hf_repo":
+        raise _StandaloneTrustError("LoRA reference must be a repository ID or explicit absolute file path")
+    canonical = ref.canonical + (f":{filename}" if separator else "")
+    # mflux also accepts filesystem paths. Never let a relative local file
+    # shadow an authorized repository reference.
+    candidate = Path(canonical)
+    if candidate.exists() or candidate.is_symlink():
+        raise _StandaloneTrustError("Ambiguous LoRA repository reference shadows a local path")
+    return canonical
+
+
 def _validate_mflux_options(policy) -> tuple[str, str, list[str]]:
     mt = _import_model_trust()
     norm_token = mt.normalize_cli_token if mt is not None else _fallback_normalize_cli_token
@@ -255,11 +288,10 @@ def _validate_mflux_options(policy) -> tuple[str, str, list[str]]:
         if raw_style:
             lora_style = norm_token(raw_style, field_name="lora_style")
         for raw_lp in (getattr(_args, "lora_paths", None) or []):
-            lp_str = str(raw_lp or "").strip()
-            if not lp_str:
+            lp_str = str(raw_lp or "")
+            if not lp_str.strip():
                 continue
-            ref, _, _ = _authorize_mlx_model(lp_str)
-            lora_paths.append(ref.canonical)
+            lora_paths.append(_authorize_mflux_lora(lp_str))
     except HTTPException:
         raise
     except Exception as exc:
