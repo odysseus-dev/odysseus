@@ -1,7 +1,7 @@
 """Cross-tenant access control for legacy owner-less email accounts.
 
-Legacy ownerless email credentials must migrate deterministically to the first
-configured admin. A newly registered username that happens to equal the stored
+Ambiguous ownerless email credentials must remain unresolved.
+A newly registered username that happens to equal the stored
 mailbox address is not proof of ownership and must never claim the row.
 """
 
@@ -75,8 +75,9 @@ def test_assert_owns_account_rejects_ownerless_account_even_on_mailbox_match():
     assert exc.value.status_code == 404
 
 
-def test_assert_owns_account_noop_for_single_user_mode():
-    """owner == "" (unconfigured / single-user) accepts any account, unchanged."""
+def test_assert_owns_account_noop_for_single_user_mode(monkeypatch):
+    """Explicit auth-disabled mode preserves local operator access."""
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     from routes.email_helpers import _assert_owns_account
     Factory = _make_db()
     _make_account(Factory, "acct-legacy", owner="", imap_user="whoever@corp.com")
@@ -114,7 +115,7 @@ def test_get_email_config_rejects_ownerless_account_on_mailbox_match():
             eh._get_email_config(account_id="acct-legacy", owner="alice@corp.com")
 
 
-def test_ownerless_email_accounts_migrate_to_primary_admin_without_default_collision(tmp_path):
+def test_ambiguous_ownerless_email_accounts_remain_unresolved(tmp_path):
     import json
     from core import database as cdb
     from core.database import EmailAccount
@@ -141,15 +142,15 @@ def test_ownerless_email_accounts_migrate_to_primary_admin_without_default_colli
         encoding="utf-8",
     )
 
-    assert cdb._migrate_assign_ownerless_email_accounts(engine, auth_file=auth_file) == 2
+    assert cdb._migrate_assign_ownerless_email_accounts(engine, auth_file=auth_file) == 0
     assert cdb._migrate_assign_ownerless_email_accounts(engine, auth_file=auth_file) == 0
 
     db = Factory()
     try:
         rows = {row.id: row for row in db.query(EmailAccount).all()}
-        assert rows["legacy-default"].owner == "admin"
-        assert rows["legacy-extra"].owner == "admin"
-        assert rows["legacy-default"].is_default is False
+        assert rows["legacy-default"].owner is None
+        assert rows["legacy-extra"].owner == ""
+        assert rows["legacy-default"].is_default is True
         assert rows["admin-owned"].is_default is True
         assert rows["bob-owned"].owner == "bob"
     finally:
