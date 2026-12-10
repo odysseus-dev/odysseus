@@ -538,6 +538,21 @@ class EmailAccountOwnerLock(Base):
     owner_key = Column(String, primary_key=True)
 
 
+class EmailLegacyMigrationState(Base):
+    """Durable one-time legacy import/ownership assessment, without user data."""
+    __tablename__ = "email_legacy_migration_state"
+    name = Column(String, primary_key=True)
+
+
+class EmailAccountOwnershipResolution(Base):
+    """Ownership recovery receipt retained with the mailbox, never its credentials."""
+    __tablename__ = "email_account_ownership_resolutions"
+    account_id = Column(String, ForeignKey("email_accounts.id", ondelete="CASCADE"), primary_key=True)
+    assigned_owner = Column(String, nullable=False)
+    source = Column(String, nullable=False)
+    resolved_at = Column(DateTime, nullable=False)
+
+
 _EMAIL_ACCOUNT_DEFAULT_INDEX = "ux_email_accounts_one_default_per_owner"
 _EMAIL_ACCOUNT_DEFAULT_INDEX_DDL = {
     "sqlite": (
@@ -2807,8 +2822,14 @@ def _migrate_seed_email_account():
             return
         db = SessionLocal()
         lock_email_account_owner_mutations(db, "")
+        if db.get(EmailLegacyMigrationState, "settings-import-v1") is not None:
+            return
         existing = db.execute(text("SELECT COUNT(*) FROM email_accounts")).scalar() or 0
+        # A previously configured account already supersedes flat settings.
+        # Mark the import even then, so later deletion cannot resurrect it.
+        db.add(EmailLegacyMigrationState(name="settings-import-v1"))
         if existing > 0:
+            db.commit()
             return
 
         now = utcnow_naive()
@@ -2853,81 +2874,111 @@ def _migrate_seed_email_account():
             db.close()
 
 
-def _migrate_assign_ownerless_email_accounts(target_engine=None, *, auth_file=None) -> int:
-    """Assign legacy ownerless mailboxes to the first configured admin.
+def _legacy_single_user_owner(auth_file):
+    """Only the historical top-level single-user format proves sole identity."""
+    import re
+    import stat
+    from src.owner_identity import RESERVED_AUTH_USERNAMES
 
-    Mailbox addresses are not account ownership evidence. This migration uses
-    only the durable authentication configuration and leaves explicit owners
-    unchanged. Default flags are reconciled before the owner update so a legacy
-    default cannot collide with an existing admin default.
-    """
-    import json as _json
+    from src.constants import USERNAME_MAX_LENGTH
 
-    path = Path(auth_file or AUTH_FILE)
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate authentication key")
+            result[key] = value
+        return result
+
+    path = Path(auth_file)
     try:
-        auth_data = _json.loads(path.read_text(encoding="utf-8"))
-        users = auth_data.get("users") if isinstance(auth_data, dict) else None
-        admin_owner = next(
-            (
-                str(username).strip().lower()
-                for username, record in (users or {}).items()
-                if isinstance(record, dict) and record.get("is_admin") is True
-            ),
-            "",
-        )
-    except Exception:
-        admin_owner = ""
-    if not admin_owner:
-        return 0
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode):
+            return ""
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            opened = os.fstat(handle.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+                return ""
+            data = json.load(handle, object_pairs_hook=unique_keys)
+            after = os.fstat(handle.fileno())
+            if not os.path.samestat(after, path.lstat()) or (
+                opened.st_size, opened.st_mtime_ns
+            ) != (after.st_size, after.st_mtime_ns):
+                return ""
+    except (OSError, ValueError, RecursionError):
+        return ""
+    if not isinstance(data, dict) or "users" in data or "deleting" in data:
+        return ""
+    username = data.get("username")
+    hashed = data.get("password_hash")
+    if not isinstance(username, str) or not isinstance(hashed, str):
+        return ""
+    owner = username.strip().lower()
+    if not owner or len(owner) > USERNAME_MAX_LENGTH or owner in RESERVED_AUTH_USERNAMES or owner in (".", "..") or any(
+        c in "/\\" or not c.isprintable() for c in owner
+    ):
+        return ""
+    if not re.fullmatch(r"\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}", hashed):
+        return ""
+    return owner
 
+
+def _assign_legacy_mailbox(db, row, owner, source):
+    """Assign one unresolved row under both owner mutexes; audit atomically."""
+    if str(row.owner or "").strip():
+        raise ValueError("Mailbox already has an explicit owner")
+    existing_default = db.query(EmailAccount.id).filter(
+        func.lower(func.trim(EmailAccount.owner)) == owner,
+        EmailAccount.is_default.is_(True),
+    ).first()
+    if existing_default:
+        row.is_default = False
+    row.owner = owner
+    db.add(EmailAccountOwnershipResolution(
+        account_id=row.id, assigned_owner=owner, source=source,
+        resolved_at=utcnow_naive(),
+    ))
+    db.flush()
+
+
+def _migrate_assign_ownerless_email_accounts(target_engine=None, *, auth_file=None) -> int:
+    """Assess ownership once, before the historical auth format is upgraded.
+
+    A current sole user, first admin or mailbox address is not evidence.
+    If no trustworthy old single-user record exists, retain unresolved rows.
+    The assessment and any assignments commit together, so restart cannot
+    rerun the automatic policy against a different set of accounts.
+    """
     eff_engine = target_engine if target_engine is not None else engine
-    with eff_engine.begin() as conn:
-        inspector = inspect(conn)
-        if not inspector.has_table("email_accounts"):
+    if not inspect(eff_engine).has_table("email_accounts"):
+        return 0
+    owner = _legacy_single_user_owner(auth_file or AUTH_FILE)
+    factory = sessionmaker(bind=eff_engine)
+    migrated = 0
+    with factory.begin() as db:
+        lock_email_account_owner_mutations(db, "", owner)
+        if db.get(EmailLegacyMigrationState, "ownership-v1") is not None:
             return 0
-        columns = {column["name"] for column in inspector.get_columns("email_accounts")}
-        if not {"id", "owner", "is_default"} <= columns:
-            return 0
-        ownerless = "TRIM(COALESCE(owner, '')) = ''"
-        admin_has_default = conn.execute(
-            text(
-                "SELECT 1 FROM email_accounts "
-                "WHERE LOWER(TRIM(COALESCE(owner, ''))) = :owner "
-                "AND is_default IS TRUE LIMIT 1"
-            ),
-            {"owner": admin_owner},
-        ).first() is not None
-        legacy_defaults = [
-            row[0]
-            for row in conn.execute(
-                text(
-                    f"SELECT id FROM email_accounts WHERE {ownerless} "
-                    "AND is_default IS TRUE ORDER BY id"
-                )
-            ).fetchall()
-        ]
-        keep_default = None if admin_has_default else next(iter(legacy_defaults), None)
-        if legacy_defaults:
-            if keep_default is None:
-                conn.execute(
-                    text(f"UPDATE email_accounts SET is_default = FALSE WHERE {ownerless}")
-                )
-            else:
-                conn.execute(
-                    text(
-                        f"UPDATE email_accounts SET is_default = FALSE WHERE {ownerless} "
-                        "AND is_default IS TRUE AND id <> :keep"
-                    ),
-                    {"keep": keep_default},
-                )
-        result = conn.execute(
-            text(f"UPDATE email_accounts SET owner = :owner WHERE {ownerless}"),
-            {"owner": admin_owner},
-        )
-        migrated = int(result.rowcount or 0)
+        # Explicit evidence of another identity contradicts single-user
+        # provenance, even if the old authentication file still exists.
+        if owner and db.query(EmailAccount.id).filter(
+            func.trim(func.coalesce(EmailAccount.owner, "")) != "",
+            func.lower(func.trim(EmailAccount.owner)) != owner,
+        ).first():
+            owner = ""
+        if owner:
+            rows = db.query(EmailAccount).filter(
+                func.trim(func.coalesce(EmailAccount.owner, "")) == "",
+            ).order_by(EmailAccount.is_default.desc(), EmailAccount.id).all()
+            for row in rows:
+                _assign_legacy_mailbox(db, row, owner, "legacy-single-user")
+                migrated += 1
+        db.add(EmailLegacyMigrationState(name="ownership-v1"))
     if migrated:
-        logger.info("Assigned %d legacy email account(s) to primary admin %s", migrated, admin_owner)
+        logger.info("Restored %d legacy mailbox ownership bindings from historical single-user auth", migrated)
     return migrated
+
 
 
 # WARNING: Foreign-key enforcement is enabled globally for all SQLite connections.

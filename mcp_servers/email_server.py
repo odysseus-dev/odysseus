@@ -127,18 +127,9 @@ def _has_owner_scoped_accounts(rows: list[dict]) -> bool:
 
 
 def _account_visible_to_owner(row: dict, owner: str) -> bool:
-    row_owner = _account_owner(row)
-    if row_owner == owner:
-        return True
-    if row_owner:
-        return False
-    # Legacy ownerless accounts are only visible to a scoped caller when the
-    # mailbox itself matches the owner, mirroring the HTTP email route fallback.
-    owner_l = owner.lower()
-    return owner_l in {
-        str(row.get("imap_user") or "").strip().lower(),
-        str(row.get("from_address") or "").strip().lower(),
-    }
+    row_owner = _account_owner(row).lower()
+    owner = str(owner or "").strip().lower()
+    return bool(owner and row_owner == owner)
 
 
 def _filter_accounts_for_owner(rows: list[dict]) -> list[dict]:
@@ -146,7 +137,8 @@ def _filter_accounts_for_owner(rows: list[dict]) -> list[dict]:
     if owner:
         return [r for r in rows if _account_visible_to_owner(r, owner)]
 
-    if _has_owner_scoped_accounts(rows):
+    from src.owner_identity import auth_disabled
+    if not auth_disabled() or _has_owner_scoped_accounts(rows):
         return []
     return rows
 
@@ -154,8 +146,9 @@ def _filter_accounts_for_owner(rows: list[dict]) -> list[dict]:
 def _mcp_owner_required(rows: list[dict] | None = None) -> bool:
     if _current_owner():
         return False
+    from src.owner_identity import auth_disabled
     rows = rows if rows is not None else _read_accounts_from_db()
-    return _has_owner_scoped_accounts(rows)
+    return not auth_disabled() or _has_owner_scoped_accounts(rows)
 
 
 def _load_email_writing_style(account: str | None = None) -> str:
@@ -229,6 +222,50 @@ def _default_document_owner() -> str | None:
 
 def _read_accounts_from_db() -> list:
     """Return all enabled email account rows. Empty list if missing. Never raises."""
+    # Honor the application's configured database instead of consulting a
+    # potentially stale local SQLite copy on PostgreSQL deployments.
+    configured_url = os.environ.get("DATABASE_URL")
+    if configured_url:
+        from sqlalchemy import create_engine, inspect, text
+        from sqlalchemy.engine import make_url
+        from src.runtime_paths import get_app_root
+
+        engine = None
+        try:
+            url = make_url(configured_url)
+            if url.drivername == "postgresql":
+                url = url.set(drivername="postgresql+psycopg2")
+            if url.get_backend_name() == "sqlite":
+                if not url.database or url.database == ":memory:":
+                    return []
+                if not url.database.startswith("file:"):
+                    path = Path(url.database)
+                    if not path.is_absolute():
+                        path = Path(get_app_root()) / path
+                    if not path.is_file():
+                        return []
+                    url = url.set(database=str(path))
+            engine = create_engine(url)
+            with engine.connect() as conn:
+                inspector = inspect(conn)
+                if not inspector.has_table("email_accounts"):
+                    return []
+                columns = {column["name"] for column in inspector.get_columns("email_accounts")}
+                owner_select = "owner" if "owner" in columns else "NULL AS owner"
+                security_select = "smtp_security" if "smtp_security" in columns else "'' AS smtp_security"
+                rows = conn.execute(text(f"""
+                    SELECT id, {owner_select}, name, is_default, enabled,
+                           imap_host, imap_port, imap_user, imap_password, imap_starttls,
+                           smtp_host, smtp_port, {security_select}, smtp_user, smtp_password, from_address
+                    FROM email_accounts WHERE enabled = true
+                    ORDER BY is_default DESC, created_at ASC
+                """)).mappings().all()
+                return [dict(row) for row in rows]
+        except Exception:
+            return []
+        finally:
+            if engine is not None:
+                engine.dispose()
     path = _db_path()
     if not path.exists():
         return []
@@ -311,9 +348,8 @@ def _load_config(account: str | None = None) -> dict:
       2. env vars + settings.json flat keys (legacy)
       3. hardcoded fallbacks (localhost:31143 etc.)
     """
-    cache_key = (_current_owner(), (account or "").strip().lower() or "__default__")
-    if cache_key in _ACCOUNT_CACHE:
-        return _ACCOUNT_CACHE[cache_key]
+    # Resolve fresh credentials: a cached credential is not evidence of
+    # current mailbox ownership after rename, deletion or revocation.
 
     cfg = {
         "imap_host": os.environ.get("IMAP_HOST", "localhost"),
@@ -345,15 +381,22 @@ def _load_config(account: str | None = None) -> dict:
         raise ValueError(_OWNER_SCOPE_ERROR)
     rows = _filter_accounts_for_owner(raw_rows)
     row = _resolve_account_from_rows(rows, account)
-    if _current_owner() and raw_rows and not rows:
+    if _current_owner() and not rows:
         raise ValueError("No email account is configured for the authenticated owner")
-    if account and rows and not row:
+    if account and not row:
         available = ", ".join(
             f"{r.get('name') or r.get('imap_user')} <{r.get('imap_user') or r.get('from_address') or '?'}>"
             for r in rows
         )
         raise ValueError(f"Email account not found for selector {account!r}. Available accounts: {available}")
     if row:
+        # A scoped row never inherits another mailbox's global credentials.
+        if _current_owner():
+            for field in ("imap_host", "imap_user", "imap_password", "smtp_host",
+                          "smtp_user", "smtp_password", "from_address", "smtp_security"):
+                cfg[field] = ""
+            cfg["imap_port"] = 993
+            cfg["smtp_port"] = 465
         cfg["account_id"] = row["id"]
         cfg["account_name"] = row["name"]
         cfg["imap_host"] = row["imap_host"] or cfg["imap_host"]
@@ -397,7 +440,6 @@ def _load_config(account: str | None = None) -> dict:
     if not cfg["from_address"]:
         cfg["from_address"] = cfg["imap_user"]
 
-    _ACCOUNT_CACHE[cache_key] = cfg
     return cfg
 
 
@@ -1652,7 +1694,10 @@ def _indexed_latest_emails(
                 if str(row.get("id") or row.get("name") or row.get("imap_user") or "").strip()
                 == str(_account_key(account, owner)).strip()
             ]
-            account_keys = [str(_account_key(account, owner)).strip()]
+            account_keys = [
+                str(row.get("id") or row.get("name") or row.get("imap_user") or "").strip()
+                for row in account_rows
+            ]
         else:
             account_rows = _list_accounts_raw()
             account_keys = [
@@ -4057,7 +4102,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if not rows:
                 rows = _fixture_account_rows()
             if not rows:
-                if all_db_accounts and owner:
+                if _current_owner():
                     return [TextContent(type="text", text="No email accounts configured for this owner.")]
                 return [TextContent(
                     type="text",

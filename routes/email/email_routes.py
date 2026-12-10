@@ -301,7 +301,10 @@ def _lock_and_reload_email_account(db, account_id: str, owner: str, scope: str):
 
 
 def _email_tag_owner_aliases(account_id: str | None, owner: str = "") -> list[str]:
-    aliases = [owner or ""]
+    # An address is not evidence that an old cache partition belongs to this user.
+    if owner:
+        return [owner]
+    aliases = [""]
     try:
         from core.database import SessionLocal as _SL, EmailAccount as _EA
         db = _SL()
@@ -7383,8 +7386,8 @@ def setup_email_routes():
             out = []
             # SECURITY: scope to this user's accounts. Previously returned
             # every row in the EmailAccount table, leaking IMAP/SMTP hosts +
-            # usernames across users. Legacy ownerless rows are assigned to the
-            # primary admin at startup and never claimed by mailbox matching.
+            # usernames across users. Unresolved legacy rows are kept private
+            # until their owner is established by migration or offline recovery.
             q = db.query(EmailAccount)
             if owner:
                 owner_norm = str(owner).strip().lower()

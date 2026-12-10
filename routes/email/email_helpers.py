@@ -704,23 +704,15 @@ def _require_auth(request: Request) -> str:
     v2 review HIGH-13: previously fell open whenever auth_manager wasn't
     `is_configured`, exposing IMAP creds and SMTP send to any network
     caller on a half-configured deploy. Now: anonymous callers in
-    unconfigured mode are only honoured if they're coming from
-    localhost; everyone else gets 401.
+    unconfigured mode are refused unless auth is explicitly disabled.
     """
     u = get_current_user(request)
     if u:
         return u
     if _auth_disabled():
         return ""
-    auth_mgr = getattr(request.app.state, "auth_manager", None)
-    if auth_mgr is not None and getattr(auth_mgr, "is_configured", False):
-        raise HTTPException(401, "Not authenticated")
-    # Unconfigured / first-run mode: only allow loopback callers. Public
-    # network traffic must authenticate even before auth is set up.
-    client = getattr(request, "client", None)
-    host = (client.host if client else "") or ""
-    if host in ("127.0.0.1", "::1", "localhost"):
-        return ""
+    # First-run auth setup is not authority over a private legacy mailbox.
+    # Only explicit no-login mode permits unscoped email access.
     raise HTTPException(401, "Not authenticated")
 
 
@@ -805,8 +797,12 @@ def _assert_owns_account(account_id: str, owner: str) -> None:
     against any other user's IMAP/SMTP mailbox. Call this *before* opening
     the IMAP connection or reading creds. `owner == ""` is the unconfigured /
     single-user case — accept any account."""
-    if not account_id or not owner:
+    if not account_id:
         return
+    if not owner and _auth_disabled():
+        return
+    if not owner:
+        raise HTTPException(404, "Account not found")
     try:
         from core.database import SessionLocal as _SL, EmailAccount as _EA
         db = _SL()
@@ -836,7 +832,7 @@ def _account_visible_to_owner(row, owner: str) -> bool:
     single-user operation keeps its historical unscoped behavior."""
     owner_norm = str(owner or "").strip().lower()
     if not owner_norm:
-        return True
+        return _auth_disabled()
     row_owner = str(getattr(row, "owner", None) or "").strip().lower()
     return bool(row_owner) and row_owner == owner_norm
 
@@ -1404,6 +1400,8 @@ def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
         return query.filter(func.lower(func.trim(_EA.owner)) == owner_norm)
 
     explicit_account_id = str(account_id or "").strip() or None
+    if not owner and not _auth_disabled():
+        raise EmailNotConfiguredError("Email account requires an authenticated owner")
     resolved_id = None
     row = None
     try:
@@ -1461,11 +1459,13 @@ def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
     except EmailNotConfiguredError:
         raise
     except Exception as e:
-        if explicit_account_id:
+        if explicit_account_id or owner or not _auth_disabled():
             raise EmailNotConfiguredError("Email account lookup unavailable") from e
         logger.debug(f"email_accounts lookup failed, falling back to settings.json: {e}")
 
-    # Legacy fallback — flat keys in settings.json / env vars
+    # Global legacy credentials are never a named user's fallback.
+    if owner or not _auth_disabled():
+        raise EmailNotConfiguredError("No email account is configured for this owner")
     settings = _load_settings()
     cfg = {
         "account_id": resolved_id,
@@ -1506,12 +1506,20 @@ def _list_email_accounts() -> list[dict]:
                 .order_by(_EA.is_default.desc(), _EA.created_at.asc())
                 .all()
             )
-            return [_get_email_config(r.id) for r in rows]
+            accounts = []
+            for row in rows:
+                if not str(row.owner or "").strip() and not _auth_disabled():
+                    continue
+                try:
+                    accounts.append(_get_email_config(row.id, owner=row.owner or ""))
+                except EmailNotConfiguredError:
+                    logger.debug("Skipping unavailable email account")
+            return accounts
         finally:
             db.close()
     except Exception as e:
-        logger.debug(f"_list_email_accounts failed, returning [default]: {e}")
-        return [_get_email_config()]
+        logger.debug("Email account lookup failed")
+        return [_get_email_config()] if _auth_disabled() else []
 
 
 # ── IMAP helpers ──
