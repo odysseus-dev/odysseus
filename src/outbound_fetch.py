@@ -399,6 +399,9 @@ def _get_public_url(
     )
 
 
+_GZIP_MAGIC = b"\x1f\x8b"
+
+
 def _iter_bounded_body(
     response: httpx.Response, encoding: str, cap: int
 ) -> Iterable[bytes]:
@@ -426,6 +429,14 @@ def _iter_bounded_body(
                 if decoder.eof:
                     if not gzip:
                         raise httpx.DecodingError("Unexpected data after deflate stream", request=response.request)
+                    magic = _GZIP_MAGIC[: len(chunk)]
+                    if not chunk.startswith(magic):
+                        # Padding or junk after the last member. httpx ignores
+                        # it too, so end the body here instead of failing.
+                        return
+                    if len(chunk) < len(_GZIP_MAGIC):
+                        prefix = chunk
+                        break
                     decoder = zlib.decompressobj(window | 16)
                 try:
                     decoded = decoder.decompress(chunk, remaining)
@@ -444,5 +455,5 @@ def _iter_bounded_body(
                 chunk = decoder.unused_data if decoder.eof else decoder.unconsumed_tail
     except zlib.error as exc:
         raise httpx.DecodingError("Invalid compressed response", request=response.request) from exc
-    if prefix or (started and not decoder.eof):
+    if not decoder.eof and (prefix or started):
         raise httpx.DecodingError("Incomplete compressed response", request=response.request)

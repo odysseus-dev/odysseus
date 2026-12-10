@@ -156,6 +156,44 @@ def test_compressed_decoder_limits_output_before_allocation(monkeypatch, encodin
         limits.clear()
 
 
+def _bounded_read(chunks, encoding="gzip", cap=1024):
+    body = _TrackingCoreStream(chunks)
+    url = "http://example.test/"
+    response = httpx.Response(
+        200, request=httpx.Request("GET", url),
+        stream=outbound_fetch._PinnedResponseStream(body, url),
+    )
+    with closing(response):
+        return b"".join(outbound_fetch._iter_bounded_body(response, encoding, cap)), body
+
+
+@pytest.mark.parametrize(
+    "trailer",
+    [b"\x00" * 8, b"not gzip", b"\x1f", b"\x1f" + b"\x00" * 4],
+    ids=["zero-padding", "garbage", "lone-magic-byte", "half-magic"],
+)
+@pytest.mark.parametrize("split", [False, True], ids=["one-chunk", "split"])
+def test_gzip_bytes_after_last_member_are_ignored_like_httpx(trailer, split):
+    plain = b"payload " * 32
+    member = gzip.compress(plain)
+    chunks = [member, trailer] if split else [member + trailer]
+    read, _body = _bounded_read(chunks)
+    assert read == plain
+
+
+def test_gzip_trailing_garbage_stops_reading_the_body():
+    plain = b"payload"
+    read, body = _bounded_read([gzip.compress(plain) + b"junk", b"more junk", b"and more"])
+    assert read == plain
+    assert body.reads == 1
+
+
+def test_gzip_corrupt_second_member_still_fails():
+    member = gzip.compress(b"first")
+    with pytest.raises(httpx.DecodingError):
+        _bounded_read([member + b"\x1f\x8b" + b"\xff" * 16])
+
+
 @pytest.mark.parametrize("encoding", ["br", "zstd", "gzip, deflate"])
 def test_unbounded_codecs_are_rejected_before_body_reads(encoding):
     body = _TrackingCoreStream([b"unused"])
