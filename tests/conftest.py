@@ -312,6 +312,21 @@ def _isolated_effects_store(_effects_store_root):
 
 
 @pytest.fixture(autouse=True)
+def _no_leaked_app_key_cache():
+    """Keep tests that replace the app-key path from poisoning later tests."""
+    initial = sys.modules.get("src.secret_storage")
+    if initial is not None and hasattr(initial, "reset_cached_key"):
+        initial.reset_cached_key()
+    try:
+        yield
+    finally:
+        current = sys.modules.get("src.secret_storage")
+        for module in (current, initial):
+            if module is not None and hasattr(module, "reset_cached_key"):
+                module.reset_cached_key()
+
+
+@pytest.fixture(autouse=True)
 def _no_leaked_module_stubs():
     """Fail the test that leaves a bare ``src.*``/``core.*`` stub behind.
 

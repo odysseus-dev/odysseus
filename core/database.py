@@ -1,4 +1,5 @@
 import os
+import json
 import logging
 import sqlite3
 from datetime import datetime, timezone
@@ -3181,21 +3182,114 @@ def _encrypted_columns() -> list[tuple[str, str]]:
     return sorted(columns)
 
 
-def _preflight_app_key_for_encrypted_rows(target_engine=None) -> None:
-    """Refuse to start when `.app_key` is missing but encrypted rows exist.
+def _app_key_file_paths() -> dict[str, Path]:
+    """Persistent JSON stores whose selected fields use the application key."""
+    from src.constants import (
+        COOKBOOK_STATE_FILE,
+        EMBEDDING_ENDPOINT_FILE,
+        INTEGRATIONS_FILE,
+        VAULT_FILE,
+    )
+
+    return {
+        "vault": Path(VAULT_FILE),
+        "settings": Path(SETTINGS_FILE),
+        "integrations": Path(INTEGRATIONS_FILE),
+        "embedding": Path(EMBEDDING_ENDPOINT_FILE),
+        "cookbook": Path(COOKBOOK_STATE_FILE),
+        "prefs": Path(USER_PREFS_FILE),
+    }
+
+
+def _file_app_key_values(store: str, data) -> list[tuple[str, object]]:
+    """Return only fields documented to contain app-key ciphertext."""
+    values: list[tuple[str, object]] = []
+    if store == "integrations":
+        if not isinstance(data, list):
+            raise ValueError("root must be a JSON array")
+        for item in data:
+            if isinstance(item, dict):
+                values.append(("integrations[].api_key", item.get("api_key")))
+        return values
+    if not isinstance(data, dict):
+        raise ValueError("root must be a JSON object")
+    if store == "vault":
+        return [("vault.session", data.get("session"))]
+    if store == "settings":
+        return [("settings.carddav_password", data.get("carddav_password"))]
+    if store == "embedding":
+        return [("embedding.api_key", data.get("api_key"))]
+    if store == "cookbook":
+        env = data.get("env")
+        return [("cookbook.env.hfToken", env.get("hfToken"))] if isinstance(env, dict) else []
+    if store == "prefs":
+        preference_sets = [data]
+        users = data.get("_users")
+        if isinstance(users, dict):
+            preference_sets.extend(value for value in users.values() if isinstance(value, dict))
+        for prefs in preference_sets:
+            legacy = prefs.get("caldav")
+            if isinstance(legacy, dict):
+                values.append(("prefs.caldav.password", legacy.get("password")))
+            accounts = prefs.get("caldav_accounts")
+            if isinstance(accounts, list):
+                for account in accounts:
+                    if isinstance(account, dict):
+                        values.append(("prefs.caldav_accounts[].password", account.get("password")))
+        return values
+    raise ValueError(f"unknown encrypted store kind: {store}")
+
+
+def _iter_file_app_key_ciphertexts(file_paths=None):
+    from src.secret_storage import SecretStorageError, is_encrypted
+
+    paths = _app_key_file_paths() if file_paths is None else file_paths
+    for store, raw_path in paths.items():
+        path = Path(raw_path)
+        if not path.exists():
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise SecretStorageError(f"Encrypted store {store} must be a regular non-symlink file: {path}")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            candidates = _file_app_key_values(store, data)
+        except SecretStorageError:
+            raise
+        except Exception as exc:
+            raise SecretStorageError(
+                f"Cannot inspect encrypted store {store} at {path} ({type(exc).__name__})"
+            ) from exc
+        for context, value in candidates:
+            if isinstance(value, str) and is_encrypted(value):
+                yield context, value
+
+
+def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None) -> None:
+    """Verify the key against every persistent app-key ciphertext before writes.
 
     Must run before any migration that encrypts: secret_storage.encrypt()
     creates a new key when none exists, after which a missing key looks like a
     wrong key and every value encrypted during that boot is lost once the
-    original key is restored.
+    original key is restored. A present key is also checked against every
+    encrypted database and file-backed value so migrations never write under an
+    unintended replacement key.
     """
     from src import secret_storage
-    from src.secret_storage import SecretStorageError
+    from src.secret_storage import SecretStorageError, decrypt_strict, is_encrypted
 
-    if secret_storage.key_exists():
-        return
     eff_engine = target_engine if target_engine is not None else engine
-    pattern = secret_storage._PREFIX + "%"
+    plain_pattern = secret_storage._PREFIX + "%"
+    json_pattern = '"' + secret_storage._PREFIX + '%"'
+
+    def verify(value: str, context: str) -> None:
+        if not secret_storage.key_exists():
+            raise SecretStorageError(
+                f"Encrypted values exist in {context}, but the encryption key is missing at "
+                f"{secret_storage._KEY_PATH}. Refusing to generate a new mismatched key; "
+                "restore the original key file."
+            )
+        decrypt_strict(value, context=context)
+
     with eff_engine.connect() as conn:
         inspector = inspect(conn)
         for table, column in _encrypted_columns():
@@ -3203,17 +3297,30 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None) -> None:
                 continue
             if column not in {c["name"] for c in inspector.get_columns(table)}:
                 continue
-            # CAST so a legacy PostgreSQL JSON headers column can be matched too.
-            hit = conn.execute(
-                text(f'SELECT 1 FROM "{table}" WHERE CAST("{column}" AS TEXT) LIKE :p LIMIT 1'),
-                {"p": pattern},
-            ).first()
-            if hit is not None:
-                raise SecretStorageError(
-                    f"Encrypted values exist in {table}.{column}, but the encryption key "
-                    f"is missing at {secret_storage._KEY_PATH}. Refusing to generate a new "
-                    "mismatched key; restore the original key file."
-                )
+            # The second pattern covers a legacy PostgreSQL JSON/JSONB scalar,
+            # whose text representation wraps the ciphertext in JSON quotes.
+            rows = conn.execute(
+                text(
+                    f'SELECT CAST("{column}" AS TEXT) FROM "{table}" '
+                    f'WHERE CAST("{column}" AS TEXT) LIKE :plain '
+                    f'OR CAST("{column}" AS TEXT) LIKE :json'
+                ),
+                {"plain": plain_pattern, "json": json_pattern},
+            ).fetchall()
+            for (raw_value,) in rows:
+                value = raw_value
+                if isinstance(raw_value, str) and not is_encrypted(raw_value):
+                    try:
+                        decoded = json.loads(raw_value)
+                    except (TypeError, ValueError):
+                        decoded = None
+                    if isinstance(decoded, str):
+                        value = decoded
+                if isinstance(value, str) and is_encrypted(value):
+                    verify(value, f"{table}.{column}")
+
+    for context, value in _iter_file_app_key_ciphertexts(file_paths):
+        verify(value, context)
 
 
 def _migrate_encrypt_session_headers(target_engine=None, *, batch_size: int = 100):

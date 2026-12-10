@@ -13,6 +13,7 @@ to DATABASE_URL at import time (same approach as test_app_db_permissions.py).
 from __future__ import annotations
 
 import os
+import json
 import sqlite3
 import subprocess
 import sys
@@ -25,7 +26,7 @@ from sqlalchemy.pool import NullPool
 
 import core.database as cdb
 from src import secret_storage
-from src.secret_storage import SecretStorageError
+from src.secret_storage import SecretDecryptionError, SecretStorageError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ENC_PREFIX = "enc:"
@@ -135,20 +136,74 @@ def test_encrypted_column_list_covers_every_enc_column():
 def test_preflight_flags_enc_value_in_each_column(tmp_path, monkeypatch, table, column):
     monkeypatch.setattr(secret_storage, "_KEY_PATH", tmp_path / ".app_key")
     secret_storage.reset_cached_key()
+    original_key = Fernet.generate_key()
     eng = create_engine(f"sqlite:///{tmp_path / 'probe.db'}", poolclass=NullPool)
     with eng.begin() as conn:
         conn.execute(text(f'CREATE TABLE "{table}" (id TEXT, "{column}" TEXT)'))
         conn.execute(text(f'INSERT INTO "{table}" VALUES (\'r1\', \'plain\')'))
 
     # Plaintext only: nothing to protect, the migrations may create the key.
-    cdb._preflight_app_key_for_encrypted_rows(eng)
+    cdb._preflight_app_key_for_encrypted_rows(eng, file_paths={})
 
     with eng.begin() as conn:
-        conn.execute(text(f'INSERT INTO "{table}" VALUES (\'r2\', :v)'), {"v": ENC_PREFIX + "x"})
+        conn.execute(
+            text(f'INSERT INTO "{table}" VALUES (\'r2\', :v)'),
+            {"v": _encrypt_with(original_key, "stored-secret")},
+        )
     with pytest.raises(SecretStorageError, match=f"{table}.{column}"):
-        cdb._preflight_app_key_for_encrypted_rows(eng)
+        cdb._preflight_app_key_for_encrypted_rows(eng, file_paths={})
     assert not (tmp_path / ".app_key").exists()
 
-    # With the key present the pre-flight never blocks.
-    (tmp_path / ".app_key").write_bytes(Fernet.generate_key())
-    cdb._preflight_app_key_for_encrypted_rows(eng)
+    # A present but incorrect key still blocks before migrations can write.
+    wrong_key = Fernet.generate_key()
+    (tmp_path / ".app_key").write_bytes(wrong_key)
+    with pytest.raises(SecretDecryptionError, match=f"{table}.{column}"):
+        cdb._preflight_app_key_for_encrypted_rows(eng, file_paths={})
+
+    (tmp_path / ".app_key").write_bytes(original_key)
+    secret_storage.reset_cached_key()
+    cdb._preflight_app_key_for_encrypted_rows(eng, file_paths={})
+
+
+@pytest.mark.parametrize(
+    ("store", "document"),
+    [
+        ("vault", {"session": None}),
+        ("settings", {"carddav_password": None}),
+        ("integrations", [{"id": "i1", "api_key": None}]),
+        ("embedding", {"api_key": None}),
+        ("cookbook", {"env": {"hfToken": None}}),
+        ("prefs", {"_users": {"alice": {"caldav_accounts": [{"password": None}]}}}),
+        ("prefs", {"caldav": {"password": None}}),
+    ],
+)
+def test_preflight_covers_file_backed_app_key_consumers(tmp_path, monkeypatch, store, document):
+    original_key = Fernet.generate_key()
+    ciphertext = _encrypt_with(original_key, f"{store}-secret")
+
+    def replace(value):
+        if isinstance(value, dict):
+            return {key: (ciphertext if item is None else replace(item)) for key, item in value.items()}
+        if isinstance(value, list):
+            return [replace(item) for item in value]
+        return value
+
+    path = tmp_path / f"{store}.json"
+    path.write_text(json.dumps(replace(document)), encoding="utf-8")
+    key_path = tmp_path / ".app_key"
+    monkeypatch.setattr(secret_storage, "_KEY_PATH", key_path)
+    secret_storage.reset_cached_key()
+    eng = create_engine(f"sqlite:///{tmp_path / 'files.db'}", poolclass=NullPool)
+
+    with pytest.raises(SecretStorageError, match=store):
+        cdb._preflight_app_key_for_encrypted_rows(eng, file_paths={store: path})
+    assert not key_path.exists()
+
+    key_path.write_bytes(Fernet.generate_key())
+    secret_storage.reset_cached_key()
+    with pytest.raises(SecretDecryptionError, match=store):
+        cdb._preflight_app_key_for_encrypted_rows(eng, file_paths={store: path})
+
+    key_path.write_bytes(original_key)
+    secret_storage.reset_cached_key()
+    cdb._preflight_app_key_for_encrypted_rows(eng, file_paths={store: path})
