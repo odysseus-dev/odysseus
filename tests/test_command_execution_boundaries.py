@@ -329,3 +329,67 @@ def test_validate_serve_cmd_preserves_quoted_pip_specifiers_and_python_module_c_
         "--mmproj \"$(find '/Users/My User/.cache/models' -iname 'mmproj*.gguf' 2>/dev/null | sort | head -1)\""
     )
     assert cookbook_helpers._validate_serve_cmd(quoted_space_find) == quoted_space_find
+
+
+@pytest.mark.parametrize(
+    "malicious_cmd",
+    [
+        # bash brace expansion turns these into `-c`/`-e` after the guard
+        # has already parsed them as harmless positional arguments.
+        "python3 {-c,'print(1)'}",
+        "python3 -u {-c,'print(1)'}",
+        "node {-e,1}",
+        "npx -- python3 {-c,'print(1)'}",
+        # Parameter expansion and ANSI-C quoting have the same effect: shlex
+        # keeps the `$`, bash replaces it before python/node see the argv.
+        "python3 $UNSET_ODY-c 'print(1)'",
+        'python3 "${UNSET_ODY}-c" \'print(1)\'',
+        "python3 $'-c' 'print(1)'",
+        'python3 $"-c" \'print(1)\'',
+        "node $UNSET_ODY-e 1",
+        "npx $UNSET_ODY-c id",
+        "npx -- node $UNSET_ODY-e 1",
+    ],
+)
+def test_validate_serve_cmd_rejects_shell_expansion_of_interpreter_flags(malicious_cmd):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException):
+        cookbook_helpers._validate_serve_cmd(malicious_cmd)
+
+
+@pytest.mark.parametrize(
+    "malicious_cmd",
+    [
+        "python3 {-c,'print(1)'}",
+        "python3 $UNSET_ODY-c 'print(1)'",
+        "python3 $'-c' 'print(1)'",
+    ],
+)
+def test_shell_expansion_bypass_payloads_really_reach_python_as_dash_c(malicious_cmd, tmp_path):
+    """Pin the premise of the guard test above: bash turns each payload into `-c`."""
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    python3 = shutil.which("python3")
+    if not bash or not python3:
+        pytest.skip("bash and python3 are required to replay the runner shell")
+    marker = tmp_path / "ran"
+    cmd = malicious_cmd.replace("print(1)", f'__import__("pathlib").Path("{marker}").touch()')
+    subprocess.run([bash, "-c", cmd], check=False, env={"PATH": "/usr/bin:/bin"}, timeout=30)
+    assert marker.exists()
+
+
+def test_validate_serve_cmd_keeps_quoted_braces_and_dollar_after_the_script():
+    spec = (
+        "vllm serve org/model --port 8000 "
+        "--speculative-config '{\"method\":\"ngram\",\"num_speculative_tokens\":3}'"
+    )
+    assert cookbook_helpers._validate_serve_cmd(spec) == spec
+    script_env = 'python3 -u scripts/diffusion_server.py --model "$HOME/models/x" --port 8080'
+    assert cookbook_helpers._validate_serve_cmd(script_env) == script_env
+    module_env = 'python3 -m llama_cpp.server --model "$MODEL_FILE" --port 8080'
+    assert cookbook_helpers._validate_serve_cmd(module_env) == module_env
+    node_env = 'node server.js --model "$HOME/models/x"'
+    assert cookbook_helpers._validate_serve_cmd(node_env) == node_env

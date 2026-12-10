@@ -743,6 +743,10 @@ _DISALLOWED_SERVE_ENV_VARS = frozenset({
     "PYTHONSTARTUP",
 })
 
+# Characters that make bash do more than run one plain argv: operators,
+# redirections, subshells, line breaks and brace expansion.
+_UNQUOTED_SHELL_SYNTAX_CHARS = frozenset(";|&<>()`\n\r{}")
+
 _PYTHON_VALUE_SHORT_FLAGS = frozenset({"W", "X", "Q"})
 _PYTHON_VALUE_LONG_FLAGS = frozenset({"--check-hash-based-pycs"})
 
@@ -840,6 +844,17 @@ def _check_serve_binary(seg: str) -> None:
         _reject_inline_npx_exec(tokens[idx + 1:])
 
 
+def _reject_interpreter_arg_expansion(tok: str, interpreter: str) -> None:
+    """Reject `$` in an argv token the interpreter parses as an option or script.
+
+    shlex keeps `$X-c`, `"${X}-c"` and `$'-c'` as literal text that does not
+    start with `-`, so the option parsers below would take them for a script
+    path. bash expands them to `-c` before the interpreter runs.
+    """
+    if "$" in tok:
+        raise HTTPException(400, f"Shell expansion in {interpreter} options is not allowed in cmd")
+
+
 def _reject_inline_python_exec(args: list[str]) -> None:
     """Reject python -c / stdin inline code execution using CPython's option grammar.
 
@@ -850,9 +865,11 @@ def _reject_inline_python_exec(args: list[str]) -> None:
     i = 0
     while i < len(args):
         tok = args[i]
+        _reject_interpreter_arg_expansion(tok, "python")
         if tok == "--":
             if i + 1 >= len(args):
                 raise HTTPException(400, "Inline python execution is not allowed in cmd")
+            _reject_interpreter_arg_expansion(args[i + 1], "python")
             break
         if tok == "-":
             raise HTTPException(400, "Inline python execution is not allowed in cmd")
@@ -901,9 +918,11 @@ def _reject_inline_node_exec(args: list[str]) -> None:
     i = 0
     while i < len(args):
         tok = args[i]
+        _reject_interpreter_arg_expansion(tok, "node")
         if tok == "--":
             if i + 1 >= len(args):
                 raise HTTPException(400, "Inline node execution is not allowed in cmd")
+            _reject_interpreter_arg_expansion(args[i + 1], "node")
             break
         if tok == "-":
             raise HTTPException(400, "Inline node execution is not allowed in cmd")
@@ -937,9 +956,11 @@ def _reject_inline_npx_exec(args: list[str]) -> None:
     i = 0
     while i < len(args):
         tok = args[i]
+        _reject_interpreter_arg_expansion(tok, "npx")
         if tok == "--":
             rest = args[i + 1:]
             if rest:
+                _reject_interpreter_arg_expansion(rest[0], "npx")
                 sub_base = os.path.basename(rest[0])
                 if sub_base in {"python", "python3"}:
                     _reject_inline_python_exec(rest[1:])
@@ -976,7 +997,11 @@ def _reject_inline_npx_exec(args: list[str]) -> None:
 
 
 def _has_unquoted_shell_operator(text: str) -> bool:
-    """Return True if text contains unquoted shell operators/redirections or subshells."""
+    """Return True if text contains unquoted shell operators/redirections or subshells.
+
+    Unquoted `{`/`}` count too: bash brace expansion rewrites the argv after
+    shlex has parsed it, so `python3 {-c,code}` reaches python as `-c code`.
+    """
     in_single = False
     in_double = False
     i = 0
@@ -1008,7 +1033,7 @@ def _has_unquoted_shell_operator(text: str) -> bool:
             in_double = True
             i += 1
             continue
-        if ch in ";|&<>()`\n\r":
+        if ch in _UNQUOTED_SHELL_SYNTAX_CHARS:
             return True
         if ch == "$" and i + 1 < n and text[i + 1] == "(":
             return True
