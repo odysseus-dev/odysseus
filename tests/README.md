@@ -292,6 +292,27 @@ Use when a test asserts on a CSS rule.
 - All of them fail loudly if `index.html` links a stylesheet that is missing.
 - Not for vendored CSS under `static/lib/`, which they deliberately skip.
 
+### `tests.helpers.shell_argv.bash_argv`
+
+Use when a test must show what argv bash builds from a Cookbook serve command.
+
+- Runs the command through `eval` like the serve runner, with each allowlisted
+  serve binary replaced by a function that prints its arguments.
+- Compare the output for two command strings to prove a rewrite kept the argv.
+- Skips when bash is unavailable. Only pass commands whose other effects are
+  harmless, since anything besides the stubs runs for real.
+
+### `tests.helpers.outbound_fakes.route_safe_requests_to_patched_httpx`
+
+Use when a test fakes provider HTTP by patching `httpx.get`/`httpx.post` and the
+code under test sends through `src.url_safety.safe_httpx_request`.
+
+- Production requests always use the pinned transport, so without this the
+  patched method is never called and the request reaches the network.
+- Keeps URL syntax and literal-IP validation, then calls the patched method.
+  Unpatched methods still go through the real pinned request.
+- Not for pinning or SSRF tests: those must exercise the real transport.
+
 ### `tests.helpers.cli_loader.load_script`
 
 Use when a test needs to import a script under `scripts/` without repeating

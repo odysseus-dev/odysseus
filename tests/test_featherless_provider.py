@@ -16,6 +16,13 @@ import pytest
 from fastapi import HTTPException
 
 from tests.helpers.import_state import clear_fake_endpoint_resolver_modules, preserve_import_state
+from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
+
+
+@pytest.fixture(autouse=True)
+def _route_outbound_to_patched_httpx(monkeypatch):
+    # These tests fake the network by patching httpx methods; see the helper.
+    route_safe_requests_to_patched_httpx(monkeypatch)
 
 with preserve_import_state("core.database", "src.database", "core.session_manager", "routes.model_routes"):
     clear_fake_endpoint_resolver_modules()
