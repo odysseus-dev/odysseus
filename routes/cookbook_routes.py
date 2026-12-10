@@ -1634,6 +1634,15 @@ def setup_cookbook_routes() -> APIRouter:
         req.runtime_adapter = _normalize_runtime_adapter(req.runtime_adapter)
         req.hf_token = req.hf_token or _load_stored_hf_token()
         _validate_token(req.hf_token)
+        from src.agent_runtime.authority import is_internal_tool_request
+        # Exact tool approvals bind submitted input, not future shell state.
+        # This producer gate applies to local, remote, preset and scheduled tools.
+        delegated = (
+            is_internal_tool_request(request)
+            or getattr(request.state, "local_model_authority", None) is not None
+        )
+        if req.env_prefix and delegated:
+            _safe_env_prefix(req.env_prefix, allow_target_expansion=False)
         # Cookbook emits two fixed Docker exec forms for its Ollama sidecars.
         # Keep Docker out of the general allowlist: only these parsed shapes may
         # proceed to the target-aware Docker availability/opt-in preflight.
@@ -1645,7 +1654,11 @@ def setup_cookbook_routes() -> APIRouter:
             # written into the runner script and used for engine auto-detection.
             # `_validate_serve_cmd` returns None for empty input; coerce to "" so
             # downstream `"engine" in req.cmd` checks cannot raise TypeError.
-            req.cmd = _validate_serve_cmd(req.cmd) or ""
+            # Direct operators retain the deliberately dynamic path templates.
+            req.cmd = _validate_serve_cmd(
+                req.cmd, windows_paths=req.platform == "windows" if req.remote_host else IS_WINDOWS,
+                allow_target_expansion=not delegated,
+            ) or ""
         req.cmd = _normalize_llama_cpp_python_cache_types(req.cmd) or ""
         req.cmd = _normalize_minimax_m3_vllm_cmd(req.cmd)
         req.cmd = _normalize_deepseek_v4_sglang_cmd(req.cmd)
@@ -2229,6 +2242,13 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append(')"')
                 runner_lines.append('fi')
             elif "scripts/mlx_image_server.py" in req.cmd or ".mlx_image_server.py" in req.cmd:
+                if remote:
+                    # Match the hostname used by automatic endpoint registration.
+                    # Preserve explicit additional hosts and the selected bind address.
+                    endpoint_host = remote.rsplit("@", 1)[-1].lower()
+                    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", endpoint_host):
+                        raise HTTPException(400, "Invalid MLX endpoint hostname")
+                    req.cmd += " " + shlex.quote(f"--allowed-host={endpoint_host}")
                 _append_mlx_image_server_script(runner_lines)
                 runner_lines.append('export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
@@ -2625,6 +2645,8 @@ def setup_cookbook_routes() -> APIRouter:
                 rc = proc.returncode or 0
         except asyncio.TimeoutError:
             return None, "nvidia-smi timed out"
+        except (FileNotFoundError, PermissionError, NotImplementedError):
+            return None, "SSH execution unavailable" if host else "nvidia-smi execution unavailable"
         if rc != 0:
             err = (stderr.decode("utf-8", errors="replace") or "").strip()[:200]
             return None, err or "nvidia-smi failed"
@@ -2632,6 +2654,8 @@ def setup_cookbook_routes() -> APIRouter:
 
     async def _run_gpu_shell(cmd_text: str, host: str | None, ssh_port: str | None, timeout: int = 8):
         """Run a small GPU probe shell command locally or over SSH."""
+        if not host and IS_WINDOWS:
+            return None, "POSIX GPU probe unavailable on native Windows"
         try:
             if host:
                 quoted_cmd = shlex.quote(cmd_text)
@@ -2663,6 +2687,8 @@ def setup_cookbook_routes() -> APIRouter:
                 rc = proc.returncode or 0
         except asyncio.TimeoutError:
             return None, "GPU probe timed out"
+        except (FileNotFoundError, PermissionError, NotImplementedError):
+            return None, "SSH execution unavailable" if host else "POSIX GPU probe unavailable"
         if rc != 0:
             err = (stderr.decode("utf-8", errors="replace") or "").strip()[:200]
             return None, err or f"GPU probe failed ({rc})"

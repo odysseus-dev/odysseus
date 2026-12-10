@@ -135,6 +135,14 @@ Odysseus SSH key and add the public key to the remote server's
 ssh-copy-id -i data/ssh/id_ed25519.pub user@server
 ```
 
+**Serve commands.** Cookbook uses POSIX-style quoting even for Windows targets.
+Use forward slashes or single-quote Windows paths (including UNC paths) to
+preserve backslashes. Direct operator launches support target-side HOME,
+MODEL_FILE and the existing bounded GGUF discovery templates. Agent tools and
+scheduled launches require explicit literal model paths and activation paths;
+resolve them first and approve the concrete command. Exact tool approvals do
+not authorize path values discovered later in a target shell.
+
 **Host Docker access (explicit opt-in).** Default Docker Compose intentionally
 does not mount `/var/run/docker.sock`. You can still connect Odysseus to
 existing Ollama, vLLM, and other OpenAI-compatible endpoints without Docker

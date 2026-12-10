@@ -1041,6 +1041,11 @@ def _has_unquoted_shell_operator(text: str) -> bool:
             in_double = True
             i += 1
             continue
+        if ch == "$" and text.startswith("${", i):
+            ref = _serve_var_ref(text, i)
+            if ref and ref[0] in _SERVE_PATH_VARIABLES:
+                i = ref[2]
+                continue
         if ch in _UNQUOTED_SHELL_SYNTAX_CHARS:
             return True
         if ch == "$" and i + 1 < n and text[i + 1] == "(":
@@ -1075,6 +1080,9 @@ def _validate_single_serve_invocation(cmd: str) -> None:
     _check_serve_binary(cmd)
 
 
+# Only target-side path references used by the existing Cookbook launchers.
+# Never substitute arbitrary environment variables (which may contain secrets).
+_SERVE_PATH_VARIABLES = frozenset({"HOME", "MODEL_FILE"})
 _SERVE_VAR_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SERVE_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
@@ -1092,7 +1100,14 @@ def _serve_var_ref(text: str, i: int) -> tuple[str, str, int] | None:
     return None
 
 
-def _lex_serve_words(text: str) -> list[list[tuple[str, str, str]]]:
+# Windows targets still use the POSIX Cookbook input grammar. Never
+# silently consume a path separator as a shell escape.
+_WINDOWS_SERVE_PATH_ERROR = (
+    "Invalid Windows path in cmd; single-quote the path or use forward slashes"
+)
+
+
+def _lex_serve_words(text: str, *, windows_paths: bool = False) -> list[list[tuple[str, str, str]]]:
     """Split one validated invocation into POSIX words of (kind, value, source) parts.
 
     Quoting follows shlex in POSIX mode, so the words' source text equals the
@@ -1128,6 +1143,8 @@ def _lex_serve_words(text: str) -> list[list[tuple[str, str, str]]]:
                 if i + 1 >= n:
                     raise ValueError("No closing quotation")
                 nxt = text[i + 1]
+                if windows_paths and nxt == "\\":
+                    raise HTTPException(400, _WINDOWS_SERVE_PATH_ERROR)
                 if nxt not in '"\\':
                     lit.append(ch)
                 lit.append(nxt)
@@ -1140,6 +1157,8 @@ def _lex_serve_words(text: str) -> list[list[tuple[str, str, str]]]:
             ref = _serve_var_ref(text, i) if ch == "$" else None
             if ref:
                 flush()
+                if ref[0] not in _SERVE_PATH_VARIABLES:
+                    raise HTTPException(400, "Unsupported environment reference in cmd; only HOME and MODEL_FILE are supported")
                 parts.append(("var", ref[0], ref[1]))
                 i = ref[2]
                 continue
@@ -1160,6 +1179,10 @@ def _lex_serve_words(text: str) -> list[list[tuple[str, str, str]]]:
         if ch == "\\":
             if i + 1 >= n:
                 raise ValueError("No escaped character")
+            # Explicit POSIX quote escapes are unambiguous. Other unquoted
+            # backslashes are rejected for Windows targets.
+            if windows_paths and text[i + 1] not in "'\"":
+                raise HTTPException(400, _WINDOWS_SERVE_PATH_ERROR)
             lit.append(text[i + 1])
             i += 2
             continue
@@ -1167,13 +1190,20 @@ def _lex_serve_words(text: str) -> list[list[tuple[str, str, str]]]:
             state = ch
             i += 1
             continue
-        if ch == "~" and i == word_start and (i + 1 >= n or text[i + 1] in "/ \t\r\n"):
+        if (
+            ch == "~"
+            and (i == word_start or (not parts and _SERVE_ENV_ASSIGN_RE.fullmatch(text[word_start:i])))
+            and (i + 1 >= n or text[i + 1] in "/ \t\r\n")
+        ):
+            flush()
             parts.append(("home", "~", "~"))
             i += 1
             continue
         ref = _serve_var_ref(text, i) if ch == "$" else None
         if ref:
             flush()
+            if ref[0] not in _SERVE_PATH_VARIABLES:
+                raise HTTPException(400, "Unsupported environment reference in cmd; only HOME and MODEL_FILE are supported")
             parts.append(("var", ref[0], ref[1]))
             i = ref[2]
             continue
@@ -1187,7 +1217,7 @@ def _lex_serve_words(text: str) -> list[list[tuple[str, str, str]]]:
     return words
 
 
-def _checked_serve_words(cmd: str):
+def _checked_serve_words(cmd: str, *, windows_paths: bool = False):
     """Lex one invocation and prove its words match the argv shlex produces.
 
     Allowlisted path subshells are held out as opaque literal sentinels first.
@@ -1207,7 +1237,7 @@ def _checked_serve_words(cmd: str):
 
     held = re.sub(r"\$\([^()]*\)", _hold_subshell, cmd)
     try:
-        words = _lex_serve_words(held)
+        words = _lex_serve_words(held, windows_paths=windows_paths)
         checked = shlex.split(held)
     except ValueError:
         raise HTTPException(400, "Invalid cmd — could not parse")
@@ -1226,10 +1256,6 @@ def _split_serve_assignments(words):
             name = m.group(0)[:-1]
             rest = first_value[len(name) + 1:]
             value_parts = ([("lit", rest, rest)] if rest else []) + list(word[1:])
-            # bash expands a leading unquoted `~` in an assignment value too.
-            if rest == "~" or rest.startswith("~/"):
-                tail = rest[1:]
-                value_parts = [("home", "~", "~")] + ([("lit", tail, tail)] if tail else []) + list(word[1:])
             yield name, value_parts
             continue
         assignments = False
@@ -1284,7 +1310,9 @@ def _powershell_serve_statement(cmd: str) -> str:
     return "; ".join(statements)
 
 
-def _canonical_serve_invocation(cmd: str) -> str:
+def _canonical_serve_invocation(
+    cmd: str, *, windows_paths: bool = False, allow_target_expansion: bool = True,
+) -> str:
     """Re-render a validated invocation so bash runs exactly the checked argv.
 
     The runner hands the command to bash (`eval` or a script line), whose
@@ -1297,7 +1325,12 @@ def _canonical_serve_invocation(cmd: str) -> str:
     `$(find ...)` path subshells, each emitted inside double quotes so its
     result stays one argument.
     """
-    words, subshells, sentinel_re = _checked_serve_words(cmd)
+    words, subshells, sentinel_re = _checked_serve_words(cmd, windows_paths=windows_paths)
+    assignments_and_args = list(_split_serve_assignments(words))
+    if not allow_target_expansion and (
+        subshells or any(kind != "lit" for _, parts in assignments_and_args for kind, _, _ in parts)
+    ):
+        raise HTTPException(400, _LATE_BOUND_SERVE_PATH_ERROR)
 
     def _render_literal(value: str) -> str:
         out = []
@@ -1323,7 +1356,7 @@ def _canonical_serve_invocation(cmd: str) -> str:
         return "".join(out) or "''"
 
     rendered: list[str] = []
-    for name, parts in _split_serve_assignments(words):
+    for name, parts in assignments_and_args:
         if name is not None:
             rendered.append(f"{name}=" + (_render_parts(parts) if parts else "''"))
         else:
@@ -1331,7 +1364,16 @@ def _canonical_serve_invocation(cmd: str) -> str:
     return " ".join(rendered)
 
 
-def _validate_serve_cmd(v: str | None) -> str | None:
+_LATE_BOUND_SERVE_PATH_ERROR = (
+    "Delegated serve cmd requires explicit literal paths; target-side environment "
+    "references, tilde expansion and model discovery cannot be bound to exact approval. "
+    "Resolve the path first and submit a new explicit command."
+)
+
+
+def _validate_serve_cmd(
+    v: str | None, *, windows_paths: bool = False, allow_target_expansion: bool = True,
+) -> str | None:
     """Reject serve commands that aren't in the allowlist or contain shell metachars.
 
     `req.cmd` is dropped verbatim into a bash/PowerShell wrapper script and
@@ -1357,6 +1399,8 @@ def _validate_serve_cmd(v: str | None) -> str | None:
     # subshell expression and every guarded serve invocation.
     m = _GGUF_PRELUDE_RE.match(v)
     if m:
+        if not allow_target_expansion:
+            raise HTTPException(400, _LATE_BOUND_SERVE_PATH_ERROR)
         if not _is_safe_gguf_prelude_assign(m.group("assign")):
             raise HTTPException(400, "Invalid MODEL_FILE expression in cmd")
         rest = v[m.end():]
@@ -1366,12 +1410,14 @@ def _validate_serve_cmd(v: str | None) -> str | None:
             raise HTTPException(400, "Invalid serve command after GGUF prelude")
         for part in parts:
             _validate_single_serve_invocation(part)
-        return v[:m.end()] + " || ".join(_canonical_serve_invocation(part) for part in parts)
+        return v[:m.end()] + " || ".join(_canonical_serve_invocation(part, windows_paths=windows_paths) for part in parts)
 
     # Otherwise: a single invocation — no shell metacharacters allowed. The
     # returned text is the canonical rendering the runner executes.
     _validate_single_serve_invocation(v)
-    return _canonical_serve_invocation(v)
+    return _canonical_serve_invocation(
+        v, windows_paths=windows_paths, allow_target_expansion=allow_target_expansion,
+    )
 
 
 def _append_serve_preflight_exit_lines(runner_lines: list[str], *, keep_shell_open: bool) -> None:
@@ -1900,7 +1946,7 @@ def _ssh(host, cmd, port=None):
     return f"ssh {pf}{host} '{cmd}'"
 
 
-def _safe_env_prefix(ep: str | None) -> str | None:
+def _safe_env_prefix(ep: str | None, *, allow_target_expansion: bool = True) -> str | None:
     """Rewrite a `source <path>` env_prefix so it no-ops if the path is missing.
     Prevents `line N: <path>: No such file or directory` errors when a serve
     task is launched against a host that doesn't have the expected venv.
@@ -1944,6 +1990,9 @@ def _safe_env_prefix(ep: str | None) -> str | None:
     path = parts[1]
     if any(c in path for c in "\r\n;&|`$<>"):
         raise HTTPException(400, "Invalid env_prefix")
+    # The target's HOME is not sealed by an exact delegated approval.
+    if not allow_target_expansion and (path == "~" or path.startswith("~/")):
+        raise HTTPException(400, _LATE_BOUND_SERVE_PATH_ERROR)
     # Replace a leading "~/" with "$HOME/" so it survives quoting
     if path.startswith("~/"):
         path = "$HOME/" + path[2:]
