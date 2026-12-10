@@ -104,6 +104,16 @@ def _configured_owner() -> str | None:
     return None
 
 
+def _auth_disabled() -> bool:
+    """AUTH_ENABLED=false is the explicit single-user/no-login deployment.
+
+    The HTTP email routes treat an empty owner as "all accounts" there; the MCP
+    server is spawned by the same app with the same environment and must match,
+    or the only configured mailbox is unreachable to the agent.
+    """
+    return os.environ.get("AUTH_ENABLED", "true").strip().lower() == "false"
+
+
 def _current_owner() -> str:
     owner = _CURRENT_OWNER.get()
     return str(owner or _configured_owner() or "").strip()
@@ -145,6 +155,8 @@ def _filter_accounts_for_owner(rows: list[dict]) -> list[dict]:
     if owner:
         return [r for r in rows if _account_visible_to_owner(r, owner)]
 
+    if _auth_disabled():
+        return rows
     if _has_owner_scoped_accounts(rows):
         return []
     return rows
@@ -152,6 +164,8 @@ def _filter_accounts_for_owner(rows: list[dict]) -> list[dict]:
 
 def _mcp_owner_required(rows: list[dict] | None = None) -> bool:
     if _current_owner():
+        return False
+    if _auth_disabled():
         return False
     rows = rows if rows is not None else _read_accounts_from_db()
     return _has_owner_scoped_accounts(rows)
