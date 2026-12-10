@@ -95,18 +95,13 @@ def _dir_size_mb(path: str) -> float:
 
 def _load_custom_endpoint() -> dict:
     """Load the saved custom embedding endpoint, if any."""
-    try:
-        if os.path.exists(_ENDPOINT_FILE):
-            data = json.loads(Path(_ENDPOINT_FILE).read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        pass
-    return {}
+    from core.optional_json import read_optional_json
+    return read_optional_json(_ENDPOINT_FILE, store="embedding")
 
 
 def _save_custom_endpoint(data: dict):
-    from core.atomic_io import atomic_write_json
-    atomic_write_json(str(_ENDPOINT_FILE), data, indent=2, mode=0o600, reject_symlink=True)
+    from core.optional_json import write_optional_json
+    write_optional_json(_ENDPOINT_FILE, data, store="embedding", indent=2, mode=0o600)
 
 
 def setup_embedding_routes():
@@ -342,6 +337,8 @@ def setup_embedding_routes():
     @router.delete("/endpoint")
     def clear_endpoint():
         """Clear the custom endpoint and revert to local fastembed."""
+        from core.optional_json import read_optional_json
+        read_optional_json(_ENDPOINT_FILE, store="embedding")
         if os.path.exists(_ENDPOINT_FILE):
             os.remove(_ENDPOINT_FILE)
 

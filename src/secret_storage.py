@@ -25,6 +25,7 @@ import base64
 import binascii
 import contextlib
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -143,14 +144,20 @@ def _key_init_file_lock(key_path: Path):
 
 
 def _read_existing_key() -> bytes:
-    if _KEY_PATH.is_symlink():
-        raise SecretStorageError(f"App encryption key path must not be a symlink: {_KEY_PATH}")
-    if not _KEY_PATH.exists():
+    try:
+        before = _KEY_PATH.lstat()
+    except FileNotFoundError:
         raise SecretStorageError(
             f"App encryption key is missing at {_KEY_PATH}. "
             "Restore the original key file to read existing encrypted records."
-        )
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        ) from None
+    except OSError as exc:
+        raise SecretStorageError(f"Cannot inspect app encryption key at {_KEY_PATH} ({type(exc).__name__})") from None
+    if stat.S_ISLNK(before.st_mode):
+        raise SecretStorageError(f"App encryption key path must not be a symlink: {_KEY_PATH}")
+    if not stat.S_ISREG(before.st_mode):
+        raise SecretStorageError(f"App encryption key path must be a regular file: {_KEY_PATH}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     if hasattr(os, "O_BINARY"):
         flags |= os.O_BINARY
     try:
@@ -169,8 +176,8 @@ def _read_existing_key() -> bytes:
     fd_owned = True
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise SecretStorageError(f"App encryption key path must be a regular file: {_KEY_PATH}")
+        if not stat.S_ISREG(st.st_mode) or not os.path.samestat(before, st):
+            raise SecretStorageError(f"App encryption key path changed or is not a regular file: {_KEY_PATH}")
         if os.name != "nt" and hasattr(os, "fchmod"):
             try:
                 os.fchmod(fd, 0o600)
@@ -180,6 +187,13 @@ def _read_existing_key() -> bytes:
         fd_owned = False
         with fh:
             raw = fh.read()
+            after = os.fstat(fh.fileno())
+            if (
+                not os.path.samestat(after, _KEY_PATH.lstat())
+                or st.st_size != after.st_size
+                or st.st_mtime_ns != after.st_mtime_ns
+            ):
+                raise SecretStorageError("App encryption key changed during inspection; restart before writing.")
     except SecretStorageError:
         raise
     except OSError as exc:
@@ -192,7 +206,6 @@ def _read_existing_key() -> bytes:
                 os.close(fd)
             except OSError:
                 pass
-    safe_chmod(_KEY_PATH, 0o600)
     return _validate_key_bytes(raw)
 
 
@@ -323,6 +336,20 @@ def _get_existing_fernet() -> Fernet:
         _key_bytes = _read_existing_key()
         _fernet = Fernet(_key_bytes)
         return _fernet
+
+
+def existing_key_digest() -> bytes:
+    """Fingerprint the existing cached key after checking its durable identity.
+
+    Never creates a key. This is in-process evidence only; do not log it or
+    persist it as a substitute for validating individual ciphertext records.
+    """
+    with _KEY_LOCK:
+        _get_existing_fernet()
+        disk_key = _read_existing_key()
+        if _key_bytes != disk_key:
+            raise SecretStorageError("App encryption key changed during the process lifetime; restart before writing.")
+        return hashlib.sha256(disk_key).digest()
 
 
 # A Fernet token is URL-safe base64 of a 0x80 version byte, an 8-byte

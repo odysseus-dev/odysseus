@@ -36,6 +36,7 @@ from src.secret_storage import (
     decrypt_json_strict,
     encrypt_json,
     is_encrypted,
+    is_fernet_shaped,
     reencrypt_value,
 )
 
@@ -84,26 +85,72 @@ _LEGACY_HEADERS_MAX_JSON_DECODES = 3
 SESSION_HEADERS_QUARANTINE_KEY = "__odysseus_session_headers_quarantine_v1__"
 
 
-def _quarantined_legacy_headers(raw: Any) -> dict[str, Any]:
-    """Wrap an unreadable legacy value for encrypted in-column recovery."""
-    return {
-        SESSION_HEADERS_QUARANTINE_KEY: {
-            "reason": "legacy value is not a JSON object",
-            "original": raw,
-        }
-    }
+def legacy_header_ciphertext(raw: Any) -> str | None:
+    """Recognize a whole scalar token, including supported legacy JSON wrapping.
+
+    Decode at most three supported wrapping layers for normalization. A
+    deeper scalar is checked to distinguish excessive wrapping of possible
+    ciphertext from an unreadable plaintext object; unknown nesting fails
+    closed instead of hiding existing encrypted records from key preflight.
+    """
+    max_probe_depth = 8
+    for depth in range(max_probe_depth + 1):
+        if not isinstance(raw, str):
+            return None
+        if is_encrypted(raw):
+            if depth <= _LEGACY_HEADERS_MAX_JSON_DECODES:
+                return raw
+            if is_fernet_shaped(raw):
+                raise SecretStorageError(
+                    "Encrypted session header exceeds supported wrapping depth; preserve and repair offline."
+                )
+            return None
+        if not raw.lstrip().startswith('"'):
+            return None
+        if depth == max_probe_depth:
+            raise SecretStorageError("Unknown deeply wrapped session header; preserve and inspect offline.")
+        try:
+            raw = json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+    return None
 
 
-def runtime_session_headers(parsed: Any) -> Any:
-    """Hide a recognized quarantine envelope from outbound header consumers."""
-    if (
+def iter_session_header_ciphertexts(conn):
+    """Stream candidate scalar header tokens without decoding ordinary objects."""
+    rows = conn.execute(
+        text(
+            "SELECT id, CAST(headers AS TEXT) FROM sessions "
+            "WHERE CAST(headers AS TEXT) LIKE :plain "
+            "OR ltrim(CAST(headers AS TEXT), :whitespace) LIKE :quoted"
+        ).execution_options(yield_per=1000),
+        {"plain": "enc:%", "whitespace": " \t\r\n", "quoted": '"%'},
+    )
+    for sid, raw in rows:
+        token = legacy_header_ciphertext(raw)
+        if token is not None:
+            yield sid, token
+
+
+def _quarantined_legacy_headers(
+    raw: Any, *, reason: str = "legacy value is not a JSON object"
+) -> dict[str, Any]:
+    """Wrap an unreadable value for encrypted recovery."""
+    return {SESSION_HEADERS_QUARANTINE_KEY: {"reason": reason, "original": raw}}
+
+
+def _is_quarantine_envelope(parsed: Any) -> bool:
+    return (
         isinstance(parsed, dict)
         and set(parsed) == {SESSION_HEADERS_QUARANTINE_KEY}
         and isinstance(parsed.get(SESSION_HEADERS_QUARANTINE_KEY), dict)
         and "original" in parsed[SESSION_HEADERS_QUARANTINE_KEY]
-    ):
-        return {}
-    return parsed
+    )
+
+
+def runtime_session_headers(parsed: Any) -> Any:
+    """Hide pre-upgrade in-column quarantine envelopes from runtime consumers."""
+    return {} if _is_quarantine_envelope(parsed) else parsed
 
 
 def recover_quarantined_session_headers(raw: str) -> Any:
@@ -148,26 +195,86 @@ def _parse_legacy_plaintext_headers(raw: Any, session_id: str) -> dict[str, Any]
     return parsed
 
 
+def _ensure_header_quarantine_column(target_engine) -> None:
+    with target_engine.begin() as conn:
+        if "headers_quarantine" in {c["name"] for c in sa_inspect(conn).get_columns("sessions")}:
+            return
+        if conn.dialect.name == "sqlite":
+            # SQLite has no ADD COLUMN IF NOT EXISTS. Serialize the recheck
+            # and schema change across simultaneous legacy startups.
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if "headers_quarantine" not in {c["name"] for c in sa_inspect(conn).get_columns("sessions")}:
+                conn.execute(text("ALTER TABLE sessions ADD COLUMN headers_quarantine TEXT"))
+        else:
+            conn.execute(text("ALTER TABLE sessions ADD COLUMN IF NOT EXISTS headers_quarantine TEXT"))
+
+
+def _classify_header(raw, sid):
+    """Classify without writing or creating a key."""
+    if raw is None or raw == "" or raw == "{}":
+        return "empty", None
+    token = legacy_header_ciphertext(raw)
+    if token is not None and is_fernet_shaped(token):
+        if not secret_storage.key_exists():
+            raise SecretStorageError(
+                f"Encrypted session headers exist (session {sid}), but the app key is missing. "
+                "Restore the original key file before restarting."
+            )
+        try:
+            plaintext = secret_storage.decrypt_strict(token, context=f"sessions.headers[{sid}]")
+        except SecretDecryptionError as exc:
+            return "unreadable", exc
+        try:
+            parsed = json.loads(plaintext)
+        except (ValueError, RecursionError):
+            return "invalid_payload", None
+        if parsed is None:
+            parsed = {}
+        if not isinstance(parsed, dict):
+            return "invalid_payload", None
+        if _is_quarantine_envelope(parsed):
+            return "legacy_quarantine", token
+        return "encrypted", token
+    try:
+        return "plaintext", _parse_legacy_plaintext_headers(raw, sid)
+    except SecretDecryptionError:
+        return "invalid_plaintext", None
+
+
+def _check_quarantine(raw, sid):
+    if raw is None:
+        return False
+    context = f"sessions.headers_quarantine[{sid}]"
+    if not is_fernet_shaped(raw):
+        raise SecretStorageError(f"Unrecognized {context}; restore from backup.")
+    if not secret_storage.key_exists():
+        raise SecretStorageError(f"Encryption key missing for {context}; restore the original key.")
+    try:
+        recover_quarantined_session_headers(raw)
+    except (SecretStorageError, ValueError):
+        raise SecretDecryptionError(
+            f"Cannot read {context}; restore the original key or backup."
+        ) from None
+    return True
+
+
+def _needs_quarantine(kind):
+    return kind in ("legacy_quarantine", "invalid_plaintext", "invalid_payload", "unreadable")
+
+
 def migrate_encrypt_session_headers(
     target_engine,
     *,
     batch_size: int = 100,
+    verified_key_digest: bytes | None = None,
 ) -> dict[str, int]:
-    """Encrypt all non-empty plaintext `sessions.headers` rows in bounded batches.
+    """Normalize legacy headers and retain damaged values in same-row quarantine.
 
-    Idempotent and resumable:
-    - Rows already prefixed with `enc:` are skipped (never double-encrypted).
-    - Empty (`NULL`, `""`, `"{}"`) rows remain `"{}"` without requiring secrets.
-    - If ANY `enc:` row exists while `data/.app_key` is missing, fails immediately
-      with `SecretStorageError` instead of generating a mismatched key.
-    - Verifies decrypt round-trip of every newly encrypted value before committing
-      each batch.
-    - Legacy plaintext that cannot be read as a JSON object (malformed, a list,
-      a scalar, nested deeper than `_LEGACY_HEADERS_MAX_JSON_DECODES`) is retained
-      in an encrypted in-column quarantine envelope and logged by session id, so
-      one bad row cannot block startup or lose recoverable source data. Key loss
-      and undecryptable `enc:` rows still abort.
-    - Never logs header names, Bearer tokens, or row payloads.
+    Before any schema or row writes, inspect all existing header ciphertext.
+    If no ciphertext authenticates with the active key, refuse unless the
+    startup-wide preflight authenticated other stored values with that exact
+    key. Mixed failures are not proof of corruption: retain the original
+    bytes for recovery rather than trusting or discarding them.
     """
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
@@ -180,105 +287,132 @@ def migrate_encrypt_session_headers(
         "quarantined": 0,
         "batches_committed": 0,
     }
+    needs_write = False
+    verified = 0
+    first_failure = None
+    if verified_key_digest is not None and secret_storage.existing_key_digest() != verified_key_digest:
+        raise SecretStorageError("App key changed after startup preflight; restart with the original key.")
 
     with target_engine.connect() as conn:
         inspector = sa_inspect(conn)
         if not inspector.has_table("sessions"):
             return stats
-        cols = {c["name"] for c in inspector.get_columns("sessions")}
+        cols = {c["name"]: c for c in inspector.get_columns("sessions")}
         if "headers" not in cols:
             return stats
+        quarantine_column = "headers_quarantine" if "headers_quarantine" in cols else "NULL"
+        rows = conn.execute(text(
+            f"SELECT id, CAST(headers AS TEXT), {quarantine_column} FROM sessions"
+        ).execution_options(yield_per=batch_size))
+        for sid, raw, quarantine in rows:
+            stats["scanned"] += 1
+            if _check_quarantine(quarantine, sid):
+                verified += 1
+            kind, value = _classify_header(raw, sid)
+            if kind in ("encrypted", "legacy_quarantine", "invalid_payload"):
+                verified += 1
+            if kind == "unreadable" and first_failure is None:
+                first_failure = value
+            if _needs_quarantine(kind) and quarantine is not None:
+                raise SecretStorageError(
+                    f"Session {sid} has damaged headers and an existing quarantine; "
+                    "recover the earlier quarantine before repairing this row."
+                )
+            if kind == "empty":
+                stats["empty"] += 1
+            elif kind == "encrypted" and value == raw:
+                stats["already_encrypted"] += 1
+            else:
+                needs_write = True
+
+    if first_failure is not None and not verified and verified_key_digest is None:
+        raise first_failure
+    if verified:
+        observed_digest = secret_storage.existing_key_digest()
+        if verified_key_digest is not None and observed_digest != verified_key_digest:
+            raise SecretStorageError("App key changed during header preflight; restart with the original key.")
+        verified_key_digest = observed_digest
 
     _ensure_postgresql_text_column(target_engine)
+    _ensure_header_quarantine_column(target_engine)
 
-    # Pre-flight: detect key loss BEFORE any write or key generation occurs.
-    with target_engine.connect() as conn:
-        encrypted_probe = conn.execute(
-            text("SELECT id FROM sessions WHERE headers LIKE 'enc:%' LIMIT 1")
-        ).first()
-        if encrypted_probe is not None and not secret_storage.key_exists():
-            raise SecretStorageError(
-                f"Encrypted session headers exist (e.g. session {encrypted_probe[0]}), "
-                f"but encryption key is missing at {secret_storage._KEY_PATH}. "
-                "Refusing to generate a new mismatched key; restore the original key file."
-            )
+    # Common restart: all rows were already canonical, no second scan or
+    # decryption is necessary because no data mutation is attempted.
+    if not needs_write:
+        return stats
 
+    stats["scanned"] = stats["already_encrypted"] = stats["empty"] = 0
     last_id: str | None = None
     while True:
         with target_engine.begin() as conn:
-            if last_id is None:
-                rows = conn.execute(
-                    text("SELECT id, CAST(headers AS TEXT) AS headers FROM sessions ORDER BY id LIMIT :lim"),
-                    {"lim": batch_size},
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    text(
-                        "SELECT id, CAST(headers AS TEXT) AS headers FROM sessions WHERE id > :last_id "
-                        "ORDER BY id LIMIT :lim"
-                    ),
-                    {"last_id": last_id, "lim": batch_size},
-                ).fetchall()
-
+            if verified_key_digest is not None and secret_storage.existing_key_digest() != verified_key_digest:
+                raise SecretStorageError("App key changed during header migration; restart with the original key.")
+            if conn.dialect.name == "sqlite":
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+            lock = " FOR UPDATE" if conn.dialect.name == "postgresql" else ""
+            where = "" if last_id is None else " WHERE id > :last_id"
+            params = {"lim": batch_size}
+            if last_id is not None:
+                params["last_id"] = last_id
+            rows = conn.execute(text(
+                "SELECT id, CAST(headers AS TEXT), headers_quarantine FROM sessions"
+                + where + " ORDER BY id LIMIT :lim" + lock
+            ), params).fetchall()
             if not rows:
                 break
 
             batch_migrated = 0
-            for sid, raw_headers in rows:
+            for sid, raw, quarantine in rows:
                 stats["scanned"] += 1
                 last_id = sid
-
-                if raw_headers is None or raw_headers == "" or raw_headers == "{}":
+                # A batch is a new transaction. Reinspect the current row,
+                # rather than trusting a previous snapshot before writing.
+                _check_quarantine(quarantine, sid)
+                kind, value = _classify_header(raw, sid)
+                if kind == "empty":
                     stats["empty"] += 1
                     continue
-
-                if isinstance(raw_headers, str) and is_encrypted(raw_headers):
-                    # Verify key can decrypt existing ciphertext rather than leaving silent breakage.
-                    decrypt_json_strict(raw_headers, context=f"sessions.headers[{sid}]")
-                    stats["already_encrypted"] += 1
-                    continue
-
-                try:
-                    parsed = _parse_legacy_plaintext_headers(raw_headers, sid)
-                except SecretDecryptionError as exc:
-                    logger.warning(
-                        "Quarantined unreadable legacy plaintext headers on session %s (%s)",
-                        sid,
-                        exc.__cause__.__class__.__name__ if exc.__cause__ else "not a JSON object",
-                    )
-                    quarantined = _quarantined_legacy_headers(raw_headers)
-                    encrypted = encrypt_json(quarantined)
-                    verified = decrypt_json_strict(
-                        encrypted,
-                        context=f"sessions.headers quarantine[{sid}]",
-                    )
-                    if verified != quarantined:
+                if kind == "encrypted":
+                    if value == raw:
+                        stats["already_encrypted"] += 1
+                        continue
+                    encrypted = value
+                elif _needs_quarantine(kind):
+                    if kind == "unreadable" and verified_key_digest is None:
+                        raise value
+                    if quarantine is not None:
                         raise SecretStorageError(
-                            f"Quarantine encryption round-trip verification failed for session {sid}"
+                            f"Session {sid} has an existing header quarantine; recover it before repair."
                         )
+                    if kind == "legacy_quarantine":
+                        preserved = value
+                    else:
+                        reason = (
+                            "legacy value is not a JSON object" if kind == "invalid_plaintext"
+                            else "encrypted headers unreadable with active key"
+                        )
+                        envelope = _quarantined_legacy_headers(raw, reason=reason)
+                        preserved = encrypt_json(envelope)
+                        if decrypt_json_strict(preserved, context="session header quarantine") != envelope:
+                            raise SecretStorageError(f"Quarantine verification failed for session {sid}")
                     conn.execute(
-                        text("UPDATE sessions SET headers = :h WHERE id = :id"),
-                        {"h": encrypted, "id": sid},
+                        text("UPDATE sessions SET headers = '{}', headers_quarantine = :q WHERE id = :id"),
+                        {"q": preserved, "id": sid},
                     )
+                    logger.warning("Retained unreadable headers in quarantine for session %s", sid)
                     stats["quarantined"] += 1
                     batch_migrated += 1
                     continue
-                if not parsed:
-                    if raw_headers != "{}":
-                        conn.execute(
-                            text("UPDATE sessions SET headers = :h WHERE id = :id"),
-                            {"h": "{}", "id": sid},
-                        )
-                    stats["empty"] += 1
-                    continue
+                else:
+                    if not value:
+                        conn.execute(text("UPDATE sessions SET headers = '{}' WHERE id = :id"), {"id": sid})
+                        stats["empty"] += 1
+                        batch_migrated += 1
+                        continue
+                    encrypted = encrypt_json(value)
+                    if decrypt_json_strict(encrypted, context=f"sessions.headers[{sid}]") != value:
+                        raise SecretStorageError(f"Encryption verification failed for session {sid}")
 
-                encrypted = encrypt_json(parsed)
-                # Verify round-trip before commit so no corrupt write is ever persisted.
-                verified = decrypt_json_strict(encrypted, context=f"sessions.headers[{sid}]")
-                if verified != parsed:
-                    raise SecretStorageError(
-                        f"Encryption round-trip verification failed for session {sid}"
-                    )
                 conn.execute(
                     text("UPDATE sessions SET headers = :h WHERE id = :id"),
                     {"h": encrypted, "id": sid},
@@ -291,18 +425,30 @@ def migrate_encrypt_session_headers(
 
     if stats["migrated"] or stats["quarantined"]:
         logger.info(
-            "Encrypted plaintext session headers on %d row(s) across %d batch(es) (already_encrypted=%d, empty=%d, quarantined=%d)",
-            stats["migrated"],
-            stats["batches_committed"],
-            stats["already_encrypted"],
-            stats["empty"],
-            stats["quarantined"],
+            "Migrated session headers on %d row(s), retained %d quarantine(s) across %d batch(es)",
+            stats["migrated"], stats["quarantined"], stats["batches_committed"],
         )
     return stats
 
 
+def read_session_header_quarantine(target_engine, session_id: str) -> Any:
+    """Offline operator recovery: return the original, never activate it as headers.
+
+    Caller must control the database and app key. This is deliberately not an
+    HTTP or agent-tool interface. Do not print the returned secret material.
+    """
+    with target_engine.connect() as conn:
+        raw = conn.execute(
+            text("SELECT headers_quarantine FROM sessions WHERE id = :id"),
+            {"id": session_id},
+        ).scalar_one()
+        if not _check_quarantine(raw, session_id):
+            raise ValueError("session has no retained header quarantine")
+        return recover_quarantined_session_headers(raw)
+
+
 def verify_session_headers_readable(target_engine) -> dict[str, Any]:
-    """Non-destructively verify every session row's headers can be read/decrypted.
+    """Non-destructively verify active headers and retained quarantines.
 
     Never logs header values or secrets.
     """
@@ -317,9 +463,17 @@ def verify_session_headers_readable(target_engine) -> dict[str, Any]:
         inspector = sa_inspect(conn)
         if not inspector.has_table("sessions"):
             return report
-        rows = conn.execute(text("SELECT id, headers FROM sessions ORDER BY id")).fetchall()
-        for sid, raw in rows:
+        cols = {c["name"] for c in inspector.get_columns("sessions")}
+        quarantine_column = "headers_quarantine" if "headers_quarantine" in cols else "NULL"
+        rows = conn.execute(text(
+            f"SELECT id, headers, {quarantine_column} FROM sessions ORDER BY id"
+        ))
+        for sid, raw, quarantine in rows:
             report["total"] += 1
+            try:
+                _check_quarantine(quarantine, sid)
+            except SecretStorageError:
+                report["unreadable_ids"].append(sid)
             if raw is None or raw == "" or raw == "{}":
                 report["empty"] += 1
                 continue
@@ -328,7 +482,8 @@ def verify_session_headers_readable(target_engine) -> dict[str, Any]:
                     decrypt_json_strict(raw, context=f"sessions.headers[{sid}]")
                     report["encrypted"] += 1
                 except SecretDecryptionError:
-                    report["unreadable_ids"].append(sid)
+                    if sid not in report["unreadable_ids"]:
+                        report["unreadable_ids"].append(sid)
             else:
                 try:
                     parsed = _parse_legacy_plaintext_headers(raw, sid)
@@ -337,7 +492,8 @@ def verify_session_headers_readable(target_engine) -> dict[str, Any]:
                     else:
                         report["plaintext"] += 1
                 except SecretDecryptionError:
-                    report["unreadable_ids"].append(sid)
+                    if sid not in report["unreadable_ids"]:
+                        report["unreadable_ids"].append(sid)
     return report
 
 
@@ -352,7 +508,7 @@ def rotate_session_headers_key(
     All rows are rotated inside a single transaction so a partial failure rolls
     back cleanly without leaving mixed-key ciphertext.
 
-    This rotates `sessions.headers` only. It is not a full `.app_key` rotation:
+    This rotates active headers and same-row quarantine only. It is not a full `.app_key` rotation:
     email passwords, signatures, endpoint keys and every other `enc:` value
     stay under `old_key`, so swapping the key file after calling this alone
     makes those values unreadable.
@@ -360,21 +516,33 @@ def rotate_session_headers_key(
     rotated = 0
     skipped = 0
     with target_engine.begin() as conn:
-        rows = conn.execute(text("SELECT id, headers FROM sessions ORDER BY id")).fetchall()
-        for sid, raw in rows:
-            if not (isinstance(raw, str) and is_encrypted(raw)):
+        if conn.dialect.name == "sqlite":
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+        cols = {c["name"] for c in sa_inspect(conn).get_columns("sessions")}
+        quarantine_column = "headers_quarantine" if "headers_quarantine" in cols else "NULL"
+        lock = " FOR UPDATE" if conn.dialect.name == "postgresql" else ""
+        rows = conn.execute(text(
+            f"SELECT id, headers, {quarantine_column} FROM sessions ORDER BY id" + lock
+        )).fetchall()
+        for sid, raw, quarantine in rows:
+            updates = {}
+            if isinstance(raw, str) and is_encrypted(raw):
+                updates["headers"] = reencrypt_value(
+                    raw, old_key=old_key, new_key=new_key, context=f"sessions.headers[{sid}]"
+                )
+            if quarantine is not None:
+                if not is_fernet_shaped(quarantine):
+                    raise SecretStorageError(f"Invalid sessions.headers_quarantine[{sid}]; restore backup.")
+                updates["headers_quarantine"] = reencrypt_value(
+                    quarantine, old_key=old_key, new_key=new_key,
+                    context=f"sessions.headers_quarantine[{sid}]",
+                )
+            if not updates:
                 skipped += 1
                 continue
-            new_ct = reencrypt_value(
-                raw,
-                old_key=old_key,
-                new_key=new_key,
-                context=f"sessions.headers[{sid}]",
-            )
-            conn.execute(
-                text("UPDATE sessions SET headers = :h WHERE id = :id"),
-                {"h": new_ct, "id": sid},
-            )
+            assignments = ", ".join(f"{column} = :{column}" for column in updates)
+            conn.execute(text(f"UPDATE sessions SET {assignments} WHERE id = :id"),
+                         {**updates, "id": sid})
             rotated += 1
     logger.info("Rotated encryption key on %d session header row(s) (skipped=%d)", rotated, skipped)
     return {"rotated": rotated, "skipped": skipped}
@@ -466,6 +634,8 @@ def emergency_rollback_session_headers_to_plaintext(
                 skipped += 1
                 continue
             decoded = decrypt_json_strict(raw, context=f"sessions.headers[{sid}]")
+            if _is_quarantine_envelope(decoded):
+                raise SecretStorageError("Migrate legacy header quarantine before emergency downgrade.")
             serialized = json.dumps(decoded, separators=(",", ":"), sort_keys=True)
             conn.execute(
                 text("UPDATE sessions SET headers = :h WHERE id = :id"),

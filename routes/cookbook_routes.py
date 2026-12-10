@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Request, Depends
 
 from src.auth_helpers import require_user
 from src.constants import COOKBOOK_STATE_FILE
+from core.optional_json import read_optional_json
 from pydantic import BaseModel
 
 from core.middleware import require_admin
@@ -774,7 +775,7 @@ def setup_cookbook_routes() -> APIRouter:
         if not remote_host or not _cookbook_state_path.exists():
             return None
         try:
-            state = json.loads(_cookbook_state_path.read_text(encoding="utf-8"))
+            state = read_optional_json(_cookbook_state_path, store="cookbook")
         except Exception:
             return None
         env_state = state.get("env") if isinstance(state, dict) else {}
@@ -3075,7 +3076,7 @@ def setup_cookbook_routes() -> APIRouter:
             return cached
         if _cookbook_state_path.exists():
             try:
-                state = json.loads(_cookbook_state_path.read_text(encoding="utf-8"))
+                state = read_optional_json(_cookbook_state_path, store="cookbook")
                 saved_tasks = state.get("tasks", [])
                 tasks = saved_tasks if isinstance(saved_tasks, list) else list(saved_tasks.values()) if isinstance(saved_tasks, dict) else []
                 client_state = _state_for_client(state)
@@ -3111,13 +3112,8 @@ def setup_cookbook_routes() -> APIRouter:
             data = await request.json()
             if not isinstance(data, dict):
                 data = {}
-            try:
-                if _cookbook_state_path.exists():
-                    on_disk = json.loads(_cookbook_state_path.read_text(encoding="utf-8"))
-                else:
-                    on_disk = {}
-            except Exception:
-                on_disk = {}
+            from core.optional_json import read_optional_json
+            on_disk = read_optional_json(_cookbook_state_path, store="cookbook")
             # Anti-wipe guard for env servers. The UI debounces a
             # sync of whatever is in memory; if it fires before the state has
             # hydrated from GET /state (a load-time race) or during a render
@@ -3198,7 +3194,8 @@ def setup_cookbook_routes() -> APIRouter:
             storage_state = _state_for_storage(data, on_disk)
             if storage_state == on_disk:
                 return {"ok": True, "preserved": len(preserved), "unchanged": True}
-            atomic_write_json(str(_cookbook_state_path), storage_state, indent=2)
+            from core.optional_json import write_optional_json
+            write_optional_json(_cookbook_state_path, storage_state, store="cookbook", indent=2)
             try:
                 mtime = _cookbook_state_path.stat().st_mtime
                 _state_get_cache.update({
@@ -3593,7 +3590,8 @@ def setup_cookbook_routes() -> APIRouter:
             try:
                 from core.atomic_io import atomic_write_json
                 state["tasks"] = tasks
-                atomic_write_json(_cookbook_state_path, state)
+                from core.optional_json import write_optional_json
+                write_optional_json(_cookbook_state_path, state, store="cookbook")
             except Exception as e:
                 logger.warning(f"orphan sweep: state write failed: {e}")
 
@@ -4041,7 +4039,7 @@ def setup_cookbook_routes() -> APIRouter:
         state = {}
         if _cookbook_state_path.exists():
             try:
-                state = json.loads(_cookbook_state_path.read_text(encoding="utf-8"))
+                state = read_optional_json(_cookbook_state_path, store="cookbook")
                 saved_tasks = state.get("tasks", [])
                 if isinstance(saved_tasks, list):
                     tasks = saved_tasks

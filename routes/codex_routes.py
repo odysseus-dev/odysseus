@@ -630,7 +630,8 @@ def setup_codex_routes(
         if not p.exists():
             return {}
         try:
-            return _json.loads(p.read_text(encoding="utf-8"))
+            from core.optional_json import read_optional_json
+            return read_optional_json(p, store="cookbook")
         except Exception:
             return {}
 
@@ -973,10 +974,8 @@ def setup_codex_routes(
         from core.atomic_io import atomic_write_json
         from pathlib import Path as _Path
         cookbook_state_path = _Path(COOKBOOK_STATE_FILE)
-        try:
-            state = _json.loads(cookbook_state_path.read_text(encoding="utf-8"))
-        except Exception:
-            state = {}
+        from core.optional_json import read_optional_json
+        state = read_optional_json(cookbook_state_path, store="cookbook")
         tasks = state.setdefault("tasks", [])
         if any(isinstance(t, dict) and t.get("sessionId") == sess for t in tasks):
             return {"ok": True, "already_tracked": True, "session_id": sess}
@@ -991,7 +990,8 @@ def setup_codex_routes(
             "_serveReady": False, "_endpointAdded": False, "_adoptedExternally": True,
         })
         try:
-            atomic_write_json(cookbook_state_path, state)
+            from core.optional_json import write_optional_json
+            write_optional_json(cookbook_state_path, state, store="cookbook")
         except Exception as exc:
             raise HTTPException(500, f"state write failed: {exc}")
         return {"ok": True, "session_id": sess, "host": host or "local"}

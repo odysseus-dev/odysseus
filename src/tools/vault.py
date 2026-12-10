@@ -15,32 +15,20 @@ from src.tools._common import _parse_tool_args
 def _load_vault_config() -> Dict:
     """Load Vaultwarden config from data/vault.json (decrypting and migrating legacy plaintext)."""
     from pathlib import Path
+    from core.optional_json import read_optional_json, write_optional_json
+    from src.secret_storage import decrypt_strict, encrypt, is_fernet_shaped
+
     p = Path(VAULT_FILE)
-    if p.exists():
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                raw_session = data.get("session")
-                if raw_session:
-                    from src.secret_storage import decrypt, encrypt, is_encrypted
-                    raw_str = str(raw_session)
-                    if is_encrypted(raw_str):
-                        data["session"] = decrypt(raw_str)
-                    else:
-                        data["session"] = raw_str
-                        try:
-                            from core.atomic_io import atomic_write_json
-                            migrated = dict(data)
-                            encrypted = encrypt(raw_str)
-                            if is_encrypted(encrypted):
-                                migrated["session"] = encrypted
-                                atomic_write_json(str(p), migrated, indent=2, mode=0o600, reject_symlink=True)
-                        except Exception:
-                            pass
-                return data
-        except Exception:
-            pass
-    return {}
+    data = read_optional_json(p, store="vault")
+    raw_session = data.get("session")
+    if raw_session:
+        if is_fernet_shaped(raw_session):
+            data["session"] = decrypt_strict(raw_session, context="vault session")
+        else:
+            migrated = dict(data)
+            migrated["session"] = encrypt(raw_session)
+            write_optional_json(p, migrated, store="vault", indent=2, mode=0o600)
+    return data
 
 
 async def _run_bw(args: list, session: Optional[str] = None, input_text: Optional[str] = None) -> tuple:
@@ -189,23 +177,16 @@ async def do_vault_unlock(content: str, owner: Optional[str] = None) -> Dict:
 
     # Save session to vault.json (encrypted via secret_storage, atomic 0o600)
     from pathlib import Path
-    from core.atomic_io import atomic_write_json
+    from core.optional_json import read_optional_json, write_optional_json
     from src.secret_storage import encrypt, is_encrypted
     p = Path(VAULT_FILE)
-    cfg = {}
-    if p.exists():
-        try:
-            loaded = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                cfg = loaded
-        except Exception:
-            pass
+    cfg = read_optional_json(p, store="vault")
     encrypted = encrypt(session)
     if not is_encrypted(encrypted):
         return {"error": "Vault session encryption failed", "exit_code": 1}
     cfg["session"] = encrypted
     from datetime import datetime as _dt
     cfg["unlocked_at"] = _dt.utcnow().isoformat()
-    atomic_write_json(str(p), cfg, indent=2, mode=0o600, reject_symlink=True)
+    write_optional_json(p, cfg, store="vault", indent=2, mode=0o600)
 
     return {"output": "Vault unlocked. Session saved.", "exit_code": 0}

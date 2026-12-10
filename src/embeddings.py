@@ -228,16 +228,9 @@ class FastEmbedClient:
 
 def _load_persisted_endpoint() -> dict:
     """Load the custom embedding endpoint saved from the admin panel."""
-    try:
-        endpoint_file = EMBEDDING_ENDPOINT_FILE
-        if os.path.exists(endpoint_file):
-            import json
-            data = json.loads(open(endpoint_file, encoding="utf-8").read())
-            if data.get("url"):
-                return data
-    except Exception:
-        pass
-    return {}
+    from core.optional_json import read_optional_json
+    data = read_optional_json(EMBEDDING_ENDPOINT_FILE, store="embedding")
+    return data if data.get("url") else {}
 
 
 _http_embed_down = False  # process-level latch: skip re-probing a dead endpoint

@@ -251,22 +251,18 @@ def load_settings() -> dict:
     now = time.monotonic()
     if _settings_cache and (now - _settings_cache[0]) < _CACHE_TTL:
         return _settings_cache[1]
-    try:
-        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-            saved = json.load(f)
-        if not isinstance(saved, dict):
-            raise ValueError("settings must be an object")
-        merged = {**DEFAULT_SETTINGS, **saved}
-    except (FileNotFoundError, PermissionError, json.JSONDecodeError, ValueError):
-        merged = dict(DEFAULT_SETTINGS)
+    from core.optional_json import read_optional_json
+
+    saved = read_optional_json(SETTINGS_FILE, store="settings")
+    merged = {**DEFAULT_SETTINGS, **saved}
     _settings_cache = (now, merged)
     return merged
 
 
 def save_settings(settings: dict):
     """Persist settings to disk (atomic; see core.atomic_io)."""
-    from core.atomic_io import atomic_write_json
-    atomic_write_json(SETTINGS_FILE, settings, indent=2)
+    from core.optional_json import write_optional_json
+    write_optional_json(SETTINGS_FILE, settings, store="settings", indent=2)
     _invalidate_caches()
 
 
@@ -285,12 +281,8 @@ def is_setting_overridden(key: str) -> bool:
     so value-sensitive callers should compare against the default — see
     ``context_budget.budget_is_explicit``.)
     """
-    try:
-        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-            saved = json.load(f)
-        return isinstance(saved, dict) and key in saved
-    except (FileNotFoundError, json.JSONDecodeError):
-        return False
+    from core.optional_json import read_optional_json
+    return key in read_optional_json(SETTINGS_FILE, store="settings")
 
 
 # Per-user settings (user prefs override the global admin default). Used for

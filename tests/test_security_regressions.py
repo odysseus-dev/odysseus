@@ -155,7 +155,7 @@ def test_ollama_cookbook_runner_does_not_force_public_bind():
 def _import_integrations(tmp_path, monkeypatch):
     """Import src.integrations with data + encryption key redirected to tmp."""
     _import_secret_storage(tmp_path, monkeypatch)
-    sys.modules.pop("src.integrations", None)
+    # Keep one module identity for scheduler imports and monkeypatch targets.
     from src import integrations  # noqa: WPS433
     monkeypatch.setattr(integrations, "DATA_FILE", str(tmp_path / "integrations.json"))
     return integrations

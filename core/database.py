@@ -254,6 +254,9 @@ class Session(TimestampMixin, Base):
     # Headers encrypted at rest via EncryptedJSON (deferred so listing/cleanup
     # queries never decrypt or fail globally on a single unreadable row).
     headers = deferred(Column(EncryptedJSON, default=dict))
+    # Recovery-only encrypted bytes share the session's ownership/deletion
+    # lifecycle but are never included in normal header writes or reads.
+    _headers_quarantine = deferred(Column("headers_quarantine", Text, nullable=True))
     
     # Timestamps are provided by TimestampMixin
     last_accessed = Column(DateTime, default=func.now(), onupdate=func.now())
@@ -2183,8 +2186,8 @@ def _migrate_assign_legacy_owner():
     prefs_path = USER_PREFS_FILE
     try:
         if os.path.exists(prefs_path):
-            with open(prefs_path, "r", encoding="utf-8") as f:
-                prefs = _json.load(f)
+            from core.optional_json import read_optional_json, write_optional_json
+            prefs = read_optional_json(prefs_path)
             if "_users" not in prefs and prefs:
                 # Flat format → nest ordinary preferences under the admin
                 # user. Foreground fallback is an explicit per-owner opt-in,
@@ -2205,8 +2208,7 @@ def _migrate_assign_legacy_owner():
                     if key in prefs
                 }
                 new_prefs["_users"] = {admin_user: named_prefs}
-                with open(prefs_path, "w", encoding="utf-8") as f:
-                    _json.dump(new_prefs, f, indent=2)
+                write_optional_json(prefs_path, new_prefs, indent=2)
                 logger.info(f"Migrated user_prefs.json to per-user format under '{admin_user}'")
     except Exception as e:
         logger.warning(f"user_prefs.json migration failed: {e}")
@@ -2789,7 +2791,8 @@ def _migrate_seed_email_account():
     if not settings_file.exists():
         return
     try:
-        s = _json.loads(settings_file.read_text(encoding="utf-8"))
+        from core.optional_json import read_optional_json
+        s = read_optional_json(settings_file, store="settings")
     except Exception:
         return
 
@@ -2947,7 +2950,7 @@ def init_db():
     """
     # Before anything can call secret_storage.encrypt(), which would create a
     # throwaway .app_key and hide the loss of the real one.
-    _preflight_app_key_for_encrypted_rows()
+    key_evidence = _preflight_app_key_for_encrypted_rows()
     _migrate_model_endpoints()
     Base.metadata.create_all(bind=engine)
     # Lock the DB file (and any SQLite sidecars) to 0o600 — it holds bearer-token
@@ -2985,6 +2988,8 @@ def init_db():
                     "Could not restrict %s to 0o600; it may expose DB pages.",
                     sidecar,
                 )
+    # Preserve the SQLite permission boundary before writing recovery data.
+    _migrate_encrypt_session_headers(verified_key_digest=key_evidence)
     _migrate_add_hidden_models_column()
     _migrate_add_cached_models_column()
     _migrate_add_pinned_models_column()
@@ -3050,7 +3055,6 @@ def init_db():
     _migrate_encrypt_email_passwords()
     _migrate_encrypt_signatures()
     _migrate_encrypt_endpoint_keys()
-    _migrate_encrypt_session_headers()
     _migrate_backfill_task_folders()
 
 
@@ -3243,6 +3247,7 @@ def _migrate_add_email_smtp_security():
 # String columns that hold secret_storage ciphertext without an Encrypted*
 # column type. EncryptedText / EncryptedJSON columns are found from the models.
 _PLAIN_TYPED_ENCRYPTED_COLUMNS = (
+    ("sessions", "headers_quarantine"),
     ("email_accounts", "imap_password"),
     ("email_accounts", "smtp_password"),
     ("email_accounts", "oauth_access_token"),
@@ -3280,42 +3285,19 @@ def _app_key_file_paths() -> dict[str, Path]:
 
 
 def _file_app_key_values(store: str, data) -> list[tuple[str, object]]:
-    """Return only fields documented to contain app-key ciphertext."""
-    values: list[tuple[str, object]] = []
-    if store == "integrations":
-        if not isinstance(data, list):
-            raise ValueError("root must be a JSON array")
-        for item in data:
-            if isinstance(item, dict):
-                values.append(("integrations[].api_key", item.get("api_key")))
-        return values
-    if not isinstance(data, dict):
-        raise ValueError("root must be a JSON object")
-    if store == "vault":
-        return [("vault.session", data.get("session"))]
-    if store == "settings":
-        return [("settings.carddav_password", data.get("carddav_password"))]
-    if store == "embedding":
-        return [("embedding.api_key", data.get("api_key"))]
-    if store == "cookbook":
-        env = data.get("env")
-        return [("cookbook.env.hfToken", env.get("hfToken"))] if isinstance(env, dict) else []
-    if store == "prefs":
-        preference_sets = [data]
-        users = data.get("_users")
-        if isinstance(users, dict):
-            preference_sets.extend(value for value in users.values() if isinstance(value, dict))
-        for prefs in preference_sets:
-            legacy = prefs.get("caldav")
-            if isinstance(legacy, dict):
-                values.append(("prefs.caldav.password", legacy.get("password")))
-            accounts = prefs.get("caldav_accounts")
-            if isinstance(accounts, list):
-                for account in accounts:
-                    if isinstance(account, dict):
-                        values.append(("prefs.caldav_accounts[].password", account.get("password")))
-        return values
-    raise ValueError(f"unknown encrypted store kind: {store}")
+    """Inspect known credential locations, including malformed reserved subtrees."""
+    from core.optional_json import inspect_store_credentials
+
+    values, problems = inspect_store_credentials(store, data)
+    if problems:
+        logger.warning(
+            "Retained unexpected credential-store shapes at %s; repair the original configuration offline.",
+            ", ".join(sorted(problems)),
+        )
+    return values
+
+
+
 
 
 def _iter_file_app_key_ciphertexts(file_paths=None):
@@ -3324,25 +3306,25 @@ def _iter_file_app_key_ciphertexts(file_paths=None):
     paths = _app_key_file_paths() if file_paths is None else file_paths
     for store, raw_path in paths.items():
         path = Path(raw_path)
-        if not path.exists():
-            continue
-        if path.is_symlink() or not path.is_file():
-            raise SecretStorageError(f"Encrypted store {store} must be a regular non-symlink file: {path}")
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            from core.optional_json import read_optional_json
+
+            data = read_optional_json(path, list if store == "integrations" else dict, warn_empty=True)
             candidates = _file_app_key_values(store, data)
-        except SecretStorageError:
-            raise
         except Exception as exc:
+            # Unknown or inaccessible state is not equivalent to a missing
+            # optional file. Do not follow symlinks or replace it with defaults.
             raise SecretStorageError(
-                f"Cannot inspect encrypted store {store} at {path} ({type(exc).__name__})"
-            ) from exc
+                f"Cannot inspect encrypted store {store} at {path} ({type(exc).__name__}). "
+                "Keep the original file and app key; repair permissions or restore "
+                "a verified regular JSON file from backup before restarting."
+            ) from None
         for context, value in candidates:
             if isinstance(value, str) and is_encrypted(value):
                 yield context, value
 
 
-def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None) -> None:
+def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None) -> bytes | None:
     """Verify the key against persistent app-key ciphertext before writes.
 
     Must run before any migration that encrypts: secret_storage.encrypt()
@@ -3353,10 +3335,10 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
 
     Startup is refused when Fernet-shaped ciphertext exists and the key is
     missing, or when none of it decrypts with the present key. Values that
-    only carry the `enc:` marker are not ciphertext under any key, and a value
-    that fails beside ciphertext the key does decrypt is corruption, not a
-    wrong key: both are left unchanged and reported by location, so one stored
-    value cannot stop the application from starting.
+    only carry the `enc:` marker are not ciphertext under any key. Mixed
+    failures do not establish which key belongs to unreadable values; retain
+    them and report their locations. Return evidence of the exact key that
+    authenticated at least one stored token, not proof it decrypts every value.
     """
     from src import secret_storage
     from src.secret_storage import (
@@ -3402,6 +3384,21 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
                 continue
             if column not in {c["name"] for c in inspector.get_columns(table)}:
                 continue
+            if (table, column) == ("sessions", "headers_quarantine"):
+                from core.session_header_migration import _check_quarantine
+
+                for sid, raw in conn.execute(text(
+                    "SELECT id, headers_quarantine FROM sessions WHERE headers_quarantine IS NOT NULL"
+                ).execution_options(yield_per=1000)):
+                    if _check_quarantine(raw, sid):
+                        verified += 1
+                continue
+            if (table, column) == ("sessions", "headers"):
+                from core.session_header_migration import iter_session_header_ciphertexts
+
+                for _, value in iter_session_header_ciphertexts(conn):
+                    verify(value, f"{table}.{column}")
+                continue
             # The second pattern covers a legacy PostgreSQL JSON/JSONB scalar,
             # whose text representation wraps the ciphertext in JSON quotes.
             rows = conn.execute(
@@ -3409,9 +3406,9 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
                     f'SELECT CAST("{column}" AS TEXT) FROM "{table}" '
                     f'WHERE CAST("{column}" AS TEXT) LIKE :plain '
                     f'OR CAST("{column}" AS TEXT) LIKE :json'
-                ),
+                ).execution_options(yield_per=1000),
                 {"plain": plain_pattern, "json": json_pattern},
-            ).fetchall()
+            )
             for (raw_value,) in rows:
                 value = raw_value
                 if isinstance(raw_value, str) and not is_encrypted(raw_value):
@@ -3441,19 +3438,23 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
             sum(not_ciphertext.values()),
             ", ".join(f"{name} ({count})" for name, count in sorted(not_ciphertext.items())),
         )
+    return secret_storage.existing_key_digest() if verified else None
 
 
-def _migrate_encrypt_session_headers(target_engine=None, *, batch_size: int = 100):
+def _migrate_encrypt_session_headers(
+    target_engine=None, *, batch_size: int = 100, verified_key_digest: bytes | None = None
+):
     """Encrypt any plaintext session headers in `sessions.headers`.
 
     Idempotent, dialect-aware (SQLite and PostgreSQL), and resumable in bounded
-    batches. Propagates `SecretStorageError` / `SecretDecryptionError` on key
-    loss or unreadable ciphertext so encrypted credentials are never silently
-    discarded.
+    batches. Refuses missing or unverified keys; preserves mixed unreadable
+    headers in an encrypted same-row quarantine instead of discarding them.
     """
     from core.session_header_migration import migrate_encrypt_session_headers
     eff_engine = target_engine if target_engine is not None else engine
-    return migrate_encrypt_session_headers(eff_engine, batch_size=batch_size)
+    return migrate_encrypt_session_headers(
+        eff_engine, batch_size=batch_size, verified_key_digest=verified_key_digest
+    )
 
 
 def _migrate_encrypt_endpoint_keys():

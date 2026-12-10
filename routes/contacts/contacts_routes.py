@@ -37,14 +37,13 @@ LOCAL_CONTACTS_FILE = Path(_CONTACTS_FILE)
 
 
 def _load_settings():
-    if SETTINGS_FILE.exists():
-        return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    return {}
+    from core.optional_json import read_optional_json
+    return read_optional_json(SETTINGS_FILE, store="settings")
 
 
 def _save_settings(settings):
-    from core.atomic_io import atomic_write_json
-    atomic_write_json(str(SETTINGS_FILE), settings, indent=2)
+    from core.optional_json import write_optional_json
+    write_optional_json(SETTINGS_FILE, settings, store="settings", indent=2)
 
 
 def _get_carddav_config():

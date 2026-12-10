@@ -703,8 +703,26 @@ def _pending_writeback_uids(owner: str) -> tuple[list[str], list[str]]:
         db.close()
 
 
+def _validate_caldav_preference_shape(prefs: dict) -> None:
+    """Reject malformed calendar data at its feature boundary, not at boot."""
+    from core.optional_json import OptionalJSONError
+    accounts = prefs.get("caldav_accounts")
+    legacy = prefs.get("caldav")
+    if accounts is not None and not isinstance(accounts, list):
+        raise OptionalJSONError("Invalid CalDAV account list; preserve and repair the stored configuration")
+    if legacy is not None and not isinstance(legacy, dict):
+        raise OptionalJSONError("Invalid legacy CalDAV configuration; preserve and repair the original")
+    for account in [*(accounts or []), *([legacy] if legacy is not None else [])]:
+        if not isinstance(account, dict) or any(
+            account.get(field) is not None and not isinstance(account[field], str)
+            for field in ("id", "url", "username", "password", "label")
+        ):
+            raise OptionalJSONError("Invalid CalDAV account fields; preserve and repair the original")
+
+
 def _extract_caldav_accounts(prefs: dict) -> list:
     """Extract caldav accounts from a preference dictionary, migrating legacy caldav if present."""
+    _validate_caldav_preference_shape(prefs)
     if "caldav_accounts" in prefs:
         return list(prefs.get("caldav_accounts") or [])
     legacy = prefs.get("caldav", {}) or {}
@@ -732,6 +750,7 @@ def _load_caldav_accounts(owner: str) -> list:
     from routes.prefs_routes import _load_for_user
 
     prefs = _load_for_user(owner) or {}
+    _validate_caldav_preference_shape(prefs)
     if "caldav_accounts" in prefs:
         return list(prefs["caldav_accounts"] or [])
     # Migrate legacy single-account config to the list format.
@@ -740,6 +759,7 @@ def _load_caldav_accounts(owner: str) -> list:
         return []
 
     def _migrate(user_prefs: dict) -> list:
+        _validate_caldav_preference_shape(user_prefs)
         # Re-check under the transaction lock: if caldav_accounts was already
         # written (e.g. by a concurrent add or migration), preserve and return it.
         if "caldav_accounts" in user_prefs:

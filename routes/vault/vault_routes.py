@@ -61,32 +61,25 @@ def _find_bw() -> str:
 
 
 def _load_config() -> dict:
-    if VAULT_FILE.exists():
-        try:
-            data = json.loads(VAULT_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                raw_session = data.get("session")
-                if raw_session:
-                    from src.secret_storage import decrypt, is_encrypted
-                    raw_str = str(raw_session)
-                    if is_encrypted(raw_str):
-                        data["session"] = decrypt(raw_str)
-                    else:
-                        # Migrate legacy plaintext BW_SESSION to encrypted on-disk storage.
-                        # Never discard the session or overwrite with plaintext if encryption fails.
-                        data["session"] = raw_str
-                        try:
-                            _save_config(data)
-                        except Exception as exc:
-                            logger.warning("Legacy vault session migration deferred: %s", type(exc).__name__)
-                return data
-        except Exception:
-            pass
-    return {}
+    from core.optional_json import read_optional_json
+    from src.secret_storage import decrypt_strict, is_fernet_shaped
+
+    data = read_optional_json(VAULT_FILE, store="vault")
+    raw_session = data.get("session")
+    if raw_session:
+        if is_fernet_shaped(raw_session):
+            data["session"] = decrypt_strict(raw_session, context="vault session")
+        else:
+            try:
+                _save_config(data)
+            except Exception as exc:
+                logger.warning("Legacy vault session migration deferred: %s", type(exc).__name__)
+    return data
 
 
 def _save_config(cfg: dict):
-    from core.atomic_io import atomic_write_json
+    from core.optional_json import read_optional_json, write_optional_json
+    read_optional_json(VAULT_FILE, store="vault")
     to_store = dict(cfg)
     if to_store.get("session"):
         from src.secret_storage import encrypt, is_encrypted
@@ -94,7 +87,7 @@ def _save_config(cfg: dict):
         if not is_encrypted(encrypted):
             raise RuntimeError("Vault session encryption failed")
         to_store["session"] = encrypted
-    atomic_write_json(str(VAULT_FILE), to_store, indent=2, mode=0o600, reject_symlink=True)
+    write_optional_json(VAULT_FILE, to_store, store="vault", indent=2, mode=0o600)
 
 
 def _bind_config_owner(cfg: dict, request: Request):
