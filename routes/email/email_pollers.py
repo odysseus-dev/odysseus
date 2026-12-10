@@ -1277,7 +1277,11 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                                 "source_email_message_id": message_id,
                                             })
                                             try:
-                                                r = await do_manage_calendar(cal_args, owner=_acct_owner)
+                                                r = await do_manage_calendar(
+                                                    cal_args,
+                                                    owner=_acct_owner,
+                                                    repair_existing=False,
+                                                )
                                             except Exception:
                                                 _cal_persist_ok = False
                                                 raise

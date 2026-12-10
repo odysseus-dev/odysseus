@@ -636,7 +636,8 @@ async def test_scheduled_calendar_model_can_create_but_cannot_mutate_existing_ev
 
     writes: list[tuple[dict, str]] = []
 
-    async def fake_manage_calendar(args, owner=""):
+    async def fake_manage_calendar(args, owner="", repair_existing=True):
+        assert repair_existing is False
         payload = json.loads(args)
         writes.append((payload, owner))
         return {"exit_code": 0, "uid": "created-event"}
@@ -721,7 +722,7 @@ async def test_scheduled_calendar_create_failure_remains_retryable(tmp_path, mon
         llm_calls += 1
         return '[{"action":"create","title":"Appointment","date":"2026-01-08T12:00:00"}]'
 
-    async def failing_manage_calendar(args, owner=""):
+    async def failing_manage_calendar(args, owner="", repair_existing=True):
         nonlocal write_calls
         write_calls += 1
         return {"exit_code": 1, "error": "temporary database failure"}

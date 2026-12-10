@@ -93,8 +93,19 @@ def _explicit_calendar_time(raw: str, zone_name: str) -> tuple[datetime, bool]:
     return candidates.pop().replace(tzinfo=None), True
 
 
-async def do_manage_calendar(content: str, owner: Optional[str] = None, *, import_event_uid: Optional[str] = None) -> Dict:
-    """Handle manage_calendar tool calls: list/create/update/delete calendar events (local SQLite)."""
+async def do_manage_calendar(
+    content: str,
+    owner: Optional[str] = None,
+    *,
+    import_event_uid: Optional[str] = None,
+    repair_existing: bool = True,
+) -> Dict:
+    """Handle manage_calendar tool calls: list/create/update/delete calendar events (local SQLite).
+
+    ``repair_existing=False`` makes a ``create_event`` that matches an existing
+    event return it untouched. Model-only email extraction must use it: it may
+    create an event or do nothing, never edit one the user already has.
+    """
     from core.database import SessionLocal, CalendarCal, CalendarEvent, Note
     from routes.calendar_routes import (
         _ensure_default_calendar,
@@ -133,7 +144,7 @@ async def do_manage_calendar(content: str, owner: Optional[str] = None, *, impor
                 if val and target not in ev:
                     ev[target] = val.get("dateTime", val) if isinstance(val, dict) else val
             ev.setdefault("action", "create_event")
-            r = await do_manage_calendar(json.dumps(ev), owner=owner)
+            r = await do_manage_calendar(json.dumps(ev), owner=owner, repair_existing=repair_existing)
             results.append(r)
         created = [r for r in results if r.get("exit_code") == 0 and not r.get("error")]
         failed = [r for r in results if r.get("error")]
@@ -531,7 +542,7 @@ async def do_manage_calendar(content: str, owner: Optional[str] = None, *, impor
                 # Repair older email-imported events whose model-generated
                 # location was an unrelated map URL. A concrete meeting URL
                 # is stronger evidence than the existing free-text location.
-                incoming_location = str(args.get("location") or "").strip()
+                incoming_location = str(args.get("location") or "").strip() if repair_existing else ""
                 changed = False
                 if incoming_location and re.match(
                     r"^https?://(?:teams\.microsoft\.com|(?:[a-z0-9-]+\.)?zoom\.us|meet\.google\.com|(?:[a-z0-9-]+\.)?webex\.com|meet\.jit\.si)/",
@@ -548,7 +559,7 @@ async def do_manage_calendar(content: str, owner: Optional[str] = None, *, impor
                     existing.location = incoming_location
                     changed = True
                 for field in ("source_email_uid", "source_email_folder", "source_email_account_id", "source_email_message_id"):
-                    incoming = str(args.get(field) or "").strip()
+                    incoming = str(args.get(field) or "").strip() if repair_existing else ""
                     if incoming and not getattr(existing, field, None):
                         setattr(existing, field, incoming)
                         changed = True
