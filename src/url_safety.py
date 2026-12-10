@@ -25,6 +25,7 @@ private, shared or link-local space.
 """
 
 import ipaddress
+import os
 import socket
 from typing import Callable, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -400,7 +401,12 @@ class SafeOutboundBackend(_SyncBackend):
             raise _ConnectError(f"Could not connect to {host}:{port}")
 
 
-def _validate_url_syntax_and_literal_ip(url: str, *, block_private: bool = False) -> str:
+def embedding_block_private() -> bool:
+    """Use the same address policy for embedding probes and runtime clients."""
+    return os.getenv("EMBEDDING_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+
+
+def validate_outbound_url(url: str, *, block_private: bool = False) -> str:
     """Validate URL scheme/host and reject disallowed literal IP destinations."""
     if not isinstance(url, str):
         raise ValueError("URL must be a string")
@@ -588,15 +594,23 @@ class _SafeAsyncResponseStream(_AsyncByteStream):
 class SafeAsyncTransport(_AsyncBaseTransport):
     """Async httpx transport backed by a single DNS-pinned AsyncConnectionPool."""
 
-    def __init__(self, *, block_private: bool = False, verify=True, httpx_module=None) -> None:
+    def __init__(self, *, block_private: bool = False, verify=True, httpx_module=None, limits=None) -> None:
         mod = httpx_module or _httpx_mod
         if mod is None:
             import httpx as mod
         self._httpx = mod
         ssl_context = _pinned_ssl_context(mod, verify)
+        pool_options = {}
+        if limits is not None:
+            pool_options = {
+                "max_connections": limits.max_connections,
+                "max_keepalive_connections": limits.max_keepalive_connections,
+                "keepalive_expiry": limits.keepalive_expiry,
+            }
         self._pool = _httpcore_mod.AsyncConnectionPool(
             ssl_context=ssl_context,
             network_backend=SafeAsyncOutboundBackend(block_private=block_private),
+            **pool_options,
         )
 
     async def handle_async_request(self, request):
@@ -647,7 +661,7 @@ def safe_httpx_request(
     redirects by default so a 3xx cannot pivot into internal metadata space.
     Localhost and LAN targets remain allowed when ``block_private=False``.
     """
-    cleaned = _validate_url_syntax_and_literal_ip(url, block_private=block_private)
+    cleaned = validate_outbound_url(url, block_private=block_private)
     method_lower = str(method or "get").strip().lower()
     mod = httpx_module or _httpx_mod
     if mod is None:

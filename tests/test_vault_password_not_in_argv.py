@@ -87,6 +87,27 @@ async def test_run_bw_without_password_does_not_set_env(monkeypatch):
     assert "BW_PASSWORD" not in captured["env"]
 
 
+@pytest.mark.asyncio
+async def test_vault_cli_receives_operator_proxy_not_unrelated_secrets(monkeypatch):
+    from src.tools import vault
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://fixture-proxy:8080")
+    monkeypatch.setenv("no_proxy", "localhost")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-unrelated-key")
+    captured = _patch_exec(monkeypatch)
+    await vr._run_bw(["sync"], session="fixture-session")
+    for key in ("HTTPS_PROXY", "no_proxy"):
+        assert captured["env"][key] == os.environ[key]
+    assert captured["env"]["BW_SESSION"] == "fixture-session"
+    assert "OPENAI_API_KEY" not in captured["env"]
+
+    await vault._run_bw(["sync"], session="fixture-session")
+    for key in ("HTTPS_PROXY", "no_proxy"):
+        assert captured["env"][key] == os.environ[key]
+    assert captured["env"]["BW_SESSION"] == "fixture-session"
+    assert "OPENAI_API_KEY" not in captured["env"]
+
+
 def test_unlock_handler_feeds_password_on_stdin_not_argv():
     """Source-level guard: the /unlock route must feed the master password via
     stdin, never as a bare positional argv element."""

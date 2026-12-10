@@ -438,6 +438,18 @@ _SAFE_SUBPROCESS_ENV_KEYS = frozenset({
     "BITWARDENCLI_APPDATA_DIR",
 })
 _SAFE_SUBPROCESS_ENV_PREFIXES = ("LC_", "XDG_")
+_PROXY_ENV_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"})
+
+
+def operator_proxy_env() -> Dict[str, str]:
+    """Select operator proxy settings for an explicitly trusted network consumer.
+
+    Proxy URLs can contain credentials. Do not add these to the generic child
+    allowlist or use them to bypass destination validation for untrusted URLs.
+    Preserve case and NO_PROXY so each client retains its normal precedence.
+    """
+    return {key: value for key, value in os.environ.items()
+            if key.upper() in _PROXY_ENV_KEYS}
 
 
 def sanitized_subprocess_env(
