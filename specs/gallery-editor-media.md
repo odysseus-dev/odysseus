@@ -87,8 +87,9 @@ Optional dependency behavior:
 
 - Pillow-backed paths are effectively core for EXIF, rotate, sharpen, and image preparation;
 - Real-ESRGAN powers denoise/upscale when installed and otherwise returns install guidance; import-time torchvision compatibility patches run before Real-ESRGAN imports;
-- remove-bg tries `rembg`, then transformers-style fallback, then an error;
-- face enhancement falls back from GFPGAN/OpenCV toward PIL behavior;
+- remove-bg uses rembg's explicit U2Net session with a verified local ONNX checkpoint; the legacy remote-code fallback is disabled pending artifact-chain qualification;
+- face enhancement uses verified primary, detector and parser checkpoints with the supported GFPGAN/facexlib versions, or a labelled PIL fallback when unavailable; integrity failures never fall back;
+- denoise verifies both interpolation checkpoints, and basic upscale fallback is limited to explicit checkpoint/dependency unavailability;
 - video uploads intentionally skip EXIF/ffprobe metadata today.
 - grounding and mask model inputs cast only `float64` tensors to `float32` before transfer to Apple's MPS backend, because MPS rejects float64; integer/other tensors and non-tensor processor values preserve their normal device-transfer behavior.
 

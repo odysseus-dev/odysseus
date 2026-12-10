@@ -746,7 +746,7 @@ def test_gallery_rmbg_fallback_blocks_remote_code_without_pinned_policy(monkeypa
     assert "No trusted background removal model available" in resp.json().get("error", "")
     assert not pipeline_calls, "briaai/RMBG-1.4 must not execute trust_remote_code without pinned policy"
 
-    # Explicit operator policy with pinned revision allows RMBG-1.4 fallback.
+    # A remote-code authorization alone does not qualify every checkpoint in this pipeline.
     policy_path = _write_policy(
         tmp_path,
         {
@@ -765,11 +765,8 @@ def test_gallery_rmbg_fallback_blocks_remote_code_without_pinned_policy(monkeypa
 
     ok_resp = TestClient(app).post("/api/image/remove-bg", json={"image": img_b64})
     assert ok_resp.status_code == 200
-    assert "image" in ok_resp.json()
-    assert len(pipeline_calls) == 1
-    assert pipeline_calls[0][1]["model"] == "briaai/RMBG-1.4"
-    assert pipeline_calls[0][1]["revision"] == _PINNED_SHA
-    assert pipeline_calls[0][1]["trust_remote_code"] is True
+    assert "No trusted background removal model available" in ok_resp.json().get("error", "")
+    assert not pipeline_calls, "Remote-code authorization is not checkpoint verification"
 
 
 async def _async_none():

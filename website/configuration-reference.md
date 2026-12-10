@@ -183,8 +183,6 @@ The source tree reads **168** `ODYSSEUS_*` variables: 106 an operator may want t
 | `ODYSSEUS_MODEL_TRUST_ENFORCE_ALLOWLIST` | `src_env` | `src/model_trust.py` (+2 more) | Require local and remote model loads to match ODYSSEUS_MODEL_ALLOWLIST when set to a truthy value. |
 | `ODYSSEUS_MODEL_TRUST_POLICY` | *unset* | `src/model_trust.py` (+2 more) | Model loading trust policy mode controlling safetensors, revision pinning, and remote code execution checks. |
 | `ODYSSEUS_OFFLINE_MODELS` | `src_env` | `src/model_trust.py` (+2 more) | Restrict model loaders to cached local files and block outbound model downloads when set to a truthy value. |
-| `ODYSSEUS_RMBG_MODEL` | `'briaai/RMBG-1.4'` | `routes/gallery/gallery_routes.py` | Override the Hugging Face repository ID used for gallery background removal. |
-| `ODYSSEUS_RMBG_REVISION` | *unset* | `routes/gallery/gallery_routes.py` | Pinned Hugging Face commit revision for the gallery background-removal model. |
 | `ODYSSEUS_SAM_MODEL` | `'facebook/sam-vit-base'` | `routes/gallery/gallery_routes.py` | Segmentation model id the gallery loads for subject selection. |
 | `ODYSSEUS_SAM_REVISION` | *unset* | `routes/gallery/gallery_routes.py` | Pinned Hugging Face commit revision for the Segment Anything model used in gallery segmentation. |
 | `ODYSSEUS_STT_MODEL` | *unset* | `src/agent_tools/media_tools.py` | Default speech-to-text model for media transcription when the tool call does not name one. |

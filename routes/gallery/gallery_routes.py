@@ -27,6 +27,7 @@ from src.upload_limits import (
 from src.constants import GENERATED_IMAGES_DIR
 from src.path_confinement import confine
 from src.optional_deps import patch_realesrgan_torchvision_compat
+from src.model_trust import CheckpointUnavailableError, ModelTrustError
 
 from routes.gallery.gallery_helpers import (
     GalleryPatch, _extract_exif, _image_to_dict, _owner_filter, _human_size,
@@ -2584,19 +2585,24 @@ def setup_gallery_routes() -> APIRouter:
             patch_realesrgan_torchvision_compat()
             from realesrgan import RealESRGANer
         except ImportError:
-            return {"error": "realesrgan not installed. Install it from Cookbook → Dependencies (search 'realesrgan')."}
+            return {"error": "realesrgan not installed. Install it from Cookbook → Dependencies (search 'realesrgan').", "error_code": "dependency_unavailable"}
         try:
             # General-purpose lightweight model with denoise control.
             from src.model_trust import ModelTrustError, resolve_verified_checkpoint, safe_torch_load_context
             from realesrgan.archs.srvgg_arch import SRVGGNetCompact
 
-            verified_ckpt = resolve_verified_checkpoint("realesr-general-x4v3")
+            from src.model_trust import load_model_trust_policy
+            policy = load_model_trust_policy()
+            verified_ckpts = [
+                str(resolve_verified_checkpoint(checkpoint_id, policy=policy))
+                for checkpoint_id in ("realesr-general-x4v3", "realesr-general-wdn-x4v3")
+            ]
             model = SRVGGNetCompact(num_in_ch=3, num_out_ch=3, num_feat=64,
                                     num_conv=32, upscale=4, act_type='prelu')
             with safe_torch_load_context():
                 upsampler = RealESRGANer(
                     scale=4,
-                    model_path=str(verified_ckpt),
+                    model_path=verified_ckpts,
                     dni_weight=[strength, 1.0 - strength],
                     model=model,
                     tile=400, tile_pad=10, pre_pad=0, half=False,
@@ -2609,7 +2615,7 @@ def setup_gallery_routes() -> APIRouter:
             return {"image": base64.b64encode(buf.getvalue()).decode()}
         except ModelTrustError as exc:
             logger.warning("Denoise checkpoint blocked by model trust policy: %s", exc)
-            return {"error": str(exc)}
+            return {"error": str(exc), "error_code": "checkpoint_unavailable" if isinstance(exc, CheckpointUnavailableError) else "model_trust_rejected"}
         except Exception:
             logger.warning("Denoise failed", exc_info=True)
             return {"error": "Denoise failed"}
@@ -2644,7 +2650,7 @@ def setup_gallery_routes() -> APIRouter:
             from basicsr.archs.rrdbnet_arch import RRDBNet
             from realesrgan import RealESRGANer
         except ImportError:
-            return {"error": "realesrgan not installed. Install it from Cookbook → Dependencies (search 'realesrgan')."}
+            return {"error": "realesrgan not installed. Install it from Cookbook → Dependencies (search 'realesrgan').", "error_code": "dependency_unavailable"}
         try:
             from src.model_trust import ModelTrustError, resolve_verified_checkpoint, safe_torch_load_context
 
@@ -2666,7 +2672,7 @@ def setup_gallery_routes() -> APIRouter:
             return {"image": base64.b64encode(buf.getvalue()).decode()}
         except ModelTrustError as exc:
             logger.warning("AI upscale checkpoint blocked by model trust policy: %s", exc)
-            return {"error": str(exc)}
+            return {"error": str(exc), "error_code": "checkpoint_unavailable" if isinstance(exc, CheckpointUnavailableError) else "model_trust_rejected"}
         except Exception:
             logger.warning("AI upscale failed", exc_info=True)
             return {"error": "AI upscale failed"}
@@ -2935,49 +2941,19 @@ def setup_gallery_routes() -> APIRouter:
 
         _image_op_log_rss("remove-bg", "start")
         try:
-            from rembg import remove
+            from src.gallery_model_loading import remove_background_verified
             from starlette.concurrency import run_in_threadpool
-            cut = await run_in_threadpool(remove, crop)
+            cut = await run_in_threadpool(remove_background_verified, crop)
+        except CheckpointUnavailableError as exc:
+            return {"error": f"No trusted background removal model available. {exc}",
+                    "error_code": "checkpoint_unavailable"}
+        except ModelTrustError as exc:
+            logger.warning("Background removal checkpoint rejected: %s", exc)
+            return {"error": str(exc), "error_code": "model_trust_rejected"}
         except ImportError:
-            try:
-                from src.model_trust import ModelTrustError, authorize_model_load, load_model_trust_policy
-                from transformers import pipeline
-                from starlette.concurrency import run_in_threadpool
-
-                rmbg_model = os.getenv("ODYSSEUS_RMBG_MODEL", "briaai/RMBG-1.4")
-                rmbg_revision = os.getenv("ODYSSEUS_RMBG_REVISION") or None
-                policy = load_model_trust_policy()
-                ref, _ = authorize_model_load(
-                    rmbg_model,
-                    policy=policy,
-                    revision=rmbg_revision,
-                    require_remote_code=True,
-                    allow_local=True,
-                )
-                pipe_kwargs = {
-                    "model": ref.canonical,
-                    "trust_remote_code": True,
-                }
-                if ref.kind == "hf_repo" and ref.revision:
-                    pipe_kwargs["revision"] = ref.revision
-                if policy.offline:
-                    pipe_kwargs["model_kwargs"] = {"local_files_only": True}
-                pipe = await run_in_threadpool(pipeline, "image-segmentation", **pipe_kwargs)
-                mask_img = (await run_in_threadpool(pipe, crop, return_mask=True)).convert("L")
-                tmp = crop.copy()
-                tmp.putalpha(mask_img)
-                cut = tmp
-            except ModelTrustError as exc:
-                logger.warning("remove-bg remote-code fallback blocked by trust policy: %s", exc)
-                return {
-                    "error": (
-                        "No trusted background removal model available. "
-                        "Install rembg, or explicitly allowlist a pinned revision of briaai/RMBG-1.4 "
-                        "with allow_remote_code=true in model_trust_policy.json."
-                    )
-                }
-            except Exception:
-                return {"error": "No background removal model available. Install rembg: pip install rembg"}
+            return {"error": "No trusted background removal model available. "
+                    "Install rembg with explicit u2net_custom session support via Cookbook.",
+                    "error_code": "dependency_unavailable"}
         finally:
             _image_op_log_rss("remove-bg", "end")
             _unload_image_models()
@@ -3026,20 +3002,10 @@ def setup_gallery_routes() -> APIRouter:
         try:
             if not _local_image_models_enabled():
                 raise ImportError("local image models disabled")
-            from src.model_trust import ModelTrustError, resolve_verified_checkpoint, safe_torch_load_context
-            from gfpgan import GFPGANer
+            from src.gallery_model_loading import load_verified_face_restorer
             import cv2
 
-            verified_ckpt = resolve_verified_checkpoint("gfpgan-v1.4")
-            with safe_torch_load_context():
-                restorer = GFPGANer(
-                    model_path=str(verified_ckpt),
-                    upscale=1,
-                    arch="clean",
-                    channel_multiplier=2,
-                    bg_upsampler=None,
-                    model_rootpath=str(verified_ckpt.parent),
-                )
+            restorer = load_verified_face_restorer()
 
             img_bgr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
             _, _, output = restorer.enhance(
@@ -3057,10 +3023,7 @@ def setup_gallery_routes() -> APIRouter:
             result_img.save(buf, format="PNG")
             return {"image": base64.b64encode(buf.getvalue()).decode()}
 
-        except ModelTrustError as exc:
-            logger.warning("enhance_face checkpoint blocked by model trust policy: %s", exc)
-            raise HTTPException(403, str(exc)) from exc
-        except ImportError:
+        except (CheckpointUnavailableError, ImportError) as exc:
             # GFPGAN not available — use PIL-based enhancement (no AI, but works everywhere)
             logger.info("GFPGAN not available — using PIL enhancement fallback")
             # Multi-step enhancement: denoise → sharpen → contrast → color boost
@@ -3072,7 +3035,11 @@ def setup_gallery_routes() -> APIRouter:
 
             buf = io.BytesIO()
             enhanced.save(buf, format="PNG")
-            return {"image": base64.b64encode(buf.getvalue()).decode(), "method": "pil"}
+            return {"image": base64.b64encode(buf.getvalue()).decode(), "method": "pil",
+                    "warning": f"Non-AI enhancement used: {exc}"}
+        except ModelTrustError as exc:
+            logger.warning("enhance_face checkpoint blocked by model trust policy: %s", exc)
+            raise HTTPException(403, str(exc)) from exc
         except Exception:
             logger.exception("enhance_face: failed")
             raise HTTPException(500, "Face enhancement failed")
