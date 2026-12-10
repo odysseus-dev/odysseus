@@ -1185,10 +1185,10 @@ class UploadHandler:
     ) -> list[str]:
         """Files of purged rows that nothing else still points at.
 
-        A file is kept when a surviving index row names the same path or ID,
-        when durable data still references its ID or checksum, when it is a
-        symlink, or when it does not resolve to an upload-ID-shaped file under
-        ``upload_dir``.
+        A file is kept when a surviving index row names the same path or ID, or
+        when durable data still references its ID or checksum. Symlinks stored
+        inside ``upload_dir`` are eligible as links, without following their
+        targets. Existing paths that cannot be confined fail closed.
         """
         surviving_ids: set[str] = set()
         surviving_paths: set[str] = set()
@@ -1199,9 +1199,11 @@ class UploadHandler:
                 surviving_ids.add(str(info["id"]))
             stored = info.get("path")
             if isinstance(stored, str) and stored:
+                surviving_paths.add(os.path.normcase(os.path.abspath(stored)))
                 surviving_paths.add(os.path.normcase(os.path.realpath(stored)))
 
         candidates: list[str] = []
+        upload_root = os.path.normcase(os.path.abspath(self.upload_dir))
         for info in removed_rows:
             stored = info.get("path")
             if not isinstance(stored, str) or not stored:
@@ -1214,34 +1216,46 @@ class UploadHandler:
                 for field in ("hash", "checksum_sha256")
             ):
                 continue
+            lexical = os.path.normcase(os.path.abspath(stored))
+            try:
+                lexically_inside = (
+                    lexical != upload_root
+                    and os.path.commonpath((upload_root, lexical)) == upload_root
+                )
+            except ValueError:
+                lexically_inside = False
+            if not lexically_inside or not self.validate_upload_id(os.path.basename(lexical)):
+                if os.path.lexists(stored):
+                    raise UploadCleanupSafetyError(
+                        "owned upload path cannot be safely confined for deletion"
+                    )
+                continue
+            if lexical in surviving_paths:
+                continue
             if os.path.islink(stored):
-                continue
-            real = os.path.realpath(stored)
-            if os.path.normcase(real) in surviving_paths:
-                continue
-            if not self.validate_upload_id(os.path.basename(real)):
-                continue
-            if not is_inside(self.upload_dir, real, allow_root=False):
-                continue
-            if real not in candidates:
-                candidates.append(real)
+                candidate = os.path.abspath(stored)
+            else:
+                candidate = os.path.realpath(stored)
+                if os.path.normcase(candidate) in surviving_paths:
+                    continue
+                if not is_inside(self.upload_dir, candidate, allow_root=False):
+                    if os.path.lexists(stored):
+                        raise UploadCleanupSafetyError(
+                            "owned upload path resolves outside the upload directory"
+                        )
+                    continue
+            if candidate not in candidates:
+                candidates.append(candidate)
         return candidates
 
     @staticmethod
     def _unlink_purged_files(paths: list[str]) -> None:
-        """Best-effort unlink once the purged index is durably written."""
+        """Unlink every required path, raising while retry metadata still exists."""
         for path in paths:
             try:
-                if os.path.isfile(path) and not os.path.islink(path):
-                    os.unlink(path)
+                os.unlink(path)
             except FileNotFoundError:
                 continue
-            except OSError as exc:
-                logger.warning(
-                    "Could not remove purged upload %s: %s",
-                    os.path.basename(path),
-                    type(exc).__name__,
-                )
 
     def purge_owner_entries(
         self,
@@ -1258,9 +1272,10 @@ class UploadHandler:
         closed if an existing index file is corrupt or unreadable.
 
         When both reference sets are given (a complete snapshot of durable
-        references that survive the purge), the purged rows' files are
-        unlinked after the index write, except those still referenced. With
-        no snapshot the bytes are kept, as in ``cleanup_old_uploads``.
+        references that survive the purge), required files are unlinked before
+        the index write. Any failure therefore leaves the live and backup rows
+        available for a retry. With no snapshot the bytes are kept, as in
+        ``cleanup_old_uploads``.
         """
         target_owner = str(owner or "").strip().lower()
         if not target_owner:
@@ -1304,8 +1319,6 @@ class UploadHandler:
                             needs_backup_sync = True
                     except Exception:
                         needs_backup_sync = True
-                if removed > 0 or needs_backup_sync:
-                    self._atomic_write_json(uploads_db_path, new_idx, sync_backup=True)
                 if unlink_files and removed > 0:
                     self._unlink_purged_files(self._purgeable_owner_files(
                         [v for v in current.values() if _owned(v)],
@@ -1313,6 +1326,8 @@ class UploadHandler:
                         ref_ids,
                         ref_hashes,
                     ))
+                if removed > 0 or needs_backup_sync:
+                    self._atomic_write_json(uploads_db_path, new_idx, sync_backup=True)
                 return removed
 
             # Backup file exists without live uploads.json: purge it directly
@@ -1330,9 +1345,6 @@ class UploadHandler:
             }
             removed = len(bak_data) - len(new_bak)
             if removed > 0:
-                self._atomic_write_json(bak_path, new_bak, sync_backup=False)
-                self._index_cache = None
-                self._index_signature = None
                 if unlink_files:
                     self._unlink_purged_files(self._purgeable_owner_files(
                         [v for v in bak_data.values() if _owned(v)],
@@ -1340,6 +1352,9 @@ class UploadHandler:
                         ref_ids,
                         ref_hashes,
                     ))
+                self._atomic_write_json(bak_path, new_bak, sync_backup=False)
+                self._index_cache = None
+                self._index_signature = None
             return removed
 
     def _find_upload_path(self, upload_id: str) -> Optional[str]:

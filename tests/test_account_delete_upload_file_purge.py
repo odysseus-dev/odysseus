@@ -10,8 +10,10 @@ must stay.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -19,7 +21,7 @@ from sqlalchemy.orm import sessionmaker
 
 from core.auth import AuthManager
 from core.database import Base, Document
-from src.upload_handler import UploadHandler, _build_upload_id
+from src.upload_handler import UploadCleanupSafetyError, UploadHandler, _build_upload_id
 
 
 def _make_handler(tmp_path: Path) -> UploadHandler:
@@ -49,7 +51,7 @@ def _add_upload(handler: UploadHandler, key: str, owner, *, name: str = "f.txt",
     return index[key]
 
 
-def test_purge_owner_entries_unlinks_owned_files_after_index_write(tmp_path):
+def test_purge_owner_entries_unlinks_owned_files_before_forgetting_index_rows(tmp_path):
     handler = _make_handler(tmp_path)
     a1 = _add_upload(handler, "alice:h1", "alice")
     a2 = _add_upload(handler, "Alice:h2", " Alice ")
@@ -109,12 +111,97 @@ def test_purge_owner_entries_never_unlinks_outside_upload_dir(tmp_path):
     link.symlink_to(link_target)
     _add_upload(handler, "alice:h2", "alice", path=link)
 
-    handler.purge_owner_entries(
-        "alice", referenced_upload_ids=set(), referenced_upload_hashes=set()
-    )
+    with pytest.raises(UploadCleanupSafetyError, match="confined"):
+        handler.purge_owner_entries(
+            "alice", referenced_upload_ids=set(), referenced_upload_hashes=set()
+        )
 
     assert outside.exists()
-    assert link.is_symlink() and link_target.exists()
+    assert link.is_symlink()
+    assert link_target.exists()
+    retained = json.loads(
+        (Path(handler.upload_dir) / "uploads.json").read_text(encoding="utf-8")
+    )
+    assert {"alice:h1", "alice:h2"}.issubset(retained)
+
+
+def test_purge_owner_entries_unlinks_in_root_symlink_without_following_target(tmp_path):
+    handler = _make_handler(tmp_path)
+    link_target = tmp_path / "target.txt"
+    link_target.write_bytes(b"symlink target")
+    link = Path(handler.upload_dir) / _build_upload_id("link.txt")
+    link.symlink_to(link_target)
+    _add_upload(handler, "alice:h1", "alice", path=link)
+
+    assert handler.purge_owner_entries(
+        "alice", referenced_upload_ids=set(), referenced_upload_hashes=set()
+    ) == 1
+
+    assert not link.exists() and not link.is_symlink()
+    assert link_target.exists()
+
+
+def test_purge_owner_entries_unlink_failure_preserves_retry_metadata(tmp_path, monkeypatch):
+    handler = _make_handler(tmp_path)
+    own = _add_upload(handler, "alice:h1", "alice")
+    real_unlink = os.unlink
+
+    def _refuse(path):
+        if os.path.normcase(str(path)) == os.path.normcase(own["path"]):
+            raise PermissionError("fixture unlink refusal")
+        return real_unlink(path)
+
+    monkeypatch.setattr(os, "unlink", _refuse)
+    with pytest.raises(PermissionError, match="fixture unlink refusal"):
+        handler.purge_owner_entries(
+            "alice", referenced_upload_ids=set(), referenced_upload_hashes=set()
+        )
+
+    assert Path(own["path"]).exists()
+    for name in ("uploads.json", "uploads.json.bak"):
+        saved = json.loads((Path(handler.upload_dir) / name).read_text(encoding="utf-8"))
+        assert "alice:h1" in saved
+
+
+def test_purge_owner_entries_interruption_is_restart_retryable(tmp_path, monkeypatch):
+    handler = _make_handler(tmp_path)
+    first = _add_upload(handler, "alice:h1", "alice")
+    second = _add_upload(handler, "alice:h2", "alice")
+    real_unlink = os.unlink
+    calls = 0
+
+    def _interrupt_second(path):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise InterruptedError("fixture interruption")
+        return real_unlink(path)
+
+    monkeypatch.setattr(os, "unlink", _interrupt_second)
+    with pytest.raises(InterruptedError, match="fixture interruption"):
+        handler.purge_owner_entries(
+            "alice", referenced_upload_ids=set(), referenced_upload_hashes=set()
+        )
+
+    assert not Path(first["path"]).exists()
+    assert Path(second["path"]).exists()
+    retained = json.loads(
+        (Path(handler.upload_dir) / "uploads.json").read_text(encoding="utf-8")
+    )
+    assert {"alice:h1", "alice:h2"}.issubset(retained)
+
+    monkeypatch.setattr(os, "unlink", real_unlink)
+    restarted = UploadHandler(
+        base_dir=handler.base_dir,
+        upload_dir=handler.upload_dir,
+    )
+    assert restarted.purge_owner_entries(
+        "alice", referenced_upload_ids=set(), referenced_upload_hashes=set()
+    ) == 2
+    assert not Path(second["path"]).exists()
+    assert restarted.purge_owner_entries(
+        "alice", referenced_upload_ids=set(), referenced_upload_hashes=set()
+    ) == 0
 
 
 def _make_db(tmp_path: Path, monkeypatch):
@@ -204,6 +291,37 @@ def test_delete_account_reference_scan_failure_keeps_rows_files_and_tombstone(tm
 
     monkeypatch.undo()
     _make_db(tmp_path, monkeypatch)
+    retry = client.request("DELETE", "/api/auth/users", json={"username": "alice"})
+    assert retry.status_code == 200, retry.text
+    assert not Path(own["path"]).exists()
+    assert "alice" not in mgr.deleting_users
+
+
+def test_delete_account_unlink_failure_is_reported_and_retryable(tmp_path, monkeypatch):
+    _make_db(tmp_path, monkeypatch)
+    handler = _make_handler(tmp_path)
+    own = _add_upload(handler, "alice:h1", "alice")
+    real_unlink = os.unlink
+
+    def _refuse(path):
+        if os.path.normcase(str(path)) == os.path.normcase(own["path"]):
+            raise PermissionError("fixture unlink refusal")
+        return real_unlink(path)
+
+    monkeypatch.setattr(os, "unlink", _refuse)
+    client, mgr = _make_client(tmp_path, handler)
+    failed = client.request("DELETE", "/api/auth/users", json={"username": "alice"})
+
+    assert failed.status_code == 500
+    assert "uploads" in failed.json()["detail"].lower()
+    assert "alice" in mgr.deleting_users
+    assert Path(own["path"]).exists()
+    retained = json.loads(
+        (Path(handler.upload_dir) / "uploads.json").read_text(encoding="utf-8")
+    )
+    assert "alice:h1" in retained
+
+    monkeypatch.setattr(os, "unlink", real_unlink)
     retry = client.request("DELETE", "/api/auth/users", json={"username": "alice"})
     assert retry.status_code == 200, retry.text
     assert not Path(own["path"]).exists()
