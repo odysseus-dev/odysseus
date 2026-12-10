@@ -401,6 +401,10 @@ def preview_tool_result_text(result, tool, args):
             and not result.get('error') and not result.get('output')
             and isinstance(result.get('results'), str)):
         output = result['results']
+    elif canonical(tool) == 'manage_tasks' and 'task_rows' in result and output is result:
+        # Keep the existing bounded model observation; the terminal renderer
+        # consumes the structured rows directly, without JSON truncation.
+        output = {key: value for key, value in result.items() if key != 'task_rows'}
     elif (
         canonical(tool) == 'manage_memory'
         and str(args.get('action') or '').replace('-', '_').casefold() in {'list', 'index'}
@@ -1229,31 +1233,40 @@ def tasks_terminal_response(raw, *, user_text='', max_items=20):
         payload = decoded.get('response') or decoded.get('results') or decoded.get('output') or raw
     text = str(payload or '').strip()
     rows = []
-    for line in text.splitlines():
-        head_m = re.match(r'^\s*\d+\.\s', line)
-        if not head_m:
-            continue
-        rest_line = line[head_m.end():]
-        sep_idx = rest_line.find(' — ')
-        if sep_idx < 0:
-            continue
-        left_part = rest_line[:sep_idx].rstrip()
-        details = rest_line[sep_idx + 3:].strip()
-        if not details or not left_part.endswith(')'):
-            continue
-        open_paren = left_part.rfind(' (')
-        if open_paren < 0:
-            continue
-        title_part = left_part[:open_paren]
-        inner_meta = left_part[open_paren + 2:-1]
-        if not inner_meta or '(' in inner_meta or ')' in inner_meta:
-            continue
-        match = (None, title_part, inner_meta, details)
-        if match:
-            details = match[3].strip()
+    if isinstance(decoded, dict) and 'task_rows' in decoded:
+        # The owner-scoped producer supplies identities independently of
+        # display prose. Never recover an identity from ambiguous text when
+        # structured evidence is present.
+        structured = decoded['task_rows']
+        if isinstance(structured, list):
+            for row in structured:
+                if (
+                    isinstance(row, dict)
+                    and all(isinstance(row.get(key), str) for key in ('name', 'id', 'status', 'details'))
+                    and re.fullmatch(r'[A-Za-z0-9_-]+', row['id'])
+                    and row['status'].strip()
+                ):
+                    rows.append(row)
+    else:
+        # Historical tool results have no structured rows. Only link rows
+        # with one unambiguous identity delimiter. The token excludes
+        # parentheses and whitespace, so scanning remains linear.
+        for line in text.splitlines():
+            head_m = re.match(r'^\s*\d+\.\s', line)
+            if not head_m:
+                continue
+            rest_line = line[head_m.end():]
+            matches = re.finditer(r' \(([A-Za-z0-9_-]+)\) —(?= )', rest_line)
+            match = next(matches, None)
+            if match is None or next(matches, None) is not None:
+                continue
+            details = rest_line[match.end():].split('; prompt:', 1)[0].strip()
+            status = details.split(',', 1)[0].strip()
+            if status not in {'active', 'paused', 'completed', 'unknown'} or ' — ' in details:
+                continue
             rows.append({
-                'name': match[1].strip(), 'id': match[2].strip(),
-                'status': details.split(',', 1)[0].strip(), 'details': details,
+                'name': rest_line[:match.start()].strip(), 'id': match[1],
+                'status': status, 'details': details,
             })
     if not rows:
         return text
@@ -8727,7 +8740,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         and not failed
                     ):
                         structured_terminal_response = tasks_terminal_response(
-                            output, user_text=latest_user,
+                            result if 'task_rows' in result else output, user_text=latest_user,
                             max_items=contract_item_limit(turn_contract, 20),
                         )
                         if task_list_requires_synthesis(latest_user):
