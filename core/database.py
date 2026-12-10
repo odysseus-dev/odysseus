@@ -2865,6 +2865,9 @@ def init_db():
     Initialize the database by creating all tables.
     Should be called when starting the application.
     """
+    # Before anything can call secret_storage.encrypt(), which would create a
+    # throwaway .app_key and hide the loss of the real one.
+    _preflight_app_key_for_encrypted_rows()
     _migrate_model_endpoints()
     Base.metadata.create_all(bind=engine)
     # Lock the DB file (and any SQLite sidecars) to 0o600 — it holds bearer-token
@@ -3154,6 +3157,61 @@ def _migrate_add_email_smtp_security():
             conn.close()
         except Exception:
             pass
+
+
+# String columns that hold secret_storage ciphertext without an Encrypted*
+# column type. EncryptedText / EncryptedJSON columns are found from the models.
+_PLAIN_TYPED_ENCRYPTED_COLUMNS = (
+    ("email_accounts", "imap_password"),
+    ("email_accounts", "smtp_password"),
+    ("email_accounts", "oauth_access_token"),
+    ("email_accounts", "oauth_refresh_token"),
+)
+
+
+def _encrypted_columns() -> list[tuple[str, str]]:
+    """Every (table, column) whose values may carry the `enc:` prefix."""
+    columns = set(_PLAIN_TYPED_ENCRYPTED_COLUMNS)
+    for table in Base.metadata.sorted_tables:
+        for column in table.columns:
+            if isinstance(column.type, (EncryptedText, EncryptedJSON)):
+                columns.add((table.name, column.name))
+    return sorted(columns)
+
+
+def _preflight_app_key_for_encrypted_rows(target_engine=None) -> None:
+    """Refuse to start when `.app_key` is missing but encrypted rows exist.
+
+    Must run before any migration that encrypts: secret_storage.encrypt()
+    creates a new key when none exists, after which a missing key looks like a
+    wrong key and every value encrypted during that boot is lost once the
+    original key is restored.
+    """
+    from src import secret_storage
+    from src.secret_storage import SecretStorageError
+
+    if secret_storage.key_exists():
+        return
+    eff_engine = target_engine if target_engine is not None else engine
+    pattern = secret_storage._PREFIX + "%"
+    with eff_engine.connect() as conn:
+        inspector = inspect(conn)
+        for table, column in _encrypted_columns():
+            if not inspector.has_table(table):
+                continue
+            if column not in {c["name"] for c in inspector.get_columns(table)}:
+                continue
+            # CAST so a legacy PostgreSQL JSON headers column can be matched too.
+            hit = conn.execute(
+                text(f'SELECT 1 FROM "{table}" WHERE CAST("{column}" AS TEXT) LIKE :p LIMIT 1'),
+                {"p": pattern},
+            ).first()
+            if hit is not None:
+                raise SecretStorageError(
+                    f"Encrypted values exist in {table}.{column}, but the encryption key "
+                    f"is missing at {secret_storage._KEY_PATH}. Refusing to generate a new "
+                    "mismatched key; restore the original key file."
+                )
 
 
 def _migrate_encrypt_session_headers(target_engine=None, *, batch_size: int = 100):
