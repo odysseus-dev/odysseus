@@ -17,7 +17,7 @@ from typing import Iterable, Mapping
 
 from src.action_intents import classify_tool_intent
 from src.tool_policy import ToolPolicy
-from src.text_scanning import has_prefixed_token_match
+from src.text_scanning import has_prefixed_token_match, scrub_history, scrub_payloads
 
 
 FAMILY_TOOLS = {
@@ -935,6 +935,8 @@ def standalone_code_request(message: str) -> bool:
 
 def image_edit_followup(message: str, history: Iterable, *, image_attachment=False) -> bool:
     """A scene revision follows a successful image, not an unrelated old image."""
+    message = scrub_payloads(message)
+    history = scrub_history(history)
     text = _normalize_request_lead(message)
     if not re.match(r'^' + _REQUEST_PREFIX + r'(?:add|remove|change|replace|edit|adjust|make|turn|put)\b', text, re.I):
         return False
@@ -3015,6 +3017,8 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
     Do not invent identifiers, resolve relative dates, extract a read from a
     compound request, or turn a summary/search into an obligatory operation.
     """
+    message = scrub_payloads(message)
+    history = scrub_history(history)
     normalized_text = _normalize_request_lead(message)
     text, maximum = _read_request_and_limit(message)
     rows = list(history)
@@ -4442,6 +4446,7 @@ def canonical_tool(name: str) -> str:
 def recently_executed_families(history: Iterable, *, user_turns: int = 6,
                                maximum: int = 3, include_failed_attempts: bool = False) -> tuple[str, ...]:
     """Return bounded, most-recent families proven by persisted tool events."""
+    history = scrub_history(history)
     found: list[str] = []
     turns = 0
     for row in reversed(tuple(history)):
@@ -4539,7 +4544,8 @@ def immediately_established_family(message: str, history: Iterable) -> str | Non
     whether the new sentence continues that turn. This deliberately does not
     infer authority from older turns or from model prose.
     """
-    rows = tuple(history or ())
+    message = scrub_payloads(message)
+    rows = tuple(scrub_history(history))
     assistant_index = None
     families: set[str] = set()
     for index in range(len(rows) - 1, -1, -1):
@@ -4608,6 +4614,7 @@ def recently_read_gallery(history: Iterable, *, user_turns: int = 6) -> bool:
 
 def recently_read_gallery(history: Iterable, *, user_turns: int = 4) -> bool:
     """Whether recent successful typed evidence came from the owned gallery."""
+    history = scrub_history(history)
     turns = 0
     for row in reversed(tuple(history)):
         role = row.get("role") if isinstance(row, dict) else getattr(row, "role", "")
@@ -4728,6 +4735,8 @@ def broad_web_briefing_request(message: str) -> bool:
 
 def corrected_browser_target(message: str, history: Iterable = ()) -> dict | None:
     """Bind a URL-only correction to a recent explicit browsing objective."""
+    message = scrub_payloads(message)
+    history = scrub_history(history)
     from urllib.parse import urlsplit
 
     def target(text):
@@ -4770,12 +4779,13 @@ def corrected_browser_target(message: str, history: Iterable = ()) -> dict | Non
 
 def requested_capabilities(message: str, history: Iterable = (), *, active_document=False, workspace=False, image_attachment=False) -> frozenset[str]:
     """Classify once; inherit a prior capability only for a referential follow-up."""
+    message = scrub_payloads(message)
     message = _routing_email_scope(editor_request_instructions(message))
     raw_text = str(message or "").strip()
     text = _normalize_request_lead(message)
     if lead := _CONVERSATIONAL_ACTION_LEAD.fullmatch(text):
         text = lead["request"].strip()
-    history = tuple(history)
+    history = tuple(scrub_history(history))
     if corrected_browser_target(raw_text, history):
         return frozenset({'search_browser'})
     container_tool = creation_container_tool(raw_text)
