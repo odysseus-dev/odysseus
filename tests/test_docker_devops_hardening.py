@@ -255,6 +255,58 @@ def test_repair_ownership_reports_partial_root_alignment(monkeypatch, capsys):
     assert "Directory roots already changed: /app/data (0:0 to 1000:1000)" in output
 
 
+APP_MOUNT_ID = 1
+DATA_MOUNT_ID = 50
+
+
+def _plan_with_whole_filesystem_data_volume(monkeypatch, tmp_path, uid, gid):
+    """Run plan_repairs on a scratch /app whose data dir is a whole-filesystem mount.
+
+    The mountinfo root field is "/" for a bind of a dedicated disk or dataset,
+    which is the same string a bind of the host root produces.
+    """
+    mod = _load_repair_ownership_module()
+    app = tmp_path / "app"
+    for rel in (*mod.IMAGE_DIRS, *mod.VOLUME_DIRS):
+        (app / rel).mkdir(parents=True, exist_ok=True)
+    data_inode = (app / "data").stat().st_ino
+    real_open_dir = mod.open_dir
+
+    def open_dir(path, stack, parent=None):
+        if path == "/" and parent is None:
+            return real_open_dir(str(tmp_path), stack)
+        return real_open_dir(path, stack, parent)
+
+    def mount_id(fd):
+        return DATA_MOUNT_ID if os.fstat(fd).st_ino == data_inode else APP_MOUNT_ID
+
+    monkeypatch.setattr(mod, "open_dir", open_dir)
+    monkeypatch.setattr(mod, "mount_id", mount_id)
+    monkeypatch.setattr(mod, "trusted_parent", lambda *args: None)
+    monkeypatch.setattr(mod, "load_mounts", lambda: {
+        APP_MOUNT_ID: ("/", "/"),
+        DATA_MOUNT_ID: ("/", "/app/data"),
+    })
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        return mod.plan_repairs(stack, uid, gid)
+
+
+def test_repair_ownership_accepts_whole_filesystem_volume_with_matching_owner(monkeypatch, tmp_path):
+    planned = _plan_with_whole_filesystem_data_volume(
+        monkeypatch, tmp_path, os.getuid(), os.getgid()
+    )
+    assert planned == []
+
+
+def test_repair_ownership_refuses_chown_of_whole_filesystem_volume(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match=r"/app/data: expected a dedicated application volume"):
+        _plan_with_whole_filesystem_data_volume(
+            monkeypatch, tmp_path, os.getuid() + 1, os.getgid() + 1
+        )
+
+
 @pytest.mark.skipif(shutil.which("docker") is None, reason="Docker CLI is unavailable")
 def test_docker_entrypoint_cache_parent_with_nested_volume():
     """Run the real entrypoint against a disposable nested-volume layout."""

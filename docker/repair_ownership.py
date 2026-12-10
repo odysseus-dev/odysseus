@@ -85,6 +85,7 @@ def plan_repairs(stack, uid, gid):
                 fd = open_dir(path, stack, app)
 
             fd_mount = mount_id(fd)
+            source = None
             if fd_mount == app_mount:
                 if path == ".cache/huggingface":
                     # The cache is writable after the drop. Never change a
@@ -92,7 +93,7 @@ def plan_repairs(stack, uid, gid):
                     continue
             elif path in VOLUME_DIRS:
                 source, target = mounts.get(fd_mount, (None, None))
-                if target != f"/app/{path}" or not source or source in BROAD_ROOTS:
+                if target != f"/app/{path}" or not source:
                     raise ValueError("expected a dedicated application volume at this mount")
             else:
                 raise ValueError("unexpected mount over an image-owned directory")
@@ -102,6 +103,11 @@ def plan_repairs(stack, uid, gid):
             info = os.fstat(fd)
             if (info.st_uid, info.st_gid) == (uid, gid):
                 continue
+            # The mount root is relative to its filesystem, so a dedicated disk
+            # or dataset reports "/" just like a bind of the host root. Only
+            # refuse once a root ownership change would actually be made.
+            if source in BROAD_ROOTS:
+                raise ValueError("expected a dedicated application volume at this mount")
             if (info.st_uid, info.st_gid) != (0, 0) and info.st_uid != 1000:
                 raise ValueError(f"requires operator migration from UID/GID {info.st_uid}:{info.st_gid}")
             planned.append((path, fd, info.st_uid, info.st_gid))
