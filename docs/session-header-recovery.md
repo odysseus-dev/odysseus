@@ -22,8 +22,19 @@ types, inaccessible files and nonregular or symlinked leaf paths stop startup.
 This is intentional: unknown persistent state must not be overwritten by
 defaults or hidden by generating a new key. Keep the original file and key,
 repair its permissions or restore a verified regular JSON file. Do not
-silently discard the original. Existing generic user preferences may contain
-arbitrary JSON; only documented secret fields are interpreted as credentials.
+silently discard the original. Ordinary preference values may contain arbitrary JSON without becoming
+credential candidates. The generic preference PUT/PATCH API reserves the
+internal owner map and CalDAV configuration keys; use the typed calendar
+API to change credentials. A malformed reserved subtree can contain genuine
+ciphertext: startup retains it and checks candidate tokens, without logging
+their contents. With only marker-like strings and no actual token shape,
+startup may continue; the affected feature refuses to overwrite malformed
+configuration. Historical ciphertext-shaped input in a reserved subtree
+with no authenticating key is ambiguous and requires offline repair rather
+than disabling key verification. All six optional store readers distinguish
+missing/empty files from unknown JSON state, and their guarded writers refuse
+to replace malformed bytes. Existing per-owner malformed preference entries
+are retained; unrelated valid owners can still update their preferences.
 
 ## Session headers
 

@@ -1020,7 +1020,11 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     async def _get_caldav_accounts(owner: str) -> list:
         from starlette.concurrency import run_in_threadpool
         from src.caldav_sync import _load_caldav_accounts
-        return await run_in_threadpool(_load_caldav_accounts, owner)
+        from core.optional_json import OptionalJSONError
+        try:
+            return await run_in_threadpool(_load_caldav_accounts, owner)
+        except OptionalJSONError as exc:
+            raise HTTPException(409, str(exc)) from None
 
     async def _mutate_caldav_accounts(owner: str, mutator) -> Any:
         # Run the complete CalDAV read-modify-write sequence inside a single
@@ -1035,7 +1039,11 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             user_prefs.pop("caldav", None)
             return result
 
-        return await _mutate_off_loop(owner, _transaction)
+        from core.optional_json import OptionalJSONError
+        try:
+            return await _mutate_off_loop(owner, _transaction)
+        except OptionalJSONError as exc:
+            raise HTTPException(409, str(exc)) from None
 
     # ── CalDAV config routes (backward-compat single-account API) ────────────
 
@@ -1083,6 +1091,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
 
         username = (body.get("username") or "").strip()
         encrypted_pw = None
+        if body.get("password") is not None and not isinstance(body["password"], str):
+            raise HTTPException(400, "Password must be a string")
         if body.get("password"):
             from src.secret_storage import encrypt
             encrypted_pw = encrypt(body["password"])
@@ -1139,8 +1149,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             url = validate_caldav_url(body.get("url", ""))
         except ValueError as e:
             raise HTTPException(400, str(e))
-        if not body.get("password"):
-            raise HTTPException(400, "Password is required")
+        if not isinstance(body.get("password"), str) or not body["password"]:
+            raise HTTPException(400, "Password must be a nonempty string")
         from src.secret_storage import encrypt
         new_acc = {
             "id": str(_uuid.uuid4()),
@@ -1170,6 +1180,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             except ValueError as e:
                 raise HTTPException(400, str(e))
         encrypted_pw = None
+        if body.get("password") is not None and not isinstance(body["password"], str):
+            raise HTTPException(400, "Password must be a string")
         if body.get("password"):
             from src.secret_storage import encrypt
             encrypted_pw = encrypt(body["password"])

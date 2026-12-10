@@ -152,9 +152,8 @@ def _active_cookbook_endpoint_ids() -> set[str]:
     try:
         if not os.path.exists(COOKBOOK_STATE_FILE):
             return set()
-        with open(COOKBOOK_STATE_FILE, "r", encoding="utf-8") as fh:
-            raw = fh.read()
-        state = json.loads(raw)
+        from core.optional_json import read_optional_json
+        state = read_optional_json(COOKBOOK_STATE_FILE, store="cookbook")
     except Exception:
         return set()
     out: set[str] = set()

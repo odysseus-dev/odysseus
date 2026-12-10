@@ -2,7 +2,6 @@ import os
 import json
 import logging
 import sqlite3
-import stat
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -2187,8 +2186,8 @@ def _migrate_assign_legacy_owner():
     prefs_path = USER_PREFS_FILE
     try:
         if os.path.exists(prefs_path):
-            with open(prefs_path, "r", encoding="utf-8") as f:
-                prefs = _json.load(f)
+            from core.optional_json import read_optional_json, write_optional_json
+            prefs = read_optional_json(prefs_path)
             if "_users" not in prefs and prefs:
                 # Flat format → nest ordinary preferences under the admin
                 # user. Foreground fallback is an explicit per-owner opt-in,
@@ -2209,8 +2208,7 @@ def _migrate_assign_legacy_owner():
                     if key in prefs
                 }
                 new_prefs["_users"] = {admin_user: named_prefs}
-                with open(prefs_path, "w", encoding="utf-8") as f:
-                    _json.dump(new_prefs, f, indent=2)
+                write_optional_json(prefs_path, new_prefs, indent=2)
                 logger.info(f"Migrated user_prefs.json to per-user format under '{admin_user}'")
     except Exception as e:
         logger.warning(f"user_prefs.json migration failed: {e}")
@@ -2793,7 +2791,8 @@ def _migrate_seed_email_account():
     if not settings_file.exists():
         return
     try:
-        s = _json.loads(settings_file.read_text(encoding="utf-8"))
+        from core.optional_json import read_optional_json
+        s = read_optional_json(settings_file, store="settings")
     except Exception:
         return
 
@@ -3286,83 +3285,19 @@ def _app_key_file_paths() -> dict[str, Path]:
 
 
 def _file_app_key_values(store: str, data) -> list[tuple[str, object]]:
-    """Return only fields documented to contain app-key ciphertext."""
-    values: list[tuple[str, object]] = []
-    if store == "integrations":
-        if not isinstance(data, list):
-            raise ValueError("root must be a JSON array")
-        for item in data:
-            if isinstance(item, dict):
-                values.append(("integrations[].api_key", item.get("api_key")))
-        return values
-    if not isinstance(data, dict):
-        raise ValueError("root must be a JSON object")
-    if store == "vault":
-        return [("vault.session", data.get("session"))]
-    if store == "settings":
-        return [("settings.carddav_password", data.get("carddav_password"))]
-    if store == "embedding":
-        return [("embedding.api_key", data.get("api_key"))]
-    if store == "cookbook":
-        env = data.get("env")
-        return [("cookbook.env.hfToken", env.get("hfToken"))] if isinstance(env, dict) else []
-    if store == "prefs":
-        preference_sets = [data]
-        users = data.get("_users")
-        if isinstance(users, dict):
-            preference_sets.extend(value for value in users.values() if isinstance(value, dict))
-        for prefs in preference_sets:
-            legacy = prefs.get("caldav")
-            if isinstance(legacy, dict):
-                values.append(("prefs.caldav.password", legacy.get("password")))
-            accounts = prefs.get("caldav_accounts")
-            if isinstance(accounts, list):
-                for account in accounts:
-                    if isinstance(account, dict):
-                        values.append(("prefs.caldav_accounts[].password", account.get("password")))
-        return values
-    raise ValueError(f"unknown encrypted store kind: {store}")
+    """Inspect known credential locations, including malformed reserved subtrees."""
+    from core.optional_json import inspect_store_credentials
+
+    values, problems = inspect_store_credentials(store, data)
+    if problems:
+        logger.warning(
+            "Retained unexpected credential-store shapes at %s; repair the original configuration offline.",
+            ", ".join(sorted(problems)),
+        )
+    return values
 
 
-def _read_optional_app_key_store(path: Path) -> bytes | None:
-    """Read an existing regular leaf file, distinguishing absence from damage."""
-    try:
-        before = path.lstat()
-    except FileNotFoundError:
-        return None
-    if not stat.S_ISREG(before.st_mode):
-        raise ValueError("store must be a regular non-symlink file")
 
-    # O_NONBLOCK prevents a swapped FIFO from blocking before fstat.
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    flags |= getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
-    try:
-        opened = os.fstat(fd)
-        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
-            raise ValueError("store changed during inspection")
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            payload = handle.read()
-        after = os.fstat(fd)
-        if (
-            not os.path.samestat(after, path.lstat())
-            or opened.st_size != after.st_size
-            or opened.st_mtime_ns != after.st_mtime_ns
-        ):
-            raise ValueError("store changed during inspection")
-        return payload
-    finally:
-        os.close(fd)
-
-
-def _unique_store_object(pairs):
-    """JSON writers emit unique keys; duplicates make secret state ambiguous."""
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON object key")
-        result[key] = value
-    return result
 
 
 def _iter_file_app_key_ciphertexts(file_paths=None):
@@ -3372,19 +3307,9 @@ def _iter_file_app_key_ciphertexts(file_paths=None):
     for store, raw_path in paths.items():
         path = Path(raw_path)
         try:
-            payload = _read_optional_app_key_store(path)
-            if payload is None:
-                continue
-            if not payload.strip():
-                # No secret bytes exist to verify. Leave the placeholder alone;
-                # do not manufacture a replacement config during preflight.
-                logger.warning(
-                    "Optional encrypted store %s is empty at %s; restore it from "
-                    "backup if data was expected, or remove the empty placeholder.",
-                    store, path,
-                )
-                continue
-            data = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_store_object)
+            from core.optional_json import read_optional_json
+
+            data = read_optional_json(path, list if store == "integrations" else dict, warn_empty=True)
             candidates = _file_app_key_values(store, data)
         except Exception as exc:
             # Unknown or inaccessible state is not equivalent to a missing

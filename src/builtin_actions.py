@@ -3463,7 +3463,8 @@ async def action_cookbook_serve(
 
     state_path = Path(COOKBOOK_STATE_FILE)
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+        from core.optional_json import read_optional_json
+        state = read_optional_json(state_path, store="cookbook")
     except Exception:
         state = {}
 
@@ -3601,12 +3602,8 @@ async def action_cookbook_serve(
     if sid:
         try:
             # Re-read fresh (the route may have updated state already).
-            try:
-                fresh = json.loads(state_path.read_text(encoding="utf-8"))
-            except Exception:
-                fresh = {}
-            if not isinstance(fresh, dict):
-                fresh = {}
+            from core.optional_json import read_optional_json
+            fresh = read_optional_json(state_path, store="cookbook")
             tasks = fresh.get("tasks") if isinstance(fresh.get("tasks"), list) else []
             existing = next(
                 (t for t in tasks if isinstance(t, dict) and t.get("sessionId") == sid),
@@ -3649,7 +3646,8 @@ async def action_cookbook_serve(
             if end_after_min > 0:
                 existing["_scheduledStopAtMs"] = int(_time.time() * 1000) + end_after_min * 60 * 1000
             fresh["tasks"] = tasks
-            atomic_write_json(state_path, fresh)
+            from core.optional_json import write_optional_json
+            write_optional_json(state_path, fresh, store="cookbook")
         except Exception as e:
             logger.warning(f"cookbook_serve: state register/stamp failed: {e}")
     # Don't try to render absolute clock time in the message — the

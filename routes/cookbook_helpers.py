@@ -100,7 +100,8 @@ def load_stored_hf_token(*, state_path: Path | str | None = None) -> str:
     token = ""
     if path.exists():
         try:
-            state = json.loads(path.read_text(encoding="utf-8"))
+            from core.optional_json import read_optional_json
+            state = read_optional_json(path, store="cookbook")
             env = state.get("env") if isinstance(state, dict) else {}
             if isinstance(env, dict) and env.get("hfToken"):
                 from src.secret_storage import decrypt
