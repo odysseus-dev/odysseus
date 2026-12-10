@@ -150,6 +150,40 @@ def test_get_settings_authorization_and_explicit_schema_matrix(monkeypatch):
     assert r_local.json()["smtp_host"] == "mail.internal.corp"
 
 
+def test_get_settings_non_admin_receives_frontend_display_defaults(monkeypatch):
+    """Regular users need the non-secret defaults the UI reads from this route:
+    search provider label, email reminder bell and Deep Research defaults."""
+    fastapi = pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from routes import auth_routes
+    from src.settings import DEFAULT_SETTINGS
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(auth_routes, "migrate_from_settings", lambda: None)
+    sample = dict(DEFAULT_SETTINGS)
+    expected = {
+        "search_provider": "brave",
+        "reminder_channel": "email",
+        "research_endpoint_id": "ep-research",
+        "research_model": "qwen3:8b",
+    }
+    sample.update(expected)
+    sample["reminder_ntfy_topic"] = "private-ops-alerts"
+    monkeypatch.setattr(auth_routes, "_load_settings", lambda: dict(sample))
+
+    app = fastapi.FastAPI()
+    app.include_router(auth_routes.setup_auth_routes(_AuthManager()))
+    client = TestClient(app)
+    client.cookies.set("odysseus_session", "user-token")
+
+    r_user = client.get("/api/auth/settings")
+    assert r_user.status_code == 200
+    body_user = r_user.json()
+    for key, value in expected.items():
+        assert body_user.get(key) == value
+    assert "reminder_ntfy_topic" not in body_user
+
+
 @pytest.fixture
 def prefs_client(tmp_path, monkeypatch):
     fastapi = pytest.importorskip("fastapi")
