@@ -1236,12 +1236,11 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
 
         db = _SL()
         try:
-            from sqlalchemy import and_ as _and, or_ as _or
+            from sqlalchemy import func as _func
             q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
             if owner:
-                unowned = _or(_EA.owner == None, _EA.owner == "")  # noqa: E711
-                same_mailbox = _or(_EA.imap_user == owner, _EA.from_address == owner)
-                q = q.filter(_or(_EA.owner == owner, _and(unowned, same_mailbox)))
+                owner_norm = str(owner).strip().lower()
+                q = q.filter(_func.lower(_func.trim(_EA.owner)) == owner_norm)
             if account_id:
                 q = q.filter(_EA.id == account_id)
             accounts = q.all()
@@ -2649,24 +2648,15 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
         )
         target_account_id = _email_task_account_id(kwargs)
 
-        # ── 1. Enumerate enabled accounts. Match this task's owner AND fall
-        # back to the legacy "unowned account whose imap_user / from_address
-        # == this owner" pattern — same rule `_get_email_config` uses, so a
-        # pre-multi-user account row still gets picked up for the seeded task.
+        # Enumerate only accounts explicitly assigned to this task owner.
         def _enumerate_enabled_accounts():
             db = _SL()
             try:
-                from sqlalchemy import and_ as _and, or_ as _or
+                from sqlalchemy import func as _func
                 q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
                 if owner:
-                    unowned = _or(_EA.owner == None, _EA.owner == "")  # noqa: E711
-                    same_mailbox = _or(
-                        _EA.imap_user == owner,
-                        _EA.from_address == owner,
-                    )
-                    q = q.filter(
-                        _or(_EA.owner == owner, _and(unowned, same_mailbox))
-                    )
+                    owner_norm = str(owner).strip().lower()
+                    q = q.filter(_func.lower(_func.trim(_EA.owner)) == owner_norm)
                 if target_account_id:
                     q = q.filter(_EA.id == target_account_id)
                 return q.all()

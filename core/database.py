@@ -2850,6 +2850,83 @@ def _migrate_seed_email_account():
             db.close()
 
 
+def _migrate_assign_ownerless_email_accounts(target_engine=None, *, auth_file=None) -> int:
+    """Assign legacy ownerless mailboxes to the first configured admin.
+
+    Mailbox addresses are not account ownership evidence. This migration uses
+    only the durable authentication configuration and leaves explicit owners
+    unchanged. Default flags are reconciled before the owner update so a legacy
+    default cannot collide with an existing admin default.
+    """
+    import json as _json
+
+    path = Path(auth_file or AUTH_FILE)
+    try:
+        auth_data = _json.loads(path.read_text(encoding="utf-8"))
+        users = auth_data.get("users") if isinstance(auth_data, dict) else None
+        admin_owner = next(
+            (
+                str(username).strip().lower()
+                for username, record in (users or {}).items()
+                if isinstance(record, dict) and record.get("is_admin") is True
+            ),
+            "",
+        )
+    except Exception:
+        admin_owner = ""
+    if not admin_owner:
+        return 0
+
+    eff_engine = target_engine if target_engine is not None else engine
+    with eff_engine.begin() as conn:
+        inspector = inspect(conn)
+        if not inspector.has_table("email_accounts"):
+            return 0
+        columns = {column["name"] for column in inspector.get_columns("email_accounts")}
+        if not {"id", "owner", "is_default"} <= columns:
+            return 0
+        ownerless = "TRIM(COALESCE(owner, '')) = ''"
+        admin_has_default = conn.execute(
+            text(
+                "SELECT 1 FROM email_accounts "
+                "WHERE LOWER(TRIM(COALESCE(owner, ''))) = :owner "
+                "AND is_default IS TRUE LIMIT 1"
+            ),
+            {"owner": admin_owner},
+        ).first() is not None
+        legacy_defaults = [
+            row[0]
+            for row in conn.execute(
+                text(
+                    f"SELECT id FROM email_accounts WHERE {ownerless} "
+                    "AND is_default IS TRUE ORDER BY id"
+                )
+            ).fetchall()
+        ]
+        keep_default = None if admin_has_default else next(iter(legacy_defaults), None)
+        if legacy_defaults:
+            if keep_default is None:
+                conn.execute(
+                    text(f"UPDATE email_accounts SET is_default = FALSE WHERE {ownerless}")
+                )
+            else:
+                conn.execute(
+                    text(
+                        f"UPDATE email_accounts SET is_default = FALSE WHERE {ownerless} "
+                        "AND is_default IS TRUE AND id <> :keep"
+                    ),
+                    {"keep": keep_default},
+                )
+        result = conn.execute(
+            text(f"UPDATE email_accounts SET owner = :owner WHERE {ownerless}"),
+            {"owner": admin_owner},
+        )
+        migrated = int(result.rowcount or 0)
+    if migrated:
+        logger.info("Assigned %d legacy email account(s) to primary admin %s", migrated, admin_owner)
+    return migrated
+
+
 # WARNING: Foreign-key enforcement is enabled globally for all SQLite connections.
 # Any future migrations or schema changes that temporarily violate foreign-key
 # constraints will fail. To perform such operations, foreign_keys must be
@@ -2960,6 +3037,7 @@ def init_db():
     _migrate_add_email_smtp_security()
     _migrate_email_account_default_invariant()
     _migrate_seed_email_account()
+    _migrate_assign_ownerless_email_accounts()
     _migrate_add_calendar_metadata()
     _migrate_add_calendar_is_utc()
     _migrate_add_calendar_origin()
