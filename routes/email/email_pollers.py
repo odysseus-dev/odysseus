@@ -841,12 +841,8 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
         else:
             url, model, headers = None, "", None
 
-        by_account_styles = settings.get("email_writing_styles_by_account") or {}
-        writing_style = ""
-        if account_id and isinstance(by_account_styles, dict):
-            writing_style = str(by_account_styles.get(str(account_id)) or "")
-        if not writing_style:
-            writing_style = settings.get("email_writing_style", "")
+        from src.document_writing_style import email_style_for_owner
+        writing_style = email_style_for_owner(settings, account_id, account_owner)
         processed = 0
         already_cached = 0
         too_short = 0

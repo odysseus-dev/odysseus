@@ -1354,6 +1354,47 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             return settings
         return project_user_settings(settings)
 
+    def _document_style_caller(request: Request):
+        if is_delegated_credential(request):
+            raise HTTPException(403, "Writing style requires an interactive session")
+        user = _get_current_user(request)
+        if not user and not _auth_disabled():
+            raise HTTPException(401, "Not authenticated")
+        return user, _auth_disabled() or bool(user and auth_manager.is_admin(user))
+
+    @router.get("/settings/document-style")
+    async def get_document_style(request: Request, response: Response, email: bool = False, account_id: Optional[str] = None):
+        from src.document_writing_style import document_style_for_owner, email_conventions, require_email_style_account
+
+        user, can_manage = _document_style_caller(request)
+        settings = _load_settings() if can_manage or email else None
+        result = {
+            "style": document_style_for_owner(user, settings=settings, can_manage=can_manage),
+            "scope": "admin" if can_manage else "personal",
+        }
+        if email:
+            require_email_style_account(account_id, None if _auth_disabled() else user)
+            result["email_style"] = email_conventions(settings, account_id, allow_global=can_manage)
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @router.put("/settings/document-style")
+    async def set_personal_document_style(request: Request, response: Response, body: dict):
+        from src.document_writing_style import DOCUMENT_STYLE_KEY, MAX_PERSONAL_STYLE_CHARS
+        from routes.prefs_routes import _update_off_loop
+        from src.owner_identity import owner_key
+
+        user, can_manage = _document_style_caller(request)
+        if can_manage:
+            raise HTTPException(403, "Use admin settings to change the admin writing style")
+        style = body.get("style")
+        if set(body) != {"style"} or not isinstance(style, str) or len(style) > MAX_PERSONAL_STYLE_CHARS:
+            raise HTTPException(400, "style must be a string of at most 8000 characters")
+        style = style.strip()
+        await _update_off_loop(owner_key(user), {DOCUMENT_STYLE_KEY: style or None})
+        response.headers["Cache-Control"] = "no-store"
+        return {"style": style, "scope": "personal"}
+
     @router.post("/settings")
     async def set_settings(request: Request):
         """Admin only: update app settings."""

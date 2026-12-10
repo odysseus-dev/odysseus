@@ -40,7 +40,7 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
 from starlette.concurrency import run_in_threadpool
-from fastapi import APIRouter, Query, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request
+from fastapi import APIRouter, Query, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from src.constants import DATA_DIR
 from src import shutdown as _shutdown
@@ -119,14 +119,17 @@ def _email_style_key(account_id: str | None) -> str:
     return str(account_id or "").strip()
 
 
-def _get_email_writing_style_for_account(settings: dict, account_id: str | None = None) -> str:
-    key = _email_style_key(account_id)
-    by_account = settings.get("email_writing_styles_by_account") or {}
-    if key and isinstance(by_account, dict):
-        val = by_account.get(key)
-        if isinstance(val, str) and val.strip():
-            return val
-    return str(settings.get("email_writing_style") or "")
+def _get_email_writing_style_for_account(settings: dict, account_id: str | None, owner: str) -> str:
+    from src.document_writing_style import email_style_for_owner
+    return email_style_for_owner(settings, _email_style_key(account_id), owner)
+
+
+def _require_style_write_scope(account_id: str | None, owner: str) -> None:
+    from src.document_writing_style import may_use_admin_style, require_email_style_account
+
+    require_email_style_account(account_id, owner)
+    if not account_id and not may_use_admin_style(owner):
+        raise HTTPException(400, "Select an owned email account to configure its writing style")
 
 
 def _set_email_writing_style_for_account(settings: dict, style: str, account_id: str | None = None) -> None:
@@ -6497,8 +6500,7 @@ def setup_email_routes():
         async client. Otherwise this handler froze the event loop for ~5s
         on the IMAP step alone with a remote server.
         """
-        if account_id:
-            _assert_owns_account(account_id, owner)
+        _require_style_write_scope(account_id, owner)
 
         def _gather_samples() -> tuple[list[str], str | None]:
             try:
@@ -6587,7 +6589,8 @@ def setup_email_routes():
             if not style:
                 return {"success": False, "error": "LLM failed to generate style description"}
 
-            # Save to settings
+            # Ownership may have changed during asynchronous inference.
+            _require_style_write_scope(account_id, owner)
             settings = _load_settings()
             _set_email_writing_style_for_account(settings, style, account_id)
             _save_settings(settings)
@@ -6953,8 +6956,11 @@ def setup_email_routes():
                     logger.warning(f"AI reply cache lookup failed: {e}")
 
             settings = _load_settings()
-            style = _get_email_writing_style_for_account(settings, account_id)
-            general_style = str(settings.get("document_writing_style") or "").strip()
+            from src.document_writing_style import (
+                document_style_for_owner, email_style_for_owner,
+            )
+            style = email_style_for_owner(settings, account_id, owner)
+            general_style = document_style_for_owner(owner, settings=settings)
 
             # Try session's endpoint first if session_id provided
             url = None
@@ -7202,14 +7208,16 @@ def setup_email_routes():
 
     @router.get("/style")
     async def get_writing_style(
+        response: Response,
         account_id: str | None = Query(None),
-        owner: str = Depends(require_email_read),
+        owner: str = Depends(require_email_browser_session_owner),
     ):
-        """Get the current writing style prompt."""
-        if account_id:
-            _assert_owns_account(account_id, owner)
+        """Get only the caller's authorized writing style prompt."""
+        from src.document_writing_style import require_email_style_account
+        require_email_style_account(account_id, owner)
         settings = _load_settings()
-        return {"style": _get_email_writing_style_for_account(settings, account_id)}
+        response.headers["Cache-Control"] = "no-store"
+        return {"style": _get_email_writing_style_for_account(settings, account_id, owner)}
 
     @router.put("/style")
     async def update_writing_style(
@@ -7218,10 +7226,12 @@ def setup_email_routes():
         owner: str = Depends(require_email_browser_session_owner),
     ):
         """Manually update the writing style prompt."""
-        if account_id:
-            _assert_owns_account(account_id, owner)
+        _require_style_write_scope(account_id, owner)
+        style = data.get("style", "")
+        if not isinstance(style, str):
+            raise HTTPException(400, "style must be a string")
         settings = _load_settings()
-        _set_email_writing_style_for_account(settings, data.get("style", ""), account_id)
+        _set_email_writing_style_for_account(settings, style, account_id)
         _save_settings(settings)
         return {"success": True}
 

@@ -152,45 +152,34 @@ def _mcp_owner_required(rows: list[dict] | None = None) -> bool:
 
 
 def _load_email_writing_style(account: str | None = None) -> str:
-    """Return the saved Settings > Email > Writing Style value.
-
-    Prefer the selected account's style when one exists; fall back to the
-    legacy global style so older installs keep behaving as before.
-    """
+    """Resolve style using fresh owner-visible account rows, not cached credentials."""
     try:
         settings_path = DATA_DIR / "settings.json"
         if not settings_path.exists():
             return ""
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
-        account_id = ""
-        if account:
-            try:
-                cfg = _load_config(account)
-                account_id = str(cfg.get("account_id") or account or "").strip()
-            except Exception:
-                account_id = str(account or "").strip()
-        by_account = settings.get("email_writing_styles_by_account") or {}
-        if account_id and isinstance(by_account, dict):
-            style = by_account.get(account_id)
-            if isinstance(style, str) and style.strip():
-                return style.strip()
-        return str(settings.get("email_writing_style") or "").strip()
+        from src.document_writing_style import email_conventions, may_use_admin_style
+        from src.owner_identity import auth_disabled, owner_key
+        owner = _current_owner()
+        if not owner and not auth_disabled():
+            return ""
+        rows = _read_accounts_from_db()
+        if _mcp_owner_required(rows):
+            return ""
+        visible = _filter_accounts_for_owner(rows)
+        if owner:
+            visible = [row for row in visible if owner_key(row.get("owner")) == owner_key(owner)]
+        row = _resolve_account_from_rows(visible, account)
+        if account and row is None:
+            return ""
+        return email_conventions(settings, row["id"] if row else None, allow_global=may_use_admin_style(owner))
     except Exception:
         return ""
 
 
 def _writing_style_guidance(account: str | None = None) -> str:
-    style = _load_email_writing_style(account)
-    if not style:
-        return (
-            "No saved writing style is configured in Settings > Email > Writing Style. "
-            "Use a concise, natural tone and do not invent facts."
-        )
-    return (
-        "Use this saved writing style from Settings > Email > Writing Style when "
-        "drafting the body. It overrides generic tone guidance:\n"
-        f"{style}"
-    )
+    # Tool descriptions are cached and shared. Never embed private prose in them.
+    return "Use the caller's authorized writing style when supplied in the request context. Do not invent facts."
 
 
 def _default_document_owner() -> str | None:
@@ -3104,8 +3093,8 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
 
     style = _load_email_writing_style(account)
     system_prompt = _EMAIL_REPLY_SYS_PROMPT_BASE
-    if style:
-        system_prompt += f"\n\nWRITING STYLE TO MATCH:\n{style}"
+    from src.prompt_security import untrusted_context_message
+    style_messages = [untrusted_context_message("email writing style", style)] if style else []
 
     user_msg = (
         f"Recipient: {to_addr}\nSubject: {reply_subject}\n\n"
@@ -3145,6 +3134,7 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
             candidates,
             messages=[
                 {"role": "system", "content": system_prompt},
+                *style_messages,
                 {"role": "user", "content": user_msg},
             ],
             temperature=0.7,
