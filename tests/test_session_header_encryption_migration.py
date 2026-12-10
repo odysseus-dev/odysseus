@@ -37,12 +37,15 @@ from core.session_header_migration import (
     backup_sqlite_database,
     emergency_rollback_session_headers_to_plaintext,
     migrate_encrypt_session_headers,
+    recover_quarantined_session_headers,
     rotate_session_headers_key,
     verify_session_headers_readable,
 )
 from core.session_manager import SessionManager
 from src import secret_storage
 from src.secret_storage import SecretDecryptionError, SecretStorageError
+
+_QUARANTINE_KEY = "__odysseus_session_headers_quarantine_v1__"
 
 
 def _setup_isolated_key(tmp_path: Path, monkeypatch, key_bytes: bytes | None = None) -> Path:
@@ -633,8 +636,9 @@ def test_legacy_double_encoded_and_unusable_plaintext_rows_do_not_abort_migratio
 
     Double-encoded rows (a JSON string holding the object, see the unwrap in
     routes/email/email_routes.py) are unwrapped and encrypted. Anything else
-    that cannot be read as an object is reset to `{}` per row and logged by id
-    only, so one bad row cannot make `import core.database` fail on every start.
+    that cannot be read as an object is encrypted in place as protected
+    quarantine data and logged by id only, so startup succeeds without losing
+    the original value.
     """
     key = Fernet.generate_key()
     _setup_isolated_key(tmp_path, monkeypatch, key_bytes=key)
@@ -675,8 +679,24 @@ def test_legacy_double_encoded_and_unusable_plaintext_rows_do_not_abort_migratio
 
     raw_b = _raw_headers(db_path, "s-b-double")
     assert raw_b.startswith("enc:") and secret not in raw_b
-    for sid in ("s-d-list", "s-e-scalar-str", "s-f-malformed", "s-g-number", "s-h-too-deep"):
-        assert _raw_headers(db_path, sid) == "{}", sid
+    original_by_id = {
+        "s-d-list": json.dumps(["sk-in-list-should-not-log"]),
+        "s-e-scalar-str": json.dumps("sk-scalar-should-not-log"),
+        "s-f-malformed": "{sk-malformed-should-not-log",
+        "s-g-number": "42",
+        "s-h-too-deep": json.dumps(json.dumps(json.dumps(json.dumps({"z": "w"})))),
+    }
+    for sid, original in original_by_id.items():
+        raw = _raw_headers(db_path, sid)
+        assert raw.startswith("enc:"), sid
+        recovered = secret_storage.decrypt_json_strict(raw, context=f"test[{sid}]")
+        assert recovered == {
+            _QUARANTINE_KEY: {
+                "reason": "legacy value is not a JSON object",
+                "original": original,
+            }
+        }
+        assert recover_quarantined_session_headers(raw) == original
         assert sid in caplog.text
     assert "should-not-log" not in caplog.text
     assert secret not in caplog.text
@@ -685,7 +705,7 @@ def test_legacy_double_encoded_and_unusable_plaintext_rows_do_not_abort_migratio
     stats2 = migrate_encrypt_session_headers(eng, batch_size=3)
     assert stats2["migrated"] == 0
     assert stats2["quarantined"] == 0
-    assert stats2["already_encrypted"] == 3
+    assert stats2["already_encrypted"] == 8
     assert verify_session_headers_readable(eng)["unreadable_ids"] == []
 
 
@@ -736,7 +756,10 @@ def test_import_core_database_survives_double_encoded_legacy_session_headers(tmp
         "rows = dict(conn.execute('SELECT id, headers FROM sessions').fetchall())\n"
         "assert rows['a'].startswith('enc:'), rows['a']\n"
         "assert rows['b'].startswith('enc:'), rows['b']\n"
-        "assert rows['c'] == '{}', rows['c']\n"
+        "assert rows['c'].startswith('enc:'), rows['c']\n"
+        "from src.secret_storage import decrypt_json_strict\n"
+        "q = decrypt_json_strict(rows['c'], context='startup-test')\n"
+        "assert q['__odysseus_session_headers_quarantine_v1__']['original'] == '[1, 2]'\n"
         "print('ok')\n"
     )
     for _ in range(2):  # second start must succeed too

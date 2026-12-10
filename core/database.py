@@ -208,7 +208,9 @@ class EncryptedJSON(TypeDecorator):
 
     def process_result_value(self, value, dialect):
         from src.secret_storage import decrypt_json_strict
-        return decrypt_json_strict(value, context="sessions.headers")
+        from core.session_header_migration import runtime_session_headers
+        parsed = decrypt_json_strict(value, context="sessions.headers")
+        return runtime_session_headers(parsed)
 
 
 class Session(TimestampMixin, Base):

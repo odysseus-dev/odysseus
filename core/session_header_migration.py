@@ -81,6 +81,43 @@ def _ensure_postgresql_text_column(target_engine) -> bool:
 # content is the object JSON), see the unwrap in routes/email/email_routes.py.
 # Decode at most this many times before treating the row as unusable.
 _LEGACY_HEADERS_MAX_JSON_DECODES = 3
+SESSION_HEADERS_QUARANTINE_KEY = "__odysseus_session_headers_quarantine_v1__"
+
+
+def _quarantined_legacy_headers(raw: Any) -> dict[str, Any]:
+    """Wrap an unreadable legacy value for encrypted in-column recovery."""
+    return {
+        SESSION_HEADERS_QUARANTINE_KEY: {
+            "reason": "legacy value is not a JSON object",
+            "original": raw,
+        }
+    }
+
+
+def runtime_session_headers(parsed: Any) -> Any:
+    """Hide a recognized quarantine envelope from outbound header consumers."""
+    if (
+        isinstance(parsed, dict)
+        and set(parsed) == {SESSION_HEADERS_QUARANTINE_KEY}
+        and isinstance(parsed.get(SESSION_HEADERS_QUARANTINE_KEY), dict)
+        and "original" in parsed[SESSION_HEADERS_QUARANTINE_KEY]
+    ):
+        return {}
+    return parsed
+
+
+def recover_quarantined_session_headers(raw: str) -> Any:
+    """Decrypt and return the original value from a quarantine envelope."""
+    parsed = decrypt_json_strict(raw, context="quarantined sessions.headers")
+    envelope = parsed.get(SESSION_HEADERS_QUARANTINE_KEY) if isinstance(parsed, dict) else None
+    if (
+        not isinstance(parsed, dict)
+        or set(parsed) != {SESSION_HEADERS_QUARANTINE_KEY}
+        or not isinstance(envelope, dict)
+        or "original" not in envelope
+    ):
+        raise ValueError("session headers value is not a recognized quarantine envelope")
+    return envelope["original"]
 
 
 def _parse_legacy_plaintext_headers(raw: Any, session_id: str) -> dict[str, Any]:
@@ -126,9 +163,10 @@ def migrate_encrypt_session_headers(
     - Verifies decrypt round-trip of every newly encrypted value before committing
       each batch.
     - Legacy plaintext that cannot be read as a JSON object (malformed, a list,
-      a scalar, nested deeper than `_LEGACY_HEADERS_MAX_JSON_DECODES`) is reset to
-      `"{}"` per row and logged by session id, so one bad row cannot block
-      startup. Key loss and undecryptable `enc:` rows still abort.
+      a scalar, nested deeper than `_LEGACY_HEADERS_MAX_JSON_DECODES`) is retained
+      in an encrypted in-column quarantine envelope and logged by session id, so
+      one bad row cannot block startup or lose recoverable source data. Key loss
+      and undecryptable `enc:` rows still abort.
     - Never logs header names, Bearer tokens, or row payloads.
     """
     if batch_size < 1:
@@ -170,13 +208,13 @@ def migrate_encrypt_session_headers(
         with target_engine.begin() as conn:
             if last_id is None:
                 rows = conn.execute(
-                    text("SELECT id, headers FROM sessions ORDER BY id LIMIT :lim"),
+                    text("SELECT id, CAST(headers AS TEXT) AS headers FROM sessions ORDER BY id LIMIT :lim"),
                     {"lim": batch_size},
                 ).fetchall()
             else:
                 rows = conn.execute(
                     text(
-                        "SELECT id, headers FROM sessions WHERE id > :last_id "
+                        "SELECT id, CAST(headers AS TEXT) AS headers FROM sessions WHERE id > :last_id "
                         "ORDER BY id LIMIT :lim"
                     ),
                     {"last_id": last_id, "lim": batch_size},
@@ -203,17 +241,27 @@ def migrate_encrypt_session_headers(
                 try:
                     parsed = _parse_legacy_plaintext_headers(raw_headers, sid)
                 except SecretDecryptionError as exc:
-                    # Plaintext only, no key involved: nothing recoverable to protect.
                     logger.warning(
-                        "Resetting unreadable legacy plaintext headers on session %s to {} (%s)",
+                        "Quarantined unreadable legacy plaintext headers on session %s (%s)",
                         sid,
                         exc.__cause__.__class__.__name__ if exc.__cause__ else "not a JSON object",
                     )
+                    quarantined = _quarantined_legacy_headers(raw_headers)
+                    encrypted = encrypt_json(quarantined)
+                    verified = decrypt_json_strict(
+                        encrypted,
+                        context=f"sessions.headers quarantine[{sid}]",
+                    )
+                    if verified != quarantined:
+                        raise SecretStorageError(
+                            f"Quarantine encryption round-trip verification failed for session {sid}"
+                        )
                     conn.execute(
                         text("UPDATE sessions SET headers = :h WHERE id = :id"),
-                        {"h": "{}", "id": sid},
+                        {"h": encrypted, "id": sid},
                     )
                     stats["quarantined"] += 1
+                    batch_migrated += 1
                     continue
                 if not parsed:
                     if raw_headers != "{}":
