@@ -25,6 +25,7 @@ private, shared or link-local space.
 """
 
 import ipaddress
+import os
 import socket
 from typing import Callable, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -664,10 +665,17 @@ def safe_httpx_request(
         import httpx as mod
 
     # Preserve monkeypatchability in unit tests while still enforcing URL
-    # scheme and literal-IP policy above.
+    # scheme and literal-IP policy above. Only under pytest: outside it a
+    # wrapped httpx.<method> (instrumentation, another library) must not
+    # silently skip the connect-time pinning below.
     target_fn = getattr(mod, method_lower, None)
     orig_fn = _ORIGINAL_HTTPX_METHODS.get(method_lower)
-    if target_fn is not None and orig_fn is not None and target_fn is not orig_fn:
+    if (
+        os.environ.get("PYTEST_CURRENT_TEST")
+        and target_fn is not None
+        and orig_fn is not None
+        and target_fn is not orig_fn
+    ):
         call_kwargs = dict(kwargs)
         if verify is not True:
             call_kwargs.setdefault("verify", verify)
