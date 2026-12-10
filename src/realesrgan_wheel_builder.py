@@ -161,8 +161,28 @@ _UNSAFE_BASICSR_INSTALL_FLAGS = frozenset({
     "-t",
 })
 
-_REQUIREMENT_FILE_FLAGS = frozenset({"-r", "--requirement"})
+_REQUIREMENT_FILE_FLAGS = frozenset({"-r", "--requirement", "--requirements-from-script"})
 _CONSTRAINT_FILE_FLAGS = frozenset({"-c", "--constraint"})
+_EDITABLE_FLAGS = frozenset({"-e", "--editable"})
+
+# Short install options that take a value. pip (optparse) and uv (clap) both
+# accept clusters such as ``-Ur reqs.txt``: the first value-taking letter
+# consumes the rest of the cluster, or the next token when nothing is left.
+_PIP_INSTALL_SHORT_VALUE_LETTERS = frozenset({"r", "c", "e", "t", "C", "i", "f"})
+
+# Long options pip also accepts as any unambiguous prefix (``--const``,
+# ``--requirements-f=s.py``). Resolved by prefix so an abbreviation cannot slip
+# past the requirement, constraint and editable checks. A prefix shared with
+# another pip option is rejected by pip itself, so failing closed on it is safe.
+_PIP_INSTALL_PREFIX_MATCHED_LONG_FLAGS = (
+    "--requirement",
+    "--requirements-from-script",
+    "--constraint",
+    "--editable",
+)
+_PIP_INSTALL_LONG_VALUE_FLAGS = frozenset(
+    _PIP_INSTALL_VALUE_FLAGS | _REQUIREMENT_FILE_FLAGS | _CONSTRAINT_FILE_FLAGS | _EDITABLE_FLAGS
+)
 
 
 @dataclass(frozen=True)
@@ -452,11 +472,64 @@ def is_pip_install_command(cmd: str) -> bool:
     return parse_pip_install_invocation(cmd) is not None
 
 
+def _canonical_pip_long_option(name: str) -> str:
+    """Resolve a pip long-option abbreviation for the options we must not miss."""
+    if name in _PIP_INSTALL_LONG_VALUE_FLAGS or len(name) <= 2:
+        return name
+    for full in _PIP_INSTALL_PREFIX_MATCHED_LONG_FLAGS:
+        if full.startswith(name):
+            return full
+    return name
+
+
+def _split_pip_install_options(install_args: Sequence[str]) -> list[str]:
+    """Rewrite install arguments so every option is its own token.
+
+    ``-Uqr reqs.txt`` becomes ``-U -q -r reqs.txt``, ``-ebasicsr`` becomes
+    ``-e basicsr`` and ``--const=c.txt`` becomes ``--constraint=c.txt``.
+    Option values and everything after ``--`` are passed through untouched.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(install_args):
+        tok = install_args[i]
+        if tok == "--":
+            out.extend(install_args[i:])
+            break
+        if tok.startswith("--"):
+            name, eq, value = tok.partition("=")
+            canon = _canonical_pip_long_option(name)
+            out.append(canon + eq + value)
+            if not eq and canon in _PIP_INSTALL_LONG_VALUE_FLAGS and i + 1 < len(install_args):
+                out.append(install_args[i + 1])
+                i += 1
+            i += 1
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            cluster = tok[1:]
+            for pos, ch in enumerate(cluster):
+                out.append("-" + ch)
+                if ch in _PIP_INSTALL_SHORT_VALUE_LETTERS:
+                    rest = cluster[pos + 1:]
+                    if rest:
+                        out.append(rest)
+                    elif i + 1 < len(install_args):
+                        out.append(install_args[i + 1])
+                        i += 1
+                    break
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
 def inspect_pip_install_basicsr_policy(cmd: str) -> BasicSRInstallInspection:
     """Analyze a pip install command for BasicSR-family targets and unsafe modes."""
     install_args = parse_pip_install_invocation(cmd)
     if install_args is None:
         return BasicSRInstallInspection(is_pip_install=False)
+    install_args = _split_pip_install_options(install_args)
 
     targets: list[str] = []
     editable_targets: list[str] = []
@@ -495,38 +568,27 @@ def inspect_pip_install_basicsr_policy(cmd: str) -> BasicSRInstallInspection:
             positional_only = True
             i += 1
             continue
-        if tok in {"-e", "--editable"}:
+        opt_name = tok.split("=", 1)[0]
+        if tok in _EDITABLE_FLAGS:
             if i + 1 < len(install_args):
                 _record_spec(install_args[i + 1], editable=True)
                 i += 2
             else:
                 i += 1
             continue
-        if tok.startswith("--editable="):
+        if opt_name in _EDITABLE_FLAGS and "=" in tok:
             _record_spec(tok.split("=", 1)[1], editable=True)
             i += 1
             continue
-        if tok.startswith("-e") and len(tok) > 2:
-            _record_spec(tok[2:], editable=True)
-            i += 1
+
+        if opt_name in _REQUIREMENT_FILE_FLAGS:
+            uses_requirement_file = True
+            i += 2 if "=" not in tok and i + 1 < len(install_args) else 1
             continue
 
-        if tok in _REQUIREMENT_FILE_FLAGS:
-            uses_requirement_file = True
-            i += 2 if i + 1 < len(install_args) else 1
-            continue
-        if tok.startswith("--requirement=") or (tok.startswith("-r") and len(tok) > 2):
-            uses_requirement_file = True
-            i += 1
-            continue
-
-        if tok in _CONSTRAINT_FILE_FLAGS:
+        if opt_name in _CONSTRAINT_FILE_FLAGS:
             uses_constraint_file = True
-            i += 2 if i + 1 < len(install_args) else 1
-            continue
-        if tok.startswith("--constraint=") or (tok.startswith("-c") and len(tok) > 2):
-            uses_constraint_file = True
-            i += 1
+            i += 2 if "=" not in tok and i + 1 < len(install_args) else 1
             continue
 
         if tok.startswith("-"):

@@ -314,6 +314,85 @@ def test_cookbook_serve_route_preserves_legitimate_non_basicsr_pip_with_global_f
     assert insp.uses_requirement_file is False
 
 
+@pytest.mark.parametrize(
+    "cmd,requirement,constraint",
+    [
+        ("python3 -m pip install -Ur r.txt", True, False),
+        ("python3 -m pip install -qr r.txt", True, False),
+        ("python3 -m pip install -UIr r.txt", True, False),
+        ("python3 -m pip install -Uqrr.txt", True, False),
+        ("uv pip install -Ur r.txt", True, False),
+        ("python3 -m pip install --requirements-from-script s.py", True, False),
+        ("python3 -m pip install --requirements-f=s.py", True, False),
+        ("python3 -m pip install --requirem r.txt", True, False),
+        ("python3 -m pip install -Uc c.txt vllm", False, True),
+        ("python3 -m pip install --const c.txt vllm", False, True),
+    ],
+)
+def test_pip_short_option_clusters_and_long_abbreviations_detect_requirement_files(
+    cmd, requirement, constraint
+):
+    """S1 review finding 12: pip (optparse) and uv (clap) accept short-option
+    clusters such as ``-Ur r.txt`` and pip accepts unique long-option prefixes,
+    so ``-r``/``-c`` must be found anywhere in a cluster or by prefix."""
+    insp = builder.inspect_pip_install_basicsr_policy(cmd)
+    assert insp.is_pip_install is True
+    assert insp.uses_requirement_file is requirement
+    assert insp.uses_constraint_file is constraint
+    assert "r.txt" not in insp.other_targets
+    assert "c.txt" not in insp.other_targets
+
+
+@pytest.mark.parametrize(
+    "cmd,targets,editable,unsafe,other",
+    [
+        ("pip install -Ue ./BasicSR", ["basicsr"], ["basicsr"], [], []),
+        ("pip install -qebasicsr", ["basicsr"], ["basicsr"], [], []),
+        ("pip install --edi=basicsr", ["basicsr"], ["basicsr"], [], []),
+        ("pip install -UI realesrgan", ["realesrgan"], [], ["-I"], []),
+        ("pip install -Ui https://evil.example/simple realesrgan", ["realesrgan"], [], ["-i"], []),
+        ("pip install -qt /opt/x realesrgan", ["realesrgan"], [], ["-t"], []),
+        ("pip install -qU vllm", [], [], [], ["vllm"]),
+    ],
+)
+def test_pip_short_option_clusters_attribute_values_to_the_right_option(
+    cmd, targets, editable, unsafe, other
+):
+    """Value-taking letters inside a cluster consume the rest of the cluster or
+    the next token; flag letters before them are still seen."""
+    insp = builder.inspect_pip_install_basicsr_policy(cmd)
+    assert list(insp.targets) == targets
+    assert list(insp.editable_targets) == editable
+    assert list(insp.unsafe_flags) == unsafe
+    assert list(insp.other_targets) == other
+    assert insp.uses_requirement_file is False
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "python3 -m pip install -Ur /tmp/requirements.txt",
+        "python3 -m pip install -qr /tmp/requirements.txt",
+        "python3 -m pip install --requirements-from-script /tmp/script.py",
+    ],
+)
+def test_cookbook_serve_route_blocks_clustered_requirement_file_flags(tmp_path, monkeypatch, cmd):
+    """S1 review finding 12: the serve route's requirements-file ban must hold
+    for clustered short options, not only a bare ``-r``."""
+    import routes.cookbook_routes as cookbook_routes
+    from routes.cookbook_routes import setup_cookbook_routes
+
+    async def _no_binary(*_args, **_kwargs):
+        return False
+
+    # A regression must not launch a real tmux serve session from the test.
+    monkeypatch.setattr(cookbook_routes, "_binary_available", _no_binary)
+    client = _make_admin_client(tmp_path, setup_cookbook_routes())
+    resp = client.post("/api/model/serve", json={"repo_id": "vllm", "cmd": cmd})
+    assert resp.status_code == 400, f"expected 400 for {cmd}, got {resp.status_code}: {resp.text}"
+    assert "requirements files" in resp.json()["detail"]
+
+
 def test_isolated_patched_wheel_build_and_install_verifies_installed_source_content(tmp_path, monkeypatch):
     """BLOCKER-6 qualification: build patched wheel from offline sdist, install
     into an isolated directory, and verify actual installed dist_util.py and
