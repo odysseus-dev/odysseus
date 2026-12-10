@@ -665,8 +665,18 @@ def _get_http_client() -> httpx.AsyncClient:
     global _http_client
     if _http_client is None or _http_client.is_closed:
         from src.tls_overrides import llm_verify
+        from src.url_safety import SafeAsyncTransport
+
+        # Use the same DNS-pinned, direct route as the model endpoint probes.
+        # Passing HTTPX limits to a custom transport would not configure its pool.
         _http_client = httpx.AsyncClient(
-            limits=_http_limits, http2=False, verify=llm_verify(),
+            transport=SafeAsyncTransport(
+                block_private=_model_endpoint_block_private(),
+                verify=llm_verify(),
+                limits=_http_limits,
+            ),
+            trust_env=False,
+            follow_redirects=False,
         )
     return _http_client
 
@@ -1083,9 +1093,10 @@ async def apply_kimi_code_headers_async(client, headers: Optional[Dict], url: st
 
 
 def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
+    from src.tls_overrides import llm_verify
     from src.url_safety import safe_httpx_request
     h = apply_kimi_code_headers(headers, url)
-    verify = kwargs.pop("verify", True)
+    verify = kwargs.pop("verify", llm_verify())
     follow_redirects = kwargs.pop("follow_redirects", False)
     if not _is_kimi_code_url(url):
         return safe_httpx_request(
@@ -1120,14 +1131,32 @@ def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
 
 
 def httpx_post_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
+    from src.tls_overrides import llm_verify
+    from src.url_safety import safe_httpx_request
+
     h = apply_kimi_code_headers(headers, url)
+    verify = kwargs.pop("verify", llm_verify())
+    follow_redirects = kwargs.pop("follow_redirects", False)
+
+    def post(trial):
+        return safe_httpx_request(
+            "POST",
+            url,
+            block_private=_model_endpoint_block_private(),
+            verify=verify,
+            follow_redirects=follow_redirects,
+            httpx_module=httpx,
+            headers=trial,
+            **kwargs,
+        )
+
     if not _is_kimi_code_url(url):
-        return httpx.post(url, headers=h, **kwargs)
+        return post(h)
     last = None
     for ua in _kimi_code_ua_candidates(url):
         trial = dict(h)
         trial["User-Agent"] = ua
-        last = httpx.post(url, headers=trial, **kwargs)
+        last = post(trial)
         if not _is_kimi_code_access_denied(last.status_code, last.content):
             if last.status_code < 400:
                 _remember_kimi_code_user_agent(url, ua)

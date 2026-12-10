@@ -263,8 +263,8 @@ def setup_embedding_routes():
         # request. Local-first means loopback/LAN endpoints are allowed by
         # default; non-HTTP(S) schemes and the cloud metadata range are always
         # rejected. Set EMBEDDING_BLOCK_PRIVATE_IPS=true for full lockdown.
-        from src.url_safety import check_outbound_url, safe_httpx_request
-        block_private = os.getenv("EMBEDDING_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+        from src.url_safety import check_outbound_url, embedding_block_private, safe_httpx_request
+        block_private = embedding_block_private()
         ok, reason = check_outbound_url(
             url,
             block_private=block_private,

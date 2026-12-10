@@ -24,7 +24,7 @@ def route_safe_requests_to_patched_httpx(monkeypatch) -> None:
 
     def dispatch(method, url, *, block_private=False, verify=True, follow_redirects=False,
                  httpx_module=None, **kwargs):
-        cleaned = url_safety._validate_url_syntax_and_literal_ip(url, block_private=block_private)
+        cleaned = url_safety.validate_outbound_url(url, block_private=block_private)
         name = str(method or "get").strip().lower()
         target = getattr(httpx_module or httpx, name, None)
         if target is None or target is _ORIGINALS.get(name):

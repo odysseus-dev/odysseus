@@ -112,8 +112,8 @@ def _bind_config_owner(cfg: dict, request: Request):
 
 async def _run_bw(args: list, session: str = None, input_text: str = None,
                   bw_password: str = None) -> tuple:
-    from core.platform_compat import sanitized_subprocess_env
-    extra_env = {}
+    from core.platform_compat import operator_proxy_env, sanitized_subprocess_env
+    extra_env = operator_proxy_env()
     if session:
         extra_env["BW_SESSION"] = session
     # Secrets must never be passed as argv — process arguments are world-readable

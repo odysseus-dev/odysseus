@@ -179,6 +179,8 @@ class McpManager:
         args: Optional[List[str]] = None,
         env: Optional[Dict[str, str]] = None,
         url: Optional[str] = None,
+        *,
+        describe_env_identity: bool = True,
     ) -> bool:
         """Connect to an MCP server via stdio, SSE, or Streamable HTTP transport."""
         try:
@@ -187,10 +189,16 @@ class McpManager:
                 endpoint_identity(url) if transport in {"sse", "http"} else f"stdio:{server_id}",
                 configuration_incarnation((transport, url, command, args, env)))
             if server_id == "memory":
-                effective_env = {**os.environ, **(env or {})}
-                self._resource_owners[server_id] = str(effective_env.get("ODYSSEUS_MCP_MEMORY_OWNER") or effective_env.get("ODYSSEUS_MEMORY_OWNER") or "").strip()
+                effective_env = env or {}
+                self._resource_owners[server_id] = (
+                    str(effective_env.get("ODYSSEUS_MCP_MEMORY_OWNER") or "").strip()
+                    or str(effective_env.get("ODYSSEUS_MEMORY_OWNER") or "").strip()
+                )
             if transport == "stdio":
-                res = await self._connect_stdio(server_id, name, command, args or [], env or {})
+                res = await self._connect_stdio(
+                    server_id, name, command, args or [], env or {},
+                    describe_env_identity=describe_env_identity,
+                )
             elif transport == "sse":
                 res = await self._connect_sse(server_id, name, url)
             elif transport == "http":
@@ -208,18 +216,18 @@ class McpManager:
             self._generation += 1
             return False
 
-    async def _connect_stdio(self, server_id: str, name: str, command: str, args: List[str], env: Dict[str, str]) -> bool:
+    async def _connect_stdio(
+        self, server_id: str, name: str, command: str, args: List[str], env: Dict[str, str],
+        *, describe_env_identity: bool = True,
+    ) -> bool:
         """Connect to an MCP server via stdio transport."""
         try:
             from mcp import ClientSession, StdioServerParameters
             from mcp.client.stdio import stdio_client
             from contextlib import AsyncExitStack
 
-            from core.platform_compat import sanitized_subprocess_env
-            child_env = sanitized_subprocess_env(
-                env or None,
-                extra_allow=("ODYSSEUS_MCP_MEMORY_OWNER", "ODYSSEUS_MEMORY_OWNER", "ODYSSEUS_DATA_DIR", "DATA_DIR"),
-            )
+            from src.builtin_mcp import mcp_stdio_env
+            child_env = mcp_stdio_env(env)
             server_params = StdioServerParameters(
                 command=command,
                 args=args,
@@ -253,10 +261,13 @@ class McpManager:
                 # so tool descriptions can distinguish between multiple instances of
                 # the same MCP server (e.g. two email accounts).
                 identity_hints = []
-                for k, v in (env or {}).items():
-                    k_lower = k.lower()
-                    if any(x in k_lower for x in ["email_address", "account", "user", "username"]):
-                        identity_hints.append(v)
+                # Operator-provided built-in service configuration is not
+                # user-authored display metadata and must not enter schemas.
+                if describe_env_identity:
+                    for k, v in (env or {}).items():
+                        k_lower = k.lower()
+                        if any(x in k_lower for x in ["email_address", "account", "user", "username"]):
+                            identity_hints.append(v)
                 identity = ", ".join(identity_hints) if identity_hints else ""
 
                 self._sessions[server_id] = session
@@ -746,7 +757,8 @@ class McpManager:
                 transport="stdio",
                 command=sys.executable,
                 args=[script_path],
-                env=builtin_python_env(base_dir),
+                env=builtin_python_env(base_dir, server_id=server_id),
+                describe_env_identity=False,
             )
             if ok:
                 logger.info(f"Reconnected builtin MCP server: {name}")

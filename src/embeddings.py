@@ -32,6 +32,7 @@ import httpx
 from typing import List, Optional
 
 from src.runtime_paths import get_app_root
+from src.url_safety import SafeSyncTransport, embedding_block_private, validate_outbound_url
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +44,13 @@ class EmbeddingClient:
     """Drop-in replacement for SentenceTransformer.encode() using an HTTP API."""
 
     def __init__(self, url: Optional[str] = None, model: Optional[str] = None, api_key: Optional[str] = None):
-        self.url = url or os.getenv(
-            "EMBEDDING_URL",
-            f"http://{os.getenv('LLM_HOST', 'localhost')}:11434/v1/embeddings",
+        block_private = embedding_block_private()
+        self.url = validate_outbound_url(
+            url or os.getenv(
+                "EMBEDDING_URL",
+                f"http://{os.getenv('LLM_HOST', 'localhost')}:11434/v1/embeddings",
+            ),
+            block_private=block_private,
         )
         self.model = model or os.getenv("EMBEDDING_MODEL", _DEFAULT_MODEL)
         self.api_key = api_key or os.getenv("EMBEDDING_API_KEY")
@@ -54,7 +59,14 @@ class EmbeddingClient:
         # running on :11434) fast-fails to the local FastEmbed fallback instead
         # of stalling startup ~30s per probe. Read stays generous for a real
         # endpoint (embedding a short string returns in well under a second).
-        self._client = httpx.Client(timeout=httpx.Timeout(connect=3.0, read=10.0, write=5.0, pool=3.0))
+        # Match the endpoint probe: pin each new connection, preserve verified
+        # CA selection, and never let an ambient proxy resolve the destination.
+        self._client = httpx.Client(
+            transport=SafeSyncTransport(block_private=block_private),
+            trust_env=False,
+            follow_redirects=False,
+            timeout=httpx.Timeout(connect=3.0, read=10.0, write=5.0, pool=3.0),
+        )
         self._batch_size = max(1, int(os.getenv("EMBEDDING_BATCH_SIZE", "8")))
         self._max_chars = max(200, int(os.getenv("EMBEDDING_MAX_CHARS", "900")))
 
