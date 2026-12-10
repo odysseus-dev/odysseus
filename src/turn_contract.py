@@ -112,7 +112,7 @@ _FAMILY_WORDS = {
     "skills": r"\bskills?\b",
     "memory": r"\b(?:memory|memories|memores|remember|forget|past\s+chats?|previous\s+conversations?)\b",
     "documents": r"\b(?:documents?|documets?|docs?|editor)\b",
-    "email": r"\b(?:emails?|inbox|mailbox|mail|spam)\b",
+    "email": r"\b(?:e-?mails?|emails?|inbox|mailbox|mail|spam|postfach)\b",
     "search_browser": r"\b(?:search\s+(?:the\s+)?web|web|online|browse|browser|websites?|sites?|news|weather|youtube|arxiv|hugging\s*face)\b|https?://|\b\w+\.(?:com|org|net|io)\b",
     "shell_files": r"\b(?:files?|folders?|directory|shell|terminal|workspace|repo|repository|python|hostname|b?ssh|bash)\b",
     "cookbook_admin": r"\b(?:cookbo{1,2}k|endpoints?|models?|servers?|settings|integrations?)\b",
@@ -136,7 +136,7 @@ _FUZZY_FAMILY_TERMS = {
 }
 
 _REQUEST_PREFIX = (
-    r"(?:(?:please|ok(?:ay)?|cool|nice|great|cheers|also|then|now|yes|yeah|sure|actually|only|go\s+ahead)[\s,!—–:-]+)*"
+    r"(?:(?:please|bitte|ok(?:ay)?|cool|nice|great|cheers|also|then|now|yes|yeah|sure|actually|only|go\s+ahead)[\s,!—–:-]+)*"
     r"(?:(?:can|could|would|will)\s+you\s+)?"
     r"(?:(?:i\s+(?:want|need)\s+you\s+to|i(?:['’]d|\s+would)\s+like\s+you\s+to)\s+)?"
 )
@@ -144,9 +144,18 @@ _ACTION_REQUEST = _REQUEST_PREFIX + (
     r"(?:add|create|make|write|draft|edit|rewrite|shorten|revise|change|update|"
     r"replace|append|polish|fix|review|proofread|suggest|delete|remove|cancel|list|show|check|find|search|navigate|read|open|save|publish|set|put|schedule|"
     r"reschedule|move|block\s+off|reserve|send|reply|remember|forget|run|rerun|repeat|do|use|download|"
-    r"serve|stop|enable|disable|switch|research|investigate|generate|upscale|transcribe|inspect|browse)\b"
+    r"serve|stop|enable|disable|switch|research|investigate|generate|upscale|transcribe|inspect|browse|"
+    r"schreib(?:e|en)?|verfass(?:e|en)?|entwirf|sende(?:n)?|schick(?:e|en)?|antworte(?:n)?)\b"
 )
 _ACTION = re.compile(r"^\s*" + _ACTION_REQUEST, re.I)
+# German imperative addressed to a recipient ("schreibe der Hausverwaltung ...")
+# names no mailbox noun; in this product the communication surface is email.
+_GERMAN_EMAIL_RECIPIENT = re.compile(
+    r"^\s*" + _REQUEST_PREFIX
+    + r"(?:schreib(?:e|en)?|verfass(?:e|en)?|entwirf|sende(?:n)?|schick(?:e|en)?|antworte(?:n)?)\b"
+      r"[^.!?\n]{0,80}\b(?:der|dem|an|einer|einem)\b",
+    re.I,
+)
 _CONVERSATIONAL_ACTION_LEAD = re.compile(
     r"^\s*(?:hey|hi|hiya|hello)[,!]?\s+"
     r"(?:quick\s+(?:one|question)\s*[—–:,-]\s*)?"
@@ -723,6 +732,7 @@ _ACTION_VERBS = frozenset({
     "download", "serve", "stop", "enable", "disable", "switch", "put", "research", "rerun",
     "investigate", "generate", "upscale", "transcribe", "inspect", "browse",
     "review", "proofread", "suggest", "stick",
+    "schreibe", "schreiben", "verfasse", "entwirf", "sende", "schicke", "antworte",
 })
 
 
@@ -4414,6 +4424,8 @@ def _clause_capabilities(text: str) -> set[str]:
         # goal rather than the Unix command. Require shell-shaped arguments
         # before granting filesystem authority.
         return words
+    if not words and _GERMAN_EMAIL_RECIPIENT.search(text):
+        return {"email"}
     if intent.needs_tools:
         mapped = {"web": "search_browser",
                   "workspace": "shell_files", "shell": "shell_files"}.get(intent.category, intent.category)
