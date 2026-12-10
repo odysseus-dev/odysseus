@@ -136,8 +136,14 @@ def normalize_known_username(users: Dict[str, Any], username: str | None) -> Opt
     return key
 
 
+_BCRYPT_PASSWORD_POLICY = "bcrypt-72-v1"
+
+
 def _hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    raw = password.encode("utf-8")
+    if len(raw) > 72:
+        raise ValueError("Password must be at most 72 UTF-8 bytes")
+    return bcrypt.hashpw(raw, bcrypt.gensalt()).decode("utf-8")
 
 
 # Constant dummy bcrypt hash evaluated when a login names a nonexistent user,
@@ -146,10 +152,29 @@ _DUMMY_BCRYPT_HASH = _hash_password("odysseus-constant-time-dummy-password")
 
 
 def _verify_password(password: str, hashed: str) -> bool:
+    """Verify bcrypt with its historical byte semantics.
+
+    The record policy, not the bcrypt prefix, distinguishes credentials
+    established under the new 72-byte limit from unmarked historical ones.
+    """
     raw = password.encode("utf-8")
-    if len(raw) > 72:
+    try:
+        if not hashed.startswith(("$2a$", "$2b$", "$2y$")):
+            raise ValueError("Unsupported password hash")
+        return bcrypt.checkpw(raw[:72], hashed.encode("ascii"))
+    except (ValueError, UnicodeError):
+        bcrypt.checkpw(raw[:72], _DUMMY_BCRYPT_HASH.encode("ascii"))
         return False
-    return bcrypt.checkpw(raw, hashed.encode("utf-8"))
+
+
+def _verify_user_password(password: str, user: dict) -> bool:
+    # Always do the bcrypt work before applying the length/policy decision,
+    # including for invalid long passwords and nonexistent-account dummies.
+    matched = _verify_password(password, user["password_hash"])
+    policy = user.get("password_policy")
+    if "password_policy" not in user:
+        return matched
+    return bool(matched and policy == _BCRYPT_PASSWORD_POLICY and len(password.encode("utf-8")) <= 72)
 
 
 class SetAdminResult(enum.Enum):
@@ -804,7 +829,7 @@ class AuthManager:
     ) -> bool:
         """Create a new user account."""
         username = username.strip().lower()
-        if not username:
+        if not username or len(password.encode("utf-8")) > 72:
             return False
         if username in RESERVED_USERNAMES:
             logger.warning("Refused to create reserved username '%s'", username)
@@ -839,6 +864,7 @@ class AuthManager:
                     self._config["users"] = {}
                 self._config["users"][username] = {
                     "password_hash": _hash_password(password),
+                    "password_policy": _BCRYPT_PASSWORD_POLICY,
                     "created": time.time(),
                     "is_admin": is_admin,
                     "privileges": dict(ADMIN_PRIVILEGES if is_admin else DEFAULT_PRIVILEGES),
@@ -1148,12 +1174,15 @@ class AuthManager:
 
     def reset_user_password(self, username: str, new_password: str, requesting_user: str) -> bool:
         """Allow an admin to reset a non-admin account and revoke its sessions."""
+        if len(new_password.encode("utf-8")) > 72:
+            return False
         username = username.strip().lower()
         with self._config_lock:
             target = self.users.get(username)
             if not self.is_admin(requesting_user) or not target or target.get("is_admin"):
                 return False
             self._config["users"][username]["password_hash"] = _hash_password(new_password)
+            self._config["users"][username]["password_policy"] = _BCRYPT_PASSWORD_POLICY
             self._save()
             self.revoke_user_sessions(username)
         logger.info("Password reset for '%s' by '%s'", username, requesting_user)
@@ -1161,12 +1190,13 @@ class AuthManager:
 
     def change_password(self, username: str, current_password: str, new_password: str) -> bool:
         username = username.strip().lower()
-        if username not in self.users:
+        if username not in self.users or len(new_password.encode("utf-8")) > 72:
             return False
-        if not _verify_password(current_password, self.users[username]["password_hash"]):
+        if not _verify_user_password(current_password, self.users[username]):
             return False
         with self._config_lock:
             self._config["users"][username]["password_hash"] = _hash_password(new_password)
+            self._config["users"][username]["password_policy"] = _BCRYPT_PASSWORD_POLICY
             self._save()
         if self.is_admin(username):
             self._clear_initial_admin_password_file()
@@ -1269,7 +1299,7 @@ class AuthManager:
             # not short-circuit ~100x faster than existing accounts.
             _verify_password(password, _DUMMY_BCRYPT_HASH)
             return False
-        return _verify_password(password, user["password_hash"])
+        return _verify_user_password(password, user)
 
     def create_session(self, username: str, password: str) -> Optional[str]:
         """Verify credentials and return a session token, or None."""
