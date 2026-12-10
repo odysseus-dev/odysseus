@@ -1939,7 +1939,7 @@ async def do_serve_preset(content: str, owner: Optional[str] = None) -> Dict:
             )
             note = "" if registered else " (state-write failed — task may not show in UI)"
             return {"output": f"Launched preset {chosen.get('name')!r}: {repo_id} on {host or 'local'} (session: {sid}){note}", "session_id": sid, "host": host, "endpoint_id": endpoint_id, "exit_code": 0}
-        return {"error": data.get("error", "Serve failed"), "exit_code": 1}
+        return {"error": data.get("error") or data.get("detail") or "Serve failed", "exit_code": 1}
     except Exception as e:
         return {"error": str(e), "exit_code": 1}
 

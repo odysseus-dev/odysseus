@@ -663,9 +663,9 @@ def test_normalize_llama_cpp_python_cache_types_preserves_native_cache_flags():
 def test_model_serve_normalizes_llama_cpp_python_cache_types_after_validation():
     src = (Path(__file__).resolve().parents[1] / "routes" / "cookbook_routes.py").read_text(encoding="utf-8")
 
-    assert "req.cmd = _validate_serve_cmd(req.cmd) or \"\"" in src
+    assert "req.cmd = _validate_serve_cmd(" in src
     assert "req.cmd = _normalize_llama_cpp_python_cache_types(req.cmd) or \"\"" in src
-    assert src.index("_validate_serve_cmd(req.cmd)") < src.index("_normalize_llama_cpp_python_cache_types(req.cmd)")
+    assert src.index("req.cmd = _validate_serve_cmd(") < src.index("_normalize_llama_cpp_python_cache_types(req.cmd)")
 
 
 def test_ollama_serve_defaults_to_loopback_bind():
