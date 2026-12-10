@@ -1342,3 +1342,94 @@ async def test_generated_runner_broken_first_healthy_second_e2e(monkeypatch, tmp
     assert "RUN_NATIVE: -m /dummy/model.gguf --port 8090" in res.stdout
     assert "error: missing libllama.so" not in res.stdout
     assert "Native llama-server not found — building from source" not in res.stdout
+
+
+async def _generate_linux_llama_runner(monkeypatch, tmp_path) -> str:
+    from unittest.mock import AsyncMock, MagicMock
+    from types import SimpleNamespace
+    from routes.cookbook_helpers import ServeRequest
+    import routes.cookbook_routes as cookbook_routes
+    from starlette.requests import Request
+
+    tmux_log_dir = tmp_path / "tmux_logs"
+    tmux_log_dir.mkdir(parents=True)
+    monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmux_log_dir)
+    monkeypatch.setattr(cookbook_routes, "require_admin", lambda request: None)
+    monkeypatch.setattr(cookbook_routes, "_binary_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
+    monkeypatch.setattr("core.database.SessionLocal", MagicMock())
+    monkeypatch.setattr(cookbook_routes, "run_local_tmux_launch_async", AsyncMock(return_value=(0, b"", b"")))
+
+    router = cookbook_routes.setup_cookbook_routes()
+    endpoint = next(
+        route.endpoint for route in router.routes
+        if route.path == "/api/model/serve" and "POST" in route.methods
+    )
+    http_req = Request({
+        "type": "http",
+        "method": "POST",
+        "path": "/api/model/serve",
+        "headers": [],
+        "app": SimpleNamespace(state=SimpleNamespace(auth_manager=SimpleNamespace(
+            is_configured=True, is_admin=lambda user: user == "admin"))),
+    })
+    http_req.state.current_user = "admin"
+    http_req.state.local_model_authority = True
+    req = ServeRequest(
+        repo_id="test/repo",
+        cmd="llama-server -m /dummy/model.gguf --port 8085",
+        remote_host=None,
+    )
+    resp = await endpoint(http_req, req)
+    assert resp["ok"] is True
+    return (tmux_log_dir / f"{resp['session_id']}_run.sh").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("layout", "expect_clone"),
+    [
+        ("missing", True),
+        # The Docker image pre-creates ~/llama.cpp empty and service-owned,
+        # because HOME=/app is root-owned there.
+        ("empty", True),
+        ("source", False),
+    ],
+)
+async def test_generated_runner_clones_llama_cpp_into_missing_or_empty_dir(
+    monkeypatch, tmp_path, layout, expect_clone
+):
+    """The source-build path must clone llama.cpp unless a source tree is
+    already there. An existing but empty ~/llama.cpp is not a source tree."""
+    runner = await _generate_linux_llama_runner(monkeypatch, tmp_path)
+    clone_lines = [
+        line.strip() for line in runner.splitlines()
+        if "git clone --depth 1 https://github.com/ggml-org/llama.cpp" in line
+    ]
+    assert len(clone_lines) == 1
+
+    fake_home = tmp_path / "fake_home"
+    fake_home.mkdir()
+    if layout in ("empty", "source"):
+        (fake_home / "llama.cpp").mkdir()
+    if layout == "source":
+        (fake_home / "llama.cpp" / "CMakeLists.txt").write_text("project(llama)\n", encoding="utf-8")
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    git_log = tmp_path / "git_calls.log"
+    fake_git = fake_bin / "git"
+    fake_git.write_text(f'#!/bin/sh\necho "$PWD $*" >> "{git_log}"\n', encoding="utf-8")
+    fake_git.chmod(0o755)
+
+    res = _run_shell(fake_home, clone_lines, path=f"{fake_bin}:/usr/bin:/bin")
+    assert res.returncode == 0, res.stderr
+
+    calls = git_log.read_text(encoding="utf-8").splitlines() if git_log.exists() else []
+    if expect_clone:
+        assert len(calls) == 1
+        assert calls[0] in (
+            f"{fake_home} clone --depth 1 https://github.com/ggml-org/llama.cpp",
+            f"{fake_home} clone --depth 1 https://github.com/ggml-org/llama.cpp llama.cpp",
+        )
+    else:
+        assert calls == []

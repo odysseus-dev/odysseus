@@ -8,7 +8,7 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 
-IMAGE_DIRS = (".cache", ".npm", "services/cache/search")
+IMAGE_DIRS = (".cache", ".npm", "bin", ".config", "llama.cpp", "services/cache/search")
 VOLUME_DIRS = ("data", "logs", ".ssh", ".local", ".cache/huggingface")
 BROAD_ROOTS = frozenset({
     "/", "/home", "/srv", "/var", "/usr", "/opt", "/tmp", "/mnt", "/media",

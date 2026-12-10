@@ -447,3 +447,40 @@ def test_testing_docs_use_project_venv_for_python_validation():
         text = path.read_text(encoding="utf-8")
         for stale in stale_patterns:
             assert stale not in text, f"{path.name} still contains {stale!r}"
+
+
+# Top-level $HOME entries the Cookbook runners only probe (venv activation
+# candidates); the runners never create them.
+COOKBOOK_HOME_READ_ONLY = frozenset({"venv", ".venv", "vllm-env"})
+HOME_ROOT_RE = re.compile(r"(?:~|\$HOME|\$\{HOME\})/([A-Za-z0-9_.-]+)")
+
+
+def _dockerfile_service_owned_dirs() -> set[str]:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    match = re.search(r"install -d -o 1000 -g 1000 ([^\\&\n]+)", dockerfile)
+    assert match, "Dockerfile no longer pre-creates service-owned /app directories"
+    return set(match.group(1).split())
+
+
+def test_image_precreates_every_home_root_written_by_cookbook_runners():
+    """Every $HOME root a Cookbook runner writes must be writable in the image.
+
+    The image keeps /app (HOME) root-owned, so a runner writing to a missing
+    top-level entry such as ~/bin, ~/llama.cpp or ~/.config fails with EACCES
+    as the service user. This is a source/Dockerfile check on purpose: the
+    image cannot be built in the unit suite, and the runner scripts are
+    generated text whose $HOME roots are only visible in the source.
+    """
+    sources = [ROOT / "routes" / "cookbook_helpers.py", ROOT / "routes" / "cookbook_routes.py"]
+    roots = set()
+    for path in sources:
+        roots |= set(HOME_ROOT_RE.findall(path.read_text(encoding="utf-8")))
+    written = roots - COOKBOOK_HOME_READ_ONLY
+    assert {"bin", "llama.cpp", ".config"} <= written
+
+    service_owned = _dockerfile_service_owned_dirs()
+    repair = _load_repair_ownership_module()
+    aligned = set(repair.IMAGE_DIRS) | set(repair.VOLUME_DIRS)
+
+    assert sorted(written - service_owned) == []
+    assert sorted(written - aligned) == []
