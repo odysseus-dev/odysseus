@@ -457,6 +457,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 return {"response": f"No scheduled tasks found{suffix}.", "exit_code": 0}
 
             lines = [f"Found {len(tasks)} tasks:"]
+            task_rows = []
             for idx, t in enumerate(tasks, 1):
                 bits = [t.status or "unknown"]
                 if t.schedule:
@@ -468,10 +469,13 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 if t.next_run:
                     bits.append(f"next {t.next_run.isoformat()}Z")
                 detail = ", ".join(bits)
+                task_rows.append({
+                    "name": t.name, "id": t.id, "status": bits[0], "details": detail,
+                })
                 if t.prompt:
                     detail = f"{detail}; prompt: {t.prompt}"
                 lines.append(f"{idx}. {t.name} ({t.id}) — {detail}")
-            return {"response": "\n".join(lines), "exit_code": 0}
+            return {"response": "\n".join(lines), "task_rows": task_rows, "exit_code": 0}
 
         elif action == "create":
             args = _task_structured_schedule(args)
