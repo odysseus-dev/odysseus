@@ -379,14 +379,30 @@ def _account_summary(auth, endpoints) -> Dict[str, Any]:
     }
 
 
+_USAGE_ERROR_MESSAGES = {
+    "reauth": "ChatGPT rejected the usage request; the account may need reconnecting.",
+    "rate_limited": "ChatGPT usage is temporarily rate limited.",
+    "timeout": "ChatGPT usage request timed out.",
+    "network": "ChatGPT usage request failed.",
+    "malformed": "ChatGPT usage response was not valid JSON.",
+    "upstream": "ChatGPT usage is unavailable.",
+}
+
+
 def usage_error_payload(exc: chatgpt_subscription.ChatGPTUsageUnavailable) -> Dict[str, Any]:
     """Safe, credential-free payload for a failed usage read."""
+    reason = str(getattr(exc, "reason", None) or "upstream")
+    status_code = getattr(exc, "status_code", None)
+    if reason == "upstream" and isinstance(status_code, int):
+        message = f"ChatGPT usage service returned HTTP {status_code}."
+    else:
+        message = _USAGE_ERROR_MESSAGES.get(reason, "ChatGPT usage is unavailable.")
     return {
         "available": False,
-        "reason": exc.reason,
-        "message": str(exc),
-        "status_code": exc.status_code,
-        "reconnect_suggested": exc.reason == "reauth",
+        "reason": reason,
+        "message": message,
+        "status_code": status_code,
+        "reconnect_suggested": reason == "reauth",
     }
 
 

@@ -368,10 +368,10 @@ def _prefers_structured_document_tools(text: str) -> bool:
 
 def _is_contextual_web_link_followup(history: List[ChatMessage], text: str) -> bool:
     """Enable web for terse link follow-ups only when prior chat gives a web topic."""
-    latest = str(text or "").strip().lower()
+    latest = " ".join(str(text or "").strip().lower().split())
     if not re.fullmatch(
-        r"(?:send|sned|share|give|show)?\s*(?:me\s+)?(?:the\s+)?"
-        r"(?:links?|urls?|sources?)\s*(?:please|pls)?[.!?]?",
+        r"(?:(?:send|sned|share|give|show) )?(?:me )?(?:the )?"
+        r"(?:links?|urls?|sources?)(?: (?:please|pls))?[.!?]?",
         latest,
     ):
         return False
@@ -1503,16 +1503,32 @@ def _ensure_current_request_is_latest_user(messages: List[Dict[str, Any]], curre
     return repaired
 
 
-_WEB_FOLLOWUP_RE = re.compile(
-    r"^\s*(?:now\s+)?(?:(?:can|could|would|will)\s+you\s+)?"
-    r"(?:check|try\s+again|look(?:\s+now|\s+it\s+up)?|search(?:\s+now|\s+online|\s+it)?|"
-    r"grab\s+(?:the\s+)?(?:top|first|second|third|next)\s+(?:story|result|link|article)\s+and\s+(?:open|read|summarize)\s+it|"
-    r"(?:pull|get|read|check)\s+.{1,160}\b(?:off|from)\s+(?:that|this|the)\s+(?:link|page|result)|"
-    r"tell\s+me\s+more(?:\s+about\s+.{1,120})?|more\s+about\s+.{1,120}|"
-    r"what\s+else(?:\s+did\s+(?:it|this|that)\s+say)?(?:\s+about\s+.{1,120})?|"
-    r"what\s+(?:did|does)\s+(?:it|this|that)\s+say(?:\s+about\s+.{1,120})?|"
-    r"do\s+it|again|approved|approve(?:d)?|yes|ok(?:ay)?|proceed|go\s+ahead|"
-    r"send(?:\s+it)?|submit(?:\s+it)?|email(?:\s+them|\s+it)?)\??\s*$",
+class _NormalizedMatcher:
+    """Regex matcher that collapses whitespace once in O(N) before matching."""
+
+    def __init__(self, pattern: str, flags: int = 0) -> None:
+        self._pattern = re.compile(pattern, flags)
+
+    def _norm(self, text: str) -> str:
+        return " ".join(str(text or "").split())
+
+    def search(self, text: str):
+        return self._pattern.fullmatch(self._norm(text))
+
+    def fullmatch(self, text: str):
+        return self._pattern.fullmatch(self._norm(text))
+
+
+_WEB_FOLLOWUP_RE = _NormalizedMatcher(
+    r"(?:now )?(?:(?:can|could|would|will) you )?"
+    r"(?:check|try again|look(?: now| it up)?|search(?: now| online| it)?|"
+    r"grab (?:the )?(?:top|first|second|third|next) (?:story|result|link|article) and (?:open|read|summarize) it|"
+    r"(?:pull|get|read|check) .{1,160}\b(?:off|from) (?:that|this|the) (?:link|page|result)|"
+    r"tell me more(?: about .{1,120})?|more about .{1,120}|"
+    r"what else(?: did (?:it|this|that) say)?(?: about .{1,120})?|"
+    r"what (?:did|does) (?:it|this|that) say(?: about .{1,120})?|"
+    r"do it|again|approved|approve(?:d)?|yes|ok(?:ay)?|proceed|go ahead|"
+    r"send(?:\s+it)?|submit(?:\s+it)?|email(?:\s+them|\s+it)?)\??",
     re.I,
 )
 _RECENT_WEB_CONTEXT_RE = re.compile(
@@ -2521,6 +2537,13 @@ def setup_chat_routes(
         form_data = await request.form()
         message = form_data.get("message")
         session = form_data.get("session")
+        _raw_msg_bound = message if message is not None else (
+            body.get("message") if isinstance(body, dict) else None
+        )
+        if isinstance(_raw_msg_bound, str) and (
+            len(_raw_msg_bound) > 100000 or len(_raw_msg_bound.strip()) > 50000
+        ):
+            raise HTTPException(status_code=400, detail="Message exceeds maximum length")
         selected_note_ids = _parse_selected_note_ids(form_data.get("selected_note_ids"))
         # A chat started from a note: its note, and the todo a per-item run
         # is about, come from the session row below. A request's own
@@ -2649,14 +2672,13 @@ def setup_chat_routes(
             # Browser automation is distinct from open-ended web search. This
             # is also used by reviewed email flows whose prompt contains an
             # exact unsubscribe URL and explicitly names private_browser.
+            _unsub_match = re.search(r"\bagent\s+unsubscribe\b", _msg_l)
             _explicit_private_browser_intent = bool(re.search(
                 r"\bprivate[_ -]?brow(?:ser|esr|sr)\b",
                 _msg_l,
-            )) or bool(re.search(
-                r"\bagent\s+unsubscribe\b.*\bhttps?://",
-                _msg_l,
-                re.DOTALL,
-            ))
+            )) or bool(
+                _unsub_match and re.search(r"\bhttps?://", _msg_l[_unsub_match.end():])
+            )
             if _explicit_private_browser_intent:
                 _explicit_browser_intent = True
                 # An exact browser workflow must not be downgraded to a
@@ -3732,7 +3754,7 @@ def setup_chat_routes(
                 from src.agent_runtime.authority import RequestAuthority
                 _request_authority = (
                     exact_tool_approval.pending.request_authority
-                    or RequestAuthority.empty(owner=_user, session_id=session, workspace=workspace)
+                    or RequestAuthority.admitted_empty(owner=_user, session_id=session, workspace=workspace)
                 ).restrict(tool_policy)
             elif note_edit_scope is not None:
                 # A chat started from a note may edit that note whatever the turn
@@ -4088,8 +4110,9 @@ def setup_chat_routes(
             # Run research as a background task (survives page refresh)
             if effective_do_research:
                 _r_ep, _r_model, _r_headers = _resolve_research_endpoint(sess)
-                _auth_keys = list(_r_headers.keys()) if _r_headers else []
-                logger.info(f"Research endpoint resolved: model={_r_model}, endpoint={redact_url(_r_ep)}, auth_keys={_auth_keys}, sess_headers_keys={list(sess.headers.keys()) if isinstance(sess.headers, dict) else type(sess.headers)}")
+                _header_names = sorted(str(k) for k in (_r_headers or ()))
+                _sess_header_names = sorted(str(k) for k in sess.headers) if isinstance(sess.headers, dict) else type(sess.headers).__name__
+                logger.info("Research endpoint resolved: model=%s, endpoint=%s, headers=%s, sess_headers=%s", _r_model, redact_url(_r_ep), _header_names, _sess_header_names)
 
                 # Clarification round: only for very short/vague queries on first research message.
                 # Skip in compare mode — each pane is a fresh session, so every one would
@@ -4310,18 +4333,29 @@ def setup_chat_routes(
                     except Exception:
                         pass
 
-                if _image_upload:
-                    _img_task = asyncio.create_task(do_edit_image(
-                        _user_msg,
-                        _image_upload.get("path", ""),
-                        model_spec=sess.model,
-                        session_id=session,
-                        owner=_user,
-                        size="auto",
-                        progress_callback=_image_progress_callback,
-                    ))
-                else:
-                    _img_task = asyncio.create_task(do_generate_image(f"{_user_msg}\n{sess.model}\n512x512", session, owner=_user))
+                async def _run_image_operation():
+                    from core.account_operations import AccountBusy, admitted_account_operation
+
+                    try:
+                        with admitted_account_operation(_user):
+                            if not _request_authority.owner_is_current():
+                                raise AccountBusy("The account for this operation is no longer active.")
+                            if _image_upload:
+                                return await do_edit_image(
+                                    _user_msg,
+                                    _image_upload.get("path", ""),
+                                    model_spec=sess.model,
+                                    session_id=session,
+                                    owner=_user,
+                                    size="auto",
+                                    progress_callback=_image_progress_callback,
+                                )
+                            return await do_generate_image(
+                                f"{_user_msg}\n{sess.model}\n512x512", session, owner=_user)
+                    except AccountBusy as error:
+                        return {"error": str(error)}
+
+                _img_task = asyncio.create_task(_run_image_operation())
                 _img_started = time.time()
                 _img_tick = 0
                 while not _img_task.done():
@@ -4869,6 +4903,11 @@ def setup_chat_routes(
                             _compact_context_resolution if _clean_v3_preview else None
                         ),
                     ):
+                        if not _request_authority.owner_is_current():
+                            _stream_set(session, status="error")
+                            yield 'data: {"error": "The account for this operation is no longer active."}\n\n'
+                            yield "data: [DONE]\n\n"
+                            return
                         if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                             try:
                                 data = _render_state.consume(json.loads(chunk[6:]))
@@ -5207,7 +5246,7 @@ def setup_chat_routes(
                     # outer finally from running and left _active_streams
                     # with a stale entry).
                     try:
-                        if full_response and not incognito:
+                        if full_response and not incognito and _request_authority.owner_is_current():
                             logger.info("Client disconnected mid-stream for session %s, saving partial response (%d chars)", session, len(full_response))
                             _stopped_content2, _stopped_md2 = clean_thinking_for_save(
                                 full_response,
@@ -5503,8 +5542,9 @@ def setup_chat_routes(
                             session_manager.save_sessions()
                         yield chunk
             except Exception as e:
-                logger.error("Rewrite stream error: %s", e)
-                yield f'event: error\ndata: {json.dumps({"error": str(e), "status": 500})}\n\n'
+                from core.log_safety import safe_error_message
+                err_msg = safe_error_message("Rewrite stream failed", e, logger=logger)
+                yield f'event: error\ndata: {json.dumps({"error": err_msg, "status": 500})}\n\n'
 
         return StreamingResponse(stream_rewrite(), media_type="text/event-stream")
 

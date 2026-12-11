@@ -181,7 +181,19 @@ def _normalize_request_lead(value: str) -> str:
         flags=re.I,
     )
     text = _strip_cancelled_request_lead(text)
-    text = re.sub(r"^k(?:ay)?\s*[,!]?\s+(?=\S)", "", text, flags=re.I)
+    km = re.match(r"^k(?:ay)?", text, flags=re.I)
+    if km:
+        tail = text[km.end():]
+        if tail and (tail[0].isspace() or tail[0] in ",!"):
+            after_sep = tail.lstrip()
+            if after_sep and after_sep[0] in ",!":
+                after_sep = after_sep[1:]
+            if after_sep and after_sep[0].isspace():
+                stripped_tail = after_sep.lstrip()
+                if stripped_tail:
+                    text = stripped_tail
+            elif tail[0].isspace() and tail.lstrip():
+                text = tail.lstrip()
     text = re.sub(
         r"^(?:(?:great|nice|cool)\s*[,!.]|thanks?\s*[.!])\s+"
         r"(?=(?:now\s+)?\S)",
@@ -873,13 +885,18 @@ def inline_text_transformation(message: str) -> bool:
     the delimiter. Names of tools or personal objects inside supplied text do
     not grant authority to operate on those objects.
     """
+    raw_msg = str(message or '').strip()
+    head, sep, tail = raw_msg.partition(':')
+    if not sep or not tail.strip():
+        return False
+    norm_head = " ".join(head.split())
     return bool(re.fullmatch(
-        r'\s*(?:please\s+)?(?:'
-        r'(?:fix|correct)\s+(?:only\s+)?(?:the\s+)?(?:spelling|grammar|typos)(?:\s+only)?'
-        r'|proofread(?:\s+(?:this|the following)(?:\s+text)?)?'
-        r'|translate\s+(?:this\s+)?(?:to|into)\s+[A-Za-z]+(?:\s+[A-Za-z]+)?'
-        r')\s*:\s*\S[\s\S]*',
-        str(message or ''), re.I,
+        r'(?:please )?(?:'
+        r'(?:fix|correct) (?:only )?(?:the )?(?:spelling|grammar|typos)(?: only)?'
+        r'|proofread(?: (?:this|the following)(?: text)?)?'
+        r'|translate (?:this )?(?:to|into) [A-Za-z]+(?: [A-Za-z]+)?'
+        r')',
+        norm_head, re.I,
     ))
 
 
@@ -926,7 +943,11 @@ def standalone_code_request(message: str) -> bool:
         return False
     if re.match(r'^' + _REQUEST_PREFIX + r'(?:write|create|make|build|generate|implement|code)\s+', text, re.I):
         body = re.sub(r'^' + _REQUEST_PREFIX + r'(?:write|create|make|build|generate|implement|code)\s+', '', text, flags=re.I)
-        if re.match(r'(?:(?:a|an|the|new|short|brief|simple)\s+)*(?:email|reply|note|task|document|article|explanation|tutorial|example|snippet)\b', body, re.I):
+        _lead_words = body.lower().split()
+        _idx = 0
+        while _idx < len(_lead_words) and _lead_words[_idx] in {'a', 'an', 'the', 'new', 'short', 'brief', 'simple'}:
+            _idx += 1
+        if _idx < len(_lead_words) and re.match(r'^(?:email|reply|note|task|document|article|explanation|tutorial|example|snippet)(?:\b|$)', _lead_words[_idx]):
             return False
         return bool(re.search(r'\b(?:code|script|program|game|app|website|webpage|html|svg)\b|\bin\s+(?:python|javascript|typescript|rust|go|java|c\+\+|ruby|php)\b', body, re.I))
     # A format-only reply can complete an artifact request without shell access.
@@ -1004,13 +1025,22 @@ def _routing_email_scope(message: str) -> str:
     text = str(message or '')
     if not re.search(r'\b(?:emails?|mail|inbox|mailbox)\b', text, re.I):
         return text
-    return re.sub(
-        r'(?P<boundary>^|[.!?;]\s+)use\s+(?:the\s+)?'
-        r'[\w /\-\"\x27()]{1,64}\s+folder\s+(?:on|in)\s+'
-        r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+[.!?]?\s*$',
-        lambda match: match['boundary'] + 'Use the email mailbox.',
-        text, flags=re.I,
-    )
+    stripped = text.rstrip()
+    tail_m = re.search(r'\bfolder\s+(?:on|in)\s+[\w.+-]+@[\w-]+(?:\.[\w-]+)+[.!?]?$', stripped, re.I)
+    if not tail_m:
+        return text
+    prefix = stripped[:tail_m.start()]
+    base_off = max(0, len(prefix) - 96)
+    use_m = re.search(r'(?P<boundary>^|[.!?;]\s+)use\s+(?:the\s+)?', prefix[base_off:], re.I)
+    if not use_m:
+        return text
+    folder_segment = prefix[base_off + use_m.end():]
+    if not folder_segment or not folder_segment[-1:].isspace():
+        return text
+    folder_name = folder_segment.rstrip()
+    if not (1 <= len(folder_name) <= 64) or not re.fullmatch(r'[\w /\-\"\x27()]{1,64}', folder_name):
+        return text
+    return stripped[:base_off + use_m.start()] + use_m.group('boundary') + 'Use the email mailbox.'
 
 
 def selected_tools_for_request(message: str) -> frozenset[str] | None:
@@ -1438,7 +1468,7 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
         and (
             (
                 re.search(r"\bflights?\b", text, re.I)
-                and re.search(r"\b(?:from|for)\s+[^?!.]{1,80}\s+to\s+[^?!.]{1,80}", text, re.I)
+                and re.search(r"\b(?:from|for) [^?!.]{1,80} to [^?!.]{1,80}", " ".join(text.split()), re.I)
             )
             or (
                 re.search(r"\b(?:current|recent|latest)\s+reviews?\b", text, re.I)
@@ -1448,7 +1478,7 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
     ):
         return frozenset({"private_browser"})
     if (
-        re.search(r"\blatest\s+(?:stable\s+)?[^?!.]{1,80}\s+release\b", text, re.I)
+        re.search(r"\blatest (?:stable )?[^?!.]{1,80} release\b", " ".join(text.split()), re.I)
         and re.search(r"\b(?:find|check|what|tell|show|link|change|version)\b", text, re.I)
     ):
         return frozenset({"web_search"})
@@ -2041,14 +2071,15 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
         and re.search(r"\b" + session_noun + r"\b", text, re.I)
     ):
         return frozenset({"list_sessions", "manage_session"})
+    norm_ws_text = " ".join(text.split())
     if (
         re.match(r"^\s*" + _REQUEST_PREFIX + r"(?:read|open|show)\b", text, re.I)
-        and re.search(r"\b(?:email|message)?\s*uid\s*[:#]?\s*[A-Za-z0-9._-]+", text, re.I)
+        and re.search(r"\buid ?[:#]? ?[A-Za-z0-9._-]+", norm_ws_text, re.I)
     ):
         return frozenset({"read_email"})
     if (
         re.match(r"^\s*" + _REQUEST_PREFIX + r"(?:reply|respond)\b", text, re.I)
-        and re.search(r"\b(?:email\s+)?(?:uid|message[- ]?id)\s*[:#]?\s*[A-Za-z0-9._@<>-]+", text, re.I)
+        and re.search(r"\b(?:uid|message[- ]?id) ?[:#]? ?[A-Za-z0-9._@<>-]+", norm_ws_text, re.I)
     ):
         return frozenset({"reply_to_email"})
     if (
@@ -2158,21 +2189,46 @@ _SAFE_READ_ARGS = {
     ("list_sessions", None): {},
     ("manage_contact", "list"): {},
     ("manage_contact", "search"): {"query": str},
-    ("app_api", "call"): {"method": str, "path": str},
+    ("app_api", "call"): {"method": str, "path": str, "query": dict},
 }
 
 _SAFE_APP_API_READ_PATHS = frozenset({
-    "/api/hwfit/models?fit_only=true&limit=10&sort=fit",
+    "/api/hwfit/models",
     "/api/hwfit/system",
     "/api/gallery/library",
 })
+_HWFIT_MODELS_READ_QUERY = MappingProxyType({"fit_only": True, "limit": 10, "sort": "fit"})
+
+
+def is_safe_app_api_read(args: Mapping[str, object]) -> bool:
+    """Match only the previously declared read operations, including query."""
+    path = args.get("path")
+    if (
+        args.get("action") != "call"
+        or args.get("method") != "GET"
+        or not isinstance(path, str)
+        or path not in _SAFE_APP_API_READ_PATHS
+    ):
+        return False
+    if path != "/api/hwfit/models":
+        return set(args) == {"action", "method", "path"}
+    if set(args) != {"action", "method", "path", "query"}:
+        return False
+    query = args["query"]
+    return (
+        isinstance(query, Mapping)
+        and set(query) == set(_HWFIT_MODELS_READ_QUERY)
+        and all(type(query[key]) is type(value) and query[key] == value
+                for key, value in _HWFIT_MODELS_READ_QUERY.items())
+    )
 
 
 @dataclass(frozen=True)
 class RequiredReadOperation:
     """An exact safe read, never a tool-family or mutation authorization.
 
-    args is a copied, immutable mapping of scalar schema arguments. max_items
+    args is a copied, immutable mapping of scalar schema arguments and, only
+    for the declared HW-fit read, an immutable typed query mapping. max_items
     is an optional result-presentation bound, not an invented tool argument.
     """
 
@@ -2190,16 +2246,19 @@ class RequiredReadOperation:
         allowed = _SAFE_READ_ARGS.get((canonical_tool(self.tool), action))
         if allowed is None:
             raise ValueError("Tool/action is not a declared safe read")
+        app_api = canonical_tool(self.tool) == "app_api"
+        if app_api and isinstance(args.get("query"), Mapping):
+            args["query"] = dict(args["query"])
         for key, value in args.items():
             if key == "action":
                 continue
             if key not in allowed or type(value) is not allowed[key]:
                 raise ValueError("Unsupported read argument or type")
-        if canonical_tool(self.tool) == "app_api" and (
-            args.get("method") != "GET"
-            or args.get("path") not in _SAFE_APP_API_READ_PATHS
-        ):
-            raise ValueError("app_api required reads are limited to declared GET endpoints")
+        if app_api:
+            if not is_safe_app_api_read(args):
+                raise ValueError("app_api required reads are limited to declared GET endpoints and queries")
+            if "query" in args:
+                args["query"] = MappingProxyType(args["query"])
         if action in {"view", "read"} and any(
             not isinstance(args.get(key), str) or not args[key].strip() for key in allowed
         ):
@@ -2213,8 +2272,15 @@ class RequiredReadOperation:
             raise ValueError("max_items must be a positive integer")
         object.__setattr__(self, "args", MappingProxyType(args))
 
+    def execution_args(self) -> dict:
+        """Return a detached JSON-ready copy, without exposing sealed state."""
+        args = dict(self.args)
+        if canonical_tool(self.tool) == "app_api" and "query" in args:
+            args["query"] = dict(args["query"])
+        return args
+
     def audit(self) -> dict:
-        return {"tool": self.tool, "args": dict(self.args), "max_items": self.max_items}
+        return {"tool": self.tool, "args": self.execution_args(), "max_items": self.max_items}
 
 
 _READ_LIST_TARGETS = {
@@ -3333,7 +3399,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
         re.I,
     ):
         query = re.split(
-            r"\s*,\s*(?:however|whatever|regardless)\b",
+            r",\s*(?:however|whatever|regardless)\b",
             skill_subject["query"],
             maxsplit=1,
             flags=re.I,
@@ -3817,9 +3883,12 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
         re.I,
     )
     if inbox_named_read:
-        query = re.sub(
-            r"\s+(?:note|email|message)\s*$", "", inbox_named_read["query"].strip(), flags=re.I,
-        ).strip()
+        raw_q = inbox_named_read["query"].strip()
+        q_parts = raw_q.rsplit(None, 1)
+        if len(q_parts) == 2 and q_parts[1].lower() in {"note", "email", "message"}:
+            query = q_parts[0].strip()
+        else:
+            query = raw_q
         args = {"query": query, "folder": "INBOX"}
         if inbox_named_read["account"]:
             args["account"] = inbox_named_read["account"].title()
@@ -3850,7 +3919,8 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
         return RequiredReadOperation("app_api", {
             "action": "call",
             "method": "GET",
-            "path": "/api/hwfit/models?fit_only=true&limit=10&sort=fit",
+            "path": "/api/hwfit/models",
+            "query": dict(_HWFIT_MODELS_READ_QUERY),
         })
     bare_personal_inventory = re.fullmatch(
         _REQUEST_PREFIX
@@ -4183,23 +4253,34 @@ def _clause_capabilities(text: str) -> set[str]:
     container_tool = creation_container_tool(text)
     if container_tool:
         return {'tasks' if container_tool == 'manage_tasks' else 'notes'}
-    if re.fullmatch(
-        r"\s*(?:please\s+)?solve\s+(?:the|this)\s+task\s+efficiently\s+"
-        r"before\s+(?:the\s+)?timeout(?:\s*\([^)]*\))?\s*",
-        text,
-        re.I,
-    ):
+    norm_text = " ".join(text.split())
+    low_norm = norm_text.lower()
+    if low_norm.endswith(")"):
+        lparen = low_norm.find("(")
+        if lparen != -1 and ")" not in low_norm[lparen + 1:-1]:
+            low_norm = low_norm[:lparen].rstrip(" ")
+    if low_norm in {
+        "solve the task efficiently before timeout",
+        "solve the task efficiently before the timeout",
+        "solve this task efficiently before timeout",
+        "solve this task efficiently before the timeout",
+        "please solve the task efficiently before timeout",
+        "please solve the task efficiently before the timeout",
+        "please solve this task efficiently before timeout",
+        "please solve this task efficiently before the timeout",
+    }:
         # Execution boilerplate describes the current turn; it is not a
         # request to operate on the user's background-task scheduler.
         return set()
-    if delegated := re.match(
-        r"^\s*(?:your|the)\s+task\s+is\s+to\s+(?P<request>[\s\S]+)$",
+    delegated_m = re.match(
+        r"^\s*(?:your|the)\s+task\s+is\s+to\s+",
         text,
         re.I,
-    ):
+    )
+    if delegated_m and text[delegated_m.end():]:
         # ``task`` labels the current instruction here; route the actual
         # request body instead of granting background-scheduler authority.
-        return _clause_capabilities(delegated["request"])
+        return _clause_capabilities(text[delegated_m.end():])
     if conditional := _CONDITIONAL_ACTION.fullmatch(text):
         # The premise supplies context; the post-condition clause owns the
         # requested side effect and therefore its product family.
@@ -4389,10 +4470,16 @@ def _clause_capabilities(text: str) -> set[str]:
     # returns its first match ("list notes and calendar").
     mentions = sorted((m.start(), m.end(), f) for f in words
                       for m in re.finditer(_FAMILY_WORDS[f], text, re.I))
+    _COMBINED_CONNECTORS = frozenset({
+        ",", ", and", "and", "&",
+        ", my", ", the", ", and my", ", and the",
+        "and my", "and the", "& my", "& the",
+    })
     combined = set()
     for left, right in zip(mentions, mentions[1:]):
-        if re.fullmatch(r"\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)(?:(?:my|the)\s+)?",
-                        text[left[1]:right[0]], re.I):
+        gap = " ".join(text[left[1]:right[0]].replace(",", " , ").split()).lower()
+        gap = gap.replace(" ,", ",")
+        if gap in _COMBINED_CONNECTORS:
             combined.update({left[2], right[2]})
     if combined:
         return combined
@@ -4522,13 +4609,14 @@ def _immediate_prior_user_subject_tokens(history: Iterable) -> frozenset[str]:
 
 def result_reference_followup(message: str) -> bool:
     """Recognize subject-less result references, not new subjects or actions."""
+    norm = " ".join(str(message or '').split())
     return bool(re.fullmatch(
-        r"\s*(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:please\s+)?(?:"
-        r"(?:links?|sources?|urls?)(?:\s+(?:for|to))?(?:\s+more\s+(?:info(?:rmation)?|details?))?"
-        r"|(?:more\s+)?(?:info(?:rmation)?|details?)(?:\s+(?:on|about)\s+(?:that|this|it))?"
-        r"|(?:give|show|send)\s+(?:me\s+)?(?:the\s+)?(?:links?|sources?|urls?)(?:\s+(?:for|to)\s+(?:that|this|it|those|these))?"
-        r"|(?:open|read|expand)\s+(?:that|this|it|the\s+(?:first|second|third|last)\s+(?:one|result|link|source))"
-        r")(?:\s+(?:please|pls))?[.!?]*\s*", str(message or ''), re.I,
+        r"(?:(?:can|could|would) (?:you|u) )?(?:please )?(?:"
+        r"(?:links?|sources?|urls?)(?: (?:for|to))?(?: more (?:info(?:rmation)?|details?))?"
+        r"|(?:more )?(?:info(?:rmation)?|details?)(?: (?:on|about) (?:that|this|it))?"
+        r"|(?:give|show|send) (?:me )?(?:the )?(?:links?|sources?|urls?)(?: (?:for|to) (?:that|this|it|those|these))?"
+        r"|(?:open|read|expand) (?:that|this|it|the (?:first|second|third|last) (?:one|result|link|source))"
+        r")(?: (?:please|pls))?[.!?]*", norm, re.I,
     ))
 
 
@@ -4731,13 +4819,31 @@ def corrected_browser_target(message: str, history: Iterable = ()) -> dict | Non
     from urllib.parse import urlsplit
 
     def target(text):
-        match = re.fullmatch(
-            r"(?:try\s+|use\s+)?((?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/[^\s<>]*)?)",
-            text.strip(), re.I,
-        )
-        if not match:
+        cleaned = text.strip()
+        lead = re.match(r"^(?:try|use)\s+", cleaned, re.I)
+        candidate = cleaned[lead.end():] if lead else cleaned
+        if not candidate or any(ch.isspace() or ch in "<>" for ch in candidate):
             return None
-        url = match[1]
+        rest = candidate
+        if rest.lower().startswith("https://"):
+            rest = rest[8:]
+        elif rest.lower().startswith("http://"):
+            rest = rest[7:]
+        host_port = rest.split("/", 1)[0]
+        if ":" in host_port:
+            host_part, port_part = host_port.rsplit(":", 1)
+            if not port_part.isdigit():
+                return None
+        else:
+            host_part = host_port
+        labels = host_part.split(".")
+        if len(labels) < 2:
+            return None
+        if not all(lbl and all(c.isalnum() or c == "-" for c in lbl) for lbl in labels[:-1]):
+            return None
+        if len(labels[-1]) < 2 or not labels[-1].isalpha():
+            return None
+        url = candidate
         url = url if '://' in url else 'https://' + url
         return url if urlsplit(url).hostname else None
 

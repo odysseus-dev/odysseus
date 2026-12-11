@@ -13,25 +13,32 @@ from src.tools._common import _parse_tool_args
 
 
 def _load_vault_config() -> Dict:
-    """Load Vaultwarden config from data/vault.json."""
+    """Load Vaultwarden config from data/vault.json (decrypting and migrating legacy plaintext)."""
     from pathlib import Path
+    from core.optional_json import read_optional_json, write_optional_json
+    from src.secret_storage import decrypt_strict, encrypt, is_fernet_shaped
+
     p = Path(VAULT_FILE)
-    if p.exists():
-        try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {}
+    data = read_optional_json(p, store="vault")
+    raw_session = data.get("session")
+    if raw_session:
+        if is_fernet_shaped(raw_session):
+            data["session"] = decrypt_strict(raw_session, context="vault session")
+        else:
+            migrated = dict(data)
+            migrated["session"] = encrypt(raw_session)
+            write_optional_json(p, migrated, store="vault", indent=2, mode=0o600)
+    return data
 
 
 async def _run_bw(args: list, session: Optional[str] = None, input_text: Optional[str] = None) -> tuple:
     """Run a bw CLI command with optional session + stdin. Returns (stdout, stderr, returncode)."""
     import asyncio
-    env = {}
-    import os as _os
-    env.update(_os.environ)
+    from core.platform_compat import operator_proxy_env, sanitized_subprocess_env
+    extra_env = operator_proxy_env()
     if session:
-        env["BW_SESSION"] = session
+        extra_env["BW_SESSION"] = session
+    env = sanitized_subprocess_env(extra_env)
 
     proc = await asyncio.create_subprocess_exec(
         "bw", *args,
@@ -171,23 +178,18 @@ async def do_vault_unlock(content: str, owner: Optional[str] = None) -> Dict:
     if not session:
         return {"error": "bw returned empty session", "exit_code": 1}
 
-    # Save session to vault.json
+    # Save session to vault.json (encrypted via secret_storage, atomic 0o600)
     from pathlib import Path
+    from core.optional_json import read_optional_json, write_optional_json
+    from src.secret_storage import encrypt, is_encrypted
     p = Path(VAULT_FILE)
-    cfg = {}
-    if p.exists():
-        try:
-            cfg = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    cfg["session"] = session
+    cfg = read_optional_json(p, store="vault")
+    encrypted = encrypt(session)
+    if not is_encrypted(encrypted):
+        return {"error": "Vault session encryption failed", "exit_code": 1}
+    cfg["session"] = encrypted
     from datetime import datetime as _dt
     cfg["unlocked_at"] = _dt.utcnow().isoformat()
-    p.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-    try:
-        import os as _os
-        _os.chmod(str(p), 0o600)
-    except Exception:
-        pass
+    write_optional_json(p, cfg, store="vault", indent=2, mode=0o600)
 
     return {"output": "Vault unlocked. Session saved.", "exit_code": 0}

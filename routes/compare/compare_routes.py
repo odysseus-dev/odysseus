@@ -84,7 +84,15 @@ def setup_compare_routes(session_manager: SessionManager):
         Returns the comparison ID and the two session IDs so the client
         can fire two independent SSE streams to /api/chat_stream.
         """
+        from src.auth_helpers import is_delegated_credential
+        from src.model_policy import require_model_allowed_for_owner
+        if is_delegated_credential(request):
+            raise HTTPException(403, "API tokens cannot start model comparisons")
         user = getattr(request.state, 'current_user', None)
+        auth_mgr = getattr(getattr(request, "app", None), "state", None)
+        auth_mgr = getattr(auth_mgr, "auth_manager", None) if auth_mgr is not None else None
+        for requested_model in (model_a, model_b):
+            require_model_allowed_for_owner(user, requested_model, auth_manager=auth_mgr)
         comp_id = str(uuid.uuid4())
         sid_a = str(uuid.uuid4())
         sid_b = str(uuid.uuid4())

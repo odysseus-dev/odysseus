@@ -37,14 +37,13 @@ LOCAL_CONTACTS_FILE = Path(_CONTACTS_FILE)
 
 
 def _load_settings():
-    if SETTINGS_FILE.exists():
-        return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    return {}
+    from core.optional_json import read_optional_json
+    return read_optional_json(SETTINGS_FILE, store="settings")
 
 
 def _save_settings(settings):
-    from core.atomic_io import atomic_write_json
-    atomic_write_json(str(SETTINGS_FILE), settings, indent=2)
+    from core.optional_json import write_optional_json
+    write_optional_json(SETTINGS_FILE, settings, store="settings", indent=2)
 
 
 def _get_carddav_config():
@@ -368,16 +367,26 @@ _ADDRESSBOOK_QUERY = (
 )
 
 
+def _carddav_block_private() -> bool:
+    return os.getenv("CARDDAV_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+
+
 def _fetch_via_report(cfg, auth):
     """Try a CardDAV REPORT addressbook-query — returns contacts WITH an
     `href` field, or None if the server doesn't support it / errors."""
     from defusedxml import ElementTree as ET
+    from src.url_safety import safe_httpx_request
     try:
-        r = httpx.request(
-            "REPORT", cfg["url"],
+        r = safe_httpx_request(
+            "REPORT",
+            cfg["url"],
+            block_private=_carddav_block_private(),
+            follow_redirects=False,
+            httpx_module=httpx,
             content=_ADDRESSBOOK_QUERY.encode("utf-8"),
             headers={"Content-Type": "application/xml; charset=utf-8", "Depth": "1"},
-            auth=auth, timeout=_CARDDAV_TIMEOUT,
+            auth=auth,
+            timeout=_CARDDAV_TIMEOUT,
         )
         if r.status_code not in (207, 200):
             return None
@@ -462,7 +471,16 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
         contacts = _fetch_via_report(cfg, auth)
         if contacts is None:
             # Fallback: plain GET, concatenated vCards, no hrefs.
-            r = httpx.get(cfg["url"], auth=auth, timeout=_CARDDAV_TIMEOUT)
+            from src.url_safety import safe_httpx_request
+            r = safe_httpx_request(
+                "GET",
+                cfg["url"],
+                block_private=_carddav_block_private(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                auth=auth,
+                timeout=_CARDDAV_TIMEOUT,
+            )
             if r.status_code != 200:
                 logger.warning(f"CardDAV returned {r.status_code}")
                 return _mark_contact_fetch_failure(owner_key)
@@ -537,9 +555,14 @@ def _create_contact(name: str, email: str = "", address: str = "", phones: Optio
         auth = None
         if cfg["username"]:
             auth = (cfg["username"], cfg["password"])
-        r = httpx.put(
+        from src.url_safety import safe_httpx_request
+        r = safe_httpx_request(
+            "PUT",
             url,
-            data=vcard.encode("utf-8"),
+            block_private=_carddav_block_private(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            content=vcard.encode("utf-8"),
             headers={"Content-Type": "text/vcard; charset=utf-8"},
             auth=auth,
             timeout=10,
@@ -596,7 +619,7 @@ def _import_vcards(text: str) -> Dict:
         base_url = _carddav_base_url(cfg)
     except ValueError as e:
         logger.warning("CardDAV import URL rejected: %s", e)
-        return {"imported": 0, "failed": 0, "total": 0, "error": str(e)}
+        return {"imported": 0, "failed": 0, "total": 0, "error": "Invalid CardDAV URL configuration"}
     auth = (cfg["username"], cfg["password"]) if cfg["username"] else None
     # Split into individual cards. re.split drops the BEGIN line, so we
     # re-add it. Normalize CRLF.
@@ -627,10 +650,17 @@ def _import_vcards(text: str) -> Dict:
         vcard = block.replace("\n", "\r\n") + "\r\n"
         url = base_url + "/" + quote(uid, safe="") + ".vcf"
         try:
-            r = httpx.put(
-                url, data=vcard.encode("utf-8"),
+            from src.url_safety import safe_httpx_request
+            r = safe_httpx_request(
+                "PUT",
+                url,
+                block_private=_carddav_block_private(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                content=vcard.encode("utf-8"),
                 headers={"Content-Type": "text/vcard; charset=utf-8"},
-                auth=auth, timeout=15,
+                auth=auth,
+                timeout=15,
             )
             if r.status_code in (200, 201, 204):
                 imported += 1
@@ -799,11 +829,16 @@ def _update_contact(uid: str, name: str, emails: List[str], phones: List[str], a
     # Use the real resource href (handles externally-created contacts whose
     # filename != UID); falls back to the <uid>.vcf guess.
     try:
+        from src.url_safety import safe_httpx_request
         url = _resolve_resource_url(uid)
         auth = (cfg["username"], cfg["password"]) if cfg["username"] else None
-        r = httpx.put(
+        r = safe_httpx_request(
+            "PUT",
             url,
-            data=vcard.encode("utf-8"),
+            block_private=_carddav_block_private(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            content=vcard.encode("utf-8"),
             headers={"Content-Type": "text/vcard; charset=utf-8"},
             auth=auth,
             timeout=10,
@@ -832,9 +867,18 @@ def _delete_contact(uid: str, owner: Optional[str] = None) -> bool:
         return True
 
     try:
+        from src.url_safety import safe_httpx_request
         url = _resolve_resource_url(uid)
         auth = (cfg["username"], cfg["password"]) if cfg["username"] else None
-        r = httpx.delete(url, auth=auth, timeout=10)
+        r = safe_httpx_request(
+            "DELETE",
+            url,
+            block_private=_carddav_block_private(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            auth=auth,
+            timeout=10,
+        )
         if r.status_code in (200, 204, 404):
             # Invalidate cache so the next fetch sees the server truth.
             _contact_cache["fetched_at"] = None

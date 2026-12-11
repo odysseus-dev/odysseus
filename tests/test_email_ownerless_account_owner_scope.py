@@ -1,13 +1,8 @@
 """Cross-tenant access control for legacy owner-less email accounts.
 
-`email_accounts` is the one owner-scoped table left out of the legacy-owner
-migration backfill (core/database.py), so rows with owner NULL/"" persist on a
-multi-user deploy — e.g. an account configured while auth was disabled, or an
-imported legacy row. The HTTP route guards (`_assert_owns_account` and the
-explicit-account_id path in `_get_email_config`) must scope such rows to a
-mailbox match, exactly like the `_owner_or_matching_legacy_account` fallback and
-the MCP `_account_visible_to_owner` gate. Otherwise any authenticated user can
-read/send/update-credentials/delete another tenant's imported mailbox.
+Ambiguous ownerless email credentials must remain unresolved.
+A newly registered username that happens to equal the stored
+mailbox address is not proof of ownership and must never claim the row.
 """
 
 from unittest import mock
@@ -70,18 +65,19 @@ def test_assert_owns_account_allows_owned_account():
         _assert_owns_account("acct-bob", "bob")  # no raise
 
 
-def test_assert_owns_account_allows_ownerless_account_on_mailbox_match():
-    """Legacy-claim path stays intact: the user whose mailbox matches an
-    owner-less account may still act on it (imap_user or from_address)."""
+def test_assert_owns_account_rejects_ownerless_account_even_on_mailbox_match():
     from routes.email_helpers import _assert_owns_account
     Factory = _make_db()
     _make_account(Factory, "acct-legacy", owner="", imap_user="alice@corp.com")
     with mock.patch("core.database.SessionLocal", Factory):
-        _assert_owns_account("acct-legacy", "alice@corp.com")  # no raise
+        with pytest.raises(HTTPException) as exc:
+            _assert_owns_account("acct-legacy", "alice@corp.com")
+    assert exc.value.status_code == 404
 
 
-def test_assert_owns_account_noop_for_single_user_mode():
-    """owner == "" (unconfigured / single-user) accepts any account, unchanged."""
+def test_assert_owns_account_noop_for_single_user_mode(monkeypatch):
+    """Explicit auth-disabled mode preserves local operator access."""
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     from routes.email_helpers import _assert_owns_account
     Factory = _make_db()
     _make_account(Factory, "acct-legacy", owner="", imap_user="whoever@corp.com")
@@ -102,16 +98,60 @@ def test_get_email_config_does_not_resolve_ownerless_account_for_other_tenant(mo
         monkeypatch.delenv(var, raising=False)
 
     with mock.patch("core.database.SessionLocal", Factory):
-        cfg = eh._get_email_config(account_id="acct-legacy", owner="attacker")
+        try:
+            cfg = eh._get_email_config(account_id="acct-legacy", owner="attacker")
+        except eh.EmailNotConfiguredError:
+            return
 
     assert cfg.get("account_id") != "acct-legacy"
 
 
-def test_get_email_config_resolves_ownerless_account_on_mailbox_match():
-    """The mailbox owner still resolves their claimable legacy account by id."""
+def test_get_email_config_rejects_ownerless_account_on_mailbox_match():
     import routes.email_helpers as eh
     Factory = _make_db()
     _make_account(Factory, "acct-legacy", owner="", imap_user="alice@corp.com")
     with mock.patch("core.database.SessionLocal", Factory):
-        cfg = eh._get_email_config(account_id="acct-legacy", owner="alice@corp.com")
-    assert cfg.get("account_id") == "acct-legacy"
+        with pytest.raises(eh.EmailNotConfiguredError):
+            eh._get_email_config(account_id="acct-legacy", owner="alice@corp.com")
+
+
+def test_ambiguous_ownerless_email_accounts_remain_unresolved(tmp_path):
+    import json
+    from core import database as cdb
+    from core.database import EmailAccount
+
+    Factory = _make_db()
+    engine = Factory.kw["bind"]
+    db = Factory()
+    db.add_all([
+        EmailAccount(id="admin-owned", owner="admin", name="Owned", enabled=True, is_default=True),
+        EmailAccount(id="legacy-default", owner=None, name="Legacy", enabled=True, is_default=True),
+        EmailAccount(id="legacy-extra", owner="", name="Legacy 2", enabled=True, is_default=False),
+        EmailAccount(id="bob-owned", owner="bob", name="Bob", enabled=True, is_default=True),
+    ])
+    db.commit()
+    db.close()
+    auth_file = tmp_path / "auth.json"
+    auth_file.write_text(
+        json.dumps({
+            "users": {
+                "admin": {"is_admin": True},
+                "alice@corp.com": {"is_admin": False},
+            }
+        }),
+        encoding="utf-8",
+    )
+
+    assert cdb._migrate_assign_ownerless_email_accounts(engine, auth_file=auth_file) == 0
+    assert cdb._migrate_assign_ownerless_email_accounts(engine, auth_file=auth_file) == 0
+
+    db = Factory()
+    try:
+        rows = {row.id: row for row in db.query(EmailAccount).all()}
+        assert rows["legacy-default"].owner is None
+        assert rows["legacy-extra"].owner == ""
+        assert rows["legacy-default"].is_default is True
+        assert rows["admin-owned"].is_default is True
+        assert rows["bob-owned"].owner == "bob"
+    finally:
+        db.close()

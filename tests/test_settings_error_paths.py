@@ -1,9 +1,4 @@
-"""Error-path tests for src/settings.py load_settings().
-
-Covers the fallback-to-defaults behaviour when the settings file is
-missing, corrupt, or unreadable — including the PermissionError case
-that was previously uncaught and would crash the app.
-"""
+"""Settings defaults for absent stores and fail-closed reads for damaged stores."""
 
 import json
 import os
@@ -11,6 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 _TMP = Path(tempfile.mkdtemp(prefix="odysseus-settings-test-"))
 os.environ.setdefault("DATA_DIR", str(_TMP))
@@ -45,39 +42,37 @@ def test_missing_file_returns_defaults(tmp_path):
     assert result == {**s.DEFAULT_SETTINGS, **result}  # superset of defaults
 
 
-def test_corrupted_json_returns_defaults(tmp_path):
-    """Invalid JSON → defaults, no crash."""
-    result = _fresh_load(tmp_path / "settings.json", content="{not valid json")
-    import src.settings as s
-    assert result == {**s.DEFAULT_SETTINGS, **result}
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [("{not valid json", "JSONDecodeError"), ("[1, 2, 3]", "ValueError")],
+    ids=["corrupt-json", "wrong-root-type"],
+)
+def test_invalid_store_is_refused_and_preserved(tmp_path, content, error):
+    from core.optional_json import OptionalJSONError
 
-
-def test_wrong_type_returns_defaults(tmp_path):
-    """JSON array instead of object → defaults, no crash."""
-    result = _fresh_load(tmp_path / "settings.json", content="[1, 2, 3]")
-    import src.settings as s
-    assert result == {**s.DEFAULT_SETTINGS, **result}
-
-
-def test_permission_error_returns_defaults(tmp_path):
-    """PermissionError on unreadable file → defaults, no crash.
-
-    Pre-fix: PermissionError was not in the except tuple, so it would
-    propagate and crash any code path that calls load_settings() at
-    startup or request time.
-    """
-    import src.settings as s
     settings_path = tmp_path / "settings.json"
-    settings_path.write_text('{"theme": "dark"}', encoding="utf-8")
+    with pytest.raises(OptionalJSONError, match=error):
+        _fresh_load(settings_path, content=content)
+    assert settings_path.read_text(encoding="utf-8") == content
 
-    s._settings_cache = None
-    with patch.object(s, "SETTINGS_FILE", str(settings_path)):
-        # Simulate unreadable file by patching open() to raise PermissionError.
-        with patch("builtins.open", side_effect=PermissionError("Permission denied")):
-            result = s.load_settings()
 
-    assert isinstance(result, dict), "Should return defaults dict, not raise"
-    assert result == {**s.DEFAULT_SETTINGS, **result}
+def test_permission_error_refuses_unreadable_store(tmp_path):
+    from core.optional_json import OptionalJSONError
+
+    settings_path = tmp_path / "settings.json"
+    content = '{"theme": "dark"}'
+    settings_path.write_text(content, encoding="utf-8")
+    open_file = os.open
+
+    def deny_settings_read(path, *args, **kwargs):
+        if path == settings_path:
+            raise PermissionError("Permission denied")
+        return open_file(path, *args, **kwargs)
+
+    with patch("core.optional_json.os.open", side_effect=deny_settings_read):
+        with pytest.raises(OptionalJSONError, match="PermissionError"):
+            _fresh_load(settings_path)
+    assert settings_path.read_text(encoding="utf-8") == content
 
 
 def test_valid_settings_merged_with_defaults(tmp_path):

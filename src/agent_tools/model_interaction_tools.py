@@ -51,6 +51,11 @@ async def chat_with_model(content: str, session_id: Optional[str] = None, owner:
     except ValueError as e:
         return {"error": str(e)}
 
+    from src.model_policy import allowed_models_for_owner, is_model_allowed
+    allowed = allowed_models_for_owner(owner)
+    if allowed is not None and not is_model_allowed(model, allowed):
+        return {"error": f"Your account is not allowed to use model '{model}'.", "exit_code": 1}
+
     try:
         response = await llm_call_async(
             url, model,
@@ -98,6 +103,11 @@ async def ask_teacher(content: str, session_id: Optional[str] = None, owner: Opt
     except ValueError as e:
         return {"error": str(e)}
 
+    from src.model_policy import allowed_models_for_owner, is_model_allowed
+    allowed = allowed_models_for_owner(owner)
+    if allowed is not None and not is_model_allowed(model, allowed):
+        return {"error": f"Your account is not allowed to use model '{model}'.", "exit_code": 1}
+
     try:
         response = await llm_call_async(
             url, model,
@@ -142,6 +152,12 @@ async def list_models(content: str, session_id: Optional[str] = None, owner: Opt
         "recommended", "recommendation", "recommendations",
         "compatible", "hardware", "hardware fit", "best fit",
     }:
+        from src.tool_security import owner_is_admin_or_single_user
+        if not owner_is_admin_or_single_user(owner):
+            return {
+                "error": "Hardware fit recommendations require admin privileges.",
+                "exit_code": 1,
+            }
         from src.tools.system import do_app_api
         fit_result = await do_app_api(json.dumps({
             "action": "call",
@@ -233,6 +249,11 @@ async def list_models(content: str, session_id: Optional[str] = None, owner: Opt
 
             if keyword:
                 model_ids = [m for m in model_ids if keyword in m.lower() or keyword in (ep.name or "").lower()]
+
+            from src.model_policy import allowed_models_for_owner, is_model_allowed
+            allowed = allowed_models_for_owner(owner)
+            if allowed is not None:
+                model_ids = [m for m in model_ids if is_model_allowed(m, allowed)]
 
             if model_ids:
                 result_lines.append(f"\n**{ep.name or base}** ({provider}):")

@@ -38,14 +38,213 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel
 
-logging.basicConfig(level=logging.INFO)
+import re as _re
+
+
+class _StandaloneSanitizingFormatter(logging.Formatter):
+    """Fallback log sanitizer when diffusion_server.py runs standalone without core.log_safety."""
+
+    _CSI = _re.compile(r"\x1b\[[0-9;?]{0,32}[ -/]{0,4}[@-~]")
+    _OSC = _re.compile(r"\x1b\][^\x07\x1b]{0,256}(?:\x07|\x1b\\)")
+    _USERINFO = _re.compile(r"\b([a-z][a-z0-9+.-]{1,15}://)([^\s/@'\"`]{1,256})@", _re.IGNORECASE)
+    _QUERY = _re.compile(
+        r"([?&](?:api[_-]?key|apikey|token|access[_-]?token|refresh[_-]?token|secret|password|passwd|auth|key)=)([^\s&'\"`#]{1,512})",
+        _re.IGNORECASE,
+    )
+    _BEARER = _re.compile(r"\b(Bearer[ \t]+)([A-Za-z0-9._~+/=-]{8,512})", _re.IGNORECASE)
+    _TOK = _re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,256}|ghp_[A-Za-z0-9]{20,256}|AIza[0-9A-Za-z_-]{20,256}|hf_[A-Za-z0-9]{20,256})")
+    _SINGLE = str.maketrans({**{i: "" for i in range(0x00, 0x20)}, **{i: "" for i in range(0x7F, 0xA0)}, ord("\r"): "\\r", ord("\n"): "\\n", ord("\t"): " "})
+    _MULTI = str.maketrans({**{i: "" for i in range(0x00, 0x20)}, **{i: "" for i in range(0x7F, 0xA0)}, ord("\r"): "", ord("\n"): "\n", ord("\t"): "  "})
+
+    @classmethod
+    def _clean(cls, val, multiline: bool = False) -> str:
+        s = str(val) if val is not None else ""
+        if not s:
+            return ""
+        s = cls._OSC.sub("", cls._CSI.sub("", s)).replace("\x1b", "")
+        s = cls._TOK.sub("***", cls._BEARER.sub(r"\1***", cls._QUERY.sub(r"\1***", cls._USERINFO.sub(r"\1***@", s))))
+        return s.translate(cls._MULTI if multiline else cls._SINGLE)
+
+    def format(self, record: logging.LogRecord) -> str:
+        saved_msg, saved_args, saved_exc = record.msg, record.args, record.exc_text
+        try:
+            record.msg = self._clean(record.getMessage(), multiline=False)
+            record.args = None
+            if record.exc_info and not record.exc_text:
+                record.exc_text = self.formatException(record.exc_info)
+            if record.exc_text:
+                record.exc_text = "\n".join(
+                    f"  | {ln}" if ln else "  |"
+                    for ln in self._clean(record.exc_text, multiline=True).splitlines()
+                )
+            formatted = super().format(record)
+            if record.stack_info:
+                formatted = self._clean(formatted, multiline=True)
+            return formatted
+        finally:
+            record.msg, record.args, record.exc_text = saved_msg, saved_args, saved_exc
+
+
+def _build_sanitizing_formatter(fmt: str = "%(asctime)s - %(name)s - %(levelname)s - %(message)s") -> logging.Formatter:
+    """Use shared core.log_safety.SanitizingFormatter, with a standalone linear fallback."""
+    try:
+        from core.log_safety import SanitizingFormatter
+        return SanitizingFormatter(fmt)
+    except Exception:
+        candidate = Path(__file__).resolve().parents[1]
+        if (candidate / "core" / "log_safety.py").is_file():
+            repo_root = str(candidate)
+            if repo_root not in sys.path:
+                sys.path.insert(0, repo_root)
+            try:
+                from core.log_safety import SanitizingFormatter
+                return SanitizingFormatter(fmt)
+            except Exception:
+                pass
+    return _StandaloneSanitizingFormatter(fmt)
+
+
+def _configure_logging() -> None:
+    root = logging.getLogger()
+    fmt = _build_sanitizing_formatter()
+    if not root.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(fmt)
+        logging.basicConfig(level=logging.INFO, handlers=[handler])
+    else:
+        for h in root.handlers:
+            if type(h) is logging.StreamHandler and type(h.formatter) in (type(None), logging.Formatter):
+                h.setFormatter(fmt)
+
+
+_configure_logging()
 logger = logging.getLogger("diffusion_server")
 
 _pipe = None
 _model_id = ""
+_active_model_ref = None
+_active_allow_remote_code = False
+_active_policy = None
 DTYPE_MAP = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
 _args = None
 _PROGRESS = {}
+
+
+def _import_model_trust():
+    try:
+        import src.model_trust as mt
+        return mt
+    except Exception:
+        candidate = Path(__file__).resolve().parents[1]
+        if (candidate / "src" / "model_trust.py").is_file():
+            repo_root = str(candidate)
+            if repo_root not in sys.path:
+                sys.path.insert(0, repo_root)
+            try:
+                import src.model_trust as mt
+                return mt
+            except Exception:
+                return None
+        return None
+
+
+class _StandaloneTrustError(ValueError):
+    pass
+
+
+def _fallback_normalize_model_ref(raw: str, *, revision: str | None = None, allowed_local_roots=()):
+    import re
+    from types import SimpleNamespace
+    if not isinstance(raw, str) or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        raise _StandaloneTrustError("model must not contain control or NUL characters")
+    trimmed = raw.strip()
+    if not trimmed or trimmed.startswith("-"):
+        raise _StandaloneTrustError(f"Invalid model identifier: {raw!r}")
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", trimmed) or trimmed.lower().startswith(
+        ("huggingface.co/", "www.huggingface.co/", "hf.co/", "github.com/")
+    ):
+        raise _StandaloneTrustError(f"Model identifier must not be a URL: {trimmed!r}")
+    if trimmed.startswith("~") or trimmed.startswith("."):
+        raise _StandaloneTrustError(f"Relative or '~' model paths are not permitted: {trimmed!r}")
+    is_abs = trimmed.startswith("/") or bool(re.match(r"^[A-Za-z]:[\\/]", trimmed))
+    if is_abs:
+        if ".." in Path(trimmed).parts:
+            raise _StandaloneTrustError(f"Model path must not contain '..': {trimmed!r}")
+        resolved = Path(trimmed).resolve()
+        roots = [Path(r).resolve() for r in allowed_local_roots if str(r).strip()]
+        if roots and not any(
+            resolved == root or root in resolved.parents for root in roots
+        ):
+            raise _StandaloneTrustError(f"Local model path outside allowed roots: {resolved}")
+        return SimpleNamespace(raw=raw, canonical=str(resolved), kind="local", revision=revision or None, local_path=resolved)
+    if any(ch.isspace() for ch in trimmed) or any(ch in trimmed for ch in ("\\", "@", "?", "#", ":", ";", "|", "&", "$", "`")):
+        raise _StandaloneTrustError(f"Invalid model repo identifier: {trimmed!r}")
+    parts = trimmed.split("/")
+    if len(parts) != 2 or any(p in {".", ".."} or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$", p) for p in parts):
+        raise _StandaloneTrustError(f"Model identifier must be 'owner/repo' or absolute path: {trimmed!r}")
+    norm_rev = None
+    if revision and str(revision).strip():
+        rev = str(revision).strip()
+        if rev.startswith("-") or any(c in rev for c in ("/", "\\", "..", "@", ":")) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", rev):
+            raise _StandaloneTrustError(f"Invalid revision: {revision!r}")
+        norm_rev = rev.lower() if re.match(r"^[0-9a-fA-F]{40}$", rev) else rev
+    return SimpleNamespace(raw=raw, canonical=f"{parts[0]}/{parts[1]}", kind="hf_repo", revision=norm_rev, local_path=None)
+
+
+def _load_trust_policy_from_args():
+    mt = _import_model_trust()
+    if mt is not None:
+        return mt, mt.load_model_trust_policy(
+            policy_path=getattr(_args, "trust_policy", "") or None,
+            cli_allowlist=getattr(_args, "allowlist_model", None) or [],
+            cli_allowed_roots=getattr(_args, "allowed_model_root", None) or [],
+            cli_enforce_allowlist=bool(getattr(_args, "enforce_allowlist", False)),
+            cli_trust_remote_code=bool(getattr(_args, "trust_remote_code", False)),
+            cli_allow_pickle_weights=bool(getattr(_args, "allow_pickle_weights", False)),
+            cli_offline=bool(getattr(_args, "offline", False)),
+        )
+    # Fail-closed standalone fallback when SCP'd without src/model_trust.py
+    from types import SimpleNamespace
+    has_policy_cfg = bool(
+        (getattr(_args, "trust_policy", "") or "").strip()
+        or (os.environ.get("ODYSSEUS_MODEL_TRUST_POLICY") or "").strip()
+        or (getattr(_args, "allowlist_model", None) or [])
+        or (os.environ.get("ODYSSEUS_MODEL_ALLOWLIST") or "").strip()
+        or (os.environ.get("ODYSSEUS_MODEL_TRUST_ENFORCE_ALLOWLIST") or "").strip().lower() in {"1", "true", "yes", "on"}
+    )
+    roots = tuple(Path(r).resolve() for r in (getattr(_args, "allowed_model_root", None) or []) if str(r).strip())
+    offline = bool(getattr(_args, "offline", False)) or os.environ.get("ODYSSEUS_OFFLINE_MODELS", "").strip().lower() in {"1", "true", "yes", "on"} or os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in {"1", "true", "yes", "on"}
+    allow_pickle = bool(getattr(_args, "allow_pickle_weights", False)) or os.environ.get("ODYSSEUS_ALLOW_PICKLE_WEIGHTS", "").strip().lower() in {"1", "true", "yes", "on"}
+    policy = SimpleNamespace(
+        enforce_allowlist=bool(getattr(_args, "enforce_allowlist", False)) or has_policy_cfg,
+        allowed_local_roots=roots,
+        entries=(),
+        offline=offline,
+        allow_pickle_weights=allow_pickle,
+    )
+    return None, policy
+
+
+def _authorize_diffusion_model(raw_model: str, *, revision: str | None = None, require_remote_code: bool = False):
+    mt, policy = _load_trust_policy_from_args()
+    if mt is not None:
+        ref, entry = mt.authorize_model_load(
+            raw_model,
+            policy=policy,
+            revision=revision,
+            require_remote_code=require_remote_code,
+            allow_local=True,
+        )
+        allow_remote_code = bool(entry is not None and entry.allow_remote_code)
+        return ref, entry, policy, allow_remote_code
+    if require_remote_code or policy.enforce_allowlist:
+        raise _StandaloneTrustError("Remote code or allowlist policy requires src.model_trust")
+    ref = _fallback_normalize_model_ref(
+        raw_model,
+        revision=revision,
+        allowed_local_roots=policy.allowed_local_roots,
+    )
+    return ref, None, policy, False
 
 
 @asynccontextmanager
@@ -297,7 +496,16 @@ def _can_cpu_offload(device: str) -> bool:
     return device == "cuda"
 
 
-def _load_omnigen2_pipeline(model_path: str, torch_dtype, target_device: str, use_offload: bool) -> bool:
+def _load_omnigen2_pipeline(
+    model_path: str,
+    torch_dtype,
+    target_device: str,
+    use_offload: bool,
+    *,
+    allow_remote_code: bool = False,
+    revision: str | None = None,
+    local_files_only: bool = False,
+) -> bool:
     """Load OmniGen2 from the official repo package.
 
     OmniGen2 publishes a Diffusers-style model_index.json, but current
@@ -314,17 +522,23 @@ def _load_omnigen2_pipeline(model_path: str, torch_dtype, target_device: str, us
         return False
 
     try:
-        logger.info("Loading OmniGen2 pipeline via official omnigen2 package")
-        pipe = OmniGen2Pipeline.from_pretrained(
-            model_path,
-            torch_dtype=torch_dtype,
-            trust_remote_code=True,
-        )
-        pipe.transformer = OmniGen2Transformer2DModel.from_pretrained(
-            model_path,
-            subfolder="transformer",
-            torch_dtype=torch_dtype,
-        )
+        logger.info("Loading OmniGen2 pipeline via official omnigen2 package (trust_remote_code=%s)", allow_remote_code)
+        pipe_kwargs = {
+            "torch_dtype": torch_dtype,
+            "trust_remote_code": bool(allow_remote_code),
+            "local_files_only": bool(local_files_only),
+        }
+        transformer_kwargs = {
+            "subfolder": "transformer",
+            "torch_dtype": torch_dtype,
+            "trust_remote_code": bool(allow_remote_code),
+            "local_files_only": bool(local_files_only),
+        }
+        if revision:
+            pipe_kwargs["revision"] = revision
+            transformer_kwargs["revision"] = revision
+        pipe = OmniGen2Pipeline.from_pretrained(model_path, **pipe_kwargs)
+        pipe.transformer = OmniGen2Transformer2DModel.from_pretrained(model_path, **transformer_kwargs)
         if use_offload and _can_cpu_offload(target_device):
             pipe.enable_model_cpu_offload()
             logger.info("Loaded OmniGen2 with CPU offload")
@@ -340,11 +554,23 @@ def _load_omnigen2_pipeline(model_path: str, torch_dtype, target_device: str, us
 
 
 def load_model():
-    global _pipe, _model_id
+    global _pipe, _model_id, _active_model_ref, _active_allow_remote_code, _active_policy
     import diffusers
 
-    model_path = _args.model
-    _model_id = Path(model_path).name
+    raw_model = _args.model
+    raw_revision = getattr(_args, "revision", "") or None
+    require_remote_code = bool(getattr(_args, "trust_remote_code", False))
+    ref, entry, policy, allow_remote_code = _authorize_diffusion_model(
+        raw_model,
+        revision=raw_revision,
+        require_remote_code=require_remote_code,
+    )
+    _active_model_ref = ref
+    _active_allow_remote_code = allow_remote_code
+    _active_policy = policy
+
+    model_path = ref.canonical
+    _model_id = Path(model_path).name if ref.kind == "local" else ref.canonical
     dtype_map = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
     torch_dtype = dtype_map.get(_args.dtype, torch.bfloat16)
     use_offload = _args.cpu_offload
@@ -353,10 +579,13 @@ def load_model():
         logger.warning("CPU offload requested but %s is the active device; using direct device placement instead", target_device)
         use_offload = False
 
-    logger.info(f"Loading model from {model_path} (dtype={_args.dtype}, offload={use_offload}, device={target_device})...")
+    logger.info(
+        "Loading model from %s (kind=%s, revision=%s, dtype=%s, offload=%s, device=%s, trust_remote_code=%s, offline=%s)...",
+        model_path, ref.kind, ref.revision or "(default)", _args.dtype, use_offload, target_device, allow_remote_code, policy.offline,
+    )
 
-    # Ensure HF token is available for gated repos
-    _hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    # Ensure HF token is available for gated repos (skip login in offline mode)
+    _hf_token = None if policy.offline else (os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN"))
     if _hf_token:
         logger.info("HF token found in environment")
         # Login so all huggingface_hub calls use the token
@@ -366,24 +595,31 @@ def load_model():
             logger.info("Logged in to HuggingFace Hub")
         except Exception as e:
             logger.warning(f"HF login failed: {e}")
-    else:
+    elif not policy.offline:
         logger.warning("No HF_TOKEN set — gated models will fail")
 
-    # Detect pipeline class from model_index.json
-    model_index = Path(model_path) / "model_index.json"
+    # Detect stock pipeline class from model_index.json ONLY for local paths.
+    # Model metadata MUST NEVER enable trust_remote_code or custom_pipeline.
     pipeline_cls = None
     cls_name_from_index = ""
-    if model_index.exists():
-        try:
-            idx = json.loads(model_index.read_text(encoding="utf-8"))
-            cls_name_from_index = idx.get("_class_name", "")
-            if hasattr(diffusers, cls_name_from_index):
-                pipeline_cls = getattr(diffusers, cls_name_from_index)
-                logger.info(f"Detected pipeline class: {cls_name_from_index}")
-            else:
-                logger.warning(f"model_index.json says {cls_name_from_index} but not in diffusers")
-        except Exception as e:
-            logger.warning(f"Could not parse model_index.json: {e}")
+    if ref.kind == "local" and ref.local_path is not None:
+        model_index = ref.local_path / "model_index.json"
+        if model_index.exists():
+            try:
+                idx = json.loads(model_index.read_text(encoding="utf-8"))
+                cls_name_from_index = str(idx.get("_class_name", "") or "")
+                if cls_name_from_index and hasattr(diffusers, cls_name_from_index):
+                    pipeline_cls = getattr(diffusers, cls_name_from_index)
+                    logger.info(f"Detected pipeline class: {cls_name_from_index}")
+                elif cls_name_from_index:
+                    logger.warning(
+                        "model_index.json declares %s which is not a stock diffusers class; "
+                        "dynamic remote/custom pipeline code remains %s by operator trust policy",
+                        cls_name_from_index,
+                        "allowed" if allow_remote_code else "blocked",
+                    )
+            except Exception as e:
+                logger.warning(f"Could not parse model_index.json: {e}")
 
     # Build candidate list: detected class first, then DiffusionPipeline (auto-detect from model_index.json)
     # Only try Flux-specific pipelines if model name suggests Flux
@@ -408,31 +644,49 @@ def load_model():
         except Exception as e:
             logger.debug(f"GPU cache clear failed: {e}")
 
+    def _base_load_kwargs() -> dict:
+        kw = {
+            "torch_dtype": torch_dtype,
+            "trust_remote_code": bool(allow_remote_code),
+            "local_files_only": bool(policy.offline),
+        }
+        if ref.kind == "hf_repo" and ref.revision:
+            kw["revision"] = ref.revision
+        return kw
+
     loaded = False
     if cls_name_from_index == "OmniGen2Pipeline" or "omnigen2" in str(model_path).lower():
-        loaded = _load_omnigen2_pipeline(model_path, torch_dtype, target_device, use_offload)
+        loaded = _load_omnigen2_pipeline(
+            model_path,
+            torch_dtype,
+            target_device,
+            use_offload,
+            allow_remote_code=allow_remote_code,
+            revision=ref.revision if ref.kind == "hf_repo" else None,
+            local_files_only=policy.offline,
+        )
 
     def _load_pipe(cls, name):
         """Try loading pipeline, handling meta tensor issues."""
         global _pipe
 
-        # First try normal load
+        # First try normal load; trust_remote_code comes strictly from operator policy.
         try:
-            kwargs = {"torch_dtype": torch_dtype}
-            if name == "DiffusionPipeline" and cls_name_from_index and not hasattr(diffusers, cls_name_from_index):
-                kwargs["trust_remote_code"] = True
+            kwargs = _base_load_kwargs()
             _pipe = cls.from_pretrained(model_path, **kwargs)
         except Exception as e:
             logger.warning(f"{name} from_pretrained failed: {e}")
-            if name == "DiffusionPipeline" and cls_name_from_index and not hasattr(diffusers, cls_name_from_index):
+            if (
+                allow_remote_code
+                and name == "DiffusionPipeline"
+                and cls_name_from_index
+                and not hasattr(diffusers, cls_name_from_index)
+            ):
                 try:
-                    logger.info(f"Retrying {name} with custom_pipeline={model_path}")
-                    _pipe = cls.from_pretrained(
-                        model_path,
-                        torch_dtype=torch_dtype,
-                        custom_pipeline=model_path,
-                        trust_remote_code=True,
-                    )
+                    logger.info(f"Retrying {name} with operator-approved custom_pipeline={model_path}")
+                    retry_kwargs = _base_load_kwargs()
+                    retry_kwargs["custom_pipeline"] = model_path
+                    _pipe = cls.from_pretrained(model_path, **retry_kwargs)
                 except Exception as e2:
                     logger.warning(f"{name} custom_pipeline retry failed: {e2}")
                     _pipe = None
@@ -474,9 +728,7 @@ def load_model():
         # OOM — reload and try with CPU offload
         try:
             logger.info(f"Reloading {name} with CPU offload...")
-            kwargs = {"torch_dtype": torch_dtype}
-            if name == "DiffusionPipeline" and cls_name_from_index and not hasattr(diffusers, cls_name_from_index):
-                kwargs["trust_remote_code"] = True
+            kwargs = _base_load_kwargs()
             _pipe = cls.from_pretrained(model_path, **kwargs)
             _fix_meta_tensors(_pipe, torch_dtype)
             _pipe.enable_model_cpu_offload()
@@ -490,9 +742,7 @@ def load_model():
         # Last resort — sequential offload
         try:
             logger.info(f"Reloading {name} with sequential CPU offload...")
-            kwargs = {"torch_dtype": torch_dtype}
-            if name == "DiffusionPipeline" and cls_name_from_index and not hasattr(diffusers, cls_name_from_index):
-                kwargs["trust_remote_code"] = True
+            kwargs = _base_load_kwargs()
             _pipe = cls.from_pretrained(model_path, **kwargs)
             _fix_meta_tensors(_pipe, torch_dtype)
             _pipe.enable_sequential_cpu_offload()
@@ -511,7 +761,7 @@ def load_model():
                 loaded = True
                 break
 
-    # Last resort: override unknown pipeline class
+    # Last resort: override unknown pipeline class with stock diffusers pipelines (never remote code)
     if not loaded and cls_name_from_index and not hasattr(diffusers, cls_name_from_index):
         for fallback in ("Flux2Pipeline", "FluxPipeline", "StableDiffusionPipeline"):
             fb_cls = getattr(diffusers, fallback, None)
@@ -521,32 +771,40 @@ def load_model():
                     loaded = True
                     break
 
-    # Last resort: try from_single_file for raw safetensors / ckpt models
+    # Last resort: try from_single_file for raw safetensors models (pickle .ckpt/.bin blocked by default)
     if not loaded:
-        # Find the single-file weight (safetensors preferred, then ckpt/bin)
         single_file = None
-        from huggingface_hub import hf_hub_download, list_repo_files
-        # Check if it's a HF repo with a single safetensors file
-        try:
-            files = list_repo_files(model_path)
-            sf_files = [f for f in files if f.endswith('.safetensors') and '/' not in f]
-            ckpt_files = [f for f in files if f.endswith(('.ckpt', '.bin')) and '/' not in f]
-            target = sf_files[0] if sf_files else (ckpt_files[0] if ckpt_files else None)
-            if target:
-                logger.info(f"Downloading single file: {target}")
-                single_file = hf_hub_download(model_path, target)
-        except Exception as e:
-            logger.warning(f"Could not list repo files for single-file fallback: {e}")
-        # Also check local path
-        if not single_file:
-            local_path = Path(model_path)
+        allowed_exts = ('.safetensors', '.ckpt', '.bin') if policy.allow_pickle_weights else ('.safetensors',)
+        if ref.kind == "hf_repo" and not policy.offline:
+            from huggingface_hub import hf_hub_download, list_repo_files
+            try:
+                list_kwargs = {"revision": ref.revision} if ref.revision else {}
+                files = list_repo_files(model_path, **list_kwargs)
+                sf_files = [f for f in files if f.endswith('.safetensors') and '/' not in f]
+                ckpt_files = [f for f in files if f.endswith(('.ckpt', '.bin')) and '/' not in f] if policy.allow_pickle_weights else []
+                target = sf_files[0] if sf_files else (ckpt_files[0] if ckpt_files else None)
+                if target:
+                    logger.info(f"Downloading single file: {target}")
+                    dl_kwargs = {"local_files_only": bool(policy.offline)}
+                    if ref.revision:
+                        dl_kwargs["revision"] = ref.revision
+                    single_file = hf_hub_download(model_path, target, **dl_kwargs)
+            except Exception as e:
+                logger.warning(f"Could not list repo files for single-file fallback: {e}")
+        elif ref.kind == "local" and ref.local_path is not None:
+            local_path = ref.local_path
             if local_path.is_dir():
-                for ext in ('.safetensors', '.ckpt', '.bin'):
-                    matches = list(local_path.glob(f'*{ext}'))
+                for ext in allowed_exts:
+                    matches = sorted(local_path.glob(f'*{ext}'))
                     if matches:
                         single_file = str(matches[0])
                         break
             elif local_path.is_file():
+                if local_path.suffix.lower() not in allowed_exts:
+                    raise RuntimeError(
+                        f"Single-file checkpoint format {local_path.suffix!r} is blocked by trust policy "
+                        "(only .safetensors is allowed unless --allow-pickle-weights is explicitly enabled)."
+                    )
                 single_file = str(local_path)
 
         if single_file:
@@ -573,35 +831,27 @@ def load_model():
                     _deduped.append(item)
             _pipeline_configs = _deduped
             # Pre-download config files (json/txt only) so from_single_file doesn't choke
-            def _ensure_config_local(repo_id):
-                """Download only config files from a repo, return local path or None."""
+            def _ensure_config_local(cfg_spec):
+                """Authorize and resolve config files from a repo or local path."""
+                cfg_ref, _, _, _ = _authorize_diffusion_model(cfg_spec, require_remote_code=False)
+                if cfg_ref.kind == "local":
+                    return cfg_ref.canonical
                 try:
                     from huggingface_hub import snapshot_download
-                    local = snapshot_download(
-                        repo_id,
-                        allow_patterns=["*.json", "*.txt", "**/*.json", "**/*.txt"],
-                        ignore_patterns=["*.safetensors", "*.bin", "*.ckpt", "*.pt", "*.msgpack", "*.h5", "*.onnx", "*.png", "*.jpg", "*.md"],
-                        token=_hf_token,
-                        local_files_only=False,
-                    )
-                    logger.info(f"Config files cached for {repo_id} at {local}")
+                    sd_kwargs = {
+                        "allow_patterns": ["*.json", "*.txt", "**/*.json", "**/*.txt"],
+                        "ignore_patterns": ["*.safetensors", "*.bin", "*.ckpt", "*.pt", "*.msgpack", "*.h5", "*.onnx", "*.png", "*.jpg", "*.md", "*.py"],
+                        "token": _hf_token,
+                        "local_files_only": bool(policy.offline),
+                    }
+                    if cfg_ref.revision:
+                        sd_kwargs["revision"] = cfg_ref.revision
+                    local = snapshot_download(cfg_ref.canonical, **sd_kwargs)
+                    logger.info(f"Config files cached for {cfg_ref.canonical} at {local}")
                     return local
                 except Exception as e1:
-                    logger.warning(f"Could not download configs from {repo_id}: {e1}")
-                    # Try without allow_patterns (some hf_hub versions have bugs with filters on gated repos)
-                    try:
-                        from huggingface_hub import snapshot_download as _sd2
-                        local = _sd2(
-                            repo_id,
-                            ignore_patterns=["*.safetensors", "*.bin", "*.ckpt", "*.pt", "*.msgpack", "*.h5", "*.onnx"],
-                            token=_hf_token,
-                            local_files_only=False,
-                        )
-                        logger.info(f"Config files cached (no filter) for {repo_id} at {local}")
-                        return local
-                    except Exception as e2:
-                        logger.warning(f"Retry without allow_patterns also failed for {repo_id}: {e2}")
-                        return None
+                    logger.warning(f"Could not download configs from {cfg_ref.canonical}: {e1}")
+                    return None
 
             for cls_name, configs in _pipeline_configs:
                 if loaded:
@@ -611,7 +861,10 @@ def load_model():
                     continue
                 for config in configs:
                     try:
-                        kwargs = {"torch_dtype": torch_dtype}
+                        kwargs = {
+                            "torch_dtype": torch_dtype,
+                            "local_files_only": bool(policy.offline),
+                        }
                         if config:
                             # Use local path instead of repo ID so diffusers doesn't re-download
                             local_config = _ensure_config_local(config)
@@ -655,23 +908,37 @@ def load_model():
 
     # Load LoRA weights if specified
     if _args.lora:
-        for lora_path in _args.lora.split(','):
-            lora_path = lora_path.strip()
-            if not lora_path:
+        loaded_lora_names = []
+        for lora_spec in _args.lora.split(','):
+            lora_spec = lora_spec.strip()
+            if not lora_spec:
                 continue
+            lora_ref, _, _, _ = _authorize_diffusion_model(lora_spec, require_remote_code=False)
+            if lora_ref.kind == "local" and lora_ref.local_path is not None and lora_ref.local_path.is_file():
+                if not policy.allow_pickle_weights and lora_ref.local_path.suffix.lower() in {".bin", ".ckpt", ".pt", ".pth"}:
+                    raise RuntimeError(
+                        f"Pickle LoRA weight format {lora_ref.local_path.suffix!r} is blocked by trust policy"
+                    )
             try:
-                lora_name = Path(lora_path).stem
-                _pipe.load_lora_weights(lora_path, adapter_name=lora_name)
-                logger.info(f"Loaded LoRA: {lora_name} from {lora_path}")
+                lora_name = Path(lora_ref.canonical).stem
+                lora_kwargs = {"adapter_name": lora_name, "local_files_only": bool(policy.offline)}
+                if lora_ref.kind == "hf_repo" and lora_ref.revision:
+                    lora_kwargs["revision"] = lora_ref.revision
+                _pipe.load_lora_weights(lora_ref.canonical, **lora_kwargs)
+                loaded_lora_names.append(lora_name)
+                logger.info(f"Loaded LoRA: {lora_name} from {lora_ref.canonical}")
             except Exception as e:
-                logger.warning(f"Failed to load LoRA {lora_path}: {e}")
+                logger.warning(f"Failed to load LoRA {lora_ref.canonical}: {e}")
         # Set LoRA scale
-        try:
-            _pipe.set_adapters([Path(p.strip()).stem for p in _args.lora.split(',') if p.strip()],
-                              adapter_weights=[_args.lora_scale] * len([p for p in _args.lora.split(',') if p.strip()]))
-            logger.info(f"LoRA scale set to {_args.lora_scale}")
-        except Exception as e:
-            logger.debug(f"Could not set adapter weights: {e}")
+        if loaded_lora_names:
+            try:
+                _pipe.set_adapters(
+                    loaded_lora_names,
+                    adapter_weights=[_args.lora_scale] * len(loaded_lora_names),
+                )
+                logger.info(f"LoRA scale set to {_args.lora_scale}")
+            except Exception as e:
+                logger.debug(f"Could not set adapter weights: {e}")
 
 
 @app.get("/v1/models")
@@ -943,11 +1210,20 @@ def _get_inpaint_pipe():
     for name in img2img_names:
         cls = getattr(diffusers, name, None)
         if cls:
+            ref = _active_model_ref
+            model_target = ref.canonical if ref is not None else _args.model
+            load_kw = {
+                "torch_dtype": torch_dtype,
+                "trust_remote_code": bool(_active_allow_remote_code),
+                "local_files_only": bool(getattr(_active_policy, "offline", False)),
+            }
+            if ref is not None and ref.kind == "hf_repo" and ref.revision:
+                load_kw["revision"] = ref.revision
             try:
                 if harmonize_gpu is not None and target_device == "cuda":
                     # Load fresh on separate GPU
                     logger.info(f"Loading {name} on cuda:{harmonize_gpu}...")
-                    _img2img_pipe = cls.from_pretrained(_args.model, torch_dtype=torch_dtype)
+                    _img2img_pipe = cls.from_pretrained(model_target, **load_kw)
                     _img2img_pipe = _img2img_pipe.to(f"cuda:{harmonize_gpu}")
                 else:
                     _img2img_pipe = cls.from_pipe(_pipe, torch_dtype=torch_dtype)
@@ -957,7 +1233,7 @@ def _get_inpaint_pipe():
                 logger.debug(f"{name} failed: {e}")
                 try:
                     # Some pipelines need from_pretrained instead of from_pipe
-                    _img2img_pipe = cls.from_pretrained(_args.model, torch_dtype=torch_dtype)
+                    _img2img_pipe = cls.from_pretrained(model_target, **load_kw)
                     if _args.cpu_offload and _can_cpu_offload(target_device):
                         _img2img_pipe.enable_model_cpu_offload()
                     else:
@@ -1465,7 +1741,15 @@ def health():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", required=True, help="Path to diffusers model")
+    parser.add_argument("--model", required=True, help="Canonical HuggingFace owner/repo or explicit absolute local path")
+    parser.add_argument("--revision", default="", help="Pinned HuggingFace commit SHA or revision")
+    parser.add_argument("--trust-policy", default="", help="Path to operator model_trust_policy.json")
+    parser.add_argument("--allowlist-model", action="append", default=[], help="Allowlist entry: owner/repo@<40-hex-sha> or /abs/path")
+    parser.add_argument("--enforce-allowlist", action="store_true", help="Deny models not present in the operator allowlist")
+    parser.add_argument("--allowed-model-root", action="append", default=[], help="Confine local model paths under this root directory")
+    parser.add_argument("--trust-remote-code", action="store_true", help="Request remote code loading (only permitted for matching allowlisted models)")
+    parser.add_argument("--allow-pickle-weights", action="store_true", help="Allow legacy .ckpt/.bin single-file or LoRA checkpoints (unsafe)")
+    parser.add_argument("--offline", action="store_true", help="Disable remote HuggingFace downloads (local_files_only=True)")
     parser.add_argument("--lora", type=str, default=None, help="Path to LoRA weights (.safetensors). Can specify multiple comma-separated.")
     parser.add_argument("--lora-scale", type=float, default=1.0, help="LoRA weight scale (0.0-2.0)")
     parser.add_argument("--port", type=int, default=8100)
@@ -1490,6 +1774,17 @@ if __name__ == "__main__":
              "no cross-origin access — only pass this if you need a browser "
              "on a specific origin to call the server.")
     _args = parser.parse_args()
+
+    # Validate model reference and operator trust policy before binding the socket.
+    try:
+        _authorize_diffusion_model(
+            _args.model,
+            revision=_args.revision or None,
+            require_remote_code=bool(_args.trust_remote_code),
+        )
+    except Exception as exc:
+        logger.error("Model trust policy rejected launch configuration: %s", exc)
+        sys.exit(2)
 
     # Replace the module-load middleware stack with the CLI-configured one so
     # operator-supplied --allowed-host / --allowed-origin values take effect

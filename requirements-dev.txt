@@ -1,5 +1,10 @@
 # The complete application environment plus local parallel test tooling.
 -r requirements.txt
+pytest
+pytest-asyncio
+# Starlette's TestClient prefers httpx2 since Starlette 1.2.0. Runtime code
+# uses classic httpx; only tests need the compatibility client.
+httpx2
 # psutil lets `-n auto` use physical cores instead of logical CPU threads.
 pytest-xdist[psutil]>=3.8,<4
 playwright==1.62.0

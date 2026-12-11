@@ -41,7 +41,7 @@ def test_ci_checks_system_trust_before_project_installation():
     system_update = python_tests.index('-o Dir::Cache::archives="$debs" $APT_PACKAGES\n')
     bootstrap = python_tests.index("uv pip install --system --require-hashes")
     python_check = python_tests.index("python scripts/check_ca_trust.py --python\n")
-    application_install = python_tests.index("uv pip install --system -r requirements.txt")
+    application_install = python_tests.index("uv pip install --system -r requirements-dev.txt")
 
     assert system_update < system_check < bootstrap < python_check < application_install
     assert system_check < python_tests.index("npm ci")
@@ -92,3 +92,30 @@ def test_ci_apt_step_is_cached_and_bounded():
     assert "timeout 150 sudo apt-get install -y --download-only" in install_step
     assert "/etc/apt/apt-mirrors.txt" in install_step
     assert "steps.apt-install.outputs.save == 'true'" in python_tests
+
+
+def test_native_test_suites_installs_dev_requirements():
+    workflow = (
+        Path(__file__).resolve().parent.parent
+        / ".github"
+        / "workflows"
+        / "native-test-suites.yml"
+    ).read_text()
+    browser = _indented_block(workflow, "browser", 2)
+
+    assert 'cache-dependency-glob: "requirements*.txt"' in browser
+    assert "uv pip install --system -r requirements-dev.txt" in browser
+
+
+def test_dependency_review_audits_requirement_sets_independently_and_combined():
+    workflow = (
+        Path(__file__).resolve().parent.parent
+        / ".github"
+        / "workflows"
+        / "dependency-review.yml"
+    ).read_text()
+
+    assert "pip-audit -r requirements.txt --strict" in workflow
+    assert "pip-audit -r requirements-dev.txt --strict" in workflow
+    assert "pip-audit -r requirements-optional.txt --strict" in workflow
+    assert "pip-audit -r requirements-dev.txt -r requirements-optional.txt --strict" in workflow

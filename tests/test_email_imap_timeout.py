@@ -34,8 +34,9 @@ class _FakeIMAP:
         self.starttls_called = False
         _FakeIMAP.calls.append(("connect", self.__class__.__name__, host, port, timeout))
 
-    def starttls(self):
+    def starttls(self, ssl_context=None):
         self.starttls_called = True
+        self.starttls_ssl_context = ssl_context
         _FakeIMAP.calls.append(("starttls", self.host, self.port))
 
     def login(self, user, password):

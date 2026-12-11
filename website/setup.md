@@ -67,10 +67,25 @@ pip install -r requirements.txt
 python setup.py
 python -m uvicorn app:app --host 127.0.0.1 --port 7000
 ```
-Requirements: Python 3.11+. Cookbook also needs `tmux` for background model
+Requirements: Python 3.11.5+. Cookbook also needs `tmux` for background model
 downloads and serves. The app itself is lightweight; local model serving is the
 heavy part and depends on the model, runtime, GPU, and VRAM, so small hosts can
 connect to API or remote model servers instead. Use `--host 0.0.0.0` only when you intentionally want LAN/reverse-proxy access.
+
+**Debian 12 (bookworm):** the system Python is 3.11.2, below the floor, so
+`pip install -r requirements.txt` stops with `No matching distribution found
+for soupsieve>=4.0.0` before `setup.py` can print its version message. Create
+the venv from a newer interpreter instead, for example with
+[uv](https://docs.astral.sh/uv/):
+
+```bash
+uv venv venv --python 3.12
+source venv/bin/activate
+uv pip install -r requirements.txt
+```
+
+Ask for 3.12 or newer, not `3.11`: uv can satisfy `--python 3.11` with the
+system 3.11.2. A pyenv-built 3.11.5+ works too.
 
 ### Apple Silicon
 Docker on macOS cannot use the Metal GPU. For GPU-accelerated Cookbook on an
@@ -119,6 +134,14 @@ Odysseus SSH key and add the public key to the remote server's
 ```bash
 ssh-copy-id -i data/ssh/id_ed25519.pub user@server
 ```
+
+**Serve commands.** Cookbook uses POSIX-style quoting even for Windows targets.
+Use forward slashes or single-quote Windows paths (including UNC paths) to
+preserve backslashes. Direct operator launches support target-side HOME,
+MODEL_FILE and the existing bounded GGUF discovery templates. Agent tools and
+scheduled launches require explicit literal model paths and activation paths;
+resolve them first and approve the concrete command. Exact tool approvals do
+not authorize path values discovered later in a target shell.
 
 **Host Docker access (explicit opt-in).** Default Docker Compose intentionally
 does not mount `/var/run/docker.sock`. You can still connect Odysseus to
@@ -397,7 +420,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 7000
 ```
 
 If `python` points at an older interpreter, use `py -3.12` (or another installed
-3.11+ version) for the venv step.
+3.11.5+ version) for the venv step.
 
 **Exposing on a LAN/Tailscale (Windows):** the launcher binds to `127.0.0.1` and
 does **not** read `APP_BIND` / `ODYSSEUS_HOST` from `.env`, so editing `.env`
@@ -412,7 +435,7 @@ The manual `uvicorn` command takes the same address as `--host 0.0.0.0`. Bind
 outside loopback only for a trusted LAN/VPN such as Tailscale: keep
 `AUTH_ENABLED=true` and do not expose the port directly to the public internet.
 
-**Requirements:** Python 3.11+. The core app (chat, agent, memory, documents,
+**Requirements:** Python 3.11.5+. The core app (chat, agent, memory, documents,
 email, calendar, deep research) runs fully native. For full **Cookbook** background
 model downloads and the agent shell tool, also install
 [Git for Windows](https://git-scm.com/download/win) (provides `bash.exe`).
@@ -475,7 +498,7 @@ Install the optional set only when you need these features:
 pip install -r requirements-optional.txt
 ```
 
-The default Docker image currently uses Python 3.14, while Kokoro 0.9.4 declares Python `>=3.10,<3.13`. Odysseus itself continues to support Python 3.11+, but this pinned optional local-TTS feature requires a native Python 3.11 or 3.12 environment. Kokoro declares `torch`, but the local provider only activates when that torch build has CUDA and a GPU is visible; install the CUDA build appropriate for your host. Browser and configured endpoint TTS remain available on Python 3.13+ and in the container image.
+The default Docker image currently uses Python 3.14, while Kokoro 0.9.4 declares Python `>=3.10,<3.13`. Odysseus itself continues to support Python 3.11.5+, but this pinned optional local-TTS feature requires a native Python 3.11 or 3.12 environment. Kokoro declares `torch`, but the local provider only activates when that torch build has CUDA and a GPU is visible; install the CUDA build appropriate for your host. Browser and configured endpoint TTS remain available on Python 3.13+ and in the container image.
 
 ### Faster, reproducible installs with uv (optional)
 [uv](https://docs.astral.sh/uv/) works as a drop-in replacement for the

@@ -1,6 +1,7 @@
 """Static regressions for Docker/devops hardening contracts."""
 
 import ast
+import json
 import os
 import re
 import shutil
@@ -91,6 +92,60 @@ def test_browser_image_includes_multilingual_font_support():
     assert "fontconfig" in dockerfile
 
 
+def test_dockerfile_defines_healthcheck_for_bridge_and_host_network_modes():
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+    command = dockerfile.split("HEALTHCHECK ", 1)[1].splitlines()[1].strip()
+    assert command.startswith("CMD ")
+    shell, flag, script = json.loads(command.removeprefix("CMD "))
+    assert (shell, flag) == ("sh", "-c")
+    assert "/api/health" in script
+    assert "ODYSSEUS_CONTAINER_NETWORK_MODE" in script
+    assert '--noproxy "*"' in script
+    assert "-fsSg" in script
+    assert "http://[::1]:" in script
+    assert "http://[${host}]:" in script
+    assert "DOCKER_CLI_SHA256_AMD64=" in dockerfile
+    assert "DOCKER_CLI_SHA256_ARM64=" in dockerfile
+    assert "sha256sum -c /tmp/docker.tgz.sha256" in dockerfile
+    assert "chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/repair-ownership.py" in dockerfile
+    assert "chmod 0644 /etc/chromium/policies/managed/odysseus-emudhra.json" in dockerfile
+
+
+def test_searxng_healthchecks_bypass_proxy_and_compose_runs_non_root():
+    searxng_df = (ROOT / "docker" / "searxng" / "Dockerfile").read_text(encoding="utf-8")
+    assert "ProxyHandler({})" in searxng_df
+    assert "http://127.0.0.1:8080/healthz" in searxng_df
+    assert "USER 977:977" in searxng_df
+
+    for path in COMPOSE_FILES:
+        compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+        service = compose["services"]["searxng"]
+        assert service["user"] == "${SEARXNG_UID:-977}:${SEARXNG_GID:-977}"
+        assert service["cap_drop"] == ["ALL"]
+        assert "cap_add" not in service
+        assert service["security_opt"] == ["no-new-privileges:true"]
+        hc = service["healthcheck"]["test"]
+        cmd = " ".join(hc) if isinstance(hc, list) else str(hc)
+        assert "ProxyHandler({})" in cmd, path.name
+        assert "http://127.0.0.1:8080/healthz" in cmd, path.name
+
+
+def test_docker_entrypoint_supports_direct_non_root_execution():
+    script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+
+    assert 'if [ "$(id -u)" -eq 0 ]; then' in script
+    assert "validate_non_root_id PUID" in script
+    assert "validate_non_root_id PGID" in script
+    assert 'groupmod -g "$PGID" odysseus' in script
+    assert 'usermod_no_home_walk odysseus -u "$PUID" -g "$PGID"' in script
+    assert 'usermod_no_home_walk "$ODY_USER" -g "$PGID"' in script
+    assert '"/usr/local/bin/repair-ownership.py"' in script or "/usr/local/bin/repair-ownership.py" in script
+    assert '"$PYTHON_BIN" -I /usr/local/bin/container-setup.py </dev/null' in script
+    assert "/app/setup.py || true" not in script
+    assert 'exec "$@"' in script
+
+
 def test_host_docker_overlay_mounts_socket_and_adds_docker_group():
     overlay = yaml.safe_load(HOST_DOCKER_OVERLAY.read_text(encoding="utf-8"))
     service = overlay["services"]["odysseus"]
@@ -129,7 +184,7 @@ def test_host_network_overlay_uses_host_namespace_without_port_mapping():
 def test_docker_entrypoint_gates_socket_group_plumbing_on_explicit_opt_in():
     script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
     block_start = script.index("DOCKER_SOCK=\"${DOCKER_SOCK:-/var/run/docker.sock}\"")
-    block_end = script.index("\nmount_root_for()", block_start)
+    block_end = script.index("/usr/local/bin/repair-ownership.py", block_start)
     socket_group_block = script[block_start:block_end]
 
     opt_in_check = socket_group_block.index(
@@ -148,38 +203,122 @@ def test_docker_entrypoint_does_not_resolve_root_commands_from_app_local_path():
     path_export = script.index('export PATH="/app/.local/bin:$PATH"')
     gosu_capture = script.index('GOSU_BIN="$(command -v gosu)"')
     python_capture = script.index('PYTHON_BIN="$(command -v python)"')
-    setup_call = script.index('"$GOSU_BIN" "$ODY_USER" "$PYTHON_BIN" /app/setup.py')
+    repair_call = script.index('"$PYTHON_BIN" -I /usr/local/bin/repair-ownership.py')
+    setup_call = script.index('"$GOSU_BIN" "$ODY_USER" "$PYTHON_BIN" -I /usr/local/bin/container-setup.py')
     final_exec = script.index('exec "$GOSU_BIN" "$ODY_USER" "$@"')
 
-    assert gosu_capture < path_export < setup_call
-    assert python_capture < path_export < setup_call
+    assert gosu_capture < repair_call < path_export < setup_call
+    assert python_capture < repair_call < path_export < setup_call
     assert final_exec > path_export
 
 
-def test_docker_entrypoint_ownership_repair_stays_inside_expected_mounts():
-    script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
-    assert "find /app -xdev" in script
-    for path in ("/app/data", "/app/logs", "/app/.ssh", "/app/.cache", "/app/.local"):
-        assert f"-path {path}" in script
-    assert "mount_root_for" in script
-    assert "is_broad_mount_root" in script
-    assert "Skipping recursive ownership repair" in script
+def _load_repair_ownership_module():
+    import importlib.util
 
-
-def test_docker_entrypoint_repairs_cache_parent_without_recursive_walk():
-    """Pin the hard-coded container-path contract without running entrypoint as root."""
-    script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
-    app_repair = script.index("repair_app_tree_ownership\n")
-    cache_parent_repair = script.index(
-        'chown "$PUID:$PGID" /app/.cache 2>/dev/null || true'
+    spec = importlib.util.spec_from_file_location(
+        "odysseus_repair_ownership", ROOT / "docker" / "repair_ownership.py"
     )
-    mounted_cache_root_repair = script.index(
-        'chown "$PUID:$PGID" /app/.cache/huggingface 2>/dev/null || true'
-    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
-    assert app_repair < cache_parent_repair < mounted_cache_root_repair
-    assert 'repair_tree_ownership "/app/.cache"' not in script
-    assert 'repair_bind_mount_ownership "/app/.cache/huggingface"' not in script
+
+def test_repair_ownership_fails_closed_without_mountinfo(monkeypatch, capsys):
+    mod = _load_repair_ownership_module()
+
+    def missing_mountinfo():
+        raise FileNotFoundError("mountinfo unavailable")
+
+    monkeypatch.setattr(mod, "load_mounts", missing_mountinfo)
+    monkeypatch.setattr(mod.os, "fchown", lambda *args: pytest.fail("unexpected ownership change"))
+    monkeypatch.setattr("sys.argv", ["repair-ownership", "--uid", "1000", "--gid", "1000"])
+    assert mod.main() == 1
+    assert "mountinfo unavailable" in capsys.readouterr().err
+
+
+def test_repair_ownership_reports_partial_root_alignment(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    mod = _load_repair_ownership_module()
+    monkeypatch.setattr(mod, "plan_repairs", lambda *args: [("data", 10, 0, 0, False), ("logs", 11, 0, 0, False)])
+
+    def fail_on_second_root(fd, uid, gid):
+        if fd == 11:
+            raise OSError("read-only volume")
+
+    monkeypatch.setattr(
+        mod, "os", SimpleNamespace(
+            fstat=lambda fd: SimpleNamespace(st_uid=0, st_gid=0),
+            fchown=fail_on_second_root,
+        )
+    )
+    monkeypatch.setattr("sys.argv", ["repair-ownership", "--uid", "1000", "--gid", "1000"])
+    assert mod.main() == 1
+    output = capsys.readouterr().err
+    assert "/app/logs: read-only volume" in output
+    assert "Directory roots already changed: /app/data (0:0 to 1000:1000)" in output
+
+
+APP_MOUNT_ID = 1
+DATA_MOUNT_ID = 50
+
+
+def _plan_with_whole_filesystem_data_volume(monkeypatch, tmp_path, uid, gid):
+    """Run plan_repairs on a scratch /app whose data dir is a whole-filesystem mount.
+
+    The mountinfo root field is "/" for a bind of a dedicated disk or dataset,
+    which is the same string a bind of the host root produces.
+    """
+    mod = _load_repair_ownership_module()
+    app = tmp_path / "app"
+    for rel in (*mod.IMAGE_DIRS, *mod.VOLUME_DIRS):
+        (app / rel).mkdir(parents=True, exist_ok=True)
+    data_inode = (app / "data").stat().st_ino
+    real_open_dir = mod.open_dir
+
+    def open_dir(path, stack, parent=None):
+        if path == "/" and parent is None:
+            return real_open_dir(str(tmp_path), stack)
+        return real_open_dir(path, stack, parent)
+
+    def mount_id(fd):
+        return DATA_MOUNT_ID if os.fstat(fd).st_ino == data_inode else APP_MOUNT_ID
+
+    # The scratch image roots represent already aligned directories. Model
+    # their ownership independently of the test runner's numeric UID/GID.
+    from unittest.mock import Mock
+    from types import SimpleNamespace
+    simulated_os = Mock(wraps=os)
+    simulated_os.fstat.side_effect = lambda fd: (
+        os.fstat(fd) if os.fstat(fd).st_ino == data_inode
+        else SimpleNamespace(st_uid=uid, st_gid=gid)
+    )
+    monkeypatch.setattr(mod, "os", simulated_os)
+    monkeypatch.setattr(mod, "open_dir", open_dir)
+    monkeypatch.setattr(mod, "mount_id", mount_id)
+    monkeypatch.setattr(mod, "trusted_parent", lambda *args: None)
+    monkeypatch.setattr(mod, "load_mounts", lambda: {
+        APP_MOUNT_ID: ("/", "/"),
+        DATA_MOUNT_ID: ("/", "/app/data"),
+    })
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        return mod.plan_repairs(stack, uid, gid)
+
+
+def test_repair_ownership_accepts_whole_filesystem_volume_with_matching_owner(monkeypatch, tmp_path):
+    planned = _plan_with_whole_filesystem_data_volume(
+        monkeypatch, tmp_path, os.getuid(), os.getgid()
+    )
+    assert planned == []
+
+
+def test_repair_ownership_refuses_chown_of_whole_filesystem_volume(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match=r"/app/data: expected a dedicated application volume"):
+        _plan_with_whole_filesystem_data_volume(
+            monkeypatch, tmp_path, os.getuid() + 1, os.getgid() + 1
+        )
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="Docker CLI is unavailable")
@@ -205,10 +344,13 @@ def test_docker_entrypoint_cache_parent_with_nested_volume():
         subprocess.run(
             [
                 "docker", "run", "--rm", "--pull=never",
-                "--entrypoint", "sh",
+                "--network", "none", "--entrypoint", "sh",
                 "-v", f"{volume}:/fixture",
                 image,
-                "-c", "mkdir -p /fixture/nested && touch /fixture/nested/sentinel",
+                "-c",
+                "mkdir -p /fixture/nested && "
+                "touch /fixture/nested/sentinel /fixture/nested/sentinel_u1000 && "
+                "chown 1000:1000 /fixture/nested/sentinel_u1000",
             ],
             capture_output=True,
             text=True,
@@ -217,6 +359,7 @@ def test_docker_entrypoint_cache_parent_with_nested_volume():
         result = subprocess.run(
             [
                 "docker", "run", "--rm", "--pull=never",
+                "--network", "none", "-e", "ODYSSEUS_ADMIN_PASSWORD=acceptance-fixture-only",
                 "-e", "PUID=23456",
                 "-e", "PGID=23456",
                 "-v", f"{volume}:/app/.cache/huggingface",
@@ -224,11 +367,12 @@ def test_docker_entrypoint_cache_parent_with_nested_volume():
                 "sh", "-c",
                 "mkdir -p /app/.cache/vllm && "
                 "touch /app/.cache/vllm/probe && "
-                "printf 'CACHE_TEST %s %s %s %s\\n' "
-                "\"$(stat -c %u /app/.cache)\" "
-                "\"$(stat -c %u /app/.cache/vllm/probe)\" "
-                "\"$(stat -c %u /app/.cache/huggingface)\" "
-                "\"$(stat -c %u /app/.cache/huggingface/nested/sentinel)\"",
+                "printf 'CACHE_TEST %s %s %s %s %s\\n' "
+                "\"$(stat -c %u:%g /app/.cache)\" "
+                "\"$(stat -c %u:%g /app/.cache/vllm/probe)\" "
+                "\"$(stat -c %u:%g /app/.cache/huggingface)\" "
+                "\"$(stat -c %u:%g /app/.cache/huggingface/nested/sentinel)\" "
+                "\"$(stat -c %u:%g /app/.cache/huggingface/nested/sentinel_u1000)\"",
             ],
             capture_output=True,
             text=True,
@@ -242,7 +386,77 @@ def test_docker_entrypoint_cache_parent_with_nested_volume():
             check=False,
         )
 
-    assert "CACHE_TEST 23456 23456 23456 0" in result.stdout
+    assert "CACHE_TEST 23456:23456 23456:23456 23456:23456 0:0 1000:1000" in result.stdout
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="Docker CLI is unavailable")
+def test_docker_entrypoint_enforces_non_root_ids_existing_gid_and_symlink_safety():
+    """Verify PUID/PGID validation, PGID=100, and no leaf ownership changes."""
+    image = os.environ.get("ODYSSEUS_DOCKER_TEST_IMAGE", "odysseus-odysseus:latest")
+    if subprocess.run(
+        ["docker", "image", "inspect", image],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).returncode != 0:
+        pytest.skip(f"Docker test image is unavailable: {image}")
+
+    # 1. Zero and non-numeric IDs must fail closed.
+    for env_args in (
+        ["-e", "PUID=0", "-e", "PGID=1000"],
+        ["-e", "PUID=1000", "-e", "PGID=0"],
+        ["-e", "PUID=abc", "-e", "PGID=1000"],
+        ["-e", "PUID=01000", "-e", "PGID=1000"],
+    ):
+        res = subprocess.run(
+            ["docker", "run", "--rm", "--pull=never", *env_args, image, "id"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode != 0, f"expected fail-closed for {env_args}: {res.stdout}"
+
+    # 2. PUID=1000 + existing non-default PGID=100 (users) must apply gid=100.
+    pgid_res = subprocess.run(
+        [
+            "docker", "run", "--rm", "--pull=never",
+            "--network", "none", "-e", "ODYSSEUS_ADMIN_PASSWORD=acceptance-fixture-only",
+            "-e", "PUID=1000", "-e", "PGID=100", image, "id",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "uid=1000(odysseus) gid=100(users)" in pgid_res.stdout
+
+    # Directory-only initialization leaves every descendant unchanged.
+    volume = f"odysseus-ownership-test-{uuid.uuid4().hex}"
+    subprocess.run(["docker", "volume", "create", volume], check=True, capture_output=True)
+    try:
+        fixture = [
+            "docker", "run", "--rm", "--pull=never", "--network", "none",
+            "-v", f"{volume}:/app/data", "--entrypoint", "sh", image,
+        ]
+        subprocess.run(
+            [*fixture, "-ec", "mkdir /app/data/subdir; touch /app/data/subdir/file; "
+             "ln /app/data/subdir/file /app/data/alias; ln -s subdir/file /app/data/link"],
+            check=True, capture_output=True,
+        )
+        result = subprocess.run(
+            [
+                "docker", "run", "--rm", "--pull=never", "--network", "none",
+                "-v", f"{volume}:/app/data", "-e", "PUID=1042", "-e", "PGID=1042",
+                "-e", "ODYSSEUS_ADMIN_PASSWORD=acceptance-fixture-only",
+                image, "stat", "-c", "%u:%g %n", "/app/data", "/app/data/subdir",
+                "/app/data/subdir/file", "/app/data/alias", "/app/data/link",
+            ],
+            check=True, capture_output=True, text=True,
+        )
+        assert "1042:1042 /app/data\n" in result.stdout
+        for path in ("subdir", "subdir/file", "alias", "link"):
+            assert f"0:0 /app/data/{path}\n" in result.stdout
+    finally:
+        subprocess.run(["docker", "volume", "rm", volume], check=True, capture_output=True)
 
 
 def test_dockerignore_excludes_secrets_editor_backups():
@@ -299,3 +513,40 @@ def test_testing_docs_use_project_venv_for_python_validation():
         text = path.read_text(encoding="utf-8")
         for stale in stale_patterns:
             assert stale not in text, f"{path.name} still contains {stale!r}"
+
+
+# Top-level $HOME entries the Cookbook runners only probe (venv activation
+# candidates); the runners never create them.
+COOKBOOK_HOME_READ_ONLY = frozenset({"venv", ".venv", "vllm-env"})
+HOME_ROOT_RE = re.compile(r"(?:~|\$HOME|\$\{HOME\})/([A-Za-z0-9_.-]+)")
+
+
+def _dockerfile_service_owned_dirs() -> set[str]:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    match = re.search(r"install -d -o 1000 -g 1000 ([^\\&\n]+)", dockerfile)
+    assert match, "Dockerfile no longer pre-creates service-owned /app directories"
+    return set(match.group(1).split())
+
+
+def test_image_precreates_every_home_root_written_by_cookbook_runners():
+    """Every $HOME root a Cookbook runner writes must be writable in the image.
+
+    The image keeps /app (HOME) root-owned, so a runner writing to a missing
+    top-level entry such as ~/bin, ~/llama.cpp or ~/.config fails with EACCES
+    as the service user. This is a source/Dockerfile check on purpose: the
+    image cannot be built in the unit suite, and the runner scripts are
+    generated text whose $HOME roots are only visible in the source.
+    """
+    sources = [ROOT / "routes" / "cookbook_helpers.py", ROOT / "routes" / "cookbook_routes.py"]
+    roots = set()
+    for path in sources:
+        roots |= set(HOME_ROOT_RE.findall(path.read_text(encoding="utf-8")))
+    written = roots - COOKBOOK_HOME_READ_ONLY
+    assert {"bin", "llama.cpp", ".config"} <= written
+
+    service_owned = _dockerfile_service_owned_dirs()
+    repair = _load_repair_ownership_module()
+    aligned = set(repair.IMAGE_DIRS) | set(repair.VOLUME_DIRS)
+
+    assert sorted(written - service_owned) == []
+    assert sorted(written - aligned) == []

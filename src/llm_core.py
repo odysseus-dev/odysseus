@@ -665,8 +665,18 @@ def _get_http_client() -> httpx.AsyncClient:
     global _http_client
     if _http_client is None or _http_client.is_closed:
         from src.tls_overrides import llm_verify
+        from src.url_safety import SafeAsyncTransport
+
+        # Use the same DNS-pinned, direct route as the model endpoint probes.
+        # Passing HTTPX limits to a custom transport would not configure its pool.
         _http_client = httpx.AsyncClient(
-            limits=_http_limits, http2=False, verify=llm_verify(),
+            transport=SafeAsyncTransport(
+                block_private=_model_endpoint_block_private(),
+                verify=llm_verify(),
+                limits=_http_limits,
+            ),
+            trust_env=False,
+            follow_redirects=False,
         )
     return _http_client
 
@@ -1007,6 +1017,10 @@ def _remember_kimi_code_user_agent(url: str, user_agent: str) -> None:
     _kimi_code_ua_cache[_kimi_code_base_key(url)] = user_agent
 
 
+def _model_endpoint_block_private() -> bool:
+    return os.getenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+
+
 def apply_kimi_code_headers(headers: Optional[Dict], url: str) -> Dict[str, str]:
     """Pick a Kimi Code User-Agent (cached probe when possible)."""
     h = dict(headers or {})
@@ -1019,11 +1033,21 @@ def apply_kimi_code_headers(headers: Optional[Dict], url: str) -> Dict[str, str]
         return h
     models_url = base_key.rstrip("/") + "/models"
     from src.tls_overrides import llm_verify
+    from src.url_safety import safe_httpx_request
     for ua in KIMI_CODE_USER_AGENTS:
         trial = dict(h)
         trial["User-Agent"] = ua
         try:
-            r = httpx.get(models_url, headers=trial, timeout=8, verify=llm_verify())
+            r = safe_httpx_request(
+                "GET",
+                models_url,
+                block_private=_model_endpoint_block_private(),
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                headers=trial,
+                timeout=8,
+            )
         except Exception:
             continue
         if _is_kimi_code_access_denied(r.status_code, r.content):
@@ -1069,14 +1093,36 @@ async def apply_kimi_code_headers_async(client, headers: Optional[Dict], url: st
 
 
 def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
+    from src.tls_overrides import llm_verify
+    from src.url_safety import safe_httpx_request
     h = apply_kimi_code_headers(headers, url)
+    verify = kwargs.pop("verify", llm_verify())
+    follow_redirects = kwargs.pop("follow_redirects", False)
     if not _is_kimi_code_url(url):
-        return httpx.get(url, headers=h, **kwargs)
+        return safe_httpx_request(
+            "GET",
+            url,
+            block_private=_model_endpoint_block_private(),
+            verify=verify,
+            follow_redirects=follow_redirects,
+            httpx_module=httpx,
+            headers=h,
+            **kwargs,
+        )
     last = None
     for ua in _kimi_code_ua_candidates(url):
         trial = dict(h)
         trial["User-Agent"] = ua
-        last = httpx.get(url, headers=trial, **kwargs)
+        last = safe_httpx_request(
+            "GET",
+            url,
+            block_private=_model_endpoint_block_private(),
+            verify=verify,
+            follow_redirects=follow_redirects,
+            httpx_module=httpx,
+            headers=trial,
+            **kwargs,
+        )
         if not _is_kimi_code_access_denied(last.status_code, last.content):
             if last.status_code < 400:
                 _remember_kimi_code_user_agent(url, ua)
@@ -1085,14 +1131,32 @@ def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
 
 
 def httpx_post_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
+    from src.tls_overrides import llm_verify
+    from src.url_safety import safe_httpx_request
+
     h = apply_kimi_code_headers(headers, url)
+    verify = kwargs.pop("verify", llm_verify())
+    follow_redirects = kwargs.pop("follow_redirects", False)
+
+    def post(trial):
+        return safe_httpx_request(
+            "POST",
+            url,
+            block_private=_model_endpoint_block_private(),
+            verify=verify,
+            follow_redirects=follow_redirects,
+            httpx_module=httpx,
+            headers=trial,
+            **kwargs,
+        )
+
     if not _is_kimi_code_url(url):
-        return httpx.post(url, headers=h, **kwargs)
+        return post(h)
     last = None
     for ua in _kimi_code_ua_candidates(url):
         trial = dict(h)
         trial["User-Agent"] = ua
-        last = httpx.post(url, headers=trial, **kwargs)
+        last = post(trial)
         if not _is_kimi_code_access_denied(last.status_code, last.content):
             if last.status_code < 400:
                 _remember_kimi_code_user_agent(url, ua)
@@ -2290,8 +2354,16 @@ def list_model_ids(
     except Exception:
         try:
             if ":11434" in base_chat_url or "ollama" in base_chat_url.lower():
+                from src.url_safety import safe_httpx_request
                 root = base_chat_url.replace("/v1/chat/completions", "").replace("/chat/completions", "").rstrip("/")
-                r = httpx.get(root + "/api/tags", timeout=timeout)
+                r = safe_httpx_request(
+                    "GET",
+                    root + "/api/tags",
+                    block_private=_model_endpoint_block_private(),
+                    follow_redirects=False,
+                    httpx_module=httpx,
+                    timeout=timeout,
+                )
                 r.raise_for_status()
                 return [m.get("name") or m.get("model") for m in (r.json().get("models") or []) if m.get("name") or m.get("model")]
         except Exception as e:
@@ -2999,6 +3071,11 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                      thinking_mode: Optional[str] = None, reasoning_effort: Optional[str] = None):
     target_url = _stream_target_url(url)
     async with _local_model_slot(target_url, model, workload):
+        from src.agent_runtime.authority import active_request_authority
+
+        authority = active_request_authority()
+        if authority is not None and not authority.owner_is_current():
+            raise _FallbackIneligibleHTTPException(403, "The account for this operation is no longer active.")
         async for chunk in _stream_llm_inner(
             url,
             model,

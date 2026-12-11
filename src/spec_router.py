@@ -198,10 +198,10 @@ def spec_route_tools(
         added = set(prior_tool_names(messages))
         decided = False
         decision.update(error=str(exc)[:200], ms=round((time.time() - t0) * 1000, 1))
-        logger.warning("spec router failed open: %s", exc)
+        logger.warning("Spec router failed open (%s)", type(exc).__name__)
     decision["decided"] = decided
     _LAST_DECISION.set(decision)
-    logger.info("spec router: %s", {key: value for key, value in decision.items() if key != "message"})
+    logger.info("Spec router decided=%s tools=%d elapsed_ms=%s", decided, len(added), decision.get("ms"))
     return (added, decided) if return_decision else added
 
 
@@ -319,10 +319,10 @@ async def spec_route_tools_async(
         added = set(prior_tool_names(messages))
         decided = False
         decision.update(error=str(exc)[:200], ms=round((time.time() - t0) * 1000, 1))
-        logger.warning("spec router failed open: %s", exc)
+        logger.warning("Spec router failed open (%s)", type(exc).__name__)
     decision["decided"] = decided
     _LAST_DECISION.set(decision)
-    logger.info("spec router: %s", {key: value for key, value in decision.items() if key != "message"})
+    logger.info("Spec router decided=%s tools=%d elapsed_ms=%s", decided, len(added), decision.get("ms"))
     return (added, decided) if return_decision else added
 
 

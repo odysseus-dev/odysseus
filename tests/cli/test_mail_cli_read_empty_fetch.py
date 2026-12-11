@@ -17,8 +17,9 @@ class _Conn:
 
 
 class _ImapCtx:
-    def __init__(self, account):
-        pass
+    def __init__(self, account, *, owner):
+        assert account == "acc"
+        assert owner == ""
 
     def __enter__(self):
         return _Conn()
@@ -48,10 +49,12 @@ def _load_mail_cli(monkeypatch):
     return load_script("odysseus-mail")
 
 
-def test_cmd_read_handles_empty_fetch_payload(monkeypatch):
+def test_cmd_read_handles_empty_fetch_payload(monkeypatch, capsys):
     cli = _load_mail_cli(monkeypatch)
-    args = SimpleNamespace(account="acc", folder="INBOX", uid="5", html=False)
+    args = SimpleNamespace(account="acc", owner=None, folder="INBOX", uid="5", html=False)
     # old code did raw = msg_data[0][1] on the empty list and raised IndexError;
     # the guard turns it into a clean fail() (SystemExit).
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as exc_info:
         cli.cmd_read(args)
+    assert exc_info.value.code == 1
+    assert capsys.readouterr().err == "error: fetch UID 5 failed: OK\n"

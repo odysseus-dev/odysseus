@@ -37,17 +37,17 @@ def _real_core_package():
     return core
 
 
-def _fresh_auth_manager(tmp_path):
+def _fresh_auth_manager(tmp_path, monkeypatch):
     """Return (auth_module, AuthManager) with hashing stubbed for speed."""
     auth_mod = importlib.import_module("core.auth", package=_real_core_package())
-    auth_mod._hash_password = lambda password: f"hash:{password}"
-    auth_mod._verify_password = lambda password, hashed: hashed == f"hash:{password}"
+    monkeypatch.setattr(auth_mod, "_hash_password", lambda password: f"hash:{password}")
+    monkeypatch.setattr(auth_mod, "_verify_password", lambda password, hashed: hashed == f"hash:{password}")
     mgr = auth_mod.AuthManager(str(tmp_path / "auth.json"))
     return auth_mod, mgr
 
 
-def test_promote_sets_admin_flag_and_admin_privileges(tmp_path):
-    auth_mod, mgr = _fresh_auth_manager(tmp_path)
+def test_promote_sets_admin_flag_and_admin_privileges(tmp_path, monkeypatch):
+    auth_mod, mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     assert mgr.create_user("admin", "pw-123456", is_admin=True) is True
     assert mgr.create_user("bob", "pw-123456") is True
 
@@ -58,8 +58,8 @@ def test_promote_sets_admin_flag_and_admin_privileges(tmp_path):
     assert mgr.users["bob"]["privileges"] == auth_mod.ADMIN_PRIVILEGES
 
 
-def test_demote_with_two_admins_resets_to_default_privileges(tmp_path):
-    auth_mod, mgr = _fresh_auth_manager(tmp_path)
+def test_demote_with_two_admins_resets_to_default_privileges(tmp_path, monkeypatch):
+    auth_mod, mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     mgr.create_user("admin", "pw-123456", is_admin=True)
     mgr.create_user("bob", "pw-123456", is_admin=True)
 
@@ -70,8 +70,8 @@ def test_demote_with_two_admins_resets_to_default_privileges(tmp_path):
     assert mgr.users["bob"]["privileges"] == auth_mod.DEFAULT_PRIVILEGES
 
 
-def test_demote_last_admin_is_blocked(tmp_path):
-    auth_mod, mgr = _fresh_auth_manager(tmp_path)
+def test_demote_last_admin_is_blocked(tmp_path, monkeypatch):
+    auth_mod, mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     mgr.create_user("admin", "pw-123456", is_admin=True)
 
     result = mgr.set_admin("admin", False, "admin")
@@ -80,8 +80,8 @@ def test_demote_last_admin_is_blocked(tmp_path):
     assert mgr.is_admin("admin") is True  # unchanged
 
 
-def test_self_demote_allowed_when_another_admin_exists(tmp_path):
-    auth_mod, mgr = _fresh_auth_manager(tmp_path)
+def test_self_demote_allowed_when_another_admin_exists(tmp_path, monkeypatch):
+    auth_mod, mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     mgr.create_user("admin", "pw-123456", is_admin=True)
     mgr.create_user("bob", "pw-123456", is_admin=True)
 
@@ -92,8 +92,8 @@ def test_self_demote_allowed_when_another_admin_exists(tmp_path):
     assert mgr.is_admin("bob") is True
 
 
-def test_cannot_demote_past_the_last_admin_sequentially(tmp_path):
-    auth_mod, mgr = _fresh_auth_manager(tmp_path)
+def test_cannot_demote_past_the_last_admin_sequentially(tmp_path, monkeypatch):
+    auth_mod, mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     mgr.create_user("admin", "pw-123456", is_admin=True)
     mgr.create_user("bob", "pw-123456", is_admin=True)
 
@@ -103,8 +103,8 @@ def test_cannot_demote_past_the_last_admin_sequentially(tmp_path):
     assert mgr.is_admin("admin") is True
 
 
-def test_non_admin_requester_is_rejected(tmp_path):
-    auth_mod, mgr = _fresh_auth_manager(tmp_path)
+def test_non_admin_requester_is_rejected(tmp_path, monkeypatch):
+    auth_mod, mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     mgr.create_user("admin", "pw-123456", is_admin=True)
     mgr.create_user("bob", "pw-123456")
     mgr.create_user("carol", "pw-123456")
@@ -115,8 +115,8 @@ def test_non_admin_requester_is_rejected(tmp_path):
     assert mgr.is_admin("carol") is False
 
 
-def test_unknown_target_user_returns_not_found(tmp_path):
-    auth_mod, mgr = _fresh_auth_manager(tmp_path)
+def test_unknown_target_user_returns_not_found(tmp_path, monkeypatch):
+    auth_mod, mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     mgr.create_user("admin", "pw-123456", is_admin=True)
 
     result = mgr.set_admin("ghost", True, "admin")
@@ -124,8 +124,8 @@ def test_unknown_target_user_returns_not_found(tmp_path):
     assert result is auth_mod.SetAdminResult.USER_NOT_FOUND
 
 
-def test_noop_demote_of_regular_user_preserves_custom_privileges(tmp_path):
-    auth_mod, mgr = _fresh_auth_manager(tmp_path)
+def test_noop_demote_of_regular_user_preserves_custom_privileges(tmp_path, monkeypatch):
+    auth_mod, mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     mgr.create_user("admin", "pw-123456", is_admin=True)
     mgr.create_user("bob", "pw-123456")
     # Give bob a non-default privilege; DEFAULT_PRIVILEGES has can_use_bash=False.
@@ -138,8 +138,8 @@ def test_noop_demote_of_regular_user_preserves_custom_privileges(tmp_path):
     assert mgr.users["bob"]["privileges"]["can_use_bash"] is True
 
 
-def test_demote_restores_pre_admin_privilege_restrictions(tmp_path):
-    auth_mod, mgr = _fresh_auth_manager(tmp_path)
+def test_demote_restores_pre_admin_privilege_restrictions(tmp_path, monkeypatch):
+    auth_mod, mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     mgr.create_user("admin", "pw-123456", is_admin=True)
     mgr.create_user("bob", "pw-123456")
     # Tighten bob below the defaults before promoting him.
@@ -159,8 +159,8 @@ def test_demote_restores_pre_admin_privilege_restrictions(tmp_path):
     assert mgr.get_privileges("bob")["max_messages_per_day"] == 50
 
 
-def test_promote_demote_round_trip_is_stable_and_cleans_up_stash(tmp_path):
-    auth_mod, mgr = _fresh_auth_manager(tmp_path)
+def test_promote_demote_round_trip_is_stable_and_cleans_up_stash(tmp_path, monkeypatch):
+    auth_mod, mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     mgr.create_user("admin", "pw-123456", is_admin=True)
     mgr.create_user("bob", "pw-123456")
     assert mgr.set_privileges("bob", {"can_use_browser": False}) is True
@@ -175,8 +175,8 @@ def test_promote_demote_round_trip_is_stable_and_cleans_up_stash(tmp_path):
     assert "privileges_before_admin" not in mgr.users["bob"]
 
 
-def test_redundant_promote_does_not_clobber_stash(tmp_path):
-    auth_mod, mgr = _fresh_auth_manager(tmp_path)
+def test_redundant_promote_does_not_clobber_stash(tmp_path, monkeypatch):
+    auth_mod, mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     mgr.create_user("admin", "pw-123456", is_admin=True)
     mgr.create_user("bob", "pw-123456")
     assert mgr.set_privileges("bob", {"can_use_agent": False}) is True
@@ -192,8 +192,8 @@ def test_redundant_promote_does_not_clobber_stash(tmp_path):
     assert mgr.get_privileges("bob")["can_use_agent"] is False
 
 
-def test_pre_admin_privileges_survive_manager_reload(tmp_path):
-    auth_mod, mgr = _fresh_auth_manager(tmp_path)
+def test_pre_admin_privileges_survive_manager_reload(tmp_path, monkeypatch):
+    auth_mod, mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     mgr.create_user("admin", "pw-123456", is_admin=True)
     mgr.create_user("bob", "pw-123456")
     assert mgr.set_privileges("bob", {"can_use_research": False}) is True

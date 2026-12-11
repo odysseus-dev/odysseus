@@ -25,11 +25,14 @@ def test_build_dav_client_disables_redirects():
     assert client.session.max_redirects == 0
 
 
-def test_dav_client_does_not_follow_redirect_to_internal_host():
+def test_dav_client_does_not_follow_redirect_to_internal_host(monkeypatch):
     """End-to-end through the real DAVClient: a 302 toward an internal host
     must NOT be followed. Exercise the session limit separately because some
     caldav versions independently refuse cross-origin PROPFIND redirects."""
     pytest.importorskip("caldav")
+    # Allow this test's local 127.0.0.1 stand-in "public" server so the
+    # redirect-limit boundary itself is exercised end-to-end.
+    monkeypatch.setattr(caldav_sync, "_validate_caldav_address", lambda _addr: None)
 
     sink_hits: list[str] = []
     public_methods: list[str] = []
@@ -121,6 +124,15 @@ def test_dav_client_does_not_follow_redirect_to_internal_host():
         public_thread.join()
         internal.server_close()
         public.server_close()
+
+
+def test_build_dav_client_blocks_loopback_at_connect_time_by_default():
+    """Default _build_dav_client must fail closed against loopback targets at connect time."""
+    pytest.importorskip("caldav")
+    client = caldav_sync._build_dav_client("http://127.0.0.1:9/dav", "u", "p")
+    client.timeout = 2
+    with pytest.raises(ValueError, match="not allowed"):
+        client.request("http://127.0.0.1:9/dav", "GET", "")
 
 
 def test_sync_and_writeback_construct_clients_through_the_helper():

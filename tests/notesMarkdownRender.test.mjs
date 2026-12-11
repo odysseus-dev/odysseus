@@ -91,7 +91,7 @@ test('an upload written with another address of this server loads from here, and
     assert.equal(html.includes(host), false, 'the other address is never fetched');
     const mapped = mdToHtml(`![cat](${host}/api/upload/${id}.png "w=33")`, { images: 'notes', dialect: 'notes', sourceMap: true });
     assert.match(mapped, /data-md-image="" data-md-upload=""/, mapped);
-    assert.match(mapped, new RegExp(`data-md-dest="${host.replace(/[.]/g, '\\.')}/api/upload/${id}\\.png &quot;w=33&quot;"`), mapped);
+    assert.equal(mapped.includes(`data-md-dest="${host}/api/upload/${id}.png &quot;w=33&quot;"`), true, mapped);
   }
   // A shared note loads it through the note, like any upload.
   assert.match(mdToHtml(`![](https://old.example/api/upload/${id})`, { images: 'notes', mediaNote: 'n1' }), new RegExp(`src="/api/notes/n1/media/${id}"`));

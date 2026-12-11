@@ -40,6 +40,17 @@ def test_host_shell_rejects_unknown_action_shape() -> None:
     assert block is None
 
 
+def test_native_tool_parse_errors_do_not_log_private_arguments(caplog):
+    private_marker = "private-draft-fixture"
+    malformed = '{"body":"' + private_marker
+    assert function_call_to_tool_block("send_email", malformed) is None
+    assert function_call_to_tool_block("send_email", json.dumps([private_marker])) is None
+
+    assert "Failed to parse function call arguments" in caplog.text
+    assert "Rejecting non-object email function call arguments" in caplog.text
+    assert private_marker not in caplog.text
+
+
 def test_web_search_native_command_arg_repairs_to_query_before_required_check() -> None:
     block = function_call_to_tool_block(
         "web_search",

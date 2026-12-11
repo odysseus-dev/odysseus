@@ -1809,6 +1809,7 @@ async def test_dispatcher_enforces_bound_contract_without_external_mutations(mon
     from tests.runtime_evidence_helpers import server_authorized_executor
     execute_tool_block = server_authorized_executor(execute_tool_block)
 
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     handler = AsyncMock(return_value={"events": [], "exit_code": 0})
     monkeypatch.setattr(tool_implementations, "do_manage_calendar", handler)
     monkeypatch.setattr(tool_execution, "_owner_is_admin", lambda owner: True)

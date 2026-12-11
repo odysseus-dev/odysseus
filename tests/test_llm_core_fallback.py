@@ -534,6 +534,9 @@ def test_response_cache_is_partitioned_by_non_secret_header_identity(monkeypatch
             json={"choices": [{"message": {"content": f"answer from {credential}"}}]},
         )
 
+    from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
+
+    route_safe_requests_to_patched_httpx(monkeypatch)
     monkeypatch.setattr(llm_core.httpx, "post", fake_post)
     messages = [{"role": "user", "content": "same prompt"}]
     try:

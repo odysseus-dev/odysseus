@@ -15,6 +15,31 @@ reference; that file is the standard the refactor works toward.
 
 ## Running focused subsets (taxonomy markers)
 
+On Linux, run the regression suites in the same private network namespace as
+CI. Use a clean checkout and keep the virtualenv and browser cache outside
+`/tmp`. The runner uses non-interactive sudo to create disposable network and
+mount namespaces, then drops to the invoking user before starting the suite.
+It starts with a small environment allowlist and disables dotenv loading.
+Tests can create loopback listeners and exercise bubblewrap inside the namespace.
+
+```bash
+scripts/test-isolated ./venv/bin/python -m pytest -m area_security
+```
+
+To include the offline BasicSR wheel test, stage the pinned build backends
+before entering the namespace and pass the wheel directory to the runner.
+
+```bash
+export TEST_WHEELHOUSE="$HOME/.cache/odysseus-test-wheelhouse"
+./venv/bin/python -m pip download --require-hashes --no-deps --only-binary=:all: \
+  --dest "$TEST_WHEELHOUSE" -r tests/requirements-wheel-build.txt
+scripts/test-isolated ./venv/bin/python -m pytest tests/test_native_basicsr_wheel_security.py
+```
+
+For intentional service integration, start disposable test services in the
+same namespace and pass their fixture addresses to the test process there.
+Run Docker-specific tests separately with dedicated containers and mounts.
+
 The shared static-server fixture binds an ephemeral loopback port and publishes
 `ODYSSEUS_TEST_STATIC_ORIGIN` to browser tests and their Node subprocesses.
 `ODYSSEUS_TEST_STATIC_PORT` can pin a port for an external client; leave it unset
@@ -291,6 +316,27 @@ Use when a test asserts on a CSS rule.
   driven through Playwright, so it gets the whole shipped cascade.
 - All of them fail loudly if `index.html` links a stylesheet that is missing.
 - Not for vendored CSS under `static/lib/`, which they deliberately skip.
+
+### `tests.helpers.shell_argv.bash_argv`
+
+Use when a test must show what argv bash builds from a Cookbook serve command.
+
+- Runs the command through `eval` like the serve runner, with each allowlisted
+  serve binary replaced by a function that prints its arguments.
+- Compare the output for two command strings to prove a rewrite kept the argv.
+- Skips when bash is unavailable. Only pass commands whose other effects are
+  harmless, since anything besides the stubs runs for real.
+
+### `tests.helpers.outbound_fakes.route_safe_requests_to_patched_httpx`
+
+Use when a test fakes provider HTTP by patching `httpx.get`/`httpx.post` and the
+code under test sends through `src.url_safety.safe_httpx_request`.
+
+- Production requests always use the pinned transport, so without this the
+  patched method is never called and the request reaches the network.
+- Keeps URL syntax and literal-IP validation, then calls the patched method.
+  An unpatched method raises a missing-fake assertion.
+- Not for pinning or SSRF tests: those must exercise the real transport.
 
 ### `tests.helpers.cli_loader.load_script`
 

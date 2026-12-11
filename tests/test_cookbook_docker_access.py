@@ -191,20 +191,9 @@ async def test_local_container_serve_allows_generated_docker_exec_when_enabled(
             assert cookbook_routes.host_docker_access_enabled() is True
         return True
 
-    class _Stderr:
-        async def read(self):
-            return b"mock launch stopped"
-
-    class _Process:
-        returncode = 1
-        stderr = _Stderr()
-
-        async def wait(self):
-            return None
-
-    async def launch(command, **kwargs):
-        launched_commands.append(command)
-        return _Process()
+    async def launch(session_id, script_path, **kwargs):
+        launched_commands.append((session_id, str(script_path)))
+        return 1, b"", b"mock launch stopped"
 
     monkeypatch.setattr(cookbook_routes, "_binary_available", binary_available)
     monkeypatch.setattr(cookbook_routes, "running_in_container", lambda: True)
@@ -220,8 +209,8 @@ async def test_local_container_serve_allows_generated_docker_exec_when_enabled(
         lambda **kwargs: "",
     )
     monkeypatch.setattr(
-        cookbook_routes.asyncio,
-        "create_subprocess_shell",
+        cookbook_routes,
+        "run_local_tmux_launch_async",
         launch,
     )
 

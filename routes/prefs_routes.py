@@ -1,32 +1,73 @@
 """User preferences API — per-user key/value store backed by a JSON file."""
 import json
+import os
 from typing import Any, Optional
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 from core.atomic_io import atomic_write_json, store_transaction
-from src.auth_helpers import get_current_user
+from src.auth_helpers import get_current_user, is_delegated_credential
+from src.owner_identity import auth_disabled, owner_key, is_request_sentinel_owner, is_default_local_owner
+from src.document_writing_style import DOCUMENT_STYLE_KEY, MAX_PERSONAL_STYLE_CHARS
 from src.constants import USER_PREFS_FILE
 
 PREFS_FILE = USER_PREFS_FILE
 _MAX_PATCH_KEYS = 32
-_FOREGROUND_POLICY_KEYS = (
+# These values must not be inherited from, or written into, the first named
+# account when auth is disabled. A private prose style is not a shared default.
+_SINGLE_USER_SCOPED_KEYS = (
     "foreground_fallback_enabled",
     "foreground_model_fallbacks",
+    "document_writing_style",
 )
 
 
 def _load():
-    """Load the raw prefs file (internal use only)."""
-    try:
-        with open(PREFS_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+    """Only absence/empty storage is an empty configuration."""
+    from core.optional_json import OptionalJSONError, read_optional_json
+    prefs = read_optional_json(PREFS_FILE)
+    if "_users" in prefs and not isinstance(prefs["_users"], dict):
+        raise OptionalJSONError("Invalid preferences owner namespace; preserve and repair the original")
+    return prefs
 
 
 def _save(prefs):
-    atomic_write_json(PREFS_FILE, prefs, indent=2)
+    # Transactions hold the existing store lock across read/modify/write.
+    # Recheck the file before replacement, without changing the writer seam.
+    from core.optional_json import read_optional_json
+    read_optional_json(PREFS_FILE)
+    atomic_write_json(PREFS_FILE, prefs, indent=2, reject_symlink=True)
+
+
+def _existing_owner_prefs(users, owner):
+    """Do not overwrite an existing unrecognized owner record."""
+    from core.optional_json import OptionalJSONError
+    existing = users.get(owner, {})
+    if not isinstance(existing, dict):
+        raise OptionalJSONError("Invalid owner preferences; preserve and repair the original")
+    return dict(existing)
+
+
+@store_transaction(lambda: PREFS_FILE)
+def purge_user_prefs(target_owner: str) -> int:
+    """Remove all per-user preference entries matching target_owner.
+
+    Fails closed on unreadable or corrupt preference files so account deletion
+    cannot silently leave stale preferences behind for a reused username.
+    """
+    norm = str(target_owner or "").strip().lower()
+    if not norm:
+        return 0
+    prefs = _load()
+    users_map = prefs.get("_users")
+    if not isinstance(users_map, dict):
+        return 0
+    keys_to_drop = [k for k in list(users_map) if str(k).strip().lower() == norm]
+    if not keys_to_drop:
+        return 0
+    for key in keys_to_drop:
+        users_map.pop(key, None)
+    _save(prefs)
+    return len(keys_to_drop)
 
 
 def _load_for_user(user: Optional[str] = None) -> dict:
@@ -36,17 +77,17 @@ def _load_for_user(user: Optional[str] = None) -> dict:
     if isinstance(users, dict):
         if user is None:
             # Auth disabled — return first user's prefs for backward compat
-            prefs = dict(next(iter(users.values()), {}))
-            # Foreground fallback consent is never borrowed from a named
-            # owner. Auth-disabled operation has a separate flat/root opt-in
-            # that remains inert when authentication is enabled again.
-            for key in _FOREGROUND_POLICY_KEYS:
+            first_key = next(iter(users), None)
+            prefs = _existing_owner_prefs(users, first_key) if first_key is not None else {}
+            # Private style and foreground consent are never borrowed from
+            # a named owner. Auth-disabled operation has a separate flat/root
+            # value that remains inert when authentication is enabled again.
+            for key in _SINGLE_USER_SCOPED_KEYS:
                 prefs.pop(key, None)
                 if key in all_prefs:
                     prefs[key] = all_prefs[key]
             return prefs
-        prefs = users.get(user, {})
-        return dict(prefs) if isinstance(prefs, dict) else {}
+        return _existing_owner_prefs(users, user)
     # A legacy flat store belongs only to auth-disabled single-user mode.
     # Copying it into the first named user's new `_users` record during an
     # auth transition would silently transfer another user's preferences and,
@@ -64,14 +105,9 @@ def _update_for_user(user: Optional[str], updates: dict) -> dict:
         if isinstance(users, dict):
             first_key = next(iter(users), None)
             if first_key is not None:
-                existing_named = users.get(first_key)
-                existing_named = (
-                    dict(existing_named)
-                    if isinstance(existing_named, dict)
-                    else {}
-                )
+                existing_named = _existing_owner_prefs(users, first_key)
                 for key, val in updates.items():
-                    if key in _FOREGROUND_POLICY_KEYS:
+                    if key in _SINGLE_USER_SCOPED_KEYS:
                         if val is None:
                             all_prefs.pop(key, None)
                         else:
@@ -84,7 +120,7 @@ def _update_for_user(user: Optional[str], updates: dict) -> dict:
                 users[first_key] = existing_named
                 _save(all_prefs)
                 res = dict(existing_named)
-                for key in _FOREGROUND_POLICY_KEYS:
+                for key in _SINGLE_USER_SCOPED_KEYS:
                     res.pop(key, None)
                     if key in all_prefs:
                         res[key] = all_prefs[key]
@@ -102,8 +138,7 @@ def _update_for_user(user: Optional[str], updates: dict) -> dict:
         all_prefs = dict(all_prefs)
         all_prefs["_users"] = {}
     users = all_prefs["_users"]
-    user_prefs = users.get(user)
-    user_prefs = dict(user_prefs) if isinstance(user_prefs, dict) else {}
+    user_prefs = _existing_owner_prefs(users, user)
     for key, val in updates.items():
         if val is None:
             user_prefs.pop(key, None)
@@ -145,17 +180,23 @@ def _mutate_for_user(user: Optional[str], mutator) -> Any:
         if isinstance(users, dict):
             first_key = next(iter(users), None)
             if first_key is not None:
-                existing_named = users.get(first_key)
-                target = (
-                    dict(existing_named)
-                    if isinstance(existing_named, dict)
-                    else {}
-                )
+                target = _existing_owner_prefs(users, first_key)
+                # Work on the local view, not on the named user's private
+                # scoped values. Restore those values after the mutation.
+                named_scoped = {key: target.pop(key) for key in _SINGLE_USER_SCOPED_KEYS if key in target}
+                for key in _SINGLE_USER_SCOPED_KEYS:
+                    if key in all_prefs:
+                        target[key] = all_prefs[key]
                 res = mutator(target)
-                for key in _FOREGROUND_POLICY_KEYS:
+                named_target = dict(target)
+                for key in _SINGLE_USER_SCOPED_KEYS:
                     if key in target:
-                        all_prefs[key] = target.pop(key)
-                users[first_key] = target
+                        all_prefs[key] = target[key]
+                        named_target.pop(key, None)
+                    else:
+                        all_prefs.pop(key, None)
+                named_target.update(named_scoped)
+                users[first_key] = named_target
                 _save(all_prefs)
                 return res
         all_prefs = dict(all_prefs)
@@ -167,8 +208,7 @@ def _mutate_for_user(user: Optional[str], mutator) -> Any:
         all_prefs = dict(all_prefs)
         all_prefs["_users"] = {}
     users = all_prefs["_users"]
-    user_prefs = users.get(user)
-    target = dict(user_prefs) if isinstance(user_prefs, dict) else {}
+    target = _existing_owner_prefs(users, user)
     res = mutator(target)
     users[user] = target
     _save(all_prefs)
@@ -194,24 +234,19 @@ def _save_for_user(user: Optional[str], prefs: dict):
         if isinstance(users, dict):
             first_key = next(iter(users), None)
             if first_key is not None:
-                existing_named = users.get(first_key)
-                existing_named = (
-                    dict(existing_named)
-                    if isinstance(existing_named, dict)
-                    else {}
-                )
-                named_foreground = {
+                existing_named = _existing_owner_prefs(users, first_key)
+                named_scoped = {
                     key: existing_named[key]
-                    for key in _FOREGROUND_POLICY_KEYS
+                    for key in _SINGLE_USER_SCOPED_KEYS
                     if key in existing_named
                 }
                 users[first_key] = {
                     key: value
                     for key, value in prefs.items()
-                    if key not in _FOREGROUND_POLICY_KEYS
+                    if key not in _SINGLE_USER_SCOPED_KEYS
                 }
-                users[first_key].update(named_foreground)
-                for key in _FOREGROUND_POLICY_KEYS:
+                users[first_key].update(named_scoped)
+                for key in _SINGLE_USER_SCOPED_KEYS:
                     if key in prefs:
                         all_prefs[key] = prefs[key]
                 _save(all_prefs)
@@ -224,28 +259,67 @@ def _save_for_user(user: Optional[str], prefs: dict):
         # fallback values must not be deleted or copied into the new owner.
         all_prefs = dict(all_prefs)
         all_prefs["_users"] = {}
+    _existing_owner_prefs(all_prefs["_users"], user)
     all_prefs["_users"][user] = prefs
     _save(all_prefs)
+
+
+# These keys are owned by typed calendar endpoints or the internal owner map.
+# Generic user JSON must not be persisted in an encryption-bearing namespace.
+_RESERVED_PREF_KEYS = frozenset({"_users", "caldav", "caldav_accounts"})
+
+
+def _reject_reserved_updates(keys):
+    if _RESERVED_PREF_KEYS.intersection(keys):
+        raise HTTPException(400, "Use the dedicated calendar configuration API for credential settings")
+
+
+def _private_style_access(request, user):
+    return not is_delegated_credential(request) and (
+        auth_disabled() or bool(owner_key(user) and not is_request_sentinel_owner(user)
+                                and not is_default_local_owner(user))
+    )
+
+
+def _validate_private_style_update(request, user, updates):
+    if DOCUMENT_STYLE_KEY not in updates:
+        return
+    if not _private_style_access(request, user):
+        raise HTTPException(403, "Writing style requires an interactive session")
+    style = updates[DOCUMENT_STYLE_KEY]
+    if style is not None and (not isinstance(style, str) or len(style) > MAX_PERSONAL_STYLE_CHARS):
+        raise HTTPException(400, "style must be a string of at most 8000 characters")
 
 
 def setup_prefs_routes():
     router = APIRouter(prefix="/api/prefs", tags=["preferences"])
 
     @router.get("")
-    async def get_all_prefs(request: Request):
+    async def get_all_prefs(request: Request, response: Response):
         user = get_current_user(request)
-        return _load_for_user(user)
+        prefs = _load_for_user(user)
+        if not _private_style_access(request, user):
+            prefs.pop(DOCUMENT_STYLE_KEY, None)
+        if DOCUMENT_STYLE_KEY in prefs:
+            response.headers["Cache-Control"] = "no-store"
+        return prefs
 
     @router.get("/{key}")
-    async def get_pref(request: Request, key: str):
+    async def get_pref(request: Request, response: Response, key: str):
         user = get_current_user(request)
+        if key == DOCUMENT_STYLE_KEY:
+            if not _private_style_access(request, user):
+                raise HTTPException(403, "Writing style requires an interactive session")
+            response.headers["Cache-Control"] = "no-store"
         prefs = _load_for_user(user)
         return {"key": key, "value": prefs.get(key)}
 
     @router.put("/{key}")
     async def set_pref(request: Request, key: str, body: dict):
         user = get_current_user(request)
+        _reject_reserved_updates((key,))
         val = body.get("value") if isinstance(body, dict) else None
+        _validate_private_style_update(request, user, {key: val})
         prefs = await _update_off_loop(user, {key: val})
         return {"key": key, "value": prefs.get(key)}
 
@@ -266,6 +340,8 @@ def setup_prefs_routes():
         if not all(isinstance(key, str) and key.strip() for key in values):
             raise HTTPException(400, "preference keys must be non-empty strings")
         user = get_current_user(request)
+        _reject_reserved_updates(values)
+        _validate_private_style_update(request, user, values)
         prefs = await _update_off_loop(user, values)
         return {"values": {key: prefs.get(key) for key in values}}
 

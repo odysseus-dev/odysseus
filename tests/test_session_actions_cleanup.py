@@ -165,3 +165,50 @@ def test_auto_sort_keeps_old_nonempty_sessions_even_with_throwaway_title(monkeyp
         assert "Cleaned 0 sessions" in result
     finally:
         db.close()
+
+
+def test_auto_sort_reclaims_legacy_incognito_shells_without_title_inference(monkeypatch):
+    """Rows left by pre-`is_incognito` releases are classified by content, not title.
+
+    Those releases kept Nobody-mode turns in memory only, so a leftover
+    incognito row is an empty shell; the ordinary empty-session sweep removes
+    it. A legacy row with the same title and saved messages is an ordinary
+    chat and must survive.
+    """
+    session_factory = _make_session_factory()
+    _install_session_factory(monkeypatch, session_factory)
+
+    old_time = utcnow_naive() - timedelta(hours=2)
+    db = session_factory()
+    try:
+        for sid, name in (("legacy-shell-nobody", "Nobody"), ("legacy-shell-incognito", "Incognito"),
+                          ("legacy-chat-nobody", "Nobody"), ("legacy-chat-incognito", "Incognito")):
+            db.add(
+                DbSession(
+                    id=sid,
+                    owner="alice",
+                    name=name,
+                    endpoint_url="",
+                    model="",
+                    archived=False,
+                    is_incognito=False,
+                    created_at=old_time,
+                    updated_at=old_time,
+                    last_accessed=old_time,
+                )
+            )
+        _add_message(db, "legacy-chat-nobody", "user", "keep me", old_time)
+        _add_message(db, "legacy-chat-incognito", "user", "keep me too", old_time)
+        db.commit()
+    finally:
+        db.close()
+
+    asyncio.run(session_actions.run_auto_sort("alice", skip_llm=True))
+
+    db = session_factory()
+    try:
+        remaining = {row.id for row in db.query(DbSession).all()}
+        assert remaining == {"legacy-chat-nobody", "legacy-chat-incognito"}
+        assert db.query(DbMessage).count() == 2
+    finally:
+        db.close()

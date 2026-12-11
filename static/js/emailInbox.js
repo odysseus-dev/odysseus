@@ -11,6 +11,7 @@ import { applyEdgeDock } from './modalSnap.js';
 import { buildReplyAllCc, extractEmail } from './emailLibrary/replyRecipients.js';
 import { emailApiUrl, emailAccountQuery } from './emailShared.js';
 import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
+import { _htmlToPlainText } from './document/domain/documentKinds.js';
 
 const API_BASE = window.location.origin;
 const _acct = () => emailAccountQuery('&');
@@ -1005,19 +1006,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
     // and the reply doc opens empty (data.body.split throws).
     let _origBody = (typeof data.body === 'string' && data.body.length) ? data.body : '';
     if (!_origBody && typeof data.body_html === 'string' && data.body_html) {
-      _origBody = data.body_html
-        .replace(/<style[\s\S]*?<\/style>/gi, '')
-        .replace(/<script[\s\S]*?<\/script>/gi, '')
-        .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<\/p>/gi, '\n\n')
-        .replace(/<[^>]+>/g, '')
-        .replace(/&nbsp;/g, ' ')
-        .replace(/&amp;/g, '&')
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&quot;/g, '"')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
+      _origBody = _htmlToPlainText(data.body_html).replace(/\n{3,}/g, '\n\n').trim();
     }
 
     if (mode === 'forward') {

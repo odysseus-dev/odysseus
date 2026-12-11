@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 
-from core.platform_compat import IS_WINDOWS, which_tool
+from core.platform_compat import IS_WINDOWS, operator_proxy_env, sanitized_subprocess_env, which_tool
 from src.runtime_paths import get_app_root
 
 logger = logging.getLogger(__name__)
@@ -145,7 +145,54 @@ def _browser_mcp_args(args: list[str]) -> list[str]:
     return out
 
 
-def builtin_python_env(base_dir: str) -> dict[str, str]:
+# Only the trusted registration and reconnect paths select these service
+# contracts. Never select one using a user-configured server's metadata.
+_BUILTIN_COMMON_ENV = ("ODYSSEUS_DATA_DIR", "DATA_DIR", "AUTH_ENABLED")
+_VECTOR_ENV = (
+    "CHROMADB_HOST", "CHROMADB_PORT", "CHROMADB_CONNECT_TIMEOUT",
+    "EMBEDDING_URL", "EMBEDDING_MODEL", "EMBEDDING_API_KEY",
+    "EMBEDDING_BATCH_SIZE", "EMBEDDING_MAX_CHARS", "EMBEDDING_BLOCK_PRIVATE_IPS",
+    "FASTEMBED_MODEL", "FASTEMBED_CACHE_PATH", "FASTEMBED_THREADS",
+    "LLM_HOST", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+)
+_MODEL_ENV = ("DATABASE_URL", "LLM_HOST", "LLM_HOSTS", "LLM_CA_BUNDLE")
+_BUILTIN_SERVICE_ENV = {
+    "rag": _VECTOR_ENV,
+    "memory": _VECTOR_ENV + ("ODYSSEUS_MCP_MEMORY_OWNER", "ODYSSEUS_MEMORY_OWNER"),
+    "image_gen": _MODEL_ENV + ("IMAGE_BLOCK_PRIVATE_IPS", "MODELENDPOINT_BLOCK_PRIVATE_IPS"),
+    "email": _MODEL_ENV + (
+        "ODYSSEUS_MCP_EMAIL_OWNER", "ODYSSEUS_EMAIL_OWNER", "ODYSSEUS_DOCUMENT_OWNER",
+        "ODYSSEUS_MAIL_ATTACHMENTS_DIR", "EMAIL_CACHE_DB",
+        "EMAIL_SOCKET_TIMEOUT", "EMAIL_LIST_CACHE_TTL_SECONDS",
+        "EMAIL_ALLOW_PRIVATE_IPS", "EMAIL_BLOCK_PRIVATE_IPS",
+        "IMAP_HOST", "IMAP_PORT", "IMAP_USER", "IMAP_PASSWORD",
+        "IMAP_SSL", "IMAP_STARTTLS",
+        "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD",
+        "SMTP_SECURITY", "SMTP_STARTTLS", "SMTP_SSL", "EMAIL_FROM",
+        "ARCHIVE_FOLDER", "TRASH_FOLDER",
+    ),
+}
+
+
+def mcp_stdio_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Build a stdio environment without implicit app or loader configuration.
+
+    Explicit server configuration retains its existing meaning. The image's
+    fixed Node system-CA option is safe to inherit; arbitrary loader options
+    and the application's Python import path are not.
+    """
+    child = sanitized_subprocess_env(extra)
+    for key in tuple(child):
+        if extra and extra.get(key) is not None:
+            continue
+        if key.upper() in {"PYTHONPATH", "BITWARDENCLI_APPDATA_DIR"}:
+            child.pop(key)
+        elif key.upper() == "NODE_OPTIONS" and child[key].strip() != "--use-openssl-ca":
+            child.pop(key)
+    return child
+
+
+def builtin_python_env(base_dir: str, *, server_id: str | None = None) -> dict[str, str]:
     """Environment for built-in Python MCP subprocesses.
 
     The app root must be importable so mcp_servers can import local modules, but
@@ -157,7 +204,16 @@ def builtin_python_env(base_dir: str) -> dict[str, str]:
     for item in existing.split(os.pathsep):
         if item and item not in parts:
             parts.append(item)
-    return {"PYTHONPATH": os.pathsep.join(parts)}
+    env = {"PYTHONPATH": os.pathsep.join(parts)}
+    if server_id is not None:
+        for key in _BUILTIN_COMMON_ENV + _BUILTIN_SERVICE_ENV[server_id]:
+            if key in os.environ:
+                env[key] = os.environ[key]
+        # Chroma and model-cache downloads use operator-owned service settings.
+        # The embedding HTTP transport itself still pins destinations directly.
+        if server_id in {"rag", "memory"}:
+            env.update(operator_proxy_env())
+    return env
 
 
 async def register_builtin_servers(mcp_manager):
@@ -177,7 +233,8 @@ async def register_builtin_servers(mcp_manager):
                 transport="stdio",
                 command=python,
                 args=[script_path],
-                env=builtin_python_env(base_dir),
+                env=builtin_python_env(base_dir, server_id=server_id),
+                describe_env_identity=False,
             )
             if ok:
                 logger.info(f"Built-in MCP server registered: {name}")
@@ -232,6 +289,7 @@ async def register_builtin_servers(mcp_manager):
                     )
                     os.makedirs(cache_home, exist_ok=True)
                     env = {
+                        **operator_proxy_env(),
                         "XDG_CACHE_HOME": cache_home,
                         "PLAYWRIGHT_BROWSERS_PATH": os.path.join(cache_home, "browsers"),
                     }
@@ -289,6 +347,7 @@ async def _is_npx_package_cached(npx_path, package_spec, timeout_s=5):
             npx_path, "--no-install", package_spec, "--version",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=mcp_stdio_env(operator_proxy_env()),
         )
     except NotImplementedError:
         try:
@@ -296,6 +355,7 @@ async def _is_npx_package_cached(npx_path, package_spec, timeout_s=5):
                 [npx_path, "--no-install", package_spec, "--version"],
                 capture_output=True,
                 timeout=timeout_s,
+                env=mcp_stdio_env(operator_proxy_env()),
             )
         except (subprocess.TimeoutExpired, OSError, ValueError):
             return False

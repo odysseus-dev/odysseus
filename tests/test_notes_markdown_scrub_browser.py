@@ -1,8 +1,10 @@
 """Notes Markdown sanitization and mounted card / note window interactions in Chromium."""
 import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import re
+import threading
 
 import pytest
 
@@ -319,3 +321,377 @@ def test_task_link_navigates_and_checkbox_still_toggles(page):
     # wanted state ride along (the toggle route's `text` and `done`).
     assert [t["body_revision"] for t in toggles] == ["r0", "r1"]
     assert [t.get("done") for t in toggles] in ([True, False], [None, None])
+
+
+def test_sanitizer_enforces_referrerpolicy_and_rel_in_real_dompurify(page):
+    """Real Chromium + vendored DOMPurify 3.5.1 checks for P2-1 and P3 rel/SVG hardening."""
+    res = page.evaluate("""async () => {
+      const md = await import('/static/js/markdown.js');
+      const allowedHost = document.createElement('div');
+      const renderedHost = document.createElement('div');
+      document.body.append(allowedHost, renderedHost);
+
+      const probeHtml = [
+        '<img id="bad-img" src="/api/upload/pixel.png" REFERRERPOLICY=" unsafe-url ">',
+        '<img id="ok-img" src="/api/upload/pixel.png" referrerpolicy=" No-Referrer ">',
+        '<a id="bad-a" href="https://example.org" referrerpolicy="origin" target="_blank" rel="opener external">ext</a>',
+        '<svg><image href="https://evil.example/svg.png" width="10" height="10"/><use href="#x"/><foreignObject><div>hi</div></foreignObject></svg>',
+      ].join('');
+
+      md.replaceWithSanitizedHtml(allowedHost, probeHtml);
+      md.replaceWithRenderedMarkdown(renderedHost, probeHtml);
+
+      const inspect = (root) => ({
+        badImgRef: root.querySelector('#bad-img')?.getAttribute('referrerpolicy'),
+        okImgRef: root.querySelector('#ok-img')?.getAttribute('referrerpolicy'),
+        badARef: root.querySelector('#bad-a')?.getAttribute('referrerpolicy'),
+        badARel: root.querySelector('#bad-a')?.getAttribute('rel'),
+        svgBlockedTags: root.querySelectorAll('image, use, feimage, foreignobject').length,
+      });
+      const out = { allowed: inspect(allowedHost), rendered: inspect(renderedHost) };
+      allowedHost.remove();
+      renderedHost.remove();
+      return out;
+    }""")
+    for branch in ("allowed", "rendered"):
+        assert res[branch]["badImgRef"] is None, res
+        assert res[branch]["okImgRef"] == "no-referrer", res
+        assert res[branch]["badARef"] is None, res
+        rel_tokens = set((res[branch]["badARel"] or "").split())
+        assert "opener" not in rel_tokens, res
+        assert {"noopener", "noreferrer", "external"}.issubset(rel_tokens), res
+        assert res[branch]["svgBlockedTags"] == 0, res
+    assert page.foreign_requests == []
+
+
+def test_processed_markdown_preserves_trusted_svg_previews_and_blocks_forged_iframes(page):
+    """Real Chromium checks for P2-2: fenced and raw SVG visuals (including inside
+    thinking blocks and across repeated edits) survive via unforgeable slot hydration
+    while KaTeX, code controls, and task markers stay intact and arbitrary iframes or
+    forged slots remain inert."""
+    page.add_script_tag(url=f"{ORIGIN}/static/lib/katex/katex.min.js")
+    res = page.evaluate("""async () => {
+      window.__xss = 0;
+      const md = await import('/static/js/markdown.js');
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+
+      const initialSource = [
+        '<think>',
+        'Sketching architecture:',
+        '',
+        '```svg',
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><title>ThinkSketch</title><rect width="80" height="40" fill="gray"/></svg>',
+        '```',
+        '</think>',
+        '',
+        'Initial answer with fenced and raw SVG plus math $\\\\sqrt{x^2 + 1}$:',
+        '',
+        '```svg',
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><title>Arch</title><script>parent.__xss++</script><rect width="120" height="60" fill="teal"/></svg>',
+        '```',
+        '',
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90"><title>RawDiagram</title><circle cx="45" cy="45" r="30" fill="navy"/></svg>',
+        '',
+        '<iframe class="chat-svg-preview" sandbox="allow-scripts allow-same-origin" srcdoc="<script>parent.__xss++</script>"></iframe>',
+        '<details><summary>forged</summary><span data-svg-visual-slot="forged-0">forged-text</span><div data-svg-visual-slot="forged-1"></div></details>',
+      ].join('\\n');
+
+      md.replaceWithProcessedMarkdown(host, md.squashOutsideCode(initialSource));
+      const readState = () => {
+        const frames = Array.from(host.querySelectorAll('iframe'));
+        const forgedSpan = host.querySelector('span[data-svg-visual-slot="forged-0"]');
+        return {
+          iframeCount: frames.length,
+          titles: frames.map(f => f.getAttribute('title')),
+          allSandboxed: frames.every(f => f.getAttribute('sandbox') === ''),
+          allNoReferrer: frames.every(f => f.getAttribute('referrerpolicy') === 'no-referrer'),
+          allHaveCsp: frames.every(f => Boolean(f.getAttribute('srcdoc')?.includes("default-src 'none'"))),
+          thinkingSections: host.querySelectorAll('.thinking-section').length,
+          katexSpans: host.querySelectorAll('.katex').length,
+          forgedStayedBenignSpan: Boolean(forgedSpan && forgedSpan.textContent === 'forged-text'),
+          xss: window.__xss,
+        };
+      };
+      const first = readState();
+
+      // Repeated edit with updated diagram title and code block + [DONE]
+      const editedSource = [
+        'Edited answer with display math:',
+        '',
+        '$$\\\\frac{a}{b} + \\\\sum_{i=1}^{n} x_i$$',
+        '',
+        '```svg',
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>Updated</title><circle cx="50" cy="50" r="40" fill="coral"/></svg>',
+        '```',
+        '',
+        '```python',
+        'print("ok")',
+        '```',
+        '',
+        '[DONE]',
+      ].join('\\n');
+      md.replaceWithProcessedMarkdown(host, md.squashOutsideCode(editedSource));
+      const second = {
+        ...readState(),
+        codeButtonSvgs: host.querySelectorAll('pre button svg').length,
+        taskDoneSvg: host.querySelectorAll('.task-completed-icon svg').length,
+      };
+
+      // Direct replaceWithRenderedMarkdown must still forbid all iframe/srcdoc markup.
+      md.replaceWithRenderedMarkdown(
+        host,
+        '<figure class="chat-svg-visual"><iframe class="chat-svg-preview" sandbox="" srcdoc="<p>x</p>"></iframe></figure>',
+      );
+      const directIframes = host.querySelectorAll('iframe').length;
+      host.remove();
+      return { first, second, directIframes };
+    }""")
+    assert res["first"]["iframeCount"] == 3, res
+    assert res["first"]["titles"] == ["ThinkSketch", "Arch", "RawDiagram"], res
+    assert res["first"]["allSandboxed"] is True, res
+    assert res["first"]["allNoReferrer"] is True, res
+    assert res["first"]["allHaveCsp"] is True, res
+    assert res["first"]["thinkingSections"] == 1, res
+    assert res["first"]["katexSpans"] >= 1, res
+    assert res["first"]["forgedStayedBenignSpan"] is True, res
+    assert res["first"]["xss"] == 0, res
+    assert res["second"]["iframeCount"] == 1, res
+    assert res["second"]["titles"] == ["Updated"], res
+    assert res["second"]["allSandboxed"] is True, res
+    assert res["second"]["allNoReferrer"] is True, res
+    assert res["second"]["katexSpans"] >= 1, res
+    assert res["second"]["codeButtonSvgs"] >= 3, res
+    assert res["second"]["taskDoneSvg"] == 1, res
+    assert res["directIframes"] == 0, res
+    assert page.foreign_requests == []
+
+
+def _start_local_http_server(handler_cls):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def _static_mime_type(path: Path) -> str:
+    return {
+        ".html": "text/html; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".mjs": "application/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".woff2": "font/woff2",
+        ".ico": "image/x-icon",
+    }.get(path.suffix.lower(), "application/octet-stream")
+
+
+def test_referrerpolicy_unsafe_url_blocks_referer_header_on_network_request():
+    """Browser-level P2-1 regression: unsafe referrerpolicy on untrusted HTML must not
+    override the page's Referrer-Policy: no-referrer header on actual Chromium fetches."""
+    if sync_playwright is None:
+        pytest.fail("playwright is required for browser tests. Install requirements-dev.txt")
+
+    pixel_bytes = base64.b64decode(PIXEL)
+    trap_hits = []
+
+    class TrapHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            trap_hits.append({
+                "path": self.path,
+                "referer": self.headers.get("Referer", ""),
+            })
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(pixel_bytes)
+
+        def log_message(self, *_args):
+            return
+
+    class AppHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            req_path = self.path.split("?", 1)[0]
+            if req_path == "/":
+                body = b"<!doctype html><html><head><meta charset='utf-8'></head><body></body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            rel = req_path.lstrip("/")
+            full = (ROOT / rel).resolve()
+            static_root = (ROOT / "static").resolve()
+            if not str(full).startswith(str(static_root) + os.sep) or not full.is_file():
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", _static_mime_type(full))
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(full.read_bytes())
+
+        def log_message(self, *_args):
+            return
+
+    trap_server, trap_thread, trap_origin = _start_local_http_server(TrapHandler)
+    app_server, app_thread, app_origin = _start_local_http_server(AppHandler)
+    try:
+        with sync_playwright() as playwright:
+            launch_kwargs = {"headless": True, "args": ["--disable-dev-shm-usage", "--no-sandbox"]}
+            if os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"):
+                launch_kwargs["executable_path"] = os.environ["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"]
+            browser = playwright.chromium.launch(**launch_kwargs)
+            try:
+                browser_page = browser.new_page()
+                browser_page.goto(f"{app_origin}/?secret=token-98765#frag", wait_until="domcontentloaded")
+                attrs = browser_page.evaluate("""async (trapOrigin) => {
+                  const md = await import('/static/js/markdown.js');
+                  const allowedHost = document.createElement('div');
+                  const renderedHost = document.createElement('div');
+                  document.body.append(allowedHost, renderedHost);
+
+                  const loadDone = (root, id) => new Promise((resolve) => {
+                    const img = root.querySelector(id);
+                    if (!img || img.complete) { resolve(); return; }
+                    img.addEventListener('load', () => resolve(), { once: true });
+                    img.addEventListener('error', () => resolve(), { once: true });
+                    setTimeout(resolve, 2000);
+                  });
+
+                  md.replaceWithSanitizedHtml(
+                    allowedHost,
+                    `<img id="a-img" src="${trapOrigin}/allowed.png" referrerpolicy="unsafe-url">`,
+                  );
+                  md.replaceWithRenderedMarkdown(
+                    renderedHost,
+                    `<img id="r-img" src="${trapOrigin}/rendered.png" REFERRERPOLICY="unsafe-url">`
+                    + `<svg><image href="${trapOrigin}/svg-leak.png" width="10" height="10"/></svg>`,
+                  );
+                  await Promise.all([loadDone(allowedHost, '#a-img'), loadDone(renderedHost, '#r-img')]);
+                  await new Promise(r => setTimeout(r, 150));
+                  return {
+                    allowedRef: allowedHost.querySelector('#a-img')?.getAttribute('referrerpolicy'),
+                    renderedRef: renderedHost.querySelector('#r-img')?.getAttribute('referrerpolicy'),
+                  };
+                }""", trap_origin)
+            finally:
+                browser.close()
+    finally:
+        app_server.shutdown()
+        trap_server.shutdown()
+        app_server.server_close()
+        trap_server.server_close()
+        app_thread.join(timeout=5)
+        trap_thread.join(timeout=5)
+
+    assert attrs == {"allowedRef": None, "renderedRef": None}, attrs
+    hit_paths = [h["path"] for h in trap_hits]
+    assert "/allowed.png" in hit_paths and "/rendered.png" in hit_paths, trap_hits
+    assert "/svg-leak.png" not in hit_paths, trap_hits
+    assert all(h["referer"] == "" for h in trap_hits), trap_hits
+
+
+def test_service_worker_offline_mjs_import_succeeds_under_vary_origin():
+    """Browser-level P1-1 regression: service worker must serve precached DOMPurify (.mjs)
+    and markdown.js offline even when responses carry Vary: Origin from CORSMiddleware."""
+    if sync_playwright is None:
+        pytest.fail("playwright is required for browser tests. Install requirements-dev.txt")
+
+    class VaryStaticHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            req_path = self.path.split("?", 1)[0]
+            headers = [("Vary", "Origin")]
+            origin = self.headers.get("Origin")
+            if origin:
+                headers.append(("Access-Control-Allow-Origin", origin))
+                headers.append(("Access-Control-Allow-Credentials", "true"))
+
+            if req_path == "/static/sw-offline-test.html":
+                body = b"<!doctype html><html><head><meta charset='utf-8'></head><body>SW Test</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            rel = req_path.lstrip("/")
+            full = (ROOT / rel).resolve()
+            static_root = (ROOT / "static").resolve()
+            if not str(full).startswith(str(static_root) + os.sep) or not full.is_file():
+                self.send_response(404)
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", _static_mime_type(full))
+            for k, v in headers:
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(full.read_bytes())
+
+        def log_message(self, *_args):
+            return
+
+    sw_server, sw_thread, sw_origin = _start_local_http_server(VaryStaticHandler)
+    try:
+        with sync_playwright() as playwright:
+            launch_kwargs = {"headless": True, "args": ["--disable-dev-shm-usage", "--no-sandbox"]}
+            if os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"):
+                launch_kwargs["executable_path"] = os.environ["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"]
+            browser = playwright.chromium.launch(**launch_kwargs)
+            try:
+                context = browser.new_context()
+                sw_page = context.new_page()
+                sw_page.goto(f"{sw_origin}/static/sw-offline-test.html", wait_until="load")
+                install = sw_page.evaluate("""async () => {
+                  await navigator.serviceWorker.register('/static/sw.js?v=regression1');
+                  await navigator.serviceWorker.ready;
+                  if (!navigator.serviceWorker.controller) {
+                    await new Promise((res) => {
+                      navigator.serviceWorker.addEventListener('controllerchange', res, { once: true });
+                      setTimeout(res, 5000);
+                    });
+                  }
+                  const cacheKeys = await caches.keys();
+                  const cache = await caches.open(cacheKeys[0]);
+                  const purifyResp = await cache.match('/static/lib/dompurify/purify.es.mjs');
+                  return {
+                    controlled: Boolean(navigator.serviceWorker.controller),
+                    cacheKeys,
+                    purifyCached: Boolean(purifyResp),
+                    purifyVary: purifyResp ? purifyResp.headers.get('vary') : null,
+                  };
+                }""")
+                context.set_offline(True)
+                offline = sw_page.evaluate("""async () => {
+                  const pur = await import('/static/lib/dompurify/purify.es.mjs');
+                  const md = await import('/static/js/markdown.js');
+                  return {
+                    purifyVersion: pur.default?.version || null,
+                    hasSanitize: typeof md.sanitizeAllowedHtml === 'function',
+                    hasProcessed: typeof md.replaceWithProcessedMarkdown === 'function',
+                  };
+                }""")
+                context.close()
+            finally:
+                browser.close()
+    finally:
+        sw_server.shutdown()
+        sw_server.server_close()
+        sw_thread.join(timeout=5)
+
+    assert install["controlled"] is True, install
+    assert install["purifyCached"] is True, install
+    assert install["purifyVary"] == "Origin", install
+    assert offline["purifyVersion"] == "3.5.1", offline
+    assert offline["hasSanitize"] is True, offline
+    assert offline["hasProcessed"] is True, offline
