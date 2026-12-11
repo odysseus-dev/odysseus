@@ -1947,6 +1947,15 @@ def _ssh(host, cmd, port=None):
     return f"ssh {pf}{host} '{cmd}'"
 
 
+def _decode_powershell_quoted_path(path: str) -> str | None:
+    if len(path) < 2 or not (path.startswith("'") and path.endswith("'")):
+        return None
+    quoted = path[1:-1]
+    if "'" in quoted.replace("''", ""):
+        return None
+    return quoted.replace("''", "'")
+
+
 def _safe_env_prefix(ep: str | None, *, allow_target_expansion: bool = True) -> str | None:
     """Rewrite a `source <path>` env_prefix so it no-ops if the path is missing.
     Prevents `line N: <path>: No such file or directory` errors when a serve
@@ -1959,9 +1968,10 @@ def _safe_env_prefix(ep: str | None, *, allow_target_expansion: bool = True) -> 
     import shlex
     # PowerShell path prefixes on the wire use doubled ASCII apostrophes.
     # Decode those before the common path checks. shlex would drop them.
-    ps_path = re.fullmatch(r"\s*&\s*'((?:[^']|'')*)'\s*", ep)
-    if ps_path:
-        parts = ["&", ps_path[1].replace("''", "'")]
+    prefix = ep.strip()
+    ps_path = _decode_powershell_quoted_path(prefix[1:].lstrip()) if prefix.startswith("&") else None
+    if ps_path is not None:
+        parts = ["&", ps_path]
     else:
         try:
             parts = shlex.split(ep, posix=True)
@@ -2026,12 +2036,9 @@ def _local_windows_bash_env_prefix(ep: str | None) -> str | None:
     if not raw_path:
         return ep
     if raw_path.startswith("'"):
-        if len(raw_path) < 2 or not raw_path.endswith("'"):
+        path = _decode_powershell_quoted_path(raw_path)
+        if path is None:
             return ep
-        quoted_path = raw_path[1:-1]
-        if "'" in quoted_path.replace("''", ""):
-            return ep
-        path = quoted_path.replace("''", "'")
     else:
         path = raw_path.rstrip()
         if "'" in path or '"' in path:
