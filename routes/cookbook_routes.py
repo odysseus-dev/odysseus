@@ -1093,7 +1093,9 @@ def setup_cookbook_routes() -> APIRouter:
                 ps_lines.append('}}')
             ps_lines.append(f'Remove-Item -Force "$HOME\\{remote_runner}" -ErrorAction SilentlyContinue')
             runner_path = TMUX_LOG_DIR / f"{session_id}_run.ps1"
-            runner_path.write_text("\r\n".join(ps_lines) + "\r\n", encoding="utf-8")
+            # Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page,
+            # where UTF-8 bytes can decode to quote characters. The BOM pins UTF-8.
+            runner_path.write_text("\r\n".join(ps_lines) + "\r\n", encoding="utf-8-sig")
 
             # scp the .ps1 script, then launch it as a detached process with log + pid files
             launch_ps = (
@@ -1816,7 +1818,9 @@ def setup_cookbook_routes() -> APIRouter:
             ps_lines.append('Write-Host ""')
             ps_lines.append('Write-Host "=== Process exited with code $LASTEXITCODE ==="')
             runner_path = TMUX_LOG_DIR / f"{session_id}_run.ps1"
-            runner_path.write_text("\r\n".join(ps_lines) + "\r\n", encoding="utf-8")
+            # Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page,
+            # where UTF-8 bytes can decode to quote characters. The BOM pins UTF-8.
+            runner_path.write_text("\r\n".join(ps_lines) + "\r\n", encoding="utf-8-sig")
 
             launch_ps = (
                 '$sd = "$env:TEMP\\odysseus-sessions"; '
