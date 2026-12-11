@@ -4,6 +4,7 @@ import time
 
 import pytest
 from src import bg_jobs, bg_monitor
+from src.agent_runtime.outcome import read_outcome
 from src.agent_runtime import process_resources as resources
 from tests.test_background_resource_identity import store, seed
 from src.agent_runtime.resources import ResourceIdentityError
@@ -20,7 +21,8 @@ def monitor_session(monkeypatch):
     monkeypatch.setattr(src.agent_runs, 'is_active', lambda sid: False)
     async def drain(*args, **kwargs):
         messages.append('drained')
-        return 'continued', []
+        return read_outcome(['data: {"type":"completion_decision","data":{"status":"satisfied"}}\n\n',
+                             'data: {"delta":"continued"}\n\n'])
     monkeypatch.setattr(bg_monitor, '_drain_agent', drain)
     return messages
 
@@ -84,7 +86,7 @@ async def test_linkage_lost_during_continuation_cannot_deliver(store, monkeypatc
     _, rec = seed(store, status='done')
     async def interrupted(*args, **kwargs):
         (bg_jobs._JOBS_DIR / 'job.authority.json').unlink()
-        return 'must not be delivered', []
+        return read_outcome(['data: {"delta":"must not be delivered"}\n\n'])
     monkeypatch.setattr(bg_monitor, '_drain_agent', interrupted)
     assert await bg_monitor._process_followup(rec) is bg_monitor.FollowupResult.TERMINAL_UNFOLLOWABLE
     assert not monitor_session

@@ -8,7 +8,7 @@ import pytest
 from src.agent_runtime.completion import with_completion_gate
 from src.agent_runtime.completion import completion_answer
 from src.agent_evidence import CompletionRequirements, EvidenceLedger, infer_completion_requirements
-from src.agent_runtime.journal import current_journal
+from src.agent_runtime.journal import current_journal, record_dispatch_result
 from src.tool_types import ToolBlock
 from tests.runtime_evidence_helpers import authoritative_executor
 
@@ -110,6 +110,7 @@ def _decision(chunks):
 
 @authoritative_executor
 async def _successful_tool(block):
+    record_dispatch_result(succeeded=True, subprocess_exit_code=0)
     return block.tool_type, {'exit_code': 0, 'output': 'OK'}
 
 

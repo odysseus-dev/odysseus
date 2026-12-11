@@ -103,6 +103,32 @@ def _search_tokens(value: str) -> list[str]:
     return tokens
 
 
+def note_revision(note):
+    from src.agent_runtime.identity import digest
+
+    return digest([note.updated_at, note.title, note.content, note.items, note.note_type,
+                   note.color, note.label, note.pinned, note.archived, note.due_date])
+
+
+def _note_has_pending_write(db, note) -> bool:
+    """Whether the session holds a change to this note's own row."""
+    return note in db.new or db.is_modified(note, include_collections=False)
+
+
+def _record_note_commit(note, action):
+    """Attach a committed manage_notes write to its journaled dispatch.
+
+    Called after the commit, on the refreshed row: the guarded compare-and-swap
+    writes the row itself, so the receipt names the committed state that the
+    completion evidence later compares with the live note.
+    """
+    from src.agent_runtime.journal import ResourceCommit, current_action_receipt, record_resource_commit
+
+    dispatch = current_action_receipt()
+    if dispatch is not None and dispatch.tool == "manage_notes" and dispatch.execution_attempted:
+        record_resource_commit(ResourceCommit("note", note.owner, note.id, note_revision(note), note.title, action))
+
+
 async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
     """Handle manage_notes tool calls: CRUD on notes and checklists."""
     import uuid as _uuid
@@ -585,6 +611,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 return {"error": exc.message, "exit_code": 1}
             db.refresh(note)
             _remember_version(owner, note)
+            _record_note_commit(note, "create")
             # Return note_id so the chat-side renderer can build a real
             # "View note" button that opens the notes modal at this id.
             # Previously the create response only included a prose
@@ -749,6 +776,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 record_agent_edit(note, before, scope.session_id)
             # Every agent write keeps the note as it was, from any chat; see core.note_versions.
             record_version(db, note, before, SOURCE_AGENT, author=owner, session_id=agent_session_id())
+            changed = _note_has_pending_write(db, note)
             try:
                 # Right before the compare-and-swap: the guard takes the write lock.
                 if guarded and not (guard_note_body(db, note, expected_body, user=owner) if _callable_accepts_user(guard_note_body) else guard_note_body(db, note, expected_body)):
@@ -771,6 +799,8 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                                       "view it again and retry.", "conflict": True, "exit_code": 1}, note)
             db.refresh(note)
             _remember_version(owner, note)
+            if changed:
+                _record_note_commit(note, "update")
             result = {"response": f"Note updated: \"{note.title or '(untitled)'}\"",
                       "note_id": note.id, "note_title": note.title or "",
                       "open_url": f"/#open=notes&note={note.id}", "exit_code": 0}
@@ -891,6 +921,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     return _own({"error": exc.message, "exit_code": 1}, note)
                 db.refresh(note)
                 _remember_version(owner, note)
+                _record_note_commit(note, "update")
                 if scope is not None:
                     scope.saw(note)
                     mark = "done" if item["done"] else "undone"

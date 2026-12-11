@@ -967,8 +967,9 @@ def _pty_read(fd: int) -> bytes | None:
     Returns bytes on data, None on timeout (no data yet)."""
     import select
 
-    r, _, _ = select.select([fd], [], [], 1.0)
-    if r:
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    if poller.poll(1000):
         try:
             data = os.read(fd, 4096)
             return data if data else b""  # empty = EOF

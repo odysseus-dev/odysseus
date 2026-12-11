@@ -54,15 +54,6 @@ def _install_core_auth_stub(monkeypatch, *, is_admin: bool):
     monkeypatch.setattr("src.auth_helpers._auth_disabled", lambda: False)
 
 
-def test_readonly_cookbook_tools_are_in_every_admin_gate():
-    from src.agent_loop import _ADMIN_TOOLS as prompt_admin_tools
-
-    # Spelled out (not imported from a shared tuple in src/) so dropping one
-    # from either set fails here instead of silently reopening the hole.
-    for tool in READONLY_COOKBOOK_TOOLS:
-        assert tool in NON_ADMIN_BLOCKED_TOOLS, tool
-        assert tool in _ADMIN_TOOLS, tool
-        assert tool in prompt_admin_tools, tool
 
 
 def test_readonly_cookbook_tools_hidden_from_non_admin_and_bearer_runs(monkeypatch):

@@ -8,6 +8,7 @@ All modules should import from here instead of accessing files directly.
 import json
 import time
 import logging
+import os
 from typing import Any
 
 from src.constants import SETTINGS_FILE, FEATURES_FILE
@@ -19,7 +20,10 @@ logger = logging.getLogger(__name__)
 # must stay in ``DEFAULT_SETTINGS`` so old files continue to load without data
 # loss; callers that present or mutate settings should use this set as a
 # tombstone boundary.
-RETIRED_SETTING_KEYS = frozenset({"default_model_fallbacks"})
+# tool_approval_mode ("ask"/"off") was stored and shown in the UI but never
+# read by any run, so "off" promised a global gate bypass that did not exist.
+# Approval and autonomy are now the per-chat execution policy.
+RETIRED_SETTING_KEYS = frozenset({"default_model_fallbacks", "tool_approval_mode"})
 
 # Tiny TTL cache for settings/features. get_setting() is called on hot paths
 # (every chat, every preprocess); without this it re-parses the JSON each call.
@@ -123,7 +127,7 @@ DEFAULT_SETTINGS = {
     # Tune via Settings or by editing data/settings.json.
     "research_run_timeout_seconds": 1800,
     "agent_max_tool_calls": 0,
-    "tool_approval_mode": "ask",
+    "tool_approval_mode": "ask",  # retired: see RETIRED_SETTING_KEYS
     "agent_max_rounds": 20,  # per-message agent step cap (clamped 1..200)
     # Soft input-token budget for the agent loop. The DEFAULT value (6000) is the
     # "auto" sentinel: it means "scale the budget to the model's context window"
@@ -266,8 +270,25 @@ def save_settings(settings: dict):
     _invalidate_caches()
 
 
+def held_native_authority_enabled() -> bool:
+    """Select explicit offline policy initialization, separately from enrollment."""
+    return os.getenv("ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED", "").lower() in {"1", "true"}
+
+
 def get_setting(key: str, default: Any = None) -> Any:
     """Read a single setting value."""
+    if key == "disabled_tools" and held_native_authority_enabled():
+        from src.agent_runtime.tool_policy_authority import ToolPolicyError, list_disabled_tools_in_db
+
+        try:
+            from src.database import SessionLocal
+
+            with SessionLocal() as db:
+                return list_disabled_tools_in_db(db.connection())
+        except ToolPolicyError:
+            raise
+        except Exception:
+            raise ToolPolicyError("Authoritative tool policy is unavailable") from None
     return load_settings().get(key, default)
 
 

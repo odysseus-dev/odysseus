@@ -1,4 +1,5 @@
 import jsonschema
+import pytest
 
 from src.tool_schemas import (
     FUNCTION_TOOL_SCHEMAS,
@@ -84,7 +85,7 @@ def test_create_document_human_language_code_does_not_pollute_body() -> None:
 
     assert block is not None
     assert block.tool_type == "create_document"
-    assert block.content == "Repair Notes\nThe harness is fixed."
+    assert json.loads(block.content) == {"title": "Repair Notes", "content": "The harness is fixed."}
 
 
 def test_web_search_native_q_arg_repairs_to_query_before_required_check() -> None:
@@ -249,3 +250,38 @@ def test_missing_still_timestamp_has_actionable_semantic_error() -> None:
     assert error is not None
     assert "explicit timestamp plus output_path" in error
     assert "write_file or python" in error
+
+
+@pytest.mark.parametrize(("tool", "aliased", "canonical"), [
+    ("manage_calendar", {"action": "create", "summary": "Review"},
+     {"action": "create_event", "summary": "Review"}),
+    ("manage_notes", {"action": "create", "title": "Review"},
+     {"action": "add", "title": "Review"}),
+    ("update_plan", {"steps": [{"title": "Review", "status": "completed"}]},
+     {"plan": "- [x] Review"}),
+    ("todowrite", {"todos": [{"content": "Review", "status": "pending"}]},
+     {"todos": [{"content": "Review", "status": "pending", "priority": "medium"}]}),
+    ("apply_patch", {"patch": "patch fixture"}, {"patch_text": "patch fixture"}),
+])
+def test_supported_native_aliases_bind_to_same_exact_operation(tool, aliased, canonical):
+    from src.agent_runtime.authority import ExactOperation
+    from src.tool_schemas import function_call_to_tool_block, normalize_native_function_args
+
+    name, normalized = normalize_native_function_args(tool, aliased)
+    assert (name, normalized) == (tool, canonical)
+    legacy = function_call_to_tool_block(tool, json.dumps(aliased))
+    exact = function_call_to_tool_block(tool, json.dumps(canonical))
+    assert ExactOperation.normalize(legacy.tool_type, legacy.content) == ExactOperation.normalize(
+        exact.tool_type, exact.content)
+
+
+@pytest.mark.parametrize(("tool", "args"), [
+    ("update_plan", {"plan": "- [ ] Review", "steps": [{"title": "Review", "status": "completed"}]}),
+    ("update_plan", {"steps": [{"title": "First\n- [x] Second", "status": "pending"}]}),
+    ("apply_patch", {"patch_text": "first", "patch": "second"}),
+])
+def test_conflicting_native_aliases_are_refused(tool, args):
+    from src.tool_schemas import normalize_native_function_args
+
+    with pytest.raises(ValueError):
+        normalize_native_function_args(tool, args)

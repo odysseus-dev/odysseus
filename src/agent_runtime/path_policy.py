@@ -4,6 +4,12 @@ This is a deny predicate, not an authorization grant or a workspace scope.
 """
 import re
 
+CODENAV_SKIP_DIRS = frozenset({
+    ".git", ".hg", ".svn", "node_modules", "venv", ".venv", "__pycache__",
+    ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build",
+    ".next", ".cache", "site-packages", ".idea", ".tox",
+})
+
 _SENSITIVE_BASENAMES: set[str] = {
     ".ssh", ".gnupg", ".gitconfig",
     ".bashrc", ".bash_profile", ".bash_logout",

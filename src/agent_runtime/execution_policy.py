@@ -1,0 +1,405 @@
+"""Server-owned execution policies for one chat: Plan, Ask, Auto and YOLO.
+
+The policy is an approval and autonomy setting, chosen by the authenticated
+owner of a chat through the policy route. It is never derived from request
+text, model output, tool results, client runtime context or history, and it
+never grants anything the request authority could not hold:
+
+* ``plan``  investigates and proposes. Material mutations are withheld.
+* ``ask``   (default) the request authority decides; anything the
+  external-context gate refuses needs an exact, single-use approval.
+* ``auto``  an explicit, expiring task grant over one workspace. Workspace
+  reads, writes and contained execution are granted without per-call
+  confirmation. After observations that came only from that workspace the
+  gate does not interrupt them, and execution it lets through runs with the
+  network isolated. Content from outside the workspace (web, mail, MCP,
+  uploads, unverified history) still requires approval before a mutation.
+* ``yolo``  the same grant with chosen operational permissions
+  (``workspace``, ``network``, ``personal``, ``external``). The gate does not
+  interrupt operations inside those permissions, even after external content.
+
+No mode bypasses authentication, ownership, tenant isolation, explicit
+denials or tool policy, resource roots, containment, operation validation,
+the delegated-credential refusal or durable effect accounting. Administrative
+changes are never autonomous. A grant is bound to the owner, chat, workspace
+and project it was issued for. Admission and gate exceptions check it live.
+Scheduled work carries only independent request authority. Ending a grant
+does not stop commands already admitted.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, replace
+from enum import Enum
+import os
+import secrets
+import time
+from typing import Any
+
+from core.atomic_io import atomic_write_json, store_transaction
+
+
+class PolicyMode(str, Enum):
+    PLAN = "plan"
+    ASK = "ask"
+    AUTO = "auto"
+    YOLO = "yolo"
+
+
+AUTONOMOUS_MODES = frozenset({PolicyMode.AUTO, PolicyMode.YOLO})
+PERMISSIONS = frozenset({"workspace", "network", "personal", "external"})
+ALLOWED_PERMISSIONS = {
+    PolicyMode.AUTO: frozenset({"workspace"}),
+    PolicyMode.YOLO: PERMISSIONS,
+}
+DEFAULT_PERMISSIONS = {
+    PolicyMode.AUTO: frozenset({"workspace"}),
+    PolicyMode.YOLO: frozenset({"workspace", "network"}),
+}
+DEFAULT_LIFETIME_S = {PolicyMode.AUTO: 2 * 3600, PolicyMode.YOLO: 3600}
+MAX_LIFETIME_S = {PolicyMode.AUTO: 12 * 3600, PolicyMode.YOLO: 4 * 3600}
+MIN_LIFETIME_S = 60
+MAX_OBJECTIVE_CHARS = 500
+_ENDED_RETENTION_S = 7 * 24 * 3600
+
+# Workspace tools an Auto grant may run without per-call confirmation.
+AUTONOMOUS_WORKSPACE_TOOLS = frozenset({
+    "read_file", "ls", "glob", "grep", "get_workspace", "extract_text",
+    "write_file", "edit_file", "apply_patch", "bash", "python",
+})
+
+
+# Code execution is autonomous only through producers that run inside the
+# server's containment boundary. host_shell (the native client's host bridge)
+# and remote execution never are.
+CONTAINED_EXECUTION_TOOLS = frozenset({"bash", "python", "manage_bg_jobs"})
+
+
+class PolicyError(ValueError):
+    """An activation request the server refuses."""
+
+
+def _effects():
+    from src.tool_capabilities import ToolEffect as E
+    return E
+
+
+def permission_effects(permissions) -> frozenset:
+    E = _effects()
+    table = {
+        "workspace": {E.READ_WORKSPACE, E.WRITE_WORKSPACE, E.EXECUTE_CODE},
+        "network": {E.NETWORK_EGRESS, E.BROKERED_NETWORK_READ, E.READ_PUBLIC},
+        "personal": {E.READ_PRIVATE, E.WRITE_PRIVATE, E.UI_SIDE_EFFECT},
+        "external": {E.EXTERNAL_SIDE_EFFECT, E.DESTRUCTIVE},
+    }
+    out = set()
+    for name in permissions:
+        out |= table[name]
+    return frozenset(out)
+
+
+def _ungated_effects() -> frozenset:
+    E = _effects()
+    return frozenset({E.READ_PUBLIC, E.READ_WORKSPACE, E.BROKERED_NETWORK_READ, E.USER_INTERACTION})
+
+
+@dataclass(frozen=True)
+class AutonomyGrant:
+    grant_id: str
+    mode: PolicyMode
+    owner: str
+    session_id: str
+    workspace: str
+    project_id: str | None
+    permissions: frozenset[str]
+    issued_at: float
+    expires_at: float
+    objective: str = ""
+    status: str = "active"  # active | revoked | completed | expired
+    ended_at: float | None = None
+
+    def live(self, now: float | None = None) -> bool:
+        return self.status == "active" and (time.time() if now is None else now) < self.expires_at
+
+    def binding(self) -> "AutonomyBinding":
+        return AutonomyBinding(self.grant_id, self.mode, self.permissions)
+
+    def to_dict(self) -> dict[str, Any]:
+        value = asdict(self)
+        value["mode"] = self.mode.value
+        value["permissions"] = sorted(self.permissions)
+        return value
+
+    @classmethod
+    def from_dict(cls, value) -> "AutonomyGrant":
+        if not isinstance(value, dict):
+            raise ValueError("Malformed autonomy grant")
+        grant = cls(str(value["grant_id"]), PolicyMode(value["mode"]), str(value["owner"]),
+                    str(value["session_id"]), str(value["workspace"]),
+                    value["project_id"] if value.get("project_id") else None,
+                    frozenset(value["permissions"]), float(value["issued_at"]),
+                    float(value["expires_at"]), str(value.get("objective") or ""),
+                    str(value.get("status") or "active"),
+                    float(value["ended_at"]) if value.get("ended_at") is not None else None)
+        if (grant.mode not in AUTONOMOUS_MODES or not grant.permissions
+                or not grant.permissions <= ALLOWED_PERMISSIONS[grant.mode]
+                or grant.status not in {"active", "revoked", "completed", "expired"}):
+            raise ValueError("Malformed autonomy grant")
+        return grant
+
+    def public(self) -> dict[str, Any]:
+        value = self.to_dict()
+        value.pop("owner", None)
+        return value
+
+
+@dataclass(frozen=True)
+class AutonomyBinding:
+    """What a request authority carries: a reference, re-checked live."""
+
+    grant_id: str
+    mode: PolicyMode
+    permissions: frozenset[str]
+
+    def __post_init__(self):
+        if (not isinstance(self.grant_id, str) or not self.grant_id
+                or not isinstance(self.mode, PolicyMode) or self.mode not in AUTONOMOUS_MODES
+                or not isinstance(self.permissions, frozenset)
+                or not self.permissions <= ALLOWED_PERMISSIONS[self.mode]):
+            raise ValueError("Malformed autonomy binding")
+
+    def current(self, *, owner, session_id, workspace, project_id) -> AutonomyGrant | None:
+        """The live grant this binding names, if it still matches the authority."""
+        grant = load_grant(self.grant_id)
+        if (grant is None or not grant.live() or grant.binding() != self
+                or (grant.owner, grant.session_id, grant.workspace, grant.project_id)
+                != (owner, session_id, str(workspace or ""), project_id)):
+            return None
+        return grant
+
+    def to_dict(self):
+        return {"grant_id": self.grant_id, "mode": self.mode.value, "permissions": sorted(self.permissions)}
+
+    @classmethod
+    def from_dict(cls, value):
+        if value is None:
+            return None
+        if not isinstance(value, dict) or set(value) != {"grant_id", "mode", "permissions"}:
+            raise ValueError("Malformed autonomy binding")
+        return cls(value["grant_id"], PolicyMode(value["mode"]), frozenset(value["permissions"]))
+
+
+@dataclass(frozen=True)
+class GateLift:
+    """The gate's answer for an armed run under a live grant."""
+
+    allowed: bool
+    isolate_network: bool = False
+
+
+def gate_lift(grant: AutonomyGrant, tool_name, content, *, external_origin: bool) -> GateLift:
+    """Whether a live grant lets an armed gate pass this call, and on what terms."""
+    from src.tool_capabilities import capabilities_for_action
+    from src.turn_contract import canonical_tool
+
+    E = _effects()
+    capabilities = capabilities_for_action(tool_name, content)
+    if not capabilities.known or E.ADMIN_CHANGE in capabilities.effects:
+        return GateLift(False)
+    effects = capabilities.effects - _ungated_effects()
+    executes = E.EXECUTE_CODE in effects
+    if executes and canonical_tool(str(tool_name or "")) not in CONTAINED_EXECUTION_TOOLS:
+        return GateLift(False)
+    if grant.mode is PolicyMode.AUTO:
+        if (external_origin or canonical_tool(str(tool_name or "")) not in AUTONOMOUS_WORKSPACE_TOOLS
+                or not effects <= permission_effects({"workspace"})):
+            return GateLift(False)
+        return GateLift(True, isolate_network=executes)
+    if not effects <= permission_effects(grant.permissions):
+        return GateLift(False)
+    return GateLift(True, isolate_network=executes and "network" not in grant.permissions)
+
+
+def granted_effects(binding: AutonomyBinding) -> frozenset:
+    return permission_effects(binding.permissions) | _ungated_effects()
+
+
+def yolo_grants(grant: AutonomyGrant, tool: str) -> bool:
+    """Whether a YOLO grant turns this approval-only tool into a grant at ingress."""
+    from src.tool_capabilities import capabilities_for_action
+
+    E = _effects()
+    if grant.mode is not PolicyMode.YOLO:
+        return False
+    capabilities = capabilities_for_action(tool, None)
+    return (capabilities.known and E.ADMIN_CHANGE not in capabilities.effects
+            and capabilities.effects <= granted_effects(grant.binding())
+            and (E.EXECUTE_CODE not in capabilities.effects or tool in CONTAINED_EXECUTION_TOOLS))
+
+
+# ── Store ────────────────────────────────────────────────────────────────────
+def _store_path() -> str:
+    from src.constants import DATA_DIR
+    return os.path.join(DATA_DIR, "execution_policies.json")
+
+
+def _empty() -> dict[str, Any]:
+    return {"version": 1, "sessions": {}, "grants": {}}
+
+
+def _load() -> dict[str, Any]:
+    import json
+
+    try:
+        with open(_store_path(), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return _empty()
+    except (OSError, ValueError):
+        # Fail closed: an unreadable store activates nothing. Every chat is Ask.
+        return _empty()
+    if (not isinstance(data, dict) or data.get("version") != 1
+            or not isinstance(data.get("sessions"), dict) or not isinstance(data.get("grants"), dict)):
+        return _empty()
+    return data
+
+
+def _save(data) -> None:
+    atomic_write_json(_store_path(), data, indent=2)
+
+
+def _key(owner: str, session_id: str) -> str:
+    return f"{owner}\x00{session_id}"
+
+
+def load_grant(grant_id: str) -> AutonomyGrant | None:
+    data = _load()
+    record = data["grants"].get(str(grant_id or ""))
+    try:
+        grant = AutonomyGrant.from_dict(record) if record else None
+    except (KeyError, TypeError, ValueError):
+        return None
+    if grant is None or data["sessions"].get(_key(grant.owner, grant.session_id)) != {
+        "mode": grant.mode.value, "grant_id": grant.grant_id,
+    }:
+        return None
+    return grant
+
+
+@dataclass(frozen=True)
+class PolicyState:
+    mode: PolicyMode
+    grant: AutonomyGrant | None = None
+
+    def binding(self) -> AutonomyBinding | None:
+        return self.grant.binding() if self.grant is not None and self.grant.live() else None
+
+    def public(self) -> dict[str, Any]:
+        return {"mode": self.mode.value,
+                "grant": self.grant.public() if self.grant is not None else None,
+                "server_time": time.time()}
+
+
+def _end(data, grant_id: str, status: str, now: float) -> None:
+    record = data["grants"].get(grant_id)
+    if isinstance(record, dict) and record.get("status") == "active":
+        record["status"] = status
+        record["ended_at"] = now
+
+
+def _prune(data, now: float) -> None:
+    for grant_id, record in list(data["grants"].items()):
+        ended = record.get("ended_at") if isinstance(record, dict) else None
+        if not isinstance(record, dict) or (ended is not None and now - float(ended) > _ENDED_RETENTION_S):
+            data["grants"].pop(grant_id, None)
+
+
+@store_transaction(_store_path)
+def session_policy(owner: str, session_id: str) -> PolicyState:
+    """The chat's policy. An ended or expired grant leaves the chat in Ask."""
+    if not owner or not session_id:
+        return PolicyState(PolicyMode.ASK)
+    data = _load()
+    entry = data["sessions"].get(_key(owner, session_id))
+    if not isinstance(entry, dict):
+        return PolicyState(PolicyMode.ASK)
+    try:
+        mode = PolicyMode(entry.get("mode"))
+    except ValueError:
+        return PolicyState(PolicyMode.ASK)
+    if mode not in AUTONOMOUS_MODES:
+        return PolicyState(mode)
+    grant = load_grant(entry.get("grant_id"))
+    now = time.time()
+    if grant is None or grant.owner != owner or grant.session_id != session_id:
+        return PolicyState(PolicyMode.ASK)
+    if not grant.live(now):
+        if grant.status == "active":
+            _end(data, grant.grant_id, "expired", now)
+            data["sessions"][_key(owner, session_id)] = {"mode": PolicyMode.ASK.value}
+            _save(data)
+            grant = replace(grant, status="expired", ended_at=now)
+        return PolicyState(PolicyMode.ASK, grant)
+    return PolicyState(mode, grant)
+
+
+@store_transaction(_store_path)
+def set_policy(owner: str, session_id: str, mode: PolicyMode | str, *, workspace: str = "",
+               project_id: str | None = None, permissions=None, lifetime_s: int | None = None,
+               objective: str = "") -> PolicyState:
+    """Authenticated owner activation. Replaces and ends any previous grant."""
+    if not owner or not session_id:
+        raise PolicyError("A policy requires an authenticated owner and chat")
+    mode = PolicyMode(mode)
+    data = _load()
+    now = time.time()
+    _prune(data, now)
+    key = _key(owner, session_id)
+    previous = data["sessions"].get(key)
+    if isinstance(previous, dict) and previous.get("grant_id"):
+        _end(data, previous["grant_id"], "revoked", now)
+    if mode not in AUTONOMOUS_MODES:
+        data["sessions"][key] = {"mode": mode.value}
+        _save(data)
+        return PolicyState(mode)
+    chosen = DEFAULT_PERMISSIONS[mode] if permissions is None else frozenset(permissions)
+    if not chosen or not chosen <= ALLOWED_PERMISSIONS[mode]:
+        raise PolicyError(f"{mode.value} permits only {sorted(ALLOWED_PERMISSIONS[mode])}")
+    lifetime = DEFAULT_LIFETIME_S[mode] if lifetime_s is None else lifetime_s
+    if type(lifetime) is not int or not MIN_LIFETIME_S <= lifetime <= MAX_LIFETIME_S[mode]:
+        raise PolicyError(
+            f"{mode.value} lifetime must be {MIN_LIFETIME_S}..{MAX_LIFETIME_S[mode]} seconds")
+    grant = AutonomyGrant(
+        secrets.token_hex(16), mode, owner, session_id, str(workspace or ""),
+        str(project_id) if project_id else None, chosen, now, now + lifetime,
+        str(objective or "")[:MAX_OBJECTIVE_CHARS])
+    data["grants"][grant.grant_id] = grant.to_dict()
+    data["sessions"][key] = {"mode": mode.value, "grant_id": grant.grant_id}
+    _save(data)
+    return PolicyState(mode, grant)
+
+
+@store_transaction(_store_path)
+def end_policy(owner: str, session_id: str, *, status: str = "revoked") -> PolicyState:
+    """Revoke or complete the chat's grant. The chat returns to Ask."""
+    if status not in {"revoked", "completed"}:
+        raise PolicyError("Unknown grant ending")
+    data = _load()
+    key = _key(owner, session_id)
+    entry = data["sessions"].get(key)
+    grant = None
+    if isinstance(entry, dict) and entry.get("grant_id"):
+        _end(data, entry["grant_id"], status, time.time())
+        record = data["grants"].get(entry["grant_id"])
+        grant = AutonomyGrant.from_dict(record) if isinstance(record, dict) else None
+    data["sessions"][key] = {"mode": PolicyMode.ASK.value}
+    _save(data)
+    return PolicyState(PolicyMode.ASK, grant)
+
+
+def active_binding(authority) -> AutonomyGrant | None:
+    """The live grant a request authority carries, re-checked now."""
+    binding = getattr(authority, "autonomy", None)
+    if binding is None or not authority.project_scope_known:
+        return None
+    return binding.current(owner=authority.owner, session_id=authority.session_id,
+                           workspace=authority.workspace, project_id=authority.project_id)

@@ -57,13 +57,6 @@ function _getStorage() {
   return null;
 }
 
-function _saveDocument(opts) {
-  if (typeof _deps.saveDocument === 'function') return _deps.saveDocument(opts);
-  if (typeof window !== 'undefined' && window.documentModule?.saveDocument) {
-    return window.documentModule.saveDocument(opts);
-  }
-}
-
 function _syncHighlighting() {
   if (typeof _deps.syncHighlighting === 'function') return _deps.syncHighlighting();
   if (typeof window !== 'undefined' && window.documentModule?.syncHighlighting) {
@@ -122,7 +115,7 @@ function _saveSuggestionsToStorage(docId) {
   if (!activeDocId) return;
   const storage = _getStorage();
   if (!storage) return;
-  const data = _activeSuggestions.map(s => ({ id: s.id, find: s.find, replace: s.replace, reason: s.reason }));
+  const data = _activeSuggestions.map(s => ({ id: s.id, find: s.find, replace: s.replace, reason: s.reason, reviewed_revision: s.reviewed_revision }));
   try {
     if (data.length) {
       storage.setItem('odysseus-suggestions-' + activeDocId, JSON.stringify(data));
@@ -164,7 +157,7 @@ function _restoreSuggestionsFromStorage(docId) {
     if (!raw) return;
     const data = JSON.parse(raw);
     if (!Array.isArray(data) || !data.length) return;
-    _activeSuggestions = data.map(s => ({ id: s.id, find: s.find, replace: s.replace, reason: s.reason, cardEl: null }));
+    _activeSuggestions = data.map(s => ({ id: s.id, find: s.find, replace: s.replace, reason: s.reason, reviewed_revision: s.reviewed_revision, cardEl: null }));
     _suggestionTotal = _activeSuggestions.length;
     _suggestionIndex = 0;
     _showCurrentSuggestion();
@@ -231,6 +224,7 @@ export async function handleDocSuggestions(data) {
       find: sugg.find,
       replace: sugg.replace,
       reason: sugg.reason,
+      reviewed_revision: data.reviewed_revision,
       cardEl: null,
     });
     existingFinds.add(sugg.find);
@@ -435,19 +429,15 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
       _suggestionIndex = (_suggestionIndex + 1) % _suggestionTotal;
       _showCurrentSuggestion();
     });
-    card.querySelector('.doc-suggestion-accept').addEventListener('click', () => {
-      if (!_applySuggestions([sugg]).length) return;
-      _activeSuggestions.shift();
-      _animateNext();
-    });
+    card.querySelector('.doc-suggestion-accept').addEventListener('click', () => acceptSuggestion(sugg.id));
     card.querySelector('.doc-suggestion-dismiss').addEventListener('click', () => {
       _activeSuggestions.shift();
       _animateNext();
     });
     const acceptAllBtn = card.querySelector('.doc-suggestion-accept-all');
     if (acceptAllBtn) {
-      acceptAllBtn.addEventListener('click', () => {
-        const applied = new Set(_applySuggestions(_activeSuggestions));
+      acceptAllBtn.addEventListener('click', async () => {
+        const applied = new Set(await _applySuggestions([..._activeSuggestions]));
         if (!applied.size) return;
         _activeSuggestions = _activeSuggestions.filter(s => !applied.has(s.id));
         _animateNext();
@@ -535,33 +525,61 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
   }
 
   /** Apply exact suggestion matches to the active editor surface, then save once. */
-  function _applySuggestions(suggestions) {
-    if (_suggestionDocId && _suggestionDocId !== _getActiveDocId()) return [];
-    const activeDocId = _getActiveDocId();
-    const docs = _getDocs();
-    if (!activeDocId || !docs.has(activeDocId)) return [];
-    // The textarea is only a hidden mirror for rich-text and email documents.
-    // Capture the visible editor first, then replace in the document source.
-    if (typeof _deps.saveCurrentToMap === 'function') {
-      _deps.saveCurrentToMap();
-    }
-    const doc = docs.get(activeDocId);
-    let content = doc.content || '';
-    const applied = [];
-    for (const sugg of suggestions) {
-      if (!sugg.find || content.split(sugg.find).length !== 2) continue;
-      content = content.replace(sugg.find, sugg.replace || '');
-      applied.push(sugg.id);
-    }
-    if (!applied.length) {
-      const ui = _deps.uiModule || (typeof _deps.getUiModule === 'function' ? _deps.getUiModule() : null);
-      if (ui?.showError) {
-        ui.showError('Suggestion no longer matches the document. Refresh suggestions to review it.');
-      } else if (typeof _deps.showError === 'function') {
-        _deps.showError('Suggestion no longer matches the document. Refresh suggestions to review it.');
-      }
+  async function _applySuggestions(suggestions) {
+    const id = _getActiveDocId();
+    const doc = _getDocs().get(id);
+    const generation = _suggestionGeneration;
+    const current = () => generation === _suggestionGeneration && _getActiveDocId() === id
+      && _getDocs().get(id) === doc && _suggestionDocId === id;
+    if (!doc || !current() || !suggestions.length) return [];
+    try {
+      return await _deps.runSerializedWrite(id, async () => {
+        if (!current() || !suggestions.every(s => _activeSuggestions.includes(s))) return [];
+        _deps.saveCurrentToMap?.();
+        const draft = doc.content || '';
+        const revision = suggestions[0].reviewed_revision;
+        const sameRevision = r => revision && r && r.doc_id === id && revision.doc_id === id
+          && r.session_id === revision.session_id && r.version === revision.version && r.digest === revision.digest;
+        if (!suggestions.every(s => sameRevision(s.reviewed_revision))) throw new Error('Missing or mixed revisions');
+        // Locate all edits in the original draft; a replacement cannot introduce
+        // a new anchor for a sibling. Reject overlap or ambiguity as one batch.
+        const ranges = suggestions.map(s => {
+          const start = draft.indexOf(s.find);
+          if (!s.find || start < 0 || draft.indexOf(s.find, start + 1) !== -1) throw new Error('Ambiguous anchor');
+          return {start, end: start + s.find.length, replacement: s.replace};
+        }).sort((a, b) => b.start - a.start);
+        let proposed = draft, limit = draft.length;
+        for (const {start, end, replacement} of ranges) {
+          if (end > limit) throw new Error('Overlapping anchors');
+          proposed = proposed.slice(0, start) + replacement + proposed.slice(end);
+          limit = start;
+        }
+        const saved = await _deps.saveReview(id, proposed, {...revision, draft});
+        if (!current()) return [];
+        _deps.saveCurrentToMap?.();
+        if (doc.content !== draft || saved.id !== id || !saved.reviewed_revision) throw new Error('Draft changed');
+        doc.version = saved.version_count;
+        _showAcceptedContent(doc, saved.current_content);
+        // Carry only surviving, unique anchors through this exact local commit.
+        if (saved.current_content === proposed) {
+          for (const s of _activeSuggestions) {
+            const start = draft.indexOf(s.find), end = start + s.find.length;
+            if (sameRevision(s.reviewed_revision) && start >= 0 && draft.indexOf(s.find, start + 1) < 0
+                && ranges.every(r => r.end <= start || r.start >= end)
+                && proposed.indexOf(s.find) >= 0 && proposed.indexOf(s.find, proposed.indexOf(s.find) + 1) < 0) {
+              s.reviewed_revision = saved.reviewed_revision;
+            }
+          }
+        }
+        return suggestions.map(s => s.id);
+      });
+    } catch (_) {
+      _deps.showError?.('Suggestions could not be applied. Review the current document again.');
       return [];
     }
+  }
+
+  function _showAcceptedContent(doc, content) {
     doc.content = content;
     const textarea = _getTextarea();
     const isRich = typeof _deps.isRichTextLang === 'function' ? _deps.isRichTextLang(doc.language) : false;
@@ -588,8 +606,7 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
         }
       }
     }
-    _saveDocument({ silent: true });
-    return applied;
+
   }
 
   /** Animate transition to next suggestion */
@@ -612,38 +629,11 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
   }
 
   /** Accept a suggestion - apply the edit */
-  function acceptSuggestion(id) {
+  async function acceptSuggestion(id) {
     const sugg = _activeSuggestions.find(s => s.id === id);
-    if (!sugg) return;
-
-    const textarea = _getTextarea();
-    if (textarea && sugg.find && typeof textarea.value === 'string' && textarea.value.includes(sugg.find)) {
-      textarea.value = textarea.value.replace(sugg.find, sugg.replace);
-      const docId = _getActiveDocId();
-      const doc = docId ? _getDocs().get(docId) : null;
-      if (doc && typeof _deps.refreshVisualMarkdownIfActive === 'function') {
-        _deps.refreshVisualMarkdownIfActive(doc);
-      }
-      _syncHighlighting();
-      _saveDocument({ silent: true });
-    }
-
-    // Animate card out
-    if (sugg.cardEl && sugg.cardEl.style) {
-      sugg.cardEl.style.transition = 'opacity 0.2s, transform 0.2s';
-      sugg.cardEl.style.opacity = '0';
-      sugg.cardEl.style.transform = 'translateX(10px)';
-      setTimeout(() => sugg.cardEl?.remove(), 200);
-    }
-
-    _activeSuggestions = _activeSuggestions.filter(s => s.id !== id);
-    _clearSuggestionHighlight();
-
-    // Remove container if empty
-    if (_activeSuggestions.length === 0 && typeof document !== 'undefined') {
-      const container = document.getElementById('doc-suggestions-container');
-      if (container) container.style.display = 'none';
-    }
+    if (!sugg || !(await _applySuggestions([sugg])).length) return;
+    _activeSuggestions = _activeSuggestions.filter(s => s !== sugg);
+    _animateNext();
   }
 
   /** Dismiss a suggestion - just remove the card */

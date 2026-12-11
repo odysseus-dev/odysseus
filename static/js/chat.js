@@ -5214,7 +5214,8 @@ import { invalidateSettings } from './appConfig.js';
                     clearInterval(currentToolBubble._elapsedTicker);
                     currentToolBubble._elapsedTicker = null;
                   }
-                  const ok = (json.exit_code === 0 || json.exit_code == null);
+                  const ok = json.operation_settlement !== 'unverified' && !json.effect_uncertain
+                    && (json.exit_code === 0 || json.exit_code == null);
                   const cmd = json.command || '';
                   let outHtml = '';
                   if (!_suppressRawToolOutput(json.tool, ok) && json.output && json.output.trim()) {
@@ -6780,7 +6781,8 @@ import { invalidateSettings } from './appConfig.js';
 
     const finishReplayTool = (json) => {
       if (!currentToolBubble) return;
-      const ok = json.exit_code === 0 || json.exit_code == null;
+      const ok = json.operation_settlement !== 'unverified' && !json.effect_uncertain
+        && (json.exit_code === 0 || json.exit_code == null);
       const command = String(json.command || json.args || '');
       const output = String(json.output || '');
       const label = String(json.label || json.tool || 'Tool');

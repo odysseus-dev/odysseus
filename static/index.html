@@ -1096,6 +1096,37 @@
             <span></span>
           </button>
         </div>
+        <div id="execution-policy" class="execution-policy" data-mode="ask" hidden style="align-items:center;gap:6px;font-size:11px;flex-wrap:wrap;">
+          <label for="execution-policy-select" style="opacity:.7;">Policy</label>
+          <select id="execution-policy-select" aria-label="Execution policy for this chat" style="font-size:11px;">
+            <option value="plan">Plan</option>
+            <option value="ask" selected>Ask</option>
+            <option value="auto">Auto</option>
+            <option value="yolo">YOLO</option>
+          </select>
+          <span id="execution-policy-status" aria-live="polite" style="opacity:.8;"></span>
+          <span id="execution-policy-actions" hidden>
+            <button type="button" id="execution-policy-complete" title="Mark the authorized task complete and return to Ask">Done</button>
+            <button type="button" id="execution-policy-revoke" title="Revoke autonomy now and return to Ask">Revoke</button>
+          </span>
+          <div id="execution-policy-form" hidden role="dialog" aria-modal="false" style="flex-basis:100%;border:1px solid color-mix(in srgb, var(--fg) 20%, transparent);border-radius:6px;padding:6px;">
+            <div id="execution-policy-form-title" style="font-weight:600;margin-bottom:4px;"></div>
+            <div>Workspace: <code id="execution-policy-workspace"></code></div>
+            <div id="execution-policy-yolo-perms" hidden>
+              <label><input type="checkbox" name="ep-perm" value="workspace" checked> workspace (read, write, contained execution)</label>
+              <label><input type="checkbox" name="ep-perm" value="network" checked> network (web access, networked execution)</label>
+              <label><input type="checkbox" name="ep-perm" value="personal"> personal data (notes, calendar, documents)</label>
+              <label><input type="checkbox" name="ep-perm" value="external"> external actions (send or delete mail)</label>
+            </div>
+            <label>For <select id="execution-policy-lifetime">
+              <option value="30">30 minutes</option><option value="60" selected>1 hour</option>
+              <option value="120">2 hours</option><option value="240">4 hours</option>
+            </select></label>
+            <input id="execution-policy-objective" type="text" maxlength="500" placeholder="Task (optional, shown with the grant)" style="width:100%;">
+            <button type="button" id="execution-policy-confirm">Grant</button>
+            <button type="button" id="execution-policy-cancel">Cancel</button>
+          </div>
+        </div>
         <!-- Model picker (inside chatbox, top-right) -->
         <div class="model-picker-wrap" id="model-picker-wrap">
           <button type="button" class="model-picker-btn" id="model-picker-btn" title="Switch model"><span id="model-picker-label">Select model</span> <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg></button>
@@ -2602,20 +2633,12 @@
                 <label class="settings-label">Max steps per message</label>
                 <input id="set-agentMaxRounds" type="text" inputmode="numeric" placeholder="20" class="settings-select">
               </div>
-              <div class="settings-row">
-                <label class="settings-label">Tool approval</label>
-                <select id="set-toolApprovalMode" class="settings-select">
-                  <option value="ask">Always ask</option>
-                  <option value="off">Off (YOLO)</option>
-                </select>
-              </div>
-
               <div class="admin-toggle-sub" style="margin-top:4px;">
-                Off (YOLO) turns off the tool approval gate (same control as the
-                ODYSSEUS_TOOL_APPROVAL_GATE env var). Bash, host_shell, send_email and
-                delete_email then run without a confirmation even after the agent has
-                seen untrusted external content (email, web pages, documents), so a
-                prompt-injected instruction can reach them directly.
+                Approval and autonomy are chosen per chat in the composer: Plan (investigate
+                only), Ask (approve gated actions), Auto (autonomous in the chosen workspace;
+                approval again after web, mail or other outside content) and YOLO (autonomous
+                within the permissions you grant). Auto and YOLO are time-limited grants you
+                can revoke at any time.
               </div>
               <div id="set-toolApprovalEnvNote" class="admin-toggle-sub" style="margin-top:4px;display:none;color:var(--red);"></div>
               <div id="set-agentMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
@@ -2841,6 +2864,7 @@
 <script type="module" src="/static/js/codeRunner.js?v=20260831richtexttools91"></script>
 <script type="module" src="/static/js/chatStream.js?v=20261026devsync1"></script>
 <script type="module" src="/static/js/chat.js?v=20260917toolttft1"></script>
+<script type="module" src="/static/js/executionPolicy.js?v=20261205policy2"></script>
 <script type="module" src="/static/js/cookbook.js"></script>
 <script type="module" src="/static/js/cookbookSchedule.js"></script>
 <script type="module" src="/static/js/search-chat.js"></script>
