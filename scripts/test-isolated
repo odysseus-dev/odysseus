@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run maintained Linux regression suites with private loopback and no host egress.
+set -euo pipefail
+
+if (($# == 0)); then
+    echo "Usage: scripts/test-isolated COMMAND [ARGS...]" >&2
+    exit 2
+fi
+
+if ! command -v bwrap >/dev/null; then
+    echo "Regression network isolation requires functional bubblewrap." >&2
+    exit 1
+fi
+
+test_environment=()
+for name in PATH HOME LANG LC_ALL CI PLAYWRIGHT_BROWSERS_PATH PYTEST_COLLECTION_EXPORT; do
+    if [[ -v $name ]]; then
+        test_environment+=(--setenv "$name" "${!name}")
+    fi
+done
+
+# Test fixtures can create loopback listeners and child processes here. The
+# private /run and /tmp hide host service sockets in their usual locations.
+exec bwrap --die-with-parent --unshare-net \
+    --bind / / --tmpfs /run --tmpfs /tmp --dev /dev --proc /proc \
+    --clearenv "${test_environment[@]}" --setenv PYTHON_DOTENV_DISABLED 1 \
+    -- "$@"

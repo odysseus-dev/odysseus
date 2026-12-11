@@ -15,6 +15,19 @@ reference; that file is the standard the refactor works toward.
 
 ## Running focused subsets (taxonomy markers)
 
+On Linux, run the regression suites in the same private network namespace as
+CI. Use a clean checkout and keep the virtualenv and browser cache outside
+`/tmp`. The runner starts with a small environment allowlist and disables
+dotenv loading. Tests can create loopback listeners inside the namespace.
+
+```bash
+scripts/test-isolated ./venv/bin/python -m pytest -m area_security
+```
+
+For intentional service integration, start disposable test services in the
+same namespace and pass their fixture addresses to the test process there.
+Run Docker-specific tests separately with dedicated containers and mounts.
+
 The shared static-server fixture binds an ephemeral loopback port and publishes
 `ODYSSEUS_TEST_STATIC_ORIGIN` to browser tests and their Node subprocesses.
 `ODYSSEUS_TEST_STATIC_PORT` can pin a port for an external client; leave it unset
@@ -310,7 +323,7 @@ code under test sends through `src.url_safety.safe_httpx_request`.
 - Production requests always use the pinned transport, so without this the
   patched method is never called and the request reaches the network.
 - Keeps URL syntax and literal-IP validation, then calls the patched method.
-  Unpatched methods still go through the real pinned request.
+  An unpatched method raises a missing-fake assertion.
 - Not for pinning or SSRF tests: those must exercise the real transport.
 
 ### `tests.helpers.cli_loader.load_script`
