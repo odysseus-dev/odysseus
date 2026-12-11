@@ -18,10 +18,11 @@ from src import (
 
 
 def _assert_fast(fn, *args, limit_s: float = 0.5, **kwargs):
-    start = time.perf_counter()
+    # These synchronous parser checks measure CPU work independently of runner scheduling.
+    start = time.thread_time()
     res = fn(*args, **kwargs)
-    elapsed = time.perf_counter() - start
-    assert elapsed < limit_s, f"{fn.__name__} took {elapsed:.3f}s (limit {limit_s}s)"
+    elapsed = time.thread_time() - start
+    assert elapsed < limit_s, f"{fn.__name__} used {elapsed:.3f}s CPU (limit {limit_s}s)"
     return res
 
 
