@@ -67,7 +67,7 @@ async def _turn(monkeypatch, db, session_id, *, mode="agent", message="go", sele
     async def agent_stream(*args, **kwargs):
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", agent_stream)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", agent_stream)
     monkeypatch.setattr(chat_routes, "SessionLocal", db)
     monkeypatch.setattr(chat_routes, "coerce_message_and_session", lambda *a, **kw: (message, session_id))
     request = _RouteRequest(mode)

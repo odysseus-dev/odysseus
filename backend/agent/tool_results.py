@@ -94,6 +94,10 @@ def tool_output_fields(block, result, *, full_command, tool_call_id,
             tool_output_data["tool_args"] = _email_tool_args
     if tool_call_id:
         tool_output_data.update({"call_id": tool_call_id, "tool_call_id": tool_call_id})
+    if block.tool_type == "manage_notes" and result.get("agent_edit") and result.get("note_id"):
+        # A chat started from a note changed it: the Notes window
+        # follows the edit and offers Undo (core.note_agent_scope).
+        tool_output_data["note_edit"] = {"note_id": result["note_id"]}
     if is_doc_tool and "action" in result:
         tool_output_data.update({
             "doc_id": result.get("doc_id"),
