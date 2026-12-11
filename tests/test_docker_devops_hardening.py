@@ -1,6 +1,7 @@
 """Static regressions for Docker/devops hardening contracts."""
 
 import ast
+import json
 import os
 import re
 import shutil
@@ -94,13 +95,16 @@ def test_browser_image_includes_multilingual_font_support():
 def test_dockerfile_defines_healthcheck_for_bridge_and_host_network_modes():
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 
-    assert "HEALTHCHECK " in dockerfile
-    assert "/api/health" in dockerfile
-    assert "ODYSSEUS_CONTAINER_NETWORK_MODE" in dockerfile
-    assert '--noproxy "*"' in dockerfile
-    assert "-fsSg" in dockerfile
-    assert "http://[::1]:" in dockerfile
-    assert 'http://[${host}]:' in dockerfile
+    command = dockerfile.split("HEALTHCHECK ", 1)[1].splitlines()[1].strip()
+    assert command.startswith("CMD ")
+    shell, flag, script = json.loads(command.removeprefix("CMD "))
+    assert (shell, flag) == ("sh", "-c")
+    assert "/api/health" in script
+    assert "ODYSSEUS_CONTAINER_NETWORK_MODE" in script
+    assert '--noproxy "*"' in script
+    assert "-fsSg" in script
+    assert "http://[::1]:" in script
+    assert "http://[${host}]:" in script
     assert "DOCKER_CLI_SHA256_AMD64=" in dockerfile
     assert "DOCKER_CLI_SHA256_ARM64=" in dockerfile
     assert "sha256sum -c /tmp/docker.tgz.sha256" in dockerfile
