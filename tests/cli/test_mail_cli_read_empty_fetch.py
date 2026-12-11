@@ -50,7 +50,7 @@ def _load_mail_cli(monkeypatch):
 
 def test_cmd_read_handles_empty_fetch_payload(monkeypatch):
     cli = _load_mail_cli(monkeypatch)
-    args = SimpleNamespace(account="acc", folder="INBOX", uid="5", html=False)
+    args = SimpleNamespace(account="acc", owner=None, folder="INBOX", uid="5", html=False)
     # old code did raw = msg_data[0][1] on the empty list and raised IndexError;
     # the guard turns it into a clean fail() (SystemExit).
     with pytest.raises(SystemExit):

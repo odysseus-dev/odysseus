@@ -540,6 +540,8 @@ async function testMemberLoadFailureAndFallbackCompatibility(instance, cookies) 
 async function testMemberScope(instance, cookies) {
   const member = await pageAs(instance, cookies.memberCookie, undefined, 'dark', {
     beforeGoto: page => page.addInitScript(() => {
+      // Init scripts run in every frame; sandboxed preview frames have no storage.
+      if (window.top !== window) return;
       localStorage.setItem('odysseus-email-writing-style', 'PREVIOUS-OWNER-PRIVATE');
       localStorage.setItem('odysseus-email-writing-style:old-account', 'PREVIOUS-MAILBOX-PRIVATE');
     }),
