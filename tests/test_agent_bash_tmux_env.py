@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 
 def test_workspace_alias_rewrite_does_not_duplicate_absolute_host_path():
     from src.agent_tools.subprocess_tools import _replace_workspace_alias
@@ -26,7 +28,7 @@ def test_workspace_namespace_preserves_literal_paths_inside_scripts(tmp_path):
         interpreter_prefix=sys.prefix,
     )
     if command is None:
-        return
+        pytest.skip("Workspace namespace requires functional bubblewrap")
     subprocess.run(command, shell=True, check=True)
     assert (Path(tmp_path) / "result.txt").read_text() == "ok"
 

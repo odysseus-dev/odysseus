@@ -7,21 +7,26 @@ if (($# == 0)); then
     exit 2
 fi
 
-if ! command -v bwrap >/dev/null; then
-    echo "Regression network isolation requires functional bubblewrap." >&2
+if ((UID == 0)); then
+    echo "Invoke the regression runner as a non-root user." >&2
     exit 1
 fi
 
 test_environment=()
 for name in PATH HOME LANG LC_ALL CI PLAYWRIGHT_BROWSERS_PATH PYTEST_COLLECTION_EXPORT; do
     if [[ -v $name ]]; then
-        test_environment+=(--setenv "$name" "${!name}")
+        test_environment+=("$name=${!name}")
     fi
 done
 
-# Test fixtures can create loopback listeners and child processes here. The
-# private /run and /tmp hide host service sockets in their usual locations.
-exec bwrap --die-with-parent --unshare-net \
-    --bind / / --tmpfs /run --tmpfs /tmp --dev /dev --proc /proc \
-    --clearenv "${test_environment[@]}" --setenv PYTHON_DOTENV_DISABLED 1 \
-    -- "$@"
+# The root helper only sets up disposable namespaces. Keeping the original
+# user namespace lets tests exercise the real unprivileged bubblewrap path.
+exec sudo -n -- /usr/bin/env -i /usr/bin/unshare --net --mount --propagation private /bin/bash -ec '
+    /usr/sbin/ip link set up dev lo
+    /usr/bin/mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+    /usr/bin/mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+    uid=$1 gid=$2
+    shift 2
+    exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs \
+        /usr/bin/env -i -- PYTHON_DOTENV_DISABLED=1 "$@"
+' sh "$UID" "$(/usr/bin/id -g)" "${test_environment[@]}" "$@"

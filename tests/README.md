@@ -17,8 +17,10 @@ reference; that file is the standard the refactor works toward.
 
 On Linux, run the regression suites in the same private network namespace as
 CI. Use a clean checkout and keep the virtualenv and browser cache outside
-`/tmp`. The runner starts with a small environment allowlist and disables
-dotenv loading. Tests can create loopback listeners inside the namespace.
+`/tmp`. The runner uses non-interactive sudo to create disposable network and
+mount namespaces, then drops to the invoking user before starting the suite.
+It starts with a small environment allowlist and disables dotenv loading.
+Tests can create loopback listeners and exercise bubblewrap inside the namespace.
 
 ```bash
 scripts/test-isolated ./venv/bin/python -m pytest -m area_security

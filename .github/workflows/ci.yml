@@ -369,7 +369,7 @@ jobs:
           fi
           # Also gate on the runtime probe so a future requirements change
           # cannot silently leave this job without real containment coverage.
-          python - <<'PY'
+          scripts/test-isolated python - <<'PY'
           from src import containment
           if not containment._bwrap_available():
               raise SystemExit("::error::Runtime bubblewrap functionality probe failed; pytest must not start.")
