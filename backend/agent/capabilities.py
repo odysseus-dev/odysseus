@@ -477,7 +477,7 @@ def resolve_capabilities(*, candidates, policy, execution_allowed=False, workspa
             approvable.add(tool)
         inputs = None
         if required_read is not None and tool == canonical_tool(required_read.tool):
-            read = ExactOperation.normalize(tool, json.dumps(dict(required_read.args)))
+            read = ExactOperation.normalize(tool, json.dumps(required_read.execution_args()))
             inputs = frozenset({read.input})
             if actions is not None and read.action is not None:
                 actions &= {read.action}
@@ -572,7 +572,7 @@ def approval_eligible(authority, operation, *, security=None, contract=None):
     required_read = getattr(contract, 'required_read_operation', None)
     if required_read is not None and canonical_tool(required_read.tool) == operation.tool:
         from src.agent_runtime.authority import ExactOperation
-        sealed = ExactOperation.normalize(required_read.tool, json.dumps(dict(required_read.args)))
+        sealed = ExactOperation.normalize(required_read.tool, json.dumps(required_read.execution_args()))
         if (operation.tool, operation.input) != (sealed.tool, sealed.input):
             return False
     return requires_exact_operation(operation.tool, operation.input, authority)

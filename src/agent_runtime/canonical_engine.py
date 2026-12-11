@@ -269,7 +269,7 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
         if required_read is not None:
             from src.turn_contract import canonical_tool
             if canonical_tool(name) == canonical_tool(required_read.tool):
-                expected = ExactOperation.normalize(required_read.tool, json.dumps(dict(required_read.args)))
+                expected = ExactOperation.normalize(required_read.tool, json.dumps(required_read.execution_args()))
                 actual = ExactOperation.normalize(block.tool_type, block.content)
                 if (expected.tool, expected.input) != (actual.tool, actual.input):
                     raise ValueError('Tool proposal changed the required read operation')
