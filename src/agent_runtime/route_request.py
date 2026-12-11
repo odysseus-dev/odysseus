@@ -194,8 +194,7 @@ def trim_route_request_messages(
         }
         if last_user.strip() and last_user.strip() not in _trimmed_direct_user_texts:
             logger.warning(
-                "[agent-context] final trimmed request lost direct user turn; restoring it before provider call: %r",
-                last_user[:160],
+                "[agent-context] final trimmed request lost direct user turn; restoring it before provider call"
             )
             _trimmed_visual_evidence = [
                 message

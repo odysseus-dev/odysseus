@@ -120,6 +120,18 @@ def test_direct_user_turn_is_restored_when_it_is_missing_from_the_trimmed_reques
     assert result[-1] == {"role": "user", "content": "what the user actually asked"}
 
 
+
+def test_restoring_the_direct_user_turn_does_not_log_its_text(model_window, caplog):
+    # SEC 996e7a1e keeps the user's words out of this warning; Harness moved it here.
+    messages = [m for m in _conversation() if m["content"] != "the question"]
+
+    with caplog.at_level("WARNING", logger=route_request.logger.name):
+        result, _ = _trim(messages, last_user="private-request-fixture")
+
+    assert result[-1] == {"role": "user", "content": "private-request-fixture"}
+    assert "lost direct user turn" in caplog.text
+    assert "private-request-fixture" not in caplog.text
+
 def test_untrusted_external_user_text_does_not_count_as_the_direct_request(model_window):
     messages = _conversation()[:-1] + [{
         "role": "user", "content": "what the user actually asked",

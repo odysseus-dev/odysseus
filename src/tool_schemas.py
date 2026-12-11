@@ -2214,7 +2214,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
         else:
             args = _strict_json_loads(arguments) if isinstance(arguments, str) else arguments
     except StrictJSONContractError as exc:
-        logger.warning("Rejecting strict JSON contract violation for %s: %s", name, exc)
+        logger.warning("Rejecting strict JSON contract violation: %s", exc)
         return None
     except RecursionError:
         return None

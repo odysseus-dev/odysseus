@@ -52,6 +52,16 @@ def test_native_tool_parse_errors_do_not_log_private_arguments(caplog):
     assert private_marker not in caplog.text
 
 
+def test_strict_json_violations_do_not_log_the_model_supplied_name(caplog):
+    # The strict JSON check runs before the name is known to be a tool, so
+    # the name is model text and stays out of the log like the arguments.
+    private_marker = "private-name-fixture"
+    assert function_call_to_tool_block(private_marker, '{"path":"a","path":"b"}') is None
+
+    assert "Rejecting strict JSON contract violation" in caplog.text
+    assert private_marker not in caplog.text
+
+
 def test_web_search_native_command_arg_repairs_to_query_before_required_check() -> None:
     block = function_call_to_tool_block(
         "web_search",
