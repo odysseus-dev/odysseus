@@ -26,6 +26,10 @@ if os.name == "nt":
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS", "1")
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
+# Opt out of ONNX Runtime's default-on telemetry before fastembed imports it.
+# (app.py sets the same default for the server entrypoint.)
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
+
 import logging
 import numpy as np
 import httpx

@@ -84,6 +84,10 @@ RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: --
 ENV NODE_OPTIONS=--use-openssl-ca \
     GRPC_DEFAULT_SSL_ROOTS_FILE_PATH=/etc/ssl/certs/ca-certificates.crt
 
+# Official ONNX Runtime builds (1.29+, pulled in by fastembed) send telemetry to
+# Microsoft by default. Opt out for every process in the image.
+ENV ORT_DISABLE_TELEMETRY=1
+
 # Chromium has a separate root store. Distrust the compromised intermediate
 # public keys explicitly, including cross-signs, without waiting for CRL updates.
 COPY docker/chromium-emudhra.json /etc/chromium/policies/managed/odysseus-emudhra.json
