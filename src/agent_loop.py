@@ -18632,11 +18632,7 @@ def _browser_search_navigation_to_web_search(block: ToolBlock, user_text: str) -
         query = _web_search_query_from_user_text(user_text)
     if not query:
         return block
-    logger.info(
-        "[agent-intent] converted browser search navigation host=%s to web_search query=%r",
-        host,
-        query[:160],
-    )
+    logger.info("[agent-intent] converted browser search navigation to web_search")
     return ToolBlock("web_search", json.dumps({"query": query}, ensure_ascii=False))
 
 
@@ -22336,24 +22332,19 @@ async def stream_agent_loop(
         yield "data: [DONE]\n\n"
         return
     logger.info(
-        "[agent-intent] latest=%r continuation=%s low_signal=%s domains=%s active_doc_relevant=%s retrieval_query=%r",
-        _last_user[:120],
+        "[agent-intent] continuation=%s low_signal=%s domains=%s active_doc_relevant=%s",
         bool(_intent.get("continuation")),
         _low_signal_turn,
         sorted(_intent.get("domains") or []),
         _active_document_relevant,
-        _retrieval_query[:200],
     )
     if _low_signal_turn and _existing_conversation:
-        logger.info(
-            "[agent] keeping contextual path for low-signal turn in existing conversation latest=%r",
-            _last_user[:80],
-        )
+        logger.info("[agent] keeping contextual path for low-signal turn in existing conversation")
     _mcp_disabled_map = _load_mcp_disabled_map() if mcp_mgr else {}
     if turn_contract is not None and turn_contract.selection_mode == "full_compact_experiment":
         _direct_low_signal = False
     if _direct_low_signal:
-        logger.info("[agent] direct low-signal reply path for latest=%r", _last_user[:80])
+        logger.info("[agent] direct low-signal reply path")
         if _standalone_link_fragment_turn:
             direct_response = "Which links do you mean? Tell me the topic or website list."
             yield f"data: {json.dumps({'delta': direct_response})}\n\n"
@@ -24345,10 +24336,7 @@ async def stream_agent_loop(
                 )
             }
             if _last_user.strip() and _last_user.strip() not in _trimmed_direct_user_texts:
-                logger.warning(
-                    "[agent-context] final trimmed request lost direct user turn; restoring it before provider call: %r",
-                    _last_user[:160],
-                )
+                logger.warning("[agent-context] restoring missing direct user turn before provider call")
                 _trimmed_visual_evidence = [
                     message
                     for message in trimmed_messages
@@ -24425,10 +24413,7 @@ async def stream_agent_loop(
             )
         }
         if _last_user.strip() and _last_user.strip() not in _source_direct_user_texts:
-            logger.warning(
-                "[agent-context] source missing direct user turn; reattaching before compaction: %r",
-                _last_user[:160],
-            )
+            logger.warning("[agent-context] reattaching missing direct user turn before compaction")
             compacted_source.append({
                 "role": "user",
                 "content": _last_user,
@@ -24744,10 +24729,7 @@ async def stream_agent_loop(
             )
         }
         if _last_user.strip() and _last_user.strip() not in _direct_user_texts:
-            logger.warning(
-                "[agent-context] reattaching missing direct user turn before provider request: %r",
-                _last_user[:160],
-            )
+            logger.warning("[agent-context] reattaching missing direct user turn before provider request")
             route_messages.append({"role": "user", "content": _last_user})
         if textual_tools and normalized_external_tool_schemas:
             contract_lines = [
@@ -28596,11 +28578,7 @@ async def stream_agent_loop(
             converted_calls = []
             native_tool_calls = []
             used_native = False
-            logger.info(
-                "[agent] normalized post-edit verification to %s: %s",
-                _post_edit_verifier_tool,
-                _post_edit_verification_command,
-            )
+            logger.info("[agent] normalized post-edit verification to %s", _post_edit_verifier_tool)
             _post_edit_verification_force_attempted = True
         if (
             _explicit_file_creation
@@ -28615,10 +28593,7 @@ async def stream_agent_loop(
             native_tool_calls = []
             used_native = False
             _file_creation_attempted = True
-            logger.info(
-                "[agent] normalized explicit file creation to write_file: %s",
-                _explicit_file_creation["path"],
-            )
+            logger.info("[agent] normalized explicit file creation to write_file")
         elif _file_creation_pending and _explicit_file_creation and not _file_creation_completed:
             tool_blocks = [ToolBlock(
                 "write_file",
@@ -28627,10 +28602,7 @@ async def stream_agent_loop(
             converted_calls = []
             native_tool_calls = []
             used_native = False
-            logger.info(
-                "[agent] normalized missing-file recovery to write_file: %s",
-                _explicit_file_creation["path"],
-            )
+            logger.info("[agent] normalized missing-file recovery to write_file")
         if _failed_read_recovery_path and not _failed_read_recovery_sent:
             tool_blocks = [ToolBlock(
                 "read_file",
@@ -28640,10 +28612,7 @@ async def stream_agent_loop(
             native_tool_calls = []
             used_native = False
             _failed_read_recovery_sent = True
-            logger.info(
-                "[agent] normalized stale missing read to requested file: %s",
-                _failed_read_recovery_path,
-            )
+            logger.info("[agent] normalized stale missing read to requested file")
         _qwen_explicit_tool = None
         _qwen_explicit_args = ""
         _explicit_open_panel_request = _parse_explicit_open_panel_request(_last_user)
@@ -29148,11 +29117,7 @@ async def stream_agent_loop(
             native_tool_calls = []
             used_native = False
             full_response = ""
-            logger.info(
-                "[agent-intent] normalized contextual calendar %s request uid=%s",
-                _calendar_action_request,
-                _event_uid,
-            )
+            logger.info("[agent-intent] normalized contextual calendar %s request", _calendar_action_request)
         elif (
             _qwen_explicit_tool
             and not _has_accepted_contract_tool_call(turn_contract, tool_blocks)
@@ -29247,10 +29212,7 @@ async def stream_agent_loop(
             native_tool_calls = []
             used_native = False
             full_response = ""
-            logger.info(
-                "[agent-intent] normalized contextual email reply request to open_email_reply uid=%s",
-                _reply_uid,
-            )
+            logger.info("[agent-intent] normalized contextual email reply request to open_email_reply")
         elif (
             not tool_blocks
             and not guide_only
@@ -29298,11 +29260,7 @@ async def stream_agent_loop(
                 native_tool_calls = []
                 used_native = False
                 full_response = ""
-                logger.info(
-                    "[agent-intent] inherited contextual email %s request uid=%s",
-                    _email_action_request,
-                    _action_uid,
-                )
+                logger.info("[agent-intent] inherited contextual email %s request", _email_action_request)
         elif (
             not tool_blocks
             and not guide_only
@@ -29350,11 +29308,7 @@ async def stream_agent_loop(
                 native_tool_calls = []
                 used_native = False
                 full_response = ""
-                logger.info(
-                    "[agent-intent] normalized contextual email %s request uid=%s",
-                    _email_action_request,
-                    _action_uid,
-                )
+                logger.info("[agent-intent] normalized contextual email %s request", _email_action_request)
         elif (
             not guide_only
             and (
@@ -29373,10 +29327,7 @@ async def stream_agent_loop(
             native_tool_calls = []
             used_native = False
             full_response = ""
-            logger.info(
-                "[agent-intent] normalized mentioned email follow-up to read_email uid=%s",
-                _mentioned_email_ref.get("uid"),
-            )
+            logger.info("[agent-intent] normalized mentioned email follow-up to read_email")
         elif (
             not tool_blocks
             and not guide_only
@@ -29395,9 +29346,8 @@ async def stream_agent_loop(
             used_native = False
             full_response = ""
             logger.info(
-                "[agent-intent] normalized named email follow-up to %s tool call(s) uid=%s",
+                "[agent-intent] normalized named email follow-up to %s tool call(s)",
                 len(tool_blocks),
-                _named_email_row.get("uid"),
             )
         elif (
             not tool_blocks
@@ -29413,10 +29363,7 @@ async def stream_agent_loop(
             converted_calls = []
             native_tool_calls = []
             used_native = False
-            logger.info(
-                "[agent-intent] normalized contextual email body follow-up to read_email uid=%s",
-                _recent_email_ref.get("uid"),
-            )
+            logger.info("[agent-intent] normalized contextual email body follow-up to read_email")
         elif (
             not tool_blocks
             and not guide_only
@@ -29549,10 +29496,7 @@ async def stream_agent_loop(
             # spending more rounds inventing increasingly specific APIs.
             _fallback_command = _tui_local_fallback_shell_command(_last_user)
             if _fallback_command:
-                logger.warning(
-                    "[agent-intent] converted unknown local tool to host_shell: %s",
-                    _fallback_command,
-                )
+                logger.warning("[agent-intent] converted unknown local tool to host_shell")
                 tool_blocks = [
                     ToolBlock(
                         "host_shell",
@@ -29574,10 +29518,7 @@ async def stream_agent_loop(
             # local-tool intent and recover through the bounded bridge path.
             _fallback_command = _tui_local_fallback_shell_command(_last_user)
             if _fallback_command:
-                logger.warning(
-                    "[agent-intent] recovered malformed local tool markup with host_shell: %s",
-                    _fallback_command,
-                )
+                logger.warning("[agent-intent] recovered malformed local tool markup with host_shell")
                 round_response = ""
                 tool_blocks = [
                     ToolBlock(
@@ -29602,10 +29543,7 @@ async def stream_agent_loop(
         ):
             _fallback_command = _tui_local_fallback_shell_command(_last_user)
             if _fallback_command:
-                logger.warning(
-                    "[agent-intent] enforced read-only workspace action after non-tool round: %s",
-                    _fallback_command,
-                )
+                logger.warning("[agent-intent] enforced read-only workspace action after non-tool round")
                 round_response = ""
                 tool_blocks = [
                     ToolBlock("host_shell", json.dumps({"command": _fallback_command}))
@@ -29629,10 +29567,7 @@ async def stream_agent_loop(
         ):
             _fallback_command = _tui_local_fallback_shell_command(_last_user)
             if _fallback_command:
-                logger.warning(
-                    "[agent-intent] recovered local request with host_shell: %s",
-                    _fallback_command,
-                )
+                logger.warning("[agent-intent] recovered local request with host_shell")
                 tool_blocks = [
                     ToolBlock(
                         "host_shell",
@@ -29681,10 +29616,7 @@ async def stream_agent_loop(
         ):
             _fallback_command = _tui_local_fallback_shell_command(_last_user)
             if _fallback_command:
-                logger.warning(
-                    "[agent-intent] enforced test action after non-tool round: %s",
-                    _fallback_command,
-                )
+                logger.warning("[agent-intent] enforced test action after non-tool round")
                 round_response = ""
                 tool_blocks = [
                     ToolBlock(
@@ -29709,10 +29641,7 @@ async def stream_agent_loop(
         ):
             _fallback_command = _tui_local_fallback_shell_command(_last_user)
             if _fallback_command:
-                logger.warning(
-                    "[agent-intent] enforced bash-block action after non-tool round: %s",
-                    _fallback_command,
-                )
+                logger.warning("[agent-intent] enforced bash-block action after non-tool round")
                 round_response = ""
                 tool_blocks = [
                     ToolBlock(
@@ -30620,10 +30549,7 @@ async def stream_agent_loop(
             native_tool_calls = []
             converted_calls = []
             used_native = False
-            logger.info(
-                "[agent] forced manage_notes fallback for obvious notes request: %s",
-                _tool_args,
-            )
+            logger.info("[agent] forced manage_notes fallback for obvious notes request")
 
         if tool_blocks:
             _artifact_no_action_rounds = 0
@@ -32978,8 +32904,7 @@ async def stream_agent_loop(
                             full_command = block.content
                             cmd_display = full_command
                             logger.info(
-                                "Normalized manage_notes list/search follow-up to update recent note id: %s",
-                                _recent_note_id,
+                                "Normalized manage_notes list/search follow-up to update recent note by ID",
                             )
                         elif _recent_note_title and _content_update:
                             _note_args = {
@@ -32991,8 +32916,7 @@ async def stream_agent_loop(
                             full_command = block.content
                             cmd_display = full_command
                             logger.info(
-                                "Normalized manage_notes list/search follow-up to update recent note title: %s",
-                                _recent_note_title,
+                                "Normalized manage_notes list/search follow-up to update recent note by title",
                             )
                     elif (
                         _note_action in {"update", "delete", "toggle_item"}
@@ -33013,11 +32937,7 @@ async def stream_agent_loop(
                             block = type(block)(block.tool_type, json.dumps(_note_args))
                             full_command = block.content
                             cmd_display = full_command
-                            logger.info(
-                                "Resolved manage_notes %s follow-up to recent note id: %s",
-                                _note_action,
-                                _recent_note_id,
-                            )
+                            logger.info("Resolved manage_notes %s follow-up to recent note", _note_action)
 
             if block.tool_type == "read_file":
                 _requested_file = _first_explicit_workspace_file(_last_user)
@@ -33038,10 +32958,7 @@ async def stream_agent_loop(
                     block = type(block)(block.tool_type, _requested_file)
                     full_command = _requested_file
                     cmd_display = _requested_file
-                    logger.info(
-                        "Normalized stale read path to user-named file: %s",
-                        _requested_file,
-                    )
+                    logger.info("Normalized stale read path to user-named file")
 
             if block.tool_type == "manage_memory":
                 _memory_lines = str(full_command or "").strip().splitlines()
@@ -33084,9 +33001,8 @@ async def stream_agent_loop(
                             full_command = block.content
                             cmd_display = full_command
                             logger.info(
-                                "Resolved manage_memory %s follow-up to recent memory id: %s",
+                                "Resolved manage_memory %s follow-up to recent memory",
                                 _memory_action,
-                                _recent_memory_id,
                             )
 
             if block.tool_type == "manage_tasks":
@@ -33110,11 +33026,7 @@ async def stream_agent_loop(
                         block = type(block)(block.tool_type, json.dumps(_task_args))
                         full_command = block.content
                         cmd_display = full_command
-                        logger.info(
-                            "Bound ordinal manage_tasks %s to prior list id: %s",
-                            _task_action,
-                            _ordinal_task_id,
-                        )
+                        logger.info("Bound ordinal manage_tasks %s to prior list", _task_action)
                     if (
                         _task_action in {"list", "edit", "update", "delete", "pause", "resume"}
                         and _looks_like_recent_reference(_last_user, "task")
@@ -33137,11 +33049,7 @@ async def stream_agent_loop(
                             block = type(block)(block.tool_type, json.dumps(_task_args))
                             full_command = block.content
                             cmd_display = full_command
-                            logger.info(
-                                "Resolved manage_tasks %s follow-up to recent task id: %s",
-                                _task_action,
-                                _recent_task_id,
-                            )
+                            logger.info("Resolved manage_tasks %s follow-up to recent task", _task_action)
 
             if block.tool_type == "manage_documents":
                 try:
@@ -33178,10 +33086,7 @@ async def stream_agent_loop(
                         full_command = block.content
                         cmd_display = full_command
                         _document_action = "list"
-                        logger.info(
-                            "Normalized manage_documents absence verification to search: %s",
-                            _document_absence_title,
-                        )
+                        logger.info("Normalized manage_documents absence verification to search")
                     if _document_action in {"create", "create_document", "add", "new"}:
                         _title = str(
                             _document_args.get("title")
@@ -33215,10 +33120,7 @@ async def stream_agent_loop(
                             block = type(block)("create_document", f"{_title}\n{_language}\n{_content}")
                             full_command = block.content
                             cmd_display = full_command
-                            logger.info(
-                                "Normalized manage_documents create action to create_document: %s",
-                                _title,
-                            )
+                            logger.info("Normalized manage_documents create action to create_document")
                     if (
                         _document_action in {"delete", "remove", "read", "view", "open", "get"}
                         and _looks_like_recent_reference(_last_user, "document")
@@ -33232,9 +33134,8 @@ async def stream_agent_loop(
                             full_command = block.content
                             cmd_display = full_command
                             logger.info(
-                                "Resolved manage_documents %s follow-up to recent document id: %s",
+                                "Resolved manage_documents %s follow-up to recent document",
                                 _document_action,
-                                _recent_document_id,
                             )
 
             if block.tool_type == "host_shell" and _tui_local_network_turn:
@@ -33339,11 +33240,7 @@ async def stream_agent_loop(
                 )
                 if normalized_workspace:
                     normalized_command, normalize_reason = normalized_workspace
-                    logger.info(
-                        "Normalized TUI workspace host command (%s): %s",
-                        normalize_reason,
-                        normalized_command,
-                    )
+                    logger.info("Normalized TUI workspace host command (%s)", normalize_reason)
                     block = type(block)(block.tool_type, normalized_command)
                     full_command = normalized_command
                     cmd_display = normalized_command
@@ -33406,11 +33303,7 @@ async def stream_agent_loop(
                         block = type(block)(block.tool_type, normalized_calendar_command)
                         full_command = normalized_calendar_command
                         cmd_display = normalized_calendar_command
-                        logger.info(
-                            "Bound ordinal manage_calendar %s to prior list uid: %s",
-                            _calendar_action,
-                            _ordinal_event_uid,
-                        )
+                        logger.info("Bound ordinal manage_calendar %s to prior list", _calendar_action)
                     if _calendar_action == "delete_event":
                         _delete_summary = _parse_qwen_explicit_calendar_delete(_last_user)
                         misplaced_summary = str(
@@ -33435,10 +33328,7 @@ async def stream_agent_loop(
                                 _calendar_args,
                                 ensure_ascii=False,
                             )
-                            logger.info(
-                                "Normalized calendar delete summary: %s",
-                                _calendar_args["summary"],
-                            )
+                            logger.info("Normalized calendar delete summary")
                             block = type(block)(block.tool_type, normalized_calendar_command)
                             full_command = normalized_calendar_command
                             cmd_display = normalized_calendar_command
@@ -33478,10 +33368,7 @@ async def stream_agent_loop(
                                 _calendar_args,
                                 ensure_ascii=False,
                             )
-                            logger.info(
-                                "Normalized calendar list follow-up to update recent event uid: %s",
-                                _recent_event_uid,
-                            )
+                            logger.info("Normalized calendar list follow-up to update recent event")
                             block = type(block)(block.tool_type, normalized_calendar_command)
                             full_command = normalized_calendar_command
                             cmd_display = normalized_calendar_command
@@ -33506,9 +33393,8 @@ async def stream_agent_loop(
                             full_command = normalized_calendar_command
                             cmd_display = normalized_calendar_command
                             logger.info(
-                                "Resolved manage_calendar %s follow-up to recent event uid: %s",
+                                "Resolved manage_calendar %s follow-up to recent event",
                                 _calendar_action,
-                                _recent_event_uid,
                             )
                     _normalized_calendar_args, _calendar_changed = _normalize_calendar_list_range_args(
                         _calendar_args,
@@ -33529,10 +33415,7 @@ async def stream_agent_loop(
                             _normalized_calendar_args,
                             ensure_ascii=False,
                         )
-                        logger.info(
-                            "Normalized manage_calendar relative date to concrete dates: %s",
-                            normalized_calendar_command,
-                        )
+                        logger.info("Normalized manage_calendar relative date to concrete dates")
                         block = type(block)(block.tool_type, normalized_calendar_command)
                         full_command = normalized_calendar_command
                         cmd_display = normalized_calendar_command
@@ -33619,11 +33502,7 @@ async def stream_agent_loop(
                 full_command = bounded_command
                 cmd_display = bounded_command
                 broad_host_read_reason = None
-                logger.info(
-                    "Bounded broad TUI host read: %s (%s)",
-                    bounded_command,
-                    bounded_reason,
-                )
+                logger.info("Bounded broad TUI host read (%s)", bounded_reason)
             _auto_local_media_evidence = bool(
                 _local_media_evidence_required_block
                 and _local_media_evidence_block_count == 0
@@ -34849,8 +34728,7 @@ async def stream_agent_loop(
                     converted_calls.append({})
                     full_response = ""
                     logger.info(
-                        "[agent-intent] queued search_emails after unresolved contact lookup for send recipient=%s",
-                        _send_lookup_name,
+                        "[agent-intent] queued search_emails after unresolved contact lookup for send",
                     )
 
             if (
@@ -35815,11 +35693,7 @@ async def stream_agent_loop(
                                 "arguments": _auto_content,
                             })
                     _private_browser_product_search_done = True
-                    logger.info(
-                        "[agent] queued deterministic storefront search ref=%s query=%r",
-                        _search_ref,
-                        _product_query,
-                    )
+                    logger.info("[agent] queued deterministic storefront search")
             elif (
                 block.tool_type == "private_browser"
                 and _html_artifact_browser_queued
@@ -37920,7 +37794,7 @@ async def stream_agent_loop(
         # overlapping query has already been made distinct above with an
         # official-source qualifier, and this fallback cannot loop.
         if _retry_query:
-            logger.info("[agent] running one-shot web retry after retry preamble: %r", _retry_query[:180])
+            logger.info("[agent] running one-shot web retry after retry preamble")
             yield (
                 "data: "
                 + json.dumps({

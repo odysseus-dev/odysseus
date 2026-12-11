@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from src.model_trust import (
+    CheckpointUnavailableError,
     ModelTrustError,
     authorize_model_load,
     load_model_trust_policy,
@@ -768,6 +769,17 @@ def test_gallery_rmbg_fallback_blocks_remote_code_without_pinned_policy(monkeypa
     assert "No trusted background removal model available" in ok_resp.json().get("error", "")
     assert not pipeline_calls, "Remote-code authorization is not checkpoint verification"
 
+    private_path = str(tmp_path / "private-checkpoint")
+
+    def reject_fixture_checkpoint(_image):
+        raise CheckpointUnavailableError(f"Missing checkpoint {private_path}")
+
+    monkeypatch.setattr("src.gallery_model_loading.remove_background_verified", reject_fixture_checkpoint)
+    missing = TestClient(app).post("/api/image/remove-bg", json={"image": img_b64})
+    assert missing.status_code == 200
+    assert missing.json()["error_code"] == "checkpoint_unavailable"
+    assert private_path not in missing.json()["error"]
+
 
 async def _async_none():
     return None
@@ -824,7 +836,8 @@ def test_gallery_upscale_blocks_unpinned_and_enforces_safe_torch_load(monkeypatc
 
     resp = TestClient(app).post("/api/image/upscale-local", json={"image": img_b64, "scale": 2})
     assert resp.status_code == 200
-    assert "no operator-pinned SHA-256" in resp.json().get("error", "")
+    assert resp.json()["error_code"] == "checkpoint_unavailable"
+    assert "model trust policy" in resp.json()["error"]
     assert not instantiated, "RealESRGANer must not be instantiated with an unverified checkpoint"
 
     # Now pin SHA-256 and place verified checkpoint in isolated private cache.

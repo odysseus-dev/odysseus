@@ -2614,8 +2614,9 @@ def setup_gallery_routes() -> APIRouter:
             out_img.save(buf, format="PNG")
             return {"image": base64.b64encode(buf.getvalue()).decode()}
         except ModelTrustError as exc:
-            logger.warning("Denoise checkpoint blocked by model trust policy: %s", exc)
-            return {"error": str(exc), "error_code": "checkpoint_unavailable" if isinstance(exc, CheckpointUnavailableError) else "model_trust_rejected"}
+            logger.warning("Denoise checkpoint blocked by model trust policy (%s)", type(exc).__name__)
+            return {"error": "No trusted denoise checkpoint available. Check the model trust policy and checkpoint cache.",
+                    "error_code": "checkpoint_unavailable" if isinstance(exc, CheckpointUnavailableError) else "model_trust_rejected"}
         except Exception:
             logger.warning("Denoise failed", exc_info=True)
             return {"error": "Denoise failed"}
@@ -2671,8 +2672,9 @@ def setup_gallery_routes() -> APIRouter:
             out_img.save(buf, format="PNG")
             return {"image": base64.b64encode(buf.getvalue()).decode()}
         except ModelTrustError as exc:
-            logger.warning("AI upscale checkpoint blocked by model trust policy: %s", exc)
-            return {"error": str(exc), "error_code": "checkpoint_unavailable" if isinstance(exc, CheckpointUnavailableError) else "model_trust_rejected"}
+            logger.warning("AI upscale checkpoint blocked by model trust policy (%s)", type(exc).__name__)
+            return {"error": "No trusted upscale checkpoint available. Check the model trust policy and checkpoint cache.",
+                    "error_code": "checkpoint_unavailable" if isinstance(exc, CheckpointUnavailableError) else "model_trust_rejected"}
         except Exception:
             logger.warning("AI upscale failed", exc_info=True)
             return {"error": "AI upscale failed"}
@@ -2945,11 +2947,13 @@ def setup_gallery_routes() -> APIRouter:
             from starlette.concurrency import run_in_threadpool
             cut = await run_in_threadpool(remove_background_verified, crop)
         except CheckpointUnavailableError as exc:
-            return {"error": f"No trusted background removal model available. {exc}",
+            logger.warning("Background removal checkpoint unavailable (%s)", type(exc).__name__)
+            return {"error": "No trusted background removal model available. Check the model trust policy and checkpoint cache.",
                     "error_code": "checkpoint_unavailable"}
         except ModelTrustError as exc:
-            logger.warning("Background removal checkpoint rejected: %s", exc)
-            return {"error": str(exc), "error_code": "model_trust_rejected"}
+            logger.warning("Background removal checkpoint rejected (%s)", type(exc).__name__)
+            return {"error": "Background removal checkpoint rejected by the model trust policy.",
+                    "error_code": "model_trust_rejected"}
         except ImportError:
             return {"error": "No trusted background removal model available. "
                     "Install rembg with explicit u2net_custom session support via Cookbook.",
@@ -3038,8 +3042,8 @@ def setup_gallery_routes() -> APIRouter:
             return {"image": base64.b64encode(buf.getvalue()).decode(), "method": "pil",
                     "warning": f"Non-AI enhancement used: {exc}"}
         except ModelTrustError as exc:
-            logger.warning("enhance_face checkpoint blocked by model trust policy: %s", exc)
-            raise HTTPException(403, str(exc)) from exc
+            logger.warning("Face enhancement checkpoint blocked by model trust policy (%s)", type(exc).__name__)
+            raise HTTPException(403, "Face enhancement checkpoint rejected by the model trust policy.") from exc
         except Exception:
             logger.exception("enhance_face: failed")
             raise HTTPException(500, "Face enhancement failed")

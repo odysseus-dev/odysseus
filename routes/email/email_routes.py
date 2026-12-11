@@ -7172,7 +7172,7 @@ def setup_email_routes():
                             len(raw_retry or ""),
                         )
                     except Exception as retry_exc:
-                        logger.warning("AI reply retry failed model=%s: %s", cand_model, retry_exc)
+                        logger.warning("AI reply retry failed (%s)", type(retry_exc).__name__)
                 if reply_is_too_short and not allow_short_reply and len(reply.split()) < 4:
                     reply = ""
             if not reply:
