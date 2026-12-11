@@ -2045,7 +2045,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
         recent_subjects: list[tuple[str, str]] = []
         try:
             import email as _email
-            conn = _imap_connect(None)
+            conn = _imap_connect(None, owner=owner)
             try:
                 conn.select("INBOX", readonly=True)
                 status, data = conn.uid("SEARCH", None, "UNSEEN")
@@ -2793,7 +2793,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                 """Sync IMAP work runs in a thread."""
                 results = []
                 scan_complete = True
-                conn = _imap_connect(account.id)
+                conn = _imap_connect(account.id, owner=owner)
                 try:
                     select_status, _select_data = conn.select("INBOX", readonly=True)
                     if select_status != "OK":

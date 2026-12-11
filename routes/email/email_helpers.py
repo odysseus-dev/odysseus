@@ -948,6 +948,8 @@ OWNER_SCOPED_SCHEDULED_TABLES = (
     "email_away_replies",
     "email_message_index",
     "email_event_seen",
+    "email_body_preview_cache",
+    "email_attachment_metadata_cache",
 )
 
 

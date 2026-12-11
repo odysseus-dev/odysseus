@@ -520,3 +520,23 @@ async def test_stream_admits_an_admitted_empty_authority_and_fences_a_replaced_a
         await collect(admitted)
     assert exc.value.status_code == 403
 
+
+def test_message_caches_follow_rename_and_are_purged_on_deletion(env):
+    tables = ("email_body_preview_cache", "email_attachment_metadata_cache")
+    with sqlite3.connect(env.scheduled) as conn:
+        conn.execute("INSERT INTO email_body_preview_cache (owner, account_key, folder, uid, payload_json, updated_at) "
+                     "VALUES ('alice', 'default', 'INBOX', '1', '{}', 'now')")
+        conn.execute("INSERT INTO email_attachment_metadata_cache (owner, account_key, folder, uid, attachments_json, updated_at) "
+                     "VALUES ('alice', 'default', 'INBOX', '1', '[]', 'now')")
+
+    def owners():
+        with sqlite3.connect(env.scheduled) as conn:
+            return [sorted(r[0] for r in conn.execute(f"SELECT owner FROM {t}")) for t in tables]
+
+    client = _client(env)
+    resp = client.put("/api/auth/users/alice/rename", json={"username": "bob"})
+    assert resp.status_code == 200, resp.text
+    assert owners() == [["bob"], ["bob"]]
+    resp = client.request("DELETE", "/api/auth/users", json={"username": "bob"})
+    assert resp.status_code == 200, resp.text
+    assert owners() == [[], []]
