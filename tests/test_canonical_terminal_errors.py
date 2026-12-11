@@ -157,3 +157,28 @@ async def test_fallback_notice_does_not_repeat_the_upstream_diagnostic(monkeypat
     assert notice['failures'][0]['status'] == 503
     assert diagnostic not in ''.join(chunks)
     assert DONE in chunks
+
+
+
+async def test_provider_exception_text_stays_server_side(monkeypatch, security_admin):
+    """SEC sanitizes a provider exception before the canonical engine sees it.
+
+    llm_core._stream_failure_message gives the stream the exception type only,
+    so the canonical error event and terminal failure carry no provider detail.
+    """
+    from src import llm_core
+
+    secret = 'fixture-internal-detail https://user:token@provider.invalid/v1'
+
+    async def provider(url, model, messages, *, headers, **options):
+        raise RuntimeError(secret)
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(llm_core, 'stream_llm', provider)
+    chunks, events = await run(_options(security_admin))
+    _no_success(chunks, events)
+    assert secret not in ''.join(chunks)
+    [error] = [json.loads(chunk.partition('data: ')[2]) for chunk in chunks if chunk.startswith('event: error')]
+    assert secret not in error['error'] and 'RuntimeError' in error['error']
+    failure = next(e['data']['failure'] for e in events if e.get('type') == 'agent_terminal')
+    assert secret not in json.dumps(failure)
