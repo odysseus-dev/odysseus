@@ -108,3 +108,18 @@ def test_collection_database_survives_thread_connection_churn():
             assert expected <= executor.submit(table_names, database.SessionLocal).result()
     assert expected <= table_names(database.SessionLocal)
     assert expected <= table_names(compatibility.SessionLocal)
+
+
+def test_engine_created_in_a_test_skips_durable_commits(tmp_path):
+    """The test process turns off SQLite fsync; production pragmas still apply."""
+    from sqlalchemy import create_engine, text
+    import core.database  # noqa: F401  (registers the production pragmas)
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'probe.db'}")
+    try:
+        with engine.connect() as connection:
+            assert connection.execute(text("PRAGMA synchronous")).scalar() == 0
+            assert connection.execute(text("PRAGMA journal_mode")).scalar() == "wal"
+            assert connection.execute(text("PRAGMA foreign_keys")).scalar() == 1
+    finally:
+        engine.dispose()
