@@ -250,7 +250,10 @@ def _read_accounts_from_db() -> list:
                     ORDER BY is_default DESC, created_at ASC
                 """)).mappings().all()
                 return [dict(row) for row in rows]
-        except Exception:
+        except Exception as exc:
+            # Fail closed, but leave an operator diagnostic on stderr (stdout
+            # is the MCP protocol). The type only: no URL or credentials.
+            print(f"email MCP: configured database unavailable ({type(exc).__name__})", file=sys.stderr)
             return []
         finally:
             if engine is not None:
