@@ -108,29 +108,25 @@ RUN npm install -g agent-browser@0.35.0 --omit=dev --loglevel=error
 # regressing pip/venv installs on hosts without libmagic. Debian always has the
 # lib here, so the import is instant and detection actually works.
 
-# Docker CLI (client only — daemon stays on the host via the
-# /var/run/docker.sock mount). The Debian `docker.io` package ships
-# dockerd but not the client binary on slim, so grab the static client
-# tarball from download.docker.com instead.
-# 29.10.1 is built with Go 1.27.4 (retains eMudhra intermediate-key distrust
-# and resolves CVE-2026-97054 from Go 1.26.10).
-# Checksums from official download.docker.com/linux/static/stable/{x86_64,aarch64}/docker-29.10.1.tgz.sha256.
-ARG DOCKER_CLI_VERSION=29.10.1
-ARG DOCKER_CLI_SHA256_AMD64=061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962
-ARG DOCKER_CLI_SHA256_ARM64=a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e
+# Optional host-Docker operations use the statically built Docker CLI.
+# 29.10.2 embeds Go 1.27.5, including the December stdlib security fixes.
+# Checksums from download.docker.com/linux/static/stable/{x86_64,aarch64}/docker-cli_29.10.2.tgz.sha256.
+ARG DOCKER_CLI_VERSION=29.10.2
+ARG DOCKER_CLI_SHA256_AMD64=dad5400a24569ff4c5e2c37365016d1e77923fbcd28889af17016c5789c529f4
+ARG DOCKER_CLI_SHA256_ARM64=c3d7cb4ea087a2259ff8f472a19d23ba09446a2f680ae0be8fa1ff6a5959e02b
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "$ARCH" in \
          amd64) DARCH=x86_64; DSHA="${DOCKER_CLI_SHA256_AMD64}" ;; \
          arm64) DARCH=aarch64; DSHA="${DOCKER_CLI_SHA256_ARM64}" ;; \
          *) echo "unsupported arch $ARCH"; exit 1 ;; \
        esac \
-    && curl -fsSL "https://download.docker.com/linux/static/stable/${DARCH}/docker-${DOCKER_CLI_VERSION}.tgz" \
+    && curl -fsSL "https://download.docker.com/linux/static/stable/${DARCH}/docker-cli_${DOCKER_CLI_VERSION}.tgz" \
        -o /tmp/docker.tgz \
     && printf '%s  /tmp/docker.tgz\n' "$DSHA" > /tmp/docker.tgz.sha256 \
     && sha256sum -c /tmp/docker.tgz.sha256 \
-    && tar -xzf /tmp/docker.tgz -C /tmp \
-    && install -m 0755 /tmp/docker/docker /usr/local/bin/docker \
-    && rm -rf /tmp/docker /tmp/docker.tgz /tmp/docker.tgz.sha256
+    && tar -xOzf /tmp/docker.tgz bin/docker > /tmp/odysseus-docker-cli \
+    && install -m 0755 /tmp/odysseus-docker-cli /usr/local/bin/docker \
+    && rm -f /tmp/odysseus-docker-cli /tmp/docker.tgz /tmp/docker.tgz.sha256
 
 WORKDIR /app
 
