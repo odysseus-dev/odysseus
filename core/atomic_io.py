@@ -13,17 +13,39 @@ into place. On POSIX `os.replace` is atomic on the same filesystem.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import secrets
 import functools
 import threading
+import time
 from typing import Any, Optional
 
 
 _STORE_LOCKS: dict[str, threading.RLock] = {}
 _STORE_LOCKS_GUARD = threading.Lock()
 _STORE_ACTIVE_PATHS = threading.local()
+
+# msvcrt.locking(LK_LOCK) gives up after ten one-second retries, while POSIX
+# flock(LOCK_EX) waits. Poll the non-blocking form instead so a Windows writer
+# waits for a slow holder (an account purge, say) like it does on POSIX.
+WINDOWS_LOCK_POLL_SECONDS = 0.05
+_WINDOWS_LOCK_BUSY_ERRNOS = frozenset({errno.EACCES, errno.EDEADLK})
+
+
+def lock_windows_first_byte(fd: int) -> None:
+    """Block until byte 0 of ``fd`` is locked (callers seek to 0 first)."""
+    import msvcrt
+
+    while True:
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as exc:
+            if exc.errno not in _WINDOWS_LOCK_BUSY_ERRNOS:
+                raise
+            time.sleep(WINDOWS_LOCK_POLL_SECONDS)
 
 
 def store_transaction(path_factory):
@@ -51,7 +73,7 @@ def store_transaction(path_factory):
                                 handle.write(b"0")
                                 handle.flush()
                             handle.seek(0)
-                            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                            lock_windows_first_byte(handle.fileno())
                         else:
                             import fcntl
                             fcntl.flock(handle, fcntl.LOCK_EX)
