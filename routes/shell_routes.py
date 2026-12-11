@@ -40,7 +40,7 @@ try:
 except ImportError as exc:
     fcntl = None
     pty = None
-    _PTY_IMPORT_ERROR = exc
+    _PTY_IMPORT_ERROR = type(exc).__name__
 else:
     _PTY_IMPORT_ERROR = None
 
@@ -950,8 +950,9 @@ async def _generate_pty(cmd: str, timeout: int, request: Request):
         yield f"data: {json.dumps({'exit_code': proc.returncode})}\n\n"
 
     except Exception as e:
+        logger.error("PTY stream error: %s", e)
         await _terminate_pty_session_quietly(proc)
-        yield f"data: {json.dumps({'stream': 'stderr', 'data': str(e)})}\n\n"
+        yield f"data: {json.dumps({'stream': 'stderr', 'data': f'PTY stream error ({type(e).__name__})'})}\n\n"
         yield f"data: {json.dumps({'exit_code': -1})}\n\n"
     finally:
         wait_task.cancel()
@@ -1135,7 +1136,8 @@ async def _generate_win_detached(cmd: str, request: Request):
             **detached_popen_kwargs(),
         )
     except Exception as e:
-        yield f"data: {json.dumps({'stream': 'stderr', 'data': f'Failed to launch background job: {e}'})}\n\n"
+        logger.error("Failed to launch background job: %s", e)
+        yield f"data: {json.dumps({'stream': 'stderr', 'data': f'Failed to launch background job ({type(e).__name__})'})}\n\n"
         yield f"data: {json.dumps({'exit_code': -1})}\n\n"
         return
 
@@ -1335,7 +1337,8 @@ def setup_shell_routes() -> APIRouter:
                 yield f"data: {json.dumps({'stream': 'stderr', 'data': f'Command timed out after {timeout}s'})}\n\n"
                 yield f"data: {json.dumps({'exit_code': -1})}\n\n"
             except Exception as e:
-                yield f"data: {json.dumps({'stream': 'stderr', 'data': str(e)})}\n\n"
+                logger.error("Shell stream error: %s", e)
+                yield f"data: {json.dumps({'stream': 'stderr', 'data': f'Shell stream error ({type(e).__name__})'})}\n\n"
                 yield f"data: {json.dumps({'exit_code': -1})}\n\n"
             finally:
                 for t in reader_tasks:
@@ -2033,8 +2036,9 @@ def setup_shell_routes() -> APIRouter:
 
     @router.post("/api/cookbook/packages/install")
     async def install_package(request: Request):
-        """Install a package via pip. Admin only — pip install is effectively code exec."""
+        """Install a package via pip. Admin only - pip install is effectively code exec."""
         _require_admin(request)
+        _reject_cross_site(request)
         import sys as _sys
 
         body = await request.json()
@@ -2069,7 +2073,16 @@ def setup_shell_routes() -> APIRouter:
         }
         if pip_name not in known:
             return {"ok": False, "error": f"Unknown package: {pip_name}"}
-        cmd = [_sys.executable, "-m", "pip", "install", pip_name]
+        if pip_name in {"realesrgan", "gfpgan"}:
+            # Never run plain `pip install realesrgan` / `gfpgan` against PyPI,
+            # which resolves vulnerable upstream basicsr==1.4.2 (CVE-2024-27763).
+            # Build/install provenance-verified patched wheels and fail closed.
+            builder_script = str(
+                Path(__file__).resolve().parents[1] / "src" / "realesrgan_wheel_builder.py"
+            )
+            cmd = [_sys.executable, builder_script, "install", "--target", pip_name]
+        else:
+            cmd = [_sys.executable, "-m", "pip", "install", pip_name]
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
         )
@@ -2221,6 +2234,7 @@ def setup_shell_routes() -> APIRouter:
         stuck on a CPU-only llama-server.
         """
         _require_admin(request)
+        _reject_cross_site(request)
         from routes.cookbook_helpers import _llama_cpp_rebuild_cmd
 
         body = await request.json()

@@ -1,13 +1,19 @@
 # Both stages need the fixed native decoder, including curl in the builder and
 # distro Node in the runtime. A cached Python base may predate the Debian fix.
-FROM python:3.14.9-slim AS brotli-base
+FROM python:3.14.10-slim AS brotli-base
 COPY scripts/check_brotli.py /usr/local/bin/check-brotli.py
 COPY scripts/check_ca_trust.py /usr/local/bin/check-ca-trust.py
 # Check inherited trust before the first HTTPS package request, retaining Debian's
-# signed archive verification. Refresh only the explicit native dependency.
+# signed archive verification. Refresh explicit base security packages cleanly
+# without using apt-get upgrade (keeps hadolint DL3005 clean).
 RUN python /usr/local/bin/check-ca-trust.py --system \
     && sed -i 's|http://deb.debian.org/|https://deb.debian.org/|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update && apt-get install -y --no-install-recommends libbrotli1 \
+        apt \
+        libapt-pkg7.0 \
+        libzstd1 \
+        login.defs \
+        passwd \
     && python /usr/local/bin/check-brotli.py \
     && rm -rf /var/lib/apt/lists/*
 
@@ -102,23 +108,25 @@ RUN npm install -g agent-browser@0.35.0 --omit=dev --loglevel=error
 # regressing pip/venv installs on hosts without libmagic. Debian always has the
 # lib here, so the import is instant and detection actually works.
 
-# Docker CLI (client only — daemon stays on the host via the
-# /var/run/docker.sock mount). The Debian `docker.io` package ships
-# dockerd but not the client binary on slim, so grab the static client
-# tarball from download.docker.com instead.
-# 29.9.2 includes Go 1.26.10's eMudhra intermediate-key distrust.
-ARG DOCKER_CLI_VERSION=29.9.2
+# Optional host-Docker operations use the statically built Docker CLI.
+# 29.10.2 embeds Go 1.27.5, including the December stdlib security fixes.
+# Checksums from download.docker.com/linux/static/stable/{x86_64,aarch64}/docker-cli_29.10.2.tgz.sha256.
+ARG DOCKER_CLI_VERSION=29.10.2
+ARG DOCKER_CLI_SHA256_AMD64=dad5400a24569ff4c5e2c37365016d1e77923fbcd28889af17016c5789c529f4
+ARG DOCKER_CLI_SHA256_ARM64=c3d7cb4ea087a2259ff8f472a19d23ba09446a2f680ae0be8fa1ff6a5959e02b
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "$ARCH" in \
-         amd64) DARCH=x86_64 ;; \
-         arm64) DARCH=aarch64 ;; \
+         amd64) DARCH=x86_64; DSHA="${DOCKER_CLI_SHA256_AMD64}" ;; \
+         arm64) DARCH=aarch64; DSHA="${DOCKER_CLI_SHA256_ARM64}" ;; \
          *) echo "unsupported arch $ARCH"; exit 1 ;; \
        esac \
-    && curl -fsSL "https://download.docker.com/linux/static/stable/${DARCH}/docker-${DOCKER_CLI_VERSION}.tgz" \
+    && curl -fsSL "https://download.docker.com/linux/static/stable/${DARCH}/docker-cli_${DOCKER_CLI_VERSION}.tgz" \
        -o /tmp/docker.tgz \
-    && tar -xzf /tmp/docker.tgz -C /tmp \
-    && install -m 0755 /tmp/docker/docker /usr/local/bin/docker \
-    && rm -rf /tmp/docker /tmp/docker.tgz
+    && printf '%s  /tmp/docker.tgz\n' "$DSHA" > /tmp/docker.tgz.sha256 \
+    && sha256sum -c /tmp/docker.tgz.sha256 \
+    && tar -xOzf /tmp/docker.tgz bin/docker > /tmp/odysseus-docker-cli \
+    && install -m 0755 /tmp/odysseus-docker-cli /usr/local/bin/docker \
+    && rm -f /tmp/odysseus-docker-cli /tmp/docker.tgz /tmp/docker.tgz.sha256
 
 WORKDIR /app
 
@@ -155,19 +163,40 @@ COPY . .
 COPY licenses/ ./licenses/
 COPY THIRD_PARTY_PROVENANCE.json ACKNOWLEDGMENTS.md ./
 
-# Create data directory (mount a volume here for persistence)
-RUN mkdir -p data logs services/cache/search
+# Keep code and parents of image-owned state directories owned by root,
+# with explicit world-readable permissions regardless of host checkout umask/ACLs.
+# Pre-create writable roots so direct --user 1000:1000 also works.
+# bin, .config and llama.cpp are where Cookbook runners install llama-server
+# under HOME=/app, which the service user cannot create entries in.
+RUN groupadd -g 1000 odysseus \
+    && useradd -u 1000 -g 1000 -M -s /bin/sh -d /app odysseus \
+    && chmod -R a+rX /app \
+    && mkdir -p services/cache \
+    && chmod 0755 /app /app/services /app/services/cache \
+    && install -d -o 1000 -g 1000 data logs .ssh .local .cache .npm bin .config llama.cpp services/cache/search \
+    && install -m 0644 .env.example .env
+# CUDA JIT and Triton otherwise default to new top-level directories under
+# the protected HOME. Keep their writable state in the existing cache root.
+ENV HOME=/app \
+    CUDA_CACHE_PATH=/app/.cache/cuda \
+    TRITON_HOME=/app/.cache \
+    TRITON_CACHE_DIR=/app/.cache/triton
 
-# Entrypoint that drops to PUID/PGID (default 1000:1000) and repairs
-# ownership on the bind-mounted /app/data and /app/logs. Without this,
-# the container runs as root and writes root-owned files into host
-# bind mounts — any later non-root run (or a host user trying to
-# update them) silently fails on EPERM, breaking skill extraction,
-# prefs persistence, mail attachments, etc.
+# Root initialization maps PUID/PGID and aligns dedicated directory roots.
+# Persisted descendants need compatible ownership before startup.
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+COPY docker/repair_ownership.py /usr/local/bin/repair-ownership.py
+COPY docker/container_setup.py /usr/local/bin/container-setup.py
+# Enforce explicit world-readable permissions regardless of host checkout umask
+# so non-root `--user` runs can read entrypoint.sh and non-root Chromium always
+# reads the managed eMudhra distrust policy.
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/repair-ownership.py /usr/local/bin/container-setup.py \
+    && chmod 0644 /etc/chromium/policies/managed/odysseus-emudhra.json
 
 EXPOSE 7000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["sh", "-c", "if [ \"${ODYSSEUS_CONTAINER_NETWORK_MODE:-}\" = \"host\" ]; then port=\"${APP_PORT:-7011}\"; host=\"${APP_BIND:-127.0.0.1}\"; case \"$host\" in \"\"|0.0.0.0) url=\"http://127.0.0.1:${port}/api/health\" ;; ::|\"[::]\") curl -fsSg --max-time 4 --noproxy \"*\" \"http://[::1]:${port}/api/health\" >/dev/null || curl -fsSg --max-time 4 --noproxy \"*\" \"http://127.0.0.1:${port}/api/health\" >/dev/null; exit $? ;; \\[*\\]) url=\"http://${host}:${port}/api/health\" ;; *:*) url=\"http://[${host}]:${port}/api/health\" ;; *) url=\"http://${host}:${port}/api/health\" ;; esac; else url=\"http://127.0.0.1:7000/api/health\"; fi; curl -fsSg --max-time 4 --noproxy \"*\" \"$url\" >/dev/null"]
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "7000"]

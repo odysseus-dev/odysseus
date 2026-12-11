@@ -40,22 +40,21 @@ def test_rich_colors_follow_theme_and_undo_as_one_edit():
       await page.evaluate(async () => {
         const mod = await import('/static/js/document.js?rich-color-test=' + Date.now());
         mod.init('/api');
-        mod.injectFreshDoc({
+        await mod.injectFreshDoc({
           id: 'rich-color-test', title: 'Color controls', language: 'richtext',
           current_content: '<p>Highlight target</p><p><span style="color:#ff0000">Color target</span></p>',
           version_count: 1,
         });
-        await new Promise(resolve => setTimeout(resolve, 350));
       });
-      const selectParagraph = async index => page.evaluate(index => {
-        const rich = document.querySelector('#doc-email-richbody');
+      const rich = page.locator('#doc-email-richbody');
+      const selectParagraph = index => rich.locator('p').nth(index).evaluate(paragraph => {
         const range = document.createRange();
-        range.selectNodeContents(rich.querySelectorAll('p')[index]);
+        range.selectNodeContents(paragraph);
         const selection = getSelection();
         selection.removeAllRanges();
         selection.addRange(range);
-        rich.focus();
-      }, index);
+        paragraph.closest('#doc-email-richbody').focus();
+      });
       const openMenu = async kind => {
         await page.locator(`[data-dd="${kind}"]`).click();
         await page.waitForSelector(`#doc-md-dd-menu[data-dd="${kind}"]`);

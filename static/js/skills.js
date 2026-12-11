@@ -818,7 +818,7 @@ function _buildTrackedBuiltinSkillCards(items) {
 
     card.addEventListener('click', (e) => {
       if (e.target.closest('button, input, textarea')) return;
-      _expandSkillCard(card, name);
+      _expandSkillCard(e.currentTarget, name);
     });
     return card;
   });
@@ -1034,7 +1034,7 @@ function renderSkillsList() {
         if (cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event('change')); }
         return;
       }
-      _expandSkillCard(card, name);
+      _expandSkillCard(e.currentTarget, name);
     });
 
     // Long-press anywhere on the card opens the kebab dropdown — mirrors the
@@ -1078,10 +1078,18 @@ function renderSkillsList() {
     const hdr = document.createElement('div');
     hdr.className = 'skills-section-label skills-section-header' + (collapsed ? ' collapsed' : '');
     hdr.dataset.section = sectionId;
-    hdr.innerHTML =
-      `<svg class="skills-section-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>` +
-      `<span>${esc(title)}</span>` +
-      `<span class="skills-section-count">${count}</span>`;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.classList.add('skills-section-chevron');
+    for (const [name, value] of Object.entries({ width: '10', height: '10', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) svg.setAttribute(name, value);
+    const chevron = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+    chevron.setAttribute('points', '6 9 12 15 18 9');
+    svg.appendChild(chevron);
+    const label = document.createElement('span');
+    label.textContent = title;
+    const counter = document.createElement('span');
+    counter.className = 'skills-section-count';
+    counter.textContent = String(count);
+    hdr.replaceChildren(svg, label, counter);
     hdr.addEventListener('click', () => {
       if (_collapsedSections.has(sectionId)) _collapsedSections.delete(sectionId);
       else _collapsedSections.add(sectionId);

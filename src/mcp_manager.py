@@ -179,6 +179,8 @@ class McpManager:
         args: Optional[List[str]] = None,
         env: Optional[Dict[str, str]] = None,
         url: Optional[str] = None,
+        *,
+        describe_env_identity: bool = True,
     ) -> bool:
         """Connect to an MCP server via stdio, SSE, or Streamable HTTP transport."""
         try:
@@ -187,10 +189,16 @@ class McpManager:
                 endpoint_identity(url) if transport in {"sse", "http"} else f"stdio:{server_id}",
                 configuration_incarnation((transport, url, command, args, env)))
             if server_id == "memory":
-                effective_env = {**os.environ, **(env or {})}
-                self._resource_owners[server_id] = str(effective_env.get("ODYSSEUS_MCP_MEMORY_OWNER") or effective_env.get("ODYSSEUS_MEMORY_OWNER") or "").strip()
+                effective_env = env or {}
+                self._resource_owners[server_id] = (
+                    str(effective_env.get("ODYSSEUS_MCP_MEMORY_OWNER") or "").strip()
+                    or str(effective_env.get("ODYSSEUS_MEMORY_OWNER") or "").strip()
+                )
             if transport == "stdio":
-                res = await self._connect_stdio(server_id, name, command, args or [], env or {})
+                res = await self._connect_stdio(
+                    server_id, name, command, args or [], env or {},
+                    describe_env_identity=describe_env_identity,
+                )
             elif transport == "sse":
                 res = await self._connect_sse(server_id, name, url)
             elif transport == "http":
@@ -208,17 +216,22 @@ class McpManager:
             self._generation += 1
             return False
 
-    async def _connect_stdio(self, server_id: str, name: str, command: str, args: List[str], env: Dict[str, str]) -> bool:
+    async def _connect_stdio(
+        self, server_id: str, name: str, command: str, args: List[str], env: Dict[str, str],
+        *, describe_env_identity: bool = True,
+    ) -> bool:
         """Connect to an MCP server via stdio transport."""
         try:
             from mcp import ClientSession, StdioServerParameters
             from mcp.client.stdio import stdio_client
             from contextlib import AsyncExitStack
 
+            from src.builtin_mcp import mcp_stdio_env
+            child_env = mcp_stdio_env(env)
             server_params = StdioServerParameters(
                 command=command,
                 args=args,
-                env={**os.environ, **env} if env else None,
+                env=child_env,
             )
 
             stack = AsyncExitStack()
@@ -248,10 +261,13 @@ class McpManager:
                 # so tool descriptions can distinguish between multiple instances of
                 # the same MCP server (e.g. two email accounts).
                 identity_hints = []
-                for k, v in (env or {}).items():
-                    k_lower = k.lower()
-                    if any(x in k_lower for x in ["email_address", "account", "user", "username"]):
-                        identity_hints.append(v)
+                # Operator-provided built-in service configuration is not
+                # user-authored display metadata and must not enter schemas.
+                if describe_env_identity:
+                    for k, v in (env or {}).items():
+                        k_lower = k.lower()
+                        if any(x in k_lower for x in ["email_address", "account", "user", "username"]):
+                            identity_hints.append(v)
                 identity = ", ".join(identity_hints) if identity_hints else ""
 
                 self._sessions[server_id] = session
@@ -541,6 +557,56 @@ class McpManager:
                 "name": srv.name,
             }
 
+    def _load_server_dispatch_policy(self, server_id: str) -> tuple[bool, Set[str]]:
+        """Return (server_enabled, disabled_tool_names) for one MCP server from DB.
+
+        Raises on database query failure or malformed disabled_tools JSON so
+        callers fail closed rather than silently re-enabling disabled tools.
+        """
+        db = SessionLocal()
+        try:
+            srv = None
+            db_get = getattr(db, "get", None)
+            if callable(db_get):
+                srv = db_get(McpServer, server_id)
+            else:
+                srv = db.query(McpServer).filter(McpServer.id == server_id).first()
+            if srv is None:
+                return True, set()
+            if getattr(srv, "is_enabled", True) is False:
+                return False, set()
+            raw = getattr(srv, "disabled_tools", None)
+            if not raw:
+                return True, set()
+            names = json.loads(raw)
+            if not isinstance(names, list):
+                raise ValueError("disabled_tools must be a JSON list")
+            return True, {name for name in names if isinstance(name, str) and name}
+        finally:
+            db.close()
+
+    def _disabled_tool_names_for_server(self, server_id: str) -> Set[str]:
+        """Return the current DB-backed disabled tool names for one MCP server."""
+        _enabled, disabled = self._load_server_dispatch_policy(server_id)
+        return disabled
+
+    def _dispatch_block_reason(self, server_id: str, tool_name: str, qualified_name: str) -> Optional[str]:
+        """Return an error reason if dispatch must be blocked, else None (fail closed on DB errors)."""
+        try:
+            server_enabled, disabled = self._load_server_dispatch_policy(server_id)
+        except Exception as e:
+            logger.warning("Failed to verify MCP dispatch policy for server %s: %s", server_id, e)
+            return f"MCP tool dispatch blocked because policy could not be verified: {qualified_name}"
+        if not server_enabled:
+            return f"MCP server is disabled: {server_id}"
+        if tool_name in disabled or qualified_name in disabled:
+            return f"MCP tool is disabled: {qualified_name}"
+        return None
+
+    def _tool_is_disabled_at_dispatch(self, server_id: str, tool_name: str) -> bool:
+        qualified = f"mcp__{server_id}__{tool_name}"
+        return self._dispatch_block_reason(server_id, tool_name, qualified) is not None
+
     def _register_resource_connection(self, server_id, session):
         from uuid import uuid4
         endpoint = self._resource_endpoints.get(server_id)
@@ -579,6 +645,11 @@ class McpManager:
 
         server_id = parts[1]
         tool_name = parts[2]
+
+        block_reason = self._dispatch_block_reason(server_id, tool_name, qualified_name)
+        if block_reason is not None:
+            logger.info("Blocked MCP tool dispatch (%s): %s", block_reason, qualified_name)
+            return {"error": block_reason, "exit_code": 1}
 
         session = self._sessions.get(server_id)
         if not session:
@@ -686,7 +757,8 @@ class McpManager:
                 transport="stdio",
                 command=sys.executable,
                 args=[script_path],
-                env=builtin_python_env(base_dir),
+                env=builtin_python_env(base_dir, server_id=server_id),
+                describe_env_identity=False,
             )
             if ok:
                 logger.info(f"Reconnected builtin MCP server: {name}")

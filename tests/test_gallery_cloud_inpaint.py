@@ -56,8 +56,7 @@ def test_openrouter_inpaint_keeps_unmasked_pixels(monkeypatch, caplog, model, sa
             return httpx.Response(200, json={'choices':[{'message':{'images':[{'image_url':{'url':'data:image/png;base64,'+image}}]}}]})
         return httpx.Response(200, json={'data': [{'b64_json': image}]})
 
-    client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
+    monkeypatch.setattr('src.url_safety.SafeAsyncTransport', lambda **_: httpx.MockTransport(respond))
     mask = Image.new('L', (2, 1))
     if full_frame:
         mask.paste(255, (0,0,2,1))
@@ -102,14 +101,13 @@ def test_quick_edit_inpaint_requests_source_ratio_without_width_height_fields(mo
     monkeypatch.setattr(gallery,'_visible_image_endpoint_for_base',lambda *args:endpoint)
     monkeypatch.setattr('src.url_safety.check_outbound_url',lambda *args,**kwargs:(True,''))
     sent = []
-    original = httpx.AsyncClient
 
     def respond(request):
         payload = json.loads(request.content)
         sent.append(payload)
         return httpx.Response(200,json={'data':[{'b64_json':png(Image.new('RGB',(1536,864),'blue'))}]})
 
-    monkeypatch.setattr(httpx,'AsyncClient',lambda **kwargs:original(transport=httpx.MockTransport(respond),**kwargs))
+    monkeypatch.setattr('src.url_safety.SafeAsyncTransport', lambda **_: httpx.MockTransport(respond))
 
     class Request:
         async def json(self):
@@ -169,9 +167,7 @@ def _self_hosted_inpaint(monkeypatch, image, mask, body_extra, respond, include_
     monkeypatch.setattr(gallery, 'require_privilege', lambda *a: 'alice')
     monkeypatch.setattr(gallery, '_visible_image_endpoint_for_base', lambda *a: endpoint)
     monkeypatch.setattr('src.url_safety.check_outbound_url', lambda *a, **k: (True, ''))
-    _real_client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, 'AsyncClient',
-                        lambda **kw: _real_client(transport=httpx.MockTransport(respond), **kw))
+    monkeypatch.setattr('src.url_safety.SafeAsyncTransport', lambda **_: httpx.MockTransport(respond))
 
     class Request:
         async def json(self):

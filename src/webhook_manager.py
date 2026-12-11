@@ -29,6 +29,7 @@ ALLOWED_EVENTS = frozenset({
 # Block requests to private/internal networks
 _PRIVATE_NETWORKS = [
     ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
     ipaddress.ip_network("127.0.0.0/8"),
@@ -45,6 +46,10 @@ def _utcnow() -> datetime:
 
 
 def _ip_is_private(addr: ipaddress._BaseAddress) -> bool:
+    from src.url_safety import _classify
+
+    if _classify(addr, block_private=True) is not None:
+        return True
     # If the address is IPv4-mapped IPv6, extract and evaluate the embedded IPv4
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped

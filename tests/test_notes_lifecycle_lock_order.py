@@ -271,7 +271,24 @@ def _delete_account(env, username):
         cookies={SESSION_COOKIE: token},
         app=SimpleNamespace(state=SimpleNamespace(auth_manager=env.mgr, invalidate_token_cache=lambda: None)),
     )
-    return asyncio.run(handler(DeleteUserRequest(username=username), req))
+    # The route runs its body in a Starlette worker thread; give that thread
+    # the deletion's role, or `adopt` would file its SQL under another role.
+    import starlette.concurrency as concurrency
+    from unittest import mock
+
+    run_in_threadpool = concurrency.run_in_threadpool
+
+    async def run_as_caller(func, *args, **kwargs):
+        role = env.pauses.roles.get(threading.get_ident())
+
+        def call():
+            if role:
+                env.pauses.role(role)
+            return func(*args, **kwargs)
+        return await run_in_threadpool(call)
+
+    with mock.patch.object(concurrency, "run_in_threadpool", run_as_caller):
+        return asyncio.run(handler(DeleteUserRequest(username=username), req))
 
 
 # --- the writes -------------------------------------------------------------

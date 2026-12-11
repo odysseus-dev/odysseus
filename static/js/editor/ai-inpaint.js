@@ -308,8 +308,9 @@ export function wireInpaintButtons({
     let sel;
     try { sel = getSelectedAIEndpoint('inpaint'); }
     catch (error) { uiModule?.showToast(error.message); return; }
-    const ep = (sel.endpoint || '').toLowerCase();
-    const isOpenAI = ep.includes('api.openai.com');
+    let endpointHost = '';
+    try { endpointHost = new URL(sel.endpoint || '').hostname.toLowerCase(); } catch (_) {}
+    const isOpenAI = endpointHost === 'api.openai.com';
     let prompt, strength;
     if (isOpenAI) {
       const userP = document.getElementById('ge-inpaint-prompt')?.value?.trim();

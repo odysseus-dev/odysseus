@@ -298,9 +298,13 @@ jobs:
       - run: |
           uv pip install --system --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
           python scripts/check_ca_trust.py --python
-          uv pip install --system -r requirements.txt
-          uv pip install --system "playwright==1.62.0"
+          uv pip install --system -r requirements-dev.txt
         if: steps.docs-check.outputs.docs_only != 'true'
+      - name: Prepare offline wheel test backends
+        if: steps.docs-check.outputs.docs_only != 'true'
+        run: |
+          python -m pip download --require-hashes --no-deps --only-binary=:all: \
+            --dest "$RUNNER_TEMP/test-wheelhouse" -r tests/requirements-wheel-build.txt
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
         if: steps.docs-check.outputs.docs_only != 'true'
         with:
@@ -370,7 +374,7 @@ jobs:
           fi
           # Also gate on the runtime probe so a future requirements change
           # cannot silently leave this job without real containment coverage.
-          python - <<'PY'
+          scripts/test-isolated python - <<'PY'
           from src import containment
           if not containment._bwrap_available():
               raise SystemExit("::error::Runtime bubblewrap functionality probe failed; pytest must not start.")
@@ -383,8 +387,9 @@ jobs:
         env:
           PYTEST_SHARD: ${{ matrix.shard }}
           PYTEST_COLLECTION_EXPORT: ${{ runner.temp }}/pytest-collection.json
+          TEST_WHEELHOUSE: ${{ runner.temp }}/test-wheelhouse
         run: |
-          python -m pytest -q -rs --durations=25 --shard "$PYTEST_SHARD" \
+          scripts/test-isolated python -m pytest -q -rs --durations=25 --shard "$PYTEST_SHARD" \
             --junitxml="$RUNNER_TEMP/pytest-report.xml" \
             -o junit_duration_report=total
 
@@ -472,7 +477,7 @@ jobs:
       - name: Playwright mobile layout checks (shard 1 only)
         if: steps.docs-check.outputs.docs_only != 'true' && startsWith(matrix.shard, '1/')
         run: |
-          ODYSSEUS_TEST_PYTHON=python ODYSSEUS_LAYOUT_BROWSER=chromium npx --no-install playwright test \
+          scripts/test-isolated env ODYSSEUS_TEST_PYTHON=python ODYSSEUS_LAYOUT_BROWSER=chromium npx --no-install playwright test \
             --config tests/e2e/ios-layout.config.cjs \
             --reporter=line
 

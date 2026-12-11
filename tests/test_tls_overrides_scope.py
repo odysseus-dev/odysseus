@@ -39,6 +39,7 @@ REPO = Path(__file__).resolve().parents[1]
 ALLOWED_CALLERS = frozenset({
     "src/llm_core.py",          # shared AsyncClient used by stream_llm
     "routes/model_routes.py",   # _probe_endpoint + _ping_endpoint
+    "src/url_safety.py",        # configured image model APIs only, never image downloads
 })
 
 
@@ -68,7 +69,7 @@ def _grep_files(pattern: str) -> set[str]:
 def test_llm_verify_only_used_in_allowlisted_files():
     """llm_verify() must only be consumed by the LLM provider HTTP path.
 
-    The extra CA bundle is scoped to the two known LLM HTTP entry points.
+    The extra CA bundle is scoped to the known model HTTP entry points.
     If a future PR threads llm_verify() into web_fetch, search providers,
     embeddings, gallery downloads, webhook delivery, or any other
     arbitrary-URL caller, that's a scope expansion and a security review.
@@ -87,6 +88,29 @@ def test_llm_verify_only_used_in_allowlisted_files():
         f"llm_verify() no longer called from {sorted(missing)} — the "
         "extra CA bundle integration regressed or the allowlist is stale."
     )
+
+
+def test_image_downloads_keep_default_certificate_trust(monkeypatch):
+    from src import tls_overrides, url_safety
+
+    model_trust = object()
+    monkeypatch.setattr(tls_overrides, "llm_verify", lambda: model_trust)
+    transport_options = []
+
+    def transport(**options):
+        transport_options.append(options)
+        return object()
+
+    monkeypatch.setattr(url_safety, "SafeAsyncTransport", transport)
+    monkeypatch.setattr("httpx.AsyncClient", lambda **options: options)
+    download = url_safety.image_http_client(timeout=3)
+    model = url_safety.image_http_client(timeout=3, model_endpoint=True)
+
+    assert transport_options[0]["verify"] is True
+    assert transport_options[1]["verify"] is model_trust
+    for client in (download, model):
+        assert client["follow_redirects"] is False
+        assert client["trust_env"] is False
 
 
 def test_tls_overrides_does_not_weaken_global_tls():

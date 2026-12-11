@@ -555,6 +555,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 owner,
                 stored_content,
                 args.get("color"),
+                db=db,
             )
             if missing_id:
                 return {
@@ -737,7 +738,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             if too_big:
                 db.rollback()
                 return _own({"error": f"{too_big['message']} Nothing was saved.", "exit_code": 1}, note)
-            missing_id = reserve_upload_ids(get_upload_handler(), owner, _stored_upload_refs() - present)
+            missing_id = reserve_upload_ids(get_upload_handler(), owner, _stored_upload_refs() - present, db=db)
             if missing_id:
                 db.rollback()
                 return _own({

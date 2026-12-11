@@ -12,13 +12,28 @@ module.exports = async ({ github, context, core }) => {
   const isBug     = labels.includes('bug');
   const isFeature = labels.includes('enhancement');
 
+  function stripHtmlComments(text) {
+    const source = String(text || '');
+    const chunks = [];
+    let cursor = 0;
+    while (cursor < source.length) {
+      const start = source.indexOf('<!--', cursor);
+      if (start < 0) { chunks.push(source.slice(cursor)); break; }
+      chunks.push(source.slice(cursor, start));
+      const end = source.indexOf('-->', start + 4);
+      if (end < 0) break;
+      cursor = end + 3;
+    }
+    return chunks.join('');
+  }
+
   // Extract a Section's text, stripping HTML comments. Matches any heading
   // depth (#, ##, ###, …) so a manually-written body isn't penalised for
   // using a different number of hashes than the issue form generates.
   function section(heading) {
     const re = new RegExp(`#+\\s+${heading}\\s*([\\s\\S]*?)(?=\\n#+\\s+|$)`, 'i');
     const m  = body.match(re);
-    return m ? m[1].replace(/<!--[\s\S]*?-->/g, '').trim() : '';
+    return m ? stripHtmlComments(m[1]).trim() : '';
   }
 
   const failures = [];

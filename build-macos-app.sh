@@ -82,6 +82,7 @@ export APP_PORT="$PORT"
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 UVICORN="$INSTALL_DIR/venv/bin/uvicorn"
+VENV_PY="$INSTALL_DIR/venv/bin/python3"
 LOG="$INSTALL_DIR/logs/odysseus-app.log"
 
 notify() { /usr/bin/osascript -e "display notification \"$1\" with title \"Odysseus\"" >/dev/null 2>&1; }
@@ -90,12 +91,15 @@ die_gui() {
   exit 1
 }
 
-[ -x "$UVICORN" ] || die_gui "Odysseus isn't set up yet. Open Terminal and run:
+[ -x "$UVICORN" ] || die_gui "Odysseus isn't set up yet. Open Terminal and run (Python 3.11.5+ required; current maintained patch release recommended):
 
 cd $INSTALL_DIR
 python3.11 -m venv venv
+./venv/bin/pip install --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
 ./venv/bin/pip install -r requirements.txt
 ./venv/bin/python setup.py"
+
+[ -x "$VENV_PY" ] && "$VENV_PY" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11, 5) else 1)' 2>/dev/null || die_gui "Odysseus requires Python 3.11.5+ (for patched soupsieve>=4.0.0). Upgrade Python to a current maintained patch release, remove $INSTALL_DIR/venv, and re-run ./start-macos.sh."
 
 # Open the UI in a chrome-less app window (Chromium browsers), else default browser.
 open_ui() {

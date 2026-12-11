@@ -226,39 +226,37 @@ function _showAiWritingMenu(button) {
           const activeDocument = activeDocId ? docs.get(activeDocId) : null;
           const isEmailDocument = activeDocument?.language === 'email';
           try {
-            const accountId = String(window.__odysseusActiveEmailAccount || '').trim();
-            const suffix = accountId ? `?account_id=${encodeURIComponent(accountId)}` : '';
-            const generalResponse = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-            const generalData = await generalResponse.json().catch(() => ({}));
-            const generalStyle = String(generalData.document_writing_style || '').trim();
-            let emailStyle = '';
+            const targetId = activeDocId;
+            const params = new URLSearchParams();
             if (isEmailDocument) {
-              const emailResponse = await fetch(`/api/email/style${suffix}`, { credentials: 'same-origin' });
-              const emailData = await emailResponse.json().catch(() => ({}));
-              if (emailResponse.ok) emailStyle = String(emailData.style || '').trim();
+              params.set('email', 'true');
+              const accountId = String(activeDocument?.sourceEmailAccountId || window.__odysseusActiveEmailAccount || '').trim();
+              if (accountId) params.set('account_id', accountId);
             }
+            const suffix = params.toString() ? `?${params}` : '';
+            const response = await fetch(`/api/auth/settings/document-style${suffix}`, { credentials: 'same-origin' });
+            if (!response.ok) throw new Error('Writing style unavailable');
+            const data = await response.json();
+            if (activeDocId !== targetId) return;
+            const generalStyle = String(data.style || '').trim();
+            const emailStyle = isEmailDocument ? String(data.email_style || '').trim() : '';
             configuredStyle = isEmailDocument
               ? [
                   generalStyle && `GENERAL WRITING STYLE:\n${generalStyle}`,
                   emailStyle && `EMAIL CONVENTIONS:\n${emailStyle}`,
                 ].filter(Boolean).join('\n\n')
               : generalStyle;
-            if (!generalResponse.ok || !configuredStyle) {
+            if (!configuredStyle) {
               uiModule?.showToast?.('You haven\'t set up a writing style yet.', {
                 duration: 7000,
                 action: 'Set up in Settings',
-                actionHint: isEmailDocument ? 'Email → Writing Style' : 'AI Defaults → Writing Style',
-                onAction: () => window.adminModule?.open?.(isEmailDocument ? 'email' : 'ai'),
+                actionHint: 'AI Defaults → Writing Style',
+                onAction: () => window.adminModule?.open?.('ai'),
               });
               return;
             }
           } catch (_) {
-            uiModule?.showToast?.('You haven\'t set up a writing style yet.', {
-              duration: 7000,
-              action: 'Set up in Settings',
-              actionHint: isEmailDocument ? 'Email → Writing Style' : 'AI Defaults → Writing Style',
-              onAction: () => window.adminModule?.open?.(isEmailDocument ? 'email' : 'ai'),
-            });
+            uiModule?.showToast?.('Could not load writing style. Please try again.');
             return;
           }
         }

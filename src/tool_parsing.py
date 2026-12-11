@@ -1472,9 +1472,9 @@ def _parse_tool_code_block(raw: str) -> Optional[ToolBlock]:
 
     mapped = _TOOL_NAME_MAP.get(tool_name)
 
-    # Extract args content
-    args_match = re.search(r"args\s*=>\s*['\"]?\s*([\s\S]*?)\s*['\"]?\s*$", raw, re.DOTALL)
-    args_body = args_match.group(1).strip().strip("'\"") if args_match else ""
+    # Extract args content linearly without backtracking across trailing quotes/whitespace
+    args_match = re.search(r"args\s*=>", raw)
+    args_body = raw[args_match.end():].strip().strip("'\"") if args_match else ""
 
     # Parse XML params inside args (e.g. <command>ls</command>). Forward-only
     # backref scan so a `<x><x>...` opener flood can't drive the O(n^2) lazy

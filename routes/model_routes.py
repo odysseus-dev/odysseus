@@ -5,6 +5,7 @@ import re
 import uuid
 import json
 import hashlib
+import hmac
 import ipaddress
 import socket
 import secrets
@@ -151,9 +152,8 @@ def _active_cookbook_endpoint_ids() -> set[str]:
     try:
         if not os.path.exists(COOKBOOK_STATE_FILE):
             return set()
-        with open(COOKBOOK_STATE_FILE, "r", encoding="utf-8") as fh:
-            raw = fh.read()
-        state = json.loads(raw)
+        from core.optional_json import read_optional_json
+        state = read_optional_json(COOKBOOK_STATE_FILE, store="cookbook")
     except Exception:
         return set()
     out: set[str] = set()
@@ -786,6 +786,11 @@ def _resolve_probe_key(ep) -> Optional[str]:
         return None
 
 
+def _model_endpoint_block_private() -> bool:
+    """Return True when operator lockdown blocks loopback/private model endpoints."""
+    return os.getenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+
+
 def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 10, with_tools: bool = False) -> dict:
     """Send a realistic completion request to a single model. Returns {status, latency_ms, error?}."""
     provider = _safe_detect_provider(base)
@@ -827,8 +832,19 @@ def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 1
             payload["tools"] = _test_tools
 
     try:
+        from src.url_safety import safe_httpx_request
         t0 = _time.time()
-        r = httpx.post(target_url, headers=h, json=payload, timeout=timeout, verify=llm_verify())
+        r = safe_httpx_request(
+            "POST",
+            target_url,
+            block_private=_model_endpoint_block_private(),
+            verify=llm_verify(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            headers=h,
+            json=payload,
+            timeout=timeout,
+        )
         latency = round((_time.time() - t0) * 1000)
         if r.is_success:
             return {"status": "ok", "latency_ms": latency}
@@ -849,7 +865,8 @@ def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 1
     except httpx.TimeoutException:
         return {"status": "timeout", "latency_ms": timeout * 1000, "error": f"Timed out ({timeout}s)"}
     except Exception as e:
-        return {"status": "fail", "error": str(e)[:80]}
+        from core.log_safety import safe_error_message
+        return {"status": "fail", "error": safe_error_message("Endpoint probe failed", e, logger=logger)}
 
 
 # Hostnames / IP prefixes that indicate a local endpoint
@@ -1028,7 +1045,18 @@ def _probe_google_models(base_url: str, api_key: str = None, timeout: int = 5, p
         request_params = dict(params)
         if page_token:
             request_params["pageToken"] = page_token
-        r = httpx.get(url, headers=headers, params=request_params, timeout=timeout, verify=llm_verify())
+        from src.url_safety import safe_httpx_request
+        r = safe_httpx_request(
+            "GET",
+            url,
+            block_private=_model_endpoint_block_private(),
+            verify=llm_verify(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            headers=headers,
+            params=request_params,
+            timeout=timeout,
+        )
         r.raise_for_status()
         data = r.json()
         for item in data.get("models") or []:
@@ -1076,7 +1104,17 @@ def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> Lis
         if api_key:
             headers["x-api-key"] = api_key
         try:
-            r = httpx.get(url, headers=headers, timeout=timeout, verify=llm_verify())
+            from src.url_safety import safe_httpx_request
+            r = safe_httpx_request(
+                "GET",
+                url,
+                block_private=_model_endpoint_block_private(),
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                headers=headers,
+                timeout=timeout,
+            )
             r.raise_for_status()
             data = r.json()
             models = _openai_model_ids(data)
@@ -1139,8 +1177,17 @@ def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> Lis
     try:
         parsed = urlparse(base)
         if parsed.port == 11434 or "ollama" in (parsed.hostname or "").lower():
+            from src.url_safety import safe_httpx_request
             root = base[:-3].rstrip("/") if base.endswith("/v1") else base
-            r = httpx.get(root + "/api/tags", timeout=timeout, verify=llm_verify())
+            r = safe_httpx_request(
+                "GET",
+                root + "/api/tags",
+                block_private=_model_endpoint_block_private(),
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                timeout=timeout,
+            )
             r.raise_for_status()
             data = r.json()
             models = _ollama_model_names(data)
@@ -1209,21 +1256,41 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
     last_error: Optional[str] = None
 
     if _host_match(base, "featherless.ai") or _safe_detect_provider(base) == "featherless":
+        from src.url_safety import safe_httpx_request
         plan_base = base if base.endswith("/v1") else f"{base}/v1"
         plan_url = f"{plan_base}/plan"
         try:
-            r = httpx.get(plan_url, headers=headers, timeout=timeout, verify=llm_verify())
+            r = safe_httpx_request(
+                "GET",
+                plan_url,
+                block_private=_model_endpoint_block_private(),
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                headers=headers,
+                timeout=timeout,
+            )
             result = _result_from_response(r)
             if result["reachable"]:
                 return result
             if r.status_code in (401, 403):
                 return {"reachable": False, "status_code": r.status_code, "error": "Featherless API key invalid or unauthorized"}
         except Exception as e:
-            last_error = str(e)[:120]
+            logger.debug("Featherless /plan probe failed: %s", e)
+            last_error = f"Request failed ({type(e).__name__})"
 
         try:
             models_url = f"{plan_base}/models?available_on_current_plan=true&status=active&conversational=true&page=1&per_page=1"
-            r = httpx.get(models_url, headers=headers, timeout=timeout, verify=llm_verify())
+            r = safe_httpx_request(
+                "GET",
+                models_url,
+                block_private=_model_endpoint_block_private(),
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                headers=headers,
+                timeout=timeout,
+            )
             result = _result_from_response(r)
             if result["reachable"]:
                 return result
@@ -1231,8 +1298,10 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
                 return {"reachable": False, "status_code": r.status_code, "error": "Featherless API key invalid or unauthorized"}
             return result
         except Exception as e:
-            return {"reachable": False, "status_code": None, "error": str(e)[:120]}
+            logger.debug("Featherless /models probe failed: %s", e)
+            return {"reachable": False, "status_code": None, "error": f"Request failed ({type(e).__name__})"}
 
+    from src.url_safety import safe_httpx_request
     try:
         if looks_like_ollama:
             root = base
@@ -1242,18 +1311,36 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
                     break
             for path in ("/api/version", "/api/tags"):
                 try:
-                    r = httpx.get(root + path, timeout=timeout, verify=llm_verify())
+                    r = safe_httpx_request(
+                        "GET",
+                        root + path,
+                        block_private=_model_endpoint_block_private(),
+                        verify=llm_verify(),
+                        follow_redirects=False,
+                        httpx_module=httpx,
+                        timeout=timeout,
+                    )
                     result = _result_from_response(r)
                     if result["reachable"]:
                         return result
                     last_error = result.get("error")
                 except Exception as e:
-                    last_error = str(e)[:120]
+                    logger.debug("Ollama ping probe failed: %s", e)
+                    last_error = f"Request failed ({type(e).__name__})"
     except Exception:
         pass
 
     try:
-        r = httpx.get(base, headers=headers, timeout=timeout, verify=llm_verify())
+        r = safe_httpx_request(
+            "GET",
+            base,
+            block_private=_model_endpoint_block_private(),
+            verify=llm_verify(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            headers=headers,
+            timeout=timeout,
+        )
         result = _result_from_response(r)
         if result["reachable"]:
             return result
@@ -1261,7 +1348,16 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
         if 400 <= sc < 500 and sc not in (401, 403):
             models_url = _safe_build_models_url(base)
             try:
-                r2 = httpx.get(models_url, headers=headers,timeout=timeout, verify=llm_verify())
+                r2 = safe_httpx_request(
+                    "GET",
+                    models_url,
+                    block_private=_model_endpoint_block_private(),
+                    verify=llm_verify(),
+                    follow_redirects=False,
+                    httpx_module=httpx,
+                    headers=headers,
+                    timeout=timeout,
+                )
                 result2 = _result_from_response(r2)
                 if result2["reachable"]:
                     return result2
@@ -1271,7 +1367,8 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
             return result
         last_error = result.get("error") or last_error
     except Exception as e:
-        last_error = str(e)[:120]
+        logger.debug("Endpoint ping probe failed: %s", e)
+        last_error = f"Request failed ({type(e).__name__})"
 
     return {"reachable": False, "status_code": None, "error": last_error}
 
@@ -1513,11 +1610,21 @@ def _provider_account_metadata(ep: Any) -> Dict[str, Any]:
 
 
 def _api_key_fingerprint(api_key: Optional[str]) -> str:
-    """Stable, non-secret label for distinguishing same-URL credentials."""
+    """Stable, non-secret label for distinguishing same-URL credentials.
+
+    Uses an uncached instance-keyed HMAC-SHA256 derived from the existing
+    data/.app_key secret so raw API keys are never retained in a global cache
+    and fingerprinting stays fast without static-salt password KDF overhead.
+    """
     key = (api_key or "").strip()
     if not key:
         return ""
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
+    from src.secret_storage import get_app_key_bytes
+    return hmac.new(
+        get_app_key_bytes(),
+        b"odysseus-api-key-fp-v1:" + key.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:8]
 
 
 def setup_model_routes(model_discovery):
@@ -2071,7 +2178,8 @@ def setup_model_routes(model_discovery):
                         "error": ping.get("error"),
                     }
                 except Exception as e:
-                    return {"alive": False, "latency_ms": None, "status_code": None, "error": str(e)[:120]}
+                    logger.debug("Local endpoint health probe failed: %s", e)
+                    return {"alive": False, "latency_ms": None, "status_code": None, "error": f"Probe failed ({type(e).__name__})"}
 
             results_list = await _asyncio.gather(
                 *[_probe_one(data) for data in grouped.values()],
@@ -2126,9 +2234,15 @@ def setup_model_routes(model_discovery):
                 entry["error"] = ping.get("error")
                 entry["model_count"] = cached_count or (len(ANTHROPIC_MODELS) if provider == "anthropic" else 0)
             except Exception as e:
+                from core.log_safety import safe_error_message
                 entry["latency_ms"] = None
                 entry["status"] = "online" if cached_count else "offline"
-                entry["error"] = str(e)
+                entry["error"] = safe_error_message(
+                    "Endpoint health check failed",
+                    e,
+                    logger=logger,
+                    public_message="Endpoint health check failed",
+                )
                 entry["model_count"] = cached_count
             results.append(entry)
 
@@ -2892,7 +3006,19 @@ def setup_model_routes(model_discovery):
         }
 
         try:
-            async with httpx.AsyncClient(timeout=10.0, verify=llm_verify()) as client:
+            from src.url_safety import SafeAsyncTransport
+            _verify = llm_verify()
+            _transport = SafeAsyncTransport(
+                block_private=_model_endpoint_block_private(),
+                verify=_verify,
+            )
+            async with httpx.AsyncClient(
+                timeout=10.0,
+                verify=_verify,
+                follow_redirects=False,
+                trust_env=False,
+                transport=_transport,
+            ) as client:
                 r = await client.get(models_url, params=params, headers=headers)
                 if r.status_code in (401, 403):
                     raise HTTPException(r.status_code, "Featherless API key invalid or unauthorized")
@@ -2971,6 +3097,9 @@ def setup_model_routes(model_discovery):
 
     @router.get("/default-chat")
     def get_default_chat(request: Request):
+        from src.auth_helpers import is_delegated_credential, require_chat_api_token_scope
+        if is_delegated_credential(request):
+            require_chat_api_token_scope(request)
         # SECURITY: resolve the default endpoint + model from the CALLER's
         # per-user prefs ONLY. We deliberately do NOT fall back to the
         # global `default_model` / `default_endpoint_id` in settings.json
@@ -3299,8 +3428,11 @@ def setup_model_routes(model_discovery):
     # ── Tool management ──
 
     @router.get("/tools")
-    def list_tools():
+    def list_tools(request: Request):
         """List all available tools with their enabled/disabled status."""
+        from src.auth_helpers import is_delegated_credential, require_chat_api_token_scope
+        if is_delegated_credential(request):
+            require_chat_api_token_scope(request)
         from src.agent_tools import TOOL_TAGS
         settings = _load_settings()
         disabled = set(settings.get("disabled_tools", []))

@@ -410,7 +410,8 @@ def test_titled_document_editor_request_keeps_data_and_ui_tools():
         {
             "action": "call",
             "method": "GET",
-            "path": "/api/hwfit/models?fit_only=true&limit=10&sort=fit",
+            "path": "/api/hwfit/models",
+            "query": {"fit_only": True, "limit": 10, "sort": "fit"},
         },
     ),
     ("Read note id abcd1234", "manage_notes", {"action": "view", "id": "abcd1234"}),

@@ -485,11 +485,12 @@ class AiEditImageTool:
         image = _as_data_url(args.get("image"))
         if image is None and isinstance(args.get("image"), str) and args["image"].startswith("/"):
             # A same-origin gallery/attachment URL: fetch it (owner-scoped) as bytes.
-            if not _image_reference_path(args["image"]):
+            ref_path = args["image"]
+            if not _image_reference_path(ref_path):
                 return "ai_edit_image: invalid image", {"error": "Invalid image reference.", "exit_code": 1}
             try:
-                async with httpx.AsyncClient(timeout=60) as client:
-                    resp = await client.get(f"{_INTERNAL_BASE}{args['image']}", headers=_internal_headers(owner))
+                async with httpx.AsyncClient(timeout=60, follow_redirects=False) as client:
+                    resp = await client.get(f"{_INTERNAL_BASE}{ref_path}", headers=_internal_headers(owner))
                     resp.raise_for_status()
                     if not resp.headers.get("content-type", "").lower().startswith("image/"):
                         return "ai_edit_image: invalid image", {"error": "Image reference is not an image.", "exit_code": 1}

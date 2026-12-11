@@ -4,6 +4,7 @@ import time
 import json
 import asyncio
 import shutil
+import threading
 import uuid
 from pathlib import Path
 from fastapi import APIRouter, Request, File, UploadFile, HTTPException, Form
@@ -19,6 +20,7 @@ from core.database import (
     DocumentVersion,
     GalleryImage,
     Note,
+    NoteVersion,
     Session as DbSession,
 )
 from src.auth_helpers import effective_user, is_delegated_credential
@@ -29,7 +31,7 @@ from src.path_confinement import PathEscape, canonical_root, confine, is_inside
 from src.upload_handler import (
     UploadCleanupSafetyError,
     count_recent_uploads,
-    extract_upload_ids,
+    extract_cleanup_upload_ids,
     secure_filename,
 )
 
@@ -40,6 +42,76 @@ UPLOAD_READ_SCOPES = frozenset({"chat", "documents:read", "documents:write"})
 UPLOAD_WRITE_SCOPES = frozenset({"chat", "documents:write"})
 UPLOAD_RESPONSE_HEADERS = {"X-Content-Type-Options": "nosniff"}
 
+_UPLOAD_WALK_MAX_DEPTH = 3
+_UPLOAD_WALK_CACHE_MAX_ROOTS = 16
+_UPLOAD_WALK_CACHE_MAX_FILES = 8192
+_UPLOAD_WALK_CACHE_LOCK = threading.Lock()
+# root -> (tuple[(dir_path, st_mtime_ns), ...], dict[filename, path] | None)
+_UPLOAD_WALK_CACHE: dict[str, tuple[tuple[tuple[str, int], ...], dict[str, str] | None]] = {}
+
+
+def _dir_signature_matches(dir_sig: tuple[tuple[str, int], ...]) -> bool:
+    for dir_path, expected_mtime in dir_sig:
+        try:
+            if os.stat(dir_path).st_mtime_ns != expected_mtime:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _walk_upload_tree_for_file(root: str, safe_id: str) -> str | None:
+    """Locate *safe_id* under *root* without walking hidden cache dirs or symlinks.
+
+    Uses a bounded, directory-mtime-validated index so repeated 404 probes
+    against nonexistent upload IDs do not trigger full directory walks on every
+    request while staying immediately coherent when any subdirectory changes.
+    """
+    with _UPLOAD_WALK_CACHE_LOCK:
+        cached = _UPLOAD_WALK_CACHE.get(root)
+    if cached is not None:
+        dir_sig, file_map = cached
+        if file_map is not None and _dir_signature_matches(dir_sig):
+            return file_map.get(safe_id)
+
+    is_junction = getattr(os.path, "isjunction", lambda _path: False)
+    base_depth = os.path.normpath(root).count(os.sep)
+    dir_sig_list: list[tuple[str, int]] = []
+    file_map: dict[str, str] | None = {}
+    matched_path: str | None = None
+
+    for walk_root, dirs, files in os.walk(root, followlinks=False):
+        try:
+            dir_sig_list.append((walk_root, os.stat(walk_root).st_mtime_ns))
+        except OSError:
+            file_map = None
+        depth = os.path.normpath(walk_root).count(os.sep) - base_depth
+        if depth >= _UPLOAD_WALK_MAX_DEPTH:
+            dirs[:] = []
+        else:
+            dirs[:] = [
+                d
+                for d in dirs
+                if not d.startswith(".")
+                and not os.path.islink(os.path.join(walk_root, d))
+                and not is_junction(os.path.join(walk_root, d))
+            ]
+        if matched_path is None and safe_id in files:
+            matched_path = os.path.normpath(os.path.join(walk_root, safe_id))
+        if file_map is not None:
+            if len(file_map) + len(files) > _UPLOAD_WALK_CACHE_MAX_FILES:
+                file_map = None
+            else:
+                for fname in files:
+                    file_map.setdefault(fname, os.path.normpath(os.path.join(walk_root, fname)))
+
+    if file_map is not None:
+        with _UPLOAD_WALK_CACHE_LOCK:
+            if len(_UPLOAD_WALK_CACHE) >= _UPLOAD_WALK_CACHE_MAX_ROOTS and root not in _UPLOAD_WALK_CACHE:
+                _UPLOAD_WALK_CACHE.pop(next(iter(_UPLOAD_WALK_CACHE)), None)
+            _UPLOAD_WALK_CACHE[root] = (tuple(dir_sig_list), file_map)
+    return matched_path
+
 def _upload_ids_from_persisted_text(value: object) -> set[str]:
     """Return canonical upload IDs embedded in persisted text.
 
@@ -48,7 +120,7 @@ def _upload_ids_from_persisted_text(value: object) -> set[str]:
     conservative: retaining an extra upload is safer than deleting referenced
     bytes.
     """
-    return extract_upload_ids(value)
+    return extract_cleanup_upload_ids(value)
 
 
 def _upload_ids_from_message_metadata(raw_metadata: object) -> set[str]:
@@ -96,6 +168,17 @@ def _collect_persisted_upload_references() -> tuple[set[str], set[str]]:
     referenced_hashes: set[str] = set()
     db = SessionLocal()
     try:
+        # Keep all table scans on one database snapshot. SQLite's legacy
+        # driver does not start a read transaction for a SELECT.
+        from sqlalchemy.orm import Session as OrmSession
+        if isinstance(db, OrmSession):
+            dialect = db.get_bind().dialect.name
+            if dialect == "postgresql":
+                db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            elif dialect == "sqlite":
+                connection = db.connection()
+                if not connection.connection.driver_connection.in_transaction:
+                    connection.exec_driver_sql("BEGIN")
         for content, raw_metadata in db.query(
             DbChatMessage.content,
             DbChatMessage.meta_data,
@@ -125,6 +208,9 @@ def _collect_persisted_upload_references() -> tuple[set[str], set[str]]:
         ).yield_per(500):
             for value in (image_url, color, content, items):
                 referenced_ids.update(_upload_ids_from_persisted_text(value))
+
+        for (fields,) in db.query(NoteVersion.fields).yield_per(500):
+            referenced_ids.update(_upload_ids_from_persisted_text(fields))
 
         for (color,) in db.query(CalendarCal.color).yield_per(500):
             referenced_ids.update(_upload_ids_from_persisted_text(color))
@@ -185,10 +271,8 @@ def resolve_upload_file_path(upload_handler, file_id: str) -> str:
         except (PathEscape, ValueError):
             raise HTTPException(403, "Access denied")
 
-    for walk_root, _dirs, files in os.walk(root, followlinks=False):
-        if safe_id not in files:
-            continue
-        cand = os.path.normpath(os.path.join(walk_root, safe_id))
+    cand = _walk_upload_tree_for_file(root, safe_id)
+    if cand is not None:
         try:
             canonical_cand = confine(root, cand, allow_root=False)
         except (PathEscape, ValueError):
@@ -213,14 +297,14 @@ def setup_upload_routes(upload_handler):
     def _resolve_upload_path(file_id: str) -> str:
         return resolve_upload_file_path(upload_handler, file_id)
 
-    def _verify_upload_access(
+    def _verify_upload_caller(
         request: Request,
-        file_owner: str | None,
         *,
         write: bool = False,
-    ) -> None:
+    ) -> tuple[str | None, object | None, bool]:
+        """Validate authentication and delegated-token scope BEFORE any upload metadata lookup."""
         if auth_disabled():
-            return
+            return None, None, True
 
         auth_mgr = getattr(request.app.state, "auth_manager", None)
         if auth_mgr is None:
@@ -233,8 +317,6 @@ def setup_upload_routes(upload_handler):
         if not current_user or is_request_sentinel_owner(current_user):
             raise HTTPException(403, "Access denied")
 
-        # Delegated credentials (bearer API tokens):
-        # Establish token owner identity but NEVER inherit interactive administrator privileges.
         if is_delegated_credential(request):
             token_owner = getattr(request.state, "api_token_owner", None)
             if not token_owner or is_request_sentinel_owner(token_owner):
@@ -244,19 +326,36 @@ def setup_upload_routes(upload_handler):
             required_scopes = UPLOAD_WRITE_SCOPES if write else UPLOAD_READ_SCOPES
             if not token_scopes.intersection(required_scopes):
                 raise HTTPException(403, f"API token missing required scope: {' or '.join(sorted(required_scopes))}")
+            return current_user, auth_mgr, False
 
-            # Non-owners and legacy ownerless uploads are strictly forbidden for delegated tokens.
-            if file_owner is None or current_user != file_owner:
+        return current_user, auth_mgr, False
+
+    def _verify_upload_access(
+        request: Request,
+        file_owner: str | None,
+        *,
+        write: bool = False,
+    ) -> None:
+        current_user, auth_mgr, bypass = _verify_upload_caller(request, write=write)
+        if bypass:
+            return
+
+        current_norm = str(current_user or "").strip().lower()
+        owner_norm = str(file_owner or "").strip().lower() if file_owner is not None else None
+
+        # Delegated credentials (bearer API tokens):
+        # Non-owners and legacy ownerless uploads are strictly forbidden.
+        if is_delegated_credential(request):
+            if not owner_norm or current_norm != owner_norm:
                 raise HTTPException(404, "File not found")
             return
 
-        # Interactive session (cookie-authenticated human):
-        # Owner access
-        if file_owner is not None and current_user == file_owner:
+        # Interactive session (cookie-authenticated human): owner access
+        if owner_norm and current_norm == owner_norm:
             return
 
         # Non-owner or legacy ownerless upload: administrator only
-        if not (hasattr(auth_mgr, "is_admin") and auth_mgr.is_admin(current_user)):
+        if not (hasattr(auth_mgr, "is_admin") and auth_mgr.is_admin(current_norm)):
             raise HTTPException(404, "File not found")
 
     def _valid_session_id_for_owner(db, session_id: str | None, owner: str | None) -> str | None:
@@ -265,7 +364,9 @@ def setup_upload_routes(upload_handler):
         sess = db.query(DbSession).filter(DbSession.id == session_id).first()
         if not sess:
             return None
-        if owner and sess.owner and sess.owner != owner:
+        owner_norm = str(owner or "").strip().lower()
+        sess_owner_norm = str(sess.owner or "").strip().lower()
+        if owner_norm and (not sess_owner_norm or sess_owner_norm != owner_norm):
             return None
         return session_id
 
@@ -381,7 +482,17 @@ def setup_upload_routes(upload_handler):
                 if not token_scopes.intersection(UPLOAD_WRITE_SCOPES):
                     raise HTTPException(403, f"API token missing required scope: {' or '.join(sorted(UPLOAD_WRITE_SCOPES))}")
             
-        client_ip = request.client.host if request.client else "unknown"
+        from src.upload_reference_guard import run_upload_lifecycle
+        owner = effective_user(request)
+        if is_request_sentinel_owner(owner):
+            owner = None
+        return await run_upload_lifecycle(
+            request, owner, upload_handler, _api_upload_sync, request, files, session_id, gallery_id, owner,
+        )
+
+    def _api_upload_sync(request, files, session_id, gallery_id, owner):
+        from src.rate_limiter import extract_client_ip
+        client_ip = extract_client_ip(request)
         out = []
 
         # Limit concurrent uploads per IP. Count genuine recent upload events —
@@ -402,9 +513,6 @@ def setup_upload_routes(upload_handler):
         
         for u in files:
             try:
-                owner = effective_user(request)
-                if is_request_sentinel_owner(owner):
-                    owner = None
                 meta = upload_handler.save_upload(u, client_ip, owner=owner)
                 promoted_gallery_id = _promote_chat_image_to_gallery(meta, owner, session_id, gallery_id)
                 item = {
@@ -629,6 +737,9 @@ def setup_upload_routes(upload_handler):
     async def put_vision_text(request: Request, file_id: str):
         """Persist a user-edited vision/OCR text for an attachment. Stored in
         the same cache file so the chat send picks it up as the override."""
+        # Validate caller authentication and delegated-token scope BEFORE
+        # looking up file existence so wrong-scope tokens cannot probe IDs.
+        _verify_upload_caller(request, write=True)
         if not upload_handler.validate_upload_id(file_id):
             raise HTTPException(400, "Invalid file ID")
         info = _load_upload_info(file_id)

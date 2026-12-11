@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Request, Depends
 
 from src.auth_helpers import require_user
 from src.constants import COOKBOOK_STATE_FILE
+from core.optional_json import read_optional_json
 from pydantic import BaseModel
 
 from core.middleware import require_admin
@@ -52,13 +53,13 @@ logger = logging.getLogger(__name__)
 from routes.cookbook_helpers import (
     _SESSION_ID_RE, _validate_repo_id, _validate_serve_model_id, _validate_include, _validate_token,
     _validate_local_dir, _validate_gpus, _shell_path,
-    _ps_squote, _bash_squote, _validate_serve_cmd, _parse_serve_phase, OLLAMA_MISSING_HINT,
+    _ps_squote, _bash_squote, _validate_serve_cmd, _powershell_serve_statement, _parse_serve_phase, OLLAMA_MISSING_HINT,
     _safe_env_prefix, _local_windows_bash_env_prefix, _local_tooling_path_export, _append_serve_preflight_exit_lines,
     _append_serve_exit_code_lines, _append_llama_cpp_linux_accel_build_lines, _cached_model_scan_script,
     load_stored_hf_token,
     _append_vllm_linux_preflight_lines, _ollama_bind_from_cmd, _pip_install_fallback_chain,
     _pip_install_no_cache, _user_shell_path_bootstrap, _venv_safe_local_pip_install_cmd,
-    _diagnose_serve_output, run_ssh_command_async,
+    _diagnose_serve_output, run_ssh_command_async, run_scp_async, run_local_tmux_launch_async,
     _ollama_bind_from_cmd, _pip_install_fallback_chain, _pip_install_no_cache,
     _append_pip_install_runner_lines, _pip_install_command_without_break_system_packages,
     _normalize_llama_cpp_python_cache_types,
@@ -774,7 +775,7 @@ def setup_cookbook_routes() -> APIRouter:
         if not remote_host or not _cookbook_state_path.exists():
             return None
         try:
-            state = json.loads(_cookbook_state_path.read_text(encoding="utf-8"))
+            state = read_optional_json(_cookbook_state_path, store="cookbook")
         except Exception:
             return None
         env_state = state.get("env") if isinstance(state, dict) else {}
@@ -856,7 +857,8 @@ def setup_cookbook_routes() -> APIRouter:
         except asyncio.TimeoutError:
             return {"stdout": "", "stderr": "SSH test timed out", "exit_code": 124}
         except Exception as e:
-            return {"stdout": "", "stderr": str(e), "exit_code": -1}
+            from core.log_safety import safe_error_message
+            return {"stdout": "", "stderr": safe_error_message("SSH connection test failed", e, logger=logger), "exit_code": -1}
         return {
             "stdout": stdout.decode("utf-8", errors="replace"),
             "stderr": stderr.decode("utf-8", errors="replace"),
@@ -1092,23 +1094,22 @@ def setup_cookbook_routes() -> APIRouter:
                 ps_lines.append('}}')
             ps_lines.append(f'Remove-Item -Force "$HOME\\{remote_runner}" -ErrorAction SilentlyContinue')
             runner_path = TMUX_LOG_DIR / f"{session_id}_run.ps1"
-            runner_path.write_text("\r\n".join(ps_lines) + "\r\n", encoding="utf-8")
+            # Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page,
+            # where UTF-8 bytes can decode to quote characters. The BOM pins UTF-8.
+            runner_path.write_text("\n".join(ps_lines) + "\n", encoding="utf-8-sig", newline="\r\n")
 
             # scp the .ps1 script, then launch it as a detached process with log + pid files
-            _port = req.ssh_port
-            _Pf = f"-P {_port} " if _port and _port != "22" else ""
-            _pf = f"-p {_port} " if _port and _port != "22" else ""
-            # Start-Process creates a fully detached process that survives SSH disconnect
             launch_ps = (
-                "$sd = \\\"$env:TEMP\\odysseus-sessions\\\"; "
+                '$sd = "$env:TEMP\\odysseus-sessions"; '
                 f"Start-Process powershell -ArgumentList '-ExecutionPolicy','Bypass','-File','$HOME\\{remote_runner}' "
-                f"-RedirectStandardOutput \\\"$sd\\{session_id}.log\\\" "
-                f"-RedirectStandardError \\\"$sd\\{session_id}.err.log\\\" "
-                f"-NoNewWindow -PassThru | ForEach-Object {{ $_.Id | Out-File \\\"$sd\\{session_id}.pid\\\" }}"
+                f'-RedirectStandardOutput "$sd\\{session_id}.log" '
+                f'-RedirectStandardError "$sd\\{session_id}.err.log" '
+                f'-NoNewWindow -PassThru | ForEach-Object {{ $_.Id | Out-File "$sd\\{session_id}.pid" }}'
             )
-            setup_cmd = (
-                f"scp -O {_Pf}-q '{runner_path}' {remote}:{remote_runner} && "
-                f'ssh {_pf}{remote} "powershell -Command \\"{launch_ps}\\""'
+            launch_spec = (
+                "remote",
+                [(runner_path, remote_runner)],
+                f'powershell -Command "{launch_ps.replace(chr(34), chr(92) + chr(34))}"',
             )
 
         elif remote:
@@ -1203,12 +1204,10 @@ def setup_cookbook_routes() -> APIRouter:
             safe_chmod(runner_path, 0o755)
 
             # scp the runner script, then create tmux session on the remote
-            _port = req.ssh_port
-            _pf = f"-P {_port} " if _port and _port != "22" else ""
-            _spf = f"-p {_port} " if _port and _port != "22" else ""
-            setup_cmd = (
-                f"scp -O {_pf}-q '{runner_path}' {remote}:{remote_runner} && "
-                f"ssh {_spf}{remote} {shlex.quote(_remote_tmux_launch_command(session_id, remote_runner))}"
+            launch_spec = (
+                "remote",
+                [(runner_path, remote_runner)],
+                _remote_tmux_launch_command(session_id, remote_runner),
             )
         else:
             # Local: run hf download in the background (tmux on POSIX, a detached
@@ -1240,30 +1239,48 @@ def setup_cookbook_routes() -> APIRouter:
                 lines.append('exec "${SHELL:-/bin/bash}"')
                 wrapper_script.write_text("\n".join(lines) + "\n", encoding="utf-8")
                 wrapper_script.chmod(0o755)
-            setup_cmd = None if IS_WINDOWS else f"tmux set-option -g history-limit 100000 2>/dev/null; tmux new-session -d -s {session_id} {shlex.quote(str(wrapper_script))}"
+            launch_spec = None if IS_WINDOWS else ("local_tmux", wrapper_script)
 
         logger.info(f"Model download: {req.repo_id} (backend={'ollama' if is_ollama_download else 'hf'}, include={req.include}, session={session_id}, remote={remote})")
-        logger.info(f"Download setup_cmd: {setup_cmd}")
 
-        if setup_cmd is None:
-            # LOCAL Windows: launch the bash wrapper detached; no tmux setup_cmd.
+        if launch_spec is None:
+            # LOCAL Windows: launch the bash wrapper detached; no tmux launch.
             try:
                 _launch_local_detached(session_id, lines)
             except Exception as e:
                 logger.error(f"Local detached download launch failed: {e}")
-                return {"ok": False, "error": str(e), "session_id": session_id}
+                return {"ok": False, "error": "Failed to launch local download process", "session_id": session_id}
+        elif launch_spec[0] == "remote":
+            _, scp_pairs, remote_launch_cmd = launch_spec
+            try:
+                for local_file, remote_dest in scp_pairs:
+                    rc, _, stderr_b = await run_scp_async(local_file, remote, remote_dest, req.ssh_port, timeout=60)
+                    if rc != 0:
+                        stderr = stderr_b.decode(errors="replace")
+                        logger.error(f"Download scp failed (rc={rc}): {stderr}")
+                        return {"ok": False, "error": stderr, "session_id": session_id}
+                rc, _, stderr_b = await run_ssh_command_async(remote, req.ssh_port, remote_launch_cmd, timeout=60)
+                if rc != 0:
+                    stderr = stderr_b.decode(errors="replace")
+                    logger.error(f"Download failed (rc={rc}): {stderr}")
+                    return {"ok": False, "error": stderr, "session_id": session_id}
+            except asyncio.TimeoutError:
+                return {"ok": False, "error": "Remote download launch timed out", "session_id": session_id}
+            except (OSError, ValueError) as e:
+                from core.log_safety import safe_error_message
+                return {"ok": False, "error": safe_error_message("Remote download launch failed", e, logger=logger), "session_id": session_id}
         else:
-            proc = await asyncio.create_subprocess_shell(
-                setup_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await proc.wait()
-
-            if proc.returncode != 0:
-                stderr = (await proc.stderr.read()).decode(errors="replace")
-                logger.error(f"Download failed (rc={proc.returncode}): {stderr}")
-                return {"ok": False, "error": stderr, "session_id": session_id}
+            try:
+                rc, _, stderr_b = await run_local_tmux_launch_async(session_id, launch_spec[1], timeout=30)
+                if rc != 0:
+                    stderr = stderr_b.decode(errors="replace")
+                    logger.error(f"Download failed (rc={rc}): {stderr}")
+                    return {"ok": False, "error": stderr, "session_id": session_id}
+            except asyncio.TimeoutError:
+                return {"ok": False, "error": "Local download launch timed out", "session_id": session_id}
+            except (OSError, ValueError) as e:
+                from core.log_safety import safe_error_message
+                return {"ok": False, "error": safe_error_message("Local download launch failed", e, logger=logger), "session_id": session_id}
 
         # Log to assistant
         try:
@@ -1406,7 +1423,7 @@ def setup_cookbook_routes() -> APIRouter:
             logger.warning(f"Failed to parse cached models host={host or 'local'}: {e}")
             if stderr_txt:
                 logger.warning(f"stderr: {stderr_txt[:500]}")
-            msg = stderr_txt or stdout_txt[:500] or str(e)
+            msg = stderr_txt or stdout_txt[:500] or f"Failed to parse cached models ({type(e).__name__})"
             return {"models": [], "host": host or "local", "error": msg}
 
         return {"models": models, "host": host or "local"}
@@ -1619,6 +1636,15 @@ def setup_cookbook_routes() -> APIRouter:
         req.runtime_adapter = _normalize_runtime_adapter(req.runtime_adapter)
         req.hf_token = req.hf_token or _load_stored_hf_token()
         _validate_token(req.hf_token)
+        from src.agent_runtime.authority import is_internal_tool_request
+        # Exact tool approvals bind submitted input, not future shell state.
+        # This producer gate applies to local, remote, preset and scheduled tools.
+        delegated = (
+            is_internal_tool_request(request)
+            or getattr(request.state, "local_model_authority", None) is not None
+        )
+        if req.env_prefix and delegated:
+            _safe_env_prefix(req.env_prefix, allow_target_expansion=False)
         # Cookbook emits two fixed Docker exec forms for its Ollama sidecars.
         # Keep Docker out of the general allowlist: only these parsed shapes may
         # proceed to the target-aware Docker availability/opt-in preflight.
@@ -1630,7 +1656,11 @@ def setup_cookbook_routes() -> APIRouter:
             # written into the runner script and used for engine auto-detection.
             # `_validate_serve_cmd` returns None for empty input; coerce to "" so
             # downstream `"engine" in req.cmd` checks cannot raise TypeError.
-            req.cmd = _validate_serve_cmd(req.cmd) or ""
+            # Direct operators retain the deliberately dynamic path templates.
+            req.cmd = _validate_serve_cmd(
+                req.cmd, windows_paths=req.platform == "windows" if req.remote_host else IS_WINDOWS,
+                allow_target_expansion=not delegated,
+            ) or ""
         req.cmd = _normalize_llama_cpp_python_cache_types(req.cmd) or ""
         req.cmd = _normalize_minimax_m3_vllm_cmd(req.cmd)
         req.cmd = _normalize_deepseek_v4_sglang_cmd(req.cmd)
@@ -1639,8 +1669,50 @@ def setup_cookbook_routes() -> APIRouter:
             local=not bool(req.remote_host),
             in_venv=sys.prefix != sys.base_prefix,
         )
-        is_pip_install = bool(req.cmd and "pip install" in req.cmd)
+        from src.realesrgan_wheel_builder import (
+            BASICSR_FAMILY_PACKAGES,
+            _normalize_pkg_name,
+            build_local_install_command,
+            inspect_pip_install_basicsr_policy,
+        )
+        pip_inspection = inspect_pip_install_basicsr_policy(req.cmd)
+        is_pip_install = pip_inspection.is_pip_install
         if is_pip_install:
+            repo_pkg = _normalize_pkg_name(req.repo_id or "")
+            basicsr_targets = list(pip_inspection.targets)
+            if pip_inspection.uses_requirement_file:
+                raise HTTPException(
+                    400,
+                    "pip requirements files (-r/--requirement) are not permitted in /api/model/serve "
+                    "because they bypass BasicSR package provenance verification (CVE-2024-27763). "
+                    "Specify packages explicitly, or use python -m src.realesrgan_wheel_builder install "
+                    "--target realesrgan for BasicSR-family packages.",
+                )
+            if basicsr_targets or repo_pkg in BASICSR_FAMILY_PACKAGES:
+                if req.remote_host:
+                    raise HTTPException(
+                        400,
+                        "Plain remote pip install of realesrgan/gfpgan/basicsr/facexlib is blocked "
+                        "because upstream PyPI basicsr==1.4.2 contains CVE-2024-27763. "
+                        "Build and install verified patched wheels using docker/build-realesrgan-wheels.sh "
+                        "or python -m src.realesrgan_wheel_builder on the target host.",
+                    )
+                if pip_inspection.unsupported_reasons or not basicsr_targets:
+                    reason_text = "; ".join(pip_inspection.unsupported_reasons) or (
+                        "could not safely map BasicSR-family install invocation to the patched wheel builder"
+                    )
+                    raise HTTPException(
+                        400,
+                        f"Unsafe or unsupported BasicSR-family pip installation blocked (CVE-2024-27763): "
+                        f"{reason_text}. Use standard local installation (`python3 -m pip install realesrgan`), "
+                        f"`python -m src.realesrgan_wheel_builder install --target <pkg>`, or "
+                        f"`docker/build-realesrgan-wheels.sh`.",
+                    )
+                req.cmd = build_local_install_command(
+                    req.cmd,
+                    targets=basicsr_targets,
+                    python_exe=sys.executable,
+                )
             # Keep big dependency wheel builds (vLLM, …) off the home filesystem's
             # pip cache so they don't fail mid-build with "No space left" (#1219)
             # and leave the dep installed-but-unusable (#1459).
@@ -1753,27 +1825,28 @@ def setup_cookbook_routes() -> APIRouter:
             elif "vllm" in req.cmd:
                 ps_lines.append('Write-Host "ERROR: vLLM is not supported on Windows. Use Ollama or llama.cpp instead."')
                 ps_lines.append('exit 1')
-            ps_lines.append(req.cmd)
+            # PowerShell must not re-parse the POSIX-validated text.
+            ps_lines.append(_powershell_serve_statement(req.cmd))
             if is_pip_install:
                 ps_lines.append('if ($LASTEXITCODE -eq 0) { Write-Host ""; Write-Host "DOWNLOAD_OK" }')
             ps_lines.append('Write-Host ""')
             ps_lines.append('Write-Host "=== Process exited with code $LASTEXITCODE ==="')
             runner_path = TMUX_LOG_DIR / f"{session_id}_run.ps1"
-            runner_path.write_text("\r\n".join(ps_lines) + "\r\n", encoding="utf-8")
+            # Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page,
+            # where UTF-8 bytes can decode to quote characters. The BOM pins UTF-8.
+            runner_path.write_text("\n".join(ps_lines) + "\n", encoding="utf-8-sig", newline="\r\n")
 
-            _port = req.ssh_port
-            _Pf = f"-P {_port} " if _port and _port != "22" else ""
-            _pf = f"-p {_port} " if _port and _port != "22" else ""
             launch_ps = (
-                "$sd = \\\"$env:TEMP\\odysseus-sessions\\\"; "
+                '$sd = "$env:TEMP\\odysseus-sessions"; '
                 f"Start-Process powershell -ArgumentList '-ExecutionPolicy','Bypass','-File','$HOME\\{remote_runner}' "
-                f"-RedirectStandardOutput \\\"$sd\\{session_id}.log\\\" "
-                f"-RedirectStandardError \\\"$sd\\{session_id}.err.log\\\" "
-                f"-NoNewWindow -PassThru | ForEach-Object {{ $_.Id | Out-File \\\"$sd\\{session_id}.pid\\\" }}"
+                f'-RedirectStandardOutput "$sd\\{session_id}.log" '
+                f'-RedirectStandardError "$sd\\{session_id}.err.log" '
+                f'-NoNewWindow -PassThru | ForEach-Object {{ $_.Id | Out-File "$sd\\{session_id}.pid" }}'
             )
-            setup_cmd = (
-                f"scp -O {_Pf}-q '{runner_path}' {remote}:{remote_runner} && "
-                f'ssh {_pf}{remote} "powershell -Command \\"{launch_ps}\\""'
+            serve_launch_spec = (
+                "remote",
+                [(runner_path, remote_runner)],
+                f'powershell -Command "{launch_ps.replace(chr(34), chr(92) + chr(34))}"',
             )
         else:
             # ── Linux/Termux: bash + tmux (existing flow) ──
@@ -1844,7 +1917,9 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append('elif [ -z "$_odysseus_llama_bin" ]; then')
                 runner_lines.append('  echo "Native llama-server not found — building from source (one-time, may take a few minutes)..."')
                 runner_lines.append('  mkdir -p ~/bin')
-                runner_lines.append('  cd ~ && [ -d llama.cpp ] || git clone --depth 1 https://github.com/ggml-org/llama.cpp')
+                # The Docker image pre-creates an empty, service-owned ~/llama.cpp
+                # because HOME is not writable there; git clones into an empty dir.
+                runner_lines.append('  cd ~ && [ -f llama.cpp/CMakeLists.txt ] || git clone --depth 1 https://github.com/ggml-org/llama.cpp llama.cpp')
                 # Build with the right accelerator: Metal on macOS (llama.cpp
                 # enables it automatically, no flag), CUDA on Linux when present,
                 # else a plain CPU build. nproc is Linux-only — fall back to
@@ -2171,6 +2246,13 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append(')"')
                 runner_lines.append('fi')
             elif "scripts/mlx_image_server.py" in req.cmd or ".mlx_image_server.py" in req.cmd:
+                if remote:
+                    # Match the hostname used by automatic endpoint registration.
+                    # Preserve explicit additional hosts and the selected bind address.
+                    endpoint_host = remote.rsplit("@", 1)[-1].lower()
+                    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", endpoint_host):
+                        raise HTTPException(400, "Invalid MLX endpoint hostname")
+                    req.cmd += " " + shlex.quote(f"--allowed-host={endpoint_host}")
                 _append_mlx_image_server_script(runner_lines)
                 runner_lines.append('export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
                 runner_lines.append(f"ODYSSEUS_SERVE_CMD='{_bash_squote(req.cmd)}'")
@@ -2337,51 +2419,66 @@ def setup_cookbook_routes() -> APIRouter:
 
             if local_windows:
                 # LOCAL Windows: launch the bash runner detached (tmux replacement).
-                setup_cmd = None
+                serve_launch_spec = None
             elif remote:
                 remote_runner = f".{session_id}_run.sh"
                 # If command references scripts/, scp those too
-                scp_extras = ""
-                _port = req.ssh_port
-                _Pf = f"-P {_port} " if _port and _port != "22" else ""
-                _pf = f"-p {_port} " if _port and _port != "22" else ""
+                scp_pairs: list[tuple[Path, str]] = []
                 if "scripts/diffusion_server.py" in req.cmd:
                     from core.constants import BASE_DIR
                     diff_script = Path(BASE_DIR) / "scripts" / "diffusion_server.py"
                     if diff_script.exists():
-                        scp_extras = f"scp -O {_Pf}-q '{diff_script}' {remote}:.diffusion_server.py && "
+                        scp_pairs.append((diff_script, ".diffusion_server.py"))
                         runner_path.write_text(
                             runner_path.read_text(encoding="utf-8").replace(
                                 "scripts/diffusion_server.py", ".diffusion_server.py"
                             ),
                             encoding="utf-8",
                         )
-                setup_cmd = (
-                    f"{scp_extras}"
-                    f"scp -O {_Pf}-q '{runner_path}' {remote}:{remote_runner} && "
-                    f"ssh {_pf}{remote} {shlex.quote(_remote_tmux_launch_command(session_id, remote_runner))}"
+                scp_pairs.append((runner_path, remote_runner))
+                serve_launch_spec = (
+                    "remote",
+                    scp_pairs,
+                    _remote_tmux_launch_command(session_id, remote_runner),
                 )
             else:
-                setup_cmd = f"tmux set-option -g history-limit 100000 2>/dev/null; tmux new-session -d -s {session_id} {shlex.quote(str(runner_path))}"
+                serve_launch_spec = ("local_tmux", runner_path)
 
-        if setup_cmd is None:
-            # LOCAL Windows: launch the bash runner detached; no tmux setup_cmd.
+        if serve_launch_spec is None:
+            # LOCAL Windows: launch the bash runner detached; no tmux launch.
             try:
                 _launch_local_detached(session_id, runner_lines)
             except Exception as e:
                 logger.error(f"Local detached serve launch failed: {e}")
-                return {"ok": False, "error": str(e), "session_id": session_id}
+                return {"ok": False, "error": "Failed to launch local serve process", "session_id": session_id}
+        elif serve_launch_spec[0] == "remote":
+            _, scp_pairs, remote_launch_cmd = serve_launch_spec
+            try:
+                for local_file, remote_dest in scp_pairs:
+                    rc, _, stderr_b = await run_scp_async(local_file, remote, remote_dest, req.ssh_port, timeout=60)
+                    if rc != 0:
+                        stderr = stderr_b.decode(errors="replace")
+                        return {"ok": False, "error": stderr, "session_id": session_id}
+                rc, _, stderr_b = await run_ssh_command_async(remote, req.ssh_port, remote_launch_cmd, timeout=60)
+                if rc != 0:
+                    stderr = stderr_b.decode(errors="replace")
+                    return {"ok": False, "error": stderr, "session_id": session_id}
+            except asyncio.TimeoutError:
+                return {"ok": False, "error": "Remote serve launch timed out", "session_id": session_id}
+            except (OSError, ValueError) as e:
+                from core.log_safety import safe_error_message
+                return {"ok": False, "error": safe_error_message("Remote serve launch failed", e, logger=logger), "session_id": session_id}
         else:
-            proc = await asyncio.create_subprocess_shell(
-                setup_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await proc.wait()
-
-            if proc.returncode != 0:
-                stderr = (await proc.stderr.read()).decode(errors="replace")
-                return {"ok": False, "error": stderr, "session_id": session_id}
+            try:
+                rc, _, stderr_b = await run_local_tmux_launch_async(session_id, serve_launch_spec[1], timeout=30)
+                if rc != 0:
+                    stderr = stderr_b.decode(errors="replace")
+                    return {"ok": False, "error": stderr, "session_id": session_id}
+            except asyncio.TimeoutError:
+                return {"ok": False, "error": "Local serve launch timed out", "session_id": session_id}
+            except (OSError, ValueError) as e:
+                from core.log_safety import safe_error_message
+                return {"ok": False, "error": safe_error_message("Local serve launch failed", e, logger=logger), "session_id": session_id}
 
         # Auto-register a model endpoint so the served model shows up in the model
         # picker with no manual /setup step. Diffusion models get an image
@@ -2452,29 +2549,23 @@ def setup_cookbook_routes() -> APIRouter:
         host = validate_remote_host(req.host)
         if not host:
             raise HTTPException(400, "host is required")
-        port = req.ssh_port
-        port = validate_ssh_port(port)
-        pf = f"-p {port} " if port and port != "22" else ""
+        port = validate_ssh_port(req.ssh_port)
 
-        # Detect platform: Windows first (echo %OS% → Windows_NT), then Termux, then Linux
-        detect_cmd = f'ssh {pf}{host} "echo %OS%"'
+        # Detect platform: Windows first (echo %OS% -> Windows_NT), then Termux, then Linux
         platform = "linux"
         try:
-            proc = await asyncio.create_subprocess_shell(
-                detect_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
-            out = stdout.decode().strip()
+            _, stdout, _ = await run_ssh_command_async(host, port, "echo %OS%", timeout=10)
+            out = stdout.decode(errors="replace").strip()
             if "Windows_NT" in out:
                 platform = "windows"
             else:
-                # Check for Termux
-                detect_cmd2 = f"ssh {pf}{host} 'test -d /data/data/com.termux && echo termux || echo linux'"
-                proc2 = await asyncio.create_subprocess_shell(
-                    detect_cmd2, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+                _, stdout2, _ = await run_ssh_command_async(
+                    host,
+                    port,
+                    "test -d /data/data/com.termux && echo termux || echo linux",
+                    timeout=10,
                 )
-                stdout2, _ = await asyncio.wait_for(proc2.communicate(), timeout=10)
-                platform = stdout2.decode().strip()
+                platform = stdout2.decode(errors="replace").strip() or "linux"
         except Exception:
             platform = "linux"
 
@@ -2484,12 +2575,11 @@ def setup_cookbook_routes() -> APIRouter:
             setup_script = (
                 'powershell -Command "'
                 "New-Item -ItemType Directory -Force -Path $env:TEMP\\odysseus-sessions | Out-Null; "
-                "try { python --version } catch { Write-Host 'ERROR: Python not found — install from python.org'; exit 1 }; "
+                "try { python --version } catch { Write-Host 'ERROR: Python not found - install from python.org'; exit 1 }; "
                 "python -m pip install -q huggingface-hub 2>$null; "
-                "python -c \\\"from huggingface_hub import snapshot_download; print('OK')\\\""
+                'python -c \\"from huggingface_hub import snapshot_download; print(\'OK\')\\"'
                 '"'
             )
-            cmd = f'ssh {pf}{host} {setup_script}'
         elif platform == "termux":
             setup_script = (
                 "pkg install -y python tmux 2>/dev/null; "
@@ -2497,13 +2587,12 @@ def setup_cookbook_routes() -> APIRouter:
                 "pip install -q filelock fsspec packaging pyyaml tqdm typer httpx requests 2>/dev/null; "
                 "python3 -c 'from huggingface_hub import snapshot_download; print(\"OK\")'"
             )
-            cmd = f"ssh {pf}{host} '{setup_script}'"
         else:
             # Linux: auto-install tmux (via whichever package manager is available)
             # and huggingface_hub + hf_transfer (falling back to --user/--break-system-packages
             # on PEP-668 locked distros like Arch / newer Debian).
             setup_script = (
-                # Install tmux if missing — try common package managers; skip if no sudo
+                # Install tmux if missing - try common package managers; skip if no sudo
                 "if ! command -v tmux >/dev/null 2>&1; then "
                 "  if command -v apt-get >/dev/null 2>&1; then sudo -n apt-get install -y tmux 2>/dev/null; "
                 "  elif command -v pacman >/dev/null 2>&1; then sudo -n pacman -S --noconfirm tmux 2>/dev/null; "
@@ -2519,73 +2608,94 @@ def setup_cookbook_routes() -> APIRouter:
                 "pip3 install --user --break-system-packages -q huggingface_hub hf_transfer 2>/dev/null; "
                 "python3 -c 'from huggingface_hub import snapshot_download; print(\"OK\")'"
             )
-            cmd = f"ssh {pf}{host} '{setup_script}'"
 
         try:
-            proc = await asyncio.create_subprocess_shell(
-                cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
-            output = stdout.decode() + stderr.decode()
+            _, stdout, stderr = await run_ssh_command_async(host, port, setup_script, timeout=120)
+            output = stdout.decode(errors="replace") + stderr.decode(errors="replace")
             ok = "OK" in output
             return {"ok": ok, "output": output.strip(), "platform": platform}
         except asyncio.TimeoutError:
             return {"ok": False, "error": "Setup timed out (120s)", "platform": platform}
         except Exception as e:
-            return {"ok": False, "error": str(e), "platform": platform}
+            from core.log_safety import sanitize_log_text
+            logger.error("Remote server setup failed for %s (%s): %s", sanitize_log_text(host), type(e).__name__, sanitize_log_text(e))
+            return {"ok": False, "error": "Remote server setup failed", "platform": platform}
 
-    # ── GPU availability probe ──
+    # -- GPU availability probe --
 
     async def _run_nvidia_smi(query: str, host: str | None, ssh_port: str | None, timeout: int = 8):
         """Run nvidia-smi locally or over SSH. Returns (stdout, error_or_None)."""
-        if host:
-            pf = f"-p {ssh_port} " if ssh_port and ssh_port != "22" else ""
-            cmd = f"ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=no {pf}{host} '{query}'"
-            proc = await asyncio.create_subprocess_shell(
-                cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-        else:
-            proc = await asyncio.create_subprocess_exec(
-                *shlex.split(query),
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            if host:
+                rc, stdout, stderr = await run_ssh_command_async(
+                    host,
+                    ssh_port,
+                    query,
+                    timeout=timeout,
+                    connect_timeout=5,
+                    strict_host_key_checking=False,
+                )
+            else:
+                proc = await asyncio.create_subprocess_exec(
+                    *shlex.split(query),
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                try:
+                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.communicate()
+                    raise
+                rc = proc.returncode or 0
         except asyncio.TimeoutError:
-            proc.kill()
             return None, "nvidia-smi timed out"
-        if proc.returncode != 0:
+        except (FileNotFoundError, PermissionError, NotImplementedError):
+            return None, "SSH execution unavailable" if host else "nvidia-smi execution unavailable"
+        if rc != 0:
             err = (stderr.decode("utf-8", errors="replace") or "").strip()[:200]
             return None, err or "nvidia-smi failed"
         return stdout.decode("utf-8", errors="replace"), None
 
     async def _run_gpu_shell(cmd_text: str, host: str | None, ssh_port: str | None, timeout: int = 8):
         """Run a small GPU probe shell command locally or over SSH."""
-        if host:
-            pf = f"-p {ssh_port} " if ssh_port and ssh_port != "22" else ""
-            quoted_cmd = shlex.quote(cmd_text)
-            remote_cmd = (
-                f"if command -v sh >/dev/null 2>&1; then sh -lc {quoted_cmd}; "
-                f"elif command -v bash >/dev/null 2>&1; then bash -lc {quoted_cmd}; "
-                f"elif command -v zsh >/dev/null 2>&1; then zsh -lc {quoted_cmd}; "
-                "else echo 'No POSIX shell found for GPU probe' >&2; exit 127; fi"
-            )
-            cmd = f"ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=no {pf}{host} {shlex.quote(remote_cmd)}"
-            proc = await asyncio.create_subprocess_shell(
-                cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-        else:
-            proc = await asyncio.create_subprocess_shell(
-                cmd_text, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
+        if not host and IS_WINDOWS:
+            return None, "POSIX GPU probe unavailable on native Windows"
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            if host:
+                quoted_cmd = shlex.quote(cmd_text)
+                remote_cmd = (
+                    f"if command -v sh >/dev/null 2>&1; then sh -lc {quoted_cmd}; "
+                    f"elif command -v bash >/dev/null 2>&1; then bash -lc {quoted_cmd}; "
+                    f"elif command -v zsh >/dev/null 2>&1; then zsh -lc {quoted_cmd}; "
+                    "else echo 'No POSIX shell found for GPU probe' >&2; exit 127; fi"
+                )
+                rc, stdout, stderr = await run_ssh_command_async(
+                    host,
+                    ssh_port,
+                    remote_cmd,
+                    timeout=timeout,
+                    connect_timeout=5,
+                    strict_host_key_checking=False,
+                )
+            else:
+                proc = await asyncio.create_subprocess_exec(
+                    "/bin/sh", "-c", cmd_text,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                try:
+                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.communicate()
+                    raise
+                rc = proc.returncode or 0
         except asyncio.TimeoutError:
-            proc.kill()
             return None, "GPU probe timed out"
-        if proc.returncode != 0:
+        except (FileNotFoundError, PermissionError, NotImplementedError):
+            return None, "SSH execution unavailable" if host else "POSIX GPU probe unavailable"
+        if rc != 0:
             err = (stderr.decode("utf-8", errors="replace") or "").strip()[:200]
-            return None, err or f"GPU probe failed ({proc.returncode})"
+            return None, err or f"GPU probe failed ({rc})"
         return stdout.decode("utf-8", errors="replace"), None
 
     async def _gpu_read_file(path: str, host: str | None, ssh_port: str | None) -> str | None:
@@ -2782,7 +2892,8 @@ def setup_cookbook_routes() -> APIRouter:
             nvidia_error = "nvidia-smi not found"
             gpu_out = ""
         except Exception as e:
-            nvidia_error = str(e)[:200]
+            from core.log_safety import safe_error_message
+            nvidia_error = safe_error_message("GPU probe failed", e, logger=logger)
             gpu_out = ""
 
         gpus = []
@@ -2943,16 +3054,19 @@ def setup_cookbook_routes() -> APIRouter:
         kill_cmd = f"kill -{sig} {req.pid}"
         try:
             if host:
-                pf = f"-p {req.ssh_port} " if req.ssh_port and req.ssh_port != "22" else ""
-                cmd = f"ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=no {pf}{host} '{kill_cmd}'"
-                proc = await asyncio.create_subprocess_shell(
-                    cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+                rc, _, stderr = await run_ssh_command_async(
+                    host,
+                    req.ssh_port,
+                    kill_cmd,
+                    timeout=5,
+                    connect_timeout=5,
+                    strict_host_key_checking=False,
                 )
             elif IS_WINDOWS:
                 # No `kill` binary / POSIX signals on Windows. taskkill /F /T tears
                 # down the PID and its children. There's no graceful-vs-force
                 # distinction, so TERM/KILL/INT all map to the same forced kill.
-                # NB: never use os.kill(pid, 0) to probe here — on Windows that
+                # NB: never use os.kill(pid, 0) to probe here - on Windows that
                 # routes to TerminateProcess and would kill the process.
                 if not pid_alive(req.pid):
                     return {"ok": False, "error": f"PID {req.pid} is not running"}
@@ -2963,15 +3077,18 @@ def setup_cookbook_routes() -> APIRouter:
                     "kill", f"-{sig}", str(req.pid),
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5)
-            if proc.returncode != 0:
+                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=5)
+                rc = proc.returncode or 0
+            if rc != 0:
                 err = (stderr.decode("utf-8", errors="replace") or "").strip()[:200]
-                return {"ok": False, "error": err or f"kill returned {proc.returncode}"}
+                return {"ok": False, "error": err or f"kill returned {rc}"}
             return {"ok": True, "pid": req.pid, "signal": sig}
         except asyncio.TimeoutError:
             return {"ok": False, "error": "kill command timed out"}
         except Exception as e:
-            return {"ok": False, "error": str(e)[:200]}
+            from core.log_safety import sanitize_log_text
+            logger.error("kill_process failed for pid %s (%s): %s", req.pid, type(e).__name__, sanitize_log_text(e))
+            return {"ok": False, "error": "Failed to signal process"}
 
     # ── Cookbook state persistence (cross-device sync) ──
 
@@ -2989,7 +3106,7 @@ def setup_cookbook_routes() -> APIRouter:
             return cached
         if _cookbook_state_path.exists():
             try:
-                state = json.loads(_cookbook_state_path.read_text(encoding="utf-8"))
+                state = read_optional_json(_cookbook_state_path, store="cookbook")
                 saved_tasks = state.get("tasks", [])
                 tasks = saved_tasks if isinstance(saved_tasks, list) else list(saved_tasks.values()) if isinstance(saved_tasks, dict) else []
                 client_state = _state_for_client(state)
@@ -3025,13 +3142,8 @@ def setup_cookbook_routes() -> APIRouter:
             data = await request.json()
             if not isinstance(data, dict):
                 data = {}
-            try:
-                if _cookbook_state_path.exists():
-                    on_disk = json.loads(_cookbook_state_path.read_text(encoding="utf-8"))
-                else:
-                    on_disk = {}
-            except Exception:
-                on_disk = {}
+            from core.optional_json import read_optional_json
+            on_disk = read_optional_json(_cookbook_state_path, store="cookbook")
             # Anti-wipe guard for env servers. The UI debounces a
             # sync of whatever is in memory; if it fires before the state has
             # hydrated from GET /state (a load-time race) or during a render
@@ -3112,7 +3224,8 @@ def setup_cookbook_routes() -> APIRouter:
             storage_state = _state_for_storage(data, on_disk)
             if storage_state == on_disk:
                 return {"ok": True, "preserved": len(preserved), "unchanged": True}
-            atomic_write_json(str(_cookbook_state_path), storage_state, indent=2)
+            from core.optional_json import write_optional_json
+            write_optional_json(_cookbook_state_path, storage_state, store="cookbook", indent=2)
             try:
                 mtime = _cookbook_state_path.stat().st_mtime
                 _state_get_cache.update({
@@ -3124,7 +3237,8 @@ def setup_cookbook_routes() -> APIRouter:
                 pass
             return {"ok": True, "preserved": len(preserved)}
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            from core.log_safety import safe_error_message
+            return {"ok": False, "error": safe_error_message("Failed to save cookbook state", e, logger=logger)}
 
     @router.get("/api/cookbook/hf-latest")
     async def hf_latest(
@@ -3144,20 +3258,28 @@ def setup_cookbook_routes() -> APIRouter:
         import re
         import httpx
 
+        pipeline = (pipeline or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pipeline):
+            raise HTTPException(400, "Invalid pipeline filter")
         # Fetch a larger pool so we have enough to filter from (we drop ~80%)
         pool_size = max(limit * 15, 100)
-        url = (
-            "https://huggingface.co/api/models"
-            f"?sort=trendingScore&direction=-1&limit={pool_size}&filter={pipeline}"
-        )
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
-                resp = await client.get(url)
+            async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+                resp = await client.get(
+                    "https://huggingface.co/api/models",
+                    params={
+                        "sort": "trendingScore",
+                        "direction": "-1",
+                        "limit": str(pool_size),
+                        "filter": pipeline,
+                    },
+                )
                 if resp.status_code != 200:
                     return {"models": [], "error": f"HF API HTTP {resp.status_code}"}
                 raw = resp.json()
         except Exception as e:
-            return {"models": [], "error": str(e)}
+            from core.log_safety import safe_error_message
+            return {"models": [], "error": safe_error_message("HuggingFace catalog fetch failed", e, logger=logger)}
 
         # Estimate VRAM from the model id. Looks for patterns like "7B", "70B", "1.5B" etc.
         # Returns approx VRAM in GB at fp16 (params*2). Caller adjusts for quant.
@@ -3498,7 +3620,8 @@ def setup_cookbook_routes() -> APIRouter:
             try:
                 from core.atomic_io import atomic_write_json
                 state["tasks"] = tasks
-                atomic_write_json(_cookbook_state_path, state)
+                from core.optional_json import write_optional_json
+                write_optional_json(_cookbook_state_path, state, store="cookbook")
             except Exception as e:
                 logger.warning(f"orphan sweep: state write failed: {e}")
 
@@ -3623,7 +3746,8 @@ def setup_cookbook_routes() -> APIRouter:
                 else:
                     err = f"HTTP {resp.status_code}"
             except Exception as e:
-                err = str(e)[:160]
+                from core.log_safety import safe_error_message
+                err = safe_error_message("Ollama library fetch failed", e, logger=logger)
             # Merge curated fallback so classics (qwen2.5, llama3, deepseek-r1,
             # …) stay reachable even when ollama.com's front page is dominated
             # by brand-new releases the user might not be looking for.
@@ -3656,10 +3780,11 @@ def setup_cookbook_routes() -> APIRouter:
     _vllm_recipe_manifest: dict = {"fetched_at": 0.0, "models": set(), "error": ""}
 
     @router.get("/api/cookbook/vllm-recipe-manifest")
-    async def vllm_recipe_manifest(refresh: int = 0):
+    async def vllm_recipe_manifest(request: Request, refresh: int = 0):
         """Return the set of <org>/<model> ids known to have a vLLM recipe.
         One GitHub Tree API call, 12h cache. The frontend uses this to badge
         rows in the model list before the user expands them."""
+        require_admin(request)
         import time as _time
         import httpx as _httpx
         TTL = 12 * 3600.0
@@ -3716,10 +3841,11 @@ def setup_cookbook_routes() -> APIRouter:
         }
 
     @router.get("/api/cookbook/vllm-recipe")
-    async def vllm_recipe(repo: str, refresh: int = 0):
+    async def vllm_recipe(repo: str, request: Request, refresh: int = 0):
         """Return the vLLM official recipe for a HuggingFace repo, if one
         exists at vllm-project/recipes. `repo` is the full HF id like
         'MiniMaxAI/MiniMax-M2'. Cached 6h."""
+        require_admin(request)
         import time as _time
         import httpx as _httpx
         import yaml as _yaml
@@ -3757,7 +3883,8 @@ def setup_cookbook_routes() -> APIRouter:
         try:
             doc = _yaml.safe_load(text) or {}
         except Exception as e:
-            return {"exists": False, "error": f"yaml parse: {e}"}
+            from core.log_safety import safe_error_message
+            return {"exists": False, "error": safe_error_message("Recipe YAML parse failed", e, logger=logger)}
 
         meta = doc.get("meta") or {}
         model = doc.get("model") or {}
@@ -3942,7 +4069,7 @@ def setup_cookbook_routes() -> APIRouter:
         state = {}
         if _cookbook_state_path.exists():
             try:
-                state = json.loads(_cookbook_state_path.read_text(encoding="utf-8"))
+                state = read_optional_json(_cookbook_state_path, store="cookbook")
                 saved_tasks = state.get("tasks", [])
                 if isinstance(saved_tasks, list):
                     tasks = saved_tasks

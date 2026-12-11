@@ -1,7 +1,5 @@
-// Document writing-style settings panel.
-// Extracted verbatim from static/js/settings.js. Behaviour is unchanged: the
-// functions moved, their bodies did not. settings.js imports them and calls
-// them from the same places, so load order and init sequence are untouched.
+// Document writing-style settings panel. Members configure only their own
+// prose style; legacy admin/local settings and extraction stay admin-gated.
 
 import { byId as el } from './dom.js';
 import { postSettings as _postSettings } from './api.js';
@@ -13,26 +11,48 @@ export async function initDocumentWritingStyle() {
   const fileEl = el('set-document-style-file');
   const msg = el('set-document-style-msg');
   if (!styleEl || !saveBtn) return;
+  let scope = '';
+  styleEl.disabled = true;
+  saveBtn.disabled = true;
+  if (extractBtn) extractBtn.hidden = true;
   try {
-    const res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
+    const res = await fetch('/api/auth/settings/document-style', { credentials: 'same-origin' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    styleEl.value = String(data.document_writing_style || '');
+    if (!['admin', 'personal'].includes(data.scope)) throw new Error('Unknown writing style scope');
+    scope = data.scope;
+    styleEl.value = String(data.style || '');
+    if (scope === 'personal') styleEl.maxLength = 8000;
+    styleEl.disabled = false;
+    saveBtn.disabled = false;
+    if (extractBtn) extractBtn.hidden = scope !== 'admin';
   } catch (_) {
     if (msg) msg.textContent = 'Failed to load';
   }
   saveBtn.addEventListener('click', async () => {
+    if (!scope) return;
     if (msg) msg.textContent = 'Saving...';
+    saveBtn.disabled = true;
     try {
-      const res = await _postSettings({ document_writing_style: styleEl.value });
+      const res = scope === 'admin'
+        ? await _postSettings({ document_writing_style: styleEl.value })
+        : await fetch('/api/auth/settings/document-style', {
+            method: 'PUT', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ style: styleEl.value }),
+          });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       if (msg) msg.textContent = '✓ Saved';
-    } catch (e) {
-      if (msg) msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save';
+    } catch (_) {
+      if (msg) msg.textContent = 'Failed to save';
+    } finally {
+      saveBtn.disabled = false;
     }
     setTimeout(() => { if (msg) msg.textContent = ''; }, 3000);
   });
-  extractBtn?.addEventListener('click', () => fileEl?.click());
+  extractBtn?.addEventListener('click', () => { if (scope === 'admin') fileEl?.click(); });
   fileEl?.addEventListener('change', async () => {
+    if (scope !== 'admin') return;
     const file = fileEl.files?.[0];
     if (!file) return;
     extractBtn.disabled = true;

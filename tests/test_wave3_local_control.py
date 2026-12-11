@@ -22,6 +22,9 @@ from src.tool_capabilities import ToolRunSecurityContext
 from src.tool_types import ToolBlock
 
 
+CONTROL_ACCOUNT_CREATED = 1_700_000_000.0
+
+
 def request(host='127.0.0.1', headers=None, user=None):
     req = Request({'type': 'http', 'method': 'POST', 'scheme': 'http', 'path': '/api/shell/exec',
                    'server': ('127.0.0.1', 7000), 'client': (host, 1234),
@@ -69,9 +72,14 @@ def control_app(tmp_path, monkeypatch):
     # transport token used by real producers, rather than a collection snapshot.
     from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN, INTERNAL_TOOL_USER
     monkeypatch.setenv('AUTH_ENABLED', 'true')
-    manager = SimpleNamespace(is_configured=True, users={'alice': {}}, is_admin=lambda u: u == 'alice')
+    manager = SimpleNamespace(
+        is_configured=True, users={'alice': {'created': CONTROL_ACCOUNT_CREATED}},
+        is_admin=lambda u: u == 'alice',
+        get_user_created_stamp=lambda u: CONTROL_ACCOUNT_CREATED if u == 'alice' else None,
+    )
     import core.auth
     monkeypatch.setattr(core.auth, 'AuthManager', lambda: manager)
+    monkeypatch.setattr(core.auth, '_DEFAULT_AUTH_MANAGER', manager)
     monkeypatch.setattr(tool_execution, '_owner_is_admin', lambda u: u == 'alice')
     monkeypatch.setattr(cookbook_routes, 'TMUX_LOG_DIR', tmp_path / 'tmux')
     state = tmp_path / 'cookbook.json'
@@ -86,6 +94,10 @@ def control_app(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0, wait=wait, stderr=SimpleNamespace(read=read))
     monkeypatch.setattr(asyncio, 'create_subprocess_shell', spawn)
     async def remote_probe(*args, **kwargs):
+        if len(args) >= 2 and args[0] == 'tmux' and args[1] == 'new-session':
+            spawned.append(' '.join(str(a) for a in args))
+        elif args and args[0] == 'ssh' and any('new-session -d -s' in str(a) for a in args):
+            spawned.append(' '.join(str(a) for a in args))
         async def communicate(): return b'tmux', b''
         return SimpleNamespace(returncode=0, communicate=communicate)
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', remote_probe)
@@ -117,7 +129,8 @@ def control_app(tmp_path, monkeypatch):
 ])
 async def test_real_local_tool_dispatch_reaches_real_model_route(control_app, tool, args):
     app, spawned, work = control_app
-    authority = RequestAuthority('request', 'alice', 'thread', str(work), (OperationGrant(tool),))
+    authority = RequestAuthority('request', 'alice', 'thread', str(work), (OperationGrant(tool),),
+                                 owner_created=CONTROL_ACCOUNT_CREATED)
     _, result = await tool_execution.execute_tool_block(ToolBlock(tool, json.dumps(args)), owner='alice',
         session_id='thread', workspace=str(work), request_authority=authority, security_context=ToolRunSecurityContext())
     assert result['exit_code'] == 0, result
@@ -158,7 +171,8 @@ async def test_header_only_cannot_launch(control_app, host, headers):
 async def test_capability_exact_transport_binding(control_app, substitute):
     app, spawned, work = control_app
     content = json.dumps({'repo_id': 'org/model', 'local': True})
-    authority = RequestAuthority('request', 'alice', 'thread', str(work), (OperationGrant('download_model'),))
+    authority = RequestAuthority('request', 'alice', 'thread', str(work), (OperationGrant('download_model'),),
+                                 owner_created=CONTROL_ACCOUNT_CREATED)
     operation = ExactOperation.normalize('download_model', content)
     backend = bind_backend_for_operation(authority, operation)
     body = {'repo_id': 'org/model'}
@@ -181,7 +195,8 @@ async def test_capability_exact_transport_binding(control_app, substitute):
 def test_producer_wrong_application_binding(control_app, field):
     _, _, work = control_app
     content = '{"repo_id":"org/model","local":true}'
-    authority = RequestAuthority('request', 'alice', 'thread', str(work), (OperationGrant('download_model'),))
+    authority = RequestAuthority('request', 'alice', 'thread', str(work), (OperationGrant('download_model'),),
+                                 owner_created=CONTROL_ACCOUNT_CREATED)
     backend = bind_backend_for_operation(authority, ExactOperation.normalize('download_model', content))
     changed = replace(authority, **{field: 'replacement'}, resource_roots=None, backend_resources=None, owned_scopes=None)
     with bind_request_authority(changed), bind_backend_operation(backend), pytest.raises(ResourceIdentityError):
@@ -227,7 +242,8 @@ async def test_scoped_wrapper_cannot_bypass_native_control(control_app, monkeypa
 @pytest.mark.parametrize('path', ['/api/codex/cookbook/serve', '/api/codex/cookbook/stop/job', '/api/codex/%63ookbook/serve'])
 async def test_generic_app_api_cannot_substitute_scoped_wrapper(control_app, path):
     _, spawned, work = control_app
-    authority = RequestAuthority('request', 'alice', 'thread', str(work), (OperationGrant('app_api'),))
+    authority = RequestAuthority('request', 'alice', 'thread', str(work), (OperationGrant('app_api'),),
+                                 owner_created=CONTROL_ACCOUNT_CREATED)
     content = json.dumps({'action': 'call', 'method': 'POST', 'path': path, 'body': {'repo_id': 'samplepkg', 'cmd': 'python -m pip install samplepkg'}})
     _, result = await tool_execution.execute_tool_block(ToolBlock('app_api', content), owner='alice',
         session_id='thread', workspace=str(work), request_authority=authority, security_context=ToolRunSecurityContext())

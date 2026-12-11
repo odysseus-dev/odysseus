@@ -516,9 +516,10 @@ async def test_callback_redirect_uri_env_override_still_wins(monkeypatch):
 @pytest.mark.parametrize("scheme", ("http", "https"))
 async def test_authorize_redirect_uri_follows_the_request_scheme(scheme, monkeypatch):
     """The authorize step builds the same redirect_uri the callback will send.
-    `owner=""` is the unconfigured / single-user case, so no DB is touched."""
+    `owner=""` represents explicitly disabled authentication here."""
     import urllib.parse
 
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     monkeypatch.delenv("GOOGLE_OAUTH_REDIRECT_URI", raising=False)
     monkeypatch.setenv("GOOGLE_OAUTH_CLIENT_ID", "client-id.apps.googleusercontent.com")
 

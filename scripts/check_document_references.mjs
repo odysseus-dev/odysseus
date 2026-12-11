@@ -225,8 +225,9 @@ export function validateDocumentImports(root) {
   const cache=new Map(), errors=[];
   const moduleInfo=file=>{
     const resolved=path.resolve(file); if(cache.has(resolved))return cache.get(resolved);
-    if(!fs.existsSync(resolved)||!fs.statSync(resolved).isFile())return null;
-    const info=analyzeDocumentReferences(fs.readFileSync(resolved,'utf8'),path.relative(root,resolved));cache.set(resolved,info);return info;
+    let source;
+    try{source=fs.readFileSync(resolved,'utf8');}catch{return null;}
+    const info=analyzeDocumentReferences(source,path.relative(root,resolved));cache.set(resolved,info);return info;
   };
   const exported=(file,seen=new Set())=>{
     const resolved=path.resolve(file); if(seen.has(resolved))return new Set(); seen.add(resolved);

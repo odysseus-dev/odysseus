@@ -11,15 +11,53 @@ FIXTURE_MODES = frozenset({'recent_no_family_gate', 'recent_fixture_only'})
 MODEL_CHOICE_MODE = 'recent_model_choice'
 MODEL_CHOICE_MODEL = 'odysseus-qwen3.5-tools-pre-heretic'
 
+_HTTP_URL_RE = re.compile(r'https?://[^\s<>]+', re.I)
+_HOST_SPAN_RE = re.compile(r'[\w@.-]+')
+_FILE_EXTS = frozenset({
+    'txt', 'md', 'json', 'csv', 'tsv', 'yaml', 'yml', 'xml', 'log', 'pdf',
+    'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'png', 'jpg', 'jpeg', 'gif',
+    'webp', 'svg', 'py', 'js', 'ts', 'css', 'htm', 'html',
+})
+
+
+class _LinearWebReferenceMatcher:
+    """Linear-time matcher for HTTP(S) URLs and scheme-less public hostnames."""
+
+    def search(self, text: str):
+        value = str(text or '')
+        m = _HTTP_URL_RE.search(value)
+        if m:
+            return m
+        for cand in _HOST_SPAN_RE.finditer(value):
+            if cand.start() > 0 and value[cand.start() - 1] == '/':
+                continue
+            token = cand.group(0)
+            if '.' not in token or '@' in token or '_' in token:
+                continue
+            if not (token[0].isascii() and token[0].isalnum()):
+                continue
+            if not (token[-1].isascii() and token[-1].isalpha()):
+                continue
+            labels = token.split('.')
+            if len(labels) < 2:
+                continue
+            tld = labels[-1].lower()
+            if not (2 <= len(tld) <= 63 and tld.isascii() and tld.isalpha()) or tld in _FILE_EXTS:
+                continue
+            if all(
+                1 <= len(lbl) <= 63
+                and lbl[0].isascii() and lbl[0].isalnum()
+                and lbl[-1].isascii() and lbl[-1].isalnum()
+                and all(ch.isascii() and (ch.isalnum() or ch == '-') for ch in lbl)
+                for lbl in labels[:-1]
+            ):
+                return cand
+        return None
+
+
 # Scheme-less public hostnames are web references too. Boundaries avoid
 # treating email addresses or local/path/to/file.ext as standalone websites.
-WEB_REFERENCE = re.compile(
-    r'https?://[^\s<>]+'
-    r'|(?<![\w@./-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+'
-    r'(?!(?:txt|md|json|csv|tsv|ya?ml|xml|log|pdf|docx?|xlsx?|pptx?|'
-    r'png|jpe?g|gif|webp|svg|py|js|ts|css|html?)(?![a-z]))'
-    r'[a-z]{2,63}(?![\w@.-])', re.I,
-)
+WEB_REFERENCE = _LinearWebReferenceMatcher()
 
 # Per-execution test boundary, never a global permission change.
 note_fixture_scope = ContextVar('note_fixture_scope', default=None)

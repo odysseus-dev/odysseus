@@ -25,6 +25,7 @@ private, shared or link-local space.
 """
 
 import ipaddress
+import os
 import socket
 from typing import Callable, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -87,7 +88,27 @@ def _classify(ip: ipaddress._BaseAddress, *, block_private: bool) -> Optional[st
     # IPv4-mapped IPv6 (e.g. ::ffff:169.254.169.254) — judge the embedded v4.
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    else:
+    elif isinstance(ip, ipaddress.IPv6Address):
+        # 6to4 (2002::/16) embeds an IPv4 destination; always evaluate under
+        # strict policy so transition addresses cannot tunnel into private,
+        # shared, loopback, or metadata IPv4 space.
+        if ip.sixtofour is not None:
+            reason = _classify(ip.sixtofour, block_private=True)
+            if reason:
+                return f"6to4 translated destination blocked: {reason}"
+            if block_private:
+                return f"IPv6 transition address blocked: {ip}"
+            return None
+        # Teredo (2001::/32) embeds (server_v4, client_v4); reject if either
+        # embedded IPv4 is non-public.
+        if ip.teredo is not None:
+            for embedded in ip.teredo:
+                reason = _classify(embedded, block_private=True)
+                if reason:
+                    return f"Teredo translated destination blocked: {reason}"
+            if block_private:
+                return f"IPv6 transition address blocked: {ip}"
+            return None
         # RFC 6052 Well-Known Prefix — judge the IPv4 destination the NAT64
         # translator will contact, always under the strict policy.
         translated = _nat64_well_known_embedded_ipv4(ip)
@@ -273,3 +294,401 @@ def connect_outbound_tcp(
     if last_error is not None:
         raise last_error
     raise socket.gaierror(socket.EAI_NONAME, f"{host} did not resolve to an address")
+
+
+try:
+    import httpx as _httpx_mod
+    import httpcore as _httpcore_mod
+    from httpcore._backends.sync import SyncBackend as _SyncBackend, SyncStream as _SyncStream
+    from httpcore._exceptions import (
+        ConnectError as _ConnectError,
+        ConnectTimeout as _ConnectTimeout,
+        map_exceptions as _map_exceptions,
+    )
+
+    _HTTPCORE_TO_HTTPX_EXC = {
+        _httpcore_mod.ConnectError: _httpx_mod.ConnectError,
+        _httpcore_mod.ConnectTimeout: _httpx_mod.ConnectTimeout,
+        _httpcore_mod.LocalProtocolError: _httpx_mod.LocalProtocolError,
+        _httpcore_mod.NetworkError: _httpx_mod.NetworkError,
+        _httpcore_mod.PoolTimeout: _httpx_mod.PoolTimeout,
+        _httpcore_mod.ProtocolError: _httpx_mod.ProtocolError,
+        _httpcore_mod.ProxyError: _httpx_mod.ProxyError,
+        _httpcore_mod.ReadError: _httpx_mod.ReadError,
+        _httpcore_mod.ReadTimeout: _httpx_mod.ReadTimeout,
+        _httpcore_mod.RemoteProtocolError: _httpx_mod.RemoteProtocolError,
+        _httpcore_mod.TimeoutException: _httpx_mod.TimeoutException,
+        _httpcore_mod.UnsupportedProtocol: _httpx_mod.UnsupportedProtocol,
+        _httpcore_mod.WriteError: _httpx_mod.WriteError,
+        _httpcore_mod.WriteTimeout: _httpx_mod.WriteTimeout,
+    }
+    _BaseTransport = _httpx_mod.BaseTransport
+    _AsyncBaseTransport = _httpx_mod.AsyncBaseTransport
+    _SyncByteStream = _httpx_mod.SyncByteStream
+    _AsyncByteStream = _httpx_mod.AsyncByteStream
+    _AsyncNetworkBackend = _httpcore_mod.AsyncNetworkBackend
+except Exception:  # pragma: no cover - optional runtime imports
+    _httpx_mod = None
+    _httpcore_mod = None
+    _SyncBackend = object
+    _SyncStream = None
+    _ConnectError = OSError
+    _ConnectTimeout = TimeoutError
+    _map_exceptions = None
+    _HTTPCORE_TO_HTTPX_EXC = {}
+    _BaseTransport = object
+    _AsyncBaseTransport = object
+    _SyncByteStream = object
+    _AsyncByteStream = object
+    _AsyncNetworkBackend = object
+
+
+class SafeOutboundBackend(_SyncBackend):
+    """httpcore sync network backend enforcing outbound IP policy at connect time.
+
+    Resolves each host once, validates every resolved IP with ``_classify``
+    under ``block_private``, and connects directly to the already-vetted
+    ``sockaddr``. This closes DNS-rebinding TOCTOU while keeping TLS SNI and
+    certificate verification intact via ``SyncStream.start_tls``.
+    """
+
+    def __init__(self, *, block_private: bool = False) -> None:
+        self.block_private = bool(block_private)
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: Optional[float] = None,
+        local_address: Optional[str] = None,
+        socket_options=None,
+    ):
+        source_address = None if local_address is None else (local_address, 0)
+        exc_map = {socket.timeout: _ConnectTimeout, OSError: _ConnectError}
+        with _map_exceptions(exc_map):
+            infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        if not infos:
+            raise _ConnectError(f"Host {host} did not resolve")
+        for _family, _socktype, _proto, _canon, sockaddr in infos:
+            ip_str = str(sockaddr[0]).split("%")[0]
+            try:
+                ip = ipaddress.ip_address(ip_str)
+            except ValueError as exc:
+                raise _ConnectError(f"Invalid resolved IP: {ip_str}") from exc
+            reason = _classify(ip, block_private=self.block_private)
+            if reason:
+                raise OutboundAddressBlocked(reason)
+        with _map_exceptions(exc_map):
+            last_err: Optional[OSError] = None
+            for family, socktype, proto, _canon, sockaddr in infos:
+                sock = socket.socket(family, socktype, proto)
+                try:
+                    if timeout is not None:
+                        sock.settimeout(timeout)
+                    if source_address:
+                        sock.bind(source_address)
+                    sock.connect(sockaddr)
+                    if socket_options:
+                        for opt in socket_options:
+                            sock.setsockopt(*opt)
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    return _SyncStream(sock)
+                except OSError as exc:
+                    last_err = exc
+                    sock.close()
+            if last_err is not None:
+                raise last_err
+            raise _ConnectError(f"Could not connect to {host}:{port}")
+
+
+def embedding_block_private() -> bool:
+    """Use the same address policy for embedding probes and runtime clients."""
+    return os.getenv("EMBEDDING_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+
+
+def validate_outbound_url(url: str, *, block_private: bool = False) -> str:
+    """Validate URL scheme/host and reject disallowed literal IP destinations."""
+    if not isinstance(url, str):
+        raise ValueError("URL must be a string")
+    cleaned = url.strip()
+    if not cleaned:
+        raise ValueError("URL is required")
+    if "\x00" in cleaned or "\n" in cleaned or "\r" in cleaned:
+        raise ValueError("URL contains control characters")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ALLOWED_SCHEMES:
+        raise ValueError(f"scheme must be http or https, got '{parsed.scheme or '(none)'}'")
+    host = parsed.hostname
+    if not host:
+        raise ValueError("URL has no host")
+    literal = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    try:
+        ip = ipaddress.ip_address(literal.split("%")[0])
+    except ValueError:
+        ip = None
+    if ip is not None:
+        reason = _classify(ip, block_private=block_private)
+        if reason:
+            raise OutboundAddressBlocked(reason)
+    return cleaned
+
+
+class _SafeSyncResponseStream(_SyncByteStream):
+    """Sync httpx byte stream that cleanly closes the underlying httpcore response."""
+
+    def __init__(self, core_response) -> None:
+        self._core_response = core_response
+
+    def __iter__(self):
+        try:
+            for chunk in self._core_response.stream:
+                yield chunk
+        except Exception as exc:
+            mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
+            if mapped is not None:
+                raise mapped(str(exc)) from exc
+            raise
+
+    def close(self) -> None:
+        self._core_response.close()
+
+
+def _pinned_ssl_context(mod, verify):
+    """Build the TLS context for the pinned transports.
+
+    Uses the same CA selection as a default httpx client: certifi, or the
+    operator's SSL_CERT_FILE / SSL_CERT_DIR when set. In create_ssl_context,
+    trust_env only selects those CA variables. Proxies are unaffected: the
+    pinned pool never uses one, and safe_httpx_request's client keeps
+    trust_env=False.
+    """
+    return mod.create_ssl_context(verify=verify, trust_env=True)
+
+
+class SafeSyncTransport(_BaseTransport):
+    """Sync httpx transport backed by a single DNS-pinned ConnectionPool."""
+
+    def __init__(self, *, block_private: bool = False, verify=True, httpx_module=None) -> None:
+        mod = httpx_module or _httpx_mod
+        if mod is None:
+            import httpx as mod
+        self._httpx = mod
+        ssl_context = _pinned_ssl_context(mod, verify)
+        self._pool = _httpcore_mod.ConnectionPool(
+            ssl_context=ssl_context,
+            network_backend=SafeOutboundBackend(block_private=block_private),
+        )
+
+    def handle_request(self, request):
+        core_req = _httpcore_mod.Request(
+            method=request.method,
+            url=_httpcore_mod.URL(
+                scheme=request.url.raw_scheme,
+                host=request.url.raw_host,
+                port=request.url.port,
+                target=request.url.raw_path,
+            ),
+            headers=request.headers.raw,
+            content=request.stream,
+            extensions=request.extensions,
+        )
+        try:
+            core_resp = self._pool.handle_request(core_req)
+        except Exception as exc:
+            mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
+            if mapped is not None:
+                raise mapped(str(exc)) from exc
+            raise
+        return self._httpx.Response(
+            status_code=core_resp.status,
+            headers=core_resp.headers,
+            stream=_SafeSyncResponseStream(core_resp),
+            extensions=core_resp.extensions,
+        )
+
+    def close(self) -> None:
+        self._pool.close()
+
+
+class SafeAsyncOutboundBackend(_AsyncNetworkBackend):
+    """httpcore async network backend enforcing outbound IP policy at connect time."""
+
+    def __init__(self, *, block_private: bool = False) -> None:
+        self.block_private = bool(block_private)
+        self._real = _httpcore_mod.AnyIOBackend()
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: Optional[float] = None,
+        local_address: Optional[str] = None,
+        socket_options=None,
+    ):
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        try:
+            infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise _ConnectError(str(exc)) from exc
+        if not infos:
+            raise _ConnectError(f"Host {host} did not resolve")
+        vetted_ips: list[str] = []
+        seen: set[str] = set()
+        for _family, _socktype, _proto, _canon, sockaddr in infos:
+            ip_str = str(sockaddr[0]).split("%")[0]
+            try:
+                ip = ipaddress.ip_address(ip_str)
+            except ValueError as exc:
+                raise _ConnectError(f"Invalid resolved IP: {ip_str}") from exc
+            reason = _classify(ip, block_private=self.block_private)
+            if reason:
+                raise OutboundAddressBlocked(reason)
+            if ip_str not in seen:
+                seen.add(ip_str)
+                vetted_ips.append(ip_str)
+        last_err: Optional[Exception] = None
+        for ip_str in vetted_ips:
+            try:
+                return await self._real.connect_tcp(
+                    ip_str,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except Exception as exc:
+                last_err = exc
+        if last_err is not None:
+            raise last_err
+        raise _ConnectError(f"Could not connect to {host}:{port}")
+
+    async def connect_unix_socket(self, path: str, timeout: Optional[float] = None, socket_options=None):
+        raise OutboundAddressBlocked("Unix domain sockets are not allowed for outbound HTTP requests")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._real.sleep(seconds)
+
+
+class _SafeAsyncResponseStream(_AsyncByteStream):
+    """Async httpx byte stream that cleanly closes the underlying httpcore response."""
+
+    def __init__(self, core_response) -> None:
+        self._core_response = core_response
+
+    async def __aiter__(self):
+        try:
+            async for chunk in self._core_response.stream:
+                yield chunk
+        except Exception as exc:
+            mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
+            if mapped is not None:
+                raise mapped(str(exc)) from exc
+            raise
+
+    async def aclose(self) -> None:
+        await self._core_response.aclose()
+
+
+class SafeAsyncTransport(_AsyncBaseTransport):
+    """Async httpx transport backed by a single DNS-pinned AsyncConnectionPool."""
+
+    def __init__(self, *, block_private: bool = False, verify=True, httpx_module=None, limits=None) -> None:
+        mod = httpx_module or _httpx_mod
+        if mod is None:
+            import httpx as mod
+        self._httpx = mod
+        ssl_context = _pinned_ssl_context(mod, verify)
+        pool_options = {}
+        if limits is not None:
+            pool_options = {
+                "max_connections": limits.max_connections,
+                "max_keepalive_connections": limits.max_keepalive_connections,
+                "keepalive_expiry": limits.keepalive_expiry,
+            }
+        self._pool = _httpcore_mod.AsyncConnectionPool(
+            ssl_context=ssl_context,
+            network_backend=SafeAsyncOutboundBackend(block_private=block_private),
+            **pool_options,
+        )
+
+    async def handle_async_request(self, request):
+        core_req = _httpcore_mod.Request(
+            method=request.method,
+            url=_httpcore_mod.URL(
+                scheme=request.url.raw_scheme,
+                host=request.url.raw_host,
+                port=request.url.port,
+                target=request.url.raw_path,
+            ),
+            headers=request.headers.raw,
+            content=request.stream,
+            extensions=request.extensions,
+        )
+        try:
+            core_resp = await self._pool.handle_async_request(core_req)
+        except Exception as exc:
+            mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
+            if mapped is not None:
+                raise mapped(str(exc)) from exc
+            raise
+        return self._httpx.Response(
+            status_code=core_resp.status,
+            headers=core_resp.headers,
+            stream=_SafeAsyncResponseStream(core_resp),
+            extensions=core_resp.extensions,
+        )
+
+    async def aclose(self) -> None:
+        await self._pool.aclose()
+
+
+def image_http_client(*, timeout, model_endpoint=False):
+    """Connect directly to image destinations under their outbound policy."""
+    import httpx
+    from src.tls_overrides import llm_verify
+
+    block_private = os.getenv("IMAGE_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+    if model_endpoint:
+        block_private |= os.getenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+    return httpx.AsyncClient(
+        timeout=timeout,
+        transport=SafeAsyncTransport(
+            block_private=block_private, verify=llm_verify() if model_endpoint else True,
+        ),
+        trust_env=False,
+        follow_redirects=False,
+    )
+
+
+def safe_httpx_request(
+    method: str,
+    url: str,
+    *,
+    block_private: bool = False,
+    verify=True,
+    follow_redirects: bool = False,
+    httpx_module=None,
+    **kwargs,
+):
+    """Execute a synchronous HTTP(S) request with connection-time SSRF pinning.
+
+    Always rejects non-HTTP(S) schemes, cloud metadata / link-local / multicast
+    / unspecified / non-loopback reserved addresses, and disables automatic
+    redirects by default so a 3xx cannot pivot into internal metadata space.
+    Localhost and LAN targets remain allowed when ``block_private=False``.
+    """
+    cleaned = validate_outbound_url(url, block_private=block_private)
+    method_lower = str(method or "get").strip().lower()
+    mod = httpx_module or _httpx_mod
+    if mod is None:
+        import httpx as mod
+
+    transport = SafeSyncTransport(block_private=block_private, verify=verify, httpx_module=mod)
+    with mod.Client(
+        transport=transport,
+        follow_redirects=follow_redirects,
+        trust_env=False,
+    ) as client:
+        return client.request(method_lower.upper(), cleaned, **kwargs)

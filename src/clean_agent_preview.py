@@ -47,6 +47,7 @@ from src.turn_contract import (
     _REQUEST_PREFIX,
     calendar_retiming_request,
     FAMILY_TOOLS, broad_web_briefing_request, required_read_operation_for_request,
+    is_safe_app_api_read,
     note_read_intent,
     targets_bound_editor_request, inline_text_transformation, editor_request_instructions,
     _bound_editor_requests_web_verification, scheduled_automation_request, creation_container_tool,
@@ -401,6 +402,10 @@ def preview_tool_result_text(result, tool, args):
             and not result.get('error') and not result.get('output')
             and isinstance(result.get('results'), str)):
         output = result['results']
+    elif canonical(tool) == 'manage_tasks' and 'task_rows' in result and output is result:
+        # Keep the existing bounded model observation; the terminal renderer
+        # consumes the structured rows directly, without JSON truncation.
+        output = {key: value for key, value in result.items() if key != 'task_rows'}
     elif (
         canonical(tool) == 'manage_memory'
         and str(args.get('action') or '').replace('-', '_').casefold() in {'list', 'index'}
@@ -1229,13 +1234,40 @@ def tasks_terminal_response(raw, *, user_text='', max_items=20):
         payload = decoded.get('response') or decoded.get('results') or decoded.get('output') or raw
     text = str(payload or '').strip()
     rows = []
-    for line in text.splitlines():
-        match = re.match(r'^\s*\d+\.\s(.*?)\s\(([^()]+)\)\s+—\s+(.+)$', line)
-        if match:
-            details = match[3].strip()
+    if isinstance(decoded, dict) and 'task_rows' in decoded:
+        # The owner-scoped producer supplies identities independently of
+        # display prose. Never recover an identity from ambiguous text when
+        # structured evidence is present.
+        structured = decoded['task_rows']
+        if isinstance(structured, list):
+            for row in structured:
+                if (
+                    isinstance(row, dict)
+                    and all(isinstance(row.get(key), str) for key in ('name', 'id', 'status', 'details'))
+                    and re.fullmatch(r'[A-Za-z0-9_-]+', row['id'])
+                    and row['status'].strip()
+                ):
+                    rows.append(row)
+    else:
+        # Historical tool results have no structured rows. Only link rows
+        # with one unambiguous identity delimiter. The token excludes
+        # parentheses and whitespace, so scanning remains linear.
+        for line in text.splitlines():
+            head_m = re.match(r'^\s*\d+\.\s', line)
+            if not head_m:
+                continue
+            rest_line = line[head_m.end():]
+            matches = re.finditer(r' \(([A-Za-z0-9_-]+)\) —(?= )', rest_line)
+            match = next(matches, None)
+            if match is None or next(matches, None) is not None:
+                continue
+            details = rest_line[match.end():].split('; prompt:', 1)[0].strip()
+            status = details.split(',', 1)[0].strip()
+            if status not in {'active', 'paused', 'completed', 'unknown'} or ' — ' in details:
+                continue
             rows.append({
-                'name': match[1].strip(), 'id': match[2].strip(),
-                'status': details.split(',', 1)[0].strip(), 'details': details,
+                'name': rest_line[:match.start()].strip(), 'id': match[1],
+                'status': status, 'details': details,
             })
     if not rows:
         return text
@@ -3378,12 +3410,13 @@ def search_embedded_article_urls(output):
     """Identify substantial article bodies actually delivered in search output."""
     text = str(output or '')
     urls = []
-    for match in re.finditer(
-        r'\[CONTENT(?: \d+)?\] From: (https?://\S+)\nTitle: [^\n]*\n-+\n'
-        r'([\s\S]*?)(?=\n\[CONTENT|\n(?:Key Points:|TL;DR:|Important Quotes:|Data / Statistics:|={5,})|\Z)',
-        text,
-    ):
-        url, body = match.groups()
+    _content_hdr_re = re.compile(r'\[CONTENT(?: \d+)?\] From: (https?://\S+)\nTitle: [^\n]*\n-+\n')
+    _content_stop_re = re.compile(r'\n(?:\[CONTENT|Key Points:|TL;DR:|Important Quotes:|Data / Statistics:|={5,})')
+    for match in _content_hdr_re.finditer(text):
+        url = match.group(1)
+        body_start = match.end()
+        stop = _content_stop_re.search(text, body_start)
+        body = text[body_start:stop.start()] if stop else text[body_start:]
         if (len(body.split()) >= 80
                 and not browser_observation_access_blocked(body)
                 and not browser_observation_page_missing(body)
@@ -3465,7 +3498,7 @@ def sealed_read_arguments(turn_contract, name, args, *, calls=0, user_text='', h
     operation = getattr(turn_contract, 'required_read_operation', None)
     if operation is None or calls or canonical(name) != canonical(operation.tool):
         return args
-    sealed = dict(operation.args)
+    sealed = operation.execution_args()
     if canonical(name) == 'manage_calendar' and sealed.get('action') == 'list_events':
         # Relative date resolution belongs to the model/system-time context.
         # Preserve only declared read filters; the sealed operation still
@@ -3621,7 +3654,7 @@ def email_identifier_error(name, args, *, user_text='', history=()):
         if not identifier:
             continue
         placeholder = bool(
-            re.fullmatch(r'<[^>]+>', identifier)
+            (len(identifier) >= 3 and identifier[0] == '<' and identifier[-1] == '>' and '>' not in identifier[1:-1])
             or identifier.casefold() in {
                 'uid', 'id', 'message-id', 'message_id', 'msg-id', 'msg_id',
                 'unknown', 'placeholder', '1',
@@ -3926,18 +3959,11 @@ def evaluate_preview_call(name, args, user_text='', *, allow_execute_code=False,
     if (
         contract_required
         and bare == 'app_api'
-        and str(args.get('action') or '').casefold() == 'call'
-        and str(args.get('method') or '').upper() == 'GET'
-        and str(args.get('path') or '') in {
-            '/api/hwfit/models?fit_only=true&limit=10&sort=fit',
-            '/api/hwfit/system',
-            '/api/gallery/library',
-        }
+        and is_safe_app_api_read(args)
     ):
         # app_api is conservatively classified as an admin tool because most
-        # of its surface can mutate product state. These two contract-sealed
-        # hardware inventory reads are GET-only and cannot inherit another
-        # path or method from model output.
+        # of its surface can mutate product state. The declared inventory
+        # reads are GET-only with exact path and query arguments.
         blocked_effects.remove(ToolEffect.ADMIN_CHANGE)
         allowed_effects.add(ToolEffect.ADMIN_CHANGE)
     if contract_required and bare in {'edit_image', 'generate_image'}:
@@ -4453,10 +4479,10 @@ _DOCUMENT_EXPANSION_REQUEST = re.compile(
     re.I,
 )
 _DOCUMENT_PLACEHOLDER_ADDITION = re.compile(
-    r'^\s*(?:(?:this|here)\s+(?:is|are)\s+)?'
-    r'(?:(?:a|an|the)\s+)?(?:new|another|additional|extra|more)?\s*'
+    r'(?:(?:this|here) (?:is|are) )?'
+    r'(?:(?:a|an|the) )?(?:(?:new|another|additional|extra|more) )?'
     r'(?:paragraph|section|content|text|details?)'
-    r'(?:\s+(?:goes?|belongs?)\s+here|\s+(?:was|is|has been)\s+added)?[.!]?\s*$',
+    r'(?: (?:goes?|belongs?) here| (?:was|is|has been) added)?[.!]?',
     re.I,
 )
 
@@ -4721,13 +4747,13 @@ def missing_workspace_artifacts(user_text, workspace):
     """Resolve declared native paths against the confined runtime workspace."""
     if not workspace:
         return tuple()
-    root = Path(workspace).resolve()
+    from src.path_confinement import confine
     missing = []
     for declared in declared_workspace_artifacts(user_text):
-        candidate = (root / declared.removeprefix('/workspace/')).resolve()
+        rel = declared.removeprefix('/workspace/')
         try:
-            candidate.relative_to(root)
-        except ValueError:
+            candidate = Path(confine(workspace, rel, allow_root=False))
+        except (ValueError, OSError):
             continue
         if not workspace_artifact_is_usable(candidate):
             missing.append(declared)
@@ -5066,7 +5092,12 @@ def email_search_result_empty(value):
         try:
             decoded = json.loads(value)
         except (TypeError, ValueError):
-            return bool(re.fullmatch(r'\s*No emails matched [^\n]+(?:\n\s*)?', value, re.I))
+            stripped = str(value or '').strip()
+            return bool(
+                stripped.lower().startswith('no emails matched ')
+                and '\n' not in stripped
+                and len(stripped) > len('no emails matched ')
+            )
         if decoded == value:
             return False
         value = decoded
@@ -5098,7 +5129,7 @@ def note_search_result_empty(value):
         decoded = None
     if isinstance(decoded, dict):
         text = str(decoded.get('response') or decoded.get('results') or decoded.get('output') or '')
-    return bool(re.fullmatch(r'\s*(?:no\s+notes?\s+found\.?|found\s+0\s+notes?\.?)\s*', text, re.I))
+    return bool(re.fullmatch(r'(?:no notes? found\.?|found 0 notes?\.?)', " ".join(text.split()), re.I))
 
 
 def note_referent_error(name, args, *, user_text='', history=()):
@@ -5344,8 +5375,17 @@ def is_google_sorry_url(url):
     """Recognize Google's rate-limit interstitial."""
     # Matching the host separately keeps this linear; one combined pattern
     # rescans the host from every dot.
+    def _is_google_host(h: str) -> bool:
+        hl = h.lower()
+        if '/' in hl:
+            return False
+        if hl.startswith('google.'):
+            return len(hl) > len('google.')
+        idx = hl.find('.google.')
+        return idx > 0 and idx + len('.google.') < len(hl)
+
     return any(
-        re.fullmatch(r'(?:[^/]+\.)?google\.[^/]+', host[1], re.I)
+        _is_google_host(host[1])
         for host in re.finditer(r'https?://([^/]+)/sorry/', url, re.I)
     )
 
@@ -5815,7 +5855,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         from src.settings import load_settings
         account = str(getattr(active_document, 'source_email_account_id', '') or
                       (active_email or {}).get('account_id') or (active_email or {}).get('account') or '')
-        style_context = email_style_context(load_settings(), account=account)
+        style_context = None if delegated_credential else email_style_context(load_settings(), account=account, owner=owner)
         if style_context:
             history.insert(max(1, len(history) - 1), style_context)
     if email_context:
@@ -8694,7 +8734,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         and not failed
                     ):
                         structured_terminal_response = tasks_terminal_response(
-                            output, user_text=latest_user,
+                            result if 'task_rows' in result else output, user_text=latest_user,
                             max_items=contract_item_limit(turn_contract, 20),
                         )
                         if task_list_requires_synthesis(latest_user):

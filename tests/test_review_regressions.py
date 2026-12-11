@@ -14,11 +14,14 @@ from src.preset_manager import PresetManager
 
 
 async def _execute_without_run_context(execute_tool_block, *args, **kwargs):
+    from core.auth import get_auth_manager
     from src.tool_execution import NO_TOOL_SECURITY_CONTEXT
     from tests.runtime_evidence_helpers import server_authorized_executor
 
+    owner_created = get_auth_manager().get_user_created_stamp(kwargs["owner"]) if kwargs.get("owner") else None
     kwargs.setdefault("security_context", NO_TOOL_SECURITY_CONTEXT)
-    return await server_authorized_executor(execute_tool_block)(*args, **kwargs)
+    executor = server_authorized_executor(execute_tool_block, owner_created=owner_created)
+    return await executor(*args, **kwargs)
 
 
 class _FakeColumn:
@@ -114,26 +117,25 @@ def _install_model_route_import_stubs(monkeypatch):
 
 def _install_core_auth_stub(monkeypatch):
     """Install the narrow auth surface needed by tool-policy tests."""
-    core_mod = types.ModuleType("core")
-    core_mod.__path__ = []
-    auth_mod = types.ModuleType("core.auth")
-    auth_mod.AuthManager = MagicMock()
-    core_mod.auth = auth_mod
-    monkeypatch.setitem(sys.modules, "core", core_mod)
-    monkeypatch.setitem(sys.modules, "core.auth", auth_mod)
+    from core import auth as auth_mod
+
+    def fixture_auth_manager():
+        return SimpleNamespace(
+            is_configured=auth_mod.AuthManager().is_configured,
+            get_user_created_stamp=lambda owner: 100.0 if owner else None,
+        )
+
+    monkeypatch.setattr(auth_mod, "AuthManager", MagicMock())
+    monkeypatch.setattr(auth_mod, "get_auth_manager", fixture_auth_manager)
     return auth_mod
 
 
 def _install_core_middleware_stub(monkeypatch):
     """Install the narrow middleware surface needed by loopback tool tests."""
-    core_mod = types.ModuleType("core")
-    core_mod.__path__ = []
-    middleware_mod = types.ModuleType("core.middleware")
-    middleware_mod.INTERNAL_TOOL_HEADER = "X-Internal-Tool"
-    middleware_mod.INTERNAL_TOOL_TOKEN = "test-token"
-    core_mod.middleware = middleware_mod
-    monkeypatch.setitem(sys.modules, "core", core_mod)
-    monkeypatch.setitem(sys.modules, "core.middleware", middleware_mod)
+    from core import middleware as middleware_mod
+
+    monkeypatch.setattr(middleware_mod, "INTERNAL_TOOL_HEADER", "X-Internal-Tool")
+    monkeypatch.setattr(middleware_mod, "INTERNAL_TOOL_TOKEN", "test-token")
     return middleware_mod
 
 

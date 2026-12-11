@@ -26,6 +26,13 @@ import httpx
 import pytest
 
 from tests.helpers.import_state import clear_fake_endpoint_resolver_modules, preserve_import_state
+from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
+
+
+@pytest.fixture(autouse=True)
+def _route_outbound_to_patched_httpx(monkeypatch):
+    # These tests fake the network by patching httpx methods; see the helper.
+    route_safe_requests_to_patched_httpx(monkeypatch)
 
 with preserve_import_state("core.database", "src.database", "core.session_manager", "routes.model_routes"):
     # Match test_model_routes.py: if another test stubbed src.endpoint_resolver
@@ -265,7 +272,8 @@ class TestPingEndpoint:
         result = _ping_endpoint("https://api.example.com/v1")
         assert result["reachable"] is False
         assert result["status_code"] is None
-        assert "Connection refused" in result["error"]
+        assert "ConnectError" in result["error"]
+        assert "Connection refused" not in result["error"]
 
     def test_ollama_native_version_fallback(self, monkeypatch):
         _patch_resolve(monkeypatch)
@@ -402,7 +410,8 @@ class TestProbeSingleModel:
         monkeypatch.setattr(model_routes.httpx, "post", fake_post)
         result = _probe_single_model("https://api.example.com/v1", "key", "m")
         assert result["status"] == "fail"
-        assert "refused" in result["error"]
+        assert "ConnectError" in result["error"]
+        assert "refused" not in result["error"]
 
     def test_routes_anthropic_messages_with_x_api_key(self, monkeypatch):
         _patch_resolve(monkeypatch)

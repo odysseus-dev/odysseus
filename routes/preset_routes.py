@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from src.request_models import PresetUpdateRequest
 from core.middleware import require_admin
-from src.auth_helpers import effective_user
+from src.auth_helpers import effective_user, is_delegated_credential, require_chat_api_token_scope
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +79,8 @@ def setup_preset_routes(preset_manager) -> APIRouter:
     @router.post("/api/presets/expand")
     async def expand_character_prompt(request: Request) -> Dict[str, Any]:
         """Use AI to expand a rough character description into a full system prompt."""
+        if is_delegated_credential(request):
+            require_chat_api_token_scope(request)
         from src.ai_interaction import _resolve_model
         from src.llm_core import llm_call_async
 
@@ -113,8 +115,8 @@ def setup_preset_routes(preset_manager) -> APIRouter:
             result = await llm_call_async(url, model, messages, temperature=0.8, max_tokens=500, headers=headers)
             return {"success": True, "prompt": result.strip()}
         except Exception as e:
-            logger.error(f"Expand prompt failed: {e}")
-            return {"success": False, "message": str(e)}
+            from core.log_safety import safe_error_message
+            return {"success": False, "message": safe_error_message("Expand prompt failed", e, logger=logger)}
 
     # ── Group presets ──
     @router.get("/api/presets/groups")

@@ -10,11 +10,15 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _load_builtin_mcp(monkeypatch):
+    from core.platform_compat import operator_proxy_env, sanitized_subprocess_env
+
     core = types.ModuleType("core")
     core.__path__ = []
     platform_compat = types.ModuleType("core.platform_compat")
     platform_compat.IS_WINDOWS = False
     platform_compat.which_tool = lambda name: None
+    platform_compat.sanitized_subprocess_env = sanitized_subprocess_env
+    platform_compat.operator_proxy_env = operator_proxy_env
     monkeypatch.setitem(sys.modules, "core", core)
     monkeypatch.setitem(sys.modules, "core.platform_compat", platform_compat)
 
@@ -142,6 +146,7 @@ def test_npx_cache_check_falls_back_when_async_subprocess_is_unsupported(monkeyp
 
     monkeypatch.setattr(builtin_mcp.asyncio, "create_subprocess_exec", unsupported_exec)
     monkeypatch.setattr(builtin_mcp.subprocess, "run", fake_run)
+    monkeypatch.setenv("IMAP_PASSWORD", "test-only-sentinel")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("npm_config_cache", raising=False)
 
@@ -160,6 +165,7 @@ def test_npx_cache_check_falls_back_when_async_subprocess_is_unsupported(monkeyp
     ]
     assert captured["kwargs"]["capture_output"] is True
     assert captured["kwargs"]["timeout"] == 2
+    assert "IMAP_PASSWORD" not in captured["kwargs"]["env"]
 
 
 def test_npx_cache_check_fallback_treats_timeout_as_cache_miss(monkeypatch, tmp_path):
@@ -173,6 +179,7 @@ def test_npx_cache_check_fallback_treats_timeout_as_cache_miss(monkeypatch, tmp_
 
     monkeypatch.setattr(builtin_mcp.asyncio, "create_subprocess_exec", unsupported_exec)
     monkeypatch.setattr(builtin_mcp.subprocess, "run", fake_run)
+    monkeypatch.setenv("IMAP_PASSWORD", "test-only-sentinel")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("npm_config_cache", raising=False)
 

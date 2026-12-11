@@ -57,56 +57,108 @@ async def run_auto_sort(owner: str, skip_llm: bool = False, delete_throwaway: bo
     Returns a human-readable summary of what was done.
     """
     from core.database import SessionLocal, Session as DbSession, ChatMessage as DbMsg
+    from src.incognito_cleanup import (
+        _CLEANUP_LOCK,
+        delete_session_rows_in_tx,
+        finalize_deleted_sessions,
+        is_session_live,
+    )
     from src.llm_core import llm_call_async
     from src.task_endpoint import resolve_task_endpoint, task_llm_call_async
 
+    clean_owner = (owner or "").strip() or None
+
+    # Phase 1: Delete only inactive empty sessions and explicitly-marked incognito sessions.
+    deleted_empty = 0
+    deleted_throwaway = 0
+    deleted_pairs = []
+    files_to_unlink = []
+
+    with _CLEANUP_LOCK:
+        db = SessionLocal()
+        try:
+            rows_q = db.query(DbSession).filter(DbSession.archived == False)
+            if clean_owner is not None:
+                rows_q = rows_q.filter(DbSession.owner == clean_owner)
+            else:
+                rows_q = rows_q.filter(DbSession.owner.is_(None))
+            rows = rows_q.limit(2000).all()
+
+            cleanup_now = _utcnow_naive()
+            eligible_incognito = []
+            eligible_empty = []
+            for row in rows:
+                if getattr(row, 'is_important', False):
+                    continue
+                if is_session_live(row.id):
+                    continue
+                if is_session_recently_active(row, now=cleanup_now):
+                    continue
+                if bool(getattr(row, "is_incognito", False)):
+                    eligible_incognito.append(row)
+                    continue
+
+                created_at = _as_naive_utc(row.created_at or row.updated_at) or cleanup_now
+                is_fresh = (cleanup_now - created_at) < _FRESH_EMPTY_SESSION_GRACE
+                has_messages = db.query(DbMsg.id).filter(
+                    DbMsg.session_id == row.id
+                ).first() is not None
+                if not has_messages and not is_fresh:
+                    eligible_empty.append(row)
+
+            if eligible_incognito:
+                inc_pairs, inc_files = delete_session_rows_in_tx(
+                    db,
+                    eligible_incognito,
+                    delete_images=True,
+                    require_incognito=True,
+                )
+                deleted_throwaway = len(inc_pairs)
+                deleted_pairs.extend(inc_pairs)
+                files_to_unlink.extend(inc_files)
+            if eligible_empty:
+                emp_pairs, emp_files = delete_session_rows_in_tx(
+                    db,
+                    eligible_empty,
+                    delete_images=False,
+                    require_incognito=False,
+                )
+                deleted_empty = len(emp_pairs)
+                deleted_pairs.extend(emp_pairs)
+                files_to_unlink.extend(emp_files)
+            if deleted_pairs:
+                db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    if deleted_pairs:
+        deleted_images = finalize_deleted_sessions(deleted_pairs, files_to_unlink)
+        logger.info(
+            "auto_sort_action_cleanup: owner_scoped=%s deleted_empty=%d deleted_incognito=%d deleted_images=%d",
+            clean_owner is not None,
+            deleted_empty,
+            deleted_throwaway,
+            deleted_images,
+        )
+
     db = SessionLocal()
     try:
-        # ── Phase 1: Delete only empty and explicitly Incognito sessions ──
-        deleted_empty = 0
-        deleted_throwaway = 0
-
-        rows = db.query(DbSession).filter(
+        # Phase 2: AI folder assignment
+        rem_q = db.query(DbSession).filter(
             DbSession.archived == False,
-            *([DbSession.owner == owner] if owner else []),
-        ).all()
-
-        cleanup_now = _utcnow_naive()
-        for row in rows:
-            if getattr(row, 'is_important', False):
-                continue
-            created_at = _as_naive_utc(row.created_at or row.updated_at) or _utcnow_naive()
-            is_fresh = (_utcnow_naive() - created_at) < _FRESH_EMPTY_SESSION_GRACE
-            if (row.name or "").strip() == "Incognito":
-                deleted_throwaway += 1
-                db.delete(row)
-                continue
-            if is_session_recently_active(row, now=cleanup_now):
-                continue
-
-            has_messages = db.query(DbMsg.id).filter(
-                DbMsg.session_id == row.id
-            ).first() is not None
-            if not has_messages:
-                if is_fresh:
-                    continue
-                deleted_empty += 1
-                db.delete(row)
-
-        if deleted_empty or deleted_throwaway:
-            db.commit()
-            logger.info(f"Auto-sort: deleted {deleted_empty} empty + {deleted_throwaway} throwaway sessions")
-
-        # ── Phase 2: AI folder assignment ──
-        remaining = db.query(DbSession).filter(
-            DbSession.archived == False,
-            *([DbSession.owner == owner] if owner else []),
-        ).all()
+            DbSession.is_incognito == False,
+        )
+        if clean_owner is not None:
+            rem_q = rem_q.filter(DbSession.owner == clean_owner)
+        else:
+            rem_q = rem_q.filter(DbSession.owner.is_(None))
+        remaining = rem_q.all()
 
         session_list = []
         for row in remaining:
-            if row.name == "Incognito":
-                continue
             session_list.append({
                 "id": row.id,
                 "name": row.name or "(unnamed)",
