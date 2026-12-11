@@ -77,7 +77,7 @@ async def _drain_agent(sess, messages, request_authority=None):
         max_rounds=_FOLLOWUP_MAX_ROUNDS,
         owner=getattr(sess, "owner", None),
         workspace=request_authority.workspace or None if request_authority is not None else None,
-        request_authority=(request_authority or RequestAuthority.empty(
+        request_authority=(request_authority or RequestAuthority.admitted_empty(
             owner=getattr(sess, "owner", None), session_id=sess.id)),
     ):
         if not chunk.startswith("data: "):

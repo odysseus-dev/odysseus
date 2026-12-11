@@ -235,6 +235,18 @@ class RequestAuthority:
         return cls(uuid4().hex, _owner(owner), str(session_id or ""), str(workspace or ""),
                    resource_roots=(), backend_resources=(), owned_scopes=(), launch_scopes=(), job_resources=(), browser_sessions=(), browser_pages=())
 
+    @classmethod
+    def admitted_empty(cls, *, owner=None, session_id=None, workspace=None):
+        """No grants, admitted now for the owner's current account.
+
+        ``empty()`` carries no account generation, which the generation fence
+        reads as a revoked account once auth is configured. Use this where
+        new work starts without a parent authority, so it is fenced against
+        a later deletion instead of refused outright.
+        """
+        return replace(cls.empty(owner=owner, session_id=session_id, workspace=workspace),
+                       owner_created=_owner_created(_owner(owner)))
+
     def bound_to(self, *, owner=None, session_id=None, workspace=None):
         return (self.owner == _owner(owner) and self.session_id == str(session_id or "")
                 and self.workspace == str(workspace or ""))
@@ -570,7 +582,7 @@ def require_user_approval_request(request):
 def request_authority_for_http(request, request_text, **context):
     """Known tool loopback is a continuation, never a fresh user grant source."""
     if is_internal_tool_request(request):
-        return RequestAuthority.empty(owner=context.get("owner"),
+        return RequestAuthority.admitted_empty(owner=context.get("owner"),
             session_id=context.get("session_id"), workspace=context.get("workspace")).restrict(context.get("policy"))
     authority = create_request_authority(request_text, **context)
     if hasattr(request.state, "owner_created"):
@@ -621,12 +633,12 @@ def with_request_authority(func):
             if parent is not None:
                 authority = parent
             elif approval is not None:
-                authority = approval.pending.request_authority or RequestAuthority.empty(
+                authority = approval.pending.request_authority or RequestAuthority.admitted_empty(
                     owner=parameters.get("owner"), session_id=parameters.get("session_id"),
                     workspace=parameters.get("workspace"))
             elif (parameters.get("_parent_run_id") or parameters.get("_is_teacher_run")
                   or parameters.get("workload") == "background"):
-                authority = RequestAuthority.empty(owner=parameters.get("owner"),
+                authority = RequestAuthority.admitted_empty(owner=parameters.get("owner"),
                     session_id=parameters.get("session_id"), workspace=parameters.get("workspace"))
             else:
                 authority = create_request_authority(_request_text(parameters.get("messages")),
@@ -675,7 +687,7 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
                 (*authority.backend_resources, backend))))
     parent = active_request_authority() if parent_authority is MISSING_AUTHORITY else parent_authority
     if parent_authority is None:
-        parent = RequestAuthority.empty(owner=owner)
+        parent = RequestAuthority.admitted_empty(owner=owner)
     if parent is not None:
         authority = parent.intersect(replace(authority, session_id=parent.session_id,
                                             workspace=parent.workspace,

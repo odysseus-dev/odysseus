@@ -469,3 +469,54 @@ async def test_rename_moves_settlement_obligations_to_the_same_account(env):
         assert renamed.generation == ledger.generation
         assert await renamed.run(manage) == (1, True, 0)
     assert calls == ["bob"]
+
+
+# --- work admitted without a parent authority -------------------------------
+def test_admitted_empty_authority_is_current_until_the_account_is_replaced(tmp_path, monkeypatch):
+    from src.agent_runtime.authority import RequestAuthority, restore_task_authority, seal_task_authority
+
+    manager = install_account_lifecycle(tmp_path, monkeypatch).manager
+    # A plain empty authority carries no generation, which the fence reads
+    # as revoked once auth is configured.
+    assert not RequestAuthority.empty(owner="alice").owner_is_current()
+    admitted = RequestAuthority.admitted_empty(owner="alice", session_id="s1")
+    assert admitted.owner_is_current()
+    assert admitted.grants == ()
+    # A task the model schedules through the tool loopback has no parent.
+    sealed = seal_task_authority("fixture", "llm", None, owner="alice", parent_authority=None)
+    assert restore_task_authority(sealed, "fixture", "llm", None, owner="alice").owner_is_current()
+
+    assert manager.delete_user("alice", "admin")
+    assert manager.finish_delete_user("alice")
+    assert manager.create_user("alice", "replacement-password-2")
+    assert not admitted.owner_is_current()
+    assert not restore_task_authority(sealed, "fixture", "llm", None, owner="alice").owner_is_current()
+    assert not RequestAuthority.admitted_empty(owner="nobody").owner_is_current()
+
+
+async def test_stream_admits_an_admitted_empty_authority_and_fences_a_replaced_account(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    from src import llm_core
+    from src.agent_runtime.authority import RequestAuthority, bind_request_authority
+
+    manager = install_account_lifecycle(tmp_path, monkeypatch).manager
+
+    async def inner(*_args, **_kwargs):
+        yield "data: ok"
+
+    monkeypatch.setattr(llm_core, "_stream_llm_inner", inner)
+
+    async def collect(authority):
+        with bind_request_authority(authority):
+            return [c async for c in llm_core.stream_llm("http://127.0.0.1:9/v1", "m", [])]
+
+    admitted = RequestAuthority.admitted_empty(owner="alice")
+    assert await collect(admitted) == ["data: ok"]
+    assert manager.delete_user("alice", "admin")
+    assert manager.finish_delete_user("alice")
+    assert manager.create_user("alice", "replacement-password-2")
+    with pytest.raises(HTTPException) as exc:
+        await collect(admitted)
+    assert exc.value.status_code == 403
+

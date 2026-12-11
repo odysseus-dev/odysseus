@@ -3754,7 +3754,7 @@ def setup_chat_routes(
                 from src.agent_runtime.authority import RequestAuthority
                 _request_authority = (
                     exact_tool_approval.pending.request_authority
-                    or RequestAuthority.empty(owner=_user, session_id=session, workspace=workspace)
+                    or RequestAuthority.admitted_empty(owner=_user, session_id=session, workspace=workspace)
                 ).restrict(tool_policy)
             elif note_edit_scope is not None:
                 # A chat started from a note may edit that note whatever the turn

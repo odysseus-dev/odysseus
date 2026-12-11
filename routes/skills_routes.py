@@ -608,7 +608,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         task = (body.get("task") or "").strip()
         from src.agent_runtime.authority import RequestAuthority, request_authority_for_http
         request_authority = (request_authority_for_http(request, task, owner=user)
-                             if task else RequestAuthority.empty(owner=user))
+                             if task else RequestAuthority.admitted_empty(owner=user))
 
         skills = skills_manager.load(owner=user)
         match = next((s for s in skills if s.get("name") == skill_id or s.get("id") == skill_id), None)
