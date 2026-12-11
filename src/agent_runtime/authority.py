@@ -239,6 +239,11 @@ class RequestAuthority:
         return (self.owner == _owner(owner) and self.session_id == str(session_id or "")
                 and self.workspace == str(workspace or ""))
 
+    def owner_is_current(self):
+        from core.account_operations import account_generation_is_current
+
+        return account_generation_is_current(self.owner, self.owner_created)
+
     def restricted(self, operation):
         return (self.block_all or operation.tool in self.denied
                 or (self.disable_mcp and (operation.tool.startswith("mcp__")
@@ -567,7 +572,10 @@ def request_authority_for_http(request, request_text, **context):
     if is_internal_tool_request(request):
         return RequestAuthority.empty(owner=context.get("owner"),
             session_id=context.get("session_id"), workspace=context.get("workspace")).restrict(context.get("policy"))
-    return create_request_authority(request_text, **context)
+    authority = create_request_authority(request_text, **context)
+    if hasattr(request.state, "owner_created"):
+        authority = replace(authority, owner_created=request.state.owner_created)
+    return authority
 
 
 @contextmanager

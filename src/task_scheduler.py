@@ -983,6 +983,22 @@ class TaskScheduler:
                     db.commit()
                 return
 
+            from core.account_operations import AccountBusy, admitted_account_operation
+            from src.agent_runtime.authority import restore_task_authority
+
+            authority = restore_task_authority(
+                task.request_authority_json, task.prompt, task.task_type, task.action, owner=task.owner)
+            if not authority.owner_is_current():
+                blocked = db.get(TaskRun, run_id)
+                if blocked is not None:
+                    blocked.status = "skipped"
+                    blocked.finished_at = _utcnow()
+                    blocked.error = "Scheduled task needs authorization for the current account."
+                task.status = "paused"
+                task.next_run = None
+                db.commit()
+                return
+
             if (
                 is_admin_only_task_action(task.task_type, task.action)
                 and not owner_has_admin_task_privileges(task.owner)
@@ -1012,6 +1028,9 @@ class TaskScheduler:
                     db.commit()
                 from src.interactive_gate import wait_for_interactive_quiet
                 await wait_for_interactive_quiet(f"scheduled task {task.name}")
+
+            if not authority.owner_is_current():
+                return
 
             # Flip the run from queued → running. Reset started_at to the
             # actual execution start so queue wait time is visible from
@@ -1065,26 +1084,30 @@ class TaskScheduler:
 
                 foreground_monitor = asyncio.create_task(_cancel_if_foreground_active())
             try:
-                if task_type == "action":
-                    result, success = await self._execute_action(task, run_id=run_id)
-                    run.status = "success" if success else "error"
-                    run.result = result
-                    if not success:
-                        run.error = result
-                elif task_type == "research":
-                    result = await self._execute_research_task(task, db)
-                    run.status = "success"
-                    run.result = result
-                else:
-                    # LLM task — use agent loop for tool access
-                    result = await self._execute_llm_task(task, db)
-                    run.status = "success"
-                    run.result = result
-                # Record which model actually ran (resolved inside the executor).
-                if getattr(self, "_last_run_model", None):
-                    run.model = self._last_run_model
-                if run.status == "success":
-                    await self._deliver_task_result(task, result, db, model=getattr(self, "_last_run_model", None))
+                with admitted_account_operation(task.owner):
+                    if not authority.owner_is_current():
+                        return
+                    if task_type == "action":
+                        result, success = await self._execute_action(task, run_id=run_id)
+                        run.status = "success" if success else "error"
+                        run.result = result
+                        if not success:
+                            run.error = result
+                    elif task_type == "research":
+                        result = await self._execute_research_task(task, db)
+                        run.status = "success"
+                        run.result = result
+                    else:
+                        result = await self._execute_llm_task(task, db)
+                        run.status = "success"
+                        run.result = result
+                    if not authority.owner_is_current():
+                        db.rollback()
+                        return
+                    if getattr(self, "_last_run_model", None):
+                        run.model = self._last_run_model
+                    if run.status == "success":
+                        await self._deliver_task_result(task, result, db, model=getattr(self, "_last_run_model", None))
             except TaskDeferred as defer:
                 count = self._task_defer_counts.get(task_id, 0) + 1
                 self._task_defer_counts[task_id] = count
@@ -1117,7 +1140,10 @@ class TaskScheduler:
                     bool(foreground_cancel.get('hit')),
                 )
                 return
-            except TaskNoop as noop:
+            except (TaskNoop, AccountBusy) as noop:
+                if not authority.owner_is_current():
+                    db.rollback()
+                    return
                 # Action reported "nothing to do". Mark the run as `skipped`
                 # with the reason in `result` so it surfaces in Activity as a
                 # slim "skipped — <reason>" row instead of vanishing silently.
@@ -1148,6 +1174,9 @@ class TaskScheduler:
                     except asyncio.CancelledError:
                         pass
 
+            if not authority.owner_is_current():
+                db.rollback()
+                return
             run.finished_at = _utcnow()
 
             # Update task
@@ -1385,7 +1414,7 @@ class TaskScheduler:
         from src.settings import get_setting
         authority = authority.restrict(disabled_tools=get_setting("disabled_tools", []) or ())
         operation = task_operation(task.task_type, task.action, task.prompt)
-        if operation is None or not authority.permits(operation):
+        if operation is None or not authority.owner_is_current() or not authority.permits(operation):
             return "Scheduled action has no matching server request authority.", False
 
         action_fn = BUILTIN_ACTIONS.get(task.action)
@@ -2151,6 +2180,8 @@ class TaskScheduler:
             getattr(task, "request_authority_json", None), task.prompt,
             getattr(task, "task_type", "llm"), getattr(task, "action", None),
             owner=task.owner, session_id=session_id)
+        if not request_authority.owner_is_current():
+            raise PermissionError("Scheduled task owner is no longer active.")
         if not request_authority.inherited:
             request_authority = _replace(request_authority, inherited=True)
         if block_all_tools:
@@ -2278,7 +2309,9 @@ class TaskScheduler:
             getattr(task, "request_authority_json", None), task.prompt, task.task_type,
             getattr(task, "action", None), owner=task.owner)
         authority = authority.restrict(disabled_tools=get_setting("disabled_tools", []) or ())
-        if not authority.permits(task_operation(task.task_type, getattr(task, "action", None), task.prompt)):
+        if not authority.owner_is_current() or not authority.permits(
+            task_operation(task.task_type, getattr(task, "action", None), task.prompt)
+        ):
             raise PermissionError("Scheduled research has no matching server request authority.")
         from core.database import Session as DbSession, ChatMessage
         from src.deep_research import DeepResearcher

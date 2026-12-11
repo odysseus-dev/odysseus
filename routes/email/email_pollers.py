@@ -710,7 +710,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
     # passes before purging or migrating owner data (core.account_operations),
     # and calendar settlement re-validates the generation at every step.
     import contextlib as _contextlib
-    from core.account_operations import AccountBusy, admitted_account_operation
+    from core.account_operations import AccountBusy, account_generation_is_current, admitted_account_operation
     from src.email_calendar_settlement import StaleSettlementOwner, admitted_owner_generation
     _admission = _contextlib.ExitStack()
     try:
@@ -724,6 +724,10 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
     _calendar_recovery_count = 0
     _cal_attempted = set()
 
+    def require_current_owner():
+        if account_owner and not account_generation_is_current(account_owner, _owner_generation):
+            raise StaleSettlementOwner("Mailbox owner account changed since admission")
+
     def calendar_progress():
         details = []
         if _events_created:
@@ -735,6 +739,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
     conn = None
     try:
         await _emit_progress(progress_cb, "Connecting to mail…")
+        require_current_owner()
         conn = _imap_connect(account_id, owner=account_owner)
         # Resume durable work without fetching the original email or another
         # inference call. Keep the existing enabled-account/IMAP authority gate.
@@ -893,6 +898,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                 if _folder != _current_folder:
                     conn.select(_q(_folder), readonly=True)
                     _current_folder = _folder
+                require_current_owner()
                 st, msg_data = conn.uid("FETCH", uid if isinstance(uid, bytes) else str(uid).encode(), "(RFC822)")
                 if st != "OK":
                     continue
@@ -1047,6 +1053,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
 
                 if need_sum:
                     try:
+                        require_current_owner()
                         summary = await _generate_scheduled_email_summary(
                             url=url,
                             model=model,
@@ -1058,6 +1065,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             max_tokens=16384,
                             timeout=240,
                         )
+                        require_current_owner()
                         if summary:
                             _c = _sql3.connect(SCHEDULED_DB)
                             _c.execute("""
@@ -1087,6 +1095,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
 
                 if need_reply:
                     await _emit_progress(progress_cb, f"Drafting reply {processed + 1}/{_max_process} · checked {examined}/{len(uid_list)}")
+                    require_current_owner()
                     # Background reply drafting should not make the whole app
                     # feel busy. Keep it lightweight: no extra IMAP context
                     # mining here; manual AI Reply can still do that (owner-scoped)
@@ -1110,6 +1119,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             temperature=0.7, max_tokens=1024, timeout=90,
                             reasoning_effort="",
                         )
+                        require_current_owner()
                         reply = _apply_email_style_mechanics(_extract_reply(reply or ""))
                         if reply:
                             _c = _sql3.connect(SCHEDULED_DB)
@@ -1134,6 +1144,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
 
                 # Calendar extraction and settlement are separate durable phases.
                 if need_cal and auto_cal:
+                    require_current_owner()
                     try:
                         if not settlement.exists():
                             is_sent = _folder.lower().startswith("sent") or "sent" in _folder.lower()
@@ -1358,12 +1369,14 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             "temperature": 0,
                             tok_key: 200,
                         }
+                        require_current_owner()
                         urg_raw = await task_llm_call_async(
                             messages=payload["messages"],
                             fallback_url=url, fallback_model=model, fallback_headers=headers,
                             owner=account_owner or None,
                             temperature=0, max_tokens=200, timeout=60,
                         )
+                        require_current_owner()
                         urg_raw = _strip_think(urg_raw or "")
                         urg_raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", urg_raw, flags=re.MULTILINE).strip()
                         jm = re.search(r'\{.*\}', urg_raw, re.DOTALL)
@@ -1487,6 +1500,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             "If it's a mass-mailed generic update with no personal CTA, mark spam=true even if from a legitimate service. "
                             "Reason should be 5-10 words."
                         )
+                        require_current_owner()
                         raw_out = await task_llm_call_async(
                             messages=[
                                 {"role": "system", "content": class_sys},
@@ -1507,6 +1521,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             owner=account_owner or None,
                             temperature=0.1, max_tokens=512, timeout=120,
                         )
+                        require_current_owner()
                         raw_out = _strip_think((raw_out or "").strip())
                         raw_out = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_out, flags=re.MULTILINE).strip()
                         jm = re.search(r'\{.*\}', raw_out, re.DOTALL)
@@ -1554,6 +1569,8 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
 
                 processed += 1
                 await asyncio.sleep(1)
+            except StaleSettlementOwner:
+                return "Email account owner unavailable"
             except Exception as e:
                 logger.warning(f"Auto-process {uid} failed: {e}")
                 continue
@@ -1630,6 +1647,9 @@ def _scheduled_poll_once() -> dict:
     invoke from a cron job (single-shot) or the long-running poller.
     """
     import sqlite3
+    from contextlib import ExitStack
+    from core.account_operations import AccountBusy, account_generation_is_current, admitted_account_operation
+    from src.email_calendar_settlement import StaleSettlementOwner, admitted_owner_generation
     sent = []
     failed = []
     try:
@@ -1647,7 +1667,14 @@ def _scheduled_poll_once() -> dict:
 
         for r in rows:
             sid = r[0]
+            admission = ExitStack()
+            claimed = False
             try:
+                row_account_id, odysseus_kind, recorded_owner = r[9:]
+                row_owner = recorded_owner or _owner_for_email_account(row_account_id)
+                admission.enter_context(admitted_account_operation(row_owner))
+                generation = admitted_owner_generation(row_owner)
+
                 # Atomically claim this row before doing any work. Two
                 # pollers can race here (the in-process asyncio task and an
                 # externally cron-driven `odysseus-mail poll-scheduled`, or
@@ -1660,20 +1687,21 @@ def _scheduled_poll_once() -> dict:
                 # a loser sees rowcount == 0 and skips it instead of sending
                 # a duplicate.
                 claim_conn = sqlite3.connect(SCHEDULED_DB)
-                claim_cur = claim_conn.execute(
-                    "UPDATE scheduled_emails SET status='sending' WHERE id=? AND status='pending'",
-                    (sid,),
-                )
+                claim_sql = "UPDATE scheduled_emails SET status='sending' WHERE id=? AND status='pending'"
+                claim_args = (sid,)
+                if "owner" in cols:
+                    claim_sql += " AND coalesce(owner, '')=?"
+                    claim_args += (recorded_owner or "",)
+                claim_cur = claim_conn.execute(claim_sql, claim_args)
                 claim_conn.commit()
                 claimed = claim_cur.rowcount == 1
                 claim_conn.close()
                 if not claimed:
                     continue
 
+                if not account_generation_is_current(row_owner, generation):
+                    raise StaleSettlementOwner("Scheduled mail owner changed since admission")
                 attachments = json.loads(r[8] or "[]")
-                row_account_id = r[9] if len(r) > 9 else None
-                odysseus_kind = r[10] if len(r) > 10 else "scheduled"
-                row_owner = (r[11] if len(r) > 11 else "") or _owner_for_email_account(row_account_id)
                 cfg = _get_email_config(row_account_id, owner=row_owner)
                 has_atts = bool(attachments)
                 if has_atts:
@@ -1707,31 +1735,43 @@ def _scheduled_poll_once() -> dict:
                 if r[3]:
                     recipients.extend([a.strip() for a in r[3].split(",") if a.strip()])
 
-                _send_smtp_message(cfg, cfg["from_address"], recipients, outer.as_string())
+                message = outer.as_string()
+                if not account_generation_is_current(row_owner, generation):
+                    raise StaleSettlementOwner("Scheduled mail owner changed before SMTP delivery")
+                _send_smtp_message(cfg, cfg["from_address"], recipients, message)
 
                 # Append to local Sent folder
                 try:
-                    with _imap(row_account_id, owner=row_owner) as imap:
-                        sent_folder = _detect_sent_folder(imap)
-                        imap.append(_q(sent_folder), "\\Seen", None, outer.as_bytes())
+                    if account_generation_is_current(row_owner, generation):
+                        with _imap(row_account_id, owner=row_owner) as imap:
+                            sent_folder = _detect_sent_folder(imap)
+                            imap.append(_q(sent_folder), "\\Seen", None, outer.as_bytes())
                 except Exception as e:
                     logger.warning(f"Failed to append scheduled {sid} to Sent: {e}")
 
                 _cleanup_compose_uploads(attachments)
 
                 conn2 = sqlite3.connect(SCHEDULED_DB)
-                conn2.execute("UPDATE scheduled_emails SET status='sent' WHERE id=?", (sid,))
+                conn2.execute("UPDATE scheduled_emails SET status='sent' WHERE id=? AND status='sending'", (sid,))
                 conn2.commit()
                 conn2.close()
                 logger.info(f"Sent scheduled email {sid}")
                 sent.append(sid)
+            except AccountBusy:
+                continue
             except Exception as e:
                 logger.error(f"Failed to send scheduled {sid}: {e}")
-                conn2 = sqlite3.connect(SCHEDULED_DB)
-                conn2.execute("UPDATE scheduled_emails SET status='failed', error=? WHERE id=?", (str(e), sid))
-                conn2.commit()
-                conn2.close()
+                if claimed:
+                    conn2 = sqlite3.connect(SCHEDULED_DB)
+                    conn2.execute(
+                        "UPDATE scheduled_emails SET status='failed', error=? WHERE id=? AND status='sending'",
+                        (str(e), sid),
+                    )
+                    conn2.commit()
+                    conn2.close()
                 failed.append({"id": sid, "error": str(e)})
+            finally:
+                admission.close()
     except Exception as e:
         logger.error(f"Scheduled poller error: {e}")
         return {"sent": sent, "failed": failed, "error": str(e)}

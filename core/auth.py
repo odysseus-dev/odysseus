@@ -447,7 +447,7 @@ class AuthManager:
                     norm_u = (u or "").strip().lower()
                     if norm_u and expected_stamp is not None:
                         actual_stamp = self.get_user_created_stamp(norm_u)
-                        if actual_stamp is None or abs(actual_stamp - expected_stamp) > 1e-4:
+                        if actual_stamp != expected_stamp:
                             if db:
                                 try:
                                     db.rollback()
@@ -477,9 +477,8 @@ class AuthManager:
                     self._load_error = True
                     raise RuntimeError("Auth store file disappeared")
                 return
-            mtime = stat.st_mtime
-            size = stat.st_size
-            if getattr(self, "_last_loaded_mtime", 0.0) != mtime or getattr(self, "_last_loaded_size", 0) != size or getattr(self, "_load_error", False):
+            identity = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            if getattr(self, "_last_loaded_identity", None) != identity or getattr(self, "_load_error", False):
                 self._load()
         except Exception as e:
             self._load_error = True
@@ -558,16 +557,9 @@ class AuthManager:
     def _load(self):
         try:
             if os.path.exists(self.auth_path):
-                try:
-                    stat = os.stat(self.auth_path)
-                    cur_mtime = stat.st_mtime
-                    cur_size = stat.st_size
-                except Exception as e:
-                    self._load_error = True
-                    raise RuntimeError(f"Failed to inspect auth file status: {e}") from e
-
                 with open(self.auth_path, "r", encoding="utf-8") as f:
                     raw = json.load(f)
+                    stat = os.fstat(f.fileno())
 
                 validated = self._validate_auth_config(raw)
                 # Normalize all stored usernames to lowercase and reject
@@ -589,8 +581,9 @@ class AuthManager:
                         norm_deleting[nk] = v
                     validated["deleting"] = norm_deleting
                 self._config = validated
-                self._last_loaded_mtime = cur_mtime
-                self._last_loaded_size = cur_size
+                self._last_loaded_mtime = stat.st_mtime
+                self._last_loaded_size = stat.st_size
+                self._last_loaded_identity = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
                 self._load_error = False
                 if (
                     len(self._config.get("users", {})) > 0
@@ -606,6 +599,7 @@ class AuthManager:
                 self._config = {}
                 self._last_loaded_mtime = 0.0
                 self._last_loaded_size = 0
+                self._last_loaded_identity = None
                 self._load_error = False
                 logger.info("No auth config found — first-run setup required")
         except Exception as e:
@@ -765,6 +759,7 @@ class AuthManager:
                 stat = os.stat(self.auth_path)
                 self._last_loaded_mtime = stat.st_mtime
                 self._last_loaded_size = stat.st_size
+                self._last_loaded_identity = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
         except Exception:
             pass
 
@@ -806,7 +801,7 @@ class AuthManager:
         with self._config_lock:
             self._ensure_fresh_config()
             user = self.users.get(norm)
-            if not user or not isinstance(user, dict):
+            if not user or not isinstance(user, dict) or norm in self._config.get("deleting", {}):
                 return None
             if not self._has_generation(user):
                 # Another process wrote the record without a generation.
@@ -1345,23 +1340,26 @@ class AuthManager:
     def create_session(self, username: str, password: str) -> Optional[str]:
         """Verify credentials and return a session token, or None."""
         username = username.strip().lower()
-        if not self.verify_password(username, password):
+        generation = self.get_user_created_stamp(username)
+        if not self.verify_password(username, password) or generation is None:
             return None
-        return self.create_session_trusted(username)
+        return self.create_session_trusted(username, expected_generation=generation)
 
-    def create_session_trusted(self, username: str) -> Optional[str]:
+    def create_session_trusted(self, username: str, *, expected_generation: float | None = None) -> Optional[str]:
         """Issue a session token for an already-verified user.
         Call only after verify_password (and TOTP if enabled) have passed."""
         username = username.strip().lower()
         token = secrets.token_hex(32)
         with self._config_lock:
-            if username not in self.users:
-                logger.warning("Refused to issue session for missing user '%s'", username)
+            generation = self.get_user_created_stamp(username)
+            if generation is None or (expected_generation is not None and generation != expected_generation):
+                logger.warning("Refused to issue session for inactive or changed account '%s'", username)
                 return None
             with self._sessions_lock:
                 self._sessions[token] = {
                     "username": username,
                     "expiry": time.time() + TOKEN_TTL,
+                    "owner_created": generation,
                 }
         self._save_sessions()
         if self.is_admin(username):
@@ -1369,53 +1367,29 @@ class AuthManager:
         return token
 
     def validate_token(self, token: Optional[str]) -> bool:
-        if not token:
-            return False
-        expired = False
-        deleted_user = False
-        with self._sessions_lock:
-            session = self._sessions.get(token)
-            if session is None:
-                return False
-            if time.time() > session["expiry"]:
-                self._sessions.pop(token, None)
-                expired = True
-            else:
-                # SECURITY: if the user record has since been removed (admin
-                # deleted them while their cookie was still valid), drop the
-                # session so the next request kicks them out instead of
-                # silently authenticating against a non-existent account.
-                if (session.get("username") or "").strip().lower() not in self.users:
-                    self._sessions.pop(token, None)
-                    deleted_user = True
-        if expired or deleted_user:
-            self._save_sessions()
-            return False
-        return True
+        return self.get_session_identity(token) is not None
 
     def get_username_for_token(self, token: Optional[str]) -> Optional[str]:
-        """Return the username associated with a valid token."""
+        identity = self.get_session_identity(token)
+        return identity[0] if identity else None
+
+    def get_session_identity(self, token: Optional[str]) -> Optional[tuple[str, float]]:
+        """Return the username and generation authenticated by this cookie."""
         if not token:
             return None
-        expired = False
-        deleted_user = False
         with self._sessions_lock:
             session = self._sessions.get(token)
             if session is None:
                 return None
             if time.time() > session["expiry"]:
                 self._sessions.pop(token, None)
-                expired = True
-            else:
-                _u = (session.get("username") or "").strip().lower()
-                # SECURITY: orphan check - same rationale as validate_token.
-                if not _u or _u not in self.users:
-                    self._sessions.pop(token, None)
-                    deleted_user = True
-                else:
-                    return _u
-        if expired or deleted_user:
-            self._save_sessions()
+                return None
+            username = (session.get("username") or "").strip().lower()
+            generation = session.get("owner_created")
+        # Older cookies have no evidence of which incarnation issued them.
+        # Reading a stale in-memory session must never rewrite the shared file.
+        if type(generation) in (float, int) and self.get_user_created_stamp(username) == generation:
+            return username, float(generation)
         return None
 
     def revoke_token(self, token: str):

@@ -353,7 +353,7 @@ if AUTH_ENABLED:
             return True
         return any(p.match(path) for p in AUTH_EXEMPT_PATTERNS)
 
-    # In-memory token cache: prefix → list[(token_id, token_hash, owner, scopes)]. The DB
+    # In-memory token cache: prefix → [(token_id, token_hash, owner, scopes, generation)]. The DB
     # query was running on every API-bearer request and scanning bcrypt
     # checks linearly. With this cache, we hit the DB only when the cache
     # version bumps (token created/revoked) — see _token_cache_invalidate
@@ -378,10 +378,15 @@ if AUTH_ENABLED:
         new_map = defaultdict(list)
         db = SessionLocal()
         try:
+            generations = {
+                name: auth_manager.get_user_created_stamp(name)
+                for name in auth_manager.users
+            }
             rows = db.query(ApiToken).filter(ApiToken.is_active == True).all()
             for r in rows:
                 owner_key = normalize_known_username(auth_manager.users, getattr(r, "owner", None))
-                if not owner_key:
+                generation = generations.get(owner_key)
+                if generation is None:
                     logger.warning(
                         "Ignoring active API token '%s' for unknown auth user '%s'",
                         getattr(r, "id", ""),
@@ -389,7 +394,7 @@ if AUTH_ENABLED:
                     )
                     continue
                 scopes = [s.strip() for s in (getattr(r, "scopes", "") or "chat").split(",") if s.strip()]
-                new_map[r.token_prefix].append((r.id, r.token_hash, owner_key, scopes))
+                new_map[r.token_prefix].append((r.id, r.token_hash, owner_key, scopes, generation))
         finally:
             db.close()
         _token_cache = dict(new_map)
@@ -505,7 +510,7 @@ if AUTH_ENABLED:
                     matched_id = None
                     matched_owner = None
                     matched_scopes = []
-                    for tid, thash, owner, scopes in candidates:
+                    for tid, thash, owner, scopes, generation in candidates:
                         if _bcrypt.checkpw(raw_token.encode(), thash.encode()):
                             matched_id = tid
                             matched_owner = owner
@@ -513,7 +518,7 @@ if AUTH_ENABLED:
                             break
                     if matched_id:
                         auth_mgr = getattr(app.state, "auth_manager", None) or auth_manager
-                        if auth_mgr and hasattr(auth_mgr, "is_user_active") and not auth_mgr.is_user_active(matched_owner):
+                        if auth_mgr.get_user_created_stamp(matched_owner) != generation:
                             app.state._token_cache_dirty = True
                             return JSONResponse(status_code=401, content={"error": "API token owner account is inactive or pending deletion"})
                         # Update last_used_at off the hot path. Doing it
@@ -539,6 +544,7 @@ if AUTH_ENABLED:
                         request.state.api_token = True
                         request.state.api_token_id = matched_id
                         request.state.api_token_owner = matched_owner
+                        request.state.owner_created = generation
                         request.state.api_token_scopes = matched_scopes
                         return await call_next(request)
                 except Exception:
@@ -548,7 +554,8 @@ if AUTH_ENABLED:
 
             # --- Cookie-based session auth ---
             token = request.cookies.get(SESSION_COOKIE)
-            if not auth_manager.validate_token(token):
+            identity = auth_manager.get_session_identity(token)
+            if identity is None:
                 if path.startswith("/api/"):
                     return JSONResponse(status_code=401, content={"error": "Not authenticated"})
                 return RedirectResponse(
@@ -557,7 +564,7 @@ if AUTH_ENABLED:
                 )
 
             # Attach current username to request state for downstream routes
-            request.state.current_user = auth_manager.get_username_for_token(token)
+            request.state.current_user, request.state.owner_created = identity
             request.state.api_token = False
             return await call_next(request)
 

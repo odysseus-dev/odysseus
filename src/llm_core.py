@@ -3071,6 +3071,11 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                      thinking_mode: Optional[str] = None, reasoning_effort: Optional[str] = None):
     target_url = _stream_target_url(url)
     async with _local_model_slot(target_url, model, workload):
+        from src.agent_runtime.authority import active_request_authority
+
+        authority = active_request_authority()
+        if authority is not None and not authority.owner_is_current():
+            raise _FallbackIneligibleHTTPException(403, "The account for this operation is no longer active.")
         async for chunk in _stream_llm_inner(
             url,
             model,

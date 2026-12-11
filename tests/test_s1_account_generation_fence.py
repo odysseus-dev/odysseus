@@ -110,6 +110,123 @@ def test_generation_follows_rename_and_changes_on_recreation(tmp_path):
     assert mgr.get_user_created_stamp("bob") != original
 
 
+async def test_retained_turn_and_cookie_cannot_admit_work_for_recreated_account(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    from src import tool_execution
+    from src.agent_runtime.authority import OperationGrant, RequestAuthority
+    from src.tool_types import ToolBlock
+    from tests.helpers.account_lifecycle import install_account_lifecycle
+
+    manager = install_account_lifecycle(tmp_path, monkeypatch).manager
+    token = manager.create_session_trusted("alice")
+    reader = AuthManager(manager.auth_path)
+    stamp = manager.get_user_created_stamp("alice")
+    assert reader.get_username_for_token(token) == "alice"
+    authority = replace(RequestAuthority.empty(owner="alice"),
+                        grants=(OperationGrant("update_plan"),), owner_created=stamp)
+    dispatch = AsyncMock(return_value=("fixture", {"exit_code": 0}))
+    monkeypatch.setattr(tool_execution, "_execute_tool_block_impl", dispatch)
+
+    async def execute(grant):
+        return (await tool_execution.execute_tool_block(
+            ToolBlock("update_plan", '{"plan": []}'), owner="alice",
+            request_authority=grant, security_context=tool_execution.NO_TOOL_SECURITY_CONTEXT,
+        ))[1]
+
+    assert (await execute(authority))["exit_code"] == 0
+    assert manager.delete_user("alice", "admin")
+    assert manager.finish_delete_user("alice")
+    assert manager.create_user("alice", "replacement-password-2")
+    assert not reader.get_username_for_token(token)
+    assert (await execute(authority))["blocked"]
+    dispatch.assert_awaited_once()
+    refreshed = replace(authority, owner_created=manager.get_user_created_stamp("alice"))
+    assert (await execute(refreshed))["exit_code"] == 0
+    assert reader.get_user_created_stamp("alice") == refreshed.owner_created
+
+
+async def test_queued_task_rechecks_its_sealed_generation_after_idle_wait(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from core.database import ScheduledTask, TaskRun
+    from src import interactive_gate
+    from src.agent_runtime.authority import seal_task_authority
+    from src.task_scheduler import TaskScheduler
+    from tests.helpers.account_lifecycle import install_account_lifecycle
+
+    lifecycle = install_account_lifecycle(tmp_path, monkeypatch)
+    manager = lifecycle.manager
+    with lifecycle.factory.begin() as db:
+        db.add(ScheduledTask(id="queued-fixture", name="fixture", owner="alice", task_type="action",
+                             action="run_local", status="active", prompt="fixture",
+                             request_authority_json=seal_task_authority("fixture", "action", "run_local", owner="alice")))
+        db.flush()
+        db.add(TaskRun(id="queued-run", task_id="queued-fixture", status="queued"))
+
+    async def replace_account(*_):
+        assert manager.delete_user("alice", "admin")
+        assert manager.finish_delete_user("alice")
+        assert manager.create_user("alice", "replacement-password-2", is_admin=True)
+
+    monkeypatch.setattr(interactive_gate, "wait_for_interactive_quiet", replace_account)
+    monkeypatch.setattr("src.task_scheduler.owner_has_admin_task_privileges", lambda owner: True)
+    scheduler = TaskScheduler(session_manager=None)
+    dispatch = AsyncMock()
+    monkeypatch.setattr(scheduler, "_execute_action", dispatch)
+    await scheduler._execute_task_locked("queued-fixture", "queued-run", gate_foreground=True)
+    dispatch.assert_not_awaited()
+
+
+def test_scheduled_mail_checks_generation_after_resolving_delivery_config(tmp_path, monkeypatch):
+    import sqlite3
+    import subprocess
+    import sys
+    from unittest.mock import Mock
+
+    from routes.email import email_helpers, email_pollers
+    from tests.helpers.account_lifecycle import install_account_lifecycle
+
+    lifecycle = install_account_lifecycle(tmp_path, monkeypatch)
+    queue = str(tmp_path / "scheduled.db")
+    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", queue)
+    monkeypatch.setattr(email_pollers, "SCHEDULED_DB", queue)
+    email_helpers._init_scheduled_db()
+    with sqlite3.connect(queue) as db:
+        db.execute(
+            "INSERT INTO scheduled_emails (id, owner, to_addr, body, send_at, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("queued", "alice", "fixture@example.test", "body", "2000-01-01", "2000-01-01"),
+        )
+
+    def config_after_account_change(*args, **kwargs):
+        subprocess.run(
+            [sys.executable, "-c", """
+import sys
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from core.auth import AuthManager
+manager = AuthManager(sys.argv[1])
+with Session(create_engine(sys.argv[2])) as db:
+    assert manager.delete_user("alice", "admin", db=db)
+assert manager.finish_delete_user("alice")
+assert manager.create_user("alice", "replacement-password-2")
+""", lifecycle.manager.auth_path, str(lifecycle.engine.url)],
+            check=True, capture_output=True, timeout=10,
+        )
+        return {"from_address": "fixture@example.test"}
+
+    smtp = Mock()
+    monkeypatch.setattr(email_pollers, "_get_email_config", config_after_account_change)
+    monkeypatch.setattr(email_pollers, "_send_smtp_message", smtp)
+    result = email_pollers._scheduled_poll_once()
+    smtp.assert_not_called()
+    assert not result["sent"]
+    assert result["failed"][0]["id"] == "queued"
+    assert "owner changed" in result["failed"][0]["error"]
+
+
 # --- admission and drain --------------------------------------------------
 
 def test_drain_waits_for_admitted_work_and_refuses_new_admissions():

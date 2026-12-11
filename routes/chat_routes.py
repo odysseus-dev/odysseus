@@ -4333,18 +4333,29 @@ def setup_chat_routes(
                     except Exception:
                         pass
 
-                if _image_upload:
-                    _img_task = asyncio.create_task(do_edit_image(
-                        _user_msg,
-                        _image_upload.get("path", ""),
-                        model_spec=sess.model,
-                        session_id=session,
-                        owner=_user,
-                        size="auto",
-                        progress_callback=_image_progress_callback,
-                    ))
-                else:
-                    _img_task = asyncio.create_task(do_generate_image(f"{_user_msg}\n{sess.model}\n512x512", session, owner=_user))
+                async def _run_image_operation():
+                    from core.account_operations import AccountBusy, admitted_account_operation
+
+                    try:
+                        with admitted_account_operation(_user):
+                            if not _request_authority.owner_is_current():
+                                raise AccountBusy("The account for this operation is no longer active.")
+                            if _image_upload:
+                                return await do_edit_image(
+                                    _user_msg,
+                                    _image_upload.get("path", ""),
+                                    model_spec=sess.model,
+                                    session_id=session,
+                                    owner=_user,
+                                    size="auto",
+                                    progress_callback=_image_progress_callback,
+                                )
+                            return await do_generate_image(
+                                f"{_user_msg}\n{sess.model}\n512x512", session, owner=_user)
+                    except AccountBusy as error:
+                        return {"error": str(error)}
+
+                _img_task = asyncio.create_task(_run_image_operation())
                 _img_started = time.time()
                 _img_tick = 0
                 while not _img_task.done():
@@ -4892,6 +4903,11 @@ def setup_chat_routes(
                             _compact_context_resolution if _clean_v3_preview else None
                         ),
                     ):
+                        if not _request_authority.owner_is_current():
+                            _stream_set(session, status="error")
+                            yield 'data: {"error": "The account for this operation is no longer active."}\n\n'
+                            yield "data: [DONE]\n\n"
+                            return
                         if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                             try:
                                 data = _render_state.consume(json.loads(chunk[6:]))
@@ -5230,7 +5246,7 @@ def setup_chat_routes(
                     # outer finally from running and left _active_streams
                     # with a stale entry).
                     try:
-                        if full_response and not incognito:
+                        if full_response and not incognito and _request_authority.owner_is_current():
                             logger.info("Client disconnected mid-stream for session %s, saving partial response (%d chars)", session, len(full_response))
                             _stopped_content2, _stopped_md2 = clean_thinking_for_save(
                                 full_response,

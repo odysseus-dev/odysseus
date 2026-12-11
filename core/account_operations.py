@@ -37,6 +37,22 @@ def _key(owner) -> str:
     return str(owner or "").strip().lower()
 
 
+def account_generation_is_current(owner, generation) -> bool:
+    """Check durable identity at a new operation boundary."""
+    from core.auth import get_auth_manager
+    from src.owner_identity import auth_disabled
+
+    if auth_disabled() and generation is None:
+        return True
+    try:
+        manager = get_auth_manager()
+        if generation is None:
+            return not manager.is_configured
+        return manager.get_user_created_stamp(owner) == generation
+    except Exception:
+        return False
+
+
 @contextlib.contextmanager
 def admitted_account_operation(owner):
     """Register background work for ``owner``; refuse while it drains."""

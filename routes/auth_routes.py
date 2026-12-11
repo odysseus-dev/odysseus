@@ -215,7 +215,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             raise HTTPException(429, "Too many requests - try again later")
         # Verify password first
         username = body.username.strip().lower()
-        if not await asyncio.to_thread(auth_manager.verify_password, username, body.password):
+        generation = auth_manager.get_user_created_stamp(username)
+        if not await asyncio.to_thread(auth_manager.verify_password, username, body.password) or generation is None:
             raise HTTPException(401, "Invalid credentials")
         # Check 2FA if enabled
         if auth_manager.totp_enabled(username):
@@ -225,7 +226,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             if not auth_manager.totp_verify(username, body.totp_code):
                 raise HTTPException(401, "Invalid 2FA code")
         # All checks passed — create session (password already verified above)
-        token = await asyncio.to_thread(auth_manager.create_session_trusted, username)
+        token = await asyncio.to_thread(
+            auth_manager.create_session_trusted, username, expected_generation=generation)
         if not token:
             raise HTTPException(401, "Invalid credentials")
         cookie_kwargs = dict(

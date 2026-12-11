@@ -100,7 +100,7 @@ class CalendarSettlement:
                 raise StaleSettlementOwner("Settlement was not admitted for an account generation")
             manager = get_auth_manager()
             current = manager.get_user_created_stamp(norm) if manager.is_user_active(norm) else None
-            if current is None or abs(current - self.generation) > 1e-4:
+            if current != self.generation:
                 raise StaleSettlementOwner("Mailbox owner account changed since admission")
             # Without enforced accounts, mailboxes are unscoped by design
             # (email_helpers._account_visible_to_owner).
