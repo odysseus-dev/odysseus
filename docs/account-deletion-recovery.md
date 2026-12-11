@@ -96,20 +96,25 @@ assigned one once, durably, under the auth file lock. Notes, upload and
 agent writes, and email calendar settlement compare the generation they were
 admitted with against the current one and refuse stale work.
 
-Email poll passes (summaries, replies, calendar attachments and calendar
-extraction) register with the in-process account operation registry for
-their whole duration, then check that the account is active. Before any
-deletion change, account deletion refuses new passes for the username and
-waits up to 30 seconds for running passes to finish. If one is still running,
-the request returns 409 and nothing is changed; retry shortly. Rename does
-not wait: it returns 409 while a pass for the old name is running. Rename
+Email poll passes, scheduled deliveries, running scheduled tasks and
+individual agent tool and image operations register with the in-process
+account operation registry. They check the account generation before
+dispatch. Before changing account state, deletion closes admission for
+the username and waits up to 30 seconds for registered work to finish.
+If work remains, deletion returns 409 and the account stays active.
+Rename returns 409 immediately when work for the old name is registered. Rename
 moves every owner-scoped row in the scheduled-email store (queued sends,
 caches and calendar settlement obligations) to the new name in one
 transaction, and moves it back if the main database migration fails.
 
-The registry is per process. `odysseus-mail poll-scheduled`, when driven by
-an external scheduler, does not run email poll passes or calendar
-extraction; stop external drivers before deleting or renaming accounts if a
-deployment adds other external owner-scoped workers. Agent turns and
-scheduled tasks are revalidated by their own notes and upload fences, not
-drained by this registry.
+Run one application instance per data store. The registry is per process.
+A separately scheduled `odysseus-mail poll-scheduled` worker checks the
+same durable generation before SMTP and before appending to Sent. Pause
+external drivers for account maintenance. A delivery already submitted to
+an external service can still complete. Agent turns retain their generation
+and recheck it at operation boundaries, independent of turn completion.
+
+After upgrading, browser sessions issued before the account generation
+was stored with the cookie require sign-in. Review any authenticated
+scheduled task that pauses for missing or stale authority. Resave the
+task's prompt, type or action under the intended owner and resume it.

@@ -970,6 +970,8 @@ class TaskScheduler:
         from core.database import SessionLocal, ScheduledTask, TaskRun
 
         db = SessionLocal()
+        admission = contextlib.ExitStack()
+        authority = None
         try:
             task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
             if not task or task.status != "active":
@@ -1084,31 +1086,34 @@ class TaskScheduler:
 
                 foreground_monitor = asyncio.create_task(_cancel_if_foreground_active())
             try:
-                with admitted_account_operation(task.owner):
-                    if not authority.owner_is_current():
-                        return
-                    if task_type == "action":
-                        result, success = await self._execute_action(task, run_id=run_id)
-                        run.status = "success" if success else "error"
-                        run.result = result
-                        if not success:
-                            run.error = result
-                    elif task_type == "research":
-                        result = await self._execute_research_task(task, db)
-                        run.status = "success"
-                        run.result = result
-                    else:
-                        result = await self._execute_llm_task(task, db)
-                        run.status = "success"
-                        run.result = result
-                    if not authority.owner_is_current():
-                        db.rollback()
-                        return
-                    if getattr(self, "_last_run_model", None):
-                        run.model = self._last_run_model
-                    if run.status == "success":
-                        await self._deliver_task_result(task, result, db, model=getattr(self, "_last_run_model", None))
+                admission.enter_context(admitted_account_operation(task.owner))
+                if not authority.owner_is_current():
+                    return
+                if task_type == "action":
+                    result, success = await self._execute_action(task, run_id=run_id)
+                    run.status = "success" if success else "error"
+                    run.result = result
+                    if not success:
+                        run.error = result
+                elif task_type == "research":
+                    result = await self._execute_research_task(task, db)
+                    run.status = "success"
+                    run.result = result
+                else:
+                    result = await self._execute_llm_task(task, db)
+                    run.status = "success"
+                    run.result = result
+                if not authority.owner_is_current():
+                    db.rollback()
+                    return
+                if getattr(self, "_last_run_model", None):
+                    run.model = self._last_run_model
+                if run.status == "success":
+                    await self._deliver_task_result(task, result, db, model=getattr(self, "_last_run_model", None))
             except TaskDeferred as defer:
+                if not authority.owner_is_current():
+                    db.rollback()
+                    return
                 count = self._task_defer_counts.get(task_id, 0) + 1
                 self._task_defer_counts[task_id] = count
                 delay_seconds = int(getattr(defer, "delay_seconds", 20 * 60) or (20 * 60))
@@ -1249,6 +1254,9 @@ class TaskScheduler:
                     logger.warning(f"Skipping chain from '{task.name}': cycle detected")
 
         except Exception as exec_exc:
+            if authority is not None and not authority.owner_is_current():
+                db.rollback()
+                return
             logger.exception(f"Task {task_id} execution error")
             # Fetch the task's owner so the error notification reaches
             # the same user the success notification would have.
@@ -1327,6 +1335,7 @@ class TaskScheduler:
             except Exception:
                 logger.exception("Task %s error-path failed unexpectedly", task_id)
         finally:
+            admission.close()
             db.close()
             handle = self._task_handles.get(task_id)
             if handle is asyncio.current_task():

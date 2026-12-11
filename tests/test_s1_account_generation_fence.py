@@ -147,8 +147,9 @@ async def test_retained_turn_and_cookie_cannot_admit_work_for_recreated_account(
     assert reader.get_user_created_stamp("alice") == refreshed.owner_created
 
 
-async def test_queued_task_rechecks_its_sealed_generation_after_idle_wait(tmp_path, monkeypatch):
-    from unittest.mock import AsyncMock
+@pytest.mark.parametrize("when", ["before_dispatch", "during_failed_work"])
+async def test_scheduled_task_rechecks_its_sealed_generation(tmp_path, monkeypatch, when):
+    from unittest.mock import AsyncMock, Mock
 
     from core.database import ScheduledTask, TaskRun
     from src import interactive_gate
@@ -158,10 +159,13 @@ async def test_queued_task_rechecks_its_sealed_generation_after_idle_wait(tmp_pa
 
     lifecycle = install_account_lifecycle(tmp_path, monkeypatch)
     manager = lifecycle.manager
+    before_dispatch = when == "before_dispatch"
+    task_type = "action" if before_dispatch else "llm"
+    action = "run_local" if before_dispatch else None
     with lifecycle.factory.begin() as db:
-        db.add(ScheduledTask(id="queued-fixture", name="fixture", owner="alice", task_type="action",
-                             action="run_local", status="active", prompt="fixture",
-                             request_authority_json=seal_task_authority("fixture", "action", "run_local", owner="alice")))
+        db.add(ScheduledTask(id="queued-fixture", name="fixture", owner="alice", task_type=task_type,
+                             action=action, status="active", prompt="fixture",
+                             request_authority_json=seal_task_authority("fixture", task_type, action, owner="alice")))
         db.flush()
         db.add(TaskRun(id="queued-run", task_id="queued-fixture", status="queued"))
 
@@ -170,13 +174,25 @@ async def test_queued_task_rechecks_its_sealed_generation_after_idle_wait(tmp_pa
         assert manager.finish_delete_user("alice")
         assert manager.create_user("alice", "replacement-password-2", is_admin=True)
 
-    monkeypatch.setattr(interactive_gate, "wait_for_interactive_quiet", replace_account)
     monkeypatch.setattr("src.task_scheduler.owner_has_admin_task_privileges", lambda owner: True)
     scheduler = TaskScheduler(session_manager=None)
-    dispatch = AsyncMock()
-    monkeypatch.setattr(scheduler, "_execute_action", dispatch)
+    notify = Mock()
+    monkeypatch.setattr(scheduler, "add_notification", notify)
+    if before_dispatch:
+        monkeypatch.setattr(interactive_gate, "wait_for_interactive_quiet", replace_account)
+        dispatch = AsyncMock()
+        monkeypatch.setattr(scheduler, "_execute_action", dispatch)
+    else:
+        async def fail_after_replacement(*_):
+            await replace_account()
+            raise RuntimeError("fixture failure after revocation")
+
+        monkeypatch.setattr(interactive_gate, "wait_for_interactive_quiet", AsyncMock())
+        dispatch = AsyncMock(side_effect=fail_after_replacement)
+        monkeypatch.setattr(scheduler, "_execute_llm_task", dispatch)
     await scheduler._execute_task_locked("queued-fixture", "queued-run", gate_foreground=True)
-    dispatch.assert_not_awaited()
+    assert dispatch.await_count == (0 if before_dispatch else 1)
+    notify.assert_not_called()
 
 
 def test_scheduled_mail_checks_generation_after_resolving_delivery_config(tmp_path, monkeypatch):
