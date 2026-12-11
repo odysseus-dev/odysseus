@@ -494,7 +494,7 @@ def test_odysseus_mail_cli_send_enforces_tls_verification(monkeypatch, cert_fixt
     ca_wrong, cert_wrong, key_wrong = cert_fixtures["mismatch"]
 
     def _run_send(port: int):
-        monkeypatch.setattr(cli_mod, "_get_email_config", lambda _acct=None: {
+        monkeypatch.setattr(cli_mod, "_get_email_config", lambda _acct=None, owner="": {
             "account_name": "cli-test",
             "smtp_host": "localhost",
             "smtp_port": port,
@@ -507,6 +507,7 @@ def test_odysseus_mail_cli_send_enforces_tls_verification(monkeypatch, cert_fixt
         monkeypatch.setattr(cli_mod, "emit", lambda obj, _args: emitted.append(obj))
         args = SimpleNamespace(
             account=None,
+            owner=None,
             to="bob@example.com",
             cc="",
             bcc="",
