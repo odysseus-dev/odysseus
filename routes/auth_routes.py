@@ -458,7 +458,17 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         # migration and its rollback: no Notes write, deletion or second
         # rename of either account can interleave with it. Nothing below
         # awaits while the lock is held.
-        rename_guard = (
+        # Admitted background work for the old name (an email poll pass) must
+        # not keep writing under it while its data moves. Refuse new admissions
+        # and, without blocking the event loop, refuse the rename while such
+        # work is still running.
+        from core.account_operations import AccountBusy, draining_account
+        rename_guard = contextlib.ExitStack()
+        try:
+            rename_guard.enter_context(draining_account(old_username, timeout=0))
+        except AccountBusy:
+            raise HTTPException(409, "Background work for this account is still running; retry the rename shortly")
+        rename_guard.enter_context(
             auth_manager.account_rename_guard(old_username, new_username)
             if hasattr(auth_manager, "account_rename_guard")
             else contextlib.nullcontext()
@@ -497,7 +507,14 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # Usernames are ownership keys for user data. Rename the common
             # owner-scoped DB rows so the account keeps access to its sessions,
             # docs, email accounts, tasks, etc.
+            scheduled_moved = False
             try:
+                # Scheduled sends, caches and calendar settlement obligations
+                # live in the scheduled-email SQLite store. Move them first and
+                # reverse the move if the main database migration fails.
+                from routes.email.email_helpers import rename_scheduled_email_owner
+                rename_scheduled_email_owner(old_username, new_username)
+                scheduled_moved = True
                 from sqlalchemy import func
                 from core.database import (
                     Base,
@@ -574,6 +591,14 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     db.close()
             except Exception as e:
                 logger.error("Failed to rename owner references %s -> %s: %s", old_username, new_username, e)
+                if scheduled_moved:
+                    try:
+                        rename_scheduled_email_owner(new_username, old_username)
+                    except Exception as reverse_err:
+                        logger.error(
+                            "Scheduled-email rows renamed %s -> %s could not be moved back: %s",
+                            old_username, new_username, reverse_err,
+                        )
                 if not _rollback_auth_rename():
                     logger.error(
                         "Auth rename %s -> %s could not be rolled back after owner migration failure",
@@ -810,6 +835,24 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             raise HTTPException(409, "Account upload writes are in progress; retry deletion") from exc
 
     def _delete_user_sync(body: DeleteUserRequest, request: Request):
+        user = _get_current_user(request)
+        if not user or not auth_manager.is_admin(user):
+            raise HTTPException(403, "Admin only")
+        # Refuse new background admissions for the account and wait, before
+        # any deletion lock or change, for admitted work to finish. Work that
+        # outlives the wait leaves the account untouched (no tombstone yet).
+        from core.account_operations import AccountBusy, DELETION_DRAIN_SECONDS, draining_account
+        try:
+            with draining_account(body.username, timeout=DELETION_DRAIN_SECONDS):
+                return _delete_user_drained(body, request)
+        except AccountBusy:
+            raise HTTPException(
+                409,
+                "Background email processing for this account is still running. "
+                "Retry account deletion shortly.",
+            )
+
+    def _delete_user_drained(body: DeleteUserRequest, request: Request):
         user = _get_current_user(request)
         if not user or not auth_manager.is_admin(user):
             raise HTTPException(403, "Admin only")
@@ -1107,7 +1150,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
             try:
                 import sqlite3 as _sql3
-                from routes.email.email_helpers import SCHEDULED_DB
+                from routes.email.email_helpers import OWNER_SCOPED_SCHEDULED_TABLES, SCHEDULED_DB
                 if os.path.isfile(SCHEDULED_DB):
                     sconn = _sql3.connect(SCHEDULED_DB, timeout=10.0)
                     try:
@@ -1116,19 +1159,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                                 "SELECT name FROM sqlite_master WHERE type='table'"
                             ).fetchall()
                         }
-                        for tbl in (
-                            "scheduled_emails",
-                            "email_summaries",
-                            "email_ai_replies",
-                            "email_translations",
-                            "email_tags",
-                            "email_calendar_extractions",
-                            "email_urgency_alerts",
-                            "sender_signatures",
-                            "email_away_replies",
-                            "email_message_index",
-                            "email_event_seen",
-                        ):
+                        for tbl in OWNER_SCOPED_SCHEDULED_TABLES:
                             if tbl not in tables:
                                 continue
                             cols = {r[1] for r in sconn.execute(f"PRAGMA table_info({tbl})").fetchall()}

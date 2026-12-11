@@ -3,6 +3,18 @@
 The scheduled-email SQLite store owns this ledger, not the application ORM.
 Persist the allowlisted create payload before dispatch. Never hold a SQLite
 transaction across inference, an await, or an application DB transaction.
+
+Account lifecycle fence: settlement runs only inside an email poll pass that
+is registered with ``core.account_operations`` for the owner. Account
+deletion and rename drain those passes before they purge or move owner data,
+so no step of an admitted pass can interleave with them. The pass captures
+the owner's account generation (``created`` stamp, see
+``core.auth.AuthManager.get_user_created_stamp``) at admission, before
+inference, and persisting a proposal and every claim, dispatch and settle
+step re-validate that the same account generation is active and still owns
+the mailbox. A stale generation is refused before any write or effect, so
+work admitted for a deleted or renamed account cannot persist, claim or
+create events under a same-named account created later.
 """
 from __future__ import annotations
 
@@ -22,12 +34,89 @@ _ACTIVE = {"pending", "inflight", "reconcile", "reconciling"}
 EMAIL_EVENT_UID_PREFIX = "odysseus-email-"
 
 
+_UNSET = object()
+
+
+class StaleSettlementOwner(RuntimeError):
+    """The admitted owner generation or mailbox ownership no longer holds."""
+
+
+def _auth_enforced(owner: str) -> bool:
+    """Same policy as AuthManager.account_mutation_guard: no account fence
+    without an owner, with auth disabled, or before first-run setup. A store
+    that fails to load reports itself configured, so that case is enforced."""
+    if not owner:
+        return False
+    from src.owner_identity import auth_disabled
+    if auth_disabled():
+        return False
+    from core.auth import get_auth_manager
+    return bool(get_auth_manager().is_configured)
+
+
+def admitted_owner_generation(owner: str | None) -> float | None:
+    """Capture the owner's account generation at poll admission.
+
+    ``None`` means no account fence applies (no owner, or auth disabled).
+    An owner that is not an active account cannot be admitted.
+    """
+    norm = str(owner or "").strip().lower()
+    if not _auth_enforced(norm):
+        return None
+    from core.auth import get_auth_manager
+    manager = get_auth_manager()
+    stamp = manager.get_user_created_stamp(norm) if manager.is_user_active(norm) else None
+    if stamp is None:
+        raise StaleSettlementOwner("Mailbox owner is not an active account")
+    return stamp
+
+
 class CalendarSettlement:
-    def __init__(self, path, owner: str | None, message_id: str, account_id: str | None):
+    def __init__(self, path, owner: str | None, message_id: str, account_id: str | None,
+                 generation=_UNSET):
         self.path = path
         self.owner = owner or ""
         self.message_id = message_id
         self.account_id = account_id or ""
+        # Callers admit once per poll and pass the stamp; a direct
+        # construction admits at construction time, before any work.
+        self.generation = (admitted_owner_generation(self.owner)
+                           if generation is _UNSET else generation)
+
+    def validate_owner(self):
+        """Raise StaleSettlementOwner unless the admitted owner still holds.
+
+        Requires an admitted account operation for the owner (the drain that
+        excludes deletion and rename), the same active account generation and
+        explicit ownership of the mailbox.
+        """
+        norm = self.owner.strip().lower()
+        if _auth_enforced(norm):
+            from core.account_operations import active_operations
+            from core.auth import get_auth_manager
+            if active_operations(norm) <= 0:
+                raise StaleSettlementOwner("Settlement must run inside an admitted account operation")
+            if self.generation is None:
+                raise StaleSettlementOwner("Settlement was not admitted for an account generation")
+            manager = get_auth_manager()
+            current = manager.get_user_created_stamp(norm) if manager.is_user_active(norm) else None
+            if current is None or abs(current - self.generation) > 1e-4:
+                raise StaleSettlementOwner("Mailbox owner account changed since admission")
+            # Without enforced accounts, mailboxes are unscoped by design
+            # (email_helpers._account_visible_to_owner).
+            self._check_mailbox_owner(norm)
+
+    def _check_mailbox_owner(self, norm: str):
+        if not self.account_id:
+            return
+        from core.database import EmailAccount, SessionLocal
+        with SessionLocal() as db:
+            row = db.query(EmailAccount.owner).filter(EmailAccount.id == self.account_id).first()
+        if row is None:
+            raise StaleSettlementOwner("Mailbox no longer exists")
+        row_owner = str(row[0] or "").strip().lower()
+        if row_owner != norm:
+            raise StaleSettlementOwner("Mailbox is no longer owned by the admitted account")
 
     @contextmanager
     def _transaction(self):
@@ -48,6 +137,8 @@ class CalendarSettlement:
             return self._row(conn) is not None
 
     def persist(self, payloads: list[dict], uid: str):
+        """Record the proposal. Raises StaleSettlementOwner for a stale owner."""
+        self.validate_owner()
         entries = [
             {"id": EMAIL_EVENT_UID_PREFIX + uuid.uuid4().hex,
              "payload": payload, "state": "pending", "attempts": 0,
@@ -81,6 +172,11 @@ class CalendarSettlement:
         )
 
     def claim(self):
+        try:
+            self.validate_owner()
+        except StaleSettlementOwner as exc:
+            logger.warning("Calendar settlement refused for a stale owner: %s", exc)
+            return None
         now = time.time()
         with self._transaction() as conn:
             row = self._row(conn)
@@ -110,6 +206,11 @@ class CalendarSettlement:
         return None
 
     def finish(self, index, claim, status, *, event_uid=None, created=False):
+        try:
+            self.validate_owner()
+        except StaleSettlementOwner as exc:
+            logger.warning("Calendar settlement refused for a stale owner: %s", exc)
+            return False
         with self._transaction() as conn:
             row = self._row(conn)
             if not row or row[0] is None or row[1] != self.account_id:
@@ -171,6 +272,12 @@ class CalendarSettlement:
                 self.finish(index, entry, "settled" if uid else "recovery_required",
                             event_uid=uid, created=bool(uid))
                 continue
+            try:
+                # Last check before the effect; the claim is already leased.
+                self.validate_owner()
+            except StaleSettlementOwner as exc:
+                logger.warning("Calendar settlement stopped before dispatch: %s", exc)
+                break
             try:
                 from routes.calendar_routes import FALLBACK_OWNER
                 result = await manage_calendar(

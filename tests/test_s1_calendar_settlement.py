@@ -5,6 +5,23 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.helpers.account_lifecycle import install_account_lifecycle
+
+
+@pytest.fixture(autouse=True)
+def account_lifecycle(tmp_path, monkeypatch):
+    """Settlement is fenced on an active account generation owning the mailbox."""
+    from core.account_operations import admitted_account_operation
+
+    env = install_account_lifecycle(
+        tmp_path, monkeypatch, users=("alice",),
+        mailboxes={"account": "alice", "acct-alice": "alice", "other": "alice"},
+    )
+    # Direct ledger tests stand in for an admitted poll pass.
+    with admitted_account_operation("alice"):
+        yield env
+
+
 @pytest.mark.asyncio
 async def test_partial_calendar_failure_does_not_repeat_inference(tmp_path, monkeypatch):
     import routes.email.email_helpers as email_helpers

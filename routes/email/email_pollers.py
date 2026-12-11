@@ -705,6 +705,21 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
         return "Email account owner unavailable"
     _acct_owner = account_owner or None
 
+    # Register the whole pass for the owner before checking that the account
+    # is active, then capture its generation: deletion and rename drain these
+    # passes before purging or migrating owner data (core.account_operations),
+    # and calendar settlement re-validates the generation at every step.
+    import contextlib as _contextlib
+    from core.account_operations import AccountBusy, admitted_account_operation
+    from src.email_calendar_settlement import StaleSettlementOwner, admitted_owner_generation
+    _admission = _contextlib.ExitStack()
+    try:
+        _admission.enter_context(admitted_account_operation(account_owner))
+        _owner_generation = admitted_owner_generation(account_owner)
+    except (AccountBusy, StaleSettlementOwner):
+        _admission.close()
+        return "Email account owner unavailable"
+
     _events_created = 0
     _calendar_recovery_count = 0
     _cal_attempted = set()
@@ -726,7 +741,8 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
         if auto_cal:
             from src.tool_implementations import do_manage_calendar
             for mid in pending_messages(SCHEDULED_DB, account_owner, account_id):
-                pending = CalendarSettlement(SCHEDULED_DB, account_owner, mid, account_id)
+                pending = CalendarSettlement(SCHEDULED_DB, account_owner, mid, account_id,
+                                             generation=_owner_generation)
                 created, _, recovery = await pending.run(do_manage_calendar)
                 _events_created += created
                 _calendar_recovery_count += recovery
@@ -926,7 +942,8 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                     and message_id not in _cal_existing
                     and message_id not in _cal_attempted
                 )
-                settlement = CalendarSettlement(SCHEDULED_DB, account_owner, message_id, account_id)
+                settlement = CalendarSettlement(SCHEDULED_DB, account_owner, message_id, account_id,
+                                                generation=_owner_generation)
                 need_urgent = (auto_urgent and message_id not in _urgent_existing
                                and not _folder.lower().startswith("sent")
                                and "sent" not in _folder.lower()
@@ -1590,6 +1607,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                 conn.logout()
             except Exception:
                 pass
+        _admission.close()
 
 
 async def _auto_summarize_poller():

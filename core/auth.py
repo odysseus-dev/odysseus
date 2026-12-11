@@ -299,6 +299,7 @@ class AuthManager:
             self._migrate_single_user()
             self._drop_reserved_loaded_users()
             self._migrate_legacy_admin_role()
+            self._ensure_account_generations()
         except Exception as e:
             logger.error("Initial auth load failed: %s", e)
             if not os.path.exists(self.auth_path):
@@ -710,6 +711,40 @@ class AuthManager:
         if changed:
             self._save()
 
+    @staticmethod
+    def _has_generation(record: Any) -> bool:
+        stamp = record.get("created") if isinstance(record, dict) else None
+        return isinstance(stamp, (int, float)) and not isinstance(stamp, bool)
+
+    def _ensure_account_generations(self) -> bool:
+        """Give every active account an immutable generation stamp.
+
+        ``created`` is the account generation used by every stale-work fence
+        (notes, uploads, agent authority and email calendar settlement). Rename
+        moves the record and keeps it; deleting and recreating a username
+        produces a new one. Records written without it (setup.py bootstrap,
+        hand-edited stores) would otherwise make those fences a no-op, so a
+        missing stamp is assigned once, durably, under the auth file lock.
+        Returns True when the store was changed.
+        """
+        users = self._config.get("users")
+        if not isinstance(users, dict) or all(self._has_generation(u) for u in users.values()):
+            return False
+        with self._cross_process_lock():
+            users = self._config.get("users")
+            if not isinstance(users, dict):
+                return False
+            missing = [name for name, record in users.items()
+                       if isinstance(record, dict) and not self._has_generation(record)]
+            if not missing:
+                return False
+            now = time.time()
+            for name in missing:
+                users[name]["created"] = now
+            self._save()
+        logger.info("Assigned account generation to %d account(s) without one", len(missing))
+        return True
+
     def _clear_initial_admin_password_file(self) -> None:
         """Remove the bootstrap temporary password file once consumed or rotated."""
         pw_path = os.path.join(os.path.dirname(self.auth_path) or ".", ".initial_admin_password")
@@ -771,9 +806,15 @@ class AuthManager:
         with self._config_lock:
             self._ensure_fresh_config()
             user = self.users.get(norm)
-            if user and isinstance(user, dict):
-                return user.get("created")
-            return None
+            if not user or not isinstance(user, dict):
+                return None
+            if not self._has_generation(user):
+                # Another process wrote the record without a generation.
+                self._ensure_account_generations()
+                user = self.users.get(norm)
+                if not isinstance(user, dict) or not self._has_generation(user):
+                    return None
+            return float(user["created"])
 
     def policy(self) -> dict:
         """Return public auth policy constants for the frontend."""

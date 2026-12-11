@@ -932,6 +932,60 @@ OWNER_SCOPED_EMAIL_CACHE_TABLES = {
 }
 
 
+# Every scheduled-email SQLite table whose rows carry an account owner.
+# Account deletion purges these rows and rename moves them, together, so a
+# settlement obligation, queued send or cache row never stays behind under a
+# username that a different account could take later.
+OWNER_SCOPED_SCHEDULED_TABLES = (
+    "scheduled_emails",
+    "email_summaries",
+    "email_ai_replies",
+    "email_translations",
+    "email_tags",
+    "email_calendar_extractions",
+    "email_urgency_alerts",
+    "sender_signatures",
+    "email_away_replies",
+    "email_message_index",
+    "email_event_seen",
+)
+
+
+def rename_scheduled_email_owner(old_owner: str, new_owner: str, db_path=None) -> int:
+    """Move every owner-scoped scheduled-email row in one transaction.
+
+    Calendar settlement identities (message, stable event UIDs, state) are
+    kept, so pending obligations continue under the renamed account. A key
+    collision with rows already under ``new_owner`` aborts the whole move.
+    """
+    import sqlite3
+
+    old_key = str(old_owner or "").strip().lower()
+    new_key = str(new_owner or "").strip().lower()
+    path = Path(db_path) if db_path is not None else SCHEDULED_DB
+    if not old_key or not new_key or old_key == new_key or not path.is_file():
+        return 0
+    moved = 0
+    conn = sqlite3.connect(path, timeout=10.0)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in OWNER_SCOPED_SCHEDULED_TABLES:
+                if table not in tables:
+                    continue
+                cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+                if "owner" not in cols:
+                    continue
+                moved += conn.execute(
+                    f"UPDATE {table} SET owner = ? WHERE LOWER(TRIM(owner)) = ?",
+                    (new_key, old_key),
+                ).rowcount
+    finally:
+        conn.close()
+    return moved
+
+
 def email_translation_body_hash(body: str) -> str:
     import hashlib as _hashlib
     normalized = (body or "").strip()

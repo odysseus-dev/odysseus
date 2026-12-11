@@ -84,6 +84,32 @@ reparse points; native Windows/macOS and network-filesystem validation are
 separate release gates.
 
 This upload-specific fence is not a replacement for the shared account
-identity and mailbox/rename lifecycle contract. Background operations must
-also be fenced against account deletion, rename and username reuse by
-their owning subsystem.
+identity and mailbox/rename lifecycle contract described below.
+
+## Account generation, background work and username reuse
+
+A username is the ownership key, not the account identity. Each account
+record carries an immutable generation, its `created` stamp: rename keeps
+it, and deleting then recreating a username produces a new one. Records
+written without it (the `setup.py` bootstrap admin, hand-edited stores) are
+assigned one once, durably, under the auth file lock. Notes, upload and
+agent writes, and email calendar settlement compare the generation they were
+admitted with against the current one and refuse stale work.
+
+Email poll passes (summaries, replies, calendar attachments and calendar
+extraction) register with the in-process account operation registry for
+their whole duration, then check that the account is active. Before any
+deletion change, account deletion refuses new passes for the username and
+waits up to 30 seconds for running passes to finish. If one is still running,
+the request returns 409 and nothing is changed; retry shortly. Rename does
+not wait: it returns 409 while a pass for the old name is running. Rename
+moves every owner-scoped row in the scheduled-email store (queued sends,
+caches and calendar settlement obligations) to the new name in one
+transaction, and moves it back if the main database migration fails.
+
+The registry is per process. `odysseus-mail poll-scheduled`, when driven by
+an external scheduler, does not run email poll passes or calendar
+extraction; stop external drivers before deleting or renaming accounts if a
+deployment adds other external owner-scoped workers. Agent turns and
+scheduled tasks are revalidated by their own notes and upload fences, not
+drained by this registry.

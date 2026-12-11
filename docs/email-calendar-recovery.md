@@ -11,6 +11,15 @@ three total attempts with backoff; the original email is not sent to a model aga
 Retry work resumes on the next authorized poll while automatic calendar
 extraction remains enabled.
 
+Settlement runs only inside an email poll pass admitted for the mailbox
+owner. The pass records the owner's account generation before inference;
+persisting a proposal and every claim, dispatch and settle step re-check that
+the same account is still active and still owns the mailbox. Account
+deletion waits for admitted passes before purging, and rename moves pending
+obligations with the account (see `docs/account-deletion-recovery.md`). A
+proposal admitted for a deleted account is never settled for a same-named
+account created later.
+
 An interrupted or ambiguous operation is reconciled by its durable local
 event UID. A matching local event is never created again. If the event cannot
 be found, or the bounded recovery attempts are exhausted, the extraction
