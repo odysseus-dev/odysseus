@@ -26,9 +26,13 @@ def bash_argv(cmd: str, *, home: str = "/home/odysseus-test", model_file: str = 
 
     Output also carries stderr and the exit status, so a command that bash
     would run in place of a stub shows up in the comparison. Skips the calling
-    test when bash is unavailable. Only pass commands whose other effects are
+    test on Windows or when bash is unavailable. Only pass commands whose other effects are
     harmless: anything besides the stubs runs for real with the default PATH.
     """
+    # Windows runs serve commands through PowerShell, and a bare `bash` there
+    # is usually the WSL launcher, which cannot see this process's paths.
+    if os.name == "nt":
+        pytest.skip("the bash serve runner is POSIX only")
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("bash is required to observe serve argv")
