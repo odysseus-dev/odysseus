@@ -8,7 +8,7 @@ from src.tool_approvals import ToolApprovalStore
 from src.tool_capabilities import ToolRunSecurityContext, capabilities_for_action
 from src.tool_types import ToolBlock
 from src import tool_execution
-from tests.test_wave3_local_control import control_app
+from tests.test_wave3_local_control import CONTROL_ACCOUNT_CREATED, control_app
 
 
 @pytest.mark.asyncio
@@ -30,7 +30,7 @@ async def test_exact_approval_cannot_launch_late_bound_model_path(control_app, m
         **({"local": True} if target == "local" else {"host": "gpu.example"}),
     })
     authority = RequestAuthority("approval-request", "alice", "thread", str(work),
-                                 (OperationGrant("serve_model"),))
+                                 (OperationGrant("serve_model"),), owner_created=CONTROL_ACCOUNT_CREATED)
     store = ToolApprovalStore()
     monkeypatch.setenv("HOME", "/approved/home")
     monkeypatch.setenv("MODEL_FILE", "/approved/model.gguf")
@@ -85,7 +85,7 @@ async def test_literal_exact_approval_reaches_runner_without_variable_resolution
     copied = []
 
     async def scp(path, *args, **kwargs):
-        copied.append(path.read_text())
+        copied.append(path.read_text(encoding="utf-8-sig"))
         return 1, b"", b"fixture: intercepted"
 
     async def env_config(host):
@@ -99,7 +99,7 @@ async def test_literal_exact_approval_reaches_runner_without_variable_resolution
         **({"local": True} if target == "local" else {"host": "gpu.example"}),
     })
     authority = RequestAuthority("approval-literal", "alice", "thread", str(work),
-                                 (OperationGrant("serve_model"),))
+                                 (OperationGrant("serve_model"),), owner_created=CONTROL_ACCOUNT_CREATED)
     store = ToolApprovalStore()
     monkeypatch.setenv("MODEL_FILE", "/approved/m")
     pending = store.create(owner=authority.owner, session_id=authority.session_id,
@@ -147,7 +147,7 @@ async def test_saved_preset_and_scheduled_launch_cannot_defer_model_path(control
         "presets": [{"name": "preset", "model": "org/model", "cmd": cmd}]
     }))
     authority = RequestAuthority("preset-request", "alice", "thread", str(work),
-                                 (OperationGrant("serve_preset"),))
+                                 (OperationGrant("serve_preset"),), owner_created=CONTROL_ACCOUNT_CREATED)
     _, result = await tool_execution.execute_tool_block(
         ToolBlock("serve_preset", '{"name":"preset"}'), owner="alice", session_id="thread",
         workspace=str(work), request_authority=authority, security_context=ToolRunSecurityContext())

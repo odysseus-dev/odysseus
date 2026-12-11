@@ -37,6 +37,14 @@ from routes.cookbook_helpers import (
 )
 
 
+def _posix_bash() -> str:
+    """bash for the POSIX install snippets; skip on Windows, where a bare
+    `bash` is usually the WSL launcher and the snippets do not run natively."""
+    if os.name == "nt":
+        pytest.skip("POSIX install snippet")
+    return "bash"
+
+
 def test_safe_env_prefix_accepts_quoted_venv_path():
     assert (
         _safe_env_prefix("source '~/vllm-env/bin/activate'")
@@ -352,7 +360,7 @@ def test_pip_install_fallback_chain_propagates_failure_in_venv():
         "&& echo user_attempt; }"
     )
     result = subprocess.run(
-        ["bash", "-c", script],
+        [_posix_bash(), "-c", script],
         capture_output=True, text=True, timeout=10,
     )
     assert "user_attempt" not in result.stdout
@@ -370,7 +378,7 @@ def test_pip_install_fallback_chain_tries_user_outside_venv():
         "'"
     )
     result = subprocess.run(
-        ["bash", "-c", script],
+        [_posix_bash(), "-c", script],
         capture_output=True, text=True, timeout=10,
     )
     assert "user_attempt" in result.stdout, "Chain should try --user when not in venv and base fails"
@@ -488,7 +496,7 @@ def test_pip_install_attempt_failure_propagates_real_exit_code():
     to confirm the subshell exits with pip's non-zero status."""
     snippet = _pip_install_attempt("python3 -m pip install __nonexistent_package_12345__")
     result = subprocess.run(
-        ["bash", "-c", snippet],
+        [_posix_bash(), "-c", snippet],
         capture_output=True,
         text=True,
         timeout=60,
@@ -500,7 +508,7 @@ def test_pip_install_attempt_success_exits_zero():
     """When pip succeeds, the subshell should exit 0."""
     snippet = _pip_install_attempt("python3 -c 'pass'")
     result = subprocess.run(
-        ["bash", "-c", snippet],
+        [_posix_bash(), "-c", snippet],
         capture_output=True,
         text=True,
         timeout=15,
@@ -512,7 +520,7 @@ def test_pip_install_attempt_surfaces_stderr_on_failure():
     """On failure, the last 5 lines of pip output should appear in stdout."""
     snippet = _pip_install_attempt("python3 -m pip install __nonexistent_package_12345__")
     result = subprocess.run(
-        ["bash", "-c", snippet],
+        [_posix_bash(), "-c", snippet],
         capture_output=True,
         text=True,
         timeout=60,

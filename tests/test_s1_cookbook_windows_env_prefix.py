@@ -8,7 +8,7 @@ from src.tool_approvals import ToolApprovalStore
 from src.tool_capabilities import ToolRunSecurityContext, capabilities_for_action
 from src.tool_types import ToolBlock
 from src import tool_execution
-from tests.test_wave3_local_control import control_app  # noqa: F401
+from tests.test_wave3_local_control import CONTROL_ACCOUNT_CREATED, control_app  # noqa: F401
 
 
 @pytest.mark.asyncio
@@ -18,19 +18,20 @@ async def test_delegated_remote_windows_venv_env_prefix(control_app, monkeypatch
     _, spawned, work = control_app
     state = json.loads((work / "cookbook.json").read_text())
     state["env"] = {"servers": [{"host": "winbox", "env": "venv",
-                                  "envPath": "C:\\Users\\me\\venv", "platform": "windows"}]}
+                                  "envPath": "C:\\Users\\O'Brien\u2019s\\venv", "platform": "windows"}]}
     (work / "cookbook.json").write_text(json.dumps(state))
     monkeypatch.setattr(cookbook_routes, "_binary_available", AsyncMock(return_value=True))
     copied = []
 
     async def scp(path, *a, **k):
-        copied.append(path.read_text())
+        copied.append(path.read_text(encoding="utf-8-sig"))
         return 1, b"", b"fixture: intercepted"
 
     monkeypatch.setattr(cookbook_routes, "run_scp_async", scp)
     content = json.dumps({"repo_id": "org/model", "host": "winbox",
                           "cmd": "llama-server --model 'C:\\Models\\m.gguf'"})
-    authority = RequestAuthority("rt-env", "alice", "thread", str(work), (OperationGrant("serve_model"),))
+    authority = RequestAuthority("rt-env", "alice", "thread", str(work), (OperationGrant("serve_model"),),
+                                 owner_created=CONTROL_ACCOUNT_CREATED)
     store = ToolApprovalStore()
     pending = store.create(owner="alice", session_id="thread", origin_run_id="run",
                            tool_name="serve_model", content=content, workspace=str(work),
@@ -45,7 +46,7 @@ async def test_delegated_remote_windows_venv_env_prefix(control_app, monkeypatch
     lines = copied[0].splitlines()
     env_line = next(l for l in lines if l.startswith("& '") and "Activate" in l)
     assert any(l.startswith("& 'llama-server'") for l in lines)
-    assert env_line == "& 'C:\\Users\\me\\venv\\Scripts\\Activate.ps1'", env_line
+    assert env_line == "& 'C:\\Users\\O''Brien\u2019\u2019s\\venv\\Scripts\\Activate.ps1'", env_line
 
 
 @pytest.mark.parametrize("prefix", ["& '~/venv/Scripts/Activate.ps1'", "& '~\\venv\\Scripts\\Activate.ps1'", "& '~'"])

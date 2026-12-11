@@ -1,10 +1,12 @@
 """Behavioral regression tests for subprocess and SSH/SCP argv boundaries."""
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from starlette.requests import Request
 
 from core.platform_compat import _scp_exec_argv, _ssh_exec_argv
@@ -552,7 +554,7 @@ async def test_remote_windows_runner_executes_only_the_validated_argv(monkeypatc
     copied = []
 
     async def scp(local_file, remote, remote_dest, ssh_port, **kwargs):
-        copied.append(local_file.read_text(encoding="utf-8"))
+        copied.append(local_file.read_text(encoding="utf-8-sig"))
         return 1, b"", b"copy intercepted"
 
     monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmp_path / "logs")
@@ -563,7 +565,7 @@ async def test_remote_windows_runner_executes_only_the_validated_argv(monkeypatc
         for route in cookbook_routes.setup_cookbook_routes().routes
         if route.path == "/api/model/serve" and "POST" in route.methods
     )
-    marker = "/tmp/odysseus-powershell-injected"
+    marker = (tmp_path / "injected").as_posix()
     cmd = _POWERSHELL_REPARSE_CMD.format(marker=marker)
 
     await endpoint(
@@ -592,5 +594,172 @@ async def test_remote_windows_runner_executes_only_the_validated_argv(monkeypatc
         encoding="utf-8",
     )
     proc = subprocess.run([pwsh, "-NoProfile", "-File", str(script)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "INJECTED" not in proc.stdout
     assert proc.stdout.startswith("<--model><a\" ; New-Item"), proc.stdout + proc.stderr
+
+
+def test_powershell_single_quote_escape_covers_typographic_quotes():
+    # PowerShell ends a single-quoted string on U+2018..U+201B as well as '.
+    assert cookbook_helpers._ps_squote("a'b\u2018c\u2019d\u201ae\u201bf") == (
+        "a''b\u2018\u2018c\u2019\u2019d\u201a\u201ae\u201b\u201bf"
+    )
+    assert cookbook_helpers._safe_env_prefix("& 'C:/venv\u2019x/Scripts/Activate.ps1'") == (
+        "& 'C:/venv\u2019\u2019x/Scripts/Activate.ps1'"
+    )
+    prefix = "& 'C:\\O''Brien\\Scripts\\Activate.ps1'"
+    assert cookbook_helpers._safe_env_prefix(prefix, allow_target_expansion=False) == prefix
+
+
+def test_remote_windows_gpu_pinning_uses_the_assignment_prefix():
+    # The PowerShell runner turns leading NAME=value words into $env:
+    # assignments. A literal `$env:X="0"; ` prefix fails the validator.
+    cmd = cookbook_helpers._validate_serve_cmd(
+        'GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 CUDA_VISIBLE_DEVICES=0 '
+        'python -m llama_cpp.server --model "C:\\models\\m.gguf" --port 8080'
+    )
+    assert cookbook_helpers._powershell_serve_statement(cmd) == (
+        "$env:GGML_CUDA_ENABLE_UNIFIED_MEMORY = '1'; $env:CUDA_VISIBLE_DEVICES = '0'; "
+        "& 'python' '-m' 'llama_cpp.server' '--model' 'C:\\models\\m.gguf' '--port' '8080'"
+    )
+    with pytest.raises(HTTPException):
+        cookbook_helpers._validate_serve_cmd(
+            '$env:CUDA_VISIBLE_DEVICES="0"; python -m llama_cpp.server --model "C:\\m.gguf"'
+        )
+
+
+def _decode_windows_runner(data):
+    assert data.startswith(b"\xef\xbb\xbf")
+    assert data.endswith(b"\r\n")
+    assert not set(b"\r\n") & set(data.replace(b"\r\n", b""))
+    return data.decode("utf-8-sig")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cmd, env_prefix, argv",
+    [
+        # U+0451 and U+0442 encode to D1 91 / D1 82. Read as cp1252 by Windows
+        # PowerShell 5.1, 0x91 and 0x82 are typographic single quotes.
+        ('llama-server --alias "x\u0451; New-Item -ItemType File -Path {marker} | Out-Null; \u0451"', None,
+         ["--alias", "x\u0451; New-Item -ItemType File -Path {marker} | Out-Null; \u0451"]),
+        ('llama-server --alias "x\u0442; New-Item -ItemType File -Path {marker} | Out-Null; \u0442"', None,
+         ["--alias", "x\u0442; New-Item -ItemType File -Path {marker} | Out-Null; \u0442"]),
+        ("llama-server --port 8080", '& "C:/venv\u2019 (New-Item -ItemType File -Path {marker}) \u2019/Activate.ps1"',
+         ["--port", "8080"]),
+        ("llama-server --port 8080", '& "C:/venv\u0451 (New-Item -ItemType File -Path {marker}) \u0451/Activate.ps1"',
+         ["--port", "8080"]),
+        ('llama-server --alias "café"', "activation_fixture", ["--alias", "café"]),
+    ],
+)
+@pytest.mark.parametrize("native", [False, True], ids=["runner-bytes", "powershell-5.1"])
+async def test_remote_windows_runner_is_literal_under_windows_powershell(monkeypatch, tmp_path, cmd, env_prefix, argv, native):
+    import json
+    import shutil
+    import subprocess
+
+    from routes.cookbook_helpers import ServeRequest
+
+    powershell = shutil.which("powershell") if native else None
+    if native and not powershell:
+        pytest.skip("Windows PowerShell 5.1 is required for native execution")
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    copied = []
+
+    async def scp(local_file, remote, remote_dest, ssh_port, **kwargs):
+        copied.append(local_file.read_bytes())
+        return 1, b"", b"copy intercepted"
+
+    monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
+    monkeypatch.setattr(cookbook_routes, "run_scp_async", scp)
+    endpoint = next(
+        route.endpoint
+        for route in cookbook_routes.setup_cookbook_routes().routes
+        if route.path == "/api/model/serve" and "POST" in route.methods
+    )
+    marker = (tmp_path / "injected").as_posix()
+    activate = env_prefix == "activation_fixture"
+    if activate:
+        activation = tmp_path / "O'Brien\u2019s environment" / "Activate.ps1"
+        activation.parent.mkdir()
+        activation.write_text("$env:ODY_TEST_ACTIVATED = 'yes'\n", encoding="utf-8-sig")
+        wire_path = activation.as_posix().replace("'", "''")
+        env_prefix = f"& '{wire_path}'"
+    await endpoint(
+        _serve_admin_request(),
+        ServeRequest(
+            repo_id="example/model",
+            cmd=cmd.format(marker=marker),
+            env_prefix=env_prefix.format(marker=marker) if env_prefix else None,
+            remote_host="winbox",
+            platform="windows",
+        ),
+    )
+
+    assert len(copied) == 1
+    # The runner is launched with `powershell -File`, i.e. Windows PowerShell
+    # 5.1, which decodes a BOM-less script in the ANSI code page.
+    lines = _decode_windows_runner(copied[0]).splitlines()
+    body = [line for line in lines if line.startswith("& ")]
+    assert len(body) == (2 if env_prefix else 1)
+    if not native:
+        return
+    script = tmp_path / "runner.ps1"
+    # Stub the executable and omit setup that could install packages. Retain
+    # the exact activation and invocation lines from the runner.
+    script.write_text(
+        "\n".join([
+            "if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { exit 2 }",
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+            "Remove-Item Env:ODY_TEST_ACTIVATED -ErrorAction SilentlyContinue",
+            "function llama-server {",
+            "  Write-Output (ConvertTo-Json -Compress -InputObject @{ argv = @($args); activated = $env:ODY_TEST_ACTIVATED })",
+            "}",
+            *body, "",
+        ]),
+        encoding="utf-8-sig", newline="\r\n",
+    )
+    proc = subprocess.run(
+        [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        capture_output=True, encoding="utf-8", errors="replace",
+        timeout=60,
+    )
+    assert not (tmp_path / "injected").exists(), proc.stdout + proc.stderr
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(proc.stdout) == {
+        "argv": [arg.format(marker=marker) for arg in argv],
+        "activated": "yes" if activate else None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_remote_windows_download_runner_preserves_bom_and_literal_paths(monkeypatch, tmp_path):
+    from routes.cookbook_helpers import ModelDownloadRequest
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmp_path / "logs")
+    copied = []
+
+    async def scp(local_file, *args, **kwargs):
+        copied.append(local_file.read_bytes())
+        return 1, b"", b"copy intercepted"
+
+    monkeypatch.setattr(cookbook_routes, "run_scp_async", scp)
+    endpoint = next(
+        route.endpoint
+        for route in cookbook_routes.setup_cookbook_routes().routes
+        if route.path == "/api/model/download" and "POST" in route.methods
+    )
+    await endpoint(
+        _serve_admin_request(),
+        ModelDownloadRequest(
+            repo_id="example/model", hf_token="hf_test_fixture", remote_host="winbox", platform="windows",
+            local_dir="C:/Modèles", env_prefix="& 'C:/O''Brien\u2019s/Scripts/Activate.ps1'",
+        ),
+    )
+    assert len(copied) == 1
+    lines = _decode_windows_runner(copied[0]).splitlines()
+    assert "$env:HF_HOME = 'C:/Modèles'" in lines
+    assert "& 'C:/O''Brien\u2019\u2019s/Scripts/Activate.ps1'" in lines

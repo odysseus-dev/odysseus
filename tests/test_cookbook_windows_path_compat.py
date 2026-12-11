@@ -17,7 +17,7 @@ def windows_serve(monkeypatch, tmp_path):
     copied = []
 
     async def scp(local_file, *args, **kwargs):
-        copied.append(local_file.read_text(encoding="utf-8"))
+        copied.append(local_file.read_text(encoding="utf-8-sig"))
         return 1, b"", b"fixture: copy intercepted"
 
     monkeypatch.setattr(cookbook_routes, "run_scp_async", scp)

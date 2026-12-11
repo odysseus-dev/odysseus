@@ -588,11 +588,15 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
     return "\n".join(lines) + "\n"
 
 
+# PowerShell closes a single-quoted string on any of these, not only on '.
+_PS_SINGLE_QUOTE_CHARS = "'\u2018\u2019\u201a\u201b"
+
+
 def _ps_squote(v: str) -> str:
     """Escape a value for PowerShell single-quoted string interpolation.
     Belt-and-suspenders on top of _validate_token's regex — if the regex
     is ever loosened, this still keeps the heredoc shell-safe."""
-    return v.replace("'", "''")
+    return "".join(ch * 2 if ch in _PS_SINGLE_QUOTE_CHARS else ch for ch in v)
 
 
 def _bash_squote(v: str) -> str:
@@ -1262,9 +1266,6 @@ def _split_serve_assignments(words):
         yield None, list(word)
 
 
-_PS_SINGLE_QUOTE_CHARS = "'‘’‚‛"
-
-
 def _powershell_serve_statement(cmd: str) -> str:
     """Render a validated POSIX serve command as one literal PowerShell call.
 
@@ -1280,7 +1281,7 @@ def _powershell_serve_statement(cmd: str) -> str:
         raise HTTPException(400, "Shell substitutions in cmd are not supported on Windows hosts")
 
     def _literal(value: str) -> str:
-        return "'" + "".join(ch * 2 if ch in _PS_SINGLE_QUOTE_CHARS else ch for ch in value) + "'"
+        return "'" + _ps_squote(value) + "'"
 
     def _expr(parts) -> str:
         pieces = []
@@ -1956,10 +1957,16 @@ def _safe_env_prefix(ep: str | None, *, allow_target_expansion: bool = True) -> 
     if not ep:
         return ep
     import shlex
-    try:
-        parts = shlex.split(ep, posix=True)
-    except ValueError:
-        raise HTTPException(400, "Invalid env_prefix")
+    # PowerShell path prefixes on the wire use doubled ASCII apostrophes.
+    # Decode those before the common path checks. shlex would drop them.
+    ps_path = re.fullmatch(r"\s*&\s*'((?:[^']|'')*)'\s*", ep)
+    if ps_path:
+        parts = ["&", ps_path[1].replace("''", "'")]
+    else:
+        try:
+            parts = shlex.split(ep, posix=True)
+        except ValueError:
+            raise HTTPException(400, "Invalid env_prefix")
     if len(parts) != 2 or parts[0] not in {"source", "."}:
         # Bash conda activation emitted by the frontend:
         #   eval "$(conda shell.bash hook)" && conda activate ENV
@@ -1988,7 +1995,7 @@ def _safe_env_prefix(ep: str | None, *, allow_target_expansion: bool = True) -> 
             # a leading `~` into the target's $HOME, which approval did not seal.
             if not allow_target_expansion and (path == "~" or path.startswith(("~/", "~\\"))):
                 raise HTTPException(400, _LATE_BOUND_SERVE_PATH_ERROR)
-            return "& '" + path.replace("'", "''") + "'"
+            return "& '" + _ps_squote(path) + "'"
 
         raise HTTPException(400, "Invalid env_prefix")
     path = parts[1]
