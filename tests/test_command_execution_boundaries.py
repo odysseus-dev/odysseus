@@ -1,10 +1,12 @@
 """Behavioral regression tests for subprocess and SSH/SCP argv boundaries."""
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from starlette.requests import Request
 
 from core.platform_compat import _scp_exec_argv, _ssh_exec_argv
@@ -604,6 +606,27 @@ def test_powershell_single_quote_escape_covers_typographic_quotes():
     assert cookbook_helpers._safe_env_prefix("& 'C:/venv\u2019x/Scripts/Activate.ps1'") == (
         "& 'C:/venv\u2019\u2019x/Scripts/Activate.ps1'"
     )
+
+
+def test_remote_windows_gpu_pinning_uses_the_assignment_prefix():
+    # The PowerShell runner turns leading NAME=value words into $env:
+    # assignments. A literal `$env:X="0"; ` prefix fails the validator.
+    cmd = cookbook_helpers._validate_serve_cmd(
+        'GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 CUDA_VISIBLE_DEVICES=0 '
+        'python -m llama_cpp.server --model "C:\\models\\m.gguf" --port 8080'
+    )
+    assert cookbook_helpers._powershell_serve_statement(cmd) == (
+        "$env:GGML_CUDA_ENABLE_UNIFIED_MEMORY = '1'; $env:CUDA_VISIBLE_DEVICES = '0'; "
+        "& 'python' '-m' 'llama_cpp.server' '--model' 'C:\\models\\m.gguf' '--port' '8080'"
+    )
+    with pytest.raises(HTTPException):
+        cookbook_helpers._validate_serve_cmd(
+            '$env:CUDA_VISIBLE_DEVICES="0"; python -m llama_cpp.server --model "C:\\m.gguf"'
+        )
+    source = (Path(__file__).resolve().parents[1] / "static" / "js" / "cookbook.js").read_text(encoding="utf-8")
+    assert "_gpuEnvPrefix(gpuId, true)" not in source
+    assert '$env:GGML_CUDA_ENABLE_UNIFIED_MEMORY="1"' not in source
+    assert "const _lcpServer = `${lcPrefix}" in source
 
 
 @pytest.mark.asyncio
