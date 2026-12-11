@@ -256,7 +256,7 @@ async def test_extraction_jobs_wait_for_active_stream_before_running(monkeypatch
         state["events"].append(f"{name}-end")
         state["concurrent"] -= 1
 
-    jobs = [("memory", make_job("memory")), ("skill", make_job("skill"))]
+    jobs = [("memory", lambda: make_job("memory")), ("skill", lambda: make_job("skill"))]
 
     task = asyncio.create_task(chat_helpers._run_extraction_jobs_sequentially("sess-X", jobs, max_wait_s=2.0))
 
@@ -307,8 +307,8 @@ async def test_run_post_response_tasks_does_not_fire_extraction_concurrently(mon
     async def fake_sequential_runner(session_id, jobs, max_wait_s=120.0):
         captured_jobs["session_id"] = session_id
         captured_jobs["names"] = [name for name, _ in jobs]
-        for _, job in jobs:
-            await job
+        for _, start_job in jobs:
+            await start_job()
 
     monkeypatch.setattr(chat_helpers, "_run_extraction_jobs_sequentially", fake_sequential_runner)
 
@@ -461,3 +461,56 @@ def test_payload_omits_session_id_when_not_provided(monkeypatch):
     assert len(captured) == 1
     assert "session_id" not in captured[0]
     assert "cache_prompt" not in captured[0]
+
+
+@pytest.mark.asyncio
+async def test_extraction_does_not_start_after_an_idle_timeout(monkeypatch):
+    chat_helpers = _install_chat_helpers_stubs(monkeypatch)
+    monkeypatch.setattr(chat_helpers, "_is_session_stream_active", lambda _: True)
+    start = MagicMock()
+    await chat_helpers._run_extraction_jobs_sequentially("busy", [("memory", start)], max_wait_s=0)
+    start.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_approval_pause_does_not_schedule_optional_inference(monkeypatch):
+    chat_helpers = _install_chat_helpers_stubs(monkeypatch)
+    spawn = MagicMock()
+    monkeypatch.setattr(chat_helpers, "_spawn_bg", spawn)
+    monkeypatch.setattr(chat_helpers, "needs_auto_name", lambda _: True)
+    sess = SimpleNamespace(history=[object()] * 8, name="New conversation")
+    chat_helpers.run_post_response_tasks(
+        sess, MagicMock(), "held", "make the change", "Allow this exact operation?",
+        {"completion_decision": {"status": "awaiting_user"}}, {"auto_memory": True, "auto_skills": True},
+        MagicMock(), MagicMock(), None, agent_rounds=5, agent_tool_calls=4, skills_manager=MagicMock(),
+    )
+    spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_optional_chat_inference_cancels_without_starting_queued_work(monkeypatch):
+    chat_helpers = _install_chat_helpers_stubs(monkeypatch)
+    monkeypatch.setattr(chat_helpers, "_is_session_stream_active", lambda _: False)
+    active = asyncio.Event()
+    cancelled = asyncio.Event()
+    pending = MagicMock()
+
+    async def extraction():
+        active.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    chat_helpers._spawn_bg(
+        chat_helpers._run_extraction_jobs_sequentially("session", [("memory", extraction), ("skill", pending)]),
+        name="chat-extraction",
+    )
+    await asyncio.wait_for(active.wait(), 1)
+    task, = chat_helpers.chat_tasks_for_shutdown()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cancelled.is_set()
+    pending.assert_not_called()
+    assert not chat_helpers.chat_tasks_for_shutdown()

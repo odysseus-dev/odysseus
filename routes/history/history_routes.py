@@ -15,6 +15,7 @@ from src.auth_helpers import effective_user, require_chat_api_token_scope
 from src.topic_analyzer import analyze_topics
 from src.upload_handler import reserve_message_upload_references
 from src.tool_approval_scopes import sanitize_client_message_metadata
+from src.tool_history import replayed_gate_sources
 from routes.session_routes import (
     _message_role,
     _message_text,
@@ -685,7 +686,11 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
         _verify_session_owner(request, session_id)
         try:
             body = await request.json()
-            meta_update = body.get("metadata", {})
+            if not isinstance(body, dict) or not isinstance(body.get("metadata", {}), dict):
+                raise HTTPException(400, "metadata must be a JSON object")
+            # Same boundary as the other routes that persist caller metadata:
+            # replay provenance and grant state are written by the server only.
+            meta_update = sanitize_client_message_metadata(body.get("metadata", {})) or {}
             session = session_manager.get_session(session_id)
 
             # Update in-memory
@@ -726,6 +731,8 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             return {"status": "ok"}
         except KeyError:
             raise HTTPException(404, "Session not found")
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error(f"Update last meta error {session_id}: {e}")
             raise HTTPException(500, str(e))
@@ -763,6 +770,70 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             meta1 = (msg1.metadata if isinstance(msg1, ChatMessage) else msg1.get('metadata')) or {}
             meta2 = (msg2.metadata if isinstance(msg2, ChatMessage) else msg2.get('metadata')) or {}
             merged_meta = {**meta1, **meta2}
+            # A continue joins two server turns. Keep both replay records in
+            # order; the ordinary metadata overlay below still governs every
+            # other key. When a primary-only trace is joined to a compact
+            # trace, carry its recorded gate decisions in the compact trace
+            # using the same metadata-only marker consumed by conversation().
+            tool_events1 = meta1.get('tool_events')
+            tool_events2 = meta2.get('tool_events')
+            if isinstance(tool_events1, list) or isinstance(tool_events2, list):
+                merged_meta['tool_events'] = [
+                    *(tool_events1 if isinstance(tool_events1, list) else []),
+                    *(tool_events2 if isinstance(tool_events2, list) else []),
+                ]
+            clean1 = meta1.get('clean_v3_turn')
+            clean2 = meta2.get('clean_v3_turn')
+            has_clean_trace = isinstance(clean1, list) or isinstance(clean2, list)
+
+            def gate_markers(metadata, include_tool_events=True):
+                from src.background_tool_jobs import background_result_context
+
+                sources = (replayed_gate_sources({'role': 'assistant', 'metadata': metadata})
+                           if include_tool_events else [])
+                for context in background_result_context(metadata):
+                    context_meta = context.get('metadata') or {}
+                    if (context_meta.get('trusted') is False
+                            and context_meta.get('tool_gate_untrusted') is True):
+                        sources.append(str(context_meta.get('source') or 'replayed context'))
+                if (metadata.get('trusted') is False
+                        and metadata.get('tool_gate_untrusted') is True):
+                    sources.append('merged assistant context')
+                sources = list(dict.fromkeys(sources))
+                return [{'role': 'user', 'content': '', 'metadata': {
+                    'trusted': False, 'source': source, 'tool_gate_untrusted': True,
+                }} for source in sources]
+
+            if has_clean_trace:
+                first_clean = clean1 if isinstance(clean1, list) else []
+                second_clean = clean2 if isinstance(clean2, list) else []
+                primary_first = not first_clean and isinstance(tool_events1, list) and bool(tool_events1)
+                primary_second = not second_clean and isinstance(tool_events2, list) and bool(tool_events2)
+
+                merged_meta['clean_v3_turn'] = [
+                    *gate_markers(meta1, include_tool_events=primary_first), *first_clean,
+                    *gate_markers(meta2, include_tool_events=primary_second), *second_clean,
+                ]
+            else:
+                # A positive assistant-level/background marker has no tool
+                # trace for the compact engine to inspect. Preserve it in a
+                # marker-only trace; conversation() still appends the visible
+                # merged prose and trims the marker with its containing turn.
+                markers = [*gate_markers(meta1), *gate_markers(meta2)]
+                if markers:
+                    merged_meta['clean_v3_turn'] = markers
+            # The primary engine observes assistant metadata directly. Keep a
+            # positive marker if either server-owned row carried one, even when
+            # the second row's ordinary metadata overlay would replace it.
+            first_markers = gate_markers(meta1)
+            second_markers = gate_markers(meta2)
+            positive = [m['metadata']['source'] for m in (*first_markers, *second_markers)]
+            if positive:
+                merged_meta.update({
+                    'trusted': False,
+                    'source': '; '.join(dict.fromkeys(positive)),
+                    'tool_gate_untrusted': True,
+                })
             thinking1 = str(meta1.get('thinking') or '').strip()
             thinking2 = str(meta2.get('thinking') or '').strip()
             if thinking1 and thinking2:

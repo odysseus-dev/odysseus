@@ -57,6 +57,8 @@ async def run_auto_sort(owner: str, skip_llm: bool = False, delete_throwaway: bo
     Returns a human-readable summary of what was done.
     """
     from core.database import SessionLocal, Session as DbSession, ChatMessage as DbMsg
+    from core.models import get_session_manager_instance
+    from src.cleanup_service import delete_selected_session_row
     from src.llm_core import llm_call_async
     from src.task_endpoint import resolve_task_endpoint, task_llm_call_async
 
@@ -65,6 +67,8 @@ async def run_auto_sort(owner: str, skip_llm: bool = False, delete_throwaway: bo
         # ── Phase 1: Delete only empty and explicitly Incognito sessions ──
         deleted_empty = 0
         deleted_throwaway = 0
+        manager = get_session_manager_instance()
+        deleted_sessions = []
 
         rows = db.query(DbSession).filter(
             DbSession.archived == False,
@@ -78,8 +82,8 @@ async def run_auto_sort(owner: str, skip_llm: bool = False, delete_throwaway: bo
             created_at = _as_naive_utc(row.created_at or row.updated_at) or _utcnow_naive()
             is_fresh = (_utcnow_naive() - created_at) < _FRESH_EMPTY_SESSION_GRACE
             if (row.name or "").strip() == "Incognito":
-                deleted_throwaway += 1
-                db.delete(row)
+                if delete_selected_session_row(db, row, manager, deleted_sessions):
+                    deleted_throwaway += 1
                 continue
             if is_session_recently_active(row, now=cleanup_now):
                 continue
@@ -90,11 +94,14 @@ async def run_auto_sort(owner: str, skip_llm: bool = False, delete_throwaway: bo
             if not has_messages:
                 if is_fresh:
                     continue
-                deleted_empty += 1
-                db.delete(row)
+                if delete_selected_session_row(db, row, manager, deleted_sessions):
+                    deleted_empty += 1
 
         if deleted_empty or deleted_throwaway:
             db.commit()
+            for deleted_id, deleted_owner in deleted_sessions:
+                manager.sessions.pop(deleted_id, None)
+                manager._session_deleted(deleted_owner, deleted_id)
             logger.info(f"Auto-sort: deleted {deleted_empty} empty + {deleted_throwaway} throwaway sessions")
 
         # ── Phase 2: AI folder assignment ──

@@ -1,0 +1,334 @@
+"""OPT-03 regressions: pre-validation normalization and recoverable schema/policy errors."""
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import threading
+
+import pytest
+
+from src.agent_loop import stream_agent_loop
+from src.agent_runtime.authority import bind_request_authority, create_request_authority
+from src.agent_runtime.canonical_engine import CandidateRound, validate_batch
+from src.agent_runtime.canonical_selection import candidate_enrollment
+from src.tool_policy import ToolPolicy
+from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
+from src.turn_contract import resolve_turn_contract
+
+
+@pytest.mark.parametrize("args", [
+    {}, {"title": "Draft"}, {"title": " ", "content": ""},
+    {"title": "Draft", "content": False}, {"title": "Draft", "language": True, "content": ""},
+    '{"title":"Draft","content":"","content":"Other"}', '{"title":"Draft","content":',
+])
+def test_document_function_converter_rejects_malformed_structure(args):
+    from src.tool_schemas import function_call_to_tool_block
+
+    assert function_call_to_tool_block("create_document", args) is None
+
+
+def test_legacy_document_proposals_preserve_field_boundaries():
+    from src.agent_tools.document_tools import _parse_document_creation
+    from src.tool_parsing import parse_tool_blocks
+
+    draft = _parse_document_creation("markdown")
+    assert (draft.title, draft.language, draft.content) == ("markdown", "markdown", "")
+    blank_title, = parse_tool_blocks("```create_document\n\nmarkdown\nBody\n```")
+    with pytest.raises(ValueError, match="nonblank title"):
+        _parse_document_creation(blank_title.content)
+    draft = _parse_document_creation("<title>Draft</title><content> \n </content>")
+    assert draft.content == " \n "
+    raw = json.dumps({"function": {
+        "name": "create_document", "arguments": '{"title":"Draft","content":"","content":"Other"}',
+    }})
+    assert parse_tool_blocks(raw) == []
+    duplicate = '<tool_call>{"name":"create_document","arguments":{"title":"A","title":"B","content":""}}</tool_call>'
+    assert parse_tool_blocks(duplicate) == []
+    valid, = parse_tool_blocks(
+        '<tool_call><invoke name="create_document"><parameter name="title">Draft</parameter>'
+        '<parameter name="content"> \n </parameter></invoke></tool_call>',
+    )
+    assert _parse_document_creation(valid.content).content == " \n "
+
+
+@pytest.mark.parametrize("bad_args", [
+    '{"query":"first","query":"second"}',
+    '{"query":"first","extra":{"limit":5,"limit":6}}',
+    '{"query":"first","limit":NaN}',
+    '{"query":"first","limit":1e999}',
+    {"query": "first", "extra": {"limit": float("inf")}},
+])
+def test_native_converter_rejects_strict_json_contract_violations(bad_args):
+    from src.tool_schemas import function_call_to_tool_block
+
+    assert function_call_to_tool_block("web_search", bad_args) is None
+
+
+def test_strict_native_decoder_preserves_empty_no_argument_schema():
+    from src.tool_schemas import function_call_to_tool_block
+
+    assert function_call_to_tool_block("get_workspace", "{}") is not None
+    assert function_call_to_tool_block("get_workspace", "") is not None
+    assert function_call_to_tool_block("get_workspace", '{"unused":1e999}') is None
+
+
+@pytest.mark.parametrize("markup", [
+    '```web_search\n{"query":"first","query":"second"}\n```',
+    '<tool_call><web_search>{"query":"first","query":"second"}</web_search></tool_call>',
+    '<｜tool▁call▁begin｜>web_search<｜tool▁sep｜>{"query":"first","query":"second"}<｜tool▁call▁end｜>',
+    '<|tool_call|>call:web_search{"query":"first","query":"second"}<|tool_call|>',
+])
+def test_compatibility_ingress_rejects_duplicate_json_keys(markup):
+    from src.tool_parsing import parse_tool_blocks
+
+    assert parse_tool_blocks(markup) == []
+
+
+def test_raw_openai_text_ingress_rejects_nonfinite_arguments():
+    from src.tool_parsing import parse_tool_blocks
+
+    raw = '{"function":{"name":"web_search","arguments":"{\\"query\\":\\"x\\",\\"limit\\":Infinity}"}}'
+    assert parse_tool_blocks(raw) == []
+
+
+def test_raw_openai_text_ingress_rejects_malformed_arguments_for_empty_tool():
+    from src.tool_parsing import parse_tool_blocks
+
+    raw = json.dumps({"function": {"name": "get_workspace", "arguments": "{"}})
+    assert parse_tool_blocks(raw) == []
+
+
+def test_structured_document_human_language_alias_does_not_pollute_body():
+    from src.agent_tools.document_tools import _parse_document_creation
+    from src.tool_schemas import function_call_to_tool_block
+
+    block = function_call_to_tool_block(
+        "create_document", '{"title":"Repair Notes","language":"en","content":"Body"}',
+    )
+    assert block is not None
+    draft = _parse_document_creation(block.content)
+    assert (draft.title, draft.language, draft.content) == ("Repair Notes", "markdown", "Body")
+
+
+def test_strict_json_boundary_preserves_supported_compatibility_recovery():
+    from src.tool_parsing import parse_tool_blocks
+
+    search, = parse_tool_blocks('<tool_call><web_search>latest weather</web_search></tool_call>')
+    assert search.content == "latest weather"
+    gemma, = parse_tool_blocks('<|tool_call|>call:web_search{query: "latest weather"}<|tool_call|>')
+    assert gemma.content == "latest weather"
+
+
+class _SequencedProvider:
+    def __init__(self, responses: list[list[dict]]) -> None:
+        outer = self
+        self._responses = list(responses)
+        self.calls: list[dict] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                outer.calls.append(body)
+                idx = min(len(outer.calls) - 1, len(outer._responses) - 1)
+                frames = outer._responses[idx]
+                payload = "".join(
+                    f"data: {json.dumps(f)}\n\n" if isinstance(f, dict) else f
+                    for f in frames
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_port}/v1"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def _enable_canonical_env(monkeypatch) -> None:
+    from core.database import engine
+    from src.agent_runtime.tool_policy_authority import initialize_tool_policy
+
+    monkeypatch.setenv("ODYSSEUS_HV2_ACTIVATE", "1")
+    monkeypatch.setenv("ODYSSEUS_CANONICAL_ENGINE_CANDIDATE", "1")
+    monkeypatch.setenv("ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED", "1")
+    monkeypatch.setenv("AUTH_ENABLED", "1")
+    monkeypatch.setenv("LOCALHOST_BYPASS", "false")
+    monkeypatch.setenv("WEB_CONCURRENCY", "1")
+    initialize_tool_policy(engine)
+
+
+def test_opt03_validate_batch_normalizes_before_schema_validation():
+    rr = CandidateRound()
+    rr.native_seen = True
+    rr.calls = [
+        {"id": "c1", "name": "app_api", "arguments": json.dumps({"path": "/api/cookbook/gpus"})},
+    ]
+    app_api_schema = [s for s in FUNCTION_TOOL_SCHEMAS if s["function"]["name"] == "app_api"]
+    batch = validate_batch(rr, app_api_schema, set())
+    assert len(batch) == 1
+    assert batch[0][1].tool_type == "app_api"
+
+    rr2 = CandidateRound()
+    rr2.native_seen = True
+    rr2.calls = [
+        {
+            "id": "c2",
+            "name": "api_call",
+            "arguments": json.dumps({"integration": "Gitea", "method": "get", "path": "/api/v1/user"}),
+        },
+    ]
+    api_call_schema = [s for s in FUNCTION_TOOL_SCHEMAS if s["function"]["name"] == "api_call"]
+    batch2 = validate_batch(rr2, api_call_schema, set())
+    assert len(batch2) == 1
+    assert batch2[0][1].tool_type == "api_call"
+
+
+@pytest.mark.asyncio
+async def test_opt03_unoffered_tool_returns_recoverable_error_and_recovers(monkeypatch, tmp_path):
+    _enable_canonical_env(monkeypatch)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    provider = _SequencedProvider([
+        [
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "bash", "arguments": "{\"command\":\"ls\"}"}}]}}]},
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+            "data: [DONE]\n\n",
+        ],
+        [
+            {"choices": [{"delta": {"content": "Recovered without unoffered tool."}}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+            "data: [DONE]\n\n",
+        ],
+    ])
+    try:
+        contract = resolve_turn_contract(
+            capabilities=["unknown"],
+            schemas=FUNCTION_TOOL_SCHEMAS,
+            policy=ToolPolicy(),
+        )
+        authority = create_request_authority("Say hi", owner="alice", session_id="sess-1", workspace=str(ws))
+        events = []
+        with bind_request_authority(authority), candidate_enrollment():
+            async for chunk in stream_agent_loop(
+                endpoint_url=provider.url,
+                model="test-model",
+                messages=[{"role": "user", "content": "Say hi"}],
+                headers={},
+                turn_contract=contract,
+                session_id="sess-1",
+                owner="alice",
+                disabled_tools=(),
+                request_authority=authority,
+                max_rounds=3,
+            ):
+                events.append(chunk)
+
+        assert len(provider.calls) == 2, f"events={events}"
+        assert any("Tool is outside the offered schema" in e for e in events)
+        assert any("Recovered without unoffered tool." in e for e in events)
+        assert not any('"status": 502' in e for e in events)
+    finally:
+        provider.close()
+
+
+@pytest.mark.asyncio
+async def test_opt03_invalid_args_exhaust_round_limit_cleanly(monkeypatch, tmp_path):
+    _enable_canonical_env(monkeypatch)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    bad_call = [
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_bad", "function": {"name": "update_plan", "arguments": "{}"}}]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        "data: [DONE]\n\n",
+    ]
+    provider = _SequencedProvider([bad_call, bad_call])
+    try:
+        contract = resolve_turn_contract(
+            capabilities=["shell_files"],
+            schemas=FUNCTION_TOOL_SCHEMAS,
+            policy=ToolPolicy(),
+            workspace=str(ws),
+        ) if False else resolve_turn_contract(
+            capabilities=["shell_files"],
+            schemas=FUNCTION_TOOL_SCHEMAS,
+            policy=ToolPolicy(),
+        )
+        authority = create_request_authority("List files", owner="alice", session_id="sess-1", workspace=str(ws))
+        events = []
+        with bind_request_authority(authority), candidate_enrollment():
+            async for chunk in stream_agent_loop(
+                endpoint_url=provider.url,
+                model="test-model",
+                messages=[{"role": "user", "content": "List files"}],
+                headers={},
+                turn_contract=contract,
+                session_id="sess-1",
+                owner="alice",
+                disabled_tools=(),
+                request_authority=authority,
+                max_rounds=2,
+            ):
+                events.append(chunk)
+
+        assert len(provider.calls) == 2, f"events={events}"
+        assert any("provide required fields plan" in e for e in events)
+        assert not any('"status": 502' in e for e in events)
+    finally:
+        provider.close()
+
+
+@pytest.mark.asyncio
+async def test_opt03_policy_blocked_required_op_does_not_502(monkeypatch, tmp_path):
+    _enable_canonical_env(monkeypatch)
+    monkeypatch.setattr("src.tool_execution._owner_is_admin", lambda owner: True)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "a.txt").write_text("secret")
+    provider = _SequencedProvider([])
+    try:
+        contract = resolve_turn_contract(
+            capabilities=["shell_files"],
+            schemas=FUNCTION_TOOL_SCHEMAS,
+            policy=ToolPolicy(),
+            required_tools=["read_file"],
+        )
+        authority = create_request_authority(
+            "Say hello", owner="alice", session_id="sess-1", workspace=str(ws),
+            policy=ToolPolicy(disabled_tools=frozenset({"read_file"})),
+        )
+        events = []
+        with bind_request_authority(authority), candidate_enrollment():
+            async for chunk in stream_agent_loop(
+                endpoint_url=provider.url,
+                model="test-model",
+                messages=[{"role": "user", "content": "Say hello"}],
+                headers={},
+                turn_contract=contract,
+                session_id="sess-1",
+                owner="alice",
+                disabled_tools=(),
+                request_authority=authority,
+                max_rounds=3,
+            ):
+                events.append(chunk)
+
+        assert provider.calls == []
+        assert any('"reason": "tools_unavailable"' in e for e in events)
+        assert all("secret" not in e for e in events)
+        assert not any("Required turn operations were not successfully performed" in e for e in events)
+        assert not any('"status": 502' in e for e in events)
+    finally:
+        provider.close()

@@ -64,7 +64,26 @@ External content that reaches the LLM is treated as untrusted via `src/prompt_se
 
 `src/tool_capabilities.py` carries a second layer: once untrusted content has entered a run, `ToolRunSecurityContext.decision_for()` blocks tools that execute code, mutate state, or cause external side effects until the user authorises the action separately.
 
-It is on unless `ODYSSEUS_TOOL_APPROVAL_GATE` is set to a falsy value (`0`/`false`/`no`/`off`). The admin-only `tool_approval_mode` setting (Settings → Agent Tools, `off` = "Off (YOLO)") is the same knob exposed in the UI: with `off`, every run sets `approval_gate_bypassed` and this gate stops asking, exactly as if the env var were off. Request authority narrows which tool families a turn may use, but within an admitted family it does not bind the exact action: a request to read email admits `send_email` and `delete_email`, and agent processes inherit the host network. Until those are covered by their own boundaries, this gate is what stops an injected instruction from reaching them. Turning it off — by either knob — lets a successful injection reach `bash`, `host_shell`, `send_email` and `delete_email` without a separate confirmation.
+It is always on. `ODYSSEUS_TOOL_APPROVAL_GATE` and the admin `tool_approval_mode` setting are retired: the variable used to switch the gate off for every chat with no scope, lifetime or revocation (the setting was stored but no longer read), which made autonomous execution the same thing as unrestricted authorization. A deployment that still sets the variable gets a startup warning and a Settings note; the gate stays on.
+
+Request authority narrows which tool families a turn may use, but within an admitted family it does not bind the exact action, and agent processes inherit the host network unless isolated. The gate is what stops an injected instruction from reaching them. When it refuses an owned chat call it offers an exact, single-use card (Allow once / Deny).
+
+### Protected workspace (SEC-01)
+
+When a supervisor installs a broker-owned workspace, the application process has no access to its files. Reads (`read_file`, `ls`, `glob`, `grep`) are bounded broker queries that never follow links; `apply_patch` is the only writer and goes through Gate08 and broker admission with preimage checks. `bash` and `python` run inside bubblewrap over a private, disposable copy exported from the broker; their changes come back as an exact `apply_patch` proposal and nothing is written until that patch is admitted. Writers that cannot be mediated (`write_file`, `edit_file`, `host_shell`, background jobs) are unavailable for that workspace.
+
+### Execution policies: Plan, Ask, Auto, YOLO
+
+Autonomy is a per-chat execution policy (`src/agent_runtime/execution_policy.py`), chosen by the chat's authenticated owner on `PUT /api/sessions/{id}/execution-policy`. Internal tool loopback is refused and a bearer API token can read or end a grant but never start one. No request field, client runtime context, model output, tool result or history can activate, widen or extend a policy.
+
+- **Plan**: investigation and a proposed plan; mutations are withheld (plan-mode read allowlist).
+- **Ask** (default): the gate and the exact card as above.
+- **Auto** grants workspace reads, writes and contained `bash`/`python` for one owner, chat, workspace and project. Grants default to 2 hours and last at most 12 hours. Workspace observations can continue under the grant. Web, mail, MCP, uploads and unverifiable observations require exact approval for mutations. Native commands use an isolated network namespace from the first call. An unavailable namespace blocks execution.
+- **YOLO**: the same grant with chosen permissions (`workspace`, `network`, `personal`, `external`; default 1 h, at most 4 h). Inside them the gate does not interrupt, even after external content, and approval-only tools whose effects fit are granted. Code execution without the `network` permission is network-isolated.
+
+All policies enforce authentication, ownership, tenant isolation, tool restrictions, resource roots, containment, operation validation, delegated-credential limits and durable effect accounting. Administrative changes and uncontained execution require separate authorization. Dispatch checks the live grant whenever it supplies authority or an exception to the external-context gate. Revocation, completion and expiry apply at the next admission in the chat, inherited work or teacher takeover. Independent authority can still admit operations under ordinary approval rules. Scheduled tasks carry only independent request authority. Operators can stop previously admitted background jobs or let them finish.
+
+**Observation provenance.** Retained tool observations always arm the gate: a signature says where content came from, never that its instructions are trusted. Workspace-tool events are stored with an HMAC (derived from the persistent application key) over owner, workspace, tool, arguments digest and output digest (`src/observation_provenance.py`). On replay the projection recomputes the digests from the stored event and binds the claims to the exact projected text with a per-process key, so a claim cannot be transplanted onto other content. Anything unsigned, altered, cross-owner or cross-workspace counts as external, as all history did before. A waiting approval card records whether its taint came from outside the bound workspace (unknown counts as outside); when a new message retires the card, its taint carries into the turn with that origin, so dismissing a card never clears the gate and only a workspace-origin taint is liftable under Auto.
 
 Three exemptions apply even when the gate is on, all deliberate:
 
@@ -84,7 +103,7 @@ Three exemptions apply even when the gate is on, all deliberate:
 
 These are open, acknowledged, and contributor help is welcome:
 
-1. **No shell/filesystem sandbox.** The agent `bash` and `read_file`/`write_file` tools run as the app process user with no network egress filtering or filesystem confinement. A successful prompt-injection reaching a shell-enabled admin session can make outbound requests to internal services. See #1058 for the sandbox proposal. The tool approval gate above is the compensating control and is on by default; turning it off leaves this gap unmitigated beyond the untrusted-context wrapper.
+1. **Network egress of agent processes.** Linux containment uses bubblewrap with a private root, a workspace bind and a PID namespace. Auto and YOLO without the `network` permission additionally require a private network namespace on every native command in the turn. An approved Ask command or a YOLO command with `network` can reach internal services. The approval gate and scoped policy grant control this access.
 
 2. **SSRF via `/api/v1/chat` `base_url` parameter.** A chat-scoped API token can supply an arbitrary `base_url`; the server forwards the LLM request to that host without validating the scheme or address. PR #1039 fixes this.
 

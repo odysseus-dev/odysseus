@@ -46,11 +46,15 @@ def _stop_owned_server(server, identity):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="ody-notes-native-") as directory, socket.socket() as chroma_guard:
+    with (
+        tempfile.TemporaryDirectory(prefix="ody-notes-native-") as directory,
+        tempfile.TemporaryFile() as server_output,
+        socket.socket() as chroma_guard,
+    ):
         target = Path(directory)
         for name in ("app.py", "HARNESS_VERSION"):
             shutil.copy2(ROOT / name, target / name)
-        for name in ("core", "routes", "src", "services", "resources", "mcp_servers", "companion", "config", "static"):
+        for name in ("backend", "core", "routes", "src", "services", "resources", "mcp_servers", "companion", "config", "static"):
             shutil.copytree(ROOT / name, target / name, ignore=shutil.ignore_patterns("__pycache__", ".env", "secrets.env*", "*.db", "*.sqlite*"))
         chroma_guard.bind(("127.0.0.1", 0))
         with socket.socket() as app_port:
@@ -67,7 +71,9 @@ def main():
         env.pop("PYTHONPATH", None)
         server = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", str(port)],
-            cwd=target, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            # The browser loads hundreds of modules before it saves a note.
+            # An unread output pipe can block Uvicorn while logging those requests.
+            cwd=target, env=env, stdout=server_output, stderr=subprocess.STDOUT,
             start_new_session=(os.name != "nt"),
         )
         from src.process_lifecycle import ProcessIdentity
@@ -97,9 +103,13 @@ def main():
                 print(result.stderr, file=sys.stderr)
             return result.returncode
         finally:
-            logs = _stop_owned_server(server, server_identity)
-            if result is None or result.returncode:
-                print(logs[-8000:], file=sys.stderr)
+            try:
+                _stop_owned_server(server, server_identity)
+            finally:
+                if result is None or result.returncode:
+                    size = server_output.seek(0, os.SEEK_END)
+                    server_output.seek(max(0, size - 8000))
+                    print(server_output.read().decode("utf-8", errors="replace"), file=sys.stderr)
 
 
 if __name__ == "__main__":

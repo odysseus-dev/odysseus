@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import uuid
+from contextlib import closing
 from contextvars import ContextVar
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -34,6 +35,7 @@ from mcp.types import Tool, TextContent
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.email_mime import decode_text_part as _decode_text_part
+from src.imap_expunge import copy_then_delete_uids, delete_uids, normalize_uids
 server = Server("email")
 EMAIL_SOCKET_TIMEOUT = float(os.environ.get("EMAIL_SOCKET_TIMEOUT", "20"))
 from src.constants import DATA_DIR as _DATA_DIR, APP_DB, EMAIL_CACHE_DB, SETTINGS_FILE as _SETTINGS_FILE, MAIL_ATTACHMENTS_DIR
@@ -71,7 +73,6 @@ def _uids_from_fetch_rows(data) -> set[str]:
 # inbox; None resolves to the default row. Falls back to env vars / settings.json
 # flat keys when no DB row matches (legacy single-account behaviour).
 
-_ACCOUNT_CACHE: dict = {}  # key = normalized account selector -> config dict
 _EMAIL_LIST_CACHE_TTL_SECONDS = float(os.environ.get("EMAIL_LIST_CACHE_TTL_SECONDS", "20"))
 _EMAIL_LIST_CACHE: dict = {}
 _MCP_OWNER_ARG = "_odysseus_owner"
@@ -143,11 +144,11 @@ def _account_visible_to_owner(row: dict, owner: str) -> bool:
 def _filter_accounts_for_owner(rows: list[dict]) -> list[dict]:
     owner = _current_owner()
     if owner:
-        return [r for r in rows if _account_visible_to_owner(r, owner)]
+        return [r for r in rows if r.get("enabled", True) and _account_visible_to_owner(r, owner)]
 
     if _has_owner_scoped_accounts(rows):
         return []
-    return rows
+    return [r for r in rows if r.get("enabled", True)]
 
 
 def _mcp_owner_required(rows: list[dict] | None = None) -> bool:
@@ -227,29 +228,25 @@ def _default_document_owner() -> str | None:
 
 
 def _read_accounts_from_db() -> list:
-    """Return all enabled email account rows. Empty list if missing. Never raises."""
+    """Read configured accounts, including disabled rows for owner-scope checks."""
     path = _db_path()
     if not path.exists():
         return []
-    try:
-        conn = sqlite3.connect(str(path))
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         columns = {r[1] for r in conn.execute("PRAGMA table_info(email_accounts)").fetchall()}
+        if not columns:
+            return []
         owner_select = "owner" if "owner" in columns else "NULL AS owner"
         smtp_security_select = "smtp_security" if "smtp_security" in columns else "'' AS smtp_security"
         rows = conn.execute(f"""
             SELECT id, {owner_select}, name, is_default, enabled,
                    imap_host, imap_port, imap_user, imap_password, imap_starttls,
                    smtp_host, smtp_port, {smtp_security_select}, smtp_user, smtp_password, from_address
-            FROM email_accounts WHERE enabled = 1
+            FROM email_accounts
             ORDER BY is_default DESC, created_at ASC
         """).fetchall()
-        conn.close()
         return [dict(r) for r in rows]
-    except sqlite3.OperationalError:
-        return []
-    except Exception:
-        return []
 
 
 def _list_accounts_raw() -> list:
@@ -310,10 +307,6 @@ def _load_config(account: str | None = None) -> dict:
       2. env vars + settings.json flat keys (legacy)
       3. hardcoded fallbacks (localhost:31143 etc.)
     """
-    cache_key = (_current_owner(), (account or "").strip().lower() or "__default__")
-    if cache_key in _ACCOUNT_CACHE:
-        return _ACCOUNT_CACHE[cache_key]
-
     cfg = {
         "imap_host": os.environ.get("IMAP_HOST", "localhost"),
         "imap_port": int(os.environ.get("IMAP_PORT", "31143")),
@@ -344,9 +337,9 @@ def _load_config(account: str | None = None) -> dict:
         raise ValueError(_OWNER_SCOPE_ERROR)
     rows = _filter_accounts_for_owner(raw_rows)
     row = _resolve_account_from_rows(rows, account)
-    if _current_owner() and raw_rows and not rows:
+    if raw_rows and not rows:
         raise ValueError("No email account is configured for the authenticated owner")
-    if account and rows and not row:
+    if account and not row:
         available = ", ".join(
             f"{r.get('name') or r.get('imap_user')} <{r.get('imap_user') or r.get('from_address') or '?'}>"
             for r in rows
@@ -396,7 +389,6 @@ def _load_config(account: str | None = None) -> dict:
     if not cfg["from_address"]:
         cfg["from_address"] = cfg["imap_user"]
 
-    _ACCOUNT_CACHE[cache_key] = cfg
     return cfg
 
 
@@ -3186,6 +3178,7 @@ def _reply_to_email(uid, body, folder="INBOX", reply_all=False, account=None):
 
 def _set_flag(uid, folder, flag, add=True, account=None):
     """Add or remove an IMAP flag (e.g. \\Seen, \\Answered, \\Deleted)."""
+    uid, = normalize_uids([uid])
     if _fixture_email_enabled():
         if _fixture_email_action_target(uid=uid, folder=folder, account=account) is None:
             return False
@@ -3199,12 +3192,18 @@ def _set_flag(uid, folder, flag, add=True, account=None):
             return _fixture_update_email(uid=uid, source_folder=folder, account=account, folder="Trash")
         return True
     conn = _imap_connect(account)
-    conn.select(_q(folder))
     op = "+FLAGS" if add else "-FLAGS"
     try:
-        status, data = conn.uid("STORE", _b(uid), op, flag)
+        if conn.select(_q(folder))[0] != "OK":
+            return False
         if add and flag == "\\Deleted":
-            conn.expunge()
+            # Permanent delete: remove exactly this UID, never every
+            # \\Deleted message in the mailbox.
+            status, data = conn.uid("FETCH", _b(uid), "(UID)")
+            if status != "OK" or not _uid_fetch_rows(data):
+                return False
+            return delete_uids(conn, [uid])
+        status, data = conn.uid("STORE", _b(uid), op, flag)
         return status == "OK" and bool(data and data[0])
     except Exception:
         return False
@@ -3216,6 +3215,7 @@ def _bulk_set_flag(uids, folder, flag, add=True, account=None):
     """Add/remove an IMAP flag on MANY messages in one connection.
     `uids` is a list; we issue a single STORE over the comma-joined set
     (IMAP supports message-set syntax). Returns count attempted."""
+    uids = normalize_uids(uids)
     if not uids:
         return 0
     if _fixture_email_enabled():
@@ -3235,30 +3235,30 @@ def _bulk_set_flag(uids, folder, flag, add=True, account=None):
                     changed += 1
         return changed
     conn = _imap_connect(account)
-    touched = []
     try:
-        conn.select(_q(folder))
+        if conn.select(_q(folder))[0] != "OK":
+            return 0
         op = "+FLAGS" if add else "-FLAGS"
-        msg_set = ",".join(str(u) for u in uids)
+        msg_set = ",".join(uids)
         try:
             status, data = conn.uid("FETCH", _b(msg_set), "(UID)")
         except Exception:
             return 0
-        touched = _uid_fetch_rows(data)
-        if status != "OK" or not touched:
+        present = _uids_from_fetch_rows(data).intersection(uids)
+        if status != "OK" or not present:
             return 0
-        status, data = conn.uid("STORE", _b(msg_set), op, flag)
+        confirmed = sorted(present, key=int)
         if add and flag == "\\Deleted":
-            conn.expunge()
-        if status != "OK":
-            return 0
+            return len(confirmed) if delete_uids(conn, confirmed) else 0
+        status, _ = conn.uid("STORE", _b(",".join(confirmed)), op, flag)
+        return len(confirmed) if status == "OK" else 0
     finally:
         conn.logout()
-    return len(touched)
 
 
 def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = ""):
     """Move MANY messages between folders in one connection."""
+    uids = normalize_uids(uids)
     if not uids:
         return 0
     if _fixture_email_enabled():
@@ -3282,57 +3282,50 @@ def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = ""):
     conn = _imap_connect(account)
     moved = 0
     try:
-        conn.select(_q(source_folder))
+        if conn.select(_q(source_folder))[0] != "OK":
+            return 0
         dest_folder = _resolve_folder(conn, dest_folder, role or _folder_role_from_name(dest_folder))
         msg_set = ",".join(str(u) for u in uids)
         try:
             status, data = conn.uid("FETCH", _b(msg_set), "(UID)")
         except Exception:
             return 0
-        existing_uids = _uids_from_fetch_rows(data)
-        if not existing_uids:
+        existing_uids = _uids_from_fetch_rows(data).intersection(uids)
+        if status != "OK" or not existing_uids:
             return 0
+        msg_set = ",".join(sorted(existing_uids, key=int))
         dest_arg = _q(dest_folder)
         status, _ = conn.uid("MOVE", _b(msg_set), dest_arg)
         if status != "OK":
-            # Fallback: UID copy + flag-delete + expunge
-            status, _ = conn.uid("COPY", _b(msg_set), dest_arg)
-            if status != "OK":
+            # Fallback: UID copy, then selectively delete exactly these UIDs.
+            if not copy_then_delete_uids(conn, sorted(existing_uids, key=int), dest_arg):
                 return 0
-            status, _ = conn.uid("STORE", _b(msg_set), "+FLAGS", "\\Deleted")
-            if status != "OK":
-                return 0
-            conn.expunge()
 
         # Some IMAP servers return OK for a multi-UID MOVE without applying it.
         # Verify the source folder and retry only the remaining UIDs one by one.
-        conn.select(_q(source_folder))
-        _, remaining_data = conn.uid("FETCH", _b(msg_set), "(UID)")
+        status, remaining_data = conn.uid("FETCH", _b(msg_set), "(UID)")
+        if status != "OK":
+            return 0
         remaining_uids = _uids_from_fetch_rows(remaining_data)
-        for uid in (str(value) for value in uids):
+        for uid in sorted(existing_uids, key=int):
             if uid not in remaining_uids:
                 continue
             conn.uid("MOVE", _b(uid), dest_arg)
 
         # An individual MOVE can also return OK without changing the source.
         # Verify again before using the portable COPY + delete fallback.
-        conn.select(_q(source_folder))
-        _, remaining_data = conn.uid("FETCH", _b(msg_set), "(UID)")
+        status, remaining_data = conn.uid("FETCH", _b(msg_set), "(UID)")
+        if status != "OK":
+            return 0
         remaining_uids = _uids_from_fetch_rows(remaining_data)
-        copied_any = False
-        for uid in (str(value) for value in uids):
+        for uid in sorted(existing_uids, key=int):
             if uid not in remaining_uids:
                 continue
-            single_status, _ = conn.uid("COPY", _b(uid), dest_arg)
-            if single_status != "OK":
-                continue
-            single_status, _ = conn.uid("STORE", _b(uid), "+FLAGS", "\\Deleted")
-            copied_any = copied_any or single_status == "OK"
-        if copied_any:
-            conn.expunge()
+            copy_then_delete_uids(conn, [uid], dest_arg)
 
-        conn.select(_q(source_folder))
-        _, final_data = conn.uid("FETCH", _b(msg_set), "(UID)")
+        status, final_data = conn.uid("FETCH", _b(msg_set), "(UID)")
+        if status != "OK":
+            return 0
         moved_uids = existing_uids - _uids_from_fetch_rows(final_data)
         moved = len(moved_uids)
         _email_index_delete_uids(account, source_folder, moved_uids)
@@ -3370,30 +3363,25 @@ def _search_uids(folder="INBOX", criteria="UNSEEN", account=None):
 
 def _move_message(uid, source_folder, dest_folder, account=None, role: str = ""):
     """Move a message between folders. Tries IMAP MOVE, falls back to copy+delete."""
+    uid, = normalize_uids([uid])
     conn = _imap_connect(account)
-    conn.select(_q(source_folder))
     try:
+        if conn.select(_q(source_folder))[0] != "OK":
+            return False
         dest_folder = _resolve_folder(conn, dest_folder, role or _folder_role_from_name(dest_folder))
         try:
             status, data = conn.uid("FETCH", _b(uid), "(UID)")
         except Exception:
             return False
-        existing = _uid_fetch_rows(data)
-        if status != "OK" or not existing:
+        existing = _uids_from_fetch_rows(data)
+        if status != "OK" or uid not in existing:
             return False
         dest_arg = _q(dest_folder)
         status, _ = conn.uid("MOVE", _b(uid), dest_arg)
         if status == "OK":
             return True
-        # Fallback: UID copy + delete
-        status, _ = conn.uid("COPY", _b(uid), dest_arg)
-        if status != "OK":
-            return False
-        status, _ = conn.uid("STORE", _b(uid), "+FLAGS", "\\Deleted")
-        if status != "OK":
-            return False
-        conn.expunge()
-        ok = True
+        # Fallback: UID copy, then selectively delete exactly this UID.
+        ok = copy_then_delete_uids(conn, [uid], dest_arg)
     finally:
         conn.logout()
     return ok

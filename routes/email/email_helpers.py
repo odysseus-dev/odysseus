@@ -40,6 +40,7 @@ from src.email_mime import decode_text_part as _decode_text_part
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.secret_storage import decrypt as _decrypt
 from src.url_safety import OutboundAddressBlocked, connect_outbound_tcp
+from src.imap_expunge import copy_then_delete_uids
 
 logger = logging.getLogger(__name__)
 
@@ -1579,12 +1580,10 @@ def _imap_move(uid, dest, src="INBOX", account_id: str | None = None, owner: str
         # with a UID moved/deleted the wrong message (or silently no-oped when
         # the UID exceeded the message count). Use the UID commands, matching
         # the move/delete path in email_routes.py.
-        status, _ = c.uid("COPY", uid, _q(dest))
-        if status != "OK":
-            return False
-        c.uid("STORE", uid, "+FLAGS", "\\Deleted")
-        c.expunge()
-        return True
+        status, _ = c.uid("MOVE", uid, _q(dest))
+        if status == "OK":
+            return True
+        return copy_then_delete_uids(c, [uid], _q(dest))
     except Exception as e:
         logger.warning(f"IMAP move {uid} → {dest} failed: {e}")
         return False

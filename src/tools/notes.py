@@ -30,6 +30,27 @@ def _search_tokens(value: str) -> list[str]:
     return tokens
 
 
+def note_revision(note):
+    from src.agent_runtime.identity import digest
+
+    return digest([note.updated_at, note.title, note.content, note.items, note.note_type,
+                   note.color, note.label, note.pinned, note.archived, note.due_date])
+
+
+def _commit_note(db, note, action):
+    from src.agent_runtime.journal import ResourceCommit, current_action_receipt, record_resource_commit
+
+    dispatch = current_action_receipt()
+    receipt = None
+    if dispatch is not None and dispatch.tool == "manage_notes" and dispatch.execution_attempted:
+        if note in db.new or db.is_modified(note, include_collections=False):
+            db.flush()
+            receipt = ResourceCommit("note", note.owner, note.id, note_revision(note), note.title, action)
+    db.commit()
+    if receipt is not None:
+        record_resource_commit(receipt)
+
+
 async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
     """Handle manage_notes tool calls: CRUD on notes and checklists."""
     import uuid as _uuid
@@ -401,7 +422,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 session_id=args.get("session_id"),
             )
             db.add(note)
-            db.commit()
+            _commit_note(db, note, "create")
             # Return note_id so the chat-side renderer can build a real
             # "View note" button that opens the notes modal at this id.
             # Previously the create response only included a prose
@@ -485,7 +506,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 note.pinned = args["pinned"]
             if "archived" in args:
                 note.archived = args["archived"]
-            db.commit()
+            _commit_note(db, note, "update")
             return {"response": f"Note updated: \"{note.title or '(untitled)'}\"",
                     "note_id": note.id, "note_title": note.title or "",
                     "open_url": f"/#open=notes&note={note.id}", "exit_code": 0}
@@ -549,7 +570,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             items[index]["done"] = args["done"] if "done" in args else not items[index].get("done", False)
             note.items = json.dumps(items)
             flag_modified(note, "items")
-            db.commit()
+            _commit_note(db, note, "update")
             mark = "done" if items[index]["done"] else "undone"
             return {"response": f"Item '{items[index].get('text', '')}' marked {mark}", "exit_code": 0}
 

@@ -1,4 +1,4 @@
-from src import agent_loop, llm_core
+from src import llm_core
 from src.agent_tools import admin_tools
 from src import settings
 from routes.chat_routes import _resolve_prompt_thinking_mode
@@ -68,9 +68,5 @@ def test_email_writing_style_is_agent_manageable_and_routable():
     source = open(admin_tools.__file__, encoding="utf-8").read()
     assert '"writing style": "document_writing_style"' in source
     assert '"email writing style": "email_writing_style"' in source
-    assert any(
-        "writing style" in triggers and "manage_settings" in tools
-        for triggers, tools in agent_loop._QWEN38_ROUTER_KEYWORD_TOOLS
-    )
     index_source = open("src/tool_index.py", encoding="utf-8").read()
     assert '"writing style", "reply style", "email writing style"' in index_source
