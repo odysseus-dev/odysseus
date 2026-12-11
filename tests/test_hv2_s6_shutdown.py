@@ -5,7 +5,7 @@ import pytest
 
 from src import agent_runs, shutdown
 from src.task_scheduler import TaskScheduler
-from tests.test_task_scheduler_cancel import _setup_db
+from tests.test_task_scheduler_cancel import scheduler_db  # noqa: F401  (fixture)
 
 DONE = 'data: [DONE]\n\n'
 LATE = 'data: {"delta":"late success"}\n\n'
@@ -147,8 +147,8 @@ async def test_shutdown_preserves_completed_run_and_blocks_new_execution():
 
 
 @pytest.mark.parametrize('immediate', [True, False])
-async def test_scheduler_stop_owns_dispatched_execution(tmp_path, monkeypatch, immediate):
-    session_local, ScheduledTask, TaskRun = _setup_db(tmp_path, monkeypatch)
+async def test_scheduler_stop_owns_dispatched_execution(scheduler_db, tmp_path, monkeypatch, immediate):
+    session_local, ScheduledTask, TaskRun = scheduler_db
     with session_local() as db:
         db.add(ScheduledTask(id='fixture', owner='alice', name='Fixture', task_type='llm'))
         db.commit()
@@ -432,8 +432,8 @@ def test_real_application_signal_stops_work_before_uvicorn_wait(tmp_path, signum
 
 
 @pytest.mark.parametrize('queued', [False, True])
-async def test_scheduler_shutdown_persists_aborted_and_never_delivers_late_success(tmp_path, monkeypatch, queued):
-    session_local, ScheduledTask, TaskRun = _setup_db(tmp_path, monkeypatch)
+async def test_scheduler_shutdown_persists_aborted_and_never_delivers_late_success(scheduler_db, tmp_path, monkeypatch, queued):
+    session_local, ScheduledTask, TaskRun = scheduler_db
     monkeypatch.setenv('BACKGROUND_TASK_FOREGROUND_GATE', 'false')
     with session_local() as db:
         db.add(ScheduledTask(id='late-task', owner='alice', name='Late fixture', task_type='action',
@@ -479,8 +479,7 @@ async def test_scheduler_shutdown_persists_aborted_and_never_delivers_late_succe
             scheduler._run_semaphore.release()
 
 
-async def test_forced_duplicate_scheduler_runs_remain_owned_until_cleanup(tmp_path, monkeypatch):
-    _setup_db(tmp_path, monkeypatch)
+async def test_forced_duplicate_scheduler_runs_remain_owned_until_cleanup(scheduler_db, tmp_path, monkeypatch):
     scheduler = TaskScheduler(None)
     entered = asyncio.Queue()
     cleaned = []
@@ -501,8 +500,8 @@ async def test_forced_duplicate_scheduler_runs_remain_owned_until_cleanup(tmp_pa
     assert all(handle.done() for handle in handles)
 
 
-async def test_scheduler_restart_waits_for_owned_shutdown_cleanup(tmp_path, monkeypatch):
-    session_local, ScheduledTask, TaskRun = _setup_db(tmp_path, monkeypatch)
+async def test_scheduler_restart_waits_for_owned_shutdown_cleanup(scheduler_db, tmp_path, monkeypatch):
+    session_local, ScheduledTask, TaskRun = scheduler_db
     with session_local() as db:
         db.add(ScheduledTask(id='held', owner='alice', name='Held', task_type='action', action='fixture'))
         db.commit()
