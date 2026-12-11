@@ -3029,7 +3029,7 @@ def setup_gallery_routes() -> APIRouter:
 
         except (CheckpointUnavailableError, ImportError) as exc:
             # GFPGAN not available — use PIL-based enhancement (no AI, but works everywhere)
-            logger.info("GFPGAN not available — using PIL enhancement fallback")
+            logger.info("GFPGAN not available (%s), using PIL enhancement fallback", type(exc).__name__)
             # Multi-step enhancement: denoise → sharpen → contrast → color boost
             enhanced = img.filter(ImageFilter.MedianFilter(size=3))  # light denoise
             enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=2, percent=150, threshold=3))  # sharpen
@@ -3040,7 +3040,7 @@ def setup_gallery_routes() -> APIRouter:
             buf = io.BytesIO()
             enhanced.save(buf, format="PNG")
             return {"image": base64.b64encode(buf.getvalue()).decode(), "method": "pil",
-                    "warning": f"Non-AI enhancement used: {exc}"}
+                    "warning": "Non-AI enhancement used: the face enhancement model is unavailable."}
         except CheckpointIntegrityError as exc:
             logger.warning("Face enhancement checkpoint failed SHA-256 verification")
             raise HTTPException(403, "Face enhancement checkpoint failed SHA-256 verification.") from exc

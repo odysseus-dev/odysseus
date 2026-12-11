@@ -235,3 +235,19 @@ def test_availability_errors_never_classify_digest_rejection_as_missing(gallery)
     with pytest.raises(mt.ModelTrustError) as rejected:
         mt.resolve_verified_checkpoint("rembg-u2net")
     assert not isinstance(rejected.value, mt.CheckpointUnavailableError)
+
+
+def test_face_fallback_warning_does_not_echo_the_exception(gallery, monkeypatch):
+    client, payload, _, _ = gallery
+    from src import gallery_model_loading
+    from src.model_trust import CheckpointUnavailableError
+
+    def unavailable():
+        raise CheckpointUnavailableError("GFPGANv1.4.pth is not cached at /srv/private/cache/gfpgan")
+
+    monkeypatch.setattr(gr, "_local_image_models_enabled", lambda: True)
+    monkeypatch.setattr(gallery_model_loading, "load_verified_face_restorer", unavailable)
+    monkeypatch.setitem(sys.modules, "cv2", types.ModuleType("cv2"))
+    result = client.post("/api/image/enhance-face", json=payload).json()
+    assert result["method"] == "pil"
+    assert "/srv/private" not in result["warning"]
