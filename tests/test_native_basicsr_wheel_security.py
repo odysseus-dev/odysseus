@@ -397,9 +397,18 @@ def test_isolated_patched_wheel_build_and_install_verifies_installed_source_cont
     """BLOCKER-6 qualification: build patched wheel from offline sdist, install
     into an isolated directory, and verify actual installed dist_util.py and
     options.py source content (not merely the package version)."""
+    import os
     import shutil
     import subprocess
     import sys
+
+    wheelhouse = os.environ.get("TEST_WHEELHOUSE")
+    if not wheelhouse:
+        pytest.skip("Offline build backends require TEST_WHEELHOUSE")
+    assert Path(wheelhouse).is_dir(), "TEST_WHEELHOUSE must point to the prepared wheel directory"
+    monkeypatch.setenv("PIP_CONFIG_FILE", os.devnull)
+    monkeypatch.setenv("PIP_NO_INDEX", "1")
+    monkeypatch.setenv("PIP_FIND_LINKS", wheelhouse)
 
     pip_python = None
     for candidate in (sys.executable, shutil.which("python3"), shutil.which("python")):

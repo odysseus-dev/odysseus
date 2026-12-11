@@ -13,7 +13,7 @@ if ((UID == 0)); then
 fi
 
 test_environment=()
-for name in PATH HOME LANG LC_ALL CI PLAYWRIGHT_BROWSERS_PATH PYTEST_COLLECTION_EXPORT; do
+for name in PATH HOME LANG LC_ALL CI PLAYWRIGHT_BROWSERS_PATH PYTEST_COLLECTION_EXPORT TEST_WHEELHOUSE; do
     if [[ -v $name ]]; then
         test_environment+=("$name=${!name}")
     fi

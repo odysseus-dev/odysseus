@@ -26,6 +26,16 @@ Tests can create loopback listeners and exercise bubblewrap inside the namespace
 scripts/test-isolated ./venv/bin/python -m pytest -m area_security
 ```
 
+To include the offline BasicSR wheel test, stage the pinned build backends
+before entering the namespace and pass the wheel directory to the runner.
+
+```bash
+export TEST_WHEELHOUSE="$HOME/.cache/odysseus-test-wheelhouse"
+./venv/bin/python -m pip download --require-hashes --no-deps --only-binary=:all: \
+  --dest "$TEST_WHEELHOUSE" -r tests/requirements-wheel-build.txt
+scripts/test-isolated ./venv/bin/python -m pytest tests/test_native_basicsr_wheel_security.py
+```
+
 For intentional service integration, start disposable test services in the
 same namespace and pass their fixture addresses to the test process there.
 Run Docker-specific tests separately with dedicated containers and mounts.
