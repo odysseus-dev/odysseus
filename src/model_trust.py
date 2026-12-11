@@ -153,6 +153,10 @@ class CheckpointUnavailableError(ModelTrustError):
     """A trusted checkpoint cannot be obtained; no integrity rejection occurred."""
 
 
+class CheckpointIntegrityError(ModelTrustError):
+    """A checkpoint's digest does not match the operator's pin."""
+
+
 @dataclass(frozen=True)
 class NormalizedModelRef:
     raw: str
@@ -819,7 +823,7 @@ def resolve_verified_checkpoint(
         if dest.exists():
             actual = sha256_file(dest)
             if not hmac.compare_digest(actual, entry.sha256):
-                raise ModelTrustError(
+                raise CheckpointIntegrityError(
                     f"Cached checkpoint {dest.name!r} failed SHA-256 verification "
                     f"(expected {entry.sha256}, got {actual})"
                 )
@@ -848,7 +852,7 @@ def resolve_verified_checkpoint(
                 raise ModelTrustError(f"Downloaded checkpoint missing or symlink: {tmp_path}")
             actual = sha256_file(tmp_path)
             if not hmac.compare_digest(actual, entry.sha256):
-                raise ModelTrustError(
+                raise CheckpointIntegrityError(
                     f"Downloaded checkpoint {checkpoint_id!r} failed SHA-256 verification "
                     f"(expected {entry.sha256}, got {actual})"
                 )

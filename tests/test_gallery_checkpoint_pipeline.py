@@ -214,7 +214,7 @@ def test_face_restorer_binds_all_verified_files_without_downloading_constructors
     (cache / "gfpgan" / "parsing_parsenet.pth").write_bytes(b"tampered")
     response = client.post("/api/image/enhance-face", json=payload)
     assert response.status_code == 403
-    assert "failed SHA-256 verification" in response.json()["detail"]
+    assert response.json()["detail"] == "Face enhancement checkpoint failed SHA-256 verification."
     assert len(calls) == 6
     pin(*ids)
     monkeypatch.setattr(loader, "version", lambda name: "unqualified")

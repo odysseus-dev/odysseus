@@ -27,7 +27,7 @@ from src.upload_limits import (
 from src.constants import GENERATED_IMAGES_DIR
 from src.path_confinement import confine
 from src.optional_deps import patch_realesrgan_torchvision_compat
-from src.model_trust import CheckpointUnavailableError, ModelTrustError
+from src.model_trust import CheckpointIntegrityError, CheckpointUnavailableError, ModelTrustError
 from src.url_safety import image_http_client
 
 from routes.gallery.gallery_helpers import (
@@ -3041,6 +3041,9 @@ def setup_gallery_routes() -> APIRouter:
             enhanced.save(buf, format="PNG")
             return {"image": base64.b64encode(buf.getvalue()).decode(), "method": "pil",
                     "warning": f"Non-AI enhancement used: {exc}"}
+        except CheckpointIntegrityError as exc:
+            logger.warning("Face enhancement checkpoint failed SHA-256 verification")
+            raise HTTPException(403, "Face enhancement checkpoint failed SHA-256 verification.") from exc
         except ModelTrustError as exc:
             logger.warning("Face enhancement checkpoint blocked by model trust policy (%s)", type(exc).__name__)
             raise HTTPException(403, "Face enhancement checkpoint rejected by the model trust policy.") from exc
