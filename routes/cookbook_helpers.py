@@ -1984,6 +1984,10 @@ def _safe_env_prefix(ep: str | None, *, allow_target_expansion: bool = True) -> 
             path = parts[1]
             if any(c in path for c in "\r\n;&|`$<>"):
                 raise HTTPException(400, "Invalid env_prefix")
+            # Same delegated rule as `source`: the local Git Bash runner turns
+            # a leading `~` into the target's $HOME, which approval did not seal.
+            if not allow_target_expansion and (path == "~" or path.startswith(("~/", "~\\"))):
+                raise HTTPException(400, _LATE_BOUND_SERVE_PATH_ERROR)
             return "& '" + path.replace("'", "''") + "'"
 
         raise HTTPException(400, "Invalid env_prefix")

@@ -316,7 +316,10 @@ async def _cookbook_env_for_host(host: str) -> Dict[str, Any]:
     if env_kind == "venv" and env_path:
         if platform == "windows":
             activate = env_path if env_path.endswith("\\Scripts\\Activate.ps1") else env_path.rstrip("\\") + "\\Scripts\\Activate.ps1"
-            env_prefix = f"& {activate}"
+            # PowerShell single-quoted literal, as the Cookbook UI emits it:
+            # the route parses prefixes POSIX-style, which would otherwise
+            # consume the path's backslashes as escapes.
+            env_prefix = "& '" + activate.replace("'", "''") + "'"
         else:
             activate = env_path if env_path.endswith("/bin/activate") else env_path.rstrip("/") + "/bin/activate"
             env_prefix = f"source {activate}"
