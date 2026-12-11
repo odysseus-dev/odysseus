@@ -93,3 +93,22 @@ async def test_source_update_report_is_not_an_unperformed_edit(monkeypatch):
     final = next((e['content'] for e in reversed(events) if e.get('type') == 'final_response'),
                  ''.join(e.get('delta', '') for e in events))
     assert final == answer, events
+
+
+@pytest.mark.parametrize('prompt', [
+    'schreibe der hausverwaltung dass der aufzug wieder funktioniert',
+    'schreibe eine E-Mail an die Hausverwaltung',
+    'bitte schreibe eine E-Mail an die Hausverwaltung',
+    'sende der Firma eine Nachricht',
+    'antworte dem Vermieter',
+])
+def test_german_email_requests_grant_email(prompt):
+    assert requested_capabilities(prompt) == {'email'}
+
+
+@pytest.mark.parametrize('prompt', [
+    'Schreibe den Bericht neu',
+    'schreibe mir einen Witz',
+])
+def test_german_non_email_writes_do_not_grant_email(prompt):
+    assert 'email' not in requested_capabilities(prompt)
