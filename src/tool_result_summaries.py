@@ -30,17 +30,21 @@ def _note_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
         raw = nested.strip()
     titles: list[str] = []
     for line in raw.splitlines():
-        m = re.match(r"^\s*-\s+\[([^\]]+)\]\s+\*\*(.*?)\*\*(.*)$", line)
-        if not m:
+        m_pre = re.match(r"^\s*-\s+\[([^\]]+)\]\s+\*\*", line)
+        if not m_pre:
             continue
-        note_id = re.sub(r"\s+", " ", m.group(1)).strip()
-        title = re.sub(r"\s+", " ", m.group(2)).strip()
-        suffix = re.sub(r"\s+", " ", m.group(3) or "").strip()
+        rest_line = line[m_pre.end():]
+        close_bold = rest_line.find("**")
+        if close_bold < 0:
+            continue
+        note_id = " ".join(m_pre.group(1).split())
+        title = " ".join(rest_line[:close_bold].split())
+        suffix = " ".join(rest_line[close_bold + 2:].split())
         is_checklist = bool(re.search(r"\[checklist\]", suffix, re.IGNORECASE))
         is_pinned = bool(re.search(r"\[PINNED\]", suffix, re.IGNORECASE))
-        suffix = re.sub(r"\s*\[checklist\]\s*", " ", suffix, flags=re.IGNORECASE)
-        suffix = re.sub(r"\s*\[PINNED\]\s*", " ", suffix, flags=re.IGNORECASE)
-        suffix = re.sub(r"\s+", " ", suffix).strip()
+        suffix = re.sub(r"\[checklist\]", " ", suffix, flags=re.IGNORECASE)
+        suffix = re.sub(r"\[PINNED\]", " ", suffix, flags=re.IGNORECASE)
+        suffix = " ".join(suffix.split())
         prefix = "☑️" if is_checklist else "📝"
         pinned = " 📌" if is_pinned else ""
         label = f"{prefix} [{title}](#note-{note_id}){pinned} {suffix}".strip()
@@ -58,7 +62,7 @@ def _note_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
     lines.extend(shown)
     if hidden:
         hidden_text = "\n".join(hidden)
-        hidden_id = hashlib.sha1(hidden_text.encode("utf-8")).hexdigest()[:12]
+        hidden_id = hashlib.sha256(hidden_text.encode("utf-8")).hexdigest()[:12]
         lines.append(f"<!-- ody-more-notes:{hidden_id}\n{hidden_text}\n-->\n[...and {len(hidden)} more notes](#notes-more-{hidden_id})")
     return "\n".join(lines)
 
@@ -70,12 +74,13 @@ def _memory_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
     # The memory tool may already return the compact form. Treat it as a
     # complete answer so the agent does not spend a second round asking the
     # model to summarize an answer that is already summarized.
-    compact_match = re.fullmatch(
-        r"Memory:\s+\d+\s+saved\s+entries?(?:\s+\([^\n]+\))?\.?",
-        raw.strip(),
-        re.IGNORECASE,
-    )
-    if compact_match:
+    compact_norm = " ".join(raw.split())
+    compact_core = compact_norm[:-1] if compact_norm.endswith(".") else compact_norm
+    if compact_core.endswith(")"):
+        lparen = compact_core.find(" (")
+        if lparen != -1 and ")" not in compact_core[lparen + 2:-1]:
+            compact_core = compact_core[:lparen]
+    if re.fullmatch(r"^Memory: \d+ saved entries?$", compact_core, re.IGNORECASE):
         return raw.strip()
     if re.search(r"\bno memories found\b", raw, re.IGNORECASE):
         return "No saved memories found."
@@ -92,14 +97,11 @@ def _memory_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
         match = re.match(r"^\s*-\s+\[([^\]]+)\]", line)
         if match:
             categories[match.group(1).strip().lower()] += 1
-        item_match = re.match(
-            '^\\s*-\\s+\\[([^\\]]+)\\]\\s+`([^`]+)`\\s+[\u2014-]\\s+(.+?)\\s*$',
-            line,
-        )
-        if item_match:
-            category = item_match.group(1).strip()
-            memory_id = item_match.group(2).strip()
-            text = re.sub(r"\s+", " ", item_match.group(3)).strip()
+        item_pre = re.match(r"^\s*-\s+\[([^\]]+)\]\s+`([^`]+)`\s+[\u2014-]\s+", line)
+        if item_pre and line[item_pre.end():].strip():
+            category = item_pre.group(1).strip()
+            memory_id = item_pre.group(2).strip()
+            text = " ".join(line[item_pre.end():].split())
             row = f"- [{category} {memory_id}](#memory-{quote(memory_id, safe='')}) \u2014 {text}"
             all_items.append(row)
             if len(items) < max_items:
@@ -236,7 +238,7 @@ def _calendar_list_summary_from_tool_output(
             except ValueError:
                 return raw_when
 
-        parts = re.split(r"\s*->\s*", raw_when, maxsplit=1)
+        parts = [p.strip() for p in raw_when.split("->", 1)]
         if len(parts) != 2:
             return raw_when
         try:
@@ -289,7 +291,7 @@ def _calendar_list_summary_from_tool_output(
     lines.extend(f"- {item}" for item in shown)
     if hidden:
         hidden_text = "\n".join(f"- {item}" for item in hidden)
-        hidden_id = hashlib.sha1(hidden_text.encode("utf-8")).hexdigest()[:12]
+        hidden_id = hashlib.sha256(hidden_text.encode("utf-8")).hexdigest()[:12]
         lines.append(
             f"<!-- ody-more-events:{hidden_id}\n{hidden_text}\n-->\n"
             f"[...and {len(hidden)} more events](#events-more-{hidden_id})"

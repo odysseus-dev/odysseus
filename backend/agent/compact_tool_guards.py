@@ -77,7 +77,7 @@ def email_identifier_error(name, args, *, canonical, existing_message_tools,
         if not identifier:
             continue
         placeholder = bool(
-            re.fullmatch(r'<[^>]+>', identifier)
+            (len(identifier) >= 3 and identifier[0] == '<' and identifier[-1] == '>' and '>' not in identifier[1:-1])
             or identifier.casefold() in {
                 'uid', 'id', 'message-id', 'message_id', 'msg-id', 'msg_id',
                 'unknown', 'placeholder', '1',
