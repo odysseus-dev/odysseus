@@ -85,3 +85,40 @@ def test_runtime_embedding_does_not_follow_redirect(monkeypatch, local_embedding
         assert received == [("/redirect", "Bearer fixture-key")]
     finally:
         client._client.close()
+
+
+def test_saved_endpoint_never_inherits_a_different_origin_key(monkeypatch, local_embedding_server):
+    from src import embedding_lanes, embeddings
+
+    base, received = local_embedding_server
+    environment_url = "http://127.0.0.1:9/embeddings"
+    monkeypatch.setenv("EMBEDDING_URL", environment_url)
+    monkeypatch.setenv("EMBEDDING_API_KEY", "environment-fixture")
+    monkeypatch.setenv("EMBEDDING_BLOCK_PRIVATE_IPS", "false")
+    monkeypatch.setattr(embeddings, "_http_embed_down", False)
+    monkeypatch.setattr(embeddings, "_load_persisted_endpoint", lambda: {"url": base + "/embeddings"})
+
+    client = embeddings.get_embedding_client()
+    try:
+        assert received == [("/embeddings", None)]
+        assert embedding_lanes._load_custom_endpoint()["api_key"] == ""
+        assert embeddings.os.environ["EMBEDDING_URL"] == environment_url
+    finally:
+        client._client.close()
+
+
+def test_explicit_embedding_client_scopes_an_environment_key_to_its_origin(monkeypatch, local_embedding_server):
+    base, received = local_embedding_server
+    monkeypatch.setenv("EMBEDDING_URL", base + "/configured")
+    monkeypatch.setenv("EMBEDDING_API_KEY", "environment-fixture")
+    monkeypatch.setenv("EMBEDDING_BLOCK_PRIVATE_IPS", "false")
+
+    inherited = EmbeddingClient(url=base + "/embeddings")
+    anonymous = EmbeddingClient(url=base + "/embeddings", api_key="")
+    try:
+        inherited.encode(["fixture"])
+        anonymous.encode(["fixture"])
+        assert received == [("/embeddings", "Bearer environment-fixture"), ("/embeddings", None)]
+    finally:
+        inherited._client.close()
+        anonymous._client.close()

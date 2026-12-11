@@ -28,6 +28,7 @@ from src.constants import GENERATED_IMAGES_DIR
 from src.path_confinement import confine
 from src.optional_deps import patch_realesrgan_torchvision_compat
 from src.model_trust import CheckpointUnavailableError, ModelTrustError
+from src.url_safety import image_http_client
 
 from routes.gallery.gallery_helpers import (
     GalleryPatch, _extract_exif, _image_to_dict, _owner_filter, _human_size,
@@ -785,7 +786,6 @@ async def _fetch_result_image_b64(url: str) -> Optional[str]:
     client-supplied endpoint is validated before the first request.
     """
     import base64
-    import httpx
     from src.url_safety import check_outbound_url
 
     ok, reason = check_outbound_url(
@@ -794,7 +794,7 @@ async def _fetch_result_image_b64(url: str) -> Optional[str]:
     )
     if not ok:
         raise HTTPException(502, f"Upstream returned an unsafe image URL: {reason}")
-    async with httpx.AsyncClient(timeout=60, follow_redirects=False) as c2:
+    async with image_http_client(timeout=60) as c2:
         ir = await c2.get(url)
         if ir.status_code == 200:
             return base64.b64encode(ir.content).decode()
@@ -843,7 +843,7 @@ async def _forward_seneca_image_op(
     files = {"image": ("source.png", image_bytes, "image/png")}
     _t0 = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with image_http_client(timeout=timeout, model_endpoint=True) as client:
             r = await client.post(url, data=fields, files=files, headers=headers)
         _provider_ms = (time.perf_counter() - _t0) * 1000.0
     except httpx.TimeoutException:
@@ -1105,7 +1105,7 @@ def setup_gallery_routes() -> APIRouter:
     @router.post("/api/gallery/ai-upscale")
     async def gallery_ai_upscale(request: Request):
         """AI upscale using img2img with the diffusion server."""
-        import base64, httpx
+        import base64
 
         user = require_privilege(request, "can_generate_images")
         form = await request.form()
@@ -1132,7 +1132,7 @@ def setup_gallery_routes() -> APIRouter:
 
         # Use img2img endpoint if available, otherwise upscale via canvas on client
         try:
-            async with httpx.AsyncClient(timeout=300) as client:
+            async with image_http_client(timeout=300, model_endpoint=True) as client:
                 resp = await client.post(f"{base_url}/images/upscale", json={
                     "image": b64, "scale": scale,
                 })
@@ -1149,7 +1149,7 @@ def setup_gallery_routes() -> APIRouter:
     @router.post("/api/gallery/style-transfer")
     async def gallery_style_transfer(request: Request):
         """Style transfer using img2img with the diffusion server."""
-        import base64, httpx
+        import base64
 
         user = require_privilege(request, "can_generate_images")
         form = await request.form()
@@ -1175,7 +1175,7 @@ def setup_gallery_routes() -> APIRouter:
             base_url += "/v1"
 
         try:
-            async with httpx.AsyncClient(timeout=300) as client:
+            async with image_http_client(timeout=300, model_endpoint=True) as client:
                 resp = await client.post(f"{base_url}/images/generations", json={
                     "prompt": prompt,
                     "image": b64,
@@ -1945,7 +1945,7 @@ def setup_gallery_routes() -> APIRouter:
                     "inpaint_proxy provider edit -> model=%r size=%r base=%s",
                     oa_model, size, base,
                 )
-                async with httpx.AsyncClient(timeout=300) as client:
+                async with image_http_client(timeout=300, model_endpoint=True) as client:
                     if is_openrouter:
                         # Reference-based editing, then composite locally so
                         # pixels outside the user's mask remain unchanged.
@@ -2044,7 +2044,7 @@ def setup_gallery_routes() -> APIRouter:
             # supports multiple models per process. Harmless if ignored.
             if chosen_model:
                 body["model"] = chosen_model
-            async with httpx.AsyncClient(timeout=300) as client:
+            async with image_http_client(timeout=300, model_endpoint=True) as client:
                 _t0 = time.perf_counter()
                 _restore_ms = [0.0]
                 try:
@@ -2315,7 +2315,7 @@ def setup_gallery_routes() -> APIRouter:
         # _join_checked_gallery_endpoint's exact-match whitelist.
         url = f"{base}/images/progress/{request_id}"
         try:
-            async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            async with image_http_client(timeout=10, model_endpoint=True) as client:
                 r = await client.get(url)
             if r.status_code == 200:
                 data = r.json()
@@ -2482,7 +2482,7 @@ def setup_gallery_routes() -> APIRouter:
         # Cold-start image servers can take 90-110s for a full pass (and
         # 60-90s more on first request while weights load to GPU). 300s gives
         # headroom for both on slower setups.
-        async with httpx.AsyncClient(timeout=300) as client:
+        async with image_http_client(timeout=300, model_endpoint=True) as client:
             for path, kind, payload in candidates:
                 _effective_base = base_root if path.startswith("/sdapi") else base
                 target = _join_checked_gallery_endpoint(_effective_base, path)
@@ -3240,7 +3240,7 @@ def setup_gallery_routes() -> APIRouter:
             if headers:
                 h.update(headers)
 
-            async with httpx.AsyncClient(timeout=60) as client:
+            async with image_http_client(timeout=60, model_endpoint=True) as client:
                 resp = await client.post(chat_url, json=payload, headers=h)
                 if resp.status_code != 200:
                     logger.error("ai_tag vision model: status %s: %s", resp.status_code, resp.text[:500])

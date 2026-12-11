@@ -644,6 +644,22 @@ class SafeAsyncTransport(_AsyncBaseTransport):
         await self._pool.aclose()
 
 
+def image_http_client(*, timeout, model_endpoint=False):
+    """Connect directly to image destinations under their outbound policy."""
+    import httpx
+    from src.tls_overrides import llm_verify
+
+    block_private = os.getenv("IMAGE_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+    if model_endpoint:
+        block_private |= os.getenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+    return httpx.AsyncClient(
+        timeout=timeout,
+        transport=SafeAsyncTransport(block_private=block_private, verify=llm_verify()),
+        trust_env=False,
+        follow_redirects=False,
+    )
+
+
 def safe_httpx_request(
     method: str,
     url: str,

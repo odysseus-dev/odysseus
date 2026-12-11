@@ -6,9 +6,10 @@ import shutil
 import logging
 import asyncio
 from pathlib import Path
-from fastapi import APIRouter, HTTPException, Form, Depends
+from fastapi import APIRouter, HTTPException, Form, Depends, Request
 from core.constants import EMBEDDING_ENDPOINT_FILE, FASTEMBED_CACHE_DIR
 from core.middleware import require_admin
+from src.agent_runtime.authority import require_user_approval_request
 from src.runtime_paths import get_app_root
 
 logger = logging.getLogger(__name__)
@@ -248,8 +249,11 @@ def setup_embedding_routes():
         }
 
     @router.post("/endpoint")
-    def set_endpoint(url: str = Form(...), model: str = Form(""), api_key: str = Form("")):
+    def set_endpoint(request: Request, url: str = Form(...), model: str = Form(""), api_key: str = Form("")):
         """Save a custom embedding endpoint URL."""
+        from src.embeddings import embedding_model
+
+        require_user_approval_request(request)
         url = url.strip()
         if not url:
             raise HTTPException(400, "URL is required")
@@ -276,7 +280,7 @@ def setup_embedding_routes():
                 block_private=block_private,
                 follow_redirects=False,
                 httpx_module=httpx,
-                json={"input": ["test"], "model": model or "test"},
+                json={"input": ["test"], "model": embedding_model(model)},
                 headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
                 timeout=10,
             )
@@ -285,7 +289,7 @@ def setup_embedding_routes():
             logger.warning("Embedding endpoint health check failed: %s", type(e).__name__)
             raise HTTPException(400, "Endpoint unreachable")
 
-        # Persist and set in environment for immediate use
+        # A saved endpoint owns its credential, including an empty credential.
         data = {"url": url}
         if model:
             data["model"] = model
@@ -294,11 +298,6 @@ def setup_embedding_routes():
             data["api_key"] = encrypt(api_key)
 
         _save_custom_endpoint(data)
-        os.environ["EMBEDDING_URL"] = url
-        if model:
-            os.environ["EMBEDDING_MODEL"] = model
-        if api_key:
-            os.environ["EMBEDDING_API_KEY"] = api_key
 
         # Reset the RAG singleton so it picks up the new endpoint
         import src.rag_singleton as _rs
@@ -335,17 +334,14 @@ def setup_embedding_routes():
         return {"success": True, "url": url, "model": model}
 
     @router.delete("/endpoint")
-    def clear_endpoint():
-        """Clear the custom endpoint and revert to local fastembed."""
+    def clear_endpoint(request: Request):
+        """Clear the saved override and use the operator's default configuration."""
         from core.optional_json import read_optional_json
+
+        require_user_approval_request(request)
         read_optional_json(_ENDPOINT_FILE, store="embedding")
         if os.path.exists(_ENDPOINT_FILE):
             os.remove(_ENDPOINT_FILE)
-
-        # Remove from environment
-        os.environ.pop("EMBEDDING_URL", None)
-        os.environ.pop("EMBEDDING_MODEL", None)
-        os.environ.pop("EMBEDDING_API_KEY", None)
 
         # Reset the RAG singleton so it falls back to fastembed
         import src.rag_singleton as _rs
@@ -374,7 +370,7 @@ def setup_embedding_routes():
         except Exception:
             pass
 
-        logger.info("Custom embedding endpoint cleared, reverting to local fastembed")
+        logger.info("Custom embedding endpoint cleared")
         return {"success": True}
 
     return router

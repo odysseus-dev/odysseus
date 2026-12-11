@@ -40,20 +40,32 @@ _DEFAULT_MODEL = "all-minilm:l6-v2"
 _DEFAULT_FASTEMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
+def embedding_model(model: str | None = None) -> str:
+    return model or os.getenv("EMBEDDING_MODEL", _DEFAULT_MODEL)
+
+
+def _environment_embedding_url() -> str:
+    return os.getenv("EMBEDDING_URL") or f"http://{os.getenv('LLM_HOST', 'localhost')}:11434/v1/embeddings"
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parsed = httpx.URL(url)
+    return parsed.scheme, parsed.host, parsed.port
+
+
 class EmbeddingClient:
     """Drop-in replacement for SentenceTransformer.encode() using an HTTP API."""
 
     def __init__(self, url: Optional[str] = None, model: Optional[str] = None, api_key: Optional[str] = None):
         block_private = embedding_block_private()
-        self.url = validate_outbound_url(
-            url or os.getenv(
-                "EMBEDDING_URL",
-                f"http://{os.getenv('LLM_HOST', 'localhost')}:11434/v1/embeddings",
-            ),
-            block_private=block_private,
-        )
-        self.model = model or os.getenv("EMBEDDING_MODEL", _DEFAULT_MODEL)
-        self.api_key = api_key or os.getenv("EMBEDDING_API_KEY")
+        environment_url = _environment_embedding_url()
+        self.url = validate_outbound_url(url or environment_url, block_private=block_private)
+        self.model = embedding_model(model)
+        self.api_key = api_key
+        explicit_environment_url = os.getenv("EMBEDDING_URL")
+        if (api_key is None and explicit_environment_url
+                and _origin(self.url) == _origin(explicit_environment_url)):
+            self.api_key = os.getenv("EMBEDDING_API_KEY")
         self._dim: Optional[int] = None
         # Short connect timeout so a DOWN embedding endpoint (e.g. Ollama not
         # running on :11434) fast-fails to the local FastEmbed fallback instead
@@ -245,6 +257,26 @@ def _load_persisted_endpoint() -> dict:
     return data if data.get("url") else {}
 
 
+def configured_embedding_endpoint() -> dict:
+    """Resolve the selected endpoint and its own credential together."""
+    saved = _load_persisted_endpoint()
+    if saved:
+        from src.secret_storage import decrypt
+
+        encrypted = saved.get("api_key")
+        return {
+            "url": saved["url"],
+            "model": embedding_model(saved.get("model")),
+            "api_key": decrypt(encrypted) if encrypted else "",
+        }
+    url = os.environ.get("EMBEDDING_URL", "")
+    return {
+        "url": url,
+        "model": embedding_model(),
+        "api_key": os.environ.get("EMBEDDING_API_KEY", "") if url else "",
+    }
+
+
 _http_embed_down = False  # process-level latch: skip re-probing a dead endpoint
 
 
@@ -262,24 +294,12 @@ def get_embedding_client():
     """Factory: try HTTP API first, fall back to local fastembed."""
     global _http_embed_down
 
-    # Check for a persisted custom endpoint (saved from admin panel)
-    persisted = _load_persisted_endpoint()
-    if persisted.get("url"):
-        url = persisted["url"]
-        model = persisted.get("model", "")
-        api_key = persisted.get("api_key", "")
-        # Also set in env so other code sees it
-        os.environ["EMBEDDING_URL"] = url
-        if model:
-            os.environ["EMBEDDING_MODEL"] = model
-        if api_key:
-            from src.secret_storage import decrypt
-            os.environ["EMBEDDING_API_KEY"] = decrypt(api_key)
+    endpoint = configured_embedding_endpoint()
     # Try the HTTP embedding API — unless we already found it down this process
     # (avoids paying the connect timeout again on every RAG/memory/tool probe).
     if not _http_embed_down:
         try:
-            client = EmbeddingClient()
+            client = EmbeddingClient(**endpoint) if endpoint["url"] else EmbeddingClient()
             client.get_sentence_embedding_dimension()  # health check
             logger.info(f"Using HTTP embedding API: {client.url} model={client.model}")
             return client
