@@ -654,7 +654,9 @@ def image_http_client(*, timeout, model_endpoint=False):
         block_private |= os.getenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "false").lower() == "true"
     return httpx.AsyncClient(
         timeout=timeout,
-        transport=SafeAsyncTransport(block_private=block_private, verify=llm_verify()),
+        transport=SafeAsyncTransport(
+            block_private=block_private, verify=llm_verify() if model_endpoint else True,
+        ),
         trust_env=False,
         follow_redirects=False,
     )
