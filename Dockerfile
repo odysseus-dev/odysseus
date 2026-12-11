@@ -193,6 +193,9 @@ COPY docker/container_setup.py /usr/local/bin/container-setup.py
 RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/repair-ownership.py /usr/local/bin/container-setup.py \
     && chmod 0644 /etc/chromium/policies/managed/odysseus-emudhra.json
 
+# Container uvicorn listens on 7000; align APP_PORT so internal_api_base()
+# loopback calls reach the server instead of falling back to host default 7011.
+ENV APP_PORT=7000
 EXPOSE 7000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
