@@ -184,18 +184,16 @@ ODYSSEUS_SKIP_RUN_HINT=1 ./venv/bin/python setup.py
 #     On Apple Silicon macOS, Apfel is treated as a sibling local model server
 #     to Ollama: if Homebrew has it installed, we start its OpenAI-compatible
 #     server on the port next to Ollama, since the default port is 11434 and that's busy (because of ollama).
+#
+#     An Apfel from a previous run can outlive it (nohup'd child + a trap that
+#     never fires on force-quit). Adopt it instead of blindly racing for the
+#     port, but only after confirming the listener is actually Apfel — another
+#     service on 11435 must not be mistaken for it.
+source "$REPO_DIR/scripts/apfel_bootstrap.sh"
 MACHINE_ARCH="$(uname -m)"
 APFEL_PID=""
 if [ "$MACHINE_ARCH" = "arm64" ]; then
-    if command -v apfel >/dev/null 2>&1; then
-        APFEL_LOG="${TMPDIR:-/tmp}/odysseus-apfel.log"
-        echo "▶ Starting Apfel server in the background on port 11435…"
-        echo "  logging to $APFEL_LOG"
-        nohup apfel --serve --port 11435 >"$APFEL_LOG" 2>&1 &
-        APFEL_PID=$!
-    else
-        echo "▶ Apfel is not installed (brew formula missing); skipping Apfel server bootstrap."
-    fi
+    bootstrap_apfel 11435
 else
     echo "▶ Non-ARM macOS detected; skipping Apfel server bootstrap."
 fi
