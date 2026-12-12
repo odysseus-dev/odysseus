@@ -349,6 +349,11 @@ def test_single_account_legacy_requires_implicit_selection(tmp_path, monkeypatch
     monkeypatch.setattr(es, "APP_DB", str(tmp_path / "missing.db"))
     monkeypatch.setattr(es, "_SETTINGS_FILE", str(tmp_path / "settings.json"))
     monkeypatch.setenv("IMAP_HOST", "legacy.invalid")
+    # With auth enabled and no owner, dev's email MCP fails closed before any fallback.
+    with pytest.raises(ValueError, match="requires an authenticated owner"):
+        es._load_config()
+    # The legacy single-account fallback belongs to deployments with auth disabled.
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     assert es._load_config()["imap_host"] == "legacy.invalid"
     with pytest.raises(ValueError, match="Email account not found"):
         es._load_config("removed-account")
