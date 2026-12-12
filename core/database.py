@@ -2284,15 +2284,19 @@ def _migrate_add_task_automation_columns():
             for col_name, col_def in _TASK_AUTOMATION_COLUMNS.items():
                 if col_name not in columns:
                     conn.execute(text(f"ALTER TABLE scheduled_tasks ADD COLUMN {col_name} {col_def}"))
-            if conn.dialect.name == "postgresql":
-                for name in _LEGACY_TASK_REQUIRED:
-                    if name in columns and not columns[name]["nullable"]:
-                        conn.exec_driver_sql(f"ALTER TABLE scheduled_tasks ALTER COLUMN {name} DROP NOT NULL")
+            constrained = [name for name in _LEGACY_TASK_REQUIRED
+                           if name in columns and not columns[name]["nullable"]]
+            if constrained and conn.dialect.name != "postgresql":
+                raise RuntimeError(
+                    "scheduled_tasks nullable migration is unsupported for database "
+                    f"dialect {conn.dialect.name}"
+                )
+            for name in constrained:
+                conn.exec_driver_sql(f"ALTER TABLE scheduled_tasks ALTER COLUMN {name} DROP NOT NULL")
             _ensure_scheduler_indexes(conn)
     except Exception as e:
         logging.getLogger(__name__).warning(f"task automation migration: {e}")
-        if engine.dialect.name in ("sqlite", "postgresql"):
-            raise
+        raise
 
 def _migrate_add_email_oauth_columns():
     """Add Google OAuth and display_name columns to email_accounts if missing."""
