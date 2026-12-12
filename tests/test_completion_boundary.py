@@ -466,15 +466,23 @@ def _receipts(*calls):
         for index, (tool, arguments, code) in enumerate(calls, 1)])
 
 
+# Harness V2 keeps its receipt-based completion contract and does not carry
+# dev's English operation-claim matcher (#7376): a claim naming a non-commit
+# operation is withheld, and confirmed resource commits are reported from
+# their receipts instead. See CONFLICT-RESOLUTIONS (src/agent_evidence.py).
+_OPERATION_CLAIM_MATCHER_NOT_CARRIED = pytest.mark.xfail(
+    strict=True, reason="dev's operation-claim matcher (#7376) is not carried by the Harness V2 completion contract")
+
+
 @pytest.mark.parametrize('claim', [
-    'I ran the list action and it returned 13 notes.',
-    "I've executed the toggle_item action on item 4.",
-    'I ran manage_notes list, then toggle_item.',
-    'I ran the list and toggle_item actions.',
-    'I ran the two manage_notes calls: list and toggle_item.',
-    'I ran manage_notes list and toggle_item.',
+    pytest.param('I ran the list action and it returned 13 notes.', marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
+    pytest.param("I've executed the toggle_item action on item 4.", marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
+    pytest.param('I ran manage_notes list, then toggle_item.', marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
+    pytest.param('I ran the list and toggle_item actions.', marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
+    pytest.param('I ran the two manage_notes calls: list and toggle_item.', marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
+    pytest.param('I ran manage_notes list and toggle_item.', marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
     'I called manage_notes twice.',
-    'I ran manage_notes list and it returned 13 notes.',
+    pytest.param('I ran manage_notes list and it returned 13 notes.', marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
 ])
 def test_an_execution_claim_naming_a_successful_receipt_is_kept(claim):
     ledger = _receipts(('manage_notes', {'action': 'list'}, 0),
@@ -514,6 +522,7 @@ def test_an_execution_claim_without_a_matching_successful_receipt_is_still_remov
     assert claim not in answer
 
 
+@_OPERATION_CLAIM_MATCHER_NOT_CARRIED
 def test_a_supported_claim_does_not_vouch_for_a_test_or_artifact_claim_next_to_it():
     ledger = _receipts(('manage_notes', {'action': 'list'}, 0))
     text = 'I ran the list action. All 12 tests passed. I updated config.py.'
@@ -523,6 +532,7 @@ def test_a_supported_claim_does_not_vouch_for_a_test_or_artifact_claim_next_to_i
     assert reason
 
 
+@_OPERATION_CLAIM_MATCHER_NOT_CARRIED
 def test_the_omission_notice_names_the_operations_that_did_complete():
     # A later turn reads this notice as its own words: without the receipts
     # it reads as "nothing ran", and the model retracts work that happened.
