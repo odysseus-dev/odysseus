@@ -62,7 +62,8 @@ def effective_user(request: Request) -> Optional[str]:
 
 def _is_api_token_request(request: Request) -> bool:
     """Return True when middleware authenticated a bearer API token."""
-    return bool(getattr(request.state, "api_token", False))
+    state = getattr(request, "state", None)
+    return bool(getattr(state, "api_token", False))
 
 
 def is_delegated_credential(request: Request) -> bool:

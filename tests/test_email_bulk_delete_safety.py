@@ -107,8 +107,14 @@ def bulk_delete(monkeypatch):
     monkeypatch.setattr(routes, "_email_index_delete", index_delete)
     monkeypatch.setitem(routes._CACHE_HOOKS, "invalidate_list", invalidate_cache)
     app = FastAPI()
+
+    @app.middleware("http")
+    async def _auth_browser_session(request, call_next):
+        request.state.current_user = "alice"
+        request.state.api_token = False
+        return await call_next(request)
+
     app.include_router(routes.setup_email_routes())
-    app.dependency_overrides[routes.require_owner] = lambda: "alice"
 
     with TestClient(app) as client:
         def delete(uids):

@@ -100,11 +100,27 @@ globalThis.document = {
   },
   querySelectorAll() { return []; },
 };
+globalThis.DOMParser = class PassThroughDOMParser {
+  parseFromString(html) {
+    const str = String(html ?? '');
+    return {
+      body: {
+        childNodes: [],
+        querySelectorAll() { return []; },
+        get innerHTML() { return str; },
+      },
+    };
+  }
+};
 globalThis.MutationObserver = class { observe() {} };
 
 let source = fs.readFileSync('./static/js/markdown.js', 'utf8');
 source = source.replace(/from '(\.\/shared\/domain\/[^']+)'/g, (_match, specifier) =>
   `from '${new URL(specifier, import.meta.resolve('./static/js/')).href}'`);
+source = source.replace(
+  /import DOMPurify from ['"]\.\.\/lib\/dompurify\/purify\.es\.mjs['"];?/,
+  `const DOMPurify = { isSupported: true, sanitize: (v) => String(v ?? '') };`
+);
 source = source.replace(/import uiModule from ['"]\.\/ui\.js(?:[?#][^'"]*)?['"];?/, '');
 source = source.replace(
   /import \{ splitTableRow \} from ['"]\.\/markdown\/tableRow\.js['"];/,

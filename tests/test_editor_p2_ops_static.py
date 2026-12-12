@@ -46,6 +46,8 @@ def test_paste_uses_params_and_upscale_has_basic_fallback():
     control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
     assert "run: (p = {}) => { if (!state.internalClipboard)" in control_commands
     assert 'imageSmoothingQuality' in control_commands and 'basic upscale' in control_commands
+    assert "['checkpoint_unavailable', 'dependency_unavailable'].includes(e?.code)" in control_commands
+    assert 'error.code = data.error_code' in control_commands
 
 
 def test_run_editor_script_op_present_and_advertised():

@@ -259,6 +259,8 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
         request: Request,
         content: Any,
         metadata: Any = None,
+        *,
+        db=None,
     ) -> None:
         try:
             missing_id = reserve_message_upload_references(
@@ -266,6 +268,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 effective_user(request),
                 content,
                 metadata,
+                db=db,
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(400, "Invalid message attachment metadata") from exc
@@ -580,11 +583,10 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             if not msg_id or content is None:
                 raise HTTPException(400, "msg_id and content are required")
 
-            _reserve_message_uploads(request, content)
-
             session = session_manager.get_session(session_id)
             db = SessionLocal()
             try:
+                _reserve_message_uploads(request, content, db=db)
                 db_msg = db.query(DbChatMessage).filter(
                     DbChatMessage.id == msg_id,
                     DbChatMessage.session_id == session_id,

@@ -556,14 +556,13 @@ async def dispatch_reminder(
             if not _smtp_ready(cfg):
                 try:
                     from core.database import SessionLocal as _SL, EmailAccount as _EA
-                    from sqlalchemy import and_, or_
+                    from sqlalchemy import func
                     db = _SL()
                     try:
                         q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
                         if owner:
-                            unowned = or_(_EA.owner == None, _EA.owner == "")  # noqa: E711
-                            same_mailbox = or_(_EA.imap_user == owner, _EA.from_address == owner)
-                            q = q.filter(or_(_EA.owner == owner, and_(unowned, same_mailbox)))
+                            owner_norm = str(owner).strip().lower()
+                            q = q.filter(func.lower(func.trim(_EA.owner)) == owner_norm)
                         for row in q.order_by(_EA.is_default.desc(), _EA.created_at.asc()).all():
                             trial = _get_email_config(account_id=row.id, owner=owner or "")
                             if _smtp_ready(trial):
@@ -945,7 +944,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
         refs |= extract_internal_upload_ids(note.color or "")
         return refs
 
-    def _reserve_new_note_uploads(owner: Optional[str], before: set, note: Note) -> None:
+    def _reserve_new_note_uploads(db, owner: Optional[str], before: set, note: Note) -> None:
         # Reserve from the note as it will be stored, not from the request
         # fields: the stored content is what the media route serves from, so
         # the two cannot disagree about which uploads the note references.
@@ -953,11 +952,11 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
         # ones already in the note were reserved when they were inserted, and
         # on a shared note they can belong to the owner or another
         # collaborator, so re-reserving them as the writer would refuse.
-        missing_id = reserve_upload_ids(upload_handler, owner, _note_upload_refs(note) - before)
+        missing_id = reserve_upload_ids(upload_handler, owner, _note_upload_refs(note) - before, db=db)
         if missing_id:
             raise HTTPException(409, f"Referenced upload is no longer available: {missing_id}")
 
-    def _reserve_restored_uploads(user: Optional[str], before: set, note: Note) -> None:
+    def _reserve_restored_uploads(db, user: Optional[str], before: set, note: Note) -> None:
         # A version holds only what the note once stored, so each upload a
         # restore brings back was reserved when someone who could edit the
         # note put it there, and on a shared note that can be a collaborator.
@@ -967,7 +966,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
         for upload_id in sorted(_note_upload_refs(note) - before):
             info = upload_handler.get_upload_info(upload_id) if upload_handler is not None else None
             owner = info.get("owner") if info else user
-            if reserve_upload_ids(upload_handler, owner, {upload_id}):
+            if reserve_upload_ids(upload_handler, owner, {upload_id}, db=db):
                 raise HTTPException(409, f"Referenced upload is no longer available: {upload_id}")
 
     def _load_note(db, note_id: str, user: Optional[str], need: str) -> tuple:
@@ -1073,7 +1072,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                 repeat=body.repeat or "none",
                 sort_order=body.sort_order if body.sort_order is not None else 0,
             )
-            _reserve_new_note_uploads(user, set(), note)
+            _reserve_new_note_uploads(db, user, set(), note)
             _lease(leases, request, db, user, owner_name=user)
             db.add(note)
             db.flush()
@@ -1251,7 +1250,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                 note.agent_session_id = body.agent_session_id
 
             _refuse_oversize(sized_fields(note), sizes_before)
-            _reserve_new_note_uploads(user, refs_before, note)
+            _reserve_new_note_uploads(db, user, refs_before, note)
             record_version(db, note, before, SOURCE_USER, author=user)
             # Right before the compare-and-swap: the guard takes the write lock.
             if guarded and not _guard_body(db, note, expected_body, user=user):
@@ -1361,7 +1360,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
             refs_before = _note_upload_refs(note)
             before = snapshot(note)
             apply_version(note, row)
-            _reserve_restored_uploads(user, refs_before, note)
+            _reserve_restored_uploads(db, user, refs_before, note)
             kept = record_version(db, note, before, SOURCE_RESTORE, author=user)
             try:
                 commit_if_unchanged(db, note, stamp)
@@ -1501,7 +1500,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                 _fold_legacy_columns(note)
                 note.content, item = append_task_line(note.content, text, body.indent or 0)
                 _refuse_oversize({"content": note.content}, before)
-                _reserve_new_note_uploads(user, refs_before, note)
+                _reserve_new_note_uploads(db, user, refs_before, note)
                 record_version(db, note, before, SOURCE_USER, author=user)
                 return item
 

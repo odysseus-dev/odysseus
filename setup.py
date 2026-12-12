@@ -11,6 +11,26 @@ import shutil
 import subprocess
 import sys
 
+MIN_PYTHON_VERSION = (3, 11, 5)
+
+
+def check_python_version(version_info=None) -> None:
+    """Fail fast on Python < 3.11.5 (required for patched soupsieve>=4.0.0)."""
+    current = tuple((version_info or sys.version_info)[:3])
+    if current < MIN_PYTHON_VERSION:
+        cur_str = ".".join(str(x) for x in current)
+        req_str = ".".join(str(x) for x in MIN_PYTHON_VERSION)
+        print(
+            f"  [error] Odysseus requires Python {req_str} or newer (found Python {cur_str}).\n"
+            f"          Python >= {req_str} is required for patched dependency constraints (soupsieve>=4.0.0).\n"
+            "          Upgrade Python (3.11.5+, 3.12, or 3.14) and recreate your virtual environment.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
+check_python_version()
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
 from src.constants import (
@@ -75,8 +95,9 @@ def _prompt_admin_credentials():
         if not password:
             print("  Password cannot be empty.")
             continue
-        if len(password) < PASSWORD_MIN_LENGTH:
-            print(f"  Password must be at least {PASSWORD_MIN_LENGTH} characters.")
+        min_len = int(PASSWORD_MIN_LENGTH)
+        if len(password) < min_len:
+            print(f"  Password must be at least {min_len} characters.")
             continue
         confirm = getpass.getpass("  Confirm password: ")
         if password != confirm:
@@ -88,56 +109,137 @@ def _prompt_admin_credentials():
 
 
 def create_default_admin():
-    """Create an initial admin user if none exists."""
+    """Create an initial admin user if none exists.
+
+    Commit-order and recovery contract:
+    - Never resets or overwrites an existing non-symlink auth.json ("exists").
+    - For generated one-time passwords, durably persists .initial_admin_password
+      (atomic 0600, O_NOFOLLOW, fsync) BEFORE committing auth.json (atomic 0600,
+      O_NOFOLLOW, fsync) so a partial write failure can never leave an
+      initialized admin account with an unrecoverable generated password.
+    - If auth.json commit fails after .initial_admin_password was written,
+      best-effort removes .initial_admin_password and returns "failed".
+    - If interrupted between the two commits, auth.json remains absent and the
+      next startup cleanly replaces .initial_admin_password and commits a
+      matching auth.json.
+    - Explicit credentials (env vars or interactive prompt) are preserved
+      without creating .initial_admin_password, and generated passwords are
+      never printed to stdout, stderr, or logs.
+    """
     auth_path = AUTH_FILE
+    if os.path.islink(auth_path):
+        print(f"  [error] Refusing to use symlink auth store: {auth_path}", file=sys.stderr)
+        return "failed"
     if os.path.exists(auth_path):
         print("  [skip] auth.json already exists")
         return "exists"
 
     try:
         import bcrypt
-        import json
 
-        # Priority: env vars > interactive prompt > random password
-        username = os.getenv("ODYSSEUS_ADMIN_USER", "").strip().lower()
-        password = os.getenv("ODYSSEUS_ADMIN_PASSWORD", "").strip()
+        # Priority: env vars > interactive prompt > generated one-time password
+        env_user = os.getenv("ODYSSEUS_ADMIN_USER", "").strip().lower()
+        env_password = os.getenv("ODYSSEUS_ADMIN_PASSWORD", "").strip()
+        generated_password = False
 
-        if username and password:
-            # Both provided via env — validate before using
-            if username in RESERVED_USERNAMES:
-                print(f"  [error] ODYSSEUS_ADMIN_USER '{username}' is a reserved username")
+        if env_user and env_user in RESERVED_USERNAMES:
+            print(f"  [error] ODYSSEUS_ADMIN_USER '{env_user}' is a reserved username", file=sys.stderr)
+            return "failed"
+
+        if env_password:
+            min_len = int(PASSWORD_MIN_LENGTH)
+            if len(env_password) < min_len:
+                print(
+                    f"  [error] ODYSSEUS_ADMIN_PASSWORD must be at least {min_len} characters",
+                    file=sys.stderr,
+                )
                 return "failed"
-            if len(password) < PASSWORD_MIN_LENGTH:
-                print(f"  [error] ODYSSEUS_ADMIN_PASSWORD must be at least {PASSWORD_MIN_LENGTH} characters")
-                return "failed"
+            username = env_user or "admin"
+            password = env_password
         elif sys.stdin.isatty() and not os.getenv("ODYSSEUS_SKIP_ADMIN_PROMPT"):
-            # Interactive terminal — ask the user
+            # Interactive terminal: ask the user
             username, password = _prompt_admin_credentials()
         else:
-            # Non-interactive (Docker, CI) — fall back to generated password
-            username = username or "admin"
-            password = password or __import__("secrets").token_urlsafe(18)
+            # Non-interactive (Docker, CI, or ODYSSEUS_SKIP_ADMIN_PROMPT): generate one-time password
+            username = env_user or "admin"
+            password = __import__("secrets").token_urlsafe(18)
+            generated_password = True
 
         username = username or "admin"
-        hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+        raw_password = password.encode("utf-8")
+        if len(raw_password) > 72:
+            print("  [error] Admin password must be at most 72 UTF-8 bytes", file=sys.stderr)
+            return "failed"
+        hashed = bcrypt.hashpw(raw_password, bcrypt.gensalt()).decode()
         auth_data = {
             "users": {
                 username: {
                     "password_hash": hashed,
+                    "password_policy": "bcrypt-72-v1",
                     "is_admin": True,
                 }
             }
         }
-        with open(auth_path, "w", encoding="utf-8") as f:
-            json.dump(auth_data, f, indent=2)
+        from core.atomic_io import atomic_write_json, atomic_write_text
 
-        if sys.stdin.isatty() and not os.getenv("ODYSSEUS_ADMIN_PASSWORD"):
-            print(f"  [ok] Admin account created ({username})")
-        else:
+        pw_path = os.path.join(os.path.dirname(auth_path) or ".", ".initial_admin_password")
+        if os.path.islink(auth_path):
+            print(f"  [error] Refusing to write auth store through symlink: {auth_path}", file=sys.stderr)
+            return "failed"
+        if generated_password and os.path.islink(pw_path):
+            print(f"  [error] Refusing to write bootstrap credential through symlink: {pw_path}", file=sys.stderr)
+            return "failed"
+
+        if generated_password:
+            try:
+                atomic_write_text(pw_path, password + "\n", mode=0o600, reject_symlink=True)
+            except Exception as exc:
+                print(
+                    f"  [error] Failed to persist bootstrap credential file ({type(exc).__name__}); "
+                    "auth.json was not created.",
+                    file=sys.stderr,
+                )
+                return "failed"
+
+            try:
+                atomic_write_json(auth_path, auth_data, indent=2, mode=0o600, reject_symlink=True)
+            except Exception as exc:
+                try:
+                    if not os.path.islink(pw_path) and os.path.isfile(pw_path):
+                        os.unlink(pw_path)
+                except OSError:
+                    pass
+                print(
+                    f"  [error] Failed to persist auth store ({type(exc).__name__}); "
+                    "rolled back bootstrap credential file.",
+                    file=sys.stderr,
+                )
+                return "failed"
+
             print(f"  [ok] Initial admin user created ({username})")
-            if not os.getenv("ODYSSEUS_ADMIN_PASSWORD"):
-                print(f"        Temporary password: {password}")
-                print(f"        ** Change it after first login. Set ODYSSEUS_ADMIN_PASSWORD to choose your own. **")
+            print(f"        Temporary password written to {pw_path} (mode 0600).")
+            print("        ** It is removed automatically after first admin login or password change, or set ODYSSEUS_ADMIN_PASSWORD. **")
+            return "created"
+
+        try:
+            atomic_write_json(auth_path, auth_data, indent=2, mode=0o600, reject_symlink=True)
+        except Exception as exc:
+            print(f"  [error] Failed to persist auth store ({type(exc).__name__}).", file=sys.stderr)
+            return "failed"
+
+        # Remove any stale regular .initial_admin_password left by a prior
+        # interrupted generated-bootstrap run now that explicit credentials
+        # are committed. Never follow or unlink a symlink.
+        try:
+            if not os.path.islink(pw_path) and os.path.isfile(pw_path):
+                os.unlink(pw_path)
+        except OSError:
+            pass
+
+        if env_password:
+            print(f"  [ok] Initial admin user created ({username})")
+        else:
+            print(f"  [ok] Admin account created ({username})")
         return "created"
     except ImportError as e:
         if "incompatible architecture" in str(e).lower():
@@ -145,7 +247,7 @@ def create_default_admin():
             # same Apple Silicon mismatch check_arch() guards against, caught here
             # for the rarer case of an x86 wheel inside an arm64 venv.
             print("  [error] bcrypt loaded with the wrong CPU architecture.")
-            print("          Rebuild the venv with an arm64 Python:")
+            print("          Rebuild the venv with an arm64 Python 3.11.5+:")
             print("            rm -rf venv && /opt/homebrew/bin/python3.11 -m venv venv")
             print("            ./venv/bin/pip install -r requirements.txt")
             return "skipped"
@@ -227,8 +329,8 @@ def check_arch():
     print("          Intel (x86_64) Python through Rosetta. Compiled packages would")
     print('          load as the wrong architecture and crash with "incompatible')
     print('          architecture" later on.')
-    print("\n          Rebuild the environment with Homebrew's arm64 Python:")
-    print("            brew install python@3.11          # if you don't have it yet")
+    print("\n          Rebuild the environment with Homebrew's arm64 Python (3.11.5+):")
+    print("            brew install python@3.11          # ensure Python 3.11.5+ is installed")
     print("            rm -rf venv")
     print("            /opt/homebrew/bin/python3.11 -m venv venv")
     print("            ./venv/bin/pip install -r requirements.txt")
@@ -237,7 +339,92 @@ def check_arch():
     sys.exit(1)
 
 
+def setup_container() -> int:
+    """Strict non-interactive container initialization hook for docker/container_setup.py.
+
+    Enforces the Python >= 3.11.5 floor and non-root execution (UID/GID != 0 on
+    POSIX), runs with stdin closed / non-interactive mode, preserves write-ahead
+    mode-0600 bootstrap credential persistence when ODYSSEUS_ADMIN_PASSWORD is
+    not pre-seeded, honors pre-seeded credentials when supplied, and fails
+    closed (non-zero return) on any initialization or permission error.
+    """
+    check_python_version()
+
+    if hasattr(os, "getuid") and (os.getuid() == 0 or os.getgid() == 0):
+        print(
+            "  [error] Container setup requires a non-root UID and GID.",
+            file=sys.stderr,
+        )
+        return 1
+
+    os.environ["ODYSSEUS_SKIP_ADMIN_PROMPT"] = "1"
+
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(os.path.join(BASE_DIR, ".env"), encoding="utf-8-sig")
+    except Exception as exc:
+        print(
+            f"  [error] Failed to load environment configuration ({type(exc).__name__}).",
+            file=sys.stderr,
+        )
+        return 1
+
+    auth_path = AUTH_FILE
+    if os.path.islink(auth_path) or (os.path.exists(auth_path) and not os.path.isfile(auth_path)):
+        print(
+            f"  [error] Refusing to use non-regular or symlink auth store: {auth_path}",
+            file=sys.stderr,
+        )
+        return 1
+
+    if os.path.isfile(auth_path) and not os.access(auth_path, os.R_OK | os.W_OK):
+        print(
+            f"  [error] Existing auth store is not readable and writable by service UID/GID: {auth_path}",
+            file=sys.stderr,
+        )
+        return 1
+
+    pw_path = os.path.join(os.path.dirname(auth_path) or ".", ".initial_admin_password")
+    if os.path.islink(pw_path):
+        print(
+            f"  [error] Refusing to use symlink bootstrap credential file: {pw_path}",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        create_dirs()
+        create_env()
+        init_database()
+    except Exception as exc:
+        print(
+            f"  [error] Container initialization failed ({type(exc).__name__}).",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        admin_status = create_default_admin()
+    except Exception as exc:
+        print(
+            f"  [error] Administrator initialization failed ({type(exc).__name__}).",
+            file=sys.stderr,
+        )
+        return 1
+
+    if admin_status not in {"exists", "created"}:
+        print(
+            "  [error] Administrator initialization did not complete; "
+            "check configured username, password policy, and data directory permissions.",
+            file=sys.stderr,
+        )
+        return 1
+
+    return 0
+
+
 def main():
+    check_python_version()
     print("\n=== Odysseus Setup ===\n")
 
     # Load .env so pre-seeded ODYSSEUS_ADMIN_USER / ODYSSEUS_ADMIN_PASSWORD (and
@@ -295,9 +482,19 @@ def main():
     elif admin_status == "skipped":
         print("Admin creation did not happen: dependencies are missing.\nRun 'pip install bcrypt' and rerun setup.\n")
     elif admin_status == "failed":
-        print("Admin creation did not happen: a system or file error occurred.\nCheck write permissions for the 'data' directory and rerun setup.\n")
-    else:  # handling "failed" or any unhandled edge case
-        print("Admin creation did not happen: a system or file error occurred.\nCheck write permissions for the 'data' directory and rerun setup.\n")
+        print(
+            "Admin creation did not happen: a system, validation, or file error occurred.\n"
+            "Check write permissions and configuration for the 'data' directory and rerun setup.\n",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    else:  # handling any unhandled edge case
+        print(
+            "Admin creation did not happen: a system, validation, or file error occurred.\n"
+            "Check write permissions and configuration for the 'data' directory and rerun setup.\n",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

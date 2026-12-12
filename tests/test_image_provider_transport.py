@@ -56,7 +56,6 @@ def test_incognito_images_never_write_gallery_or_files(image_transport, editing)
 def test_incognito_url_image_is_not_persisted(image_transport, monkeypatch):
     configure, source, requests, rows = image_transport
     configure('https://api.openai.com/v1', body={'data': [{'url': 'https://example.com/output.png'}]})
-    monkeypatch.setattr(httpx, 'get', lambda *args, **kwargs: httpx.Response(200, content=source.read_bytes()))
     monkeypatch.setattr('src.url_safety.check_outbound_url', lambda *args, **kwargs: (True, ''))
     result = asyncio.run(ai_interaction.do_generate_image(
         'Private image\nopenai/gpt-5-image', owner='alice', incognito=True))
@@ -84,7 +83,6 @@ def image_transport(monkeypatch, tmp_path):
     monkeypatch.setattr(ai_interaction, 'GENERATED_IMAGES_DIR', str(tmp_path / 'generated'))
     source = tmp_path / 'input.png'
     Image.new('RGB', (120, 80), 'red').save(source)
-    original_client = httpx.AsyncClient
     requests = []
 
     def configure(base, status=200, body=None, model='openai/gpt-5-image'):
@@ -94,6 +92,9 @@ def image_transport(monkeypatch, tmp_path):
 
         def handle(request):
             requests.append(request)
+            if request.method == 'GET' and request.url.path == '/output.png':
+                assert 'Authorization' not in request.headers
+                return httpx.Response(200, content=source.read_bytes())
             if body is None and 'openrouter.ai' in base and request.url.path.endswith('/chat/completions'):
                 return httpx.Response(status, json={'choices': [{'message': {'images': [{
                     'image_url': {'url': 'data:image/png;base64,' + base64.b64encode(source.read_bytes()).decode()},
@@ -102,9 +103,7 @@ def image_transport(monkeypatch, tmp_path):
                 'data': [{'b64_json': base64.b64encode(source.read_bytes()).decode()}],
             })
 
-        monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: original_client(
-            transport=httpx.MockTransport(handle), **kwargs,
-        ))
+        monkeypatch.setattr('src.url_safety.SafeAsyncTransport', lambda **kwargs: httpx.MockTransport(handle))
 
     return configure, source, requests, rows
 

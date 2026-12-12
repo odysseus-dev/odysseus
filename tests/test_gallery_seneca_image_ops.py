@@ -59,11 +59,7 @@ def _setup(monkeypatch, respond):
         seen["body"] = bytes(request.content)
         return respond(request)
 
-    client = httpx.AsyncClient
-    monkeypatch.setattr(
-        httpx, "AsyncClient",
-        lambda **k: client(transport=httpx.MockTransport(_respond), **k),
-    )
+    monkeypatch.setattr("src.url_safety.SafeAsyncTransport", lambda **kwargs: httpx.MockTransport(_respond))
     return seen
 
 

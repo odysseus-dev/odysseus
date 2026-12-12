@@ -7,7 +7,7 @@ httpx
 certifi>=2026.10.23
 httpcore>=1.0,<2.0
 pydantic>=2.13.4
-pydantic-settings>=2.14.1
+pydantic-settings>=2.14.2
 SQLAlchemy
 pypdf
 pypdfium2
@@ -15,6 +15,10 @@ pypdfium2
 Pillow>=13.0.0
 pdfplumber
 beautifulsoup4
+# Resolve Soup Sieve DoS advisories (CVE-2026-126190, CVE-2026-126191,
+# CVE-2026-126193) and fail closed on Python <3.11.5 (soupsieve>=3.0.2
+# requires Python >=3.11.5; 4.0.0 was released 2026-11-03).
+soupsieve>=4.0.0
 charset-normalizer
 numpy
 # Vector store + local embeddings for RAG, semantic memory, and tool
@@ -54,14 +58,8 @@ mcp<2
 pyotp
 qrcode[pil]
 croniter
-pytest
-pytest-asyncio
-# starlette.testclient prefers httpx2 since Starlette 1.2.0 and warns on every
-# TestClient import when only classic httpx is present. Runtime code keeps
-# using `httpx` above; this is test-client only.
-httpx2
 # DATABASE_URL defaults to sqlite (core/database.py), but when pointed at an
-# external Postgres, SQLAlchemy's postgresql dialect imports psycopg2 inside
+# external Postgres, core.database selects the packaged psycopg2 driver inside
 # create_engine() and raises ModuleNotFoundError if missing. -binary avoids
 # needing libpq-dev/pg_config on the host/image to compile it.
 psycopg2-binary

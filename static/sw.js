@@ -2,12 +2,12 @@
 // Strategy:
 //   - HTML (navigation): network-first, cache fallback. Code graph updates
 //     need the current app shell on the reload the user actually performs.
-//   - JS/CSS (/static/*.js|.css): network-first, cache fallback for offline.
+//   - JS/CSS (/static/*.js|.mjs|.css): network-first, cache fallback for offline.
 //     (So code/style edits show up on a normal reload, no manual cache clear.)
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
-// Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1196-pr40-editor-precache';
+// Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
+const CACHE_NAME = 'odysseus-v1199-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -71,6 +71,8 @@ const PRECACHE = [
   '/static/js/shared/domain/urlSchemes.js',
   '/static/js/shared/domain/relativeTime.js',
   '/static/js/markdown.js',
+  '/static/js/markdown/tableRow.js',
+  '/static/js/emojiShortcodes.js',
   '/static/js/dragSort.js',
   '/static/js/sessions.js',
   '/static/js/memory.js',
@@ -314,6 +316,7 @@ const PRECACHE = [
   '/static/js/sidebar-layout.js?v=20260910sidebarbounce1',
   '/static/js/tileManager.js?v=20260910responsivebounds1',
   '/static/js/section-management.js',
+  '/static/lib/dompurify/purify.es.mjs',
   '/static/lib/highlight.min.js',
   // Math turns up in ordinary answers and KaTeX is small, so precaching it and
   // its fonts keeps formulas typeset offline. Mermaid is deliberately NOT
@@ -607,9 +610,11 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // JS/CSS: network-first — always try the network so code/style edits show up
-  // on a normal reload; fall back to cache only when offline.
-  if (url.pathname.startsWith('/static/') && /\.(js|css)(\?|$)/.test(url.pathname + url.search)) {
+  // JS/MJS/CSS: network-first - always try the network so code/style edits show up
+  // on a normal reload; fall back to cache only when offline. Including .mjs
+  // ensures ES module libraries such as DOMPurify use cachedStaticFile() and
+  // match precached Vary: Origin responses offline.
+  if (url.pathname.startsWith('/static/') && /\.(m?js|css)(\?|$)/.test(url.pathname + url.search)) {
     e.respondWith(
       fetch(e.request).then(res => {
         if (res && res.ok) {

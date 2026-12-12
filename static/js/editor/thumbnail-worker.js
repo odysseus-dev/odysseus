@@ -1,5 +1,6 @@
 /* Encode a completed document surface without blocking the editor thread. */
 self.onmessage = async event => {
+  if (event.origin && event.origin !== self.location.origin) return;
   const { bitmap, maxDim = 160, quality = 0.6 } = event.data || {};
   try {
     if (!bitmap?.width || !bitmap?.height) throw new Error('Thumbnail source is empty');

@@ -53,18 +53,19 @@ def _private_caldav_allowed() -> bool:
 
 
 def _validate_caldav_address(addr: ipaddress._BaseAddress) -> None:
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
-    if (
-        addr.is_loopback
-        or addr.is_link_local
-        or addr.is_multicast
-        or addr.is_unspecified
-        or addr.is_reserved
-    ):
+    from src.url_safety import _classify
+
+    # Unwrap IPv4-mapped IPv6 first so loopback/private/CGNAT checks match IPv4.
+    check_addr = addr.ipv4_mapped if (isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None) else addr
+    if check_addr.is_loopback:
         raise ValueError("CalDAV URL host is not allowed")
-    if addr.is_private and not _private_caldav_allowed():
-        raise ValueError("Private CalDAV IPs require ODYSSEUS_ALLOW_PRIVATE_CALDAV=1")
+
+    allow_private = _private_caldav_allowed()
+    reason = _classify(addr, block_private=not allow_private)
+    if reason is not None:
+        if "private/shared/loopback" in reason:
+            raise ValueError("Private CalDAV IPs require ODYSSEUS_ALLOW_PRIVATE_CALDAV=1")
+        raise ValueError("CalDAV URL host is not allowed")
 
 
 def _validate_caldav_ip(host: str) -> None:
@@ -208,7 +209,8 @@ def _google_caldav_events_url(url: str) -> str | None:
     if not path.endswith("/user"):
         return None
     is_google = (
-        host.endswith("googleusercontent.com")                       # newer /caldav/v2 form
+        host == "googleusercontent.com"
+        or host.endswith(".googleusercontent.com")                   # newer /caldav/v2 form
         or (host in ("www.google.com", "google.com") and "/calendar/dav/" in path)  # legacy form
     )
     if not is_google:
@@ -244,6 +246,65 @@ def _build_dav_client(url: str, username: str, password: str):
     after construction (the session is created in ``__init__``).
     """
     import caldav
+    import requests.adapters
+    import urllib3.connection
+    import urllib3.connectionpool
+
+    def _pin_caldav_connect(conn):
+        host = getattr(conn, "_dns_host", conn.host)
+        port = conn.port or conn.default_port
+        timeout = conn.timeout
+        source_address = getattr(conn, "source_address", None)
+        try:
+            infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except socket.gaierror as exc:
+            raise urllib3.exceptions.NameResolutionError(conn.host, conn, exc) from exc
+        if not infos:
+            raise urllib3.exceptions.NewConnectionError(conn, f"Host {host} did not resolve")
+        for _family, _socktype, _proto, _canon, sockaddr in infos:
+            ip = ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
+            _validate_caldav_address(ip)
+        last_err: OSError | None = None
+        for family, socktype, proto, _canon, sockaddr in infos:
+            sock = socket.socket(family, socktype, proto)
+            try:
+                if timeout is not None and timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(timeout)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(sockaddr)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                return sock
+            except OSError as exc:
+                last_err = exc
+                sock.close()
+        if last_err is not None:
+            raise urllib3.exceptions.NewConnectionError(
+                conn, f"Failed to establish a new connection: {last_err}"
+            ) from last_err
+        raise urllib3.exceptions.NewConnectionError(conn, f"Could not connect to {host}:{port}")
+
+    class _PinnedHTTPConnection(urllib3.connection.HTTPConnection):
+        def _new_conn(self):
+            return _pin_caldav_connect(self)
+
+    class _PinnedHTTPSConnection(urllib3.connection.HTTPSConnection):
+        def _new_conn(self):
+            return _pin_caldav_connect(self)
+
+    class _PinnedHTTPConnectionPool(urllib3.connectionpool.HTTPConnectionPool):
+        ConnectionCls = _PinnedHTTPConnection
+
+    class _PinnedHTTPSConnectionPool(urllib3.connectionpool.HTTPSConnectionPool):
+        ConnectionCls = _PinnedHTTPSConnection
+
+    class _PinnedCalDAVAdapter(requests.adapters.HTTPAdapter):
+        def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+            super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
+            self.poolmanager.pool_classes_by_scheme = {
+                "http": _PinnedHTTPConnectionPool,
+                "https": _PinnedHTTPSConnectionPool,
+            }
 
     client = caldav.DAVClient(url=url, username=username, password=password)
     # Unconditional: a redirect-disable that only sometimes applies is not a
@@ -251,6 +312,66 @@ def _build_dav_client(url: str, username: str, password: str):
     # test_build_dav_client_disables_redirects asserts it against installed
     # caldav in CI.
     client.session.max_redirects = 0
+    client.session.trust_env = False
+    ca_bundle = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
+    if ca_bundle and os.path.isfile(ca_bundle):
+        client.session.verify = ca_bundle
+    if hasattr(client.session, "adapters") and isinstance(client.session.adapters, dict):
+        client.session.adapters.pop("http+unix://", None)
+    if hasattr(client.session, "resolver") and hasattr(client.session.resolver, "getaddrinfo"):
+        base_resolver_cls = type(client.session.resolver)
+
+        class _ValidatingCalDAVResolver(base_resolver_cls):
+            def getaddrinfo(
+                self,
+                host,
+                port,
+                family,
+                type,
+                proto=0,
+                flags=0,
+                *,
+                quic_upgrade_via_dns_rr=False,
+            ):
+                raw_host = (
+                    host.decode("ascii", errors="ignore")
+                    if isinstance(host, (bytes, bytearray))
+                    else str(host or "")
+                )
+                norm_host = raw_host.strip("[]").lower()
+                if not norm_host or norm_host in _BLOCKED_HOSTS or norm_host.endswith(".localhost"):
+                    raise ValueError("CalDAV URL host is not allowed")
+                _validate_caldav_ip(norm_host)
+                results = super().getaddrinfo(
+                    host,
+                    port,
+                    family,
+                    type,
+                    proto,
+                    flags,
+                    quic_upgrade_via_dns_rr=quic_upgrade_via_dns_rr,
+                )
+                if not results:
+                    raise ValueError("CalDAV URL host does not resolve")
+                for res_family, _socktype, _proto, _canon, sockaddr in results:
+                    if res_family in (socket.AF_INET, socket.AF_INET6) and sockaddr:
+                        _validate_caldav_address(
+                            ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
+                        )
+                return results
+
+        validating_resolver = _ValidatingCalDAVResolver()
+        client.session.resolver = validating_resolver
+        if hasattr(client.session, "mount") and hasattr(client.session, "adapters"):
+            existing_adapter = client.session.adapters.get("https://") or client.session.adapters.get("http://")
+            if existing_adapter is not None:
+                adapter = type(existing_adapter)(resolver=validating_resolver)
+                client.session.mount("http://", adapter)
+                client.session.mount("https://", adapter)
+    elif hasattr(client.session, "mount"):
+        adapter = _PinnedCalDAVAdapter()
+        client.session.mount("http://", adapter)
+        client.session.mount("https://", adapter)
     return client
 
 
@@ -496,8 +617,13 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
 
 
 def _event_payload(ev) -> dict:
+    from src.email_calendar_settlement import EMAIL_EVENT_UID_PREFIX
+
     return {
         "uid": ev.uid,
+        "_create_only": (
+            ev.uid.startswith(EMAIL_EVENT_UID_PREFIX) and ev.caldav_sync_pending == "create"
+        ),
         "summary": ev.summary,
         "description": ev.description,
         "location": ev.location,
@@ -582,8 +708,26 @@ def _pending_writeback_uids(owner: str) -> tuple[list[str], list[str]]:
         db.close()
 
 
+def _validate_caldav_preference_shape(prefs: dict) -> None:
+    """Reject malformed calendar data at its feature boundary, not at boot."""
+    from core.optional_json import OptionalJSONError
+    accounts = prefs.get("caldav_accounts")
+    legacy = prefs.get("caldav")
+    if accounts is not None and not isinstance(accounts, list):
+        raise OptionalJSONError("Invalid CalDAV account list; preserve and repair the stored configuration")
+    if legacy is not None and not isinstance(legacy, dict):
+        raise OptionalJSONError("Invalid legacy CalDAV configuration; preserve and repair the original")
+    for account in [*(accounts or []), *([legacy] if legacy is not None else [])]:
+        if not isinstance(account, dict) or any(
+            account.get(field) is not None and not isinstance(account[field], str)
+            for field in ("id", "url", "username", "password", "label")
+        ):
+            raise OptionalJSONError("Invalid CalDAV account fields; preserve and repair the original")
+
+
 def _extract_caldav_accounts(prefs: dict) -> list:
     """Extract caldav accounts from a preference dictionary, migrating legacy caldav if present."""
+    _validate_caldav_preference_shape(prefs)
     if "caldav_accounts" in prefs:
         return list(prefs.get("caldav_accounts") or [])
     legacy = prefs.get("caldav", {}) or {}
@@ -611,6 +755,7 @@ def _load_caldav_accounts(owner: str) -> list:
     from routes.prefs_routes import _load_for_user
 
     prefs = _load_for_user(owner) or {}
+    _validate_caldav_preference_shape(prefs)
     if "caldav_accounts" in prefs:
         return list(prefs["caldav_accounts"] or [])
     # Migrate legacy single-account config to the list format.
@@ -619,6 +764,7 @@ def _load_caldav_accounts(owner: str) -> list:
         return []
 
     def _migrate(user_prefs: dict) -> list:
+        _validate_caldav_preference_shape(user_prefs)
         # Re-check under the transaction lock: if caldav_accounts was already
         # written (e.g. by a concurrent add or migration), preserve and return it.
         if "caldav_accounts" in user_prefs:

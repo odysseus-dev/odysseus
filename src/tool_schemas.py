@@ -2148,9 +2148,9 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
         if args is None:
             args = _repair_truncated_readonly_inspect_args(tool_type, arguments)
         if args is not None:
-            logger.warning(f"Repaired malformed function call arguments for {name}")
+            logger.warning("Repaired malformed function call arguments")
         else:
-            logger.error(f"Failed to parse function call arguments for {name}: {arguments}")
+            logger.error("Failed to parse function call arguments")
             return None
 
     # Some models emit valid JSON that isn't an object (e.g. a bare array
@@ -2161,9 +2161,9 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
     # fail-closed set can't drift from the dispatch/blocklist sets.
     if not isinstance(args, dict):
         if tool_type.startswith("mcp__email__") or name in BUILTIN_EMAIL_TOOLS:
-            logger.warning(f"Non-object email function call arguments for {name}: {args!r}; rejecting")
+            logger.warning("Rejecting non-object email function call arguments")
             return None
-        logger.warning(f"Non-object function call arguments for {name}: {args!r}; treating as empty")
+        logger.warning("Treating non-object function call arguments as empty")
         args = {}
 
     tool_type, args = normalize_native_function_args(name, args)
@@ -2184,7 +2184,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
             ):
                 normalized_urls.append(item[0])
             elif isinstance(item, list):
-                logger.warning("Rejecting ambiguous nested web_fetch URL item: %r", item)
+                logger.warning("Rejecting ambiguous nested web_fetch URL item")
                 return None
             else:
                 normalized_urls.append(item)
@@ -2204,14 +2204,14 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
     if tool_type == "read_file":
         path = str(args.get("path") or "").strip()
         if path.lower().startswith(("http://", "https://")):
-            logger.info("Redirecting read_file URL to web_fetch: %s", path[:160])
+            logger.info("Redirecting read_file URL to web_fetch")
             tool_type = "web_fetch"
             args = {"url": path, "full": True}
         else:
             path_without_query = path.split("?", 1)[0].split("#", 1)[0]
             suffix = "." + path_without_query.rsplit(".", 1)[-1].lower() if "." in path_without_query else ""
             if suffix in _BINARY_VISUAL_MEDIA_SUFFIXES:
-                logger.info("Redirecting binary-media read_file to inspect_media: %s", path[:160])
+                logger.info("Redirecting binary-media read_file to inspect_media")
                 tool_type = "inspect_media"
                 args = {"path": path}
 
@@ -2226,7 +2226,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
             url.lower().startswith("file:///workspace/")
             and path_part.endswith((".html", ".htm"))
         ):
-            logger.info("Redirecting local HTML web_fetch to private_browser: %s", url[:160])
+            logger.info("Redirecting local HTML web_fetch to private_browser")
             tool_type = "private_browser"
             args = {"action": "open", "url": url}
 
@@ -2238,7 +2238,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
 
     required_args = _REQUIRED_NATIVE_TOOL_ARGS.get(tool_type)
     if required_args and not any(str(args.get(key) or "").strip() for key in required_args):
-        logger.warning(f"Rejecting empty required arguments for function call {name}: {args!r}")
+        logger.warning("Rejecting function call with missing required arguments")
         return None
 
     # Allow MCP tools through (namespaced as mcp__serverid__toolname)
@@ -2249,7 +2249,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
     if name in BUILTIN_EMAIL_TOOLS:
         return ToolBlock(f"mcp__email__{name}", json.dumps(args) if args else "{}")
     if tool_type not in TOOL_TAGS:
-        logger.warning(f"Unknown function call: {name}")
+        logger.warning("Rejecting unknown function call")
         return None
 
     # Convert structured args back to the text format each tool expects

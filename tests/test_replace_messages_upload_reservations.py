@@ -113,7 +113,8 @@ def test_replace_messages_reserves_every_incoming_attachment_before_delete(
         if normalized.startswith(("DELETE FROM CHAT_MESSAGES", "INSERT INTO CHAT_MESSAGES")):
             message_mutations.append(normalized.split(maxsplit=1)[0])
 
-    def reserve(handler, owner, content, metadata):
+    def reserve(handler, owner, content, metadata, *, db):
+        assert db.in_transaction()
         assert message_mutations == []
         reservation_calls.append((handler, owner, content, metadata))
         return None
@@ -156,7 +157,8 @@ def test_replace_messages_reservation_failure_leaves_durable_history_unchanged(
         if normalized.startswith(("DELETE FROM CHAT_MESSAGES", "INSERT INTO CHAT_MESSAGES")):
             message_mutations.append(normalized.split(maxsplit=1)[0])
 
-    def reserve(_handler, _owner, content, _metadata):
+    def reserve(_handler, _owner, content, _metadata, *, db):
+        assert db.in_transaction()
         calls.append(content)
         return missing_upload_id if content == "missing" else None
 

@@ -1013,6 +1013,81 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Seconds the server waits for in-flight requests and background loops to "
         "finish during a graceful shutdown.",
     ),
+    "ODYSSEUS_ALLOWED_LOCAL_MODEL_ROOTS": (
+        "Speech and vision models", USER,
+        "Path-separated directories permitted as local roots for on-disk model "
+        "checkpoints under the model trust policy.",
+    ),
+    "ODYSSEUS_ALLOW_MODEL_SCRIPTS": (
+        "Speech and vision models", USER,
+        "Explicitly allow loading model repositories that contain Python execution "
+        "scripts; disabled by default under strict model trust.",
+    ),
+    "ODYSSEUS_ALLOW_PICKLE_WEIGHTS": (
+        "Speech and vision models", USER,
+        "Explicitly allow loading legacy pickle-serialized model weights when "
+        "safetensors are unavailable; disabled by default.",
+    ),
+    "ODYSSEUS_GROUNDING_REVISION": (
+        "Speech and vision models", USER,
+        "Pinned Hugging Face commit revision for the Grounding DINO model "
+        "used in gallery detection.",
+    ),
+    "ODYSSEUS_MODEL_ALLOWLIST": (
+        "Speech and vision models", USER,
+        "Comma-separated list of model identifiers permitted when model trust "
+        "allowlist enforcement is enabled.",
+    ),
+    "ODYSSEUS_MODEL_TRUST_ENFORCE_ALLOWLIST": (
+        "Speech and vision models", USER,
+        "Require local and remote model loads to match ODYSSEUS_MODEL_ALLOWLIST "
+        "when set to a truthy value.",
+    ),
+    "ODYSSEUS_MODEL_TRUST_POLICY": (
+        "Speech and vision models", USER,
+        "Model loading trust policy mode controlling safetensors, revision "
+        "pinning, and remote code execution checks.",
+    ),
+    "ODYSSEUS_OFFLINE_MODELS": (
+        "Speech and vision models", USER,
+        "Restrict model loaders to cached local files and block outbound model "
+        "downloads when set to a truthy value.",
+    ),
+    "ODYSSEUS_OFFLINE_TESTS": (
+        "Testing, capture and development tooling", INTERNAL,
+        "Run security wheel and dependency tests strictly offline without "
+        "network downloads.",
+    ),
+    "ODYSSEUS_REALESRGAN_ALLOW_NETWORK": (
+        "Testing, capture and development tooling", INTERNAL,
+        "Permit network fetches during Real-ESRGAN patched wheel security "
+        "tests when explicitly enabled.",
+    ),
+    "ODYSSEUS_REALESRGAN_CACHE_DIR": (
+        "Data directories and paths", USER,
+        "Override the cache directory used when building and storing patched "
+        "BasicSR and Real-ESRGAN wheels.",
+    ),
+    "ODYSSEUS_REALESRGAN_SDIST_DIR": (
+        "Data directories and paths", USER,
+        "Local directory containing pinned BasicSR source distributions for "
+        "offline patched wheel builds.",
+    ),
+    "ODYSSEUS_SAM_REVISION": (
+        "Speech and vision models", USER,
+        "Pinned Hugging Face commit revision for the Segment Anything model "
+        "used in gallery segmentation.",
+    ),
+    "ODYSSEUS_STRICT_SECURITY_TESTS": (
+        "Testing, capture and development tooling", INTERNAL,
+        "Fail instead of skipping when optional build tools or caches are "
+        "absent in security test suites.",
+    ),
+    "ODYSSEUS_TRUST_REMOTE_CODE": (
+        "Speech and vision models", USER,
+        "Explicitly permit Hugging Face trust_remote_code execution during "
+        "model loading; disabled by default.",
+    ),
 }
 
 
