@@ -7,6 +7,24 @@ import time
 import shutil
 import socket
 
+MIN_PYTHON_VERSION = (3, 11, 5)
+
+
+def check_python_version(version_info=None) -> None:
+    """Fail fast on Python < 3.11.5 (required for patched soupsieve>=4.0.0)."""
+    current = tuple((version_info or sys.version_info)[:3])
+    if current < MIN_PYTHON_VERSION:
+        cur_str = ".".join(str(x) for x in current)
+        req_str = ".".join(str(x) for x in MIN_PYTHON_VERSION)
+        raise SystemExit(
+            f"ERROR: Odysseus requires Python {req_str} or newer (found Python {cur_str}). "
+            f"Python >= {req_str} is required for patched dependency constraints (soupsieve>=4.0.0). "
+            "Upgrade Python and rebuild your virtual environment."
+        )
+
+
+check_python_version()
+
 # On Windows, asyncio.create_subprocess_exec/shell require the ProactorEventLoop.
 # When started via `python -m uvicorn` from a terminal, uvicorn sets this
 # automatically. But the VS Code debugger (and other non-uvicorn entrypoints)
@@ -92,10 +110,11 @@ from starlette.responses import RedirectResponse
 # ========= LOGGING =========
 import logging.handlers
 from core.constants import DATA_DIR
+from core.log_safety import SanitizingFormatter
 
 _root_logger = logging.getLogger()
 _root_logger.setLevel(logging.INFO)
-_formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+_formatter = SanitizingFormatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
 # Clear existing handlers to avoid duplicates
 for _h in list(_root_logger.handlers):
@@ -308,7 +327,6 @@ if AUTH_ENABLED:
         "/api/auth/logout",
         "/api/auth/status",
         "/api/auth/features",
-        "/api/auth/settings",
         "/api/auth/integrations/presets",
         "/api/health",
         "/api/version",
@@ -335,7 +353,7 @@ if AUTH_ENABLED:
             return True
         return any(p.match(path) for p in AUTH_EXEMPT_PATTERNS)
 
-    # In-memory token cache: prefix → list[(token_id, token_hash, owner, scopes)]. The DB
+    # In-memory token cache: prefix → [(token_id, token_hash, owner, scopes, generation)]. The DB
     # query was running on every API-bearer request and scanning bcrypt
     # checks linearly. With this cache, we hit the DB only when the cache
     # version bumps (token created/revoked) — see _token_cache_invalidate
@@ -360,10 +378,15 @@ if AUTH_ENABLED:
         new_map = defaultdict(list)
         db = SessionLocal()
         try:
+            generations = {
+                name: auth_manager.get_user_created_stamp(name)
+                for name in auth_manager.users
+            }
             rows = db.query(ApiToken).filter(ApiToken.is_active == True).all()
             for r in rows:
                 owner_key = normalize_known_username(auth_manager.users, getattr(r, "owner", None))
-                if not owner_key:
+                generation = generations.get(owner_key)
+                if generation is None:
                     logger.warning(
                         "Ignoring active API token '%s' for unknown auth user '%s'",
                         getattr(r, "id", ""),
@@ -371,7 +394,7 @@ if AUTH_ENABLED:
                     )
                     continue
                 scopes = [s.strip() for s in (getattr(r, "scopes", "") or "chat").split(",") if s.strip()]
-                new_map[r.token_prefix].append((r.id, r.token_hash, owner_key, scopes))
+                new_map[r.token_prefix].append((r.id, r.token_hash, owner_key, scopes, generation))
         finally:
             db.close()
         _token_cache = dict(new_map)
@@ -487,7 +510,7 @@ if AUTH_ENABLED:
                     matched_id = None
                     matched_owner = None
                     matched_scopes = []
-                    for tid, thash, owner, scopes in candidates:
+                    for tid, thash, owner, scopes, generation in candidates:
                         if _bcrypt.checkpw(raw_token.encode(), thash.encode()):
                             matched_id = tid
                             matched_owner = owner
@@ -495,7 +518,7 @@ if AUTH_ENABLED:
                             break
                     if matched_id:
                         auth_mgr = getattr(app.state, "auth_manager", None) or auth_manager
-                        if auth_mgr and hasattr(auth_mgr, "is_user_active") and not auth_mgr.is_user_active(matched_owner):
+                        if auth_mgr.get_user_created_stamp(matched_owner) != generation:
                             app.state._token_cache_dirty = True
                             return JSONResponse(status_code=401, content={"error": "API token owner account is inactive or pending deletion"})
                         # Update last_used_at off the hot path. Doing it
@@ -521,6 +544,7 @@ if AUTH_ENABLED:
                         request.state.api_token = True
                         request.state.api_token_id = matched_id
                         request.state.api_token_owner = matched_owner
+                        request.state.owner_created = generation
                         request.state.api_token_scopes = matched_scopes
                         return await call_next(request)
                 except Exception:
@@ -530,7 +554,8 @@ if AUTH_ENABLED:
 
             # --- Cookie-based session auth ---
             token = request.cookies.get(SESSION_COOKIE)
-            if not auth_manager.validate_token(token):
+            identity = auth_manager.get_session_identity(token)
+            if identity is None:
                 if path.startswith("/api/"):
                     return JSONResponse(status_code=401, content={"error": "Not authenticated"})
                 return RedirectResponse(
@@ -539,7 +564,7 @@ if AUTH_ENABLED:
                 )
 
             # Attach current username to request state for downstream routes
-            request.state.current_user = auth_manager.get_username_for_token(token)
+            request.state.current_user, request.state.owner_created = identity
             request.state.api_token = False
             return await call_next(request)
 
@@ -554,7 +579,7 @@ os.makedirs(STATIC_DIR, exist_ok=True)
 
 class _RevalidatingStatic(StaticFiles):
     """Serve static assets normally, but force the browser to REVALIDATE
-    source files (.js/.css/.html) on every load instead of serving a stale
+    source files (.js/.mjs/.css/.html) on every load instead of serving a stale
     copy from disk cache. The app ships raw ES modules with no build step or
     versioned URLs, so browsers were caching modules across deploys — a code
     change wouldn't appear without a manual hard-refresh. `no-cache` keeps the
@@ -563,7 +588,7 @@ class _RevalidatingStatic(StaticFiles):
 
     async def get_response(self, path, scope):
         resp = await super().get_response(path, scope)
-        if path.endswith((".js", ".css", ".html")):
+        if path.endswith((".js", ".mjs", ".css", ".html")):
             resp.headers["Cache-Control"] = "no-cache"
         return resp
 
@@ -581,11 +606,20 @@ async def serve_generated_image(filename: str, request: Request):
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     # 2. Ownership verification:
-    # If auth is enabled, verify caller identity and ownership BEFORE probing disk,
-    # preventing existence oracles during outages or unauthorized requests.
-    from src.auth_helpers import auth_disabled, effective_user
+    # If auth is enabled, verify caller identity, delegated token scope, and
+    # ownership BEFORE probing disk, preventing existence oracles during
+    # outages or unauthorized requests.
+    from src.auth_helpers import (
+        auth_disabled,
+        effective_user,
+        is_delegated_credential,
+        require_api_token_scope,
+    )
     if not auth_disabled():
-        _user = effective_user(request)
+        if is_delegated_credential(request):
+            _user = require_api_token_scope(request, "chat")
+        else:
+            _user = effective_user(request)
         if not _user:
             raise HTTPException(status_code=401, detail="Not authenticated")
 
@@ -1244,23 +1278,17 @@ async def _startup_event():
             ) from e
 
     webhook_manager.set_loop(asyncio.get_running_loop())
-    # Wipe any leftover incognito sessions from previous process — they're
-    # ephemeral by design and must not survive a restart.
+    # Wipe any leftover explicitly-marked incognito sessions from previous process
+    # (never infers incognito state from display names like Nobody or Incognito).
     try:
-        from core.database import SessionLocal as _SL, Session as _DbSess, ChatMessage as _DbMsg
-        _db = _SL()
-        try:
-            _ghosts = _db.query(_DbSess).filter(_DbSess.name.in_(("Nobody", "Incognito"))).all()
-            for _g in _ghosts:
-                _db.query(_DbMsg).filter(_DbMsg.session_id == _g.id).delete()
-                _db.delete(_g)
-            if _ghosts:
-                _db.commit()
-                logger.info(f"Purged {len(_ghosts)} leftover incognito session(s)")
-        finally:
-            _db.close()
+        from src.incognito_cleanup import purge_incognito_sessions
+        purge_incognito_sessions(
+            startup_mode=True,
+            session_manager=session_manager,
+            limit=500,
+        )
     except Exception as e:
-        logger.debug(f"Incognito purge skipped: {e}")
+        logger.debug("Incognito purge skipped (%s)", type(e).__name__)
     # Strong refs to fire-and-forget startup tasks. Without this, Python may
     # GC tasks created with `asyncio.create_task(...)` before they finish.
     _startup_tasks: list[asyncio.Task] = getattr(app.state, "_startup_tasks", [])

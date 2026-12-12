@@ -44,9 +44,9 @@ def _rank_document_search(docs, search_text: str):
     return [row[0] for row in sorted(candidates, key=lambda row: (-row[2], row[3]))]
 
 
-def _missing_document_upload(owner: Optional[str], content: Any) -> Optional[str]:
+def _missing_document_upload(db, owner: Optional[str], content: Any) -> Optional[str]:
     """Reserve explicit upload URLs before an agent persists document text."""
-    return reserve_upload_references(get_upload_handler(), owner, content)
+    return reserve_upload_references(get_upload_handler(), owner, content, db=db)
 
 # ---------------------------------------------------------------------------
 # Active document state
@@ -575,7 +575,7 @@ class CreateDocumentTool:
                 return {"error": "Cannot create document in another user's session"}
             _owner = _sess.owner if _sess else None
 
-            missing_id = _missing_document_upload(_owner, content)
+            missing_id = _missing_document_upload(db, _owner, content)
             if missing_id:
                 return {
                     "error": f"Referenced upload is no longer available: {missing_id}",
@@ -671,7 +671,7 @@ class UpdateDocumentTool:
                     "exit_code": 1,
                 }
 
-            missing_id = _missing_document_upload(owner, new_content)
+            missing_id = _missing_document_upload(db, owner, new_content)
             if missing_id:
                 return {
                     "error": f"Referenced upload is no longer available: {missing_id}",
@@ -835,7 +835,7 @@ class EditDocumentTool:
                     applied = 1
                     skipped = max(0, len(edits) - 1)
                     doc.language = "email"
-                    missing_id = _missing_document_upload(owner, updated_content)
+                    missing_id = _missing_document_upload(db, owner, updated_content)
                     if missing_id:
                         return {
                             "error": f"Referenced upload is no longer available: {missing_id}",
@@ -929,7 +929,7 @@ class EditDocumentTool:
                     return {"error": "No edits applied: every FIND and REPLACE pair is identical. Write a changed replacement that fulfills the requested revision; keep FIND copied from the current document."}
                 return {"error": f"No edits applied — none of the FIND blocks matched the document content (skipped {skipped})"}
 
-            missing_id = _missing_document_upload(owner, updated_content)
+            missing_id = _missing_document_upload(db, owner, updated_content)
             if missing_id:
                 return {
                     "error": f"Referenced upload is no longer available: {missing_id}",

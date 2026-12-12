@@ -16,11 +16,12 @@
 //   PHOTOS=/tmp/opencode    where the fixed jpg fixtures live
 //   HEADFUL=1
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('@playwright/test');
 
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:7011';
-const OUT = process.env.OUT || '/tmp/opencode/qe-bench';
+const OUT = process.env.OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'odysseus-qe-bench-'));
 const PHOTOS = process.env.PHOTOS || '/tmp/opencode';
 const SESSION_FILE = process.env.SESSION_FILE || '/home/pewds/odysseus-cookbook-fresh/data/sessions.json';
 
