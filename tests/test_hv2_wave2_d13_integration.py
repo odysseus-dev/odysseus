@@ -8,6 +8,8 @@ import sys
 
 import pytest
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 @pytest.mark.parametrize("profile", ["main", "main-wrapped-compact"])
 @pytest.mark.parametrize("case", ["I1", "I2", "I3", "I4", "P1"])
@@ -15,10 +17,13 @@ def test_live_d13(tmp_path, profile, case):
     env = {**os.environ, "ODYSSEUS_DATA_DIR": str(tmp_path),
            "DATABASE_URL": f"sqlite:///{tmp_path / 'app.db'}",
            "AUTH_ENABLED": "true", "LOCALHOST_BYPASS": "false",
-           "ODYSSEUS_CANONICAL_ENGINE_CANDIDATE": "true"}
+           "ODYSSEUS_CANONICAL_ENGINE_CANDIDATE": "true",
+           # The probe runs this file as a script, so its imports need the
+           # checkout on the path: the isolated CI lane passes no PYTHONPATH.
+           "PYTHONPATH": str(ROOT)}
     result = subprocess.run(
         [sys.executable, "-B", str(Path(__file__).resolve()), profile, case],
-        env=env, capture_output=True, text=True, timeout=90,
+        env=env, cwd=ROOT, capture_output=True, text=True, timeout=90,
     )
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-6000:]
     assert f"PASS {profile} {case}" in result.stdout

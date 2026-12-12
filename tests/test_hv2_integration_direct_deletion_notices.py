@@ -109,8 +109,12 @@ async def test_selected_incognito_delete_reports_the_committed_row(deletions, mo
         monkeypatch.setattr(models, "get_session_manager_instance", lambda: manager)
         await run_auto_sort("alice", skip_llm=True)
     else:
+        from src import incognito_cleanup
         monkeypatch.setattr(session_routes, "effective_user", lambda _: "alice")
         monkeypatch.setattr(session_routes, "SessionLocal", database.SessionLocal)
+        # The purge binds SessionLocal at import; an earlier import in this
+        # process would otherwise point it at another test's database.
+        monkeypatch.setattr(incognito_cleanup, "SessionLocal", database.SessionLocal)
         monkeypatch.setattr(session_routes, "router", APIRouter(prefix="/api"))
         router = session_routes.setup_session_routes(manager, {})
         handler = next(route.endpoint for route in router.routes
