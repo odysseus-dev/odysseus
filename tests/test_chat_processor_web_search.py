@@ -1,6 +1,9 @@
-from unittest.mock import MagicMock
-import httpx
+import json
 from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import httpx
+
 from src.chat_processor import ChatProcessor
 
 def test_build_context_preface_web_search_success(monkeypatch):
@@ -118,11 +121,12 @@ def test_truncated_reasoning_never_becomes_the_web_search_query(monkeypatch):
     """A reasoning model that exhausts max_tokens falls back to the user's line."""
     sent = []
 
-    def fake_post(_url, **kwargs):
-        sent.append(kwargs["json"])
+    def respond(request):
+        assert request.method == "POST"
+        assert str(request.url) == "http://127.0.0.1:8081/v1/chat/completions"
+        sent.append(json.loads(request.content))
         return httpx.Response(
             200,
-            request=httpx.Request("POST", "http://127.0.0.1:8081/v1/chat/completions"),
             json={"choices": [{
                 "finish_reason": "length",
                 "message": {
@@ -132,12 +136,13 @@ def test_truncated_reasoning_never_becomes_the_web_search_query(monkeypatch):
             }]},
         )
 
-    monkeypatch.setattr("src.llm_core.httpx.post", fake_post)
+    monkeypatch.setattr("src.url_safety.SafeSyncTransport", lambda **_: httpx.MockTransport(respond))
     mock_web_search = _run_web_preface(monkeypatch, "Does he work with Lisa Su?\nThanks")
 
     mock_web_search.assert_called_with(
         "Does he work with Lisa Su?", time_filter=None, return_sources=True,
     )
+    assert len(sent) == 1
     assert sent[0]["chat_template_kwargs"] == {"enable_thinking": False}
 
 

@@ -25,8 +25,9 @@ class _FakeSMTP:
     def __exit__(self, exc_type, exc, tb):
         return False
 
-    def starttls(self):
+    def starttls(self, *, context=None):
         self.starttls_called = True
+        self.starttls_context = context
         _FakeSMTP.calls.append(("starttls", self.host, self.port))
 
     def login(self, user, password):

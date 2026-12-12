@@ -1235,8 +1235,7 @@ class PdfExtractTool:
         """Return compact PDF rows with x coordinates for column-safe reading."""
         try:
             import pdfplumber
-            import httpx
-            from services.search.content import _PinnedTransport, _resolve_public_ips
+            from services.search.content import _get_public_url
             from src.constants import WEB_FETCH_HARD_MAX_BYTES, WEB_FETCH_USER_AGENT
         except ImportError:
             return ""
@@ -1247,22 +1246,24 @@ class PdfExtractTool:
             pdf_bytes = local_path.read_bytes()
             declared_size = len(pdf_bytes)
         else:
-            ips = _resolve_public_ips(url)
             headers = {
                 "User-Agent": WEB_FETCH_USER_AGENT,
                 "Accept": "application/pdf,*/*",
             }
-            with httpx.Client(
+            response = _get_public_url(
+                url,
                 headers=headers,
                 timeout=30,
-                follow_redirects=True,
-                transport=_PinnedTransport(ips[0]),
-            ) as client:
-                response = client.get(url)
+                max_bytes=WEB_FETCH_HARD_MAX_BYTES,
+            )
             response.raise_for_status()
             pdf_bytes = response.content
-            declared = response.headers.get("content-length")
-            declared_size = int(declared) if declared and declared.isdigit() else 0
+            declared_size = response.declared_bytes or 0
+            if response.truncated:
+                return (
+                    f"[PDF too large for pdf_extract positioned table reader: "
+                    f"over {WEB_FETCH_HARD_MAX_BYTES:,} bytes]"
+                )
         if declared_size and declared_size > PDF_EXTRACT_MAX_BYTES:
             return (
                 f"[PDF too large for pdf_extract positioned table reader: "

@@ -519,15 +519,23 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
     )
     extra_system = _non_essential[1:]
 
+    # Precompute per-message token counts once so trimming runs in O(n) instead
+    # of re-tokenizing the entire conversation on every dropped message.
+    # estimate_tokens() is strictly additive over message lists.
+    essential_tokens = sum(estimate_tokens([m]) for m in essential_system)
+    convo_token_list = [estimate_tokens([m]) for m in convo_msgs]
+    convo_tokens = sum(convo_token_list)
+
     # Try dropping extra system messages one by one (from the end)
-    trimmed = essential_system + convo_msgs
-    if estimate_tokens(trimmed) <= budget:
+    if essential_tokens + convo_tokens <= budget:
         # Dropping extras was enough — try adding back some
         result = list(essential_system)
+        running_tokens = essential_tokens + convo_tokens
         for msg in extra_system:
-            candidate = result + [msg] + convo_msgs
-            if estimate_tokens(candidate) <= budget:
+            msg_tokens = estimate_tokens([msg])
+            if running_tokens + msg_tokens <= budget:
                 result.append(msg)
+                running_tokens += msg_tokens
             else:
                 break
         return _sanitize_tool_messages(result + protected_msgs + convo_msgs)
@@ -538,9 +546,9 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
         if len(sys_text) > 2000:
             truncated_system = dict(essential_system[0])
             truncated_system["content"] = sys_text[:2000] + "\n[System prompt truncated for context limits]"
+            essential_tokens = essential_tokens - estimate_tokens([essential_system[0]]) + estimate_tokens([truncated_system])
             essential_system[0] = truncated_system
-            trimmed = essential_system + convo_msgs
-            if estimate_tokens(trimmed) <= budget:
+            if essential_tokens + convo_tokens <= budget:
                 return _sanitize_tool_messages(essential_system + protected_msgs + convo_msgs)
 
     # Still too big — drop older conversation turns BUT always keep the latest
@@ -577,22 +585,36 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
                 break
     if latest_user_idx >= 0:
         current_tail = convo_msgs[latest_user_idx:]
+        current_tail_tokens = convo_token_list[latest_user_idx:]
         prior_convo = convo_msgs[:latest_user_idx]
+        prior_convo_tokens = convo_token_list[:latest_user_idx]
     else:
         current_tail = convo_msgs[-1:] if convo_msgs else []
+        current_tail_tokens = convo_token_list[-1:] if convo_token_list else []
         prior_convo = convo_msgs[:-1] if convo_msgs else []
+        prior_convo_tokens = convo_token_list[:-1] if convo_token_list else []
 
     recent_prior_count = max(0, PROTECT_RECENT - len(current_tail))
     if len(prior_convo) > recent_prior_count:
         old_msgs = prior_convo[:-recent_prior_count] if recent_prior_count else prior_convo[:]
+        old_tokens = prior_convo_tokens[:-recent_prior_count] if recent_prior_count else prior_convo_tokens[:]
         recent_msgs = (prior_convo[-recent_prior_count:] if recent_prior_count else []) + current_tail
-        while old_msgs and estimate_tokens(essential_system + old_msgs + recent_msgs) > budget:
-            old_msgs.pop(0)
-        convo_msgs = old_msgs + recent_msgs
+        recent_tokens_sum = (
+            sum(prior_convo_tokens[-recent_prior_count:]) if recent_prior_count else 0
+        ) + sum(current_tail_tokens)
+        running_tokens = essential_tokens + sum(old_tokens) + recent_tokens_sum
+        drop_idx = 0
+        while drop_idx < len(old_msgs) and running_tokens > budget:
+            running_tokens -= old_tokens[drop_idx]
+            drop_idx += 1
+        convo_msgs = old_msgs[drop_idx:] + recent_msgs
     else:
-        while prior_convo and estimate_tokens(essential_system + prior_convo + current_tail) > budget:
-            prior_convo.pop(0)
-        convo_msgs = prior_convo + current_tail
+        running_tokens = essential_tokens + sum(prior_convo_tokens) + sum(current_tail_tokens)
+        drop_idx = 0
+        while drop_idx < len(prior_convo) and running_tokens > budget:
+            running_tokens -= prior_convo_tokens[drop_idx]
+            drop_idx += 1
+        convo_msgs = prior_convo[drop_idx:] + current_tail
 
     # If the current request + tool tail is still too large, shrink that tail
     # instead of dropping the latest user turn. Native tool responses can be

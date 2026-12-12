@@ -45,6 +45,10 @@ def _resolve_hostname_ips(hostname: str) -> list[ipaddress._BaseAddress]:
 
 
 def _blocked_ip(addr: ipaddress._BaseAddress) -> bool:
+    from src.url_safety import _classify
+
+    if _classify(addr, block_private=True) is not None:
+        return True
     return (
         any(addr in net for net in _BLOCKED_NETWORKS)
         or addr.is_private

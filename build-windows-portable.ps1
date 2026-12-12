@@ -42,9 +42,15 @@ if (Test-Path ".\.venv\Scripts\python.exe") {
     }
 }
 if (-not $pyExe) {
-    Fail "Python not found on PATH. Install Python 3.11+ first."
+    Fail "Python not found on PATH. Install Python 3.11.5+ (current maintained patch release recommended) first."
 }
-Write-Host ("Using Python: " + $pyExe)
+$pyVer = (& $pyExe -c "import sys; print('.'.join(map(str, sys.version_info[:3])))" 2>$null)
+if ($pyVer) { $pyVer = $pyVer.Trim() }
+& $pyExe -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11, 5) else 1)" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Fail ("Python {0} is below the minimum supported 3.11.5 (required for patched soupsieve>=4.0.0). Install a current maintained Python patch release." -f $pyVer)
+}
+Write-Host ("Using Python {0}: {1}" -f $pyVer, $pyExe)
 
 Write-Step "Installing build dependencies"
 & $pyExe -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt

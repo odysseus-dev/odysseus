@@ -2927,7 +2927,10 @@ export function displayMetrics(messageElement, metrics) {
           } catch (err) {
             clearInterval(waveInterval);
             console.warn('compact failed:', err);
-            compactBody.innerHTML = '<span style="color:var(--red);">Compaction failed: ' + err.message + '</span>';
+            const failure = document.createElement('span');
+            failure.style.color = 'var(--red)';
+            failure.textContent = `Compaction failed: ${err instanceof Error ? err.message : 'Unexpected error'}`;
+            compactBody.replaceChildren(failure);
           }
         });
       }
@@ -3709,7 +3712,15 @@ export function addMessage(role, content, modelName, metadata) {
         // Extract instruction text (after "Instruction: ")
         const instrMatch = b.textContent.match(/Instruction:\s*([\s\S]*)$/);
         const instrText = instrMatch ? instrMatch[1].trim() : '';
-        b.innerHTML = '<button type="button" class="doc-edit-tag" data-doc-edit-ref="' + lineRef + '" title="Select this text again">Doc edit: ' + lineRef + '</button> ' + markdownModule.processWithThinking(instrText);
+        const tag = document.createElement('button');
+        tag.type = 'button';
+        tag.className = 'doc-edit-tag';
+        tag.dataset.docEditRef = lineRef;
+        tag.title = 'Select this text again';
+        tag.textContent = `Doc edit: ${lineRef}`;
+        const instruction = document.createElement('span');
+        markdownModule.replaceWithSanitizedHtml(instruction, markdownModule.processWithThinking(instrText));
+        b.replaceChildren(tag, document.createTextNode(' '), instruction);
       }
 
       b.querySelectorAll('[data-doc-edit-ref]').forEach(button => {
