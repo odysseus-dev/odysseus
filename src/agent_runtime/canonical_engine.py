@@ -36,20 +36,38 @@ from .canonical_results import (
     result_events,
     result_projection,
 )
-from .durability.contracts import Conflict
+from .durability.contracts import Conflict, DurabilityError
 from .invocation import current_invocation
 from .runtime_selection import NATIVE_WORKSPACE_TOOLS, native_workspace_runtime, unattended_native_runtime
 from .journal import execute_action
 from .provider_stream import UsageAccumulator, parse_usage_observation
-from .resource_arbitration import ResourceArbitrationOverloaded
+from .resource_arbitration import ResourceArbitrationOverloaded, ResourceArbitrationUnavailable
 from .round_usage import _usage_bucket, round_token_usage
 from .tool_task import ToolTask
+from .tool_policy_authority import ToolPolicyError
+from core.log_safety import safe_error_message
 
 logger = logging.getLogger(__name__)
 
 
 class DispatchLifecycleError(RuntimeError):
     """A dispatch failure with a server-selected public message."""
+
+
+# Exceptions this runtime raises with authored diagnostics: validation
+# (ValueError, the same public channel the routes use for HTTP 400),
+# durability, dispatch lifecycle, arbitration, provider cleanup and tool
+# policy. Any other exception is unexpected, and its text can carry paths,
+# credentials, request data or stored records, so a run that ends on one
+# reports only its type and the detail goes to the sanitized server log.
+_PUBLIC_RUN_ERRORS = (ValueError, DurabilityError, DispatchLifecycleError, ResourceArbitrationOverloaded,
+                      ResourceArbitrationUnavailable, ProviderCleanupError, ToolPolicyError)
+
+
+def _run_failure_message(exc: Exception) -> str:
+    if isinstance(exc, _PUBLIC_RUN_ERRORS):
+        return str(exc)
+    return safe_error_message("Agent run failed", exc, logger=logger)
 
 
 _PUBLIC_DISPATCH_CONFLICTS = frozenset({
@@ -1545,7 +1563,7 @@ async def stream_execution(options, profile):
         if primary_error and "result" in locals() and str(exc) in CANDIDATE_ROUND_FRAMING_ERRORS:
             state.cleanup_failures.append("provider_framing_error")
         error = primary_error or ("event: error\ndata: " + json.dumps({
-            "error": str(exc), "status": 502, "fallback_eligible": False}) + "\n\n")
+            "error": _run_failure_message(exc), "status": 502, "fallback_eligible": False}) + "\n\n")
     state.transition(Phase.COMPLETING)
     if finished_editor and not error:
         answer = 'The editor changes made so far are saved.'

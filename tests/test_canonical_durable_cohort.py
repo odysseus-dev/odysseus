@@ -7,6 +7,7 @@ import pytest
 from tests.approval_security_helpers import security_admin
 from tests.test_canonical_execution_candidate import call, frames, request, run, script, DONE
 from src.agent_runtime.canonical_engine import check_supported, event
+from src.agent_runtime.durability.contracts import Conflict
 from src.agent_runtime.tool_task import ToolTask
 
 
@@ -23,9 +24,9 @@ class MockRuntimeHook:
 
     def require_owner(self, invocation):
         if self.fail_owner:
-            raise RuntimeError("Conflict: task or authority not authorized as OWNER")
+            raise Conflict("Conflict: task or authority not authorized as OWNER")
         if self.expected_invocation is not None and invocation is not self.expected_invocation:
-            raise RuntimeError("Conflict: invocation mismatch")
+            raise Conflict("Conflict: invocation mismatch")
 
     def round_started(self, round_id: str):
         self.started_rounds.append(round_id)
