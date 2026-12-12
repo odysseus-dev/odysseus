@@ -110,11 +110,6 @@ def note_revision(note):
                    note.color, note.label, note.pinned, note.archived, note.due_date])
 
 
-def _note_has_pending_write(db, note) -> bool:
-    """Whether the session holds a change to this note's own row."""
-    return note in db.new or db.is_modified(note, include_collections=False)
-
-
 def _record_note_commit(note, action, written_at=None, *, guarded=False):
     """Attach a committed manage_notes write to its journaled dispatch.
 
@@ -781,7 +776,6 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 record_agent_edit(note, before, scope.session_id)
             # Every agent write keeps the note as it was, from any chat; see core.note_versions.
             record_version(db, note, before, SOURCE_AGENT, author=owner, session_id=agent_session_id())
-            changed = _note_has_pending_write(db, note)
             try:
                 # Right before the compare-and-swap: the guard takes the write lock.
                 if guarded and not (guard_note_body(db, note, expected_body, user=owner) if _callable_accepts_user(guard_note_body) else guard_note_body(db, note, expected_body)):
@@ -804,8 +798,8 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                                       "view it again and retry.", "conflict": True, "exit_code": 1}, note)
             db.refresh(note)
             _remember_version(owner, note)
-            if changed:
-                _record_note_commit(note, "update", written_at, guarded=True)
+            # No receipt for an update that wrote nothing (no written stamp).
+            _record_note_commit(note, "update", written_at, guarded=True)
             result = {"response": f"Note updated: \"{note.title or '(untitled)'}\"",
                       "note_id": note.id, "note_title": note.title or "",
                       "open_url": f"/#open=notes&note={note.id}", "exit_code": 0}
