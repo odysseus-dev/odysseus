@@ -63,8 +63,8 @@ def test_fresh_database_session_crud_and_utc_defaults(migration_engine, caplog):
         if conn.dialect.name == "postgresql":
             assert conn.exec_driver_sql("SHOW TIMEZONE").scalar_one() == "Pacific/Auckland"
         conn.exec_driver_sql("""
-            INSERT INTO sessions (id, name, endpoint_url, model)
-            VALUES ('server-default', 'fixture', 'https://fixture.invalid', 'fixture')
+            INSERT INTO sessions (id, name, endpoint_url, model, is_incognito)
+            VALUES ('server-default', 'fixture', 'https://fixture.invalid', 'fixture', FALSE)
         """)
     with OrmSession(migration_engine) as db:
         server_default = db.get(database.Session, "server-default")

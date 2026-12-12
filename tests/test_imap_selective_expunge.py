@@ -377,6 +377,8 @@ def client_for(monkeypatch, routes):
         app = FastAPI()
         app.include_router(routes.setup_email_routes())
         app.dependency_overrides[routes.require_owner] = lambda: "alice"
+        # dev requires a browser session for destructive mailbox routes.
+        app.dependency_overrides[routes.require_email_browser_session_owner] = lambda: "alice"
         return TestClient(app)
 
     return make
