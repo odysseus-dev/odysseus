@@ -2870,9 +2870,9 @@ def _migrate_add_task_authority_column():
             conn.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN request_authority_json TEXT"))
 
 
-def _migrate_session_incarnation():
+def _migrate_session_incarnation(target_engine=None):
     """Add detached-stream row identity without rewriting existing sessions."""
-    with engine.begin() as conn:
+    with (target_engine if target_engine is not None else engine).begin() as conn:
         if conn.dialect.name == "postgresql":
             conn.exec_driver_sql(
                 "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS incarnation VARCHAR(32)"
