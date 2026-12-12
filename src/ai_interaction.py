@@ -85,9 +85,8 @@ def _resolve_model(spec: str, owner: Optional[str] = None, model_type: Optional[
 
     Raises ValueError if model not found.
     """
-    import httpx
     from src.database import SessionLocal, ModelEndpoint
-    from src.llm_core import _detect_provider, ANTHROPIC_MODELS
+    from src.llm_core import _detect_provider, ANTHROPIC_MODELS, httpx_get_kimi_aware
     from src.auth_helpers import owner_filter
 
     spec = spec.strip()
@@ -156,7 +155,7 @@ def _resolve_model(spec: str, owner: Optional[str] = None, model_type: Optional[
                 try:
                     models_url = build_models_url(base)
                     if models_url:
-                        r = httpx.get(models_url, headers=headers, timeout=5)
+                        r = httpx_get_kimi_aware(models_url, headers, timeout=5)
                         r.raise_for_status()
                         endpoint_reachable = True
                         data = r.json()
@@ -1251,7 +1250,7 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
     import httpx
     import os
     from pathlib import Path
-    from src.url_safety import check_outbound_url
+    from src.url_safety import check_outbound_url, image_http_client
 
     if content.lstrip().startswith('{'):
         try:
@@ -1310,7 +1309,6 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
             try:
                 from src.database import SessionLocal, ModelEndpoint
                 from src.auth_helpers import owner_filter
-                import httpx as _req
                 _idb = SessionLocal()
                 try:
                     _img_q = _idb.query(ModelEndpoint).filter(
@@ -1325,7 +1323,8 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
                         if not _ibase.endswith("/v1"):
                             _ibase += "/v1"
                         try:
-                            _r = _req.get(_ibase + "/models", timeout=3)
+                            async with image_http_client(timeout=3, model_endpoint=True) as client:
+                                _r = await client.get(_ibase + "/models")
                             _r.raise_for_status()
                             _data = _r.json()
                             _ditems = _data if isinstance(_data, list) else (_data.get("data") or [])
@@ -1429,7 +1428,9 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
 
     try:
         # GPT image models can take 30-120s+ depending on quality
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)) as client:
+        async with image_http_client(
+            timeout=httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0), model_endpoint=True
+        ) as client:
             request_payload = payload
             if chat_images:
                 request_payload = {
@@ -1518,7 +1519,8 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
                 if not ok:
                     return {"error": f"Image API returned unsafe image URL: {reason}"}
                 try:
-                    dl_resp = httpx.get(result_url, timeout=60)
+                    async with image_http_client(timeout=60) as download:
+                        dl_resp = await download.get(result_url)
                     if dl_resp.status_code == 200:
                         image_url, image_id = _store_image(dl_resp.content)
                     else:
@@ -1565,7 +1567,7 @@ async def do_edit_image(
     import mimetypes
     import os
     from pathlib import Path
-    from src.url_safety import check_outbound_url
+    from src.url_safety import check_outbound_url, image_http_client
 
     prompt = (prompt or "").strip()
     if not prompt:
@@ -1742,7 +1744,9 @@ async def do_edit_image(
             return {"error": f"Image edit fallback error: {fallback_error}"}
 
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=30.0, read=600.0, write=60.0, pool=30.0)) as client:
+        async with image_http_client(
+            timeout=httpx.Timeout(connect=30.0, read=600.0, write=60.0, pool=30.0), model_endpoint=True
+        ) as client:
             progress_task = None
             if progress_callback and not is_openrouter:
                 progress_url = base_url + f"/images/progress/{request_id}"
@@ -1878,7 +1882,8 @@ async def do_edit_image(
                 )
                 if not ok:
                     return {"error": f"Image edit API returned unsafe image URL: {reason}"}
-                dl_resp = httpx.get(result_url, timeout=60)
+                async with image_http_client(timeout=60) as download:
+                    dl_resp = await download.get(result_url)
                 if dl_resp.status_code != 200:
                     return {"error": f"Could not download edited image ({dl_resp.status_code})"}
                 image_url, image_id = _save_image_bytes(dl_resp.content)

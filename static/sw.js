@@ -2,12 +2,12 @@
 // Strategy:
 //   - HTML (navigation): network-first, cache fallback. Code graph updates
 //     need the current app shell on the reload the user actually performs.
-//   - JS/CSS (/static/*.js|.css): network-first, cache fallback for offline.
+//   - JS/CSS (/static/*.js|.mjs|.css): network-first, cache fallback for offline.
 //     (So code/style edits show up on a normal reload, no manual cache clear.)
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
-// Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1165-pr40-editor-precache';
+// Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
+const CACHE_NAME = 'odysseus-v1199-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -71,6 +71,8 @@ const PRECACHE = [
   '/static/js/shared/domain/urlSchemes.js',
   '/static/js/shared/domain/relativeTime.js',
   '/static/js/markdown.js',
+  '/static/js/markdown/tableRow.js',
+  '/static/js/emojiShortcodes.js',
   '/static/js/dragSort.js',
   '/static/js/sessions.js',
   '/static/js/memory.js',
@@ -314,6 +316,7 @@ const PRECACHE = [
   '/static/js/sidebar-layout.js?v=20260910sidebarbounce1',
   '/static/js/tileManager.js?v=20260910responsivebounds1',
   '/static/js/section-management.js',
+  '/static/lib/dompurify/purify.es.mjs',
   '/static/lib/highlight.min.js',
   // Math turns up in ordinary answers and KaTeX is small, so precaching it and
   // its fonts keeps formulas typeset offline. Mermaid is deliberately NOT
@@ -353,14 +356,20 @@ const PANEL_PRECACHE = [
   '/static/js/editor/canvas-events.js',
   '/static/js/editor/canvas-navigation.js',
   '/static/js/editor/canvas-transforms.js',
+  '/static/js/editor/canvas-analysis.js',
+  '/static/js/editor/canvas-loading.js',
   '/static/js/editor/brush-engine.js',
   '/static/js/editor/brush-presets.js',
   '/static/js/editor/checkerboard.js',
   '/static/js/editor/clipboard-and-drop.js',
   '/static/js/editor/composite-helpers.js',
+  '/static/js/editor/composite.js',
   '/static/js/editor/draggable-dialog.js',
   '/static/js/editor/document-codec.js',
+  '/static/js/editor/draft-persistence.js',
+  '/static/js/editor/draft-restore.js',
   '/static/js/editor/adjustment-layer.js',
+  '/static/js/editor/adjustment-layers.js',
   '/static/js/editor/blend-modes.js',
   '/static/js/editor/adjustments-worker.js',
   '/static/js/editor/thumbnail-worker.js',
@@ -375,7 +384,17 @@ const PANEL_PRECACHE = [
   '/static/js/editor/ai-settings.js',
   '/static/js/editor/image-generation.js',
   '/static/js/editor/image-result-geometry.js',
+  '/static/js/editor/inpaint-popover.js',
   '/static/js/editor/quick-edit-job.js',
+  '/static/js/editor/quick-edit/quick-edit.js',
+  '/static/js/editor/quick-edit/control-ops.js',
+  '/static/js/editor/quick-mask.js',
+  '/static/js/editor/canvas-size-prompt.js',
+  '/static/js/editor/cookbook-prompts.js',
+  '/static/js/editor/crop-commands.js',
+  '/static/js/editor/selection-core.js',
+  '/static/js/editor/export-commands.js',
+  '/static/js/editor/loading-shell.js',
   '/static/js/settings/imagePreferences.js',
   '/static/js/settings/modelDefaults.js',
   '/static/js/settings/scope.js',
@@ -389,6 +408,22 @@ const PANEL_PRECACHE = [
   '/static/js/editor/retouch.js',
   '/static/js/editor/export-dialog.js',
   '/static/js/editor/selection-mask.js',
+  '/static/js/editor/pixel-clipboard.js',
+  '/static/js/editor/text-controls.js',
+  '/static/js/editor/shape-controls.js',
+  '/static/js/editor/path-draft.js',
+  '/static/js/editor/psd-export.js',
+  '/static/js/editor/draw-dispatch.js',
+  '/static/js/editor/lasso-overlay.js',
+  '/static/js/editor/wand-selection.js',
+  '/static/js/editor/sam-selection.js',
+  '/static/js/editor/selection-commands.js',
+  '/static/js/editor/selection-to-mask.js',
+  '/static/js/editor/inpaint-auto-match.js',
+  '/static/js/editor/layer-thumb.js',
+  '/static/js/editor/tool-clear-indicators.js',
+  '/static/js/editor/rasterize-prompts.js',
+  '/static/js/editor/retained-effects.js',
   '/static/js/editor/select-and-mask.js',
   '/static/js/editor/shape-boolean.js',
   '/static/js/editor/perspective-warp.js',
@@ -401,6 +436,8 @@ const PANEL_PRECACHE = [
   '/static/js/editor/filters/blur.js',
   '/static/js/editor/filters/edge-feather.js',
   '/static/js/editor/filters/effects.js',
+  '/static/js/editor/filters/filter-commands.js',
+  '/static/js/editor/filters/filter-prompt.js',
   '/static/js/editor/fx/adj-popup.js',
   '/static/js/editor/fx/filter-string.js',
   '/static/js/editor/fx/histogram.js',
@@ -411,10 +448,12 @@ const PANEL_PRECACHE = [
   '/static/js/editor/actions-panel.js',
   '/static/js/editor/batch-runner.js',
   '/static/js/editor/harmonize-masks.js',
+  '/static/js/editor/history.js',
   '/static/js/editor/history-panel.js',
   '/static/js/editor/history-budget.js',
   '/static/js/editor/keyboard-shortcuts.js',
   '/static/js/editor/layer-helpers.js',
+  '/static/js/editor/layer-model.js',
   '/static/js/editor/layer-hit-test.js',
   '/static/js/editor/layer-groups.js',
   '/static/js/editor/layer-clipping.js',
@@ -425,6 +464,7 @@ const PANEL_PRECACHE = [
   '/static/js/editor/layer-geometry.js',
   '/static/js/editor/precision-guides.js',
   '/static/js/editor/layer-panel.js',
+  '/static/js/editor/layer-panel-host.js',
   '/static/js/editor/layer-style-menu.js',
   '/static/js/editor/layer-styles.js',
   '/static/js/editor/mask-utils.js',
@@ -467,6 +507,12 @@ const PANEL_PRECACHE = [
   '/static/js/editor/wire-topbar-overflow.js',
   '/static/js/editor/wire-topbar.js',
   '/static/js/editor/wire-view-menu.js',
+  '/static/js/editor/zoom.js',
+  '/static/js/editor/wire-toolbar.js',
+  '/static/js/editor/control-commands.js',
+  '/static/js/editor/editor-chrome.js',
+  '/static/js/editor/document-tabs.js',
+  '/static/js/editor/agent-session.js',
   // Editor modules reachable only through the lazy galleryEditor.js graph.
   '/static/js/editor/build/toolbar.js?v=20261010brushpresets',
   '/static/js/editor/canvas-context-menu.js',
@@ -479,6 +525,12 @@ const PANEL_PRECACHE = [
   '/static/js/editor/tools/bucket.js',
   '/static/js/editor/tools/patch.js',
   '/static/js/editor/perspective-crop.js',
+  '/static/js/editor/perspective-crop-commands.js',
+  '/static/js/editor/patch-commands.js',
+  '/static/js/editor/gradient-fill.js',
+  '/static/js/editor/cursor-loupe.js',
+  '/static/js/editor/clone-source-ui.js',
+  '/static/js/editor/marquee-overlay.js',
   '/static/js/editor/tools/perspective-crop.js',
   '/static/js/editor/filters/dehaze.js',
   '/static/js/editor/fx/cube-lut.js',
@@ -558,9 +610,11 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // JS/CSS: network-first — always try the network so code/style edits show up
-  // on a normal reload; fall back to cache only when offline.
-  if (url.pathname.startsWith('/static/') && /\.(js|css)(\?|$)/.test(url.pathname + url.search)) {
+  // JS/MJS/CSS: network-first - always try the network so code/style edits show up
+  // on a normal reload; fall back to cache only when offline. Including .mjs
+  // ensures ES module libraries such as DOMPurify use cachedStaticFile() and
+  // match precached Vary: Origin responses offline.
+  if (url.pathname.startsWith('/static/') && /\.(m?js|css)(\?|$)/.test(url.pathname + url.search)) {
     e.respondWith(
       fetch(e.request).then(res => {
         if (res && res.ok) {

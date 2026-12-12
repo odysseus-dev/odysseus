@@ -533,11 +533,14 @@ def _explicit_tool_paths(tool: str, command: str) -> list[str]:
         if isinstance(args, Mapping):
             patch = args.get("patch")
             command = patch if isinstance(patch, str) else ""
-        return [
-            match.group(1).strip()
-            for match in re.finditer(r"^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$", command or "", re.MULTILINE)
-            if _clean_path(match.group(1))
-        ]
+        patch_paths = []
+        for raw_line in (command or "").splitlines():
+            pm = re.match(r"^\*\*\* (?:Add|Update|Delete) File:", raw_line)
+            if pm:
+                candidate = raw_line[pm.end():].strip()
+                if candidate and _clean_path(candidate):
+                    patch_paths.append(candidate)
+        return patch_paths
     if tool == "inspect_media":
         try:
             args = json.loads(command or "{}")

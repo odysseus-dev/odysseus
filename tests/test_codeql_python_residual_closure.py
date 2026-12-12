@@ -485,14 +485,17 @@ def test_connection_test_does_not_block_the_event_loop(monkeypatch):
 
 def test_connection_test_keeps_its_authentication_dependency():
     import routes.email_routes as email_routes
-    from routes.email.email_routes import require_user
+    from routes.email.email_routes import require_email_browser_session, require_user
 
     router = email_routes.setup_email_routes()
     route = next(
         r for r in router.routes
         if r.path == "/api/email/accounts/test" and "POST" in getattr(r, "methods", set())
     )
-    assert any(dep.call is require_user for dep in route.dependant.dependencies)
+    assert any(
+        dep.call in (require_user, require_email_browser_session)
+        for dep in route.dependant.dependencies
+    )
 
 
 # -- 4. /search/web under the production CSP ---------------------------------------

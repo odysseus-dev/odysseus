@@ -45,7 +45,9 @@ function makeMockDoc(title, language, content, extra = {}) {
 // Start mock server serving static files and minimal document APIs
 function startServer() {
   const server = http.createServer(async (req, res) => {
-    console.log("SERVER REQ:", req.method, req.url);
+    const safeMethod = String(req.method || '').replace(/[\r\n]/g, '');
+    const safeUrl = String(req.url || '').replace(/[\r\n]/g, '');
+    console.log("SERVER REQ:", safeMethod, safeUrl);
     const parsedUrl = new URL(req.url, 'http://127.0.0.1');
     const pathname = parsedUrl.pathname;
 
@@ -176,11 +178,23 @@ function startServer() {
       return;
     }
 
-    const stat = fs.statSync(realFilePath);
-    if (!stat.isFile()) {
-      res.writeHead(403, { 'Content-Type': 'text/plain' });
-      res.end('Forbidden: not a regular file');
+    let fd;
+    let body;
+    try {
+      fd = fs.openSync(realFilePath, 'r');
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) {
+        res.writeHead(403, { 'Content-Type': 'text/plain' });
+        res.end('Forbidden: not a regular file');
+        return;
+      }
+      body = fs.readFileSync(fd);
+    } catch {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not found: ' + pathname);
       return;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
 
     const ext = path.extname(realFilePath);
@@ -194,7 +208,7 @@ function startServer() {
       '.png': 'image/png'
     };
     res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' });
-    res.end(fs.readFileSync(realFilePath));
+    res.end(body);
   });
 
   return new Promise((resolve) => {

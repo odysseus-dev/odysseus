@@ -4,6 +4,16 @@
 import { byId as el } from './dom.js';
 import { escapeHtmlDoubleQuoted } from '../shared/domain/html.js';
 
+// Remove private prose caches left by older versions at module load, even if
+// the legacy email panel is not mounted. Never persist writing style locally.
+try {
+  for (const key of Object.keys(localStorage)) {
+    if (key === 'odysseus-email-writing-style' || key.startsWith('odysseus-email-writing-style:')) {
+      localStorage.removeItem(key);
+    }
+  }
+} catch (_) {}
+
 export async function initEmailAccountsSettings({ openSettings }) {
   const root = el('settings-modal');
   if (!root || !root.querySelector('[data-settings-panel="email"]')) return;
@@ -312,31 +322,21 @@ export async function initEmailSettings({ restricted = () => false } = {}) {
   const root = el('settings-modal');
   if (!root || !root.querySelector('[data-settings-panel="email"]')) return;
 
-  const styleKey = () => {
-    const account = String(window.__odysseusActiveEmailAccount || '').trim();
-    return account ? `odysseus-email-writing-style:${account}` : 'odysseus-email-writing-style';
-  };
   const styleEl = el('set-email-style');
   const emailAccountSuffix = () => {
     const account = String(window.__odysseusActiveEmailAccount || '').trim();
     return account ? `?account_id=${encodeURIComponent(account)}` : '';
   };
 
-  // The account/CardDAV config endpoints can be slow when remote mail servers
-  // are cold. Populate the Writing Style box independently so saved prose does
-  // not appear seconds after the panel opens.
-  try {
-    const cachedStyle = localStorage.getItem(styleKey());
-    if (styleEl && cachedStyle !== null && !styleEl.value) styleEl.value = cachedStyle;
-  } catch (_) {}
-
+  // Load independently, but never render a cached style before authorization.
   const loadWritingStyle = async () => {
+    if (styleEl) styleEl.value = '';
+    const suffix = emailAccountSuffix();
     try {
-      const res = await fetch(`/api/email/style${emailAccountSuffix()}`);
+      const res = await fetch(`/api/email/style${suffix}`, { cache: 'no-store' });
+      if (!res.ok) return;
       const data = await res.json();
-      const style = data.style || '';
-      if (styleEl) styleEl.value = style;
-      try { localStorage.setItem(styleKey(), style); } catch (_) {}
+      if (styleEl && suffix === emailAccountSuffix()) styleEl.value = String(data.style || '');
     } catch (_) {}
   };
   loadWritingStyle();
@@ -465,7 +465,6 @@ export async function initEmailSettings({ restricted = () => false } = {}) {
       const data = await res.json();
       if (data.success && data.style) {
         if (styleEl) styleEl.value = data.style;
-        try { localStorage.setItem(styleKey(), data.style); } catch (_) {}
         if (msg) msg.textContent = '✓ Style extracted';
       } else {
         if (msg) msg.textContent = data.error || 'Failed';
@@ -491,10 +490,7 @@ export async function initEmailSettings({ restricted = () => false } = {}) {
         body: JSON.stringify({ style }),
       });
       const result = await res.json();
-      if (result.success) {
-        try { localStorage.setItem(styleKey(), style); } catch (_) {}
-      }
-      if (msg) msg.textContent = result.success ? '✓ Saved' : 'Failed';
+      if (msg) msg.textContent = result.success ? '✓ Saved' : (result.detail || 'Failed');
       setTimeout(() => { if (msg) msg.textContent = ''; }, 3000);
     } catch (e) {
       if (msg) msg.textContent = 'Failed';

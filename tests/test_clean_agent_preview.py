@@ -316,7 +316,8 @@ def test_contract_sealed_hwfit_get_is_allowed_but_generic_app_api_is_not():
     args = {
         'action': 'call',
         'method': 'GET',
-        'path': '/api/hwfit/models?fit_only=true&limit=10&sort=fit',
+        'path': '/api/hwfit/models',
+        'query': {'fit_only': True, 'limit': 10, 'sort': 'fit'},
     }
     allowed = evaluate_preview_call(
         'app_api', args, 'find the best model to run on my hardware',
@@ -3459,7 +3460,8 @@ def test_every_compactly_offered_preview_tool_has_valid_policy_permitted_call():
             'read_file': ({'path': '/workspace/input.txt'}, 'read this file'),
             'app_api': ({
             'action': 'call', 'method': 'GET',
-            'path': '/api/hwfit/models?fit_only=true&limit=10&sort=fit',
+            'path': '/api/hwfit/models',
+            'query': {'fit_only': True, 'limit': 10, 'sort': 'fit'},
             }, 'find the best model to run on my hardware'),
             'ask_teacher': ({'problem': 'Check whether this claim is grounded'}, 'ask the teacher model to review this claim'),
         'extract_text': ({'path': 'odysseus://attachment/fixture.png'}, 'OCR this image'),

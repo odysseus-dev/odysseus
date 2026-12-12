@@ -14,7 +14,7 @@ import pytest
 
 
 @pytest.fixture
-def app_module(monkeypatch):
+def app_module(monkeypatch, tmp_path):
     """Import app.py with AUTH_ENABLED=true and minimal mocked deps.
 
     Sets up a real AuthManager user ('admin') so normalize_known_username
@@ -24,6 +24,13 @@ def app_module(monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
 
+    # Keep the configured admin out of the process-wide default manager and
+    # the shared data dir: later tests read both to decide whether auth is set up.
+    import core.auth as auth_module
+    manager = auth_module.AuthManager(str(tmp_path / "auth.json"))
+    manager.setup("admin", "TestPass123!")
+    monkeypatch.setattr(auth_module, "_DEFAULT_AUTH_MANAGER", manager)
+
     # Clear cached app module
     monkeypatch.delitem(sys.modules, "app", raising=False)
 
@@ -31,7 +38,7 @@ def app_module(monkeypatch):
 
     app_mod.SessionLocal = MagicMock()
     app_mod.logger = MagicMock()
-    app_mod.auth_manager.setup("admin", "TestPass123!")
+    assert app_mod.auth_manager is manager
 
     return app_mod
 

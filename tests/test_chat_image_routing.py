@@ -152,6 +152,7 @@ def test_direct_image_dispatch_preserves_permissions(monkeypatch, editing, restr
         message='A thumbnail', session='test-session', sess=_session(model='gpt-5-image'),
         incognito=True, _active_streams={'test-session': object()},
         asyncio=asyncio, time=time, json=json, Dict=dict, Any=object,
+        _request_authority=SimpleNamespace(owner_is_current=lambda: True),
     )
     exec(compile(module, '<image route>', 'exec'), namespace)
 

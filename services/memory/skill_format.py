@@ -80,8 +80,8 @@ def slugify(text: str, fallback: str = "skill") -> str:
 # and block lists with `-`. That covers everything in our schema and avoids
 # a new dependency.
 
-_FM_KEY_RE = re.compile(r"^([a-z_][a-z0-9_]*):\s*(.*)$", re.IGNORECASE)
-_FM_BLOCK_LIST_RE = re.compile(r"^\s*-\s*(.*)$")
+_FM_KEY_RE = re.compile(r"^([a-z_][a-z0-9_]*):", re.IGNORECASE)
+_FM_BLOCK_LIST_RE = re.compile(r"^\s*-")
 
 
 def _parse_scalar(raw: str, *, string_only: bool = False) -> Any:
@@ -175,7 +175,8 @@ def parse_frontmatter(text: str) -> tuple[Dict[str, Any], str]:
             continue
         m = _FM_KEY_RE.match(line)
         if m:
-            key, val = m.group(1), m.group(2)
+            key = m.group(1)
+            val = line[m.end():].lstrip()
             if val.strip() == "":
                 pending_key = key
                 fm[key] = []
@@ -188,7 +189,7 @@ def parse_frontmatter(text: str) -> tuple[Dict[str, Any], str]:
             existing = fm.get(pending_key)
             if not isinstance(existing, list):
                 fm[pending_key] = []
-            fm[pending_key].append(_parse_scalar(m2.group(1)))
+            fm[pending_key].append(_parse_scalar(line[m2.end():].lstrip()))
     return fm, body
 
 
@@ -297,9 +298,9 @@ def parse_body(body: str) -> Dict[str, Any]:
 
     sections: List[tuple[Optional[str], List[str]]] = [(None, [])]
     for line in body.splitlines():
-        m = re.match(r"^##\s+(.*?)\s*$", line)
+        m = re.match(r"^##\s+", line)
         if m:
-            heading = m.group(1).strip().lower()
+            heading = line[m.end():].strip().lower()
             key = _HEADING_TO_KEY.get(heading)
             sections.append((key, []))
             continue
@@ -327,9 +328,9 @@ def _parse_list_lines(text: str) -> List[str]:
         s = line.strip()
         if not s:
             continue
-        m = re.match(r"^(?:[-*]|\d+[.)])\s+(.*)$", s)
+        m = re.match(r"^(?:[-*]|\d+[.)])\s+", s)
         if m:
-            items.append(m.group(1).strip())
+            items.append(s[m.end():].strip())
         elif items:
             # continuation of previous bullet
             items[-1] = items[-1] + " " + s

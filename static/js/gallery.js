@@ -13,6 +13,7 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import sessionModule from './sessions.js';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
+import { escapeHtml } from './shared/domain/html.js';
 
 const API_BASE = window.location.origin;
 const ACTIVE_EDITOR_SESSION_KEY = 'odysseus-gallery-active-editor-v1';
@@ -30,6 +31,14 @@ let _galleryResizeHandler = null;
 let _editorMod = null;
 let _editorLoading = false;
 
+// True while the editor DOM is built in the Edit tab. _buildEditor() puts the
+// `gallery-editor` class on the container itself and closeEditor() leaves it
+// there, so neither that class nor a `.gallery-editor` descendant can tell the
+// editor from the landing. The editor body only exists while it is mounted.
+function _editorMounted() {
+  return !!document.querySelector('#gallery-editor-container > .ge-editor-body');
+}
+
 // The editor shell is mounted before the size prompt resolves. A cancellation
 // can therefore finish while the Gallery loader's transient flag is stale;
 // restore the visible landing from the DOM after the editor tears down.
@@ -37,7 +46,7 @@ if (!window.__galleryEditorSetupCancelHandler) {
   window.__galleryEditorSetupCancelHandler = () => {
     const container = document.getElementById('gallery-editor-container');
     const tab = document.querySelector('#gallery-editor-tab.active');
-    if (container && tab && !container.querySelector('.gallery-editor')) {
+    if (container && tab && !_editorMounted()) {
       _renderEditorLanding();
     }
   };
@@ -1574,7 +1583,7 @@ function _openDetail(img) {
     return `${y} year${y !== 1 ? 's' : ''} ago`;
   };
   const date = _dateObj
-    ? `${_dateObj.toLocaleString()}<span class="gallery-date-rel"> (${_relAgo(_dateObj)})</span>`
+    ? `${_esc(_dateObj.toLocaleString())}<span class="gallery-date-rel"> (${_esc(_relAgo(_dateObj))})</span>`
     : 'Unknown';
   const userTags = img.user_tags || img.tags || '';
   const aiTags = img.ai_tags || '';
@@ -1592,7 +1601,7 @@ function _openDetail(img) {
     const u = new Date(img.updated_at);
     const c = new Date(img.created_at);
     if (!isNaN(u) && !isNaN(c) && (u.getTime() - c.getTime() > 10000)) {
-      editedHtml = `<div class="gallery-detail-section"><label>Edited</label><div>${u.toLocaleString()}<span class="gallery-date-rel"> (${_relAgo(u)})</span></div></div>`;
+      editedHtml = `<div class="gallery-detail-section"><label>Edited</label><div>${_esc(u.toLocaleString())}<span class="gallery-date-rel"> (${_esc(_relAgo(u))})</span></div></div>`;
     }
   }
 
@@ -1679,13 +1688,13 @@ function _openDetail(img) {
         ${img.prompt && img.model !== 'imported' ? `<div class="gallery-detail-section gallery-detail-prompt-section"><label>Prompt</label><div class="gallery-detail-prompt">${_esc(img.prompt)}</div><div class="gallery-detail-mini-actions"><button class="gallery-detail-mini-btn" id="gallery-detail-copy-prompt"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button><button class="gallery-detail-mini-btn" id="gallery-detail-reuse-prompt"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>Reuse in chat</button></div></div>` : ''}
         <div class="gallery-detail-meta-grid">
           <div class="gallery-detail-meta-card"><span>Date</span><strong>${date}</strong></div>
-          <div class="gallery-detail-meta-card"><span>Size</span><strong>${dims}${fileSize ? ` · ${fileSize}` : ''}</strong></div>
+          <div class="gallery-detail-meta-card"><span>Size</span><strong>${_esc(dims)}${fileSize ? ` · ${_esc(fileSize)}` : ''}</strong></div>
           <div class="gallery-detail-meta-card"><span>Source</span><strong>${_esc(sourceLabel)}</strong></div>
           ${sessionLabel ? `<div class="gallery-detail-meta-card"><span>Session</span><strong>${img.session_id ? `<button class="gallery-detail-inline-link" id="gallery-detail-source-link">${_esc(sessionLabel)}</button>` : _esc(sessionLabel)}</strong></div>` : ''}
         </div>
         ${editedHtml}
         ${img.camera ? `<div class="gallery-detail-section"><label>Camera</label><div>${_esc(img.camera)}</div></div>` : ''}
-        ${img.gps ? `<div class="gallery-detail-section"><label>Location</label><div>${img.gps.lat}, ${img.gps.lng}</div></div>` : ''}
+        ${img.gps ? `<div class="gallery-detail-section"><label>Location</label><div>${_esc(img.gps.lat)}, ${_esc(img.gps.lng)}</div></div>` : ''}
         ${aiTags ? `<div class="gallery-detail-section"><label>AI Tags</label><div class="gallery-ai-tags">${aiTags.split(',').map(t => t.trim()).filter(Boolean).map(t => `<button class="gallery-ai-chip gallery-aitag-chip" data-tag-filter="${_esc(t)}" title="AI-generated tag — click to filter to photos tagged “${_esc(t)}”"><span class="gallery-aitag-mark" aria-hidden="true">✦</span>${_esc(t)}</button>`).join('')}</div></div>` : ''}
         <div class="gallery-detail-section">
           <label>Tags</label>
@@ -1700,7 +1709,7 @@ function _openDetail(img) {
           <label>Album</label>
           <select id="gallery-detail-album" class="gallery-tag-input" style="padding:4px 6px;">
             <option value="">None</option>
-            ${_albums.map(a => `<option value="${a.id}" ${img.album_id === a.id ? 'selected' : ''}>${_esc(a.name)}</option>`).join('')}
+            ${_albums.map(a => `<option value="${_esc(a.id)}" ${img.album_id === a.id ? 'selected' : ''}>${_esc(a.name)}</option>`).join('')}
           </select>
         </div>
         <div class="gallery-detail-section" id="gallery-detail-people-section" style="display:none">
@@ -2269,7 +2278,11 @@ export function openGallery() {
     // A cancelled lazy-open or an external modal teardown can leave the
     // module flag set after the DOM node has gone away. Do not let that stale
     // flag permanently block opening or refresh restoration.
-    if (document.getElementById('gallery-modal')) return;
+    const existing = document.getElementById('gallery-modal');
+    if (existing) {
+      if (_isHiddenWithLiveEdit(existing)) _reshowGallery(existing);
+      return;
+    }
     _open = false;
   }
   _open = true;
@@ -2397,12 +2410,7 @@ export function openGallery() {
     </div>
   `;
   document.body.appendChild(modal);
-  Modals.register('gallery-modal', {
-    railBtnId: 'rail-gallery',
-    sidebarBtnId: 'tool-gallery-btn',
-    closeFn: () => _doCloseGallery(),
-    restoreFn: () => {},
-  });
+  _registerGalleryModal();
 
   // Allow dragging the modal by its header — same pattern as Email Library,
   // Sessions, etc. The tileManager (corner/edge snap-tiling) listens on
@@ -3169,7 +3177,7 @@ export function openGallery() {
       const editorVisible = !!(
         editorContainer &&
         getComputedStyle(editorContainer).display !== 'none' &&
-        editorContainer.querySelector('.gallery-editor')
+        _editorMounted()
       );
       if (editorVisible || isEditorOpen()) {
         // The Gallery owns the earliest capture listener, so delegate to the
@@ -3298,8 +3306,43 @@ export async function openGalleryImage(imageId) {
   }
 }
 
+function _isEditLive() {
+  return !!(window.__galleryEditLive || isEditorOpen() || _editorMounted());
+}
+
+function _registerGalleryModal() {
+  Modals.register('gallery-modal', {
+    railBtnId: 'rail-gallery',
+    sidebarBtnId: 'tool-gallery-btn',
+    closeFn: () => _doCloseGallery(),
+    restoreFn: () => {},
+  });
+}
+
+// A swipe-dismiss (ui.js) hides the sheet without asking the gallery, and a
+// close refused because an edit is live still leaves Modals.close() hiding
+// the node. Either way the edit is alive behind a hidden sheet.
+function _isHiddenWithLiveEdit(modal) {
+  return !!modal && modal.classList.contains('hidden')
+    && !modal.classList.contains('modal-minimized') && _isEditLive();
+}
+
+function _reshowGallery(modal) {
+  const content = modal.querySelector('.modal-content');
+  if (content) {
+    content.classList.remove('modal-closing');
+    content.style.transform = '';
+    content.style.transition = '';
+  }
+  modal.style.display = '';
+  modal.classList.remove('hidden');
+  if (!Modals.isRegistered('gallery-modal')) _registerGalleryModal();
+  const btn = document.getElementById('tool-gallery-btn');
+  if (btn) btn.classList.add('active');
+}
+
 function _doCloseGallery() {
-  const editorMounted = !!document.querySelector('#gallery-editor-container .gallery-editor');
+  const editorMounted = _editorMounted();
   if ((window.__galleryEditLive || isEditorOpen() || editorMounted) && !window.__galleryAllowCloseEditor) {
     if (uiModule) uiModule.showToast('Close the edit tab first');
     return;
@@ -3339,7 +3382,10 @@ function _doCloseGallery() {
 
 export function closeGallery() {
   if (!_open && !Modals.isMinimized('gallery-modal')) return;
-  if (Modals.isRegistered('gallery-modal')) {
+  // Modals.close() hides and unregisters the node even when closeFn refuses,
+  // which would strand a live edit. Let _doCloseGallery() refuse on its own.
+  const refused = _isEditLive() && !window.__galleryAllowCloseEditor;
+  if (!refused && Modals.isRegistered('gallery-modal')) {
     Modals.close('gallery-modal');
   } else {
     _doCloseGallery();
@@ -3348,16 +3394,15 @@ export function closeGallery() {
 
 export function isGalleryOpen() {
   if (Modals.isMinimized('gallery-modal')) return false;
+  if (_open && _isHiddenWithLiveEdit(document.getElementById('gallery-modal'))) return false;
   return _open;
 }
 
 // ---- Utilities ----
 
 function _esc(str) {
-  if (!str) return '';
-  const d = document.createElement('div');
-  d.textContent = str;
-  return d.innerHTML;
+  if (str == null || str === '') return '';
+  return escapeHtml(str);
 }
 
 function _humanSize(bytes) {

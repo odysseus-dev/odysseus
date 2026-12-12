@@ -343,16 +343,24 @@ test('panel: default divider collapse closes and can reopen repeatedly', async t
 });
 
 test('autodetect: shipped highlighting library persists SVG metadata', async t => {
-  const { page, requests } = await setup(t);
+  const { page } = await setup(t);
   await page.addScriptTag({ url: `${process.env.ODYSSEUS_TEST_STATIC_ORIGIN}/static/lib/highlight.min.js` });
   await inject(page, 'detect', '', '');
-  await page.evaluate(async () => {
-    const source = await import('/static/js/document/ui/editor/sourceEditor.js');
-    document.getElementById('doc-editor-textarea').value = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="20"/></svg>';
-    source.attemptAutoDetect();
-  });
-  await page.waitForFunction(() => state.docs.get('detect').language === 'svg');
-  assert(requests.some(request => request.path === '/api/document/detect' && request.body?.language === 'svg'));
+  const [response] = await Promise.all([
+    page.waitForResponse(response => {
+      const request = response.request();
+      return new URL(response.url()).pathname === '/api/document/detect'
+        && request.method() === 'PATCH'
+        && request.postDataJSON()?.language === 'svg';
+    }),
+    page.evaluate(async () => {
+      const source = await import('/static/js/document/ui/editor/sourceEditor.js');
+      document.getElementById('doc-editor-textarea').value = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="20"/></svg>';
+      source.attemptAutoDetect();
+    }),
+  ]);
+  assert(response.ok());
+  assert.equal(await page.evaluate(() => state.docs.get('detect').language), 'svg');
 });
 
 test('mobile: grabber click and synthetic touch dismissal preserve dock and reopen', async t => {

@@ -90,7 +90,8 @@ def setup_diagnostics_routes(
                 "error": data.get("error") if not data.get("success") else None,
             }
         except Exception as e:
-            return {"error": str(e)}
+            from core.log_safety import safe_error_message
+            return {"error": safe_error_message("YouTube transcript test failed", e, logger=logger)}
 
     @router.post("/api/test-research")
     @usage_monitor(20, 3600, "log")
@@ -107,6 +108,7 @@ def setup_diagnostics_routes(
                 "result_length": len(result),
             }
         except Exception as e:
-            return {"status": "error", "error": str(e), "query": query}
+            from core.log_safety import safe_error_message
+            return {"status": "error", "error": safe_error_message("Research test failed", e, logger=logger), "query": query}
 
     return router

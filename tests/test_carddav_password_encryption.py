@@ -23,10 +23,12 @@ def _import_contacts(tmp_path, monkeypatch):
         tmp_path / "contacts.json",
     )
 
-    sys.modules.pop("src.secret_storage", None)
+    # Patch the shared module instead of evicting it: a second module instance
+    # would leave later tests patching a copy production code no longer uses.
     from src import secret_storage
     monkeypatch.setattr(secret_storage, "_KEY_PATH", tmp_path / ".app_key")
     monkeypatch.setattr(secret_storage, "_fernet", None)
+    monkeypatch.setattr(secret_storage, "_key_bytes", None)
 
     sys.modules.pop("routes.contacts_routes", None)
     from routes import contacts_routes

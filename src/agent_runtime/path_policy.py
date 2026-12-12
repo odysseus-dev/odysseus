@@ -2,25 +2,47 @@
 
 This is a deny predicate, not an authorization grant or a workspace scope.
 """
-import os
+import re
 
 _SENSITIVE_BASENAMES: set[str] = {
     ".ssh", ".gnupg", ".gitconfig",
     ".bashrc", ".bash_profile", ".bash_logout",
     ".zshrc", ".zprofile", ".zshenv",
     ".profile", ".tcshrc", ".cshrc", ".env", ".netrc",
+    ".app_key", ".initial_admin_password", "mcp_oauth",
 }
 _SENSITIVE_FILE_PATTERNS: tuple[str, ...] = (
-    "authorized_keys", "id_rsa", "id_ed25519", "id_ecdsa",
-    "known_hosts", "auth.json", "app.db", "settings.json",
+    "authorized_keys", "id_rsa", "id_dsa", "id_ed25519", "id_ecdsa",
+    "id_ed25519_sk", "id_ecdsa_sk",
+    "known_hosts", "auth.json", "sessions.json", "vault.json",
+    "embedding_endpoint.json", "cookbook_state.json", "integrations.json",
+    "app.db", "app.db-wal", "app.db-shm", "app.db-journal",
+    "odysseus.db", "odysseus.db-wal", "odysseus.db-shm", "odysseus.db-journal",
+    "settings.json",
 )
+_SAFE_ENV_TEMPLATES_CF = frozenset({
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+})
 _SENSITIVE_BASENAMES_CF = frozenset(b.casefold() for b in _SENSITIVE_BASENAMES)
 _SENSITIVE_FILE_PATTERNS_CF = frozenset(p.casefold() for p in _SENSITIVE_FILE_PATTERNS)
 
 
 def _is_sensitive_path(resolved: str) -> bool:
-    # Case folding is required even on POSIX: default macOS volumes are
-    # case insensitive but os.path.normcase there does not fold path names.
-    parts = [p.casefold() for p in resolved.split(os.sep)]
-    filename = parts[-1] if parts else ""
-    return any(part in _SENSITIVE_BASENAMES_CF for part in parts) or filename in _SENSITIVE_FILE_PATTERNS_CF
+    # Split on both POSIX '/' and Windows '\' regardless of host OS so foreign
+    # separators cannot smuggle sensitive components past the deny policy.
+    # Strip trailing dots/spaces per segment for Windows filename normalization,
+    # and case-fold even on POSIX (default macOS volumes are case-insensitive).
+    raw_parts = re.split(r"[/\\]+", str(resolved or ""))
+    parts = [p.rstrip(". ").casefold() for p in raw_parts if p]
+    if not parts:
+        return False
+    filename = parts[-1]
+    if any(part in _SENSITIVE_BASENAMES_CF for part in parts):
+        return True
+    if filename in _SENSITIVE_FILE_PATTERNS_CF:
+        return True
+    if filename.startswith(".env.") and filename not in _SAFE_ENV_TEMPLATES_CF:
+        return True
+    return False

@@ -27,6 +27,8 @@ from src.upload_limits import (
 from src.constants import GENERATED_IMAGES_DIR
 from src.path_confinement import confine
 from src.optional_deps import patch_realesrgan_torchvision_compat
+from src.model_trust import CheckpointIntegrityError, CheckpointUnavailableError, ModelTrustError
+from src.url_safety import image_http_client
 
 from routes.gallery.gallery_helpers import (
     GalleryPatch, _extract_exif, _image_to_dict, _owner_filter, _human_size,
@@ -399,8 +401,24 @@ def _restore_local_b64(raw_b64, orig_size, model_size):
 
 
 def _load_sam_backend():
-    model_id = os.getenv("ODYSSEUS_SAM_MODEL", "facebook/sam-vit-base")
-    cached = _SAM_STATE.get(model_id)
+    from src.model_trust import ModelTrustError, authorize_model_load, load_model_trust_policy
+
+    raw_model_id = os.getenv("ODYSSEUS_SAM_MODEL", "facebook/sam-vit-base")
+    raw_revision = os.getenv("ODYSSEUS_SAM_REVISION") or None
+    try:
+        policy = load_model_trust_policy()
+        ref, _ = authorize_model_load(
+            raw_model_id,
+            policy=policy,
+            revision=raw_revision,
+            require_remote_code=False,
+            allow_local=True,
+        )
+    except ModelTrustError as exc:
+        raise HTTPException(403, f"SAM model denied by model trust policy: {exc}") from exc
+
+    cache_key = f"{ref.canonical}@{ref.revision or ''}"
+    cached = _SAM_STATE.get(cache_key)
     if cached:
         return cached
     try:
@@ -421,22 +439,41 @@ def _load_sam_backend():
     except Exception:
         device = "cpu"
 
+    load_kwargs = {"trust_remote_code": False, "local_files_only": bool(policy.offline)}
+    if ref.kind == "hf_repo" and ref.revision:
+        load_kwargs["revision"] = ref.revision
     try:
-        processor = SamProcessor.from_pretrained(model_id)
-        model = SamModel.from_pretrained(model_id)
+        processor = SamProcessor.from_pretrained(ref.canonical, **load_kwargs)
+        model = SamModel.from_pretrained(ref.canonical, **load_kwargs)
         model.to(device)
         model.eval()
     except Exception as exc:
-        raise HTTPException(500, f"Failed to load SAM model {model_id}: {exc}") from exc
+        raise HTTPException(500, f"Failed to load SAM model {ref.canonical}: {exc}") from exc
 
-    cached = {"torch": torch, "processor": processor, "model": model, "device": device, "model_id": model_id}
-    _SAM_STATE[model_id] = cached
+    cached = {"torch": torch, "processor": processor, "model": model, "device": device, "model_id": ref.canonical}
+    _SAM_STATE[cache_key] = cached
     return cached
 
 
 def _load_grounding_backend():
-    model_id = os.getenv("ODYSSEUS_GROUNDING_MODEL", "google/owlvit-base-patch32")
-    cached = _GROUNDING_STATE.get(model_id)
+    from src.model_trust import ModelTrustError, authorize_model_load, load_model_trust_policy
+
+    raw_model_id = os.getenv("ODYSSEUS_GROUNDING_MODEL", "google/owlvit-base-patch32")
+    raw_revision = os.getenv("ODYSSEUS_GROUNDING_REVISION") or None
+    try:
+        policy = load_model_trust_policy()
+        ref, _ = authorize_model_load(
+            raw_model_id,
+            policy=policy,
+            revision=raw_revision,
+            require_remote_code=False,
+            allow_local=True,
+        )
+    except ModelTrustError as exc:
+        raise HTTPException(403, f"Object mask model denied by model trust policy: {exc}") from exc
+
+    cache_key = f"{ref.canonical}@{ref.revision or ''}"
+    cached = _GROUNDING_STATE.get(cache_key)
     if cached:
         return cached
     try:
@@ -457,16 +494,19 @@ def _load_grounding_backend():
     except Exception:
         device = "cpu"
 
+    load_kwargs = {"trust_remote_code": False, "local_files_only": bool(policy.offline)}
+    if ref.kind == "hf_repo" and ref.revision:
+        load_kwargs["revision"] = ref.revision
     try:
-        processor = OwlViTProcessor.from_pretrained(model_id)
-        model = OwlViTForObjectDetection.from_pretrained(model_id)
+        processor = OwlViTProcessor.from_pretrained(ref.canonical, **load_kwargs)
+        model = OwlViTForObjectDetection.from_pretrained(ref.canonical, **load_kwargs)
         model.to(device)
         model.eval()
     except Exception as exc:
-        raise HTTPException(500, f"Failed to load object mask model {model_id}: {exc}") from exc
+        raise HTTPException(500, f"Failed to load object mask model {ref.canonical}: {exc}") from exc
 
-    cached = {"torch": torch, "processor": processor, "model": model, "device": device, "model_id": model_id}
-    _GROUNDING_STATE[model_id] = cached
+    cached = {"torch": torch, "processor": processor, "model": model, "device": device, "model_id": ref.canonical}
+    _GROUNDING_STATE[cache_key] = cached
     return cached
 
 
@@ -747,7 +787,6 @@ async def _fetch_result_image_b64(url: str) -> Optional[str]:
     client-supplied endpoint is validated before the first request.
     """
     import base64
-    import httpx
     from src.url_safety import check_outbound_url
 
     ok, reason = check_outbound_url(
@@ -756,7 +795,7 @@ async def _fetch_result_image_b64(url: str) -> Optional[str]:
     )
     if not ok:
         raise HTTPException(502, f"Upstream returned an unsafe image URL: {reason}")
-    async with httpx.AsyncClient(timeout=60, follow_redirects=False) as c2:
+    async with image_http_client(timeout=60) as c2:
         ir = await c2.get(url)
         if ir.status_code == 200:
             return base64.b64encode(ir.content).decode()
@@ -805,7 +844,7 @@ async def _forward_seneca_image_op(
     files = {"image": ("source.png", image_bytes, "image/png")}
     _t0 = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with image_http_client(timeout=timeout, model_endpoint=True) as client:
             r = await client.post(url, data=fields, files=files, headers=headers)
         _provider_ms = (time.perf_counter() - _t0) * 1000.0
     except httpx.TimeoutException:
@@ -1073,7 +1112,7 @@ def setup_gallery_routes() -> APIRouter:
     @usage_monitor(20, 3600, "log")
     async def gallery_ai_upscale(request: Request):
         """AI upscale using img2img with the diffusion server."""
-        import base64, httpx
+        import base64
 
         user = require_privilege(request, "can_generate_images")
         form = await request.form()
@@ -1100,7 +1139,7 @@ def setup_gallery_routes() -> APIRouter:
 
         # Use img2img endpoint if available, otherwise upscale via canvas on client
         try:
-            async with httpx.AsyncClient(timeout=300) as client:
+            async with image_http_client(timeout=300, model_endpoint=True) as client:
                 resp = await client.post(f"{base_url}/images/upscale", json={
                     "image": b64, "scale": scale,
                 })
@@ -1119,7 +1158,7 @@ def setup_gallery_routes() -> APIRouter:
     @usage_monitor(20, 3600, "log")
     async def gallery_style_transfer(request: Request):
         """Style transfer using img2img with the diffusion server."""
-        import base64, httpx
+        import base64
 
         user = require_privilege(request, "can_generate_images")
         form = await request.form()
@@ -1145,7 +1184,7 @@ def setup_gallery_routes() -> APIRouter:
             base_url += "/v1"
 
         try:
-            async with httpx.AsyncClient(timeout=300) as client:
+            async with image_http_client(timeout=300, model_endpoint=True) as client:
                 resp = await client.post(f"{base_url}/images/generations", json={
                     "prompt": prompt,
                     "image": b64,
@@ -1920,7 +1959,7 @@ def setup_gallery_routes() -> APIRouter:
                     "inpaint_proxy provider edit -> model=%r size=%r base=%s",
                     oa_model, size, base,
                 )
-                async with httpx.AsyncClient(timeout=300) as client:
+                async with image_http_client(timeout=300, model_endpoint=True) as client:
                     if is_openrouter:
                         # Reference-based editing, then composite locally so
                         # pixels outside the user's mask remain unchanged.
@@ -2019,7 +2058,7 @@ def setup_gallery_routes() -> APIRouter:
             # supports multiple models per process. Harmless if ignored.
             if chosen_model:
                 body["model"] = chosen_model
-            async with httpx.AsyncClient(timeout=300) as client:
+            async with image_http_client(timeout=300, model_endpoint=True) as client:
                 _t0 = time.perf_counter()
                 _restore_ms = [0.0]
                 try:
@@ -2290,7 +2329,7 @@ def setup_gallery_routes() -> APIRouter:
         # _join_checked_gallery_endpoint's exact-match whitelist.
         url = f"{base}/images/progress/{request_id}"
         try:
-            async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            async with image_http_client(timeout=10, model_endpoint=True) as client:
                 r = await client.get(url)
             if r.status_code == 200:
                 data = r.json()
@@ -2459,7 +2498,7 @@ def setup_gallery_routes() -> APIRouter:
         # Cold-start image servers can take 90-110s for a full pass (and
         # 60-90s more on first request while weights load to GPU). 300s gives
         # headroom for both on slower setups.
-        async with httpx.AsyncClient(timeout=300) as client:
+        async with image_http_client(timeout=300, model_endpoint=True) as client:
             for path, kind, payload in candidates:
                 _effective_base = base_root if path.startswith("/sdapi") else base
                 target = _join_checked_gallery_endpoint(_effective_base, path)
@@ -2565,25 +2604,38 @@ def setup_gallery_routes() -> APIRouter:
             patch_realesrgan_torchvision_compat()
             from realesrgan import RealESRGANer
         except ImportError:
-            return {"error": "realesrgan not installed. Install it from Cookbook → Dependencies (search 'realesrgan')."}
+            return {"error": "realesrgan not installed. Install it from Cookbook → Dependencies (search 'realesrgan').", "error_code": "dependency_unavailable"}
         try:
             # General-purpose lightweight model with denoise control.
+            from src.model_trust import ModelTrustError, resolve_verified_checkpoint, safe_torch_load_context
             from realesrgan.archs.srvgg_arch import SRVGGNetCompact
+
+            from src.model_trust import load_model_trust_policy
+            policy = load_model_trust_policy()
+            verified_ckpts = [
+                str(resolve_verified_checkpoint(checkpoint_id, policy=policy))
+                for checkpoint_id in ("realesr-general-x4v3", "realesr-general-wdn-x4v3")
+            ]
             model = SRVGGNetCompact(num_in_ch=3, num_out_ch=3, num_feat=64,
                                     num_conv=32, upscale=4, act_type='prelu')
-            upsampler = RealESRGANer(
-                scale=4,
-                model_path='https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth',
-                dni_weight=[strength, 1.0 - strength],
-                model=model,
-                tile=400, tile_pad=10, pre_pad=0, half=False,
-            )
+            with safe_torch_load_context():
+                upsampler = RealESRGANer(
+                    scale=4,
+                    model_path=verified_ckpts,
+                    dni_weight=[strength, 1.0 - strength],
+                    model=model,
+                    tile=400, tile_pad=10, pre_pad=0, half=False,
+                )
             arr = np.array(src)
             output, _ = upsampler.enhance(arr, outscale=1)
             out_img = Image.fromarray(output)
             buf = io.BytesIO()
             out_img.save(buf, format="PNG")
             return {"image": base64.b64encode(buf.getvalue()).decode()}
+        except ModelTrustError as exc:
+            logger.warning("Denoise checkpoint blocked by model trust policy (%s)", type(exc).__name__)
+            return {"error": "No trusted denoise checkpoint available. Check the model trust policy and checkpoint cache.",
+                    "error_code": "checkpoint_unavailable" if isinstance(exc, CheckpointUnavailableError) else "model_trust_rejected"}
         except Exception:
             logger.warning("Denoise failed", exc_info=True)
             return {"error": "Denoise failed"}
@@ -2620,22 +2672,30 @@ def setup_gallery_routes() -> APIRouter:
             from basicsr.archs.rrdbnet_arch import RRDBNet
             from realesrgan import RealESRGANer
         except ImportError:
-            return {"error": "realesrgan not installed. Install it from Cookbook → Dependencies (search 'realesrgan')."}
+            return {"error": "realesrgan not installed. Install it from Cookbook → Dependencies (search 'realesrgan').", "error_code": "dependency_unavailable"}
         try:
+            from src.model_trust import ModelTrustError, resolve_verified_checkpoint, safe_torch_load_context
+
+            verified_ckpt = resolve_verified_checkpoint("realesrgan-x4plus")
             model = RRDBNet(num_in_ch=3, num_out_ch=3, num_feat=64,
                             num_block=23, num_grow_ch=32, scale=4)
-            upsampler = RealESRGANer(
-                scale=4,
-                model_path='https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth',
-                model=model,
-                tile=400, tile_pad=10, pre_pad=0, half=False,
-            )
+            with safe_torch_load_context():
+                upsampler = RealESRGANer(
+                    scale=4,
+                    model_path=str(verified_ckpt),
+                    model=model,
+                    tile=400, tile_pad=10, pre_pad=0, half=False,
+                )
             arr = np.array(src)
             output, _ = upsampler.enhance(arr, outscale=scale)
             out_img = Image.fromarray(output)
             buf = io.BytesIO()
             out_img.save(buf, format="PNG")
             return {"image": base64.b64encode(buf.getvalue()).decode()}
+        except ModelTrustError as exc:
+            logger.warning("AI upscale checkpoint blocked by model trust policy (%s)", type(exc).__name__)
+            return {"error": "No trusted upscale checkpoint available. Check the model trust policy and checkpoint cache.",
+                    "error_code": "checkpoint_unavailable" if isinstance(exc, CheckpointUnavailableError) else "model_trust_rejected"}
         except Exception:
             logger.warning("AI upscale failed", exc_info=True)
             return {"error": "AI upscale failed"}
@@ -2906,20 +2966,21 @@ def setup_gallery_routes() -> APIRouter:
 
         _image_op_log_rss("remove-bg", "start")
         try:
-            from rembg import remove
+            from src.gallery_model_loading import remove_background_verified
             from starlette.concurrency import run_in_threadpool
-            cut = await run_in_threadpool(remove, crop)
+            cut = await run_in_threadpool(remove_background_verified, crop)
+        except CheckpointUnavailableError as exc:
+            logger.warning("Background removal checkpoint unavailable (%s)", type(exc).__name__)
+            return {"error": "No trusted background removal model available. Check the model trust policy and checkpoint cache.",
+                    "error_code": "checkpoint_unavailable"}
+        except ModelTrustError as exc:
+            logger.warning("Background removal checkpoint rejected (%s)", type(exc).__name__)
+            return {"error": "Background removal checkpoint rejected by the model trust policy.",
+                    "error_code": "model_trust_rejected"}
         except ImportError:
-            try:
-                from transformers import pipeline
-                from starlette.concurrency import run_in_threadpool
-                pipe = await run_in_threadpool(pipeline, "image-segmentation", model="briaai/RMBG-1.4", trust_remote_code=True)
-                mask_img = (await run_in_threadpool(pipe, crop, return_mask=True)).convert("L")
-                tmp = crop.copy()
-                tmp.putalpha(mask_img)
-                cut = tmp
-            except Exception:
-                return {"error": "No background removal model available. Install rembg: pip install rembg"}
+            return {"error": "No trusted background removal model available. "
+                    "Install rembg with explicit u2net_custom session support via Cookbook.",
+                    "error_code": "dependency_unavailable"}
         finally:
             _image_op_log_rss("remove-bg", "end")
             _unload_image_models()
@@ -2970,20 +3031,10 @@ def setup_gallery_routes() -> APIRouter:
         try:
             if not _local_image_models_enabled():
                 raise ImportError("local image models disabled")
-            from gfpgan import GFPGANer
+            from src.gallery_model_loading import load_verified_face_restorer
             import cv2
 
-            model_path = os.path.join(tempfile.gettempdir(), "gfpgan_models")
-            os.makedirs(model_path, exist_ok=True)
-
-            restorer = GFPGANer(
-                model_path="https://github.com/TencentARC/GFPGAN/releases/download/v1.3.0/GFPGANv1.4.pth",
-                upscale=1,
-                arch="clean",
-                channel_multiplier=2,
-                bg_upsampler=None,
-                model_rootpath=model_path,
-            )
+            restorer = load_verified_face_restorer()
 
             img_bgr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
             _, _, output = restorer.enhance(
@@ -3001,9 +3052,9 @@ def setup_gallery_routes() -> APIRouter:
             result_img.save(buf, format="PNG")
             return {"image": base64.b64encode(buf.getvalue()).decode()}
 
-        except ImportError:
+        except (CheckpointUnavailableError, ImportError) as exc:
             # GFPGAN not available — use PIL-based enhancement (no AI, but works everywhere)
-            logger.info("GFPGAN not available — using PIL enhancement fallback")
+            logger.info("GFPGAN not available (%s), using PIL enhancement fallback", type(exc).__name__)
             # Multi-step enhancement: denoise → sharpen → contrast → color boost
             enhanced = img.filter(ImageFilter.MedianFilter(size=3))  # light denoise
             enhanced = enhanced.filter(ImageFilter.UnsharpMask(radius=2, percent=150, threshold=3))  # sharpen
@@ -3013,7 +3064,14 @@ def setup_gallery_routes() -> APIRouter:
 
             buf = io.BytesIO()
             enhanced.save(buf, format="PNG")
-            return {"image": base64.b64encode(buf.getvalue()).decode(), "method": "pil"}
+            return {"image": base64.b64encode(buf.getvalue()).decode(), "method": "pil",
+                    "warning": "Non-AI enhancement used: the face enhancement model is unavailable."}
+        except CheckpointIntegrityError as exc:
+            logger.warning("Face enhancement checkpoint failed SHA-256 verification")
+            raise HTTPException(403, "Face enhancement checkpoint failed SHA-256 verification.") from exc
+        except ModelTrustError as exc:
+            logger.warning("Face enhancement checkpoint blocked by model trust policy (%s)", type(exc).__name__)
+            raise HTTPException(403, "Face enhancement checkpoint rejected by the model trust policy.") from exc
         except Exception:
             logger.exception("enhance_face: failed")
             raise HTTPException(500, "Face enhancement failed")
@@ -3218,7 +3276,7 @@ def setup_gallery_routes() -> APIRouter:
             if headers:
                 h.update(headers)
 
-            async with httpx.AsyncClient(timeout=60) as client:
+            async with image_http_client(timeout=60, model_endpoint=True) as client:
                 resp = await client.post(chat_url, json=payload, headers=h)
                 if resp.status_code != 200:
                     logger.error("ai_tag vision model: status %s: %s", resp.status_code, resp.text[:500])

@@ -93,12 +93,12 @@ async def test_serve_registers_endpoint_for_its_model_type(monkeypatch, tmp_path
     from routes import cookbook_routes
     from routes.cookbook_helpers import ServeRequest
 
-    launch =MagicMock(returncode=0, wait=AsyncMock(return_value=0))
     monkeypatch.setattr(cookbook_routes, "TMUX_LOG_DIR", tmp_path)
     monkeypatch.setattr(cookbook_routes, "require_admin", lambda request: None)
     monkeypatch.setattr(cookbook_routes, "_binary_available", AsyncMock(return_value=True))
     monkeypatch.setattr(cookbook_routes, "load_stored_hf_token", lambda **kwargs: "")
-    monkeypatch.setattr(cookbook_routes.asyncio, "create_subprocess_shell", AsyncMock(return_value=launch))
+    monkeypatch.setattr(cookbook_routes, "run_scp_async", AsyncMock(return_value=(0, b"", b"")))
+    monkeypatch.setattr(cookbook_routes, "run_ssh_command_async", AsyncMock(return_value=(0, b"", b"")))
     # Returning no endpoint id keeps the crash watchdog from being scheduled.
     register = MagicMock(return_value=None)
     skip = MagicMock(return_value=None)
