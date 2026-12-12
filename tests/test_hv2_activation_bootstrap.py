@@ -203,8 +203,9 @@ def test_existing_session_and_message_survive_activation_upgrade(tmp_path):
     assert result.returncode == 0, result.stderr
     database = tmp_path / "data" / "app.db"
     with sqlite3.connect(database) as connection:
-        connection.execute("INSERT INTO sessions(id,owner,name,endpoint_url,model) VALUES(?,?,?,?,?)",
-                           ("legacy-session", "alice", "Keep me", "http://inert", "fixture"))
+        connection.execute("INSERT INTO sessions(id,owner,name,endpoint_url,model,is_incognito) "
+                           "VALUES(?,?,?,?,?,?)",
+                           ("legacy-session", "alice", "Keep me", "http://inert", "fixture", False))
         connection.execute("INSERT INTO chat_messages(id,session_id,role,content) VALUES(?,?,?,?)",
                            ("legacy-message", "legacy-session", "user", "Preserved"))
         connection.commit()

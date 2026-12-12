@@ -100,7 +100,9 @@ async def test_selected_incognito_delete_reports_the_committed_row(deletions, mo
     with database.SessionLocal() as db:
         chat = db.get(database.Session, "alice")
         chat.name = "Incognito"
+        chat.is_incognito = True
         chat.created_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1)
+        chat.last_message_at = chat.last_accessed = chat.updated_at = chat.created_at
         db.commit()
 
     if writer == "builtin-sort":
