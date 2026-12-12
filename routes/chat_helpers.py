@@ -80,7 +80,7 @@ def clean_repeated_assistant_content(text: object) -> str:
 
     # Interrupted/rejoined streams can leave a short suffix before a closing
     # think tag at the edge of visible prose, e.g. "ls.\n</think>\n\nHere's...".
-    edge_close_re = re.compile(r"(?is)^\s*(?!<\s*think\b)[^<\n]{0,120}\s*</\s*think\s*>\s*")
+    edge_close_re = re.compile(r"(?is)^(?!<\s*think\b)[^<\r\n]{0,120}(?:\r?\n[ \t]*)*</\s*think\s*>")
     while True:
         cleaned = edge_close_re.sub("", value, count=1).strip()
         if cleaned == value:
@@ -448,16 +448,13 @@ class ChatContext:
 # ── Helpers ────────────────────────────────────────────────────────────── #
 
 def _allowed_models_from_privileges(privs: dict) -> Optional[frozenset[str]]:
-    if privs.get("block_all_models"):
-        return frozenset()
-    allowed_raw = privs.get("allowed_models")
-    allowed = allowed_raw if isinstance(allowed_raw, list) else []
-    restricted = bool(privs.get("allowed_models_restricted")) or bool(allowed)
-    return frozenset(model for model in allowed if isinstance(model, str)) if restricted else None
+    from src.model_policy import allowed_models_from_privileges
+    return allowed_models_from_privileges(privs)
 
 
 def _allowed_models_for_request(request) -> Optional[frozenset[str]]:
     """Return the caller's model allowlist, or ``None`` when unrestricted."""
+    from src.model_policy import allowed_models_for_owner
 
     try:
         user = effective_user(request)
@@ -468,8 +465,7 @@ def _allowed_models_for_request(request) -> Optional[frozenset[str]]:
     auth_manager = getattr(getattr(request.app, "state", None), "auth_manager", None)
     if not auth_manager:
         return None
-    privs = auth_manager.get_privileges(user) or {}
-    return _allowed_models_from_privileges(privs)
+    return allowed_models_for_owner(user, auth_manager=auth_manager)
 
 def _enforce_chat_privileges(request, sess) -> None:
     """Apply the per-user privilege gates (allowed_models + max_messages_per_day)
@@ -481,6 +477,8 @@ def _enforce_chat_privileges(request, sess) -> None:
     (single-user mode). Admins receive ADMIN_PRIVILEGES from get_privileges,
     which means unrestricted allowed_models / zero cap -> no-op for them.
     """
+    from src.model_policy import is_model_allowed
+
     try:
         user = effective_user(request)
     except Exception:
@@ -493,15 +491,11 @@ def _enforce_chat_privileges(request, sess) -> None:
 
     privs = auth_manager.get_privileges(user) or {}
 
-    # Explicit "block everything" sentinel takes precedence over the
-    # allowlist — it's the only way to distinguish "user clicked [None]"
-    # (block all) from "user clicked [All]" (no restriction), since both
-    # otherwise produce an empty `allowed_models` list.
     if privs.get("block_all_models"):
         raise HTTPException(403, f"Your account is not allowed to use model '{sess.model}'.")
 
     allowed_models = _allowed_models_from_privileges(privs)
-    if allowed_models is not None and sess.model and sess.model not in allowed_models:
+    if allowed_models is not None and not is_model_allowed(sess.model, allowed_models):
         raise HTTPException(403, f"Your account is not allowed to use model '{sess.model}'.")
 
     cap = int(privs.get("max_messages_per_day") or 0)
@@ -1032,6 +1026,13 @@ def resolve_session_auth(sess, session_id: str, owner: Optional[str] = None):
         finally:
             db.close()
     except Exception as e:
+        from src.secret_storage import SecretStorageError
+        if isinstance(e, SecretStorageError):
+            logger.error(
+                "Cannot decrypt persisted headers for session %s; refusing silent overwrite",
+                session_id,
+            )
+            raise
         logger.warning("Failed to resolve session headers: %s", type(e).__name__)
 
 
@@ -1475,17 +1476,12 @@ def _normalize_thinking(text: str) -> str:
 
     # Handle garbled <think> tags: reasoning text followed by <think> as separator
     # e.g. "The user said...I should respond.\n<think>Hey! What's up?"
-    # Linear form of `^([\s\S]+?)\n*<think>\s*([\s\S]*?)(?:</think>)?\s*$`:
-    # the lookbehind stops the lazy prefix re-scanning a newline run from every
-    # offset, and the optional trailing closer is dropped after the match
-    # instead of being retried at every body offset (both were quadratic).
-    garbled = re.match(
-        r'^([\s\S]+?)(?<![\s\S]\n)\n*<think(?:ing)?>\s*([\s\S]*)$',
-        text, re.IGNORECASE
-    )
-    if garbled:
-        before = garbled.group(1).strip()
-        after = re.sub(r'</think(?:ing)?>$', '', garbled.group(2).rstrip(), flags=re.IGNORECASE).strip()
+    # Search for the first <think>/<thinking> delimiter linearly without regex
+    # backtracking across preceding newlines.
+    garbled = re.search(r'<think(?:ing)?>', text, re.IGNORECASE)
+    if garbled and garbled.start() > 0:
+        before = text[:garbled.start()].strip()
+        after = re.sub(r'</think(?:ing)?>$', '', text[garbled.end():].rstrip(), flags=re.IGNORECASE).strip()
         # Only treat as garbled if the part before <think> looks like reasoning
         reasoning_starts = (
             'The user ', 'I need ', 'I should ', 'I will ',

@@ -220,21 +220,20 @@ def test_get_settings_scrubbed_for_unauthenticated_and_non_admin_when_auth_enabl
     c, stored = client
     stored["brave_api_key"] = "sk-secret-brave"
     stored["default_model"] = "gpt-4o"
+    stored["tts_enabled"] = True
 
-    # Unauthenticated caller gets scrubbed settings
+    # Unauthenticated caller is rejected with 401
     r = c.get("/api/auth/settings")
-    assert r.status_code == 200
-    data = r.json()
-    assert data["brave_api_key"] == ""
-    assert data["default_model"] == "gpt-4o"
+    assert r.status_code == 401
 
-    # Non-admin authenticated user gets scrubbed settings
+    # Non-admin authenticated user gets only the explicit client-safe allowlist
     c.cookies.set("odysseus_session", "user-token")
     r = c.get("/api/auth/settings")
     assert r.status_code == 200
     data = r.json()
-    assert data["brave_api_key"] == ""
-    assert data["default_model"] == "gpt-4o"
+    assert "brave_api_key" not in data
+    assert "default_model" not in data
+    assert data["tts_enabled"] is True
 
     # Admin caller gets full unscrubbed settings
     c.cookies.set("odysseus_session", "session-token")

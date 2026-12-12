@@ -38,6 +38,7 @@
  *   minimiseAdjPopup,
  * }}
  */
+
 import { state } from '../state.js';
 import modalManager from '../../modalManager.js';
 import {
@@ -672,7 +673,8 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
         if (e.target.open) renderHistogram();
       });
       body.querySelector('.ge-adj-channel-select')?.addEventListener('change', event => {
-        p.channel = event.target.value;
+        const allowedChannels = ['rgb', 'red', 'green', 'blue'];
+        p.channel = allowedChannels.find(c => c === event.target.value) || 'rgb';
         buildAdjBody(layer, type, body, popEl);
       });
     } else if (type === 'curves') {
@@ -695,7 +697,8 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
       const canvas = body.querySelector('.ge-curves-canvas');
       wireCurveEditor(canvas, layer);
       body.querySelector('.ge-adj-channel-select')?.addEventListener('change', event => {
-        p.channel = event.target.value;
+        const allowedChannels = ['rgb', 'red', 'green', 'blue'];
+        p.channel = allowedChannels.find(c => c === event.target.value) || 'rgb';
         buildAdjBody(layer, type, body, popEl);
       });
     } else if (type === 'color-balance') {
@@ -712,7 +715,8 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
       // Tone picker: one tone group visible at a time. Remember the
       // last picked tone on the popup so re-renders (revert button
       // etc.) keep it.
-      const tone = popEl._cbTone || 'shadows';
+      const allowedTones = ['shadows', 'midtones', 'highlights'];
+      const tone = allowedTones.find(t => t === popEl._cbTone) || 'shadows';
       popEl._cbTone = tone;
       const toneSliders = (t) => `
       ${cbRow(`${t}-r`, '#00d2d2', '#ff5555', 'Cyan ↔ Red',      p[t].r)}
@@ -732,7 +736,7 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
       </div>
     `;
       body.querySelector('.ge-adj-cb-tone-select')?.addEventListener('change', (e) => {
-        popEl._cbTone = e.target.value;
+        popEl._cbTone = allowedTones.find(t => t === e.target.value) || 'shadows';
         body.innerHTML = '';
         buildAdjBody(layer, type, body, popEl);
       });
@@ -753,7 +757,7 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
         ${sliderRow('black', 'Black', -100, 100, values.black, '')}
       `;
       body.querySelector('.ge-adj-selective-range')?.addEventListener('change', event => {
-        p.range = event.target.value;
+        p.range = ranges.find(r => r === event.target.value) || 'reds';
         buildAdjBody(layer, type, body, popEl);
       });
     } else if (type === 'gradient-map') {

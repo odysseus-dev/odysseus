@@ -136,12 +136,45 @@ def normalize_known_username(users: Dict[str, Any], username: str | None) -> Opt
     return key
 
 
+_BCRYPT_PASSWORD_POLICY = "bcrypt-72-v1"
+
+
 def _hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    raw = password.encode("utf-8")
+    if len(raw) > 72:
+        raise ValueError("Password must be at most 72 UTF-8 bytes")
+    return bcrypt.hashpw(raw, bcrypt.gensalt()).decode("utf-8")
+
+
+# Constant dummy bcrypt hash evaluated when a login names a nonexistent user,
+# preventing fast-path timing differentials for username enumeration.
+_DUMMY_BCRYPT_HASH = _hash_password("odysseus-constant-time-dummy-password")
 
 
 def _verify_password(password: str, hashed: str) -> bool:
-    return bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
+    """Verify bcrypt with its historical byte semantics.
+
+    The record policy, not the bcrypt prefix, distinguishes credentials
+    established under the new 72-byte limit from unmarked historical ones.
+    """
+    raw = password.encode("utf-8")
+    try:
+        if not hashed.startswith(("$2a$", "$2b$", "$2y$")):
+            raise ValueError("Unsupported password hash")
+        return bcrypt.checkpw(raw[:72], hashed.encode("ascii"))
+    except (ValueError, UnicodeError):
+        bcrypt.checkpw(raw[:72], _DUMMY_BCRYPT_HASH.encode("ascii"))
+        return False
+
+
+def _verify_user_password(password: str, user: dict) -> bool:
+    # Always do the bcrypt work before applying the length/policy decision,
+    # including for invalid long passwords and nonexistent-account dummies.
+    matched = _verify_password(password, user["password_hash"])
+    policy = user.get("password_policy")
+    if "password_policy" not in user:
+        return matched
+    return bool(matched and policy == _BCRYPT_PASSWORD_POLICY and len(password.encode("utf-8")) <= 72)
 
 
 class SetAdminResult(enum.Enum):
@@ -266,6 +299,7 @@ class AuthManager:
             self._migrate_single_user()
             self._drop_reserved_loaded_users()
             self._migrate_legacy_admin_role()
+            self._ensure_account_generations()
         except Exception as e:
             logger.error("Initial auth load failed: %s", e)
             if not os.path.exists(self.auth_path):
@@ -413,7 +447,7 @@ class AuthManager:
                     norm_u = (u or "").strip().lower()
                     if norm_u and expected_stamp is not None:
                         actual_stamp = self.get_user_created_stamp(norm_u)
-                        if actual_stamp is None or abs(actual_stamp - expected_stamp) > 1e-4:
+                        if actual_stamp != expected_stamp:
                             if db:
                                 try:
                                     db.rollback()
@@ -443,9 +477,8 @@ class AuthManager:
                     self._load_error = True
                     raise RuntimeError("Auth store file disappeared")
                 return
-            mtime = stat.st_mtime
-            size = stat.st_size
-            if getattr(self, "_last_loaded_mtime", 0.0) != mtime or getattr(self, "_last_loaded_size", 0) != size or getattr(self, "_load_error", False):
+            identity = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            if getattr(self, "_last_loaded_identity", None) != identity or getattr(self, "_load_error", False):
                 self._load()
         except Exception as e:
             self._load_error = True
@@ -524,37 +557,39 @@ class AuthManager:
     def _load(self):
         try:
             if os.path.exists(self.auth_path):
-                try:
-                    stat = os.stat(self.auth_path)
-                    cur_mtime = stat.st_mtime
-                    cur_size = stat.st_size
-                except Exception as e:
-                    self._load_error = True
-                    raise RuntimeError(f"Failed to inspect auth file status: {e}") from e
-
                 with open(self.auth_path, "r", encoding="utf-8") as f:
                     raw = json.load(f)
+                    stat = os.fstat(f.fileno())
 
                 validated = self._validate_auth_config(raw)
-                # Normalize all stored usernames to lowercase so they match
-                # the .strip().lower() applied at login/verify time. Fixes
-                # "Invalid credentials" when auth.json was written with
-                # mixed-case keys (e.g. via manual edit or a future migration).
+                # Normalize all stored usernames to lowercase and reject
+                # ambiguous mixed-case collisions instead of silently overwriting.
                 if "users" in validated:
-                    validated["users"] = {
-                        k.strip().lower(): v
-                        for k, v in validated["users"].items()
-                    }
+                    norm_users = {}
+                    for k, v in validated["users"].items():
+                        nk = k.strip().lower()
+                        if nk in norm_users:
+                            raise ValueError(f"Ambiguous duplicate username in auth config: '{nk}'")
+                        norm_users[nk] = v
+                    validated["users"] = norm_users
                 if "deleting" in validated:
-                    validated["deleting"] = {
-                        k.strip().lower(): v
-                        for k, v in validated["deleting"].items()
-                    }
+                    norm_deleting = {}
+                    for k, v in validated["deleting"].items():
+                        nk = k.strip().lower()
+                        if nk in norm_deleting:
+                            raise ValueError(f"Ambiguous duplicate deleting username in auth config: '{nk}'")
+                        norm_deleting[nk] = v
+                    validated["deleting"] = norm_deleting
                 self._config = validated
-                self._last_loaded_mtime = cur_mtime
-                self._last_loaded_size = cur_size
+                self._last_loaded_mtime = stat.st_mtime
+                self._last_loaded_size = stat.st_size
+                self._last_loaded_identity = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
                 self._load_error = False
-                if len(self._config.get("users", {})) > 0 or len(self._config.get("deleting", {})) > 0:
+                if (
+                    len(self._config.get("users", {})) > 0
+                    or len(self._config.get("deleting", {})) > 0
+                    or bool(self._config.get("store_established"))
+                ):
                     self._store_established = True
                 logger.info("Auth config loaded")
             else:
@@ -564,6 +599,7 @@ class AuthManager:
                 self._config = {}
                 self._last_loaded_mtime = 0.0
                 self._last_loaded_size = 0
+                self._last_loaded_identity = None
                 self._load_error = False
                 logger.info("No auth config found — first-run setup required")
         except Exception as e:
@@ -575,6 +611,9 @@ class AuthManager:
         """Load persisted session tokens from disk, pruning expired ones."""
         try:
             if os.path.exists(self._sessions_path):
+                if not os.path.islink(self._sessions_path):
+                    from core.platform_compat import safe_chmod
+                    safe_chmod(self._sessions_path, 0o600)
                 with open(self._sessions_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 now = time.time()
@@ -588,11 +627,11 @@ class AuthManager:
             self._sessions = {}
 
     def _save_sessions(self):
-        """Persist session tokens to disk (atomic, lock-guarded)."""
+        """Persist session tokens to disk (atomic 0o600, symlink-safe, lock-guarded)."""
         try:
             with self._sessions_lock:
                 snapshot = dict(self._sessions)
-            _atomic_write_json(self._sessions_path, snapshot)
+            _atomic_write_json(self._sessions_path, snapshot, mode=0o600, reject_symlink=True)
         except Exception as e:
             logger.error(f"Failed to save sessions: {e}")
 
@@ -625,21 +664,31 @@ class AuthManager:
         users = self._config.get("users")
         if not isinstance(users, dict):
             return
-        normalized = {}
         removed = []
-        for username, data in users.items():
-            key = str(username or "").strip().lower()
-            if not key:
-                continue
-            if key in RESERVED_USERNAMES:
-                removed.append(key)
-                continue
-            normalized[key] = data
-        if removed or normalized != users:
-            with self._config_lock:
+        with self._cross_process_lock():
+            users = self._config.get("users")
+            if not isinstance(users, dict):
+                return
+            normalized = {}
+            for username, data in users.items():
+                key = str(username or "").strip().lower()
+                if not key:
+                    continue
+                if key in RESERVED_USERNAMES:
+                    removed.append(key)
+                    continue
+                normalized[key] = data
+            if removed or normalized != users:
                 self._config["users"] = normalized
+                if removed and not normalized:
+                    # Dropping a reserved-only auth store must never reopen
+                    # unauthenticated first-run setup on the next restart.
+                    self._config["store_established"] = True
+                    self._store_established = True
                 self._save()
         if removed:
+            for reserved_name in sorted(set(removed)):
+                self.revoke_user_sessions(reserved_name)
             logger.warning(
                 "Removed reserved username(s) from auth config: %s",
                 ", ".join(sorted(set(removed))),
@@ -656,8 +705,51 @@ class AuthManager:
         if changed:
             self._save()
 
+    @staticmethod
+    def _has_generation(record: Any) -> bool:
+        stamp = record.get("created") if isinstance(record, dict) else None
+        return isinstance(stamp, (int, float)) and not isinstance(stamp, bool)
+
+    def _ensure_account_generations(self) -> bool:
+        """Give every active account an immutable generation stamp.
+
+        ``created`` is the account generation used by every stale-work fence
+        (notes, uploads, agent authority and email calendar settlement). Rename
+        moves the record and keeps it; deleting and recreating a username
+        produces a new one. Records written without it (setup.py bootstrap,
+        hand-edited stores) would otherwise make those fences a no-op, so a
+        missing stamp is assigned once, durably, under the auth file lock.
+        Returns True when the store was changed.
+        """
+        users = self._config.get("users")
+        if not isinstance(users, dict) or all(self._has_generation(u) for u in users.values()):
+            return False
+        with self._cross_process_lock():
+            users = self._config.get("users")
+            if not isinstance(users, dict):
+                return False
+            missing = [name for name, record in users.items()
+                       if isinstance(record, dict) and not self._has_generation(record)]
+            if not missing:
+                return False
+            now = time.time()
+            for name in missing:
+                users[name]["created"] = now
+            self._save()
+        logger.info("Assigned account generation to %d account(s) without one", len(missing))
+        return True
+
+    def _clear_initial_admin_password_file(self) -> None:
+        """Remove the bootstrap temporary password file once consumed or rotated."""
+        pw_path = os.path.join(os.path.dirname(self.auth_path) or ".", ".initial_admin_password")
+        try:
+            if not os.path.islink(pw_path) and os.path.isfile(pw_path):
+                os.unlink(pw_path)
+        except OSError:
+            pass
+
     def _save(self):
-        _atomic_write_json(self.auth_path, self._config, indent=2)
+        _atomic_write_json(self.auth_path, self._config, indent=2, mode=0o600, reject_symlink=True)
         if self._config.get("users") or self._config.get("deleting"):
             # As _load does: once accounts are on disk, a store that later
             # disappears is a failure, not a first run.
@@ -667,6 +759,7 @@ class AuthManager:
                 stat = os.stat(self.auth_path)
                 self._last_loaded_mtime = stat.st_mtime
                 self._last_loaded_size = stat.st_size
+                self._last_loaded_identity = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
         except Exception:
             pass
 
@@ -708,9 +801,15 @@ class AuthManager:
         with self._config_lock:
             self._ensure_fresh_config()
             user = self.users.get(norm)
-            if user and isinstance(user, dict):
-                return user.get("created")
-            return None
+            if not user or not isinstance(user, dict) or norm in self._config.get("deleting", {}):
+                return None
+            if not self._has_generation(user):
+                # Another process wrote the record without a generation.
+                self._ensure_account_generations()
+                user = self.users.get(norm)
+                if not isinstance(user, dict) or not self._has_generation(user):
+                    return None
+            return float(user["created"])
 
     def policy(self) -> dict:
         """Return public auth policy constants for the frontend."""
@@ -766,7 +865,7 @@ class AuthManager:
     ) -> bool:
         """Create a new user account."""
         username = username.strip().lower()
-        if not username:
+        if not username or len(password.encode("utf-8")) > 72:
             return False
         if username in RESERVED_USERNAMES:
             logger.warning("Refused to create reserved username '%s'", username)
@@ -801,6 +900,7 @@ class AuthManager:
                     self._config["users"] = {}
                 self._config["users"][username] = {
                     "password_hash": _hash_password(password),
+                    "password_policy": _BCRYPT_PASSWORD_POLICY,
                     "created": time.time(),
                     "is_admin": is_admin,
                     "privileges": dict(ADMIN_PRIVILEGES if is_admin else DEFAULT_PRIVILEGES),
@@ -821,6 +921,9 @@ class AuthManager:
         notes) only for a deletion that is going ahead.
         """
         username = (username or "").strip().lower()
+        requesting_user = (requesting_user or "").strip().lower()
+        if not username or username in RESERVED_USERNAMES:
+            return False
         with self._config_lock:
             return (
                 username in self.users
@@ -836,7 +939,10 @@ class AuthManager:
         on the next request. Without this the user kept full access until
         their cookie expired naturally (default ~30 days).
         """
-        username = username.strip().lower()
+        username = (username or "").strip().lower()
+        requesting_user = (requesting_user or "").strip().lower()
+        if not username or username in RESERVED_USERNAMES:
+            return False
         with self._cross_process_lock():
             if username not in self.users:
                 return False
@@ -982,7 +1088,10 @@ class AuthManager:
         return True
 
     def is_admin(self, username: str) -> bool:
-        return self.users.get(username, {}).get("is_admin", False)
+        norm = (username or "").strip().lower()
+        if not norm:
+            return False
+        return bool(self.users.get(norm, {}).get("is_admin", False))
 
     def list_users(self) -> List[Dict[str, Any]]:
         return [
@@ -992,7 +1101,8 @@ class AuthManager:
 
     def get_privileges(self, username: str) -> Dict[str, Any]:
         """Get privileges for a user. Admins get all privileges."""
-        user = self.users.get(username, {})
+        norm = (username or "").strip().lower()
+        user = self.users.get(norm, {}) if norm else {}
         if user.get("is_admin"):
             return dict(ADMIN_PRIVILEGES)
         # Merge stored privileges with defaults (in case new privileges were added)
@@ -1100,12 +1210,15 @@ class AuthManager:
 
     def reset_user_password(self, username: str, new_password: str, requesting_user: str) -> bool:
         """Allow an admin to reset a non-admin account and revoke its sessions."""
+        if len(new_password.encode("utf-8")) > 72:
+            return False
         username = username.strip().lower()
         with self._config_lock:
             target = self.users.get(username)
             if not self.is_admin(requesting_user) or not target or target.get("is_admin"):
                 return False
             self._config["users"][username]["password_hash"] = _hash_password(new_password)
+            self._config["users"][username]["password_policy"] = _BCRYPT_PASSWORD_POLICY
             self._save()
             self.revoke_user_sessions(username)
         logger.info("Password reset for '%s' by '%s'", username, requesting_user)
@@ -1113,13 +1226,16 @@ class AuthManager:
 
     def change_password(self, username: str, current_password: str, new_password: str) -> bool:
         username = username.strip().lower()
-        if username not in self.users:
+        if username not in self.users or len(new_password.encode("utf-8")) > 72:
             return False
-        if not _verify_password(current_password, self.users[username]["password_hash"]):
+        if not _verify_user_password(current_password, self.users[username]):
             return False
         with self._config_lock:
             self._config["users"][username]["password_hash"] = _hash_password(new_password)
+            self._config["users"][username]["password_policy"] = _BCRYPT_PASSWORD_POLICY
             self._save()
+        if self.is_admin(username):
+            self._clear_initial_admin_password_file()
         return True
 
     # ------------------------------------------------------------------
@@ -1212,83 +1328,68 @@ class AuthManager:
     # ------------------------------------------------------------------
 
     def verify_password(self, username: str, password: str) -> bool:
-        username = username.strip().lower()
-        if username not in self.users:
+        username = (username or "").strip().lower()
+        user = self.users.get(username) if username else None
+        if not user or not isinstance(user, dict) or not user.get("password_hash"):
+            # Perform constant-time dummy bcrypt check so missing accounts do
+            # not short-circuit ~100x faster than existing accounts.
+            _verify_password(password, _DUMMY_BCRYPT_HASH)
             return False
-        return _verify_password(password, self.users[username]["password_hash"])
+        return _verify_user_password(password, user)
 
     def create_session(self, username: str, password: str) -> Optional[str]:
         """Verify credentials and return a session token, or None."""
         username = username.strip().lower()
-        if not self.verify_password(username, password):
+        generation = self.get_user_created_stamp(username)
+        if not self.verify_password(username, password) or generation is None:
             return None
-        return self.create_session_trusted(username)
+        return self.create_session_trusted(username, expected_generation=generation)
 
-    def create_session_trusted(self, username: str) -> Optional[str]:
+    def create_session_trusted(self, username: str, *, expected_generation: float | None = None) -> Optional[str]:
         """Issue a session token for an already-verified user.
         Call only after verify_password (and TOTP if enabled) have passed."""
         username = username.strip().lower()
         token = secrets.token_hex(32)
         with self._config_lock:
-            if username not in self.users:
-                logger.warning("Refused to issue session for missing user '%s'", username)
+            generation = self.get_user_created_stamp(username)
+            if generation is None or (expected_generation is not None and generation != expected_generation):
+                logger.warning("Refused to issue session for inactive or changed account '%s'", username)
                 return None
             with self._sessions_lock:
                 self._sessions[token] = {
                     "username": username,
                     "expiry": time.time() + TOKEN_TTL,
+                    "owner_created": generation,
                 }
         self._save_sessions()
+        if self.is_admin(username):
+            self._clear_initial_admin_password_file()
         return token
 
     def validate_token(self, token: Optional[str]) -> bool:
-        if not token:
-            return False
-        expired = False
-        deleted_user = False
-        with self._sessions_lock:
-            session = self._sessions.get(token)
-            if session is None:
-                return False
-            if time.time() > session["expiry"]:
-                self._sessions.pop(token, None)
-                expired = True
-            else:
-                # SECURITY: if the user record has since been removed (admin
-                # deleted them while their cookie was still valid), drop the
-                # session so the next request kicks them out instead of
-                # silently authenticating against a non-existent account.
-                if session.get("username") not in self.users:
-                    self._sessions.pop(token, None)
-                    deleted_user = True
-        if expired or deleted_user:
-            self._save_sessions()
-            return False
-        return True
+        return self.get_session_identity(token) is not None
 
     def get_username_for_token(self, token: Optional[str]) -> Optional[str]:
-        """Return the username associated with a valid token."""
+        identity = self.get_session_identity(token)
+        return identity[0] if identity else None
+
+    def get_session_identity(self, token: Optional[str]) -> Optional[tuple[str, float]]:
+        """Return the username and generation authenticated by this cookie."""
         if not token:
             return None
-        expired = False
-        deleted_user = False
         with self._sessions_lock:
             session = self._sessions.get(token)
             if session is None:
                 return None
             if time.time() > session["expiry"]:
                 self._sessions.pop(token, None)
-                expired = True
-            else:
-                _u = session["username"]
-                # SECURITY: orphan check — same rationale as validate_token.
-                if _u not in self.users:
-                    self._sessions.pop(token, None)
-                    deleted_user = True
-                else:
-                    return _u
-        if expired or deleted_user:
-            self._save_sessions()
+                return None
+            username = (session.get("username") or "").strip().lower()
+            generation = session.get("owner_created")
+        # Older cookies have no evidence of which incarnation issued them.
+        # Reading a stale in-memory session must never rewrite the shared file.
+        if type(generation) in (float, int) and self.get_user_created_stamp(username) == generation:
+            return username, float(generation)
         return None
 
     def revoke_token(self, token: str):

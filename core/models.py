@@ -117,6 +117,7 @@ class Session:
     history: List[ChatMessage] = None
     owner: Optional[str] = None
     is_important: bool = False
+    is_incognito: bool = False
     message_count: int = 0
     memory_extraction_enabled: bool = True
     memory_injection_enabled: bool = True

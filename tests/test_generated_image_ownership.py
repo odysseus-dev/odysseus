@@ -12,15 +12,16 @@ from src.generated_images import (
 
 
 class DummyState:
-    def __init__(self, current_user=None, api_token=False, api_token_owner=None):
+    def __init__(self, current_user=None, api_token=False, api_token_owner=None, api_token_scopes=None):
         self.current_user = current_user
         self.api_token = api_token
         self.api_token_owner = api_token_owner
+        self.api_token_scopes = api_token_scopes
 
 
-def _make_request(current_user=None, api_token=False, api_token_owner=None):
+def _make_request(current_user=None, api_token=False, api_token_owner=None, api_token_scopes=None):
     req = MagicMock(spec=Request)
-    req.state = DummyState(current_user, api_token, api_token_owner)
+    req.state = DummyState(current_user, api_token, api_token_owner, api_token_scopes)
     return req
 
 
@@ -59,7 +60,12 @@ async def test_authorized_cookie_session_owner(sample_image):
 @pytest.mark.asyncio
 async def test_authorized_api_token_owner(sample_image):
     """API token request matching image owner receives 200."""
-    req = _make_request(current_user="api", api_token=True, api_token_owner="alice")
+    req = _make_request(
+        current_user="api",
+        api_token=True,
+        api_token_owner="alice",
+        api_token_scopes=frozenset({"chat"}),
+    )
     mock_row = MagicMock()
     mock_row.owner = "alice"
     mock_row.filename = sample_image
@@ -97,7 +103,12 @@ async def test_cross_user_denial_returns_404(sample_image):
 @pytest.mark.asyncio
 async def test_cross_user_api_token_denial_returns_404(sample_image):
     """Bob's API token attempting to access Alice's image receives 404."""
-    req = _make_request(current_user="api", api_token=True, api_token_owner="bob")
+    req = _make_request(
+        current_user="api",
+        api_token=True,
+        api_token_owner="bob",
+        api_token_scopes=frozenset({"chat"}),
+    )
     mock_row = MagicMock()
     mock_row.owner = "alice"
     mock_row.filename = sample_image
@@ -453,8 +464,8 @@ async def test_mcp_disconnected_fallback_does_not_resurrect_forged_owner():
 
 
 @pytest.mark.asyncio
-async def test_image_gen_server_owner_sanitization():
-    """mcp_servers.image_gen_server sanitizes whitespace, empty, and None owner claims."""
+async def test_image_gen_server_owner_sanitization(monkeypatch):
+    """Whitespace owners are rejected with auth enabled and normalized in local mode."""
     from unittest.mock import AsyncMock
     from mcp_servers import image_gen_server
 
@@ -476,7 +487,13 @@ async def test_image_gen_server_owner_sanitization():
         mock_client.post = AsyncMock(return_value=mock_resp)
         mock_http.return_value.__aenter__.return_value = mock_client
 
-        # Call with whitespace owner: "   " -> owner becomes None
+        monkeypatch.setenv("AUTH_ENABLED", "true")
+        result = await image_gen_server.call_tool("generate_image", {"prompt": "cat", "_odysseus_owner": "   "})
+        assert "needs an authenticated owner" in result[0].text
+        mock_client.post.assert_not_awaited()
+        mock_db.add.assert_not_called()
+
+        monkeypatch.setenv("AUTH_ENABLED", "false")
         await image_gen_server.call_tool(
             "generate_image",
             {"prompt": "cat", "_odysseus_owner": "   "},
@@ -484,10 +501,10 @@ async def test_image_gen_server_owner_sanitization():
         added = mock_db.add.call_args[0][0]
         assert added.owner is None
 
-        # Call with valid owner: "alice" -> owner becomes "alice"
+        monkeypatch.setenv("AUTH_ENABLED", "true")
         await image_gen_server.call_tool(
             "generate_image",
-            {"prompt": "cat", "_odysseus_owner": "alice"},
+            {"prompt": "cat", "_odysseus_owner": " alice "},
         )
         added = mock_db.add.call_args[0][0]
         assert added.owner == "alice"

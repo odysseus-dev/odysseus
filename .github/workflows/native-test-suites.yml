@@ -129,12 +129,12 @@ jobs:
         with:
           version: '0.13.5'
           enable-cache: true
-          cache-dependency-glob: requirements.txt
+          cache-dependency-glob: "requirements*.txt"
           prune-cache: false
       - run: |
           uv pip install --system --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
           python scripts/check_ca_trust.py --python
-          uv pip install --system -r requirements.txt
+          uv pip install --system -r requirements-dev.txt
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '22.23.4'
