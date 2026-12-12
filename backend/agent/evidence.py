@@ -1083,7 +1083,9 @@ class EvidenceLedger:
                    and event.get('operation_success') is True
                    and event.get('execution_attempted') is True
                    and isinstance((commit := event.get('resource_commit')), ResourceCommit)
-                   and commit.owner == owner
+                   # A collaborator's commit to a shared resource keeps its
+                   # owner; the request that made it is the actor.
+                   and (commit.actor or commit.owner) == owner
                    and (not check_scope or (commit.session_id == session_id
                                             and commit.project_id == project_id))]
         attempted_effects = [event for event in events if event.get('execution_attempted') is True
@@ -1097,6 +1099,7 @@ class EvidenceLedger:
         from src.database import Document, DocumentVersion, Note, SessionLocal
 
         documents = [commit.record_id for _, commit in commits if commit.resource == 'document']
+        note_owners = {}
         notes = [commit.record_id for _, commit in commits if commit.resource == 'note']
         current = set()
         if documents or notes:
@@ -1111,10 +1114,15 @@ class EvidenceLedger:
                         )
                         current.update(('document', identifier, revision, title) for identifier, revision, title in rows)
                     if notes:
+                        from core.notes_sharing import normalize_user, readable_notes_query
                         from src.tools.notes import note_revision
 
-                        rows = db.query(Note).filter(Note.owner == owner, Note.id.in_(notes))
+                        # The requester's own notes, plus those shared with them now.
+                        readable = (readable_notes_query(db, owner) if normalize_user(owner)
+                                    else db.query(Note).filter(Note.owner == owner))
+                        rows = readable.filter(Note.id.in_(notes)).all()
                         current.update(('note', row.id, note_revision(row), row.title) for row in rows)
+                        note_owners.update((row.id, row.owner) for row in rows)
             except SQLAlchemyError:
                 logger.warning("Could not verify committed document or note revisions", exc_info=True)
                 current.clear()
@@ -1128,7 +1136,8 @@ class EvidenceLedger:
 
         confirmed, confirmed_events = [], []
         for event, commit in commits:
-            if (commit.resource, commit.record_id, commit.revision, commit.label) in current:
+            if ((commit.resource, commit.record_id, commit.revision, commit.label) in current
+                    and (note_owners.get(commit.record_id) if commit.resource == 'note' else owner) == commit.owner):
                 confirmed.append(commit)
                 confirmed_events.append(event)
                 self._append(

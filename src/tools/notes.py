@@ -115,15 +115,20 @@ def _note_has_pending_write(db, note) -> bool:
     return note in db.new or db.is_modified(note, include_collections=False)
 
 
-def _record_note_commit(note, action):
+def _record_note_commit(note, action, written_at=None, *, guarded=False):
     """Attach a committed manage_notes write to its journaled dispatch.
 
     Called after the commit, on the refreshed row: the guarded compare-and-swap
     writes the row itself, so the receipt names the committed state that the
-    completion evidence later compares with the live note.
+    completion evidence later compares with the live note. For a guarded write
+    the refreshed row is this dispatch's own revision only while it still
+    carries the `updated_at` the write committed; once another writer has
+    moved it on, no receipt is attached rather than one naming their change.
     """
     from src.agent_runtime.journal import ResourceCommit, current_action_receipt, record_resource_commit
 
+    if guarded and (written_at is None or note.updated_at != written_at):
+        return
     dispatch = current_action_receipt()
     if dispatch is not None and dispatch.tool == "manage_notes" and dispatch.execution_attempted:
         record_resource_commit(ResourceCommit("note", note.owner, note.id, note_revision(note), note.title, action))
@@ -783,9 +788,9 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     db.rollback()
                     raise NoteChanged(note.id)
                 if _callable_accepts_user(commit_if_unchanged):
-                    commit_if_unchanged(db, note, stamp, user=owner)
+                    written_at = commit_if_unchanged(db, note, stamp, user=owner)
                 else:
-                    commit_if_unchanged(db, note, stamp)
+                    written_at = commit_if_unchanged(db, note, stamp)
             except NotePermissionRevoked as exc:
                 db.rollback()
                 if "inactive or pending deletion" in exc.message.lower() or "authentication service unavailable" in exc.message.lower():
@@ -800,7 +805,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             db.refresh(note)
             _remember_version(owner, note)
             if changed:
-                _record_note_commit(note, "update")
+                _record_note_commit(note, "update", written_at, guarded=True)
             result = {"response": f"Note updated: \"{note.title or '(untitled)'}\"",
                       "note_id": note.id, "note_title": note.title or "",
                       "open_url": f"/#open=notes&note={note.id}", "exit_code": 0}
@@ -912,7 +917,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     if not guard_note_body(db, note, expected_body, user=owner):
                         db.rollback()
                         raise NoteChanged(note.id)
-                    commit_if_unchanged(db, note, stamp, user=owner)
+                    written_at = commit_if_unchanged(db, note, stamp, user=owner)
                 except NoteChanged:
                     return _own({"error": "The note changed while this item was being saved. Nothing was saved; "
                                           "view it again and retry.", "conflict": True, "exit_code": 1}, note)
@@ -921,7 +926,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     return _own({"error": exc.message, "exit_code": 1}, note)
                 db.refresh(note)
                 _remember_version(owner, note)
-                _record_note_commit(note, "update")
+                _record_note_commit(note, "update", written_at, guarded=True)
                 if scope is not None:
                     scope.saw(note)
                     mark = "done" if item["done"] else "undone"

@@ -25,6 +25,9 @@ class ResourceCommit:
     # Stamped from the dispatching request when the commit is attached.
     session_id: str = ''
     project_id: str | None = None
+    # The requesting account. It differs from `owner` when a collaborator
+    # writes a resource that another account owns and shares with them.
+    actor: str = ''
 
 
 @dataclass
@@ -346,7 +349,8 @@ def record_resource_commit(commit: ResourceCommit) -> None:
     authority = active_request_authority()
     if commit.owner and receipt is not None and receipt.execution_attempted:
         receipt._resource_commit = (commit if authority is None else replace(
-            commit, session_id=str(authority.session_id or ''), project_id=authority.project_id))
+            commit, session_id=str(authority.session_id or ''), project_id=authority.project_id,
+            actor=str(getattr(authority, 'owner', '') or '')))
 
 
 def record_local_patch_post_state() -> None:
