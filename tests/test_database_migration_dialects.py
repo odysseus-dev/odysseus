@@ -136,7 +136,8 @@ def test_postgresql_task_migration_rolls_back_and_preserves_constraints(migratio
         conn.exec_driver_sql("""
             CREATE TABLE scheduled_tasks (
                 id VARCHAR PRIMARY KEY, prompt TEXT NOT NULL, schedule VARCHAR NOT NULL,
-                scheduled_time VARCHAR NOT NULL, request_authority_json TEXT, webhook_token VARCHAR UNIQUE,
+                scheduled_time VARCHAR NOT NULL, next_run TIMESTAMP, status VARCHAR,
+                request_authority_json TEXT, webhook_token VARCHAR UNIQUE,
                 then_task_id VARCHAR REFERENCES scheduled_tasks(id)
             )
         """)
