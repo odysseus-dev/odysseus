@@ -534,7 +534,7 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
         # Secrets/credentials the agent must NOT write: kept read-only (masked)
         # so API keys never flow through chat. User sets these in the panel.
         _SECRET_KEYS = {
-            "brave_api_key", "google_pse_key", "google_pse_cx",
+            "brave_api_key", "google_pse_key", "google_pse_cx", "google_pse_base_url",
             "tavily_api_key", "serper_api_key", "ydc_api_key", "app_public_url",
         }
         def _is_secret(k):

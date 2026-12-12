@@ -535,6 +535,8 @@ def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Opti
 
 # ── Google Programmable Search Engine ──
 
+GOOGLE_PSE_DEFAULT_URL = "https://www.googleapis.com/customsearch/v1"
+
 def google_pse_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None) -> List[dict]:
     """Search using Google PSE (Custom Search JSON API).
 
@@ -542,11 +544,21 @@ def google_pse_search(query: str, count: Optional[int] = None, time_filter: Opti
       - search_api_key: Google API key
       - google_pse_cx: Programmable Search Engine ID (cx)
     Or env vars GOOGLE_API_KEY and GOOGLE_PSE_CX.
+
+    Optional google_pse_base_url (or env GOOGLE_PSE_BASE_URL) sends the same
+    request to another service that answers in the Custom Search JSON format;
+    it defaults to Google's endpoint. Google ends the Custom Search JSON API for
+    existing customers on January 1, 2027.
     """
     count = count if count is not None else _get_result_count()
     settings = _get_search_settings()
     api_key = _get_provider_key("google_pse") or os.environ.get("GOOGLE_API_KEY", "")
     cx = (settings.get("google_pse_cx") or "").strip() or os.environ.get("GOOGLE_PSE_CX", "")
+    base_url = (
+        (settings.get("google_pse_base_url") or "").strip()
+        or os.environ.get("GOOGLE_PSE_BASE_URL", "").strip()
+        or GOOGLE_PSE_DEFAULT_URL
+    )
 
     if not api_key or not cx:
         logger.warning("Google PSE: missing API key or CX ID")
@@ -567,9 +579,16 @@ def google_pse_search(query: str, count: Optional[int] = None, time_filter: Opti
         if time_filter in time_map:
             params["dateRestrict"] = time_map[time_filter]
 
+    # httpx replaces a URL's own query string when params= is given, so keep
+    # any parameters the configured address already carries.
+    url = httpx.URL(base_url)
+    if url.query:
+        params = {**dict(url.params), **params}
+        url = url.copy_with(query=None)
+
     try:
         response = httpx.get(
-            "https://www.googleapis.com/customsearch/v1",
+            str(url),
             params=params,
             timeout=REQUEST_TIMEOUT,
         )
