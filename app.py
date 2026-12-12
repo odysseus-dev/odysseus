@@ -16,6 +16,7 @@ if __name__ == "__main__" and not getattr(sys, "frozen", False):
     )
 
 import mimetypes
+from pathlib import Path
 import asyncio
 import time
 import shutil
