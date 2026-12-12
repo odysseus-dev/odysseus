@@ -26,6 +26,8 @@ from src.llm_core import (
 )
 from src.agent_loop import (
     stream_agent_loop,
+    resolve_first_token_timeout,
+    resolve_stream_timeout,
     _configured_model_tool_surface,
     _configured_model_tool_surface_raw,
     _local_media_needs_browser_render,
@@ -4444,6 +4446,10 @@ def setup_chat_routes(
                         max_tokens=(sess.max_tokens_override if getattr(sess, "max_tokens_override", None) is not None else 0),
                         prompt_type=preset_id,
                         tools=None,
+                        # Same per-endpoint override the agent loop honours;
+                        # without it chat mode fell back to the global default.
+                        timeout=resolve_stream_timeout(sess.endpoint_url, _user),
+                        first_token_timeout=resolve_first_token_timeout(sess.endpoint_url, _user),
                         session_id=session,
                         fallback_statuses=_foreground_policy.eligible_statuses,
                         fallback_on_empty=_foreground_policy.fallback_on_empty,
