@@ -2881,6 +2881,15 @@ def setup_chat_routes(
         _set_user_time_from_request(request)
 
         form_data = await request.form()
+        # dev's length cap runs before any dispatch, including the D13 cohort
+        # and the native HTTP runtime, so no path sees an unbounded message.
+        _raw_msg_bound = form_data.get("message")
+        if _raw_msg_bound is None and isinstance(body, dict):
+            _raw_msg_bound = body.get("message")
+        if isinstance(_raw_msg_bound, str) and (
+            len(_raw_msg_bound) > 100000 or len(_raw_msg_bound.strip()) > 50000
+        ):
+            raise HTTPException(status_code=400, detail="Message exceeds maximum length")
         cohort = claim_live_d13()
         if cohort is not None:
             if body is not None and (not isinstance(body, dict) or form_data):
@@ -2893,13 +2902,6 @@ def setup_chat_routes(
             return _native_http_response(request, form_data, session_manager)
         message = form_data.get("message")
         session = form_data.get("session")
-        _raw_msg_bound = message if message is not None else (
-            body.get("message") if isinstance(body, dict) else None
-        )
-        if isinstance(_raw_msg_bound, str) and (
-            len(_raw_msg_bound) > 100000 or len(_raw_msg_bound.strip()) > 50000
-        ):
-            raise HTTPException(status_code=400, detail="Message exceeds maximum length")
         selected_note_ids = _parse_selected_note_ids(form_data.get("selected_note_ids"))
         # A chat started from a note: its note, and the todo a per-item run
         # is about, come from the session row below. A request's own
