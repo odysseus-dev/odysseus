@@ -5,6 +5,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 import os
 
+from .canonical_errors import RunValidationError
+
 
 @dataclass
 class _Enrollment:
@@ -36,14 +38,14 @@ def candidate_enrollment(cohort='synthetic-v1'):
     Authenticated held integration has its own prepared entry.
     """
     if cohort != 'synthetic-v1':
-        raise ValueError('Unsupported canonical candidate cohort')
+        raise RunValidationError('Unsupported canonical candidate cohort')
     with _enroll():
         yield
 
 
 def enroll_held_invocation(holder):
     if holder.d13_request is None:
-        raise ValueError('Held candidate enrollment requires a prepared D13 request')
+        raise RunValidationError('Held candidate enrollment requires a prepared D13 request')
     return _enroll(expected=holder.invocation)
 
 
@@ -56,7 +58,7 @@ def enroll_application_turn(lifecycle):
     from .native_lifecycle import NativeArbitrationLifecycle
 
     if type(lifecycle) is not NativeArbitrationLifecycle or lifecycle._closed:
-        raise ValueError('Canonical application turn requires an active native lifecycle')
+        raise RunValidationError('Canonical application turn requires an active native lifecycle')
     return _enroll()
 
 
@@ -67,7 +69,7 @@ def enroll_native_application_invocation(holder, binding):
     if (type(holder) is not ExecutionInvocationHolder
             or holder._native_arbitration is not binding
             or holder.d13_request is not None):
-        raise ValueError('Native application enrollment requires its exact held invocation')
+        raise RunValidationError('Native application enrollment requires its exact held invocation')
     return _enroll(expected=holder.invocation)
 
 
@@ -81,13 +83,13 @@ def enroll_application_producer(authority, *, owner, session_id, workspace):
     existing = _ENROLLMENT.get()
     if existing is not None:
         if not existing.active or existing.task is not _current_task() or existing.invocation is not None:
-            raise ValueError('Application enrollment is already consumed or belongs to another task')
+            raise RunValidationError('Application enrollment is already consumed or belongs to another task')
         yield
         return
     if (not isinstance(authority, RequestAuthority)
             or not authority.bound_to(owner=owner, session_id=session_id, workspace=workspace)
             or current_invocation() is not None or current_journal() is not None):
-        raise ValueError('Canonical application producer requires a sealed root authority')
+        raise RunValidationError('Canonical application producer requires a sealed root authority')
     with _enroll(authority=authority):
         yield
 
@@ -107,14 +109,14 @@ def enroll_teacher_producer(authority, *, owner, session_id, workspace, parent_r
             or not isinstance(authority, RequestAuthority)
             or not authority.bound_to(owner=owner, session_id=session_id, workspace=workspace)
             or current_invocation() is not None or current_journal() is not None):
-        raise ValueError('Teacher producer requires the sealed deferred parent effect lineage')
+        raise RunValidationError('Teacher producer requires the sealed deferred parent effect lineage')
     if existing is not None and (
         not existing.active or existing.task is not _current_task()
         or existing.invocation is None
         or existing.invocation.journal_invocation_id != parent_run_id
         or existing.invocation.journal.effects is not parent_effects
     ):
-        raise ValueError('Teacher parent does not match the application enrollment')
+        raise RunValidationError('Teacher parent does not match the application enrollment')
     with _enroll(authority=authority, parent_run_id=parent_run_id, parent_effects=parent_effects):
         yield
 
@@ -165,5 +167,5 @@ def require_candidate_invocation(invocation):
             or (enrollment.parent_effects is not None
                 and invocation.journal.effects is not enrollment.parent_effects)
             or current_invocation() is not invocation):
-        raise ValueError('Invocation does not match the trusted candidate enrollment')
+        raise RunValidationError('Invocation does not match the trusted candidate enrollment')
     enrollment.invocation = invocation

@@ -12,6 +12,7 @@ from src.turn_contract import with_turn_contract
 from .authority import MISSING_AUTHORITY, active_request_authority, with_request_authority
 
 from .canonical_engine import stream_execution
+from .canonical_errors import RunValidationError
 from .canonical_profiles import MAIN_PROFILE, WRAPPED_COMPACT_PROFILE
 from .completion import with_completion_gate
 from .runtime_selection import is_compact_preview_contract
@@ -97,11 +98,12 @@ async def stream_application_turn(endpoint_url, model, messages, *,
                 )
             else:
                 if options.get('_parent_run_id') is not None:
-                    raise ValueError('A parent invocation requires an admitted Teacher producer')
+                    raise RunValidationError('A parent invocation requires an admitted Teacher producer')
                 enrollment = enroll_application_producer(request_authority, **binding)
             stack.enter_context(enrollment)
         except ValueError as exc:
-            body = json.dumps({'error': str(exc), 'status': 400,
+            message = str(exc) if isinstance(exc, RunValidationError) else 'Invalid application enrollment'
+            body = json.dumps({'error': message, 'status': 400,
                                'phase': 'admission', 'fallback_eligible': False})
             yield f'event: error\ndata: {body}\n\n'
             return

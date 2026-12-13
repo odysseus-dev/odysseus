@@ -11,6 +11,7 @@ import copy
 from typing import Any, Callable, Mapping, Sequence
 
 from .authority import RequestAuthority
+from .canonical_errors import RunValidationError
 
 
 def _extract_history_messages(history_session: Any) -> list[dict[str, Any]]:
@@ -26,12 +27,12 @@ def _extract_history_messages(history_session: Any) -> list[dict[str, Any]]:
     elif isinstance(history_session, (list, tuple)):
         msgs = history_session
     else:
-        raise ValueError(f"Invalid history session object: {type(history_session).__name__} lacks history attribute")
+        raise RunValidationError(f"Invalid history session object: {type(history_session).__name__} lacks history attribute")
 
     if msgs is None:
         return []
     if not isinstance(msgs, (list, tuple)):
-        raise ValueError(f"Invalid history session history: expected sequence, got {type(msgs).__name__}")
+        raise RunValidationError(f"Invalid history session history: expected sequence, got {type(msgs).__name__}")
     return list(msgs)
 
 
@@ -60,21 +61,21 @@ def validate_raw_history(
     # Client assertions or options cannot substitute for sealed project scope.
     if project_id is not None:
         if not effective_project or project_id != effective_project:
-            raise ValueError("History project scope has no trusted invocation binding")
+            raise RunValidationError("History project scope has no trusted invocation binding")
     if history_session is not None:
         session_owner = getattr(history_session, "owner", None) or getattr(history_session, "user_id", None)
         if session_owner is not None and (
             not isinstance(session_owner, str) or not effective_owner
             or session_owner.strip().casefold() != effective_owner
         ):
-            raise ValueError("History session owner mismatch or missing caller authority")
+            raise RunValidationError("History session owner mismatch or missing caller authority")
         session_id = getattr(history_session, "id", None) or getattr(history_session, "session_id", None)
         if not effective_session or session_id != effective_session:
-            raise ValueError("History session identity mismatch or missing caller authority")
+            raise RunValidationError("History session identity mismatch or missing caller authority")
         sess_project = getattr(history_session, "project_id", None)
         if sess_project is not None:
             if not effective_project or sess_project != effective_project:
-                raise ValueError("History project scope has no trusted invocation binding")
+                raise RunValidationError("History project scope has no trusted invocation binding")
 
     def persisted_id(message):
         metadata = message.get("metadata") if isinstance(message, Mapping) else None
@@ -90,29 +91,29 @@ def validate_raw_history(
     # 2. Rejection of destructive compaction modes
     for msg in (*session_messages, *messages):
         if not isinstance(msg, Mapping):
-            raise ValueError(f"Malformed message in history: expected dict, got {type(msg).__name__}")
+            raise RunValidationError(f"Malformed message in history: expected dict, got {type(msg).__name__}")
         if msg.get("role") not in ("system", "user", "assistant", "tool"):
-            raise ValueError("History requires chat messages with a valid role")
+            raise RunValidationError("History requires chat messages with a valid role")
         metadata = msg.get("metadata") or {}
         if not isinstance(metadata, Mapping):
-            raise ValueError("Malformed message metadata in conversation history")
+            raise RunValidationError("Malformed message metadata in conversation history")
         if msg.get("compaction_mode") == "destructive" or metadata.get("destructive_compaction"):
-            raise ValueError("Unsupported destructive compaction mode in conversation history")
+            raise RunValidationError("Unsupported destructive compaction mode in conversation history")
         for fields in (msg, metadata):
             msg_owner = fields.get("owner")
             if msg_owner is not None and (
                 not isinstance(msg_owner, str) or not effective_owner
                 or msg_owner.strip().casefold() != effective_owner
             ):
-                raise ValueError("Message owner mismatch or missing caller authority")
+                raise RunValidationError("Message owner mismatch or missing caller authority")
             if fields.get("session_id") is not None and (
                 not effective_session or fields["session_id"] != effective_session
             ):
-                raise ValueError("Message session identity mismatch or missing caller authority")
+                raise RunValidationError("Message session identity mismatch or missing caller authority")
             msg_project = fields.get("project_id")
             if msg_project is not None:
                 if not effective_project or msg_project != effective_project:
-                    raise ValueError("History project scope has no trusted invocation binding")
+                    raise RunValidationError("History project scope has no trusted invocation binding")
 
     # 3. Assemble combined history without mutating raw inputs
     incoming = [dict(m) for m in messages]
@@ -124,7 +125,7 @@ def validate_raw_history(
                 continue
             current = by_id.get(message_id) if isinstance(message_id, str) else None
             if current is None or (current["role"], current["content"]) != (message["role"], message.get("content")):
-                raise ValueError("Claimed persisted history differs from the current session")
+                raise RunValidationError("Claimed persisted history differs from the current session")
             incoming[index] = current
     def _transcript_key(msg: Mapping[str, Any]) -> tuple[Any, ...]:
         return (
@@ -171,14 +172,14 @@ def validate_raw_history(
         combined.extend(incoming)
 
     if not combined:
-        raise ValueError("Conversation history cannot be empty")
+        raise RunValidationError("Conversation history cannot be empty")
 
     # 4. Role and Sequence Integrity
     first_non_system = next((m for m in combined if m.get("role") != "system"), None)
     if first_non_system is None:
-        raise ValueError("Conversation history must contain at least one non-system message")
+        raise RunValidationError("Conversation history must contain at least one non-system message")
     if first_non_system.get("role") in {"assistant", "tool"}:
-        raise ValueError(
+        raise RunValidationError(
             f"Invalid conversation history: conversation cannot begin with {first_non_system.get('role')} message"
         )
 
@@ -193,25 +194,24 @@ def validate_raw_history(
 
         if role == "tool":
             # Orphaned tool message: must be preceded by an assistant message with matching tool_calls
-            tid = msg.get("tool_call_id")
-            raise ValueError(f"Orphaned tool result '{tid}' without preceding assistant tool call in history")
+            raise RunValidationError("Orphaned tool result without preceding assistant tool call in history")
 
         if role == "assistant" and tool_calls is not None:
             if not isinstance(tool_calls, list) or not tool_calls:
-                raise ValueError("Assistant message with tool_calls must have a non-empty list of tool calls")
+                raise RunValidationError("Assistant message with tool_calls must have a non-empty list of tool calls")
 
             call_ids: list[str] = []
             for tc in tool_calls:
                 if not isinstance(tc, Mapping):
-                    raise ValueError("Malformed tool call in assistant message: expected mapping")
+                    raise RunValidationError("Malformed tool call in assistant message: expected mapping")
                 cid = tc.get("id")
                 if not isinstance(cid, str) or not cid.strip():
-                    raise ValueError("Tool call missing valid 'id' in assistant message")
+                    raise RunValidationError("Tool call missing valid 'id' in assistant message")
                 if cid in seen_call_ids or cid in call_ids:
-                    raise ValueError(f"Duplicate tool call id '{cid}' in conversation history")
+                    raise RunValidationError("Duplicate tool call id in conversation history")
                 fn = tc.get("function")
                 if not isinstance(fn, Mapping) or not fn.get("name"):
-                    raise ValueError(f"Tool call '{cid}' missing valid function structure")
+                    raise RunValidationError("Tool call missing valid function structure")
                 call_ids.append(cid)
                 seen_call_ids.add(cid)
 
@@ -224,20 +224,19 @@ def validate_raw_history(
                 t_msg = combined[tool_idx]
                 t_id = t_msg.get("tool_call_id")
                 if not t_id or not isinstance(t_id, str):
-                    raise ValueError("Tool result message missing valid 'tool_call_id'")
+                    raise RunValidationError("Tool result message missing valid 'tool_call_id'")
                 if t_id not in expected_ids:
-                    raise ValueError(
-                        f"Unexpected tool_call_id '{t_id}' not matching current assistant tool batch: {call_ids}"
+                    raise RunValidationError(
+                        "Unexpected tool_call_id not matching current assistant tool batch"
                     )
                 if t_id in answered_ids:
-                    raise ValueError(f"Duplicate tool result for tool_call_id '{t_id}' in history")
+                    raise RunValidationError("Duplicate tool result for tool_call_id in history")
                 answered_ids.add(t_id)
                 tool_idx += 1
 
             if answered_ids != expected_ids:
-                missing = expected_ids - answered_ids
-                raise ValueError(
-                    f"Missing tool results for assistant tool calls in history: missing {sorted(missing)}"
+                raise RunValidationError(
+                    "Missing tool results for assistant tool calls in history"
                 )
 
             # Fast-forward index to the end of the tool results

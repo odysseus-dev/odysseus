@@ -149,6 +149,7 @@ async def test_orphaned_tool_message_rejected(monkeypatch, security_admin, entry
     assert not requests
     assert any(chunk.startswith("event: error") for chunk in chunks)
     assert any("Orphaned tool result" in chunk for chunk in chunks)
+    assert "orphan-1" not in "".join(chunks)
 
 
 @pytest.mark.parametrize("entry", ["main", "wrapped"])

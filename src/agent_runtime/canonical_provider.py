@@ -29,6 +29,7 @@ import logging
 from typing import TYPE_CHECKING, Callable
 
 from src import llm_core
+from .canonical_errors import RunValidationError
 from .provider_stream import StreamEventKind, classify_stream_chunk
 from .runtime_hooks import RoundExitV1, RuntimeHook
 from .tool_task import ToolTask
@@ -111,7 +112,7 @@ class CandidateRound:
         data = event.data or {}
         if chunk.strip() == 'data: [DONE]':
             if self.done:
-                raise ValueError('Duplicate completion event')
+                raise RunValidationError('Duplicate completion event')
             self.done = True
         elif event.kind is StreamEventKind.UNCONFIRMED_EOF:
             self.error = self.error or llm_core._incomplete_stream_event()
@@ -138,12 +139,12 @@ class CandidateRound:
             error_text = 'event: error\ndata: ' + json.dumps(public) + '\n\n'
             if self.done:
                 self.error = self.error or error_text
-                raise ValueError("Provider error after round termination")
+                raise RunValidationError("Provider error after round termination")
             self.error = self.error or error_text
         elif event.kind is StreamEventKind.TOOL_CALLS:
             # A second release, even after DONE, is ambiguous. No partial batch.
             if self.done or self.native_seen or not isinstance(data.get('calls'), list):
-                raise ValueError('Invalid native tool batch release')
+                raise RunValidationError('Invalid native tool batch release')
             self.native_seen = True
             self.calls = data['calls']
         elif event.kind is StreamEventKind.USAGE:
@@ -152,7 +153,7 @@ class CandidateRound:
                 self.actual_model = data['data'].get('model') or self.actual_model
         elif event.kind is StreamEventKind.FALLBACK:
             if self.done or self.fallback_route is not None:
-                raise ValueError('Provider event after round termination' if self.done else 'Malformed provider event')
+                raise RunValidationError('Provider event after round termination' if self.done else 'Malformed provider event')
             self.fallback_route = data
             self.actual_model = data.get('answered_by') or self.actual_model
             if 'reason' not in data:
@@ -164,12 +165,12 @@ class CandidateRound:
             return ['data: ' + json.dumps(notice) + '\n\n']
         elif event.kind is StreamEventKind.MODEL_ACTUAL:
             if self.done:
-                raise ValueError('Provider event after round termination')
+                raise RunValidationError('Provider event after round termination')
             self.actual_model = data.get('model') or self.actual_model
             return [chunk]
         elif event.kind is StreamEventKind.DELTA:
             if self.done:
-                raise ValueError('Provider content after round termination')
+                raise RunValidationError('Provider content after round termination')
             if data.get('thinking') is True:
                 self.reasoning += str(data.get('delta') or '')
             else:
@@ -182,10 +183,10 @@ class CandidateRound:
                                           if key in data}, ensure_ascii=False) + '\n\n']
         elif event.kind in {StreamEventKind.INVALID_JSON, StreamEventKind.MALFORMED_PAYLOAD}:
             # Do not turn invalid provider data into executable recovery text.
-            raise ValueError('Malformed provider event')
+            raise RunValidationError('Malformed provider event')
         elif event.kind is StreamEventKind.MODEL_RESPONSE_REF:
             if self.done:
-                raise ValueError('Provider event after round termination')
+                raise RunValidationError('Provider event after round termination')
             reference = {key: data[key] for key in ("type", "response_id", "model") if key in data}
             reference["round"] = round_number
             return ["data: " + json.dumps(reference) + "\n\n"]
@@ -370,9 +371,9 @@ def owned_provider_round(*, round_id: str | None = None, hook: RuntimeHook | Non
                          **request) -> OwnedProviderRound:
     """Start inside the owner's bindings; no global inference or run mutex."""
     if fallback_candidates and fallback_statuses is None:
-        raise ValueError("Canonical provider fallbacks require explicit eligible statuses")
+        raise RunValidationError("Canonical provider fallbacks require explicit eligible statuses")
     if fallback_candidates and d13_submission is not None:
-        raise ValueError("A sealed provider submission is bound to one candidate")
+        raise RunValidationError("A sealed provider submission is bound to one candidate")
 
     async def pump(push):
         stream = None

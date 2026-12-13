@@ -22,6 +22,7 @@ import re
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from typing import Any, Optional, List, Dict
 
+from src.agent_runtime.canonical_errors import RunValidationError
 from src.prompt_security import untrusted_context_message
 
 logger = logging.getLogger(__name__)
@@ -283,18 +284,18 @@ def inline_uploaded_files_context(items, *, owner, readable_ids=frozenset()):
     from src.tool_utils import get_upload_handler
 
     if not owner or not isinstance(items, (list, tuple)):
-        raise ValueError('Uploaded context requires an owner-scoped manifest')
+        raise RunValidationError('Uploaded context requires an owner-scoped manifest')
     handler = get_upload_handler()
     if handler is None:
-        raise ValueError('Uploaded context requires the owner-scoped upload store')
+        raise RunValidationError('Uploaded context requires the owner-scoped upload store')
     lines = ['Files attached to the latest user turn:']
     for item in items[:20]:
         attachment_id = item.get('id') if isinstance(item, dict) else None
         if not isinstance(attachment_id, str) or not attachment_id:
-            raise ValueError('Uploaded context requires an attachment identity')
+            raise RunValidationError('Uploaded context requires an attachment identity')
         info = handler.resolve_upload(attachment_id, owner=owner, allow_admin=False)
         if not isinstance(info, dict) or info.get('id') != attachment_id or info.get('owner') != owner:
-            raise ValueError('Uploaded context is outside the invocation owner scope')
+            raise RunValidationError('Uploaded context is outside the invocation owner scope')
         name = info.get('name') or info.get('original_name') or attachment_id
         reference = f" odysseus://attachment/{attachment_id}" if attachment_id in readable_ids else ""
         lines.append(f"- {name} ({info.get('mime') or 'unknown type'}){reference}")

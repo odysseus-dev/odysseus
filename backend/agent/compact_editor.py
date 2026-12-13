@@ -4,6 +4,7 @@ from __future__ import annotations
 
 
 from backend.agent.compact_tool_surface import canonical
+from src.agent_runtime.canonical_errors import RunValidationError
 from src.prompt_security import untrusted_context_message
 
 
@@ -69,7 +70,7 @@ def load_active_document_context(active_document, *, owner, session_id, expected
 
     document_id = getattr(active_document, 'id', None)
     if not document_id or not owner or not session_id:
-        raise ValueError('Active document requires a bound editor selection')
+        raise RunValidationError('Active document requires a bound editor selection')
     with SessionLocal() as db:
         document = db.query(Document).filter(
             Document.id == document_id, Document.owner == owner,
@@ -78,7 +79,7 @@ def load_active_document_context(active_document, *, owner, session_id, expected
         if document is None and expected is not None:
             return None, None
         if document is None:
-            raise ValueError('Active document is outside the invocation editor scope')
+            raise RunValidationError('Active document is outside the invocation editor scope')
         revision = EditorRevision.from_document(document, owner=owner, session_id=session_id)
         if expected is not None and revision != expected:
             return None, None

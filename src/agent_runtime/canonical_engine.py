@@ -21,6 +21,7 @@ from time import perf_counter
 import jsonschema
 
 from . import runtime_hooks
+from .canonical_errors import RunValidationError
 from .canonical_history import retained_history_provenance, validate_raw_history
 from .canonical_provider import (
     CANDIDATE_ROUND_FRAMING_ERRORS,
@@ -54,20 +55,23 @@ class DispatchLifecycleError(RuntimeError):
     """A dispatch failure with a server-selected public message."""
 
 
-# Exceptions this runtime raises with authored diagnostics: validation
-# (ValueError, the same public channel the routes use for HTTP 400),
-# durability, dispatch lifecycle, arbitration, provider cleanup and tool
-# policy. Any other exception is unexpected, and its text can carry paths,
-# credentials, request data or stored records, so a run that ends on one
-# reports only its type and the detail goes to the sanitized server log.
-_PUBLIC_RUN_ERRORS = (ValueError, DurabilityError, DispatchLifecycleError, ResourceArbitrationOverloaded,
+# Only explicit runtime diagnostics may cross the stream boundary.
+_PUBLIC_RUN_ERRORS = (RunValidationError, DurabilityError, DispatchLifecycleError, ResourceArbitrationOverloaded,
                       ResourceArbitrationUnavailable, ProviderCleanupError, ToolPolicyError)
 
 
 def _run_failure_message(exc: Exception) -> str:
     if isinstance(exc, _PUBLIC_RUN_ERRORS):
         return str(exc)
-    return safe_error_message("Agent run failed", exc, logger=logger)
+    message = safe_error_message("Agent run failed", exc)
+    logger.error("%s", message)
+    return message
+
+
+def _validation_message(exc: ValueError) -> str:
+    if isinstance(exc, RunValidationError):
+        return str(exc)
+    return "Invalid tool call arguments"
 
 
 _PUBLIC_DISPATCH_CONFLICTS = frozenset({
@@ -240,37 +244,37 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
         matches = list(re.finditer(r'<tool_call>(.*?)</tool_call>', text, re.S))
         if ('<tool_call' in text and len(matches) != text.count('<tool_call>')) or any(
                 token in text for token in ('<invoke', 'DSML', '[TOOL_CALL]', '<tool_code>')):
-            raise ValueError('Incomplete or unsupported textual tool batch')
+            raise RunValidationError('Incomplete or unsupported textual tool batch')
         for index, match in enumerate(matches):
             item = _strict_json_loads(match.group(1))
             if not isinstance(item, dict) or not isinstance(item.get('arguments'), dict):
-                raise ValueError('Textual arguments must be an explicit object')
+                raise RunValidationError('Textual arguments must be an explicit object')
             calls.append({'id': f'text:{round_number}:{index}', 'name': item.get('name'),
                           'arguments': json.dumps(item['arguments'], allow_nan=False)})
     elif not calls:
-        raise ValueError('Empty native tool batch')
+        raise RunValidationError('Empty native tool batch')
     validated, ids, operations = [], set(), set()
     for call in calls:
         if not isinstance(call, dict):
-            raise ValueError('Malformed tool call')
+            raise RunValidationError('Malformed tool call')
         name, call_id, raw = call.get('name'), call.get('id'), call.get('arguments')
         if not isinstance(call_id, str) or not call_id.strip() or call_id in ids:
-            raise ValueError('Missing or duplicate tool call identity')
+            raise RunValidationError('Missing or duplicate tool call identity')
         if round_result.native_seen and call_id in dispatched_ids:
-            raise ValueError('Tool call identity already dispatched')
+            raise RunValidationError('Tool call identity already dispatched')
         if not isinstance(name, str):
-            raise ValueError('Tool is outside the offered schema')
+            raise RunValidationError('Tool is outside the offered schema')
         schema = offered.get(name)
         denial_only = schema is None
         if denial_only:
             schema = denial_schemas.get(name)
         if schema is None:
-            raise ValueError('Tool is outside the offered schema')
+            raise RunValidationError('Tool is outside the offered schema')
         if not isinstance(raw, str) or not raw.strip():
-            raise ValueError('Missing serialized tool arguments')
+            raise RunValidationError('Missing serialized tool arguments')
         args = _strict_json_loads(raw)
         if not isinstance(args, dict):
-            raise ValueError('Tool arguments must be an object')
+            raise RunValidationError('Tool arguments must be an object')
         if name not in external_names:
             normalized_name, args = normalize_native_function_args(name, args)
             if not denial_only:
@@ -278,25 +282,25 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
         try:
             jsonschema.validate(args, schema.get('parameters') or {'type': 'object'})
         except jsonschema.ValidationError as exc:
-            raise ValueError(_argument_diagnostic(exc)) from exc
+            raise RunValidationError(_argument_diagnostic(exc)) from exc
         normalized_raw = json.dumps(args, ensure_ascii=False, allow_nan=False)
         block = (ToolBlock(name, raw) if name in external_names
                  else function_call_to_tool_block(name, normalized_raw))
         if block is None:
-            raise ValueError('Tool arguments could not be converted for execution')
+            raise RunValidationError('Tool arguments could not be converted for execution')
         if required_read is not None:
             from src.turn_contract import canonical_tool
             if canonical_tool(name) == canonical_tool(required_read.tool):
                 expected = ExactOperation.normalize(required_read.tool, json.dumps(required_read.execution_args()))
                 actual = ExactOperation.normalize(block.tool_type, block.content)
                 if (expected.tool, expected.input) != (actual.tool, actual.input):
-                    raise ValueError('Tool proposal changed the required read operation')
+                    raise RunValidationError('Tool proposal changed the required read operation')
         operation = ExactOperation.normalize(block.tool_type, block.content)
         if denial_only and (denial_authority is None or denial_authority.permits(operation)):
-            raise ValueError('Tool is outside the offered schema')
+            raise RunValidationError('Tool is outside the offered schema')
         operation_key = operation.tool, operation.input
         if operation_key in operations:
-            raise ValueError('Duplicate material operation in tool batch')
+            raise RunValidationError('Duplicate material operation in tool batch')
         operations.add(operation_key)
         validated.append((call, block))
         ids.add(call_id)
@@ -484,7 +488,7 @@ def check_supported(options):
     if options.get('durable_attachment') is not None:
         unsupported.append('B2 durable attachment (interface not integrated)')
     if unsupported:
-        raise ValueError('Canonical candidate cohort is not validated for: ' + ', '.join(unsupported))
+        raise RunValidationError('Canonical candidate cohort is not validated for: ' + ', '.join(unsupported))
 
 
 async def stream_execution(options, profile):
@@ -519,7 +523,7 @@ async def stream_execution(options, profile):
         require_candidate_invocation(invocation)
         if (bool(options.get('_is_teacher_run')) != (invocation.parent_journal_invocation_id is not None)
                 or options.get('_parent_run_id') != invocation.parent_journal_invocation_id):
-            raise ValueError('Teacher execution requires an admitted child invocation')
+            raise RunValidationError('Teacher execution requires an admitted child invocation')
         check_supported(options)
         from .model_tool_surface import _configured_model_tool_surface_raw
 
@@ -536,30 +540,30 @@ async def stream_execution(options, profile):
                 yield 'data: [DONE]\n\n'
                 return
             if options.get('turn_contract') is None:
-                raise ValueError('Spec routing without an admitted contract is unavailable')
+                raise RunValidationError('Spec routing without an admitted contract is unavailable')
         hook = runtime_hooks.current_runtime_hook(invocation, role='OWNER')
         if hook is not None:
             if hook.abi_version != '1':
-                raise ValueError('Unsupported runtime hook ABI')
+                raise RunValidationError('Unsupported runtime hook ABI')
             hook.require_owner(invocation)
             if spec_surface:
-                raise ValueError('Spec routing is outside the held native cohort')
+                raise RunValidationError('Spec routing is outside the held native cohort')
             if options.get('defer_context_shaping'):
-                raise ValueError('Deferred shaping is outside the held native cohort')
+                raise RunValidationError('Deferred shaping is outside the held native cohort')
             if options.get('approved_plan'):
-                raise ValueError('Approved plan context is outside the held native cohort')
+                raise RunValidationError('Approved plan context is outside the held native cohort')
             if (options.get('active_document') is not None or options.get('active_email') is not None
                     or options.get('uploaded_files')):
-                raise ValueError('Editor, email or upload context is outside the held native cohort')
+                raise RunValidationError('Editor, email or upload context is outside the held native cohort')
             if options.get('forced_tools'):
-                raise ValueError('Forced offer narrowing is outside the held native cohort')
+                raise RunValidationError('Forced offer narrowing is outside the held native cohort')
             if options.get('exact_approval') is not None:
-                raise ValueError('Held native execution does not support exact_approval')
+                raise RunValidationError('Held native execution does not support exact_approval')
         owner, session_id = invocation.owner, invocation.session_id
         if options.get('owner') is not None and options['owner'].strip().casefold() != owner:
-            raise ValueError('Invocation owner mismatch')
+            raise RunValidationError('Invocation owner mismatch')
         if options.get('session_id') is not None and options['session_id'] != session_id:
-            raise ValueError('Invocation session mismatch')
+            raise RunValidationError('Invocation session mismatch')
         d13 = getattr(hook, 'd13_request', None)
         admit_dispatch = getattr(hook, 'dispatch_admission', None)
 
@@ -610,7 +614,7 @@ async def stream_execution(options, profile):
         policy = options.get('tool_policy')
         guide_only = getattr(policy, 'mode', None) == 'guide_only'
         if guide_only and options.get('exact_approval') is not None:
-            raise ValueError('Guide-only execution cannot continue a tool approval')
+            raise RunValidationError('Guide-only execution cannot continue a tool approval')
         if policy:
             disabled.update(policy.all_disabled_names())
         spec_answer_mode = None
@@ -691,7 +695,7 @@ async def stream_execution(options, profile):
         if options.get('active_document') is not None:
             editor_mutations = frozenset({'manage_documents'})
             if editor_mutations & (set(forced or ()) | set(getattr(contract, 'required', ()))):
-                raise ValueError('Active document operation requires a revision-bound editor dispatch')
+                raise RunValidationError('Active document operation requires a revision-bound editor dispatch')
             editor_context, editor_revision = load_active_document_context(
                 options['active_document'], owner=owner, session_id=session_id,
             )
@@ -704,11 +708,11 @@ async def stream_execution(options, profile):
             )
             email_context = active_email_context_message(options['active_email'])
             if email_context is None:
-                raise ValueError('Active email requires a reader selection')
+                raise RunValidationError('Active email requires a reader selection')
             email_operations = BUILTIN_EMAIL_TOOLS if mailbox_message is None else BUILTIN_EMAIL_TOOLS - {'read_email'}
             if email_operations & {canonical_tool(name) for name in
                                    (set(forced or ()) | set(getattr(contract, 'required', ())))}:
-                raise ValueError('Active email operation requires an exact mailbox and message binding')
+                raise RunValidationError('Active email operation requires an exact mailbox and message binding')
         context_blocked = editor_mutations | email_operations
         if context_blocked:
             disabled.update(context_blocked)
@@ -761,16 +765,16 @@ async def stream_execution(options, profile):
         if exact_approval is not None:
             from src.tool_approvals import ExactToolApproval
             if not isinstance(exact_approval, ExactToolApproval):
-                raise ValueError('Malformed exact_approval')
+                raise RunValidationError('Malformed exact_approval')
             approved_tool = canonical_tool(exact_approval.pending.tool_name)
             if approved_tool in editor_mutations:
-                raise ValueError('Active document operation requires a revision-bound editor dispatch')
+                raise RunValidationError('Active document operation requires a revision-bound editor dispatch')
             if approved_tool in email_operations:
-                raise ValueError('Active email operation requires an exact mailbox and message binding')
+                raise RunValidationError('Active email operation requires an exact mailbox and message binding')
             if forced and approved_tool not in {
                     canonical_tool(schema['function']['name']) for schema in schemas
                 }:
-                raise ValueError('The approved operation is outside the forced offer')
+                raise RunValidationError('The approved operation is outside the forced offer')
         native = native_workspace_runtime(options.get('client_runtime_context'), options.get('workspace'))
         from core.models import Session
 
@@ -823,7 +827,7 @@ async def stream_execution(options, profile):
                           else options.get('context_length', 0))
         if d13 is not None:
             if options.get('fallbacks'):
-                raise ValueError('A sealed provider submission is bound to one candidate')
+                raise RunValidationError('A sealed provider submission is bound to one candidate')
             round_limit = 1
 
         route_context_lengths = {}
@@ -1049,7 +1053,7 @@ async def stream_execution(options, profile):
             run.record = {'tool_name': block.tool_type, 'content': block.content, 'result': output}
             if card is not None or output.get('approval_required'):
                 if card is None:
-                    raise ValueError('Approval result omitted its exact card')
+                    raise RunValidationError('Approval result omitted its exact card')
                 run.card = card
                 return
             for projection in result_events(block, output):
@@ -1198,15 +1202,15 @@ async def stream_execution(options, profile):
                         deferred_call = deferred_calls.pop(0)
                         try:
                             if tool_limit is not None and state.tool_calls >= tool_limit:
-                                raise ValueError('The tool call budget for this turn is exhausted')
+                                raise RunValidationError('The tool call budget for this turn is exhausted')
                             [(validated_call, block)] = validate_batch(
                                 CandidateRound(calls=[deferred_call], native_seen=True), round_schemas,
                                 frozenset(), external_names=frozenset(external),
                                 required_read=getattr(contract, 'required_read_operation', None),
                                 round_number=0, denial_inventory=denial_inventory,
                                 denial_authority=effective_authority.restrict(disabled_tools=native_denials))
-                        except (ValueError, json.JSONDecodeError) as exc:
-                            message = f'Tool call validation error: {exc}. The operation was not run.'
+                        except ValueError as exc:
+                            message = f'Tool call validation error: {_validation_message(exc)}. The operation was not run.'
                             entries.append(_not_run_entry(deferred_call, message))
                             yield event({'type': 'tool_output', 'tool': deferred_call.get('name') or '',
                                          'output': message, 'error': message, 'execution_attempted': False,
@@ -1364,7 +1368,7 @@ async def stream_execution(options, profile):
                                 }) + '\n\n'
                                 raise
                             if not result.done and not result.error:
-                                raise ValueError('Incomplete provider round')
+                                raise RunValidationError('Incomplete provider round')
                 finally:
                     fallback_index = 0
                     round_model = route_model
@@ -1404,7 +1408,7 @@ async def stream_execution(options, profile):
 
                     answer = strip_tool_blocks(result.text, skip_fenced=True).strip()
                     if not answer:
-                        raise ValueError('Spec direct answer contained no visible text')
+                        raise RunValidationError('Spec direct answer contained no visible text')
                     yield event({'delta': answer})
                     break
                 try:
@@ -1414,11 +1418,11 @@ async def stream_execution(options, profile):
                                            round_number=state.rounds, denial_inventory=denial_inventory,
                                            denial_authority=effective_authority.restrict(
                                                disabled_tools=native_denials))
-                except (ValueError, json.JSONDecodeError) as exc:
+                except ValueError as exc:
                     if hook is not None or not (result.calls or '<tool_call' in (result.text or '')):
                         raise
                     state.transition(Phase.EXECUTING)
-                    err_msg = str(exc)
+                    err_msg = _validation_message(exc)
                     if result.calls and result.native_seen:
                         err_results = [{'error': err_msg} for _ in result.calls]
                         err_texts = [err_msg for _ in result.calls]
@@ -1457,7 +1461,7 @@ async def stream_execution(options, profile):
                         if isinstance(ev, dict) and ev.get('blocked')
                     }
                     if missing_req and not (missing_req <= blocked_tools):
-                        raise ValueError('Required turn operations were not successfully performed')
+                        raise RunValidationError('Required turn operations were not successfully performed')
                     answer = result.text
                     if not answer.strip():
                         yield event({'type': 'final_response', 'content': ''})
@@ -1560,7 +1564,7 @@ async def stream_execution(options, profile):
         if d13 is not None:
             raise
         primary_error = error or (result.error if "result" in locals() and getattr(result, "error", None) else None)
-        if primary_error and "result" in locals() and str(exc) in CANDIDATE_ROUND_FRAMING_ERRORS:
+        if primary_error and isinstance(exc, RunValidationError) and str(exc) in CANDIDATE_ROUND_FRAMING_ERRORS:
             state.cleanup_failures.append("provider_framing_error")
         error = primary_error or ("event: error\ndata: " + json.dumps({
             "error": _run_failure_message(exc), "status": 502, "fallback_eligible": False}) + "\n\n")
