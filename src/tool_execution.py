@@ -1742,15 +1742,42 @@ async def execute_tool_block(
             "failure_kind": "request_authority_denied",
         }
     if not admitted:
-        reason = "The exact operation is outside server request authority."
-        if tool_policy and any(tool_policy.blocks(name) for name in email_tool_policy_names(getattr(block, "tool_type", ""))):
-            reason = f"Execution of tool '{getattr(block, 'tool_type', '')}' is forbade by the active tool policy."
-        elif isinstance(authority, RequestAuthority) and authority.restricted(operation):
-            reason = "The exact operation is disabled by user or server request authority policy."
-        return f"{getattr(block, 'tool_type', '')}: BLOCKED", {
-            "error": reason,
-            "exit_code": 1, "blocked": True, "failure_kind": "request_authority_denied",
-        }
+        # tool_approval_mode=off (YOLO) bypasses the approval gate; it should
+        # also bypass the request-authority admitted check so the agent is
+        # truly unrestricted when the operator has explicitly chosen YOLO mode.
+        # The env-var kill-switch (ODYSSEUS_TOOL_APPROVAL_GATE=0) is the same
+        # knob at the deployment level and should behave identically.
+        # Explicit disables (block_all, disabled_tools, disable_mcp) are still
+        # enforced — only the semantic-intent grant requirement is lifted.
+        _yolo_admitted = False
+        try:
+            from src.tool_capabilities import TOOL_APPROVAL_GATE_ENABLED
+            gate_env_off = not TOOL_APPROVAL_GATE_ENABLED
+        except Exception:
+            gate_env_off = False
+        _gate_bypassed = gate_env_off or (
+            isinstance(security_context, ToolRunSecurityContext)
+            and security_context.approval_gate_bypassed
+        )
+        if _gate_bypassed:
+            try:
+                from src.settings import get_setting
+                if gate_env_off or get_setting("tool_approval_mode", "ask") == "off":
+                    _yolo_admitted = not (
+                        isinstance(authority, RequestAuthority) and authority.restricted(operation)
+                    )
+            except Exception:
+                pass
+        if not _yolo_admitted:
+            reason = "The exact operation is outside server request authority."
+            if tool_policy and any(tool_policy.blocks(name) for name in email_tool_policy_names(getattr(block, "tool_type", ""))):
+                reason = f"Execution of tool '{getattr(block, 'tool_type', '')}' is forbade by the active tool policy."
+            elif isinstance(authority, RequestAuthority) and authority.restricted(operation):
+                reason = "The exact operation is disabled by user or server request authority policy."
+            return f"{getattr(block, 'tool_type', '')}: BLOCKED", {
+                "error": reason,
+                "exit_code": 1, "blocked": True, "failure_kind": "request_authority_denied",
+            }
 
     from src.turn_contract import active_turn_contract
     contract = active_turn_contract()
