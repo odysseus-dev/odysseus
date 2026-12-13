@@ -392,7 +392,8 @@ docker compose logs odysseus | grep -E 'ChromaDB|MemoryVectorStore|DEGRADED'
 **macOS details.** `start-macos.sh` installs Homebrew deps, creates the venv,
 runs setup, and starts uvicorn on port `7860` because AirPlay often holds
 `7000`. It uses llama.cpp/Ollama for Metal. vLLM/SGLang are CUDA/ROCm-only and
-do not run on macOS. MLX-only models are not served by Odysseus.
+do not run on macOS. MLX serving is optional: run `./start-macos.sh --mlx-lm` to also install `mlx-lm` into the venv, so
+Cookbook can launch MLX text models with `mlx_lm.server` (Apple Silicon only).
 
 </details>
 
