@@ -782,8 +782,11 @@ async def test_undo_is_the_owners(db, api):
 # --- the session route: where the scope is set ---
 
 def _create_session_endpoint(monkeypatch, factory):
+    from fastapi import APIRouter
     import core.session_manager as sm
     import routes.session_routes as sessions
+    monkeypatch.setattr(sessions, "router", APIRouter(
+        prefix="/api", dependencies=sessions.router.dependencies))
     for module in (sm, sessions):
         monkeypatch.setattr(module, "SessionLocal", factory)
     with factory() as s:
@@ -794,7 +797,7 @@ def _create_session_endpoint(monkeypatch, factory):
     manager.sessions = {}
     manager.upload_handler = None
     router = sessions.setup_session_routes(manager, {})
-    endpoint = next(r.endpoint for r in router.routes if r.path == "/api/session" and "POST" in r.methods)
+    endpoint, = (r.endpoint for r in router.routes if r.path == "/api/session" and "POST" in r.methods)
     request = SimpleNamespace(state=SimpleNamespace(current_user="alice"), headers={})
 
     def create(**form):
