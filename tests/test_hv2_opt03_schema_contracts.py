@@ -332,3 +332,31 @@ async def test_opt03_policy_blocked_required_op_does_not_502(monkeypatch, tmp_pa
         assert not any('"status": 502' in e for e in events)
     finally:
         provider.close()
+
+
+def test_tagged_document_keeps_original_unicode_offsets_and_body():
+    from src.agent_tools.document_tools import _parse_document_creation
+
+    body = " \nİß🙂<title>A</title><language>x</language>\r\n "
+    draft = _parse_document_creation(
+        f"\u2003<CONTENT>{body}</Content> \n<TiTLe>  İß  </TITLE>\t<Language> HTML </LANGUAGE> "
+    )
+    assert (draft.title, draft.language, draft.content) == ("İß", "html", body)
+    assert _parse_document_creation("<title>T</TİTLE><content></content>").title == "T"
+
+
+@pytest.mark.parametrize("raw", [
+    "<title>a" * 100_000,
+    "<title>a</title><content>" + "z" * 1_000_000,
+    "<title>a</title><CONTENT><content>x</content></CONTENT>",
+    "<title>a<language>x</language></title><content></content>",
+    "<title>a</title><content>x</content><Title>b</Title>",
+    "<title>a</title><content>x</content>extra",
+    "<title >a</title><content>x</content>",
+    "</title><content>x</content>",
+], ids=["repeated", "missing-end", "nested-body", "nested-title", "duplicate", "suffix", "space", "closing"])
+def test_tagged_document_rejects_malformed_sequence(raw):
+    from src.agent_tools.document_tools import _parse_document_creation
+
+    with pytest.raises(ValueError):
+        _parse_document_creation(raw)

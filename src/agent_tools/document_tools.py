@@ -583,9 +583,7 @@ _DOCUMENT_FORMATS = frozenset({
 })
 _DOCUMENT_LANGUAGE_ALIASES = frozenset({"en", "eng", "english"})
 _DOCUMENT_FIELD_TAG = re.compile(r"</?(?:title|language|content)\b", re.IGNORECASE)
-_DOCUMENT_FIELD = re.compile(
-    r"<(title|language|content)>(.*?)</\1>", re.IGNORECASE | re.DOTALL
-)
+_DOCUMENT_CONTENT_TAG = re.compile(r"</?content\b", re.IGNORECASE)
 
 
 def _document_creation_fields(arguments: str | dict) -> dict[str, str]:
@@ -626,18 +624,29 @@ def _parse_document_creation(raw: str) -> _DocumentDraft:
         fields = {}
         remaining = leading
         while remaining:
-            match = _DOCUMENT_FIELD.match(remaining)
-            if match is None:
+            opening = _DOCUMENT_FIELD_TAG.match(remaining)
+            if (opening is None or remaining.startswith("</")
+                    or not remaining.startswith(">", opening.end())):
                 raise ValueError("Malformed document creation fields")
-            name, value = match.groups()
-            name = name.casefold()
-            nested_tag = _DOCUMENT_FIELD_TAG.search(value) if name != "content" else re.search(
-                r"</?content\b", value, re.IGNORECASE
-            )
-            if name in fields or nested_tag:
+            name = opening.group()[1:].casefold()
+            if name in fields:
                 raise ValueError("Ambiguous document creation fields")
-            fields[name] = value
-            remaining = remaining[match.end():].lstrip()
+
+            # The next reserved marker must close this field. Document bodies
+            # may contain title and language markup. Keep offsets in the original
+            # string since case folding can change the length of Unicode text.
+            start = opening.end() + 1
+            marker = _DOCUMENT_CONTENT_TAG if name == "content" else _DOCUMENT_FIELD_TAG
+            closing = marker.search(remaining, start)
+            if closing is None or not remaining.startswith(">", closing.end()):
+                raise ValueError("Malformed document creation fields")
+            # As in the previous ignore-case backreference, capital dotted I
+            # matches i in a closing tag, while dotless i stays distinct.
+            expected = "</" + opening.group()[1:].replace("İ", "i").lower()
+            if closing.group().replace("İ", "i").lower() != expected:
+                raise ValueError("Ambiguous document creation fields")
+            fields[name] = remaining[start:closing.start()]
+            remaining = remaining[closing.end() + 1:].lstrip()
         fields = _document_creation_fields(fields)
     else:
         title, _, remainder = raw.partition("\n")
