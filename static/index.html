@@ -1096,21 +1096,21 @@
             <span></span>
           </button>
         </div>
-        <div id="execution-policy" class="execution-policy" data-mode="ask" hidden style="align-items:center;gap:6px;font-size:11px;flex-wrap:wrap;">
-          <label for="execution-policy-select" style="opacity:.7;">Policy</label>
-          <select id="execution-policy-select" aria-label="Execution policy for this chat" style="font-size:11px;">
+        <div id="execution-policy" class="execution-policy" data-mode="ask" hidden>
+          <label for="execution-policy-select">Policy</label>
+          <select class="settings-select" id="execution-policy-select" disabled aria-label="Execution policy for this chat">
             <option value="plan">Plan</option>
             <option value="ask" selected>Ask</option>
             <option value="auto">Auto</option>
             <option value="yolo">YOLO</option>
           </select>
-          <span id="execution-policy-status" aria-live="polite" style="opacity:.8;"></span>
+          <span id="execution-policy-status" aria-live="polite"></span>
           <span id="execution-policy-actions" hidden>
-            <button type="button" id="execution-policy-complete" title="Mark the authorized task complete and return to Ask">Done</button>
-            <button type="button" id="execution-policy-revoke" title="Revoke autonomy now and return to Ask">Revoke</button>
+            <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-complete" title="Mark the authorized task complete and return to Ask">Done</button>
+            <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-revoke" title="Revoke autonomy now and return to Ask">Revoke</button>
           </span>
-          <div id="execution-policy-form" hidden role="dialog" aria-modal="false" style="flex-basis:100%;border:1px solid color-mix(in srgb, var(--fg) 20%, transparent);border-radius:6px;padding:6px;">
-            <div id="execution-policy-form-title" style="font-weight:600;margin-bottom:4px;"></div>
+          <div id="execution-policy-form" hidden role="dialog" aria-modal="false" aria-labelledby="execution-policy-form-title">
+            <div id="execution-policy-form-title"></div>
             <div>Workspace: <code id="execution-policy-workspace"></code></div>
             <div id="execution-policy-yolo-perms" hidden>
               <label><input type="checkbox" name="ep-perm" value="workspace" checked> workspace (read, write, contained execution)</label>
@@ -1118,13 +1118,13 @@
               <label><input type="checkbox" name="ep-perm" value="personal"> personal data (notes, calendar, documents)</label>
               <label><input type="checkbox" name="ep-perm" value="external"> external actions (send or delete mail)</label>
             </div>
-            <label>For <select id="execution-policy-lifetime">
+            <label>For <select class="settings-select" id="execution-policy-lifetime">
               <option value="30">30 minutes</option><option value="60" selected>1 hour</option>
               <option value="120">2 hours</option><option value="240">4 hours</option>
             </select></label>
-            <input id="execution-policy-objective" type="text" maxlength="500" placeholder="Task (optional, shown with the grant)" style="width:100%;">
-            <button type="button" id="execution-policy-confirm">Grant</button>
-            <button type="button" id="execution-policy-cancel">Cancel</button>
+            <input class="settings-select" aria-label="Task (optional)" id="execution-policy-objective" type="text" maxlength="500" placeholder="Task (optional, shown with the grant)">
+            <button type="button" class="confirm-btn confirm-btn-primary" id="execution-policy-confirm">Grant</button>
+            <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-cancel">Cancel</button>
           </div>
         </div>
         <!-- Model picker (inside chatbox, top-right) -->

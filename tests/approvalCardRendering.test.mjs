@@ -32,7 +32,7 @@ async function page_(action, data) {
       document.addEventListener('odysseus:tool-approval', event => window.approvals.push(structuredClone(event.detail)));
       window.sent = 0;
       document.querySelector('.send-btn').addEventListener('click', () => { window.sent += 1; });
-      (0, eval)(markAnswered + '\n' + code + '\n;window.__card = { renderAskUserCard, removeAskUserCards };');
+      (0, eval)(markAnswered + '\n' + code + '\n;window.__card = { renderAskUserCard, removeAskUserCards, toolPresentation };');
     }, { code, markAnswered });
     return await page.evaluate(action, data);
   } finally { await page.close(); }
@@ -163,4 +163,103 @@ test('a refused submission leaves the card open so the user can try again', asyn
     return { afterFirst, afterSecond: card.classList.contains('ask-user-answered'), calls, events: window.approvals.length };
   }, payload());
   assert.deepEqual(result, { afterFirst: false, afterSecond: true, calls: 2, events: 0 });
+});
+
+test('approval and uncertainty never inherit a green status from the transport', async () => {
+  const rows = await page_(card => [
+    { ask_user: card, exit_code: 0 },
+    { ask_user: { ...card, resolved: 'deny' }, exit_code: null },
+    { ask_user: { ...card, resolved: 'approve_task' }, exit_code: 0 },
+    { deferred: true, execution_attempted: false },
+    { execution_attempted: false, exit_code: 0 },
+    { operation_succeeded: false, exit_code: 0 },
+    { operation_settlement: 'unverified', operation_succeeded: true },
+    { effect_uncertain: true, exit_code: 0 },
+    { approved: true, execution_attempted: true, operation_succeeded: true },
+    { exit_code: 0 },
+    { exit_code: 1 },
+  ].map(window.__card.toolPresentation), payload());
+  assert.deepEqual(rows.map(row => row.label), [
+    'approval requested', 'approval requested', 'approval requested', 'deferred',
+    'failed', 'failed', 'unverified', 'unverified', 'done', 'done', 'failed',
+  ]);
+  assert.deepEqual(rows.map(row => row.icon), ['?', '?', '?', '…', '✗', '✗', '✗', '✗', '✓', '✓', '✗']);
+});
+
+test('history keeps sealed details and only a live proposal offers choices', async () => {
+  const result = await page_(p => {
+    const cards = [{ resolved: 'approve_task', available: true }, { resolved: 'deny' },
+      { available: false }, {}, { available: true }].map((state, index) =>
+      window.__card.renderAskUserCard({ ...p, approval_id: String(index), ...state }, { history: true }));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '1' }));
+    return {
+      answers: cards.map(card => card.querySelector('.ask-user-answer-value')?.textContent || null),
+      controls: cards.map(card => card.querySelectorAll('button, input').length),
+      fingerprints: cards.every(card => card.innerText.includes(p.action.digest)),
+      sent: window.approvals.length,
+    };
+  }, payload());
+  assert.deepEqual(result.answers, [fixture.options[0].label, 'Deny', 'No longer available', 'No longer available', null]);
+  assert.deepEqual(result.controls, [0, 0, 0, 0, fixture.options.length]);
+  assert.equal(result.fingerprints, true);
+  assert.equal(result.sent, 0);
+});
+
+test('policy requires a session and a fresh scoped grant on every opening', async () => {
+  const policy = await readFile(new URL('../static/js/executionPolicy.js', import.meta.url), 'utf8');
+  const html = await readFile(new URL('../static/index.html', import.meta.url), 'utf8');
+  const css = await readFile(new URL('../static/css/01-agent-chat.css', import.meta.url), 'utf8');
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    const bar = html.slice(html.indexOf('<div id="execution-policy"'), html.indexOf('<!-- Model picker (inside chatbox'));
+    await page.setContent(`<style>${css}</style><div class="chat-input-top">${bar}<div class="model-picker-wrap">Model picker</div></div>`);
+    await page.evaluate(async code => {
+      window.chat = '';
+      window.calls = [];
+      window.errors = [];
+      window.getCurrentSessionId = () => window.chat;
+      window.getWorkspace = () => 'workspace';
+      window.uiModule = { showToast: msg => window.errors.push(msg) };
+      window.loadAuthStatus = async () => ({ auth_enabled: true, authenticated: true });
+      window.fetch = async (url, opts) => {
+        window.calls.push([url, opts.method]);
+        return new Response(JSON.stringify({ mode: 'ask', grant: null }), { status: opts.method === 'GET' ? 200 : 409 });
+      };
+      await import('data:text/javascript;charset=utf-8,' + encodeURIComponent(code.replace(/^import .*$/gm, '')));
+    }, policy);
+    const select = page.locator('#execution-policy-select');
+    const change = id => page.evaluate(sid => {
+      window.chat = sid;
+      window.dispatchEvent(new Event('odysseus:session-changed'));
+    }, id);
+    assert.ok(await select.isDisabled());
+    await change('one');
+    await select.selectOption('yolo');
+    const dimensions = await page.locator('#execution-policy').evaluate(bar => ({
+      spans: bar.offsetWidth === bar.parentElement.clientWidth,
+      fits: bar.scrollWidth <= bar.clientWidth,
+      lines: new Set([...bar.querySelectorAll('[name="ep-perm"]')].map(el => el.offsetTop)).size,
+    }));
+    assert.deepEqual(dimensions, { spans: true, fits: true, lines: 4 });
+    await page.fill('#execution-policy-objective', 'private task');
+    await page.selectOption('#execution-policy-lifetime', '240');
+    await page.check('[name="ep-perm"][value="external"]');
+    await change('two');
+    await page.waitForSelector('#execution-policy-form', { state: 'hidden' });
+    await select.selectOption('yolo');
+    assert.equal(await page.inputValue('#execution-policy-objective'), '');
+    assert.equal(await page.inputValue('#execution-policy-lifetime'), '60');
+    assert.ok(!await page.isChecked('[name="ep-perm"][value="external"]'));
+    await page.keyboard.press('Escape');
+    await select.selectOption('auto');
+    await page.click('#execution-policy-confirm');
+    await page.waitForFunction(() => window.errors.length === 1);
+    assert.deepEqual(await page.evaluate(() => window.calls), [
+      ['/api/sessions/one/execution-policy', 'GET'],
+      ['/api/sessions/two/execution-policy', 'GET'],
+      ['/api/sessions/two/execution-policy', 'PUT'],
+    ]);
+    await change('');
+    assert.ok(await select.isDisabled());
+  } finally { await page.close(); }
 });

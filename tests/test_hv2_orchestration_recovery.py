@@ -63,6 +63,13 @@ def _approve(client, base_url, form, card, decision="approve"):
         **form, "message": "", "tool_approval_id": card["approval_id"], "tool_approval_decision": decision})
 
 
+def _display_cards(client, base_url, session, limit=None):
+    response = client.get(f"{base_url}/api/history/{session}", params={"limit": limit} if limit else {})
+    response.raise_for_status()
+    return [event["ask_user"] for message in response.json()["history"]
+            for event in message.get("metadata", {}).get("tool_events", []) if event.get("ask_user")]
+
+
 def _native_exchange(messages, call_ids):
     """The assistant tool-call message carrying exactly *call_ids* and its results."""
     index = next(i for i, message in enumerate(messages)
@@ -99,6 +106,9 @@ def test_batch_of_exact_operations_is_serialized_one_approval_at_a_time(tmp_path
             assert _rows(database, "SELECT COUNT(*) FROM notes") == [(0,)]
             assert _rows(database, "SELECT COUNT(*) FROM documents") == [(0,)]
 
+            for limit in (None, 12):
+                assert _display_cards(alice, base_url, "s-alice", limit) == [{**first, "available": True}]
+
             # Cross-owner, cross-session, Plan and delegated credentials cannot consume it.
             assert _approve(bob, base_url, {**form, "session": "s-bob"}, first)[0] == 409
             assert _approve(alice, base_url, {**form, "session": "s-alice-2"}, first)[0] == 409
@@ -120,6 +130,11 @@ def test_batch_of_exact_operations_is_serialized_one_approval_at_a_time(tmp_path
             assert len(provider.requests) == 1
             second = _latest_tool_approval(database, "s-alice")
             assert second["approval_id"] != first["approval_id"]
+            decided, live = _display_cards(alice, base_url, "s-alice", 12)
+            assert decided["action"] == first["action"] and decided["resolved"] == "approve_task"
+            assert decided["available"] is False
+            assert live == {**second, "available": True}
+            assert "available" not in second
             assert json.loads(second["action"]["content"]) == DOCUMENT
             assert _approve(alice, base_url, form, first)[0] == 409
 
@@ -264,6 +279,12 @@ def test_pending_and_deferred_operations_follow_current_decisions(tmp_path, prov
                         assert status == 200 and any(isinstance(e, dict) and e.get("decision") == "deny"
                                                      for e in events), raw
                         assert _approve(client, base_url, form, second)[0] == 409
+
+            for limit in (None, 12):
+                cards = _display_cards(client, base_url, session, limit)
+                assert cards and all(card["available"] is False for card in cards)
+                if control == "deny":
+                    assert cards[-1]["resolved"] == "deny"
 
     notes = 0 if control in {"revoked", "superseded"} else 1
     assert _rows(database, "SELECT COUNT(*) FROM notes") == [(notes,)]

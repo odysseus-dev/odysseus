@@ -2498,6 +2498,50 @@ body.bg-pattern-ascii-fireflies {
 	      grid-template-columns: minmax(0, 1fr) auto;
 	      align-items: start;
 	    }
+
+    .execution-policy:not([hidden]) {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      min-width: 0;
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+    .execution-policy .settings-select { flex: none; }
+    .execution-policy .confirm-btn { padding: 5px 9px; font-size: inherit; }
+    #execution-policy-status { flex: 1 1 12em; opacity: .8; }
+    #execution-policy-form {
+      flex: 0 0 100%;
+      box-sizing: border-box;
+      max-height: 45dvh;
+      overflow: auto;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--panel);
+      line-height: 1.5;
+    }
+    #execution-policy-form-title { font-weight: 600; }
+    #execution-policy-form > div { margin-bottom: 6px; }
+    #execution-policy-yolo-perms label {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      padding: 3px 0;
+    }
+    #execution-policy-yolo-perms input {
+      flex: none;
+      margin: 0;
+      accent-color: var(--accent, var(--red));
+    }
+    #execution-policy-objective {
+      display: block;
+      box-sizing: border-box;
+      width: 100%;
+      margin: 8px 0;
+    }
 	    .plan-mode-status {
 	      position: absolute;
 	      right: 0;

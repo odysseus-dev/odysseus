@@ -30,6 +30,44 @@ _HISTORY_INLINE_MEDIA_THRESHOLD = 200_000
 _DATA_IMAGE_RE = re.compile(r"data:image/[^;,\"]+;base64,[A-Za-z0-9+/=\s]+")
 
 
+def _display_approvals(history, request, session_id):
+    """Project live availability onto display copies only, never stored grants."""
+    from routes.execution_policy_routes import _project_id
+    from src.agent_runtime.authority import is_internal_tool_request
+    from src.auth_helpers import is_delegated_credential
+    from src.tool_approvals import tool_approval_store
+
+    for entry in history:
+        metadata = entry.get("metadata") or {}
+        events = metadata.get("tool_events")
+        if not isinstance(events, list):
+            continue
+        displayed = list(events)
+        for index, event in enumerate(events):
+            card = event.get("ask_user") if isinstance(event, dict) else None
+            if not isinstance(card, dict) or card.get("kind") != "tool_approval":
+                continue
+            available = False
+            if not card.get("resolved"):
+                pending = tool_approval_store.peek(card.get("approval_id"))
+                owner = (effective_user(request) or "").strip().casefold()
+                if (pending and pending.owner == owner and pending.session_id == session_id
+                        and not is_delegated_credential(request) and not is_internal_tool_request(request)
+                        and pending.public_payload()["action"] == card.get("action")):
+                    try:
+                        authority = pending.request_authority
+                        available = authority is None or authority.project_id == _project_id(session_id, owner)
+                    except HTTPException:
+                        # Lost project membership. The historical proposal remains visible.
+                        pass
+            if available:
+                # Restore interactive labels and inputs only from the sealed proposal.
+                card = pending.public_payload(reason=card.get("description"))
+            displayed[index] = {**event, "ask_user": {**card, "available": available}}
+        entry["metadata"] = {**metadata, "tool_events": displayed}
+    return history
+
+
 def _sft_trace_file_for_owner(owner: str | None) -> str | None:
     if not str(owner or "").startswith("sft_"):
         return None
@@ -332,7 +370,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                     if not (entry.get("metadata") or {}).get("hidden")
                 ]
                 return {
-                    "history": history_dict,
+                    "history": _display_approvals(history_dict, request, session_id),
                     "model": db_session.model,
                     "endpoint_url": db_session.endpoint_url,
                     "endpoint_id": getattr(db_session, "endpoint_id", None),
@@ -396,7 +434,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 db.close()
 
         return {
-            "history": history_dict,
+            "history": _display_approvals(history_dict, request, session_id),
             "model": session.model,
             "endpoint_url": session.endpoint_url,
             "endpoint_id": getattr(session, "endpoint_id", None),
