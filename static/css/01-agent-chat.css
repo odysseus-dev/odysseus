@@ -2561,6 +2561,10 @@ body.bg-pattern-ascii-fireflies {
 		      line-height: 1;
 		      transition: opacity 0.22s ease, transform 0.22s ease;
 		    }
+		    .chat-input-top:has(.execution-policy:not([hidden])) .plan-mode-status {
+		      top: 0;
+		      bottom: auto;
+		    }
 		    .plan-mode-status[hidden] {
 		      display: none !important;
 		    }
