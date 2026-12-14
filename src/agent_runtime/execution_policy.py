@@ -227,7 +227,7 @@ def _sensitive_action(tool, content, effects) -> bool:
             return False
         if action not in _PRIVATE_ACTION_WRITES.get(tool, ()) or tool == "manage_skills":
             return True
-    if tool == "manage_notes" and action == "update":
+    if action == "update" and E.WRITE_PRIVATE in effects:
         args = _parse_tool_args(content)
         if any(args.get(key) == [] for key in ("items", "checklist_items")):
             return True
@@ -302,7 +302,8 @@ def gate_lift(grant: AutonomyGrant, tool_name, content, *, external_origin: bool
 
 
 def granted_effects(binding: AutonomyBinding) -> frozenset:
-    return permission_effects(binding.permissions) | _ungated_effects()
+    E = _effects()
+    return permission_effects(binding.permissions) | {E.READ_PUBLIC, E.USER_INTERACTION}
 
 
 def yolo_grants(grant: AutonomyGrant, tool: str) -> bool:

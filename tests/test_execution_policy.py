@@ -705,21 +705,26 @@ async def test_first_dispatch_uses_live_autonomy_and_network_scope(
     authority = _authority(security_admin, "Explain how the add function in app.py works.", binding=binding)
     block = ToolBlock("bash", "true")
 
-    async def dispatch(current_authority):
+    async def dispatch(current_authority, exact=None):
         return (await execute_tool_block(block, session_id="s1", owner="alice", workspace=str(security_admin),
-                     security_context=_security(security_admin), request_authority=current_authority))[1]
+                     security_context=_security(security_admin), request_authority=current_authority, exact_approval=exact))[1]
 
     result = await dispatch(authority)
     if mode == "yolo":
+        from src.tool_approvals import tool_approval_store
         assert result["approval_required"] and not workspace_tools
+        exact = tool_approval_store.consume(result["ask_user"]["approval_id"], decision="approve",
+                                            owner="alice", session_id="s1")
+        assert (await dispatch(authority, exact))["exit_code"] == 0
+        assert (await dispatch(authority, exact))["blocked"]
     else:
         assert result["exit_code"] == 0
-        assert workspace_tools == [{"command": "true", "isolated": isolated}]
+    assert workspace_tools == [{"command": "true", "isolated": isolated}]
     child = authority.intersect(_authority(security_admin, "Run bash in this workspace."))
     ep.end_policy("alice", "s1")
     for ended in (authority, child):
         assert (await dispatch(ended))["failure_kind"] == "request_authority_denied"
-    assert len(workspace_tools) == (1 if mode == "auto" else 0)
+    assert len(workspace_tools) == 1
 
 
 @pytest.mark.parametrize("bypass", [{"unattended_tools": {"bash"}}, {"approval_gate_bypassed": True}])
@@ -877,3 +882,21 @@ def test_yolo_manager_proposal_keeps_independent_reads_and_action_limits(securit
     assert not authority.permits(add) and authority.permits(read)
     assert not make(old).permits(add)
     assert not _decide(make(old), _security(security_admin), read.tool, read.input).allowed
+
+
+def test_yolo_explicit_permissions_do_not_imply_other_effects(security_admin):
+    ep = _policy()
+    from src.tool_capabilities import ToolEffect
+    assert ToolEffect.DESTRUCTIVE not in ep.permission_effects(ep.PERMISSIONS)
+    for permissions in ({"personal"}, {"workspace"}, {"network"}, {"external"}):
+        binding = ep.set_policy("alice", "s1", "yolo", workspace=str(security_admin),
+                                permissions=permissions).binding()
+        authority = _authority(security_admin, binding=binding)
+        for permission, tool, args in (
+            ("network", "web_search", {"query": "hello"}),
+            ("workspace", "read_file", {"path": "example"}),
+            ("personal", "manage_notes", {"action": "search", "query": "hello"}),
+            ("external", "mark_email_read", {"uid": "1", "read": True}),
+        ):
+            assert _decide(authority, _security(security_admin), tool, json.dumps(args)).allowed == (
+                permission in permissions)
