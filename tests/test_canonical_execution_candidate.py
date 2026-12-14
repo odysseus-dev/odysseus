@@ -346,6 +346,54 @@ async def test_second_provider_failure_never_replays_a_completed_tool(monkeypatc
     assert next(e['data'] for e in events if e.get('type') == 'completion_decision')['status'] == 'failed'
 
 
+@pytest.mark.parametrize("final", ["answer", "empty", "native", "textual", "error", "budget", "failed-read"])
+async def test_empty_source_answer_has_one_bounded_dispatch_free_recovery(monkeypatch, security_admin, final):
+    source = security_admin / "input.txt"
+    if final != "failed-read":
+        source.write_text("The sample is basalt.")
+    read = call(arguments={"path": str(source)})
+    forbidden = call("write", "write_file", {"path": "out.txt", "content": "unexpected"})
+    retry = {
+        "answer": frames(answer="Basalt."),
+        "empty": frames(answer=" "),
+        "native": frames(forbidden, answer="Saved."),
+        "textual": frames(answer='<tool_call>{"name":"write_file","arguments":{}}</tool_call>'),
+        "error": ['event: error\ndata: {"error":"failure"}\n\n'],
+    }
+    rounds = [frames(read), [event({"delta": "private trace", "thinking": True}), DONE]]
+    if final in retry:
+        rounds.append(retry[final])
+    requests = script(monkeypatch, rounds)
+    options = request(security_admin, "main")
+    options["max_rounds"] = 2 if final == "budget" else 6
+    chunks, events = await run(options)
+    assert len(requests) == len(rounds)
+    assert [e["tool"] for e in events if e.get("type") == "tool_start"] == ["read_file"]
+    assert not (security_admin / "out.txt").exists()
+    if final in retry:
+        last = requests[-1][0]
+        assert not last.get("tools")
+        assert "private trace" not in str(last["messages"])
+        assert [m for m in last["messages"] if m["role"] != "system"] == [
+            m for m in requests[1][0]["messages"] if m["role"] != "system"]
+        assert any(m.get("tool_call_id") == "read-1" and "basalt" in m["content"] for m in last["messages"])
+    [decision] = [e["data"] for e in events if e.get("type") == "completion_decision"]
+    if final == "error":
+        assert decision["status"] == "failed" and DONE not in chunks
+        return
+    assert chunks.count(DONE) == 1
+    [metrics] = [e["data"] for e in events if e.get("type") == "metrics"]
+    assert metrics["rounds"] == len(rounds)
+    assert len(metrics["action_receipts"]) == 1
+    visible = [e["content"] for e in events if e.get("type") == "final_response"]
+    if final == "answer":
+        assert visible == ["Basalt."]
+    else:
+        assert not decision["can_complete"]
+        assert visible == ["The model ended without a visible answer."]
+
+
+
 @pytest.mark.parametrize('entry', ['main', 'wrapped'])
 async def test_one_unverified_claim_cannot_become_successful_prose(monkeypatch, security_admin, entry):
     script(monkeypatch, [frames(answer='I created result.txt. Tests passed.')])

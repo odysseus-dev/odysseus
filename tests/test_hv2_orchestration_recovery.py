@@ -77,6 +77,37 @@ def _native_exchange(messages, call_ids):
     return messages[index], messages[index + 1:index + 1 + len(call_ids)]
 
 
+@pytest.mark.parametrize("activate", [False, True])
+def test_empty_read_answer_recovers_once_and_persists_visible_text(tmp_path, provider, activate):
+    data = tmp_path / "source-answer"
+    env = _build_env(data, activate=activate, canonical_candidate=activate, held_native=activate)
+    _seed_instance(data, provider.base_url, env=env)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "sample.txt").write_text("basalt")
+    provider.scripts["source-answer"] = _sequence(
+        _tool_call_frames("source", "read_file", {"path": "sample.txt"}),
+        _text_frames(""),
+        _text_frames("Basalt."),
+    )
+    with _uvicorn_server(data, env, provider_ports=(provider.port,)) as (base_url, *_):
+        with httpx.Client(timeout=20.0) as alice:
+            _login(alice, base_url, "alice", "AlicePassword123!")
+            status, events, raw = _post_chat_stream(alice, base_url, {
+                "session": "s-alice", "mode": "agent", "workspace": str(workspace),
+                "message": "[case:source-answer] Read sample.txt and name the rock.",
+            })
+    assert status == 200 and "[DONE]" in events, raw
+    assert len(provider.requests) == 3
+    assert provider.requests[1]["offered"] and not provider.requests[2]["offered"]
+    _, [result] = _native_exchange(provider.requests[2]["messages"], ["source"])
+    assert result["tool_call_id"] == "source" and "basalt" in result["content"]
+    assert _metrics(events)["rounds"] == 3
+    assert len(_outputs(events)) == 1
+    assert _rows(data / "app.db", "SELECT content FROM chat_messages WHERE session_id='s-alice' "
+                 "AND role='assistant' ORDER BY rowid DESC LIMIT 1") == [("Basalt.",)]
+
+
 @pytest.mark.parametrize("textual", [False, True])
 def test_batch_of_exact_operations_is_serialized_one_approval_at_a_time(tmp_path, provider, textual):
     data_dir = tmp_path / "serialized"
