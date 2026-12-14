@@ -1463,3 +1463,43 @@ async def test_strict_retry_recovers_a_preheader_connection_failure(monkeypatch,
 
     assert len(attempts) == 2 and attempts[0] == attempts[1]
     assert len(client.payloads) == 1 and "data: [DONE]\n\n" in chunks
+
+
+@pytest.mark.parametrize("variant", ["combined", "split", "invalid_usage", "repeated", "truncated"])
+async def test_tool_and_usage_fields_survive_content_cleanup(monkeypatch, security_admin, variant):
+    url, model = PROVIDERS["openai"]
+    calls = _tool_calls(security_admin)[:1]
+    first = _openai_round(calls, reasoning="")
+    marker = {"content": "<|im_end|>"}
+    if variant == "split":
+        first.insert(0, _sse({"choices": [{"delta": marker}]}))
+    else:
+        frame = json.loads(first[0][6:])
+        frame["choices"][0]["delta"].update(marker)
+        if variant == "invalid_usage":
+            frame["usage"] = {"prompt_tokens": "invalid", "completion_tokens": 1}
+        first[0] = _sse(frame)
+    if variant == "truncated":
+        first[1] = _sse({"choices": [{"delta": {}, "finish_reason": "length"}]})
+    answer = _answer_round("openai")
+    usage = {"prompt_tokens": 42, "completion_tokens": 15}
+    answer.insert(0, _sse({"choices": [{"delta": {"content": "Result. "}}],
+                            "usage": {"prompt_tokens": 42, "completion_tokens": 1}}))
+    answer[1] = _sse({**json.loads(answer[1][6:]), "usage": usage})
+    if variant == "repeated":
+        answer.append(_sse({"choices": [], "usage": usage}))
+    client = ScriptedClient([first, answer])
+    monkeypatch.setattr(llm_core, "_get_http_client", lambda: client)
+    options = request(security_admin, "main")
+    options.update(endpoint_url=url, model=model, max_rounds=3,
+                   messages=[{"role": "user", "content": "Read the input file."}])
+    chunks, events = await run(options, "main")
+    started = [e["tool"] for e in events if e.get("type") == "tool_start"]
+    if variant == "truncated":
+        assert not started and len(client.payloads) == 1
+        return
+    assert started == ["read_file"] and len(client.payloads) == 2
+    assert any("Both files" in s for s in chunks)
+    [metrics] = [e["data"] for e in events if e.get("type") == "metrics"]
+    assert (metrics["input_tokens"], metrics["output_tokens"]) == (42, 15)
+    assert metrics["usage_missing_rounds"] == 1

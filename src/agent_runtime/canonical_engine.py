@@ -1659,6 +1659,8 @@ async def stream_execution(options, profile):
         'round_endpoint_labels': [route.get('endpoint_label') for _, route in state.round_routes],
         'tool_events': list(state.tool_events),
         'usage_buckets': list(state.usage_buckets),
+        'usage_missing_rounds': state.billable_rounds - sum(
+            bucket['usage_source'] == 'real' for bucket in state.usage_buckets),
         **({'failed': True, 'failure': _terminal_failure(error)} if error else {}),
         **state.usage.speed_metrics(perf_counter() - started),
         **terminal_cost_and_cleanup_details(state),

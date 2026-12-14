@@ -4818,6 +4818,10 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     # Accumulate native tool_calls across streaming chunks
     _tc_acc: Dict[int, Dict] = {}  # index -> {id, name, arguments}
     _termination = OpenAIStreamTermination()
+    # Some OpenAI-compatible servers attach cumulative usage to output
+    # deltas. Only the last output snapshot can describe the complete round.
+    pending_output_usage = None
+    separate_usage_seen = False
     _tc_last_idx = [-1]  # most-recently-touched slot, for providers that omit `index`
     _thinking_disabled = _normalize_thinking_mode(thinking_mode) == "off"
     _harmony_router = _HarmonyStreamRouter()
@@ -4899,6 +4903,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                         if kind != "usage":
                             yield "event: error\ndata: " + json.dumps(payload_out) + "\n\n"
                             return
+                        separate_usage_seen = True
                         yield "data: " + json.dumps({"type": "usage", "data": payload_out}) + "\n\n"
                     break
                 if event_name == "error":
@@ -5008,12 +5013,6 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             # Usage chunk (from stream_options)
                             _choices = j.get("choices") or []
                             _delta0 = _choices[0].get("delta") if (_choices and _choices[0] is not None) else None
-                            # Capture usage whenever the chunk carries it and
-                            # the delta has no actual output. Some gateways /
-                            # local servers attach usage to the FINAL delta,
-                            # which also carries role/finish_reason (so it is
-                            # not exactly None/{}/{"content": None}); gating on
-                            # those exact shapes discarded their token counts.
                             _delta_has_output = isinstance(_delta0, dict) and (
                                 _delta0.get("content")
                                 or _delta0.get("reasoning_content")
@@ -5029,13 +5028,12 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     or "completion_tokens" in u
                                 )
                             )
-                            if _has_genuine_usage and not _delta_has_output:
-                                _usage_data = _normalize_usage_counts(
-                                    u.get("prompt_tokens", 0),
-                                    u.get("completion_tokens", 0),
-                                )
-                                if _usage_data is None:
-                                    continue
+                            if _delta_has_output:
+                                pending_output_usage = None
+                            _usage_data = _normalize_usage_counts(
+                                u.get("prompt_tokens", 0), u.get("completion_tokens", 0),
+                            ) if _has_genuine_usage else None
+                            if _usage_data is not None:
                                 # OpenRouter reports the actual USD cost of the
                                 # turn in usage.cost — pass it through so the
                                 # backend can persist real spend (estimator is
@@ -5064,8 +5062,12 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     _usage_data["model"] = _actual_model
                                     if not _same_model_identity(_actual_model, model):
                                         _usage_data["requested_model"] = model
-                                yield f'data: {json.dumps({"type": "usage", "data": _usage_data})}\n\n'
-                            elif "choices" in j:
+                                if _delta_has_output:
+                                    pending_output_usage = _usage_data
+                                else:
+                                    separate_usage_seen = True
+                                    yield f'data: {json.dumps({"type": "usage", "data": _usage_data})}\n\n'
+                            if "choices" in j:
                                 _c0 = (j["choices"] or [None])[0]
                                 if _c0 is None:
                                     continue
@@ -5097,10 +5099,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                             yield _degenerate
                                             return
                                         yield _stream_delta_event(reasoning, thinking=True)
+                                    content = _strip_visible_chat_template_artifacts(content)
                                     if content:
-                                        content = _strip_visible_chat_template_artifacts(content)
-                                        if not content:
-                                            continue
                                         _degenerate = degenerate_guard.check(content)
                                         if _degenerate:
                                             yield _degenerate
@@ -5202,6 +5202,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         for value, private in _inline_thinking.feed("", final=True):
             if not private or not _thinking_disabled:
                 yield _stream_delta_event(value, thinking=private)
+        if pending_output_usage is not None and not separate_usage_seen:
+            yield f'data: {json.dumps({"type": "usage", "data": pending_output_usage})}\n\n'
         tc_event = _emit_tool_calls()
         if tc_event:
             yield tc_event
