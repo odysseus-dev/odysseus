@@ -125,7 +125,10 @@ def _is_legacy_google_flow(identifier: str) -> bool:
 
 def _reject_internal_tool_mutation(request: Request) -> None:
     """Reject MCP server/policy/OAuth mutations initiated via the internal tool bridge."""
-    internal_token = request.headers.get(INTERNAL_TOOL_HEADER)
+    headers = getattr(request, "headers", None)
+    if not headers:
+        return
+    internal_token = headers.get(INTERNAL_TOOL_HEADER)
     if internal_token and secrets.compare_digest(internal_token, INTERNAL_TOOL_TOKEN):
         raise HTTPException(
             403,
