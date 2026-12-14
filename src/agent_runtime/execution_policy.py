@@ -239,11 +239,11 @@ def _sensitive_action(tool, content, effects) -> bool:
         args = _parse_tool_args(content)
         return bool(args.keys() - {"action", "task_id", "name"})
     if tool == "apply_patch":
-        args = _parse_tool_args(content) if isinstance(content, dict) or str(content).lstrip().startswith("{") else None
-        patches = ([args[key] for key in ("patch_text", "patchText", "patch") if key in args]
-                   if args is not None else [content])
-        return not patches or any(not isinstance(patch, str) or any(
-            line.startswith("*** Delete File:") for line in patch.splitlines()) for patch in patches)
+        import json
+        from src.workspace_broker.authority import exact_patch_text, parse_patch
+
+        text = exact_patch_text(json.dumps(content) if isinstance(content, dict) else content)
+        return any(operation["kind"] == "delete" for operation in parse_patch(text))
     if tool == "write_file":
         from src.agent_tools.filesystem_tools import _parse_write_intent
         body = content.get("content") if isinstance(content, dict) else _parse_write_intent(content)[1]
