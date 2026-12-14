@@ -101,6 +101,7 @@ _TEST_SUBJECT = re.compile(r'\b(?:tests?|test suite|pytest|unittest|checks?|veri
 _CLAIM_PATH = re.compile(_ARTIFACT_PATH)
 _CLAIM_RESOURCE = re.compile(r'\b(document|note|memory)\b', re.I)
 _BARE_SUCCESS = re.compile(r'^\s*(?:done|completed|success|all done|all set|fixed)[.!]?\s*$', re.I)
+_BARE_RESOURCE_ACK = re.compile(r'(?:added|created|updated|edited|modified|saved|stored)[.!]?', re.I)
 _NON_REPORT_SCOPE = re.compile(
     r'^\s*(?:if|unless|suppose|imagine|hypothetically|for\s+(?:example|instance))\b|'
     r'\b(?:if|when|whenever|unless|until)\b|'
@@ -227,7 +228,13 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
             if fresh:
                 confirmed.update((item.record_id, item) for item in fresh)
                 indent = statement[:len(statement) - len(statement.lstrip())]
-                kept.append(indent + resource_confirmation(fresh))
+                receipt = resource_confirmation(fresh)
+                # Only a whole, compatible acknowledgement of one settled
+                # commit can accompany the receipt. Never copy a free-form suffix.
+                if (decision.can_complete and len(ledger.resource_commits) == 1
+                        and _BARE_RESOURCE_ACK.fullmatch(text.strip())):
+                    receipt = text.strip() + ' ' + receipt
+                kept.append(indent + receipt)
         else:
             kept.append(statement)
     prose = ''.join(kept).strip() if removed or replaced else text
@@ -268,7 +275,7 @@ def _completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDe
     effects = _verified_effects(ledger, stated) if removed else ''
     if incomplete or (removed and execution_required and decision.status in {CompletionStatus.UNVERIFIED, CompletionStatus.AWAITING_USER}):
         reason = incomplete or removed
-        missing = (' Missing artifacts: ' + ', '.join(decision.missing_artifacts) + '.'
+        missing = (' Affected paths: ' + ', '.join(decision.missing_artifacts) + '.'
                    if decision.missing_artifacts else '')
         notice = 'The task is incomplete: ' + reason.rstrip('.') + '.' + missing
         recorded = [path for path in ledger.requirements.required_artifacts
@@ -286,7 +293,10 @@ def _completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDe
             facts.append('Output available: ' + ', '.join(ledger.requirements.required_artifacts) + '.')
         if decision.status == CompletionStatus.VERIFIED or ledger._supports_verifier_claim():
             facts.append('The latest executable verification passed.')
-        elif any(e.kind == EvidenceKind.ARTIFACT_VALIDATION and e.authoritative and e.success for e in ledger.events):
+        elif (ledger.requirements.required_artifacts
+              and sum(e.kind == EvidenceKind.ARTIFACT_VALIDATION and e.tool == "read_file"
+                      and e.authoritative and e.success and e.event_id in decision.evidence_ids
+                      for e in ledger.events) == len(ledger.requirements.required_artifacts)):
             facts.append('Artifact readback verified. No passing executable test result was recorded.')
         else:
             facts.append('No passing executable test result was recorded.')
@@ -502,7 +512,8 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                                    can_complete=False, reason='Model request failed')
             # Exhaustion limits execution; factual source synthesis can remain
             # useful and must not be replaced merely because the budget ended.
-            presentation_decision = ledger.evaluate(awaiting_user=awaiting) if exhausted and not provider_error else decision
+            synthesis = exhausted and not provider_error and not _BARE_RESOURCE_ACK.fullmatch(answer.strip())
+            presentation_decision = ledger.evaluate(awaiting_user=awaiting) if synthesis else decision
             filtered_answer, reason = _completion_answer(answer, ledger, presentation_decision)
             safe_answer = _disclose(filtered_answer, ledger)
             # Evaluate each earlier draft as well as the final replacement.

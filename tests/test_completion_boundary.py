@@ -551,3 +551,50 @@ def test_the_omission_notice_names_nothing_when_nothing_completed():
     ledger = _receipts(('manage_notes', {'action': 'delete', 'id': 'n2'}, 1))
     answer, _ = completion_answer('I executed everything you asked.', ledger, ledger.evaluate())
     assert answer == 'Unsupported execution claims were omitted: no matching operation supports the execution claim.'
+
+
+def _artifact_turn(actions, *, paths=('one.txt',), verify=False):
+    events = [{'tool': tool, 'command': json.dumps({'path': path, 'content': 'sample'}),
+               'exit_code': code, 'round': index}
+              for index, (tool, path, code) in enumerate(actions, 1)]
+    requirements = CompletionRequirements(required_artifacts=paths, verifier_required=verify)
+    ledger = EvidenceLedger.from_tool_events(events, requirements)
+    decision = ledger.evaluate()
+    return decision, completion_answer('Result.', ledger, decision)[0]
+
+
+_READ = ('read_file', 'one.txt', 0)
+_WRITE = ('write_file', 'one.txt', 0)
+
+
+@pytest.mark.parametrize('before', [[], [_READ], [_READ, _READ]])
+def test_initial_inspection_is_neither_a_requirement_nor_verification(before):
+    decision, answer = _artifact_turn(before + [_WRITE])
+    assert decision.status.value == 'satisfied' and len(decision.evidence_ids) == 1
+    assert 'readback' not in answer and 'validation' not in decision.reason
+    assert not _artifact_turn(before + [_WRITE], verify=True)[0].can_complete
+
+
+def test_readback_summary_requires_current_coverage_of_every_target():
+    paths = ('one.txt', 'two.txt')
+    actions = [_WRITE, ('write_file', 'two.txt', 0), _READ]
+    decision, answer = _artifact_turn(actions, paths=paths)
+    assert decision.can_complete and 'readback' not in answer and 'validation' not in decision.reason
+    assert not _artifact_turn(actions, paths=paths, verify=True)[0].can_complete
+    decision, answer = _artifact_turn(actions + [('read_file', 'two.txt', 0)], paths=paths)
+    assert decision.can_complete and 'readback' in answer
+
+
+@pytest.mark.parametrize('actions', [
+    [_WRITE, _READ, _WRITE], [_WRITE, ('read_file', 'one.txt', 1)],
+    [('read_file', 'one.txt', 1), _WRITE],
+])
+def test_failed_or_superseded_validation_still_blocks(actions):
+    decision, answer = _artifact_turn(actions)
+    assert not decision.can_complete and 'readback verified' not in answer
+
+
+def test_missing_mutation_evidence_does_not_assert_file_absence():
+    decision, answer = _artifact_turn([_READ])
+    assert not decision.can_complete and decision.missing_artifacts == ('one.txt',)
+    assert 'Missing artifacts' not in answer and 'one.txt' in answer

@@ -228,6 +228,7 @@ _PROPOSALS = {
 @pytest.mark.parametrize("final,expected", [
     ("Done! I've added it for you.", "Done! {confirmation}"),
     ("Saved, as requested.", "{confirmation}"),
+    ("Saved.", "Saved. {confirmation}"),
     ("Listo, lo he guardado.", "Listo, lo he guardado."),
     ("I created the document.", None),
     ('I saved the text "buy milk" as you asked.', None),
@@ -432,3 +433,24 @@ def test_web_renderer_shows_the_label_literally(label):
     text = _confirmation(label)
     rendered = _run_markdown_case(text, with_katex=True)
     assert html.unescape(rendered.replace("<code>", "`").replace("</code>", "`")) == f"<p>{text}</p>", rendered
+
+
+@pytest.mark.parametrize("family,action,ack", [
+    ("document", "create", "Created."), ("note", "update", "Updated!"),
+    ("memory", "create", "Stored."), ("note", "create", "Saved"),
+])
+def test_single_compatible_acknowledgement_keeps_server_receipt(stores, family, action, ack):
+    ledger = _ledger([_committed(stores, family, action)])
+    answer, reason = _answer(ledger, ack)
+    assert not reason and answer.startswith(ack + " The application ")
+    assert answer.count("The application") == 1
+    for decision in (ledger.evaluate(awaiting_user=True), ledger.evaluate(exhausted=True)):
+        assert ack not in completion_answer(ack, ledger, decision)[0]
+    for extra in (_event("write_file", success=False), _committed(stores, "note" if family != "note" else "memory")):
+        assert ack not in _answer(_ledger([_committed(stores, family, action), extra]), ack)[0]
+
+
+def test_one_confirmed_identity_does_not_attest_a_second(stores):
+    ledger = _ledger([_committed(stores, "note")])
+    answer, reason = _answer(ledger, 'I created the note "Groceries" and the note "Invoices".')
+    assert reason and "Invoices" not in answer and NOTE_RECEIPT in answer

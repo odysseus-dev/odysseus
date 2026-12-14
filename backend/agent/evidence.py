@@ -1195,7 +1195,7 @@ class EvidenceLedger:
             rf'\b{resource}\s+(?:(?:titled|named|called|with\s+ID)\s+)?(?:{_RESOURCE_IDENTITY.pattern})',
             original, re.I,
         )
-        if match is None:
+        if match is None or sum(1 for _ in _RESOURCE_IDENTITY.finditer(original)) != 1:
             return False
         target = next(value for value in match.groups() if value is not None)
         matching = {item.record_id for item in self.resource_commits if item.resource == resource
@@ -1438,10 +1438,13 @@ class EvidenceLedger:
             latest_validation_index, latest_validation = matching_validations[-1]
             latest_artifact_mutation_index = max(matching_mutation_indices, default=-1)
             if latest_validation_index < latest_artifact_mutation_index:
-                # A pre-edit inspection cannot invalidate executable checks
-                # that passed against the later mutation. It still cannot
-                # stand in for current verification when no such check exists.
                 if latest_verifier_index > latest_artifact_mutation_index:
+                    continue
+                # Reading the original before editing does not add a verification
+                # requirement. Never count that read as evidence for the edit.
+                if (not self.requirements.verifier_required
+                        and latest_validation_index < matching_mutation_indices[0]
+                        and all(e.tool == "read_file" and e.success for _, e in matching_validations)):
                     continue
                 return CompletionDecision(
                     CompletionStatus.BLOCKED,
@@ -1512,7 +1515,7 @@ class EvidenceLedger:
                 True,
                 (
                     "all declared artifacts have successful mutation and validation evidence"
-                    if current_validation_ids
+                    if len(current_validation_ids) == len(self.requirements.required_artifacts)
                     else "all declared artifacts have successful execution evidence; no executable verifier was reported"
                 ),
                 tuple([*satisfied_ids, *current_validation_ids]),
