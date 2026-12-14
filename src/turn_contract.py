@@ -16,8 +16,32 @@ from types import MappingProxyType
 from typing import Iterable, Mapping
 
 from src.action_intents import classify_tool_intent
+from src.request_language import spanish_routing_gloss
 from src.tool_policy import ToolPolicy
 from src.text_scanning import has_prefixed_token_match
+
+
+def _spanish_gloss_fallback(found):
+    """Classify the English gloss of a Spanish request when English finds nothing.
+
+    The grammar below is English. ``found(result)`` says whether the original
+    classification recognized anything; only when it did not is the request's
+    deterministic English gloss classified instead. English requests, and any
+    Spanish request the grammar already recognizes, are returned unchanged.
+    """
+    def decorate(classify):
+        @wraps(classify)
+        def classify_with_gloss(message, *args, **kwargs):
+            result = classify(message, *args, **kwargs)
+            if found(result):
+                return result
+            gloss = spanish_routing_gloss(str(message or ""))
+            if gloss is None:
+                return result
+            glossed = classify(gloss, *args, **kwargs)
+            return glossed if found(glossed) else result
+        return classify_with_gloss
+    return decorate
 
 
 FAMILY_TOOLS = {
@@ -1043,6 +1067,7 @@ def _routing_email_scope(message: str) -> str:
     return stripped[:base_off + use_m.start()] + use_m.group('boundary') + 'Use the email mailbox.'
 
 
+@_spanish_gloss_fallback(lambda selected: selected is not None)
 def selected_tools_for_request(message: str) -> frozenset[str] | None:
     """Narrow only a complete, explicit operation; None retains family scope.
 
@@ -3075,6 +3100,7 @@ def note_read_intent(user_text: str) -> tuple[str, bool]:
     return query, needs_body
 
 
+@_spanish_gloss_fallback(lambda operation: operation is not None)
 def required_read_operation_for_request(message: str, history: Iterable = ()) -> RequiredReadOperation | None:
     """Resolve complete list/read requests, or repeat an exact prior read.
 
@@ -4874,6 +4900,7 @@ def corrected_browser_target(message: str, history: Iterable = ()) -> dict | Non
     return None
 
 
+@_spanish_gloss_fallback(lambda families: bool(families) and not families <= {"unknown"})
 def requested_capabilities(message: str, history: Iterable = (), *, active_document=False, workspace=False, image_attachment=False) -> frozenset[str]:
     """Classify once; inherit a prior capability only for a referential follow-up."""
     message = _routing_email_scope(editor_request_instructions(message))
