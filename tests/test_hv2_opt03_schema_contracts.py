@@ -170,6 +170,22 @@ def _enable_canonical_env(monkeypatch) -> None:
     initialize_tool_policy(engine)
 
 
+@pytest.mark.parametrize("extra", [
+    {"content": "Untitled"}, {"body": "Legacy"}, {"items": [{"text": "Milk"}]},
+    {"title": "Title", "content": "Body"}, {"text": "Draft", "session_id": "s1"},
+])
+def test_note_creation_preserves_supported_fields_and_rejects_unknown_ones(extra):
+    schema = [s for s in FUNCTION_TOOL_SCHEMAS if s["function"]["name"] == "manage_notes"]
+    call = {"id": "n", "name": "manage_notes", "arguments": json.dumps({"action": "create", **extra})}
+    proposal = CandidateRound(native_seen=True, calls=[call])
+    [(_, block)] = validate_batch(proposal, schema, set())
+    assert json.loads(block.content) == {"action": "add", **extra}
+    call["arguments"] = json.dumps({"action": "add", **extra, "private-key": "private-value"})
+    with pytest.raises(ValueError, match="remove unsupported fields") as exc:
+        validate_batch(proposal, schema, set())
+    assert "private" not in str(exc.value)
+
+
 def test_opt03_validate_batch_normalizes_before_schema_validation():
     rr = CandidateRound()
     rr.native_seen = True

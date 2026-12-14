@@ -312,6 +312,11 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
         block = (ToolBlock(name, raw) if name in external_names
                  else function_call_to_tool_block(name, normalized_raw))
         if block is None:
+            from src.tool_schemas import normalized_native_function_argument_error
+
+            diagnostic = normalized_native_function_argument_error(normalized_name, args)
+            if diagnostic:
+                raise RunValidationError(diagnostic)
             raise RunValidationError('Tool arguments could not be converted for execution')
         if required_read is not None:
             from src.turn_contract import canonical_tool

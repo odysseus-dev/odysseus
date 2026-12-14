@@ -109,6 +109,34 @@ def test_empty_read_answer_recovers_once_and_persists_visible_text(tmp_path, pro
 
 
 @pytest.mark.parametrize("textual", [False, True])
+def test_invalid_note_field_requires_correction_before_approval(tmp_path, provider, textual):
+    data = tmp_path / "note-fields"
+    env = _build_env(data, activate=textual)
+    _seed_instance(data, provider.base_url, env=env)
+    database = data / "app.db"
+    malformed = {"action": "add", "titles": "Private draft", "content": "Body"}
+    provider.scripts["note-fields"] = _sequence(
+        _batch([("bad", "manage_notes", malformed)], textual=textual),
+        _batch([("fixed", "manage_notes", NOTE)], textual=textual),
+        _text_frames("Saved."),
+    )
+    with _uvicorn_server(data, env, provider_ports=(provider.port,)) as (base_url, *_):
+        with httpx.Client(timeout=20.0) as alice:
+            _login(alice, base_url, "alice", "AlicePassword123!")
+            form = {"session": "s-alice", "mode": "agent"}
+            status, _, raw = _post_chat_stream(alice, base_url, {
+                **form, "message": "[case:note-fields] Please take care of it."})
+            assert status == 200 and len(provider.requests) == 2, raw
+            diagnostic = provider.requests[1]["messages"][-1]["content"]
+            assert "title" in diagnostic and "Private draft" not in diagnostic
+            card = _latest_tool_approval(database, "s-alice")
+            assert json.loads(card["action"]["content"]) == {**NOTE, "action": "add"}
+            assert _rows(database, "SELECT COUNT(*) FROM notes") == [(0,)]
+            assert _approve(alice, base_url, form, card)[0] == 200
+    assert _rows(database, "SELECT title, content FROM notes") == [("Groceries", "Milk and bread")]
+
+
+@pytest.mark.parametrize("textual", [False, True])
 def test_batch_of_exact_operations_is_serialized_one_approval_at_a_time(tmp_path, provider, textual):
     data_dir = tmp_path / "serialized"
     env = _build_env(data_dir, activate=False)

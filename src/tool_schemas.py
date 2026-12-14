@@ -310,6 +310,14 @@ def normalized_native_function_argument_error(
     that transport strict, but tell the model how to recover instead of
     returning an opaque converter failure.
     """
+    if tool_type == "manage_notes" and args.get("action") == "add":
+        # Creation permits untitled notes. A misspelled field must not silently
+        # create one or discard part of the body. Keep legacy handler inputs.
+        fields = _schema_properties_for_tool(tool_type, tool_type)
+        legacy = {"text", "body", "items", "session_id", "noteId"}
+        if args.keys() - fields.keys() - legacy:
+            return ("manage_notes add: remove unsupported fields. Use title for the note "
+                    "title, content for the body and checklist_items for a checklist.")
     if tool_type == "pdf_extract":
         source = str(args.get("url") or "").strip()
         if (
