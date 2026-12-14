@@ -79,6 +79,7 @@ function render() {
   select.value = draft?.mode || current.mode;
   const grant = ready && current.grant?.status === 'active' ? current.grant : null;
   el('execution-policy').dataset.mode = current.mode;
+  status.hidden = !!draft;
   actions.hidden = !grant || !!draft;
   for (const button of actions.querySelectorAll('button')) button.disabled = busy;
   if (grant) {
@@ -115,7 +116,10 @@ async function update(method, path, body) {
     loadedSession = sid;
     current = policy;
     receivedAt = performance.now();
-    if (method !== 'GET') panel().hidePopover();
+    if (method !== 'GET') {
+      panel().hidePopover();
+      toggle().focus({ preventScroll: true });
+    }
   } catch (error) {
     if (request !== revision || sid !== sessionId()) return;
     loadedSession = '';
@@ -155,9 +159,12 @@ function choose(mode) {
     : 'Allow workspace changes and isolated commands. Outside content can require approval.';
   el('execution-policy-yolo-perms').hidden = mode !== 'yolo';
   el('execution-policy-workspace').textContent = workspace || '(the chat’s saved workspace)';
+  const previous = current.mode === mode ? current.grant : null;
+  el('execution-policy-objective').value = previous?.objective || '';
   el('execution-policy-lifetime').value = '60';
   for (const input of form.querySelectorAll('input[name="ep-perm"]')) {
-    input.checked = input.value === 'workspace' ? !!workspace && workspaceEligible : input.defaultChecked;
+    const initial = input.value === 'workspace' ? !!workspace && workspaceEligible : input.defaultChecked;
+    input.checked = previous ? previous.permissions.includes(input.value) : initial;
   }
   form.hidden = false;
   render();
