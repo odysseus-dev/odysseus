@@ -376,3 +376,39 @@ def test_tagged_document_rejects_malformed_sequence(raw):
 
     with pytest.raises(ValueError):
         _parse_document_creation(raw)
+
+
+@pytest.mark.parametrize("name,args", [
+    ("create_document", {"title": "Draft", "content": "Body", "formats": "private"}),
+    ("write_file", {"path": "a", "content": "Body", "append": True}),
+    ("write_file", {"command": "a\nBody", "content": "private"}),
+])
+@pytest.mark.parametrize("native", [False, True])
+def test_unconsumed_effect_arguments_reject_entire_batch(name, args, native):
+    items = [{"name": "create_document", "arguments": {"title": "Valid", "content": "Body"}},
+             {"name": name, "arguments": args}]
+    if native:
+        proposal = CandidateRound(native_seen=True, calls=[
+            dict(id=str(i), name=item["name"], arguments=json.dumps(item["arguments"]))
+            for i, item in enumerate(items)])
+    else:
+        proposal = CandidateRound(text="".join("<tool_call>" + json.dumps(item) + "</tool_call>" for item in items))
+    dispatched = {"prior"}
+    with pytest.raises(ValueError, match=name) as exc:
+        validate_batch(proposal, FUNCTION_TOOL_SCHEMAS, dispatched)
+    assert dispatched == {"prior"}
+    assert "private" not in str(exc.value) and "formats" not in str(exc.value)
+
+
+@pytest.mark.parametrize("name,args", [
+    ("create_document", {"title": "Draft", "content": "Body"}),
+    ("create_document", {"title": "Draft", "content": "Body", "language": "en"}),
+    ("write_file", {"command": "a\nBody"}),
+])
+def test_effect_field_checks_allow_legacy_and_optional_shapes(name, args):
+    call = dict(id="ok", name=name, arguments=json.dumps(args))
+    [(_, block)] = validate_batch(CandidateRound(native_seen=True, calls=[call]), FUNCTION_TOOL_SCHEMAS, set())
+    if name == "write_file":
+        assert block.content == "a\nBody"
+    else:
+        assert json.loads(block.content) == {"title": "Draft", "content": "Body"}

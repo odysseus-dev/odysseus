@@ -301,6 +301,16 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
         if not isinstance(args, dict):
             raise RunValidationError('Tool arguments must be an object')
         if name not in external_names:
+            if not denial_only:
+                # The compatibility converters below retain only these fields.
+                # Reject ambiguous effect intent before forming an approval.
+                if name == 'create_document' and args.keys() - {'title', 'content', 'language'}:
+                    raise RunValidationError(
+                        'create_document accepts title, content and optional language for the editor format. '
+                        'Remove other fields.')
+                if name == 'write_file' and args.keys() - {'path', 'content'} and set(args) != {'command'}:
+                    raise RunValidationError(
+                        'write_file accepts path and content for a complete file. Remove other fields.')
             normalized_name, args = normalize_native_function_args(name, args)
             if not denial_only:
                 schema = offered.get(normalized_name, schema)

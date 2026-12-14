@@ -535,3 +535,34 @@ async def test_closing_the_turn_joins_a_running_batched_operation(monkeypatch, s
     assert exited.is_set()
     if phase == "deferred_after_approval":
         assert dispatched == ["web_search", "bash", "read_file"]
+
+
+@pytest.mark.parametrize("textual", [False, True])
+def test_document_field_correction_precedes_exact_approval(tmp_path, provider, textual):
+    data = tmp_path / "doc-fields"
+    env = _build_env(data, activate=True)
+    _seed_instance(data, provider.base_url, env=env)
+    database = data / "app.db"
+    malformed = {"title": "Private draft", "format_typo": "text", "content": "Body"}
+    provider.scripts["doc-fields"] = _sequence(
+        _batch([("bad", "create_document", malformed)], textual=textual),
+        _batch([("fixed", "create_document", DOCUMENT)], textual=textual),
+        _text_frames("Saved."),
+    )
+    with _uvicorn_server(data, env, provider_ports=(provider.port,)) as (url, *_):
+        with httpx.Client(timeout=20) as client:
+            _login(client, url, "alice", "AlicePassword123!")
+            form = {"session": "s-alice", "mode": "agent"}
+            status, events, _ = _post_chat_stream(client, url, {
+                **form, "message": "[case:doc-fields] Please take care of it."})
+            assert status == 200 and len(provider.requests) == 2
+            diagnostic = provider.requests[1]["messages"][-1]["content"]
+            assert "language" in diagnostic and "Private draft" not in diagnostic and "format_typo" not in diagnostic
+            assert sum(isinstance(e, dict) and e.get("type") == "ask_user" for e in events) == 1
+            card = _latest_tool_approval(database, "s-alice")
+            assert json.loads(card["action"]["content"]) == DOCUMENT
+            assert _rows(database, "SELECT COUNT(*) FROM documents") == [(0,)]
+            assert _approve(client, url, form, card)[0] == 200
+            assert _approve(client, url, form, card)[0] == 409
+    assert _rows(database, "SELECT title, language, current_content FROM documents") == [
+        ("Minutes", "text", "Agreed items")]
