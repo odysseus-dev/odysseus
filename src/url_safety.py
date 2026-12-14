@@ -59,8 +59,14 @@ _SHARED_ADDRESS_SPACE_V4 = ipaddress.ip_network("100.64.0.0/10")
 _NAT64_WELL_KNOWN_PREFIX_V6 = ipaddress.ip_network("64:ff9b::/96")
 
 _LOCALHOST_NAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"})
-# Alibaba's metadata endpoint is shared address space, not link-local.
-_METADATA_IPS = {ipaddress.ip_address("100.100.100.200")}
+# Cloud metadata endpoints outside link-local (169.254.0.0/16, fe80::/10):
+# Alibaba's metadata IP sits in shared space (100.64.0.0/10) and AWS's IPv6
+# IMDS sits in ULA space (fc00::/7), so both would otherwise pass local-first
+# checks when block_private=False.
+_METADATA_IPS = frozenset({
+    ipaddress.ip_address("100.100.100.200"),
+    ipaddress.ip_address("fd00:ec2::254"),
+})
 
 
 def _nat64_well_known_embedded_ipv4(
