@@ -248,7 +248,7 @@
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/static/fonts/FiraCode-Regular.woff2">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/static/fonts/FiraCode-SemiBold.woff2">
   <link rel="stylesheet" href="/static/css/00-tokens.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20261117settingssearch1">
+  <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20261214policy">
   <link rel="stylesheet" href="/static/css/02-compare.css?v=20261117settingssearch1">
   <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261117settingssearch1">
   <link rel="stylesheet" href="/static/css/04-memory.css?v=20261117settingssearch1">
@@ -1097,34 +1097,43 @@
           </button>
         </div>
         <div id="execution-policy" class="execution-policy" data-mode="ask" hidden>
-          <label for="execution-policy-select">Policy</label>
-          <select class="settings-select" id="execution-policy-select" disabled aria-label="Execution policy for this chat">
-            <option value="plan">Plan</option>
-            <option value="ask" selected>Ask</option>
-            <option value="auto">Auto</option>
-            <option value="yolo">YOLO</option>
-          </select>
-          <span id="execution-policy-status" aria-live="polite"></span>
-          <span id="execution-policy-actions" hidden>
-            <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-complete" title="Mark the authorized task complete and return to Ask">Done</button>
-            <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-revoke" title="Revoke autonomy now and return to Ask">Revoke</button>
-          </span>
-          <div id="execution-policy-form" hidden role="dialog" aria-modal="false" aria-labelledby="execution-policy-form-title">
-            <div id="execution-policy-form-title"></div>
-            <div>Workspace: <code id="execution-policy-workspace"></code></div>
-            <div id="execution-policy-yolo-perms" hidden>
-              <label><input type="checkbox" name="ep-perm" value="workspace" checked> workspace (read, write, contained execution)</label>
-              <label><input type="checkbox" name="ep-perm" value="network" checked> network (web access, networked execution)</label>
-              <label><input type="checkbox" name="ep-perm" value="personal"> personal data (notes, calendar, documents)</label>
-              <label><input type="checkbox" name="ep-perm" value="external"> external actions (send or delete mail)</label>
+          <button type="button" class="model-picker-btn" id="execution-policy-toggle" disabled
+                  popovertarget="execution-policy-panel" aria-controls="execution-policy-panel"
+                  aria-expanded="false" aria-haspopup="dialog" aria-label="Execution policy">
+            <span id="execution-policy-label">Ask</span>
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 15 12 9 18 15"/></svg>
+          </button>
+          <div id="execution-policy-panel" popover="auto" role="dialog" aria-label="Execution policy">
+            <label for="execution-policy-select">Execution policy</label>
+            <select class="settings-select" id="execution-policy-select" disabled aria-label="Execution policy for this chat">
+              <option value="plan">Plan</option>
+              <option value="ask" selected>Ask</option>
+              <option value="auto">Auto</option>
+              <option value="yolo">YOLO</option>
+            </select>
+            <div id="execution-policy-status" aria-live="polite"></div>
+            <div id="execution-policy-actions" hidden>
+              <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-change">Change grant</button>
+              <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-complete" title="Mark the authorized task complete and return to Ask">Done</button>
+              <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-revoke" title="Revoke autonomy now and return to Ask">Revoke</button>
             </div>
-            <label>For <select class="settings-select" id="execution-policy-lifetime">
-              <option value="30">30 minutes</option><option value="60" selected>1 hour</option>
-              <option value="120">2 hours</option><option value="240">4 hours</option>
-            </select></label>
-            <input class="settings-select" aria-label="Task (optional)" id="execution-policy-objective" type="text" maxlength="500" placeholder="Task (optional, shown with the grant)">
-            <button type="button" class="confirm-btn confirm-btn-primary" id="execution-policy-confirm">Grant</button>
-            <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-cancel">Cancel</button>
+            <div id="execution-policy-form" hidden role="group" aria-labelledby="execution-policy-form-title">
+              <div id="execution-policy-form-title"></div>
+              <div>Workspace: <code id="execution-policy-workspace"></code></div>
+              <div id="execution-policy-yolo-perms" hidden>
+                <label><input type="checkbox" name="ep-perm" value="workspace"> Workspace files</label>
+                <label><input type="checkbox" name="ep-perm" value="network"> Network access for fetches and approved commands</label>
+                <label><input type="checkbox" name="ep-perm" value="personal" checked> Personal data including notes, documents and tasks</label>
+                <label><input type="checkbox" name="ep-perm" value="external"> Reversible mail flags</label>
+              </div>
+              <label>Duration <select class="settings-select" id="execution-policy-lifetime">
+                <option value="30">30 minutes</option><option value="60" selected>1 hour</option>
+                <option value="120">2 hours</option><option value="240">4 hours</option>
+              </select></label>
+              <input class="settings-select" aria-label="Task (optional)" id="execution-policy-objective" type="text" maxlength="500" placeholder="Task (optional, shown with the grant)">
+              <button type="button" class="confirm-btn confirm-btn-primary" id="execution-policy-confirm">Grant</button>
+              <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-cancel">Cancel</button>
+            </div>
           </div>
         </div>
         <!-- Model picker (inside chatbox, top-right) -->
@@ -2864,7 +2873,7 @@
 <script type="module" src="/static/js/codeRunner.js?v=20260831richtexttools91"></script>
 <script type="module" src="/static/js/chatStream.js?v=20261026devsync1"></script>
 <script type="module" src="/static/js/chat.js?v=20260917toolttft1"></script>
-<script type="module" src="/static/js/executionPolicy.js?v=20261205policy2"></script>
+<script type="module" src="/static/js/executionPolicy.js?v=20261214policy"></script>
 <script type="module" src="/static/js/cookbook.js"></script>
 <script type="module" src="/static/js/cookbookSchedule.js"></script>
 <script type="module" src="/static/js/search-chat.js"></script>
