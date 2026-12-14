@@ -1442,14 +1442,15 @@ async def stream_execution(options, profile):
                     break
                 state.transition(Phase.VALIDATING)
                 if recovering_answer:
-                    from src.tool_parsing import strip_tool_blocks
+                    from src.tool_parsing import _contains_explicit_tool_markup, strip_tool_blocks
 
-                    answer = strip_tool_blocks(result.text, skip_fenced=True).strip()
-                    if recovering_answer is AnswerRecovery.EMPTY_SOURCE_ANSWER:
-                        if result.native_seen or '<tool_call' in result.text:
-                            answer = ''
-                    else:
-                        if not answer or result.calls:
+                    # Recovery has no tool offer. Do not present an action envelope
+                    # as an answer, even when it uses an unsupported spelling.
+                    attempted = (result.native_seen or result.calls or '<tool_call' in result.text
+                                 or _contains_explicit_tool_markup(result.text))
+                    answer = '' if attempted else strip_tool_blocks(result.text, skip_fenced=True).strip()
+                    if recovering_answer is AnswerRecovery.TOOL_FAILURE:
+                        if not answer:
                             answer = 'The previous tool call failed and I could not complete the requested operation.'
                         exhausted = True
                     yield event({'type': 'final_response', 'content': answer})

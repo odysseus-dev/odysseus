@@ -346,7 +346,7 @@ async def test_second_provider_failure_never_replays_a_completed_tool(monkeypatc
     assert next(e['data'] for e in events if e.get('type') == 'completion_decision')['status'] == 'failed'
 
 
-@pytest.mark.parametrize("final", ["answer", "empty", "native", "textual", "error", "budget", "failed-read"])
+@pytest.mark.parametrize("final", ["answer", "empty", "native", "textual", "alternate", "invoke", "error", "budget", "failed-read"])
 async def test_empty_source_answer_has_one_bounded_dispatch_free_recovery(monkeypatch, security_admin, final):
     source = security_admin / "input.txt"
     if final != "failed-read":
@@ -358,6 +358,8 @@ async def test_empty_source_answer_has_one_bounded_dispatch_free_recovery(monkey
         "empty": frames(answer=" "),
         "native": frames(forbidden, answer="Saved."),
         "textual": frames(answer='<tool_call>{"name":"write_file","arguments":{}}</tool_call>'),
+        "alternate": frames(answer='[TOOL_CALL] read_file({"path":"x"})'),
+        "invoke": frames(answer='<invoke name="read_file"></invoke>'),
         "error": ['event: error\ndata: {"error":"failure"}\n\n'],
     }
     rounds = [frames(read), [event({"delta": "private trace", "thinking": True}), DONE]]
