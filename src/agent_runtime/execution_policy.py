@@ -15,8 +15,9 @@ never grants anything the request authority could not hold:
   network isolated. Content from outside the workspace (web, mail, MCP,
   uploads, unverified history) still requires approval before a mutation.
 * ``yolo``  the same grant with chosen operational permissions
-  (``workspace``, ``network``, ``personal``, ``external``). The gate does not
-  interrupt operations inside those permissions, even after external content.
+  (``workspace``, ``network``, ``personal``, ``external``). Routine operations
+  inside the grant can continue after observations. Sensitive actions still
+  need exact consent, even on a clean first call.
 
 No mode bypasses authentication, ownership, tenant isolation, explicit
 denials or tool policy, resource roots, containment, operation validation,
@@ -53,7 +54,7 @@ ALLOWED_PERMISSIONS = {
 }
 DEFAULT_PERMISSIONS = {
     PolicyMode.AUTO: frozenset({"workspace"}),
-    PolicyMode.YOLO: frozenset({"workspace", "network"}),
+    PolicyMode.YOLO: frozenset({"workspace", "personal"}),
 }
 DEFAULT_LIFETIME_S = {PolicyMode.AUTO: 2 * 3600, PolicyMode.YOLO: 3600}
 MAX_LIFETIME_S = {PolicyMode.AUTO: 12 * 3600, PolicyMode.YOLO: 4 * 3600}
@@ -89,7 +90,7 @@ def permission_effects(permissions) -> frozenset:
         "workspace": {E.READ_WORKSPACE, E.WRITE_WORKSPACE, E.EXECUTE_CODE},
         "network": {E.NETWORK_EGRESS, E.BROKERED_NETWORK_READ, E.READ_PUBLIC},
         "personal": {E.READ_PRIVATE, E.WRITE_PRIVATE, E.UI_SIDE_EFFECT},
-        "external": {E.EXTERNAL_SIDE_EFFECT, E.DESTRUCTIVE},
+        "external": {E.EXTERNAL_SIDE_EFFECT},
     }
     out = set()
     for name in permissions:
@@ -196,8 +197,82 @@ class GateLift:
     isolate_network: bool = False
 
 
-def gate_lift(grant: AutonomyGrant, tool_name, content, *, external_origin: bool) -> GateLift:
-    """Whether a live grant lets an armed gate pass this call, and on what terms."""
+def _sensitive_action(tool, content, effects) -> bool:
+    """Risk is independent of permission scope. Unbounded programs cannot be
+    classified by inspecting a command prefix. Scheduled instructions and
+    skill changes can also execute outside this turn.
+    """
+    from backend.agent.capabilities import SENSITIVE_ADMIN_TOOLS
+    from src.tool_capabilities import (
+        _action_from_content, _PRIVATE_ACTION_READS, _PRIVATE_ACTION_WRITES,
+    )
+    from src.tool_utils import _parse_tool_args
+
+    E = _effects()
+    if tool in SENSITIVE_ADMIN_TOOLS or effects & {E.ADMIN_CHANGE, E.DESTRUCTIVE, E.EXECUTE_CODE}:
+        return True
+    if tool in {"vault_get", "vault_search", "run_editor_command", "send_to_session"}:
+        return True
+    if E.NETWORK_EGRESS in effects and E.BROKERED_NETWORK_READ not in effects:
+        return True
+    action = _action_from_content(tool, content)
+    if E.EXTERNAL_SIDE_EFFECT in effects:
+        # Only reversible mailbox flags. Sending, bulk operations and changes
+        # to delivery rules require separate consent.
+        return not (tool == "mark_email_read" or (
+            tool == "manage_email_state" and action in {
+                "favorite", "unfavorite", "mark_read", "mark_unread", "mark_done", "mark_undone"}))
+    if tool in _PRIVATE_ACTION_READS:
+        if action in _PRIVATE_ACTION_READS[tool]:
+            return False
+        if action not in _PRIVATE_ACTION_WRITES.get(tool, ()) or tool == "manage_skills":
+            return True
+    if tool == "manage_notes" and action == "update":
+        args = _parse_tool_args(content)
+        if any(args.get(key) == [] for key in ("items", "checklist_items")):
+            return True
+    if tool == "manage_tasks":
+        if action == "pause":
+            return False
+        if action != "edit":
+            return True
+        args = _parse_tool_args(content)
+        return bool(args.keys() - {"action", "task_id", "name"})
+    if tool == "apply_patch":
+        args = _parse_tool_args(content) if isinstance(content, dict) or str(content).lstrip().startswith("{") else None
+        patches = ([args[key] for key in ("patch_text", "patchText", "patch") if key in args]
+                   if args is not None else [content])
+        return not patches or any(not isinstance(patch, str) or any(
+            line.startswith("*** Delete File:") for line in patch.splitlines()) for patch in patches)
+    if tool == "write_file":
+        from src.agent_tools.filesystem_tools import _parse_write_intent
+        body = content.get("content") if isinstance(content, dict) else _parse_write_intent(content)[1]
+        return not isinstance(body, str) or not body.strip()
+    if tool == "edit_file":
+        replacement = _parse_tool_args(content).get("new_string")
+        return not isinstance(replacement, str) or not replacement.strip()
+    return False
+
+
+def yolo_requires_confirmation(binding, tool_name, content) -> bool:
+    """Apply the sealed ceiling on every call, before any gate bypass."""
+    from src.tool_capabilities import KNOWN_CAPABILITY_TOOLS, capabilities_for_action
+    from src.turn_contract import canonical_tool
+
+    if binding is None or binding.mode is not PolicyMode.YOLO:
+        return False
+    tool = canonical_tool(str(tool_name or ""))
+    caps = capabilities_for_action(tool, content)
+    if tool not in KNOWN_CAPABILITY_TOOLS or not caps.known or not caps.effects <= granted_effects(binding):
+        return True
+    try:
+        return _sensitive_action(tool, content, caps.effects)
+    except (TypeError, ValueError):
+        return True
+
+
+def grant_covers(grant: AutonomyGrant, tool_name, content) -> GateLift:
+    """Eligibility under a live grant. The confirmation gate still applies."""
     from src.tool_capabilities import capabilities_for_action
     from src.turn_contract import canonical_tool
 
@@ -207,16 +282,23 @@ def gate_lift(grant: AutonomyGrant, tool_name, content, *, external_origin: bool
         return GateLift(False)
     effects = capabilities.effects - _ungated_effects()
     executes = E.EXECUTE_CODE in effects
-    if executes and canonical_tool(str(tool_name or "")) not in CONTAINED_EXECUTION_TOOLS:
+    tool = canonical_tool(str(tool_name or ""))
+    if executes and tool not in CONTAINED_EXECUTION_TOOLS:
         return GateLift(False)
-    if grant.mode is PolicyMode.AUTO:
-        if (external_origin or canonical_tool(str(tool_name or "")) not in AUTONOMOUS_WORKSPACE_TOOLS
-                or not effects <= permission_effects({"workspace"})):
-            return GateLift(False)
-        return GateLift(True, isolate_network=executes)
+    if grant.mode is PolicyMode.AUTO and tool not in AUTONOMOUS_WORKSPACE_TOOLS:
+        return GateLift(False)
     if not effects <= permission_effects(grant.permissions):
         return GateLift(False)
     return GateLift(True, isolate_network=executes and "network" not in grant.permissions)
+
+
+def gate_lift(grant: AutonomyGrant, tool_name, content, *, external_origin: bool) -> GateLift:
+    """Whether a live grant can lift the external-context gate."""
+    if grant.mode is PolicyMode.AUTO and external_origin:
+        return GateLift(False)
+    if yolo_requires_confirmation(grant, tool_name, content):
+        return GateLift(False)
+    return grant_covers(grant, tool_name, content)
 
 
 def granted_effects(binding: AutonomyBinding) -> frozenset:
@@ -224,16 +306,14 @@ def granted_effects(binding: AutonomyBinding) -> frozenset:
 
 
 def yolo_grants(grant: AutonomyGrant, tool: str) -> bool:
-    """Whether a YOLO grant turns this approval-only tool into a grant at ingress."""
-    from src.tool_capabilities import capabilities_for_action
+    """Only promote bounded operations. A manager's default action cannot
+    confer a grant over the rest of its actions.
+    """
+    from backend.agent.capabilities import EXACT_PROPOSAL_WRITERS
 
-    E = _effects()
-    if grant.mode is not PolicyMode.YOLO:
-        return False
-    capabilities = capabilities_for_action(tool, None)
-    return (capabilities.known and E.ADMIN_CHANGE not in capabilities.effects
-            and capabilities.effects <= granted_effects(grant.binding())
-            and (E.EXECUTE_CODE not in capabilities.effects or tool in CONTAINED_EXECUTION_TOOLS))
+    return (grant.mode is PolicyMode.YOLO
+            and tool in EXACT_PROPOSAL_WRITERS | {"mark_email_read"}
+            and grant_covers(grant, tool, None).allowed)
 
 
 # ── Store ────────────────────────────────────────────────────────────────────
@@ -362,6 +442,8 @@ def set_policy(owner: str, session_id: str, mode: PolicyMode | str, *, workspace
         _save(data)
         return PolicyState(mode)
     chosen = DEFAULT_PERMISSIONS[mode] if permissions is None else frozenset(permissions)
+    if mode is PolicyMode.YOLO and permissions is None and not workspace:
+        chosen = chosen - {"workspace"}
     if not chosen or not chosen <= ALLOWED_PERMISSIONS[mode]:
         raise PolicyError(f"{mode.value} permits only {sorted(ALLOWED_PERMISSIONS[mode])}")
     lifetime = DEFAULT_LIFETIME_S[mode] if lifetime_s is None else lifetime_s

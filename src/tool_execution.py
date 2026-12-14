@@ -1757,6 +1757,9 @@ async def execute_tool_block(
             return blocked_tool_result(block.tool_type, "API-token callers cannot claim tool approvals.")
 
     authority = active_request_authority() if request_authority is MISSING_AUTHORITY else request_authority
+    if (security_context is NO_TOOL_SECURITY_CONTEXT and isinstance(authority, RequestAuthority)
+            and authority.autonomy is not None):
+        return blocked_tool_result(block.tool_type, "Autonomous dispatch requires a live security context.")
     if hook is not None:
         hook.require_dispatch_base(action, authority)
     parent = active_request_authority()

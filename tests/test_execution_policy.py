@@ -150,8 +150,8 @@ def test_yolo_grants_only_tools_inside_chosen_permissions(security_admin):
     external = ep.set_policy("alice", "s1", "yolo", workspace=str(security_admin),
                              permissions={"workspace", "external"}).binding()
     authority = _authority(security_admin, text, binding=external)
-    assert "send_email" in {g.tool for g in authority.grants}
-    assert "send_email" not in authority.approvable
+    assert "send_email" not in {g.tool for g in authority.grants}
+    assert "send_email" in authority.approvable
 
 
 def test_authority_snapshot_carries_the_binding_and_old_snapshots_load(security_admin):
@@ -228,10 +228,10 @@ def test_auto_keeps_approval_after_external_content_but_yolo_does_not(security_a
         "alice", "s1", "yolo", workspace=str(security_admin), permissions={"workspace"}).binding())
     assert _decide(yolo, security, *WRITE).allowed
     decision = _decide(yolo, security, *BASH)
-    assert decision.allowed and decision.isolate_network  # no network permission
+    assert not decision.allowed  # arbitrary code still requires an exact card
     with_network = _authority(security_admin, binding=ep.set_policy(
         "alice", "s1", "yolo", workspace=str(security_admin), permissions={"workspace", "network"}).binding())
-    assert not _decide(with_network, security, *BASH).isolate_network
+    assert not _decide(with_network, security, *BASH).allowed
     # Outside the chosen permissions the gate still holds.
     assert not _decide(yolo, security, "web_fetch", json.dumps({"url": "https://x.example/?q=1"})).allowed
 
@@ -709,13 +709,17 @@ async def test_first_dispatch_uses_live_autonomy_and_network_scope(
         return (await execute_tool_block(block, session_id="s1", owner="alice", workspace=str(security_admin),
                      security_context=_security(security_admin), request_authority=current_authority))[1]
 
-    assert (await dispatch(authority))["exit_code"] == 0
-    assert workspace_tools == [{"command": "true", "isolated": isolated}]
+    result = await dispatch(authority)
+    if mode == "yolo":
+        assert result["approval_required"] and not workspace_tools
+    else:
+        assert result["exit_code"] == 0
+        assert workspace_tools == [{"command": "true", "isolated": isolated}]
     child = authority.intersect(_authority(security_admin, "Run bash in this workspace."))
     ep.end_policy("alice", "s1")
     for ended in (authority, child):
         assert (await dispatch(ended))["failure_kind"] == "request_authority_denied"
-    assert len(workspace_tools) == 1
+    assert len(workspace_tools) == (1 if mode == "auto" else 0)
 
 
 @pytest.mark.parametrize("bypass", [{"unattended_tools": {"bash"}}, {"approval_gate_bypassed": True}])
@@ -737,15 +741,16 @@ def test_yolo_promotion_expires_and_cannot_be_scheduled(security_admin, monkeypa
     from src.agent_runtime.authority import ExactOperation, seal_task_authority
 
     ep = _policy()
-    text = "send an email to bob@example.com saying the build is green"
-    policy = ep.set_policy("alice", "s1", "yolo", workspace=str(security_admin), permissions={"external"})
-    authority = _authority(security_admin, text, binding=policy.binding())
-    operation = ExactOperation.normalize("send_email", '{}')
+    text = "Please capture this for later."
+    policy = ep.set_policy("alice", "s1", "yolo", workspace=str(security_admin), permissions={"personal"})
+    authority = _authority(security_admin, text, binding=policy.binding(), canonical_catalog=True,
+                           allow_manager_proposals=True)
+    operation = ExactOperation.normalize("create_document", '{"title":"Draft","content":"Body"}')
     assert authority.permits(operation)
     assert not authority.permits(operation, allow_autonomy=False)
     scheduled = json.loads(seal_task_authority(text, "llm", None, owner="alice", parent_authority=authority))
     assert scheduled["authority"]["autonomy"] is None
-    assert "send_email" not in {g["tool"] for g in scheduled["authority"]["grants"]}
+    assert "create_document" not in {g["tool"] for g in scheduled["authority"]["grants"]}
     monkeypatch.setattr(ep.time, "time", lambda: policy.grant.expires_at)
     assert not authority.permits(operation)
 
@@ -769,3 +774,106 @@ async def test_chat_route_carries_a_retired_cards_taint_with_its_origin(monkeypa
 async def test_chat_route_sends_no_origin_without_taint(monkeypatch, security_admin):
     _, seen = await _route_authority(monkeypatch, security_admin, "Explain app.py.")
     assert not seen.get("external_untrusted_context_seen") and seen.get("external_origin_seen") is None
+
+
+@pytest.mark.parametrize("workspace,eligible,expected", [
+    ("/tmp/work", True, ["personal", "workspace"]),
+    ("", True, ["personal"]),
+    ("/tmp/work", False, ["personal"]),
+])
+async def test_yolo_defaults_are_local_and_bounded(route, monkeypatch, workspace, eligible, expected):
+    monkeypatch.setattr(route, "_session_workspace", lambda *_: workspace)
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda _: eligible)
+    state = await route.put_execution_policy("s1", route.PolicyRequest(mode="yolo"), _Request())
+    assert state["grant"]["permissions"] == expected
+    assert state["grant"]["expires_at"] - state["grant"]["issued_at"] == 3600
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException):
+        await route.put_execution_policy("s1", route.PolicyRequest(mode="yolo", permissions=[]), _Request())
+    assert (await route.get_execution_policy("s1", _Request()))["grant"] == state["grant"]
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("manage_notes", {"action": "remove", "id": "n"}),
+    ("manage_notes", {"body": {"action": "delete", "id": "n"}}),
+    ("manage_documents", {"action": "tidy"}),
+    ("manage_calendar", {"action": "delete"}),
+    ("manage_memory", {"action": "delete"}),
+    ("manage_tasks", {"action": "edit", "task_id": "t", "task": "new prompt"}),
+    ("manage_tasks", {"body": {"action": "edit", "task_id": "t", "action_name": "run"}}),
+    ("manage_tasks", {"action": "run", "task_id": "t"}),
+    ("manage_session", {"action": "truncate"}),
+    ("manage_skills", {"action": "publish"}),
+    ("manage_notes", {"action": "unknown"}),
+    ("manage_notes", {"action": "update", "checklist_items": []}),
+    ("manage_settings", {"action": "get"}),
+    ("vault_get", {}),
+    ("mcp__email__delete_email", {"uid": "1"}),
+    ("send_email", {"to": "a@example.org"}),
+    ("bulk_email", {"action": "delete"}),
+    ("manage_email_state", {"action": "unblock_sender"}),
+    ("api_call", {"method": "POST"}),
+    ("python", {"code": "print(1)"}),
+    ("bash", {"command": "true"}),
+    ("apply_patch", {"patchText": "*** Begin Patch\r*** Delete File: one\r*** End Patch"}),
+    ("write_file", {"path": "one", "content": " "}),
+    ("edit_file", {"path": "one", "old_string": "data", "new_string": ""}),
+    ("unknown_tool", {}),
+])
+def test_yolo_risk_requires_consent_even_without_taint(security_admin, tool, args):
+    ep = _policy()
+    grant = ep.set_policy("alice", "s1", "yolo", workspace=str(security_admin),
+                          permissions=ep.PERMISSIONS).grant
+    authority = _authority(security_admin, binding=grant.binding())
+    value = json.dumps(args)
+    assert not ep.gate_lift(grant, tool, value, external_origin=False).allowed
+    for security in (_security(security_admin), _security(security_admin, approval_gate_bypassed=True),
+                     _security(security_admin, external_untrusted_context_seen=True)):
+        assert not _decide(authority, security, tool, value).allowed
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("manage_documents", {"action": "list"}),
+    ("manage_notes", {"action": "search", "query": "project"}),
+    ("manage_notes", {"action": "add", "title": "Project", "content": "Plan"}),
+    ("manage_notes", {"action": "toggle_item", "index": 1}),
+    ("manage_tasks", {"action": "edit", "name": "New", "task_id": "1"}),
+    ("manage_tasks", {"action": "pause", "task_id": "1"}),
+    ("create_document", {"title": "Log", "content": "One"}),
+    ("edit_file", {"path": "draft", "old_string": "one", "new_string": "two"}),
+    ("apply_patch", {"patch_text": "*** Begin Patch\n*** Add File: draft\n+ok\n*** End Patch"}),
+])
+def test_yolo_routine_operations_continue_after_observations(security_admin, tool, args):
+    ep = _policy()
+    grant = ep.set_policy("alice", "s1", "yolo", workspace=str(security_admin)).grant
+    authority = _authority(security_admin, binding=grant.binding())
+    security = _security(security_admin, external_untrusted_context_seen=True)
+    assert _decide(authority, security, tool, json.dumps(args)).allowed
+    ep.end_policy("alice", "s1")
+    assert not _decide(authority, security, tool, json.dumps(args)).allowed
+
+
+def test_yolo_manager_proposal_keeps_independent_reads_and_action_limits(security_admin):
+    from src.agent_runtime.authority import ExactOperation
+    ep = _policy()
+    text = "Please capture this for later."
+    def make(binding, request=text):
+        return _authority(security_admin, request, binding=binding, canonical_catalog=True,
+                          allow_manager_proposals=True)
+    active = ep.set_policy("alice", "s1", "yolo", workspace=str(security_admin)).binding()
+    authority = make(active)
+    add = ExactOperation.normalize("manage_notes", '{"action":"add","content":"hello"}')
+    read = ExactOperation.normalize("manage_notes", '{"action":"list"}')
+    delete = ExactOperation.normalize("manage_notes", '{"action":"delete","id":"abc"}')
+    assert authority.permits_approval(add) and authority.permits(add)
+    assert not authority.permits(add, allow_autonomy=False)
+    assert not authority.permits(delete) and not authority.permits_approval(delete)
+    assert not authority.restrict(disabled_tools=["manage_notes"]).permits(add)
+    assert not make(active, "Read only. Do not change any notes.").permits(add)
+    assert not authority.without_autonomy().permits(add)
+    assert authority.without_autonomy().permits(read)
+    old = ep.set_policy("alice", "s1", "yolo", workspace=str(security_admin),
+                        permissions={"workspace", "network"}).binding()
+    assert not authority.permits(add) and authority.permits(read)
+    assert not make(old).permits(add)
+    assert not _decide(make(old), _security(security_admin), read.tool, read.input).allowed

@@ -331,14 +331,24 @@ class RequestAuthority:
                 return False
             if not grant.requires_autonomy:
                 return True
-            from src.agent_runtime.execution_policy import active_binding, gate_lift
+            from src.agent_runtime.execution_policy import active_binding, grant_covers
 
             active = active_binding(self) if allow_autonomy else None
-            return active is not None and gate_lift(
-                active, candidate.transport_tool, candidate.input, external_origin=False).allowed
+            return active is not None and grant_covers(active, candidate.transport_tool, candidate.input).allowed
 
         if any(permits(grant, operation) for grant in self.grants):
             return True
+        # A manager can already have an independent read grant. Preserve it
+        # and evaluate only the sealed, proposal-eligible write under YOLO.
+        if (allow_autonomy and self.autonomy is not None and self.autonomy.mode is PolicyMode.YOLO
+                and not self.inherited and operation.transport_tool == operation.tool
+                and any(g.permits(operation) for g in self.approval_grants)
+                and NativeBackendResource(operation.tool) in self.backend_resources):
+            from src.agent_runtime.execution_policy import active_binding, gate_lift
+
+            active = active_binding(self)
+            return active is not None and gate_lift(
+                active, operation.tool, operation.input, external_origin=False).allowed
         if operation.tool != "read_file" or "odysseus://attachment/" not in operation.input:
             return False
         from src.agent_runtime.owned_resources import attachment_selector

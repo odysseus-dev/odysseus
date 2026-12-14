@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from src.agent_runtime.authority import require_user_approval_request
 from src.agent_runtime.execution_policy import (
-    AUTONOMOUS_MODES, PolicyError, PolicyMode, end_policy, session_policy, set_policy,
+    AUTONOMOUS_MODES, DEFAULT_PERMISSIONS, PolicyError, PolicyMode, end_policy, session_policy, set_policy,
 )
 from src.auth_helpers import effective_user, is_delegated_credential, require_chat_api_token_scope
 
@@ -112,9 +112,13 @@ async def put_execution_policy(session_id: str, body: PolicyRequest, request: Re
     if privileges and not privileges.get("can_use_agent", True):
         raise HTTPException(403, "Agent execution is not permitted for this account")
     workspace = _session_workspace(request, session_id, body.workspace)
-    needs_workspace = chosen is None or "workspace" in chosen
-    if needs_workspace:
-        if not owner_is_admin_or_single_user(owner) or (privileges and not privileges.get("can_use_bash", True)):
+    can_use_workspace = owner_is_admin_or_single_user(owner) and (privileges or {}).get("can_use_bash", True)
+    if mode is PolicyMode.YOLO and chosen is None:
+        chosen = DEFAULT_PERMISSIONS[mode]
+        if not workspace or not can_use_workspace:
+            chosen = chosen - {"workspace"}
+    if chosen is None or "workspace" in chosen:
+        if not can_use_workspace:
             raise HTTPException(403, "Workspace execution is not permitted for this account")
         if not workspace:
             raise HTTPException(400, "Choose a workspace for this chat before enabling autonomous execution")

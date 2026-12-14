@@ -1512,6 +1512,14 @@ class ToolRunSecurityContext:
                     "It requires an interactive session."
                 ),
             )
+        # YOLO restricts independent grants too. Neither an unarmed run nor
+        # a legacy session bypass is consent to a sensitive operation.
+        from src.agent_runtime.authority import active_request_authority
+        from src.agent_runtime.execution_policy import yolo_requires_confirmation
+
+        authority = active_request_authority()
+        if authority is not None and yolo_requires_confirmation(authority.autonomy, tool_name, content):
+            return ToolGateDecision(False, "This operation needs separate approval under YOLO.")
         if not TOOL_APPROVAL_GATE_ENABLED:
             return ToolGateDecision(True)
         if allow_session_bypass and (self.approval_gate_bypassed or (
