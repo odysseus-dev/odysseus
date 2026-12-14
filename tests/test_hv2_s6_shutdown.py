@@ -343,9 +343,10 @@ async def test_shutdown_reaps_real_native_process_tree_and_preserves_bystander(t
     workspace = tmp_path / 'workspace'
     workspace.mkdir()
     marker = workspace / 'pids.json'
-    code = ('import os,sys,subprocess,time,json; '
+    code = ('import os,sys,subprocess,time,json,pathlib; '
             'child=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"]); '
-            'open("pids.json","w").write(json.dumps([os.getpid(),child.pid])); time.sleep(60)')
+            'pending=pathlib.Path("pids.tmp"); pending.write_text(json.dumps([os.getpid(),child.pid])); '
+            'pending.replace("pids.json"); time.sleep(60)')
     from pathlib import Path
     command = f'{shlex.quote(str(Path(sys.executable).resolve()))} -c {shlex.quote(code)}'
     authority = RequestAuthority('s6-process', 'alice', 'native', str(workspace), (OperationGrant('bash'),))
