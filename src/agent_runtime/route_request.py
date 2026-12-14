@@ -155,10 +155,19 @@ def trim_route_request_messages(
             # 0 means the window is unknown, which already gets the
             # conservative default budget; clamping it as well cut every
             # request to 1200 tokens and dropped open documents (#6678).
-            effective_budget = min(
-                effective_budget,
-                max(1200, int(candidate_context * 0.40)),
-            )
+            from src.generation_budget import context_safety_margin, estimate_multimodal_image_tokens
+
+            conservative = max(1200, int(candidate_context * 0.40))
+            # Do not discard a complete, affordable tool exchange merely
+            # because its schemas consumed the small-window heuristic. Keep
+            # the full response allowance and the provider safety margin.
+            if (not budget_is_explicit and max_tokens and max_tokens > 0
+                    and any(m.get("role") == "tool" for m in route_messages)):
+                available = (candidate_context - max_tokens - context_safety_margin(candidate_context)
+                             - estimate_multimodal_image_tokens(route_messages))
+                if before_trim_tokens + tool_schema_tokens <= available:
+                    conservative = max(conservative, available)
+            effective_budget = min(effective_budget, conservative)
             reserve_tokens = max(reserve_tokens, 1024)
         # Native schemas share the provider context with messages. Reserve
         # their measured estimate before trimming optional conversation history.
@@ -170,11 +179,28 @@ def trim_route_request_messages(
             message_context,
             reserve_tokens,
         )
+        # The compactor copies messages when shortening them. Track the
+        # actual direct turn across copies, even if an older turn has identical
+        # text. Replace a clipped copy in place before native tool results.
+        projection = list(route_messages)
+        marker = object()
+        direct = None
+        for index in range(len(projection) - 1, -1, -1):
+            message = projection[index]
+            if message.get("role") == "user" and is_direct_conversation_message(message):
+                if last_user.strip() and message_text(message).strip() == last_user.strip():
+                    direct = message
+                    projection[index] = {**message, "_route_turn": marker}
+                break
         trimmed_messages = trim_for_context(
-            route_messages,
+            projection,
             trim_window,
             reserve_tokens=reserve_tokens,
         )
+        if direct is not None:
+            trimmed_messages = [
+                direct if m.get("_route_turn") is marker else m for m in trimmed_messages
+            ]
         # Final provider-boundary invariant: context trimming is allowed
         # to discard optional history and injected evidence, never the
         # direct request that defines the turn.  Keep this check after

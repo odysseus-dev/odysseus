@@ -223,3 +223,48 @@ def test_tool_schema_reservation_reduces_message_budget(model_window, monkeypatc
     route_request.trim_route_request_messages(URL, MODEL, _conversation(), tool_schema_tokens=500, **options)
     assert windows[0][0] - windows[1][0] == 500
     assert windows[0][1] == windows[1][1]
+
+
+def test_auto_small_window_retains_affordable_native_exchange(model_window):
+    from src.model_context import estimate_tokens
+
+    messages = [
+        dict(role="system", content="s" * 2200),
+        dict(role="user", content="the question"),
+        dict(role="assistant", content=None, tool_calls=[
+            dict(id="r", type="function", function=dict(name="read_file", arguments="{}"))]),
+        dict(role="tool", tool_call_id="r", content="basalt"),
+    ]
+    def project(budget, output=1024):
+        return trim_route_request_messages(
+            URL, MODEL, messages, last_user="the question", context_length=4096,
+            max_tokens=output, client_runtime_context=None, route_context_lengths={},
+            get_setting=lambda k, d: budget if k == "agent_input_token_budget" else d,
+            estimate_tokens=estimate_tokens, message_text=_text, tool_schema_tokens=1200)
+    assert project(6000) == messages
+    assert project(1500) != messages
+    assert project(6000, 2048) != messages
+    assert project(6000, 0) != messages
+
+
+def test_restore_clipped_request_in_place_with_original_media(model_window):
+    question = "context " * 750
+    direct = {"role": "user", "content": [{"type": "text", "text": question},
+              {"type": "image_url", "image_url": {"url": "fixture"}}]}
+    messages = [dict(role="system", content="system"), direct,
+                dict(role="assistant", content=None, tool_calls=[
+                    dict(id="r", type="function", function=dict(name="read_file", arguments="{}"))]),
+                dict(role="tool", tool_call_id="r", content="basalt")]
+    original = copy.deepcopy(messages)
+    from src.model_context import estimate_tokens
+    result, _ = _trim(messages, budget=1200, last_user=question, estimate=estimate_tokens)
+    assert [m["role"] for m in result] == ["system", "user", "assistant", "tool"]
+    assert result[1] == direct and result[-1]["content"] == "basalt"
+    assert messages == original
+
+
+def test_request_estimate_counts_retained_reasoning():
+    from src.model_context import estimate_tokens, estimate_text_tokens
+    msg = dict(role="assistant", content=None)
+    assert estimate_tokens([{**msg, "reasoning_content": "chain " * 400}]) == (
+        estimate_tokens([msg]) + estimate_text_tokens("chain " * 400))
