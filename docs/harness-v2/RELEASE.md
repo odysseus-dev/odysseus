@@ -15,7 +15,9 @@ Harness V2 uses one execution engine for foreground agent turns and the compact 
 | Plan | Read and propose. The server blocks mutations and command execution. |
 | Ask | Default. The request supplies authority and sensitive or externally influenced calls may require exact approval. |
 | Auto | The interactive chat owner grants scoped workspace authority. Native commands use a private network namespace. External observations keep the approval requirement for mutations. |
-| YOLO | The interactive chat owner chooses workspace, network, personal and external permissions for a limited time. Native command networking requires the network permission. Administrative and uncontained operations still require separate authority. |
+| YOLO | Routine personal data and selected workspace operations can continue across observations. Network access and reversible mail flags are opt-in. Destructive operations, commands, sending mail, executable task changes and sensitive operations require exact consent or stay blocked. |
+
+Use the policy button beside the model picker in an existing chat. Choose YOLO, check the workspace, permissions and duration, then select Grant. Reopen the button to inspect the scope and expiry, change the grant, mark the task done or revoke it. New defaults include personal data and a selected, eligible workspace. Existing grants keep their original permissions. Revoke and issue a new grant to adopt the defaults. One grant can cover searching Notes and creating a checklist, updating a task name, creating a document and editing workspace files. Shared-note restrictions still apply. The task label is descriptive.
 
 The per-chat policy control requires a signed-in owner. Auto defaults to two hours with a 12-hour maximum. YOLO defaults to one hour with a four-hour maximum. Both bind the owner, chat, workspace and project. Revocation, completion and expiry affect the next admission that depends on the grant. Scheduled work only carries independent authority. Operators can stop existing processes with the normal job controls. See the [threat model](../../THREAT_MODEL.md).
 
