@@ -579,13 +579,13 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Read a local file from disk. This does not download URLs; use web_fetch for http:// or https:// resources. Optionally read a line range with offset/limit for large local files.",
+            "description": "Read local files. For HTTP(S) use web_fetch. Limit large reads by line range.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "File path to read"},
-                    "offset": {"type": "integer", "description": "1-based line to start reading from (optional)"},
-                    "limit": {"type": "integer", "description": "Max number of lines to read from offset (optional)"}
+                    "path": {"type": "string", "description": "Local file"},
+                    "offset": {"type": "integer", "description": "First line (1-based)"},
+                    "limit": {"type": "integer", "description": "Maximum lines"}
                 },
                 "required": ["path"]
             }
@@ -595,15 +595,15 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "grep",
-            "description": "Search file contents for a regular expression across a directory tree (uses ripgrep when available, respecting .gitignore). Returns file:line:match. PREFER this over `bash grep/rg` for code search — confined to the allowed roots, structured output.",
+            "description": "Search file contents by regex within allowed roots. Returns file:line:match. Uses ripgrep and respects .gitignore when available.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "pattern": {"type": "string", "description": "Regular expression to search for"},
-                    "path": {"type": "string", "description": "Directory or file to search (optional; defaults to the project root)"},
-                    "glob": {"type": "string", "description": "Only search files matching this glob, e.g. '*.py' (optional)"},
-                    "ignore_case": {"type": "boolean", "description": "Case-insensitive match (optional)"},
-                    "max_results": {"type": "integer", "description": "Max matches to return (optional)"}
+                    "pattern": {"type": "string", "description": "Regular expression"},
+                    "path": {"type": "string", "description": "File or directory (default project root)"},
+                    "glob": {"type": "string", "description": "Filter files, e.g. '*.py'"},
+                    "ignore_case": {"type": "boolean", "description": "Case-insensitive search"},
+                    "max_results": {"type": "integer", "description": "Maximum matches"}
                 },
                 "required": ["pattern"]
             }
@@ -613,12 +613,12 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "glob",
-            "description": "Find files by glob pattern (recursive), newest first. e.g. '**/*.py'. PREFER this over `bash find/ls` for locating files — confined to the allowed roots.",
+            "description": "Find files recursively within allowed roots, newest first.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "pattern": {"type": "string", "description": "Glob pattern, e.g. '**/*.ts' or 'src/**/test_*.py'"},
-                    "path": {"type": "string", "description": "Base directory (optional; defaults to the project root)"}
+                    "pattern": {"type": "string", "description": "Glob, e.g. 'src/**/*.py'"},
+                    "path": {"type": "string", "description": "Base directory (default project root)"}
                 },
                 "required": ["pattern"]
             }
@@ -628,11 +628,11 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "ls",
-            "description": "List the entries of a directory (folders first, then files with sizes). PREFER this over `bash ls` — confined to the allowed roots.",
+            "description": "List an allowed directory, folders first, then files with sizes.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Directory to list (optional; defaults to the project root)"}
+                    "path": {"type": "string", "description": "Directory (default project root)"}
                 },
                 "required": []
             }
@@ -642,7 +642,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "get_workspace",
-            "description": "Return the active workspace path. Workspace tools start there and follow the active filesystem and containment policy. Use it when the user refers to 'the project', 'the code' or 'this folder' without a path. Takes no arguments.",
+            "description": "Look up the workspace root when unknown. If already attached, use relative file paths directly. Filesystem policy applies.",
             "parameters": qualified_native_capability("get_workspace").argument_schema
         }
     },
@@ -650,15 +650,12 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": (
-                "Write/save one file to disk; when several independent files are required, "
-                "issue multiple write_file calls in the same response."
-            ),
+            "description": "Write a complete file to disk. Batch independent files in one response.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "File path to write to. For SVG content, use a .svg path; render it to .png/.jpg with inspect_media instead of writing SVG XML under a raster extension."},
-                    "content": {"type": "string", "description": "Complete file content to write. Keep generated artifacts within the response budget; prefer loops, reusable functions, CSS, and data arrays over repetitive literal markup."}
+                    "path": {"type": "string", "description": "Use .svg for SVG. Render to PNG/JPEG via inspect_media before saving as raster."},
+                    "content": {"type": "string", "description": "Full contents. Fit the output budget with loops, functions, CSS and data arrays."}
                 },
                 "required": ["path", "content"]
             }
@@ -668,14 +665,14 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "edit_file",
-            "description": "Edit a file ON DISK by exact string replacement (home folder, project files, any real path like ~/sweden.txt or /path/to/file). This is the right tool for files on disk — NOT edit_document (that's for editor-panel documents). PREFER this over bash (sed/echo) — it shows a diff. old_string must match the file exactly and be unique (or set replace_all). Use write_file to create a new file.",
+            "description": "Replace exact text in a disk file with a diff. Use write_file for new files and edit_document for editor documents.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "File path to edit"},
-                    "old_string": {"type": "string", "description": "Exact text to replace (must match the file, including indentation)"},
-                    "new_string": {"type": "string", "description": "Replacement text"},
-                    "replace_all": {"type": "boolean", "description": "Replace all occurrences instead of requiring a unique match"}
+                    "path": {"type": "string", "description": "Disk file"},
+                    "old_string": {"type": "string", "description": "Exact match including indentation, unique unless replace_all"},
+                    "new_string": {"type": "string", "description": "Replacement"},
+                    "replace_all": {"type": "boolean", "description": "Replace every match"}
                 },
                 "required": ["path", "old_string", "new_string"]
             }
@@ -728,7 +725,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "create_document",
-            "description": "Create a new document in the editor panel. Use this when the user asks to write, create, build, make, or generate code, scripts, programs, games, apps, or any long-form or structured content that is more than a short paragraph, AND there is no already-open document/email draft that the request refers to. If an email compose draft is open, edit that draft instead of creating another document. NEVER put large generated content directly in chat — use this tool instead.",
+            "description": "Create an editor document for code, games, apps or long/structured output. Keep large content out of chat. Edit an existing target document or email draft in place. Include the requested format in language.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -736,7 +733,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "language": {
                         "type": "string",
                         "enum": ["python", "javascript", "typescript", "html", "css", "richtext", "markdown", "json", "yaml", "bash", "sql", "rust", "go", "java", "c", "cpp", "xml", "toml", "ini", "ruby", "php", "csv", "email", "text", "plain", "svg"],
-                        "description": "Editor language or format. This is not a human-language code: use richtext for formatted prose/articles and markdown or text for plain prose; use html only for requested HTML source or a runnable page."
+                        "description": "Editor format. Use text for plain text, markdown for Markdown, richtext for formatted prose and html for requested HTML source or runnable pages. Never use a human language code."
                     },
                     "content": {"type": "string", "description": "The document content"}
                 },
@@ -1144,20 +1141,20 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_notes",
-            "description": "Saved notes/checklists only; no tools for word definitions like musical note or pinned; tagged/archive lists use action=list+label/archived; archive uses update. Use get (alias view) only with an explicit note id when you need the full body; it lists checklist items as `[x] i: text` with the index toggle_item takes. Search is only for saved-note title/topic lookup. IMPORTANT: For to-do lists / checklists, set note_type='checklist' and pass the items as the `checklist_items` array — do NOT serialize them into `content` as plain text. For freeform notes, use note_type='note' and put the body in `content`. `due_date` accepts natural language like 'tomorrow at 9am' (parsed in the user's timezone) and fires a notification — do not also create a calendar event for the same reminder. Delete only when the user explicitly says delete.",
+            "description": "Manage saved notes and checklists. For add, use title and content or checklist_items. Search by title/topic. Use get with an explicit id for full body and indexed items. Filter list by label or archived. Archive via update. Delete only on explicit request. A due_date sends a reminder, so avoid duplicate calendar events.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string",
                                "enum": ["list", "search", "view", "add", "update", "delete", "toggle_item", "get"],
-                               "description": "The action to perform. list and get show who a note is shared with; sharing itself is changed by the user in the Notes window, not by this tool"},
+                               "description": "list and get show sharing. Only users can change sharing in Notes."},
                     "id": {"type": "string", "description": "Note id (for get/update/delete/toggle_item); 8-char prefix is fine"},
-                    "note_id": {"type": "string", "description": "Alias for id; accepted for view/update/delete/toggle_item when the model emits note_id"},
-                    "query": {"type": "string", "description": "Search text for action='search'"},
-                    "title": {"type": "string", "description": "Note title (for add/update, or exact-title delete when no id is available)"},
-                    "content": {"type": "string", "description": "Markdown body. Use this for note_type='note'. A note stores its checklist as `- [ ]` / `- [x]` lines inside content, so content you write may contain them; to create or replace a checklist, still pass `checklist_items`. Images are `![alt](/api/upload/<id>)` (an upload on this server), a base64 `data:image/` PNG, JPEG, GIF or WebP URL, or a same-origin `blob:` URL, optionally sized with the title `\"w=33\"` or `\"w=66\"` (percent of the note width); any other image URL is not loaded and shows as a link."},
+                    "note_id": {"type": "string", "description": "Alias for id on view/update/delete/toggle_item"},
+                    "query": {"type": "string", "description": "Search text"},
+                    "title": {"type": "string", "description": "Note title for add/update or exact-title delete without an id"},
+                    "content": {"type": "string", "description": "Markdown body. For checklists supply checklist_items even when content has checkbox lines. Images support /api/upload/<id>, base64 PNG/JPEG/GIF/WebP data and same-origin blob URLs. Optional width titles: \"w=33\" or \"w=66\" percent. Other images display as links."},
                     "note_type": {"type": "string", "enum": ["note", "checklist"],
-                                  "description": "'note' = freeform text in `content`. 'checklist' = structured to-do items in `checklist_items`. Defaults to 'checklist' if checklist_items is supplied, else 'note'."},
+                                  "description": "Defaults to checklist with checklist_items, otherwise note."},
                     "checklist_items": {"type": "array",
                                         "items": {"type": "object",
                                                   "properties": {
@@ -1165,12 +1162,12 @@ FUNCTION_TOOL_SCHEMAS = [
                                                       "done": {"type": "boolean", "description": "Whether the item is checked off"}
                                                   },
                                                   "required": ["text"]},
-                                        "description": "Checklist items for note_type='checklist'. Each item is {text, done}. REQUIRED for checklists — leaving this empty produces a blank note."},
+                                        "description": "Required for checklists. An empty array creates a blank checklist."},
                     "color": {"type": "string", "description": "Optional color label (e.g. 'yellow', 'blue', 'green')"},
                     "label": {"type": "string", "description": "Optional category label (also used as a list filter)"},
                     "pinned": {"type": "boolean", "description": "Pin the note to the top"},
                     "archived": {"type": "boolean", "description": "For update: archive/unarchive. For list: show archived notes when true."},
-                    "due_date": {"type": "string", "description": "Reminder time. Accepts natural language ('tomorrow at 9am', '11pm today') or ISO 8601. Fires a notification at that time."},
+                    "due_date": {"type": "string", "description": "Reminder in user time, e.g. tomorrow at 9am or ISO 8601."},
                     "index": {"type": "integer", "description": "Required for toggle_item: 0-based checklist item index from get/view."},
                     "body_revision": {"type": "string", "description": "Required for toggle_item and recommended for update: copy the Body revision from get/view. On conflict, view again and verify the item before retrying."},
                     "done": {"type": "boolean", "description": "For toggle_item: target checked state; omit to toggle."}

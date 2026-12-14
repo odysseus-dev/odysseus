@@ -910,7 +910,8 @@ async def stream_execution(options, profile):
                 messages = trim_for_context(messages, max(1, int(context_budget) - reserved))
             if options.get('force_textual_tool_transport') and not recovering_answer and round_schemas:
                 prefix = dict(messages[0])
-                prefix['content'] += '\nOffered tool schemas: ' + json.dumps(round_schemas, ensure_ascii=False)
+                prefix['content'] += '\nOffered tool schemas: ' + json.dumps(
+                    round_schemas, ensure_ascii=False, separators=(',', ':'))
                 messages = [prefix, *messages[1:]]
             if defer_context:
                 from src.generation_budget import estimate_tool_schema_tokens, fit_output_token_budget
