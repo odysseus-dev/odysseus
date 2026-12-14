@@ -1,9 +1,9 @@
 # Harness V2 deployment and upgrade contract
 
-The Harness V2 candidate remains dormant. The existing environment flag and
-trusted, task-bound enrollment are both required for the isolated candidate
-path. The flag alone cannot enroll a request. This baseline carries no
-authorization for production activation.
+The regular agent entry uses the canonical engine by default. The startup-owned
+persistence domain and held-native HTTP worker are separate development options.
+Both are off by default. Enrollment selects a runtime path and grants no tool
+permissions. Production activation of these options remains outside release scope.
 
 ## Controlled activation development bootstrap
 

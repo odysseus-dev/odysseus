@@ -74,7 +74,7 @@ All components below are integrated and independently accepted within their decl
 
 | Flag / Control | Default | Effect |
 | --- | --- | --- |
-| `ODYSSEUS_CANONICAL_ENGINE_CANDIDATE` | Unset / `false` | Gates canonical engine selection (also requires task-bound `candidate_enrollment`). |
+| `ODYSSEUS_CANONICAL_ENGINE_CANDIDATE` | Unset / `false` | Required for the activated development profile. The regular application entry uses the canonical engine with activation off as well. |
 | `ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED` | Unset / `false` | Enables F-01 SQLite authoritative `ToolPolicyState` initialization and lookup. |
 | `ODYSSEUS_HV2_ACTIVATE` | Unset / `false` | Acquires startup ownership and configures the F-02 lifecycle. It requires the canonical flag, authoritative policy, authentication and a single process. |
 | `ODYSSEUS_HV2_NATIVE_HTTP` | Unset / `false` | Requires Harness V2 activation. Serves the direct form agent cohort without additional request fields on a native worker. Other supported requests continue through the canonical application entry. |
@@ -94,7 +94,7 @@ The regular canonical application entry supports `get_workspace` and exact appro
 1. **Independent remediation acceptance (P0)**: Review F-1 to F-4, the test-isolation correction and the combined-runtime qualification on this branch.
 2. **Production activation (P0)**: A configuration source for `NativeArbitrationConfig`, a reviewed held-native ingress that calls `lifecycle.stream` and enrolls inside the turn, the matching dormancy-guard change, `--workers 1` enforcement, and migration/rollback tests.
 3. **Live provider qualification (P1)**: Measure the `[DONE]`-to-EOF tail and SSE dialect of supported endpoints before deciding the settlement window and strict-mode tolerance.
-4. **Legacy Loop Retirement & Convergence (P2)**: Retire duplicated loops in `src/agent_loop.py` and `src/clean_agent_preview.py` after full provider and entrypoint parity (G-B3/G-B4).
+4. **Legacy Loop Retirement & Convergence (P2)**: The main loop is now a compatibility entry point and the preview coordinator has been removed. Keep provider and entry point parity under regression tests.
 5. **Durable Plugin Revocation & Memory Governance (P2/P3)**: Persistent `CapabilityRegistry` tombstones (`C-W1`), `C-N1` manifest control-character rejection, and D6/D-E3 memory retention/orphan cleanup policies.
 
 ## 8. Historical Evidence
@@ -113,7 +113,9 @@ An exact memory read requires read or search intent. Resource descriptions such 
 
 ## Interactive completion
 
-The completion gate checks document revisions, note revisions and saved memory state in the issuing owner's store. Only an acknowledged local producer commit can supply the resource identity and action for that check. Each commit becomes a server-owned receipt that records family, owner, session, project, operation, record, revision and settlement. A receipt from another session or project, or a revision that is no longer current, confirms nothing. Prose that names a committed identity is kept. A creation or update statement that names no identity is treated as an acknowledgement. When every attempted side effect of the turn succeeded and was confirmed, the gate replaces that statement with the application's own description of the confirmed operations. A statement about a different family, action or identity, a file, or a turn with failed or uncertain effects keeps the unsupported-claim report. Other text, including text in other languages, is left unchanged. Workspace results use virtual labels when a workspace is attached, and the canonical provider prompt names an attached workspace at `/workspace` when its discovery tool is offered and its root is current.
+The completion gate checks document revisions, note revisions and saved memory state in the issuing owner's store. Only an acknowledged local producer commit can supply the resource identity and action for that check. Each commit becomes a server-owned receipt that records family, owner, session, project, operation, record, revision and settlement. A receipt from another session or project, or a revision that is no longer current, confirms nothing. A claim about one named resource requires a matching identity and operation. One receipt cannot attest another identity in the same claim. A creation or update statement that names no identity is treated as an acknowledgement. When every attempted side effect of the turn succeeded and was confirmed, the gate reports the confirmed operations from application receipts. For a single commit, a compatible one-word acknowledgement may accompany the receipt when the turn can complete. A statement about a different family, action or identity, a file, or a turn with failed or uncertain effects keeps the unsupported-claim report. Other text, including text in other languages, is left unchanged. Workspace results use virtual labels when a workspace is attached, and the canonical provider prompt names an attached workspace at `/workspace` when its discovery tool is offered and its root is current.
+
+A successful initial file inspection does not add a verification requirement to an edit. It cannot verify the result either. Required checks, failed validation and superseded post-edit readbacks still affect completion. A readback summary requires current reads covering every declared file.
 
 Ordinary canonical turns can propose an unclassified document creation through exact approval when the current request permits proposal handling. The same owner, policy and resource checks apply to approval and execution. Explicit read-only and exact-read controls retain their restrictions.
 
