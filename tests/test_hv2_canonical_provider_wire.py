@@ -1363,7 +1363,15 @@ async def test_main_prompt_matches_tool_transport(monkeypatch, security_admin, t
     assert "write a fenced code block with the tool name" not in prompt
     assert bool(payload.get("tools")) is not textual
     assert ("<tool_call>" in prompt) is textual
-    assert ('"name": "read_file"' in prompt) is textual
+    _, marker, encoded = prompt.partition("Offered tool schemas: ")
+    assert bool(marker) is textual
+    if textual:
+        schemas = json.loads(encoded)
+        assert schemas == options["turn_contract"].schemas()
+    else:
+        assert '"read_file"' not in prompt
+        schemas = payload["tools"]
+    assert [s["function"]["name"] for s in schemas] == ["read_file"]
     assert "data: [DONE]\n\n" in chunks
 
 
