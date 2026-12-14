@@ -301,6 +301,15 @@ def normalize_native_function_args(name: str, args: dict[str, Any]) -> tuple[str
     return tool_type, normalized
 
 
+def unsupported_field_error(args, allowed, tool, hint):
+    """Locate a bad key in submitted JSON order without reflecting model text."""
+    for position, key in enumerate(args, 1):
+        if key not in allowed:
+            return (f"{tool}: remove unsupported fields starting with field #{position} "
+                    f"(counting from 1). Rebuild the arguments using the schema. {hint}")
+    return None
+
+
 def normalized_native_function_argument_error(
     tool_type: str, args: dict[str, Any]
 ) -> str | None:
@@ -310,14 +319,18 @@ def normalized_native_function_argument_error(
     that transport strict, but tell the model how to recover instead of
     returning an opaque converter failure.
     """
+    if tool_type in {"read_file", "write_file"}:
+        path = args.get("path")
+        if isinstance(path, str) and (not path.strip() or "\n" in path or "\r" in path):
+            return f"{tool_type}: path must be a non-empty single-line string"
     if tool_type == "manage_notes" and args.get("action") == "add":
         # Creation permits untitled notes. A misspelled field must not silently
         # create one or discard part of the body. Keep legacy handler inputs.
         fields = _schema_properties_for_tool(tool_type, tool_type)
         legacy = {"text", "body", "items", "session_id", "noteId"}
-        if args.keys() - fields.keys() - legacy:
-            return ("manage_notes add: remove unsupported fields. Use title for the note "
-                    "title, content for the body and checklist_items for a checklist.")
+        return unsupported_field_error(
+            args, fields.keys() | legacy, "manage_notes add",
+            'Use action "add", title (one string), content (body string) or checklist_items (array).')
     if tool_type == "pdf_extract":
         source = str(args.get("url") or "").strip()
         if (
@@ -2371,7 +2384,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
             content = json.dumps({"query": content, "time_filter": tf})
     elif tool_type == "read_file":
         # Plain path (back-compat) unless a line range is requested → JSON.
-        if args.get("offset") or args.get("limit"):
+        if args.get("offset") or args.get("limit") or str(args.get("path")).lstrip().startswith("{"):
             content = json.dumps(args)
         else:
             content = args.get("path", "")
@@ -2379,7 +2392,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
         content = json.dumps(args) if args else "{}"
     elif tool_type == "write_file":
         body = args.get("content")
-        if isinstance(body, str) and body.strip():
+        if isinstance(body, str) and body.strip() and not str(args.get("path")).lstrip().startswith("{"):
             content = args.get("path", "") + "\n" + body
         else:
             # Preserve missing/empty intent for WriteFileTool instead of folding

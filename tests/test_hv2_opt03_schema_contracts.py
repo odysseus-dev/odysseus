@@ -412,3 +412,65 @@ def test_effect_field_checks_allow_legacy_and_optional_shapes(name, args):
         assert block.content == "a\nBody"
     else:
         assert json.loads(block.content) == {"title": "Draft", "content": "Body"}
+
+
+def _proposal(name, args, native=True):
+    if native:
+        call = dict(id="proposal", name=name, arguments=json.dumps(args))
+        return CandidateRound(native_seen=True, calls=[call])
+    item = json.dumps({"name": name, "arguments": args})
+    return CandidateRound(text=f"<tool_call>{item}</tool_call>")
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("name, args, index, hint", [
+    ("manage_notes", {"action": "create", "content": "text"}, 3, "title"),
+    ("create_document", {"title": "T", "content": ""}, 3, "language"),
+    ("write_file", {"path": "target"}, 2, "content"),
+])
+def test_bad_field_feedback_locates_the_first_key_without_echoing_input(name, args, index, hint, native):
+    from src.agent_runtime.canonical_engine import RunValidationError
+
+    args["private" * 1000] = ["secret"]
+    args["another"] = False
+    with pytest.raises(RunValidationError) as rejected:
+        validate_batch(_proposal(name, args, native), FUNCTION_TOOL_SCHEMAS, set())
+    message = str(rejected.value)
+    assert f"field #{index}" in message and hint in message
+    assert len(message) < 280 and all(word not in message for word in ("private", "secret", "another"))
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("name", ["read_file", "write_file"])
+@pytest.mark.parametrize("path", ["one\ntwo", "one\rtwo", "   "])
+def test_line_transport_cannot_change_file_targets(name, path, native):
+    args = {"path": path}
+    if name == "write_file":
+        args["content"] = "body"
+    with pytest.raises(ValueError, match="path"):
+        validate_batch(_proposal(name, args, native), FUNCTION_TOOL_SCHEMAS, set())
+
+
+@pytest.mark.parametrize("name", ["read_file", "write_file"])
+def test_object_shaped_filename_stays_a_path(name):
+    args = {"path": '{"path":"other"}'}
+    if name == "write_file":
+        args["content"] = "body"
+    [(_, block)] = validate_batch(_proposal(name, args), FUNCTION_TOOL_SCHEMAS, set())
+    assert json.loads(block.content) == args
+
+
+@pytest.mark.parametrize("name, args, destination", [
+    ("read_file", {"path": "https://example.invalid/a"}, "web_fetch"),
+    ("read_file", {"path": "picture.png"}, "inspect_media"),
+    ("web_fetch", {"url": "file:///workspace/index.html"}, "private_browser"),
+])
+def test_legacy_read_redirect_requires_offered_native_destination(name, args, destination):
+    proposal = _proposal(name, args)
+    schemas = [s for s in FUNCTION_TOOL_SCHEMAS if s["function"]["name"] == name]
+    with pytest.raises(ValueError, match="offered"):
+        validate_batch(proposal, schemas, set())
+    with pytest.raises(ValueError, match="offered"):
+        validate_batch(proposal, FUNCTION_TOOL_SCHEMAS, set(), external_names={destination})
+    [(_, block)] = validate_batch(proposal, FUNCTION_TOOL_SCHEMAS, set())
+    assert block.tool_type == destination

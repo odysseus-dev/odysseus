@@ -257,7 +257,7 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
                    required_read=None, round_number=1, denial_inventory=(), denial_authority=None):
     """All or nothing, before conversion can repair/coerce malformed arguments."""
     from src.tool_parsing import _strict_json_loads
-    from src.tool_schemas import function_call_to_tool_block, normalize_native_function_args
+    from src.tool_schemas import function_call_to_tool_block, normalize_native_function_args, unsupported_field_error
     from src.tool_types import ToolBlock
     from .authority import ExactOperation
 
@@ -304,13 +304,16 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
             if not denial_only:
                 # The compatibility converters below retain only these fields.
                 # Reject ambiguous effect intent before forming an approval.
-                if name == 'create_document' and args.keys() - {'title', 'content', 'language'}:
-                    raise RunValidationError(
-                        'create_document accepts title, content and optional language for the editor format. '
-                        'Remove other fields.')
-                if name == 'write_file' and args.keys() - {'path', 'content'} and set(args) != {'command'}:
-                    raise RunValidationError(
-                        'write_file accepts path and content for a complete file. Remove other fields.')
+                diagnostic = None
+                if name == 'create_document':
+                    diagnostic = unsupported_field_error(
+                        args, {'title', 'content', 'language'}, name,
+                        'Use title and content (strings). Put the optional editor format in language as a value.')
+                elif name == 'write_file' and set(args) != {'command'}:
+                    diagnostic = unsupported_field_error(
+                        args, {'path', 'content'}, name, 'Use only path and content (complete file text).')
+                if diagnostic:
+                    raise RunValidationError(diagnostic)
             normalized_name, args = normalize_native_function_args(name, args)
             if not denial_only:
                 schema = offered.get(normalized_name, schema)
@@ -328,6 +331,11 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
             if diagnostic:
                 raise RunValidationError(diagnostic)
             raise RunValidationError('Tool arguments could not be converted for execution')
+        # Legacy readers may redirect to a different tool after schema validation.
+        # Never expand a restricted menu or cross into an extension this way.
+        if (name not in external_names and _selection_name(block.tool_type) != _selection_name(normalized_name)
+                and (block.tool_type not in offered or block.tool_type in external_names or required_read is not None)):
+            raise RunValidationError('Converted tool is outside the offered read contract')
         if required_read is not None:
             from src.turn_contract import canonical_tool
             if canonical_tool(name) == canonical_tool(required_read.tool):

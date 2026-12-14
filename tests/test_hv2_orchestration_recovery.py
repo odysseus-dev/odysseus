@@ -128,7 +128,8 @@ def test_invalid_note_field_requires_correction_before_approval(tmp_path, provid
                 **form, "message": "[case:note-fields] Please take care of it."})
             assert status == 200 and len(provider.requests) == 2, raw
             diagnostic = provider.requests[1]["messages"][-1]["content"]
-            assert "title" in diagnostic and "Private draft" not in diagnostic
+            assert "field #2" in diagnostic and "title" in diagnostic
+            assert "Private draft" not in diagnostic and "titles" not in diagnostic
             card = _latest_tool_approval(database, "s-alice")
             assert json.loads(card["action"]["content"]) == {**NOTE, "action": "add"}
             assert _rows(database, "SELECT COUNT(*) FROM notes") == [(0,)]
@@ -557,7 +558,8 @@ def test_document_field_correction_precedes_exact_approval(tmp_path, provider, t
                 **form, "message": "[case:doc-fields] Please take care of it."})
             assert status == 200 and len(provider.requests) == 2
             diagnostic = provider.requests[1]["messages"][-1]["content"]
-            assert "language" in diagnostic and "Private draft" not in diagnostic and "format_typo" not in diagnostic
+            assert "field #2" in diagnostic and "language" in diagnostic
+            assert "Private draft" not in diagnostic and "format_typo" not in diagnostic
             assert sum(isinstance(e, dict) and e.get("type") == "ask_user" for e in events) == 1
             card = _latest_tool_approval(database, "s-alice")
             assert json.loads(card["action"]["content"]) == DOCUMENT
