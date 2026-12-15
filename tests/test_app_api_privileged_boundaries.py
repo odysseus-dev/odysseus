@@ -25,6 +25,9 @@ from starlette.requests import Request
         ("GET", "api/vault/config"),
         ("GET", "/x/../api/vault/config"),
         ("GET", "/api/%2e%2e/api/vault/config"),
+        ("GET", "/%25252561pi/vault/config"),
+        ("GET", "/api/%25252565xport"),
+        ("POST", "/%2525252561pi/shell/exec"),
         ("GET", "/api/export"),
         ("GET", "/api/export/"),
         ("POST", "/api/import"),
@@ -39,6 +42,8 @@ from starlette.requests import Request
         ("POST", "/api/MCP/SERVERS"),
         ("POST", "/x/../api/mcp/servers"),
         ("POST", "/api/mcp/oauth/exchange/srv1"),
+        ("GET", "/api/mcp/oauth/callback"),
+        ("GET", "/api/mcp/oauth/authorize/srv1"),
         ("POST", "/api/shell/exec"),
         ("POST", "/api/shell/stream"),
     ],
@@ -46,7 +51,12 @@ from starlette.requests import Request
 def test_app_api_blocks_privileged_vault_export_import_and_mcp_mutations(monkeypatch, method, path):
     from src.tools.system import do_app_api
 
+    # do_app_api turns any exception from the client into an error result, so
+    # raising here would pass for an unblocked path too. Count the attempts.
+    reached = []
+
     def no_loopback(*args, **kwargs):
+        reached.append((method, path))
         raise AssertionError(f"Blocked app_api call reached httpx: {method} {path}")
 
     monkeypatch.setattr(httpx, "AsyncClient", no_loopback)
@@ -56,6 +66,7 @@ def test_app_api_blocks_privileged_vault_export_import_and_mcp_mutations(monkeyp
             owner="admin",
         )
     )
+    assert reached == []
     assert result["exit_code"] == 1
     assert "error" in result and result["error"]
 
@@ -132,6 +143,7 @@ def test_app_api_discovery_hides_blocked_routes_and_keeps_legitimate_reads(monke
             "/api/mcp/oauth/exchange/{server_id}": {
                 "post": {"summary": "Exchange OAuth code"},
             },
+            "/api/mcp/oauth/callback": {"get": {"summary": "OAuth callback"}},
             "/api/mcp/tools": {"get": {"summary": "List all MCP tools"}},
             "/api/cookbook/gpus": {"get": {"summary": "List GPUs"}},
         }
@@ -169,6 +181,7 @@ def test_app_api_discovery_hides_blocked_routes_and_keeps_legitimate_reads(monke
     assert ("POST", "/api/mcp/servers/{server_id}/reconnect") not in discovered
     assert ("PATCH", "/api/mcp/servers/{server_id}/tools") not in discovered
     assert ("POST", "/api/mcp/oauth/exchange/{server_id}") not in discovered
+    assert ("GET", "/api/mcp/oauth/callback") not in discovered
 
     # Legitimate read-only endpoints remain discoverable.
     assert ("GET", "/api/mcp/servers") in discovered
@@ -218,3 +231,54 @@ def test_mcp_add_server_route_rejects_internal_tool_token(monkeypatch, internal)
         with pytest.raises(HTTPException) as exc:
             asyncio.run(endpoint(request, name="human", transport="stdio", command=None))
         assert exc.value.status_code == 400
+
+
+def test_app_api_keeps_literal_percent_in_path_segments(monkeypatch):
+    """A path that is stable after decoding still goes through; only a path
+    that keeps decoding past the loop is refused."""
+    from src.tools.system import do_app_api
+
+    called = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def request(self, req_method, url, **kwargs):
+            called.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {"ok": True}
+            return resp
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    result = asyncio.run(
+        do_app_api(json.dumps({"action": "call", "path": "/api/gallery/100%25%20done"}), owner="admin")
+    )
+    assert result["exit_code"] == 0
+    assert called and called[0].endswith("/api/gallery/100% done")
+
+
+def test_mcp_oauth_callback_route_rejects_internal_tool_token():
+    from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
+    from routes.mcp import mcp_routes
+
+    router = mcp_routes.setup_mcp_routes(MagicMock())
+    endpoint = [r.endpoint for r in router.routes if getattr(r, "name", None) == "oauth_callback"][-1]
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/mcp/oauth/callback",
+            "headers": [(INTERNAL_TOOL_HEADER.lower().encode(), INTERNAL_TOOL_TOKEN.encode())],
+        }
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(endpoint(code="c", state="srv1", request=request))
+    assert exc.value.status_code == 403

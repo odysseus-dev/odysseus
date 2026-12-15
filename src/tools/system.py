@@ -784,6 +784,7 @@ _APP_API_BLOCKLIST_METHOD_PATH = (
     ("PATCH",  "/api/mcp/servers"),
     ("DELETE", "/api/mcp/servers"),
     ("POST",   "/api/mcp/oauth"),
+    ("GET",    "/api/mcp/oauth"),  # the callback GET runs the same code exchange
     ("GET",    "/api/email/accounts"),  # owner-filtered in tool context; use list_email_accounts MCP tool
     ("POST",   "/api/cookbook/state"),   # whole-file overwrite — agent must use serve_preset/serve_model instead
     ("DELETE", "/api/cookbook/state"),
@@ -925,6 +926,11 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
             break
         decoded = nxt
     if any(ch in decoded for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        return {"error": f"Invalid encoded app_api path: {raw_path}", "exit_code": 1}
+    # The decoded form is what the checks below see and what is sent, and the
+    # server decodes it once more. A path that is still encoded after the loop
+    # would be checked as one route and served as another.
+    if unquote(decoded) != decoded:
         return {"error": f"Invalid encoded app_api path: {raw_path}", "exit_code": 1}
     if not decoded.startswith("/"):
         decoded = "/" + decoded

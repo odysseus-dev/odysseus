@@ -519,6 +519,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
     async def oauth_callback(code: str = "", state: str = "", request: Request = None):
         """Handle OAuth callback. Generic MCP OAuth flows resolve via the
         pending-state registry; Google flows fall through to the legacy path."""
+        _reject_internal_tool_mutation(request)
         if not state:
             return HTMLResponse(_oauth_result_page("Error", "No OAuth state parameter found in the callback URL."), status_code=400)
         if not code:
