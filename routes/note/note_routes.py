@@ -65,6 +65,7 @@ from core.notes_markdown import (
     toggle_task,
 )
 from core.middleware import INTERNAL_TOOL_USER
+from core.guard_deco import content_type, suspicious_frequency
 from src.auth_helpers import require_privilege, require_user
 from src.constants import (
     DATA_DIR,
@@ -1052,6 +1053,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
 
     # --- CREATE ---
     @router.post("")
+    @content_type(["application/json"])
     def create_note(request: Request, body: NoteCreate):
         user = _owner(request)
         body.color = _checked_color(body.color)
@@ -1127,6 +1129,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
 
     # --- UPDATE ---
     @router.put("/{note_id}")
+    @content_type(["application/json"])
     def update_note(request: Request, note_id: str, body: NoteUpdate):
         """Change a note. A body write carries `body_revision` or `base_updated_at`.
 
@@ -1663,6 +1666,8 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
 
     # --- FIRE REMINDER ---
     @router.post("/fire-reminder")
+    @content_type(["application/json"])
+    @suspicious_frequency(0.5, 60, "log")
     async def fire_reminder(request: Request):
         """Dispatch a reminder according to user settings.
 
@@ -1721,6 +1726,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
 
     # --- REORDER NOTES ---
     @router.post("/reorder")
+    @content_type(["application/json"])
     async def reorder_notes(request: Request):
         """Update sort_order for a list of note IDs in the order provided."""
         user = _owner(request)
