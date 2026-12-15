@@ -86,7 +86,7 @@ The source tree reads **157** `ODYSSEUS_*` variables: 105 an operator may want t
 | `ODYSSEUS_MCP_ALLOWED_COMMANDS` | `''` | `src/agent_tools/admin_tools.py` | Security-relevant. Comma-separated allowlist of MCP launcher basenames the agent may start. Empty by default, and the deny list still wins. |
 | `ODYSSEUS_PYTHON_TOOL_SITE_PACKAGES` | `''` | `src/agent_runtime/process_resources.py` (+1 more) | Security-relevant. Absolute package roots, separated by the platform path separator, exposed to the sandboxed Python tool. Empty exposes none. |
 | `ODYSSEUS_SCRIPT_HOST` | `'localhost'` | `src/builtin_actions.py` | Default host for the run-script action. `localhost`, `127.0.0.1`, `local` and empty run locally; any other value runs over SSH. |
-| `ODYSSEUS_TOOL_APPROVAL_GATE` | `'1'` | `src/tool_capabilities.py` | Security-relevant. On by default: after external content enters a run, tools that execute code, mutate state or cause external side effects need a separate approval. Set to 0 to opt out. |
+| `ODYSSEUS_TOOL_APPROVAL_GATE` | `'1'` | `src/tool_capabilities.py` | Security-relevant. On by default: after external content enters a run, tools that execute code, mutate state or cause external side effects need a separate approval. Retired as an opt-out: 0 no longer disables the gate and only logs a warning. Use a chat's Auto or YOLO policy. |
 | `ODYSSEUS_TOOL_HISTORY_REPLAY` | `'1'` | `src/tool_history.py` | On by default: later turns show the model the tool calls and results of earlier turns instead of prose alone. Set to 0 to send the prose-only history again. Tool events are still recorded and approvals are unaffected. |
 
 ### Browser automation
