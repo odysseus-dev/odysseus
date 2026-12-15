@@ -834,6 +834,8 @@ async def test_yolo_defaults_are_local_and_bounded(route, monkeypatch, workspace
     ("manage_skills", {"action": "publish"}),
     ("manage_notes", {"action": "unknown"}),
     ("manage_notes", {"action": "update", "checklist_items": []}),
+    ("manage_notes", {"action": "update", "id": "n", "content": ""}),
+    ("manage_notes", {"action": "update", "id": "n", "content": " \n"}),
     ("manage_settings", {"action": "get"}),
     ("vault_get", {}),
     ("mcp__email__delete_email", {"uid": "1"}),

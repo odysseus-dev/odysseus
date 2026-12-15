@@ -231,6 +231,10 @@ def _sensitive_action(tool, content, effects) -> bool:
         args = _parse_tool_args(content)
         if any(args.get(key) == [] for key in ("items", "checklist_items")):
             return True
+        # Blanking a stored body is a deletion of its content, like a blank
+        # write_file below.
+        if any(isinstance(args.get(key), str) and not args[key].strip() for key in ("content", "body", "text")):
+            return True
     if tool == "manage_tasks":
         if action == "pause":
             return False
