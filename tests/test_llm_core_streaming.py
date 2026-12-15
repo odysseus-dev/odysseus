@@ -255,6 +255,58 @@ def test_private_gpu_endpoint_gets_first_event_watchdog_even_if_api_classified(m
     assert llm_core._first_token_timeout("https://api.openai.com/v1", 300) == 0
 
 
+def test_endpoint_stream_timeout_override_replaces_first_event_default(monkeypatch):
+    # An endpoint with an explicit stream_timeout_seconds is known to be slow
+    # (e.g. a CLI-backed gateway that only answers when the whole turn is
+    # done). Its override must replace the 60s default and the global env
+    # knob, bounded by the stream read timeout; hosted providers stay
+    # unwatched.
+    monkeypatch.setattr(llm_core, "is_local_endpoint", lambda u: False)
+    monkeypatch.delenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", raising=False)
+    private = "http://10.0.0.12:8001/v1"
+
+    assert llm_core._first_token_timeout(private, 300, 240) == 240
+    assert llm_core._first_token_timeout(private, 300, 900) == 300
+    assert llm_core._first_token_timeout(private, 300, None) == 60
+    assert llm_core._first_token_timeout("https://api.openai.com/v1", 300, 240) == 0
+
+    monkeypatch.setenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", "30")
+    assert llm_core._first_token_timeout(private, 300, 240) == 240
+    assert llm_core._first_token_timeout(private, 300, None) == 30
+
+
+def test_endpoint_first_token_override_keeps_slow_local_stream_alive(monkeypatch):
+    # With a per-endpoint first-event budget, a slow-but-healthy local stream
+    # must not be aborted and replayed by the default watchdog.
+    lines = [_sse({"content": "slow answer"}), "data: [DONE]"]
+    client = _SequenceClient([
+        _DelayedResp(lines, 0.05),
+        _FakeResp([_sse({"content": "replayed"}), "data: [DONE]"]),
+    ])
+    monkeypatch.setattr(llm_core, "_get_http_client", lambda: client)
+    monkeypatch.setattr(llm_core, "_is_host_dead", lambda u: False)
+    monkeypatch.setattr(llm_core, "note_model_activity", lambda *a, **k: None)
+    monkeypatch.setattr(llm_core, "_clear_host_dead", lambda *a, **k: None)
+    monkeypatch.setattr(llm_core, "is_local_endpoint", lambda u: True)
+    monkeypatch.setenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", "0.01")
+
+    async def run():
+        chunks = []
+        async for chunk in llm_core.stream_llm(
+            "http://127.0.0.1:18403/v1",
+            "local-model",
+            [{"role": "user", "content": "hi"}],
+            first_token_timeout=5,
+        ):
+            chunks.append(chunk)
+        return chunks
+
+    chunks = asyncio.run(run())
+    assert any("slow answer" in chunk for chunk in chunks)
+    assert not any("replayed" in chunk for chunk in chunks)
+    assert len(client.payloads) == 1
+
+
 def test_parallel_calls_with_null_index_do_not_collide(monkeypatch):
     # Two parallel calls, each complete in one delta, both with index=None
     # (exactly what Gemini's OpenAI-compat layer emits). Only the first carries
