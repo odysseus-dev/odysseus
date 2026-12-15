@@ -109,12 +109,22 @@ _NON_REPORT_SCOPE = re.compile(
     r'\b(?:says?|said|states?|stated|example)\b', re.I)
 
 
-def _current_run_claims(statement: str, original: str, *, execution_required: bool) -> list[tuple[str, str, str]]:
+_SELF_REPORT = re.compile(r"\s*(?:I|I've|successfully)\b", re.I)
+
+
+def _current_run_claims(statement: str, original: str, *, execution_required: bool,
+                        conversational: bool = False) -> list[tuple[str, str, str]]:
     """Classify asserted execution, separately from the turn's obligation.
 
     Past actions and current result/status predicates are reports. Conditional,
     modal, attributed and example clauses are scoped prose. Bare terminal
     success only carries execution meaning under an execution contract.
+
+    In a conversational turn (no tool was attempted and nothing obliged one)
+    a passive or generic sentence describes the world, not this run: "The
+    message was sent by Morse in 1844", "We added 2 and 3". Only a first-person
+    or subjectless report ("I created the note", "Saved it."), or one naming a
+    file path ("config.py was updated"), is still a claim.
     """
     if _BARE_SUCCESS.fullmatch(statement):
         return [('terminal', statement, original)] if execution_required else []
@@ -122,6 +132,9 @@ def _current_run_claims(statement: str, original: str, *, execution_required: bo
     leading = re.match(r'^\s*(?:successfully\s+)?(?:created|added|updated|edited|modified|wrote|saved|stored)\b', statement, re.I)
     if leading:
         actions.insert(0, leading)
+    if conversational:
+        actions = [match for match in actions if match is leading or _SELF_REPORT.match(match.group())
+                   or _CLAIM_PATH.search(match.group())]
     candidates = [('action', match) for match in actions]
     for kind, pattern in [('metric', _UNATTESTED_TEST_METRIC), ('metric', _UNBOUNDED_SUCCESS),
                           ('test', _TEST_CLAIM), ('test', _TEST_STATUS_CLAIM)]:
@@ -187,10 +200,12 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
     removed = ''
     replaced = False
     confirmed = {}
+    conversational = not ledger.events and not terminal_claims
     for statement, scoped in _unquoted_statements(text):
         why = ''
         acknowledged = ()
-        for claim, scope, original in _current_run_claims(scoped, statement, execution_required=terminal_claims):
+        for claim, scope, original in _current_run_claims(scoped, statement, execution_required=terminal_claims,
+                                                          conversational=conversational):
             paths = tuple(match.group().rstrip('.') for match in _CLAIM_PATH.finditer(scope))
             if claim == 'metric':
                 why = 'test counts, coverage or exhaustive correctness were not established by execution evidence'
@@ -213,8 +228,10 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
                 else:
                     why = 'no matching artifact mutation supports the execution claim'
             elif claim == 'execution':
-                # A generic assertion cannot be tied confidently to a receipt.
-                why = 'no matching operation supports the execution claim'
+                # A generic assertion cannot be tied confidently to a receipt;
+                # one naming operations this turn completed can.
+                if not ledger._supports_operation_claim(scope):
+                    why = 'no matching operation supports the execution claim'
             elif claim == 'terminal' and (ledger.uncertain_patch_effect or decision.status not in {
                     CompletionStatus.SATISFIED, CompletionStatus.VERIFIED}):
                 why = incomplete or 'no successful execution supports completion'
@@ -285,6 +302,11 @@ def _completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDe
         return notice + ('\n\n' + effects if effects else '') + ('\n\n' + prose if prose.strip() else ''), reason
     if removed and not execution_required and decision.status != CompletionStatus.VERIFIED:
         notice = 'Unsupported execution claims were omitted: ' + removed.rstrip('.') + '.'
+        # The next turn reads this notice as its own words; say what did run
+        # so it is not taken back as "nothing happened".
+        completed = ledger.completed_operations()
+        if completed:
+            notice += ' Completed this turn: ' + ', '.join(completed) + '.'
         notice += '\n\n' + effects if effects else ''
         return (prose.rstrip() + '\n\n' + notice) if prose.strip() else notice, removed
     if decision.can_complete and (ledger.requirements.required_artifacts or ledger.requirements.verifier_required or removed):

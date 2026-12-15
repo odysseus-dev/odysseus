@@ -466,23 +466,15 @@ def _receipts(*calls):
         for index, (tool, arguments, code) in enumerate(calls, 1)])
 
 
-# Harness V2 keeps its receipt-based completion contract and does not carry
-# dev's English operation-claim matcher (#7376): a claim naming a non-commit
-# operation is withheld, and confirmed resource commits are reported from
-# their receipts instead. See CONFLICT-RESOLUTIONS (src/agent_evidence.py).
-_OPERATION_CLAIM_MATCHER_NOT_CARRIED = pytest.mark.xfail(
-    strict=True, reason="dev's operation-claim matcher (#7376) is not carried by the Harness V2 completion contract")
-
-
 @pytest.mark.parametrize('claim', [
-    pytest.param('I ran the list action and it returned 13 notes.', marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
-    pytest.param("I've executed the toggle_item action on item 4.", marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
-    pytest.param('I ran manage_notes list, then toggle_item.', marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
-    pytest.param('I ran the list and toggle_item actions.', marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
-    pytest.param('I ran the two manage_notes calls: list and toggle_item.', marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
-    pytest.param('I ran manage_notes list and toggle_item.', marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
+    'I ran the list action and it returned 13 notes.',
+    "I've executed the toggle_item action on item 4.",
+    'I ran manage_notes list, then toggle_item.',
+    'I ran the list and toggle_item actions.',
+    'I ran the two manage_notes calls: list and toggle_item.',
+    'I ran manage_notes list and toggle_item.',
     'I called manage_notes twice.',
-    pytest.param('I ran manage_notes list and it returned 13 notes.', marks=_OPERATION_CLAIM_MATCHER_NOT_CARRIED),
+    'I ran manage_notes list and it returned 13 notes.',
 ])
 def test_an_execution_claim_naming_a_successful_receipt_is_kept(claim):
     ledger = _receipts(('manage_notes', {'action': 'list'}, 0),
@@ -522,7 +514,6 @@ def test_an_execution_claim_without_a_matching_successful_receipt_is_still_remov
     assert claim not in answer
 
 
-@_OPERATION_CLAIM_MATCHER_NOT_CARRIED
 def test_a_supported_claim_does_not_vouch_for_a_test_or_artifact_claim_next_to_it():
     ledger = _receipts(('manage_notes', {'action': 'list'}, 0))
     text = 'I ran the list action. All 12 tests passed. I updated config.py.'
@@ -532,7 +523,6 @@ def test_a_supported_claim_does_not_vouch_for_a_test_or_artifact_claim_next_to_i
     assert reason
 
 
-@_OPERATION_CLAIM_MATCHER_NOT_CARRIED
 def test_the_omission_notice_names_the_operations_that_did_complete():
     # A later turn reads this notice as its own words: without the receipts
     # it reads as "nothing ran", and the model retracts work that happened.
@@ -551,6 +541,38 @@ def test_the_omission_notice_names_nothing_when_nothing_completed():
     ledger = _receipts(('manage_notes', {'action': 'delete', 'id': 'n2'}, 1))
     answer, _ = completion_answer('I executed everything you asked.', ledger, ledger.evaluate())
     assert answer == 'Unsupported execution claims were omitted: no matching operation supports the execution claim.'
+
+
+@pytest.mark.parametrize('answer', [
+    'The first telegraph message was sent by Samuel Morse on May 24, 1844.',
+    'Once the record is updated, resolvers keep the old answer until the TTL expires.',
+    'The document was created by the United Nations in 1948.',
+    'The memory is stored in the hippocampus before consolidation.',
+    'We added 2 and 3 to get 5.',
+])
+def test_a_factual_sentence_in_a_turn_without_tools_is_not_an_execution_claim(answer):
+    ledger = EvidenceLedger.from_tool_events([])
+    assert completion_answer(answer, ledger, ledger.evaluate()) == (answer, '')
+
+
+@pytest.mark.parametrize('answer', [
+    'I created the note Groceries for you.',
+    "I've saved the document.",
+    'Created the note Groceries.',
+    'Successfully saved your document.',
+])
+def test_a_first_person_report_in_a_turn_without_tools_is_still_removed(answer):
+    ledger = EvidenceLedger.from_tool_events([])
+    final, reason = completion_answer(answer, ledger, ledger.evaluate())
+    assert reason
+    assert answer not in final
+
+
+def test_a_passive_claim_is_still_removed_once_the_turn_attempted_a_tool():
+    ledger = _receipts(('manage_notes', {'action': 'list'}, 0))
+    final, reason = completion_answer('The note was created.', ledger, ledger.evaluate())
+    assert reason == 'no matching committed note supports the execution claim'
+    assert 'The note was created.' not in final
 
 
 def _artifact_turn(actions, *, paths=('one.txt',), verify=False):
