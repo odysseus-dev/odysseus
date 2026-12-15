@@ -230,7 +230,10 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
             elif claim == 'execution':
                 # A generic assertion cannot be tied confidently to a receipt;
                 # one naming operations this turn completed can.
-                if not ledger._supports_operation_claim(scope):
+                # Models put the names in code spans (I ran `manage_notes`
+                # with `action="list"`), which the scoped text blanks: read
+                # the operation names from the statement as written.
+                if not ledger._supports_operation_claim(original):
                     why = 'no matching operation supports the execution claim'
             elif claim == 'terminal' and (ledger.uncertain_patch_effect or decision.status not in {
                     CompletionStatus.SATISFIED, CompletionStatus.VERIFIED}):

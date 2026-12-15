@@ -1254,6 +1254,12 @@ class EvidenceLedger:
                 if not any(action.lower() == word and ok and action_id not in external
                            for _, action, ok, action_id in self._operations):
                     return False
+        # An argument spelling (action="delete", action: delete) names that
+        # operation as plainly as "the delete action" does.
+        for claimed in re.finditer(r'\baction[`\'"]?\s*[=:]\s*[`\'"]?([A-Za-z_][\w-]*)', statement, re.I):
+            if not any(action.lower() == claimed.group(1).lower() and ok and action_id not in external
+                       for _, action, ok, action_id in self._operations):
+                return False
         # The same list after a tool's name, with no noun ("manage_notes list
         # and delete"). It counts once its first word is an action that tool
         # ran, and ends at the clause, so "manage_notes list and it returned

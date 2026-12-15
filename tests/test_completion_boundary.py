@@ -474,6 +474,8 @@ def _receipts(*calls):
     'I ran the two manage_notes calls: list and toggle_item.',
     'I ran manage_notes list and toggle_item.',
     'I called manage_notes twice.',
+    'I ran `manage_notes` with `action="list"`, which returned 4 notes.',
+    'I ran the `manage_notes` tool with `action=list` (no query or label filter).',
     'I ran manage_notes list and it returned 13 notes.',
 ])
 def test_an_execution_claim_naming_a_successful_receipt_is_kept(claim):
@@ -502,6 +504,8 @@ def test_an_execution_claim_naming_a_successful_receipt_is_kept(claim):
     ('I ran manage_notes list and delete.', (('manage_notes', {'action': 'list'}, 0),)),
     ('I ran manage_notes list, then delete.', (('manage_notes', {'action': 'list'}, 0),)),
     ('I ran manage_notes list and delete on note 4.', (('manage_notes', {'action': 'list'}, 0),)),
+    # A code span names the operation the same way: this one never ran.
+    ('I ran `manage_notes` with `action="delete"`.', (('manage_notes', {'action': 'list'}, 0),)),
     # A generic claim still names no operation.
     ('I executed everything you asked.', (('manage_notes', {'action': 'list'}, 0),)),
     # A remote success is never a receipt's to vouch for.
