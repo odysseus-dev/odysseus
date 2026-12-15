@@ -25,6 +25,10 @@ export async function initAgentSettings() {
         approvalEnvNote.textContent =
           'ODYSSEUS_TOOL_APPROVAL_GATE is set on this server but is retired: it no longer turns the approval gate off. Use a chat\'s Auto or YOLO policy instead.';
         approvalEnvNote.style.display = 'block';
+      } else if (settings.tool_approval_mode_off_retired) {
+        approvalEnvNote.textContent =
+          'Tool approval was set to Off on this server. That setting is retired: approval cards are back for every chat. Use a chat\'s Auto or YOLO policy instead.';
+        approvalEnvNote.style.display = 'block';
       } else {
         approvalEnvNote.textContent = '';
         approvalEnvNote.style.display = 'none';

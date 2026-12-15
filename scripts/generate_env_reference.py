@@ -486,7 +486,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Agent loop and tool execution", USER,
         "Security-relevant. On by default: after external content enters a run, "
         "tools that execute code, mutate state or cause external side effects need "
-        "a separate approval. Set to 0 to opt out.",
+        "a separate approval. Retired as an opt-out: 0 no longer disables the gate "
+        "and only logs a warning. Use a chat's Auto or YOLO policy.",
     ),
     "ODYSSEUS_TOOL_HISTORY_REPLAY": (
         "Agent loop and tool execution", USER,

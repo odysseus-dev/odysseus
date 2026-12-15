@@ -122,8 +122,9 @@ def test_manage_settings_tombstones_legacy_fallback_key(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tool_approval_mode_is_retired_and_preserved(monkeypatch):
-    """The old global "Off (YOLO)" setting was never read by a run. It is hidden
-    from the settings API, cannot be written, and an existing value is kept."""
+    """The old global "Off (YOLO)" setting is no longer read by a run. It is hidden
+    from the settings API, cannot be written, and an existing value is kept and
+    reported to admins."""
     store = {**settings_mod.DEFAULT_SETTINGS, "tool_approval_mode": "off"}
 
     monkeypatch.setattr(auth_routes, "migrate_from_settings", lambda: None)
@@ -138,7 +139,12 @@ async def test_tool_approval_mode_is_retired_and_preserved(monkeypatch):
     get_settings = _route(router, "/api/auth/settings", "GET")
     set_settings = _route(router, "/api/auth/settings", "POST")
 
-    assert "tool_approval_mode" not in await get_settings(_Request(admin=True))
+    seen = await get_settings(_Request(admin=True))
+    assert "tool_approval_mode" not in seen
+    assert seen["tool_approval_mode_off_retired"] is True
+    store["tool_approval_mode"] = "ask"
+    assert (await get_settings(_Request(admin=True)))["tool_approval_mode_off_retired"] is False
+    store["tool_approval_mode"] = "off"
     response = await set_settings(_Request({"tool_approval_mode": "ask", "tts_enabled": True}, admin=True))
     assert "tool_approval_mode" not in response
     assert store["tool_approval_mode"] == "off" and store["tts_enabled"] is True

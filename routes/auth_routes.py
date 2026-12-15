@@ -1383,6 +1383,9 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # It no longer disables the gate; tell admins so they can move to
             # the per-chat Auto or YOLO execution policy.
             settings["tool_approval_gate_env_retired"] = bool(tool_capabilities.TOOL_APPROVAL_GATE_ENV_RETIRED)
+            # Same for an instance that had the retired "Off" approval mode
+            # stored: it used to skip the cards, and no longer does.
+            settings["tool_approval_mode_off_retired"] = _load_settings().get("tool_approval_mode") == "off"
             return settings
         return project_user_settings(settings)
 
