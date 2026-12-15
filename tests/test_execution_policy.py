@@ -847,6 +847,10 @@ async def test_yolo_defaults_are_local_and_bounded(route, monkeypatch, workspace
     ("bash", {"command": "true"}),
     ("apply_patch", {"patchText": "*** Begin Patch\r*** Delete File: one\r*** End Patch"}),
     ("write_file", {"path": "one", "content": " "}),
+    ("write_file", {"path": ".git/hooks/pre-commit", "content": "#!/bin/sh\ntrue\n"}),
+    ("write_file", {"path": "sub/../.GIT/config", "content": "[core]\n"}),
+    ("edit_file", {"path": "vendor/lib/.git/hooks/post-merge", "old_string": "a", "new_string": "b"}),
+    ("apply_patch", {"patchText": "*** Begin Patch\n*** Add File: .git/hooks/pre-push\n+true\n*** End Patch"}),
     ("edit_file", {"path": "one", "old_string": "data", "new_string": ""}),
     ("unknown_tool", {}),
 ])

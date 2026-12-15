@@ -247,15 +247,37 @@ def _sensitive_action(tool, content, effects) -> bool:
         from src.workspace_broker.authority import exact_patch_text, parse_patch
 
         text = exact_patch_text(json.dumps(content) if isinstance(content, dict) else content)
-        return any(operation["kind"] == "delete" for operation in parse_patch(text))
+        operations = parse_patch(text)
+        return any(operation["kind"] == "delete" or _runs_outside_the_grant(operation.get("path"))
+                   for operation in operations)
     if tool == "write_file":
         from src.agent_tools.filesystem_tools import _parse_write_intent
-        body = content.get("content") if isinstance(content, dict) else _parse_write_intent(content)[1]
-        return not isinstance(body, str) or not body.strip()
+        if isinstance(content, dict):
+            path, body = content.get("path"), content.get("content")
+        else:
+            path, body = _parse_write_intent(content)[:2]
+        return not isinstance(body, str) or not body.strip() or _runs_outside_the_grant(path)
     if tool == "edit_file":
-        replacement = _parse_tool_args(content).get("new_string")
-        return not isinstance(replacement, str) or not replacement.strip()
+        args = _parse_tool_args(content)
+        replacement = args.get("new_string")
+        return (not isinstance(replacement, str) or not replacement.strip()
+                or _runs_outside_the_grant(args.get("path") or args.get("file_path")))
     return False
+
+
+def _runs_outside_the_grant(path) -> bool:
+    """A workspace write that git itself will later execute or obey.
+
+    Commands need a card under YOLO; a file under ``.git`` (a hook, or config
+    naming one) is a command the user runs later with no card and no sandbox.
+    Judged on the requested path: a missing or unreadable one is not waved through.
+    """
+    if not isinstance(path, str) or not path.strip():
+        return True
+    import os
+
+    parts = os.path.normpath(path.strip().replace("\\", "/")).split("/")
+    return any(part.lower() == ".git" for part in parts)
 
 
 def yolo_requires_confirmation(binding, tool_name, content) -> bool:
