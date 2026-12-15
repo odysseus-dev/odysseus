@@ -1857,10 +1857,31 @@ def _apply_hosted_thinking_mode(
         payload["thinking"] = {"type": "enabled" if mode == "on" else "disabled"}
 
 
+# Models OpenRouter refused "reasoning: effort none" for in this process.
+# There is no list to ask for, so the refusal itself is the source.
+_OPENROUTER_REASONING_MANDATORY: set = set()
+
+
 def _openrouter_requires_reasoning(model: str) -> bool:
     """Return whether OpenRouter exposes a model as reasoning-mandatory."""
     model_id = str(model or "").strip().lower().split(":", 1)[0]
-    return model_id == "x-ai/grok-4.5" or model_id == "grok-4.5"
+    return model_id in {"x-ai/grok-4.5", "grok-4.5"} or model_id in _OPENROUTER_REASONING_MANDATORY
+
+
+def _openrouter_refused_disabled_reasoning(raw: str, payload, model: str) -> bool:
+    """Whether a 400 body is OpenRouter refusing our "effort none" for this model.
+
+    Such models ("Reasoning is mandatory for this endpoint and cannot be
+    disabled") fail every turn of a chat whose thinking switch is off. The
+    model is remembered so later requests leave the field out.
+    """
+    reasoning = payload.get("reasoning") if isinstance(payload, dict) else None
+    if not isinstance(reasoning, dict) or reasoning.get("effort") != "none":
+        return False
+    if not re.search(r"reasoning is mandatory", str(raw or ""), re.I):
+        return False
+    _OPENROUTER_REASONING_MANDATORY.add(str(model or "").strip().lower().split(":", 1)[0])
+    return True
 
 
 def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> None:
@@ -3699,6 +3720,29 @@ async def _provider_stream_context(client, *args, **kwargs):
         raise
 
 
+@asynccontextmanager
+async def _provider_stream_with_reasoning_retry(client, *args, reasoning_retry=None, **kwargs):
+    """Open one provider stream, resending once if OpenRouter insists on reasoning.
+
+    ``reasoning_retry`` is ``(payload, model)`` for a request whose body is the
+    mutable ``json=payload``: when OpenRouter refuses the disabled-reasoning
+    field for a reasoning-mandatory model, the field is dropped and the request
+    is sent once more instead of failing the turn.
+    """
+    if reasoning_retry is not None:
+        payload, model = reasoning_retry
+        refused = False
+        async with _provider_stream_context(client, *args, **kwargs) as first:
+            if first.status_code == 400:
+                raw = (await first.aread()).decode(errors="replace")
+                refused = _openrouter_refused_disabled_reasoning(raw, payload, model)
+            if not refused:
+                yield first
+                return
+        payload.pop("reasoning", None)
+    async with _provider_stream_context(client, *args, **kwargs) as response:
+        yield response
+
 def _trailer_error_payload(message: str, status: int = 502) -> dict:
     return {"error": message, "status": status, "fallback_eligible": False}
 
@@ -4855,13 +4899,17 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
             _d13_submission.require_current(final=True)
         else:
             request_body = {"json": payload}
-        async with _provider_stream_context(
-            client, 'POST', target_url, headers=h, timeout=stream_timeout, **request_body,
+        async with _provider_stream_with_reasoning_retry(
+            client, 'POST', target_url, headers=h, timeout=stream_timeout,
+            # A sealed D13 body cannot be edited; the refusal is still learned below.
+            reasoning_retry=(payload, model) if _d13_submission is None else None, **request_body,
         ) as r:
             response_started = True
             _clear_host_dead(target_url)
             if r.status_code != 200:
                 raw = (await r.aread()).decode(errors="replace")
+                if r.status_code == 400:
+                    _openrouter_refused_disabled_reasoning(raw, payload, model)
                 friendly = _format_upstream_error(r.status_code, raw, target_url)
                 _note_precontent_http_failure(_precontent_attempt, r)
                 yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly})}\n\n'

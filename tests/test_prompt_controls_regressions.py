@@ -70,3 +70,65 @@ def test_email_writing_style_is_agent_manageable_and_routable():
     assert '"email writing style": "email_writing_style"' in source
     index_source = open("src/tool_index.py", encoding="utf-8").read()
     assert '"writing style", "reply style", "email writing style"' in index_source
+
+
+def test_openrouter_refusal_of_disabled_reasoning_is_retried_once_and_remembered(monkeypatch):
+    """A reasoning-mandatory model (openai/gpt-oss-20b) answered 400 to every
+    agent turn of a chat whose thinking switch is off."""
+    import asyncio
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import httpx
+
+    bodies = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            bodies.append(body)
+            refused = (body.get("reasoning") or {}).get("effort") == "none"
+            data = (json.dumps({"error": {"message": "Reasoning is mandatory for this endpoint and cannot be disabled.",
+                                          "code": 400}}).encode() if refused else b"data: [DONE]\n\n")
+            self.send_response(400 if refused else 200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    monkeypatch.setattr(llm_core, "_OPENROUTER_REASONING_MANDATORY", set())
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+
+    async def post(payload, **kwargs):
+        async with httpx.AsyncClient(trust_env=False) as client:
+            async with llm_core._provider_stream_with_reasoning_retry(client, "POST", url, json=payload, **kwargs) as response:
+                return response.status_code, (await response.aread()).decode()
+
+    try:
+        payload = {"model": "openai/gpt-oss-20b", "reasoning": {"effort": "none"}}
+        # Without the retry (a sealed body), the refusal reaches the caller intact.
+        status, raw = asyncio.run(post(dict(payload)))
+        assert status == 400 and "Reasoning is mandatory" in raw
+        status, _ = asyncio.run(post(payload, reasoning_retry=(payload, "openai/gpt-oss-20b")))
+        assert status == 200
+        assert [("reasoning" in body) for body in bodies] == [True, True, False]
+        # Another 400 is not a reasoning refusal and is passed through once.
+        other = {"model": "m", "reasoning": {"effort": "none"}, "unrelated": True}
+        monkeypatch.setattr(llm_core, "_openrouter_refused_disabled_reasoning", lambda *args: False)
+        assert asyncio.run(post(other, reasoning_retry=(other, "m")))[0] == 400
+        assert len(bodies) == 4
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    later = {}
+    llm_core._apply_hosted_thinking_mode(later, "openrouter", "openai/gpt-oss-20b:free", "off")
+    assert "reasoning" not in later
+    untouched = {}
+    llm_core._apply_hosted_thinking_mode(untouched, "openrouter", "moonshotai/kimi-k3", "off")
+    assert untouched["reasoning"] == {"effort": "none"}
