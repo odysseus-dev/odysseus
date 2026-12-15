@@ -25,6 +25,9 @@ _SENSITIVE_KEY_EXACT = (
     # trigger outbound webhook sends; do not expose it to non-admin settings
     # callers even though it is not secret-shaped.
     "reminder_webhook_integration_id",
+    # The Google PSE endpoint receives the Google API key and may carry its own
+    # credential in its query string.
+    "google_pse_base_url",
 )
 
 

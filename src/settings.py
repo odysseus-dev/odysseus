@@ -100,6 +100,7 @@ DEFAULT_SETTINGS = {
     "brave_api_key": "",
     "google_pse_key": "",
     "google_pse_cx": "",
+    "google_pse_base_url": "",
     "tavily_api_key": "",
     "serper_api_key": "",
     "ydc_api_key": "",
