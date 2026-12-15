@@ -253,6 +253,14 @@ def _argument_diagnostic(error):
     return f"{path}: violates the {constraint} constraint in the offered schema"
 
 
+_CODE_SPAN = re.compile(r'```.*?```|`[^`\n]+`', re.S)
+# Textual call formats this engine does not execute. Each needs the opening of
+# an actual call, not the bare name of the format.
+_UNSUPPORTED_TEXTUAL_CALL = re.compile(
+    r'<\s*invoke\s+name\s*=|[｜|]\s*DSML\s*[｜|]|\[/TOOL_CALL\]|</tool_code>|'
+    r'(?:\[TOOL_CALL\]|<tool_code>)\s*(?:\{|[\w.-]+\s*\()', re.I)
+
+
 def validate_batch(round_result, schemas, dispatched_ids, *, external_names=frozenset(),
                    required_read=None, round_number=1, denial_inventory=(), denial_authority=None):
     """All or nothing, before conversion can repair/coerce malformed arguments."""
@@ -267,8 +275,11 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
     if not round_result.native_seen:
         text = round_result.text
         matches = list(re.finditer(r'<tool_call>(.*?)</tool_call>', text, re.S))
-        if ('<tool_call' in text and len(matches) != text.count('<tool_call>')) or any(
-                token in text for token in ('<invoke', 'DSML', '[TOOL_CALL]', '<tool_code>')):
+        # Judge markup outside code spans only, and by its call structure: an
+        # answer that names a format ("DeepSeek calls this DSML") is prose.
+        prose = _CODE_SPAN.sub(' ', text)
+        if (prose.count('<tool_call') != len(re.findall(r'<tool_call>.*?</tool_call>', prose, re.S))
+                or _UNSUPPORTED_TEXTUAL_CALL.search(prose)):
             raise RunValidationError('Incomplete or unsupported textual tool batch')
         for index, match in enumerate(matches):
             item = _strict_json_loads(match.group(1))

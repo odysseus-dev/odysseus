@@ -474,3 +474,29 @@ def test_legacy_read_redirect_requires_offered_native_destination(name, args, de
         validate_batch(proposal, FUNCTION_TOOL_SCHEMAS, set(), external_names={destination})
     [(_, block)] = validate_batch(proposal, FUNCTION_TOOL_SCHEMAS, set())
     assert block.tool_type == destination
+
+
+@pytest.mark.parametrize("answer", [
+    "DeepSeek streams its tool calls in a markup called DSML.",
+    "Some XML formats wrap each call in an `<invoke name=\"tool\">` element.",
+    "Some models emit a [TOOL_CALL] marker, others a <tool_code> tag.",
+    "Hermes models use `<tool_call>` tags.",
+    "```xml\n<invoke name=\"read_file\"><parameter name=\"path\">x</parameter></invoke>\n```",
+])
+def test_an_answer_that_names_a_tool_call_format_is_prose(answer):
+    assert validate_batch(CandidateRound(text=answer), FUNCTION_TOOL_SCHEMAS, set()) == []
+
+
+@pytest.mark.parametrize("answer", [
+    '<invoke name="read_file"></invoke>',
+    '<｜｜DSML｜｜tool_calls><｜｜DSML｜｜invoke name="read_file"></｜｜DSML｜｜invoke></｜｜DSML｜｜tool_calls>',
+    '<|DSML|invoke name="read_file">',
+    '[TOOL_CALL] read_file({"path":"x"})',
+    '[TOOL_CALL]{tool: "shell", command: "ls"}[/TOOL_CALL]',
+    '<tool_code>{"tool": "shell"}</tool_code>',
+    '<tool_code>print(read_file("x"))',
+    'Reading it now. <tool_call>{"name":"read_file","arguments":{"path":"x"}}',
+])
+def test_an_unsupported_or_incomplete_textual_call_still_fails_the_batch(answer):
+    with pytest.raises(ValueError, match="Incomplete or unsupported textual tool batch"):
+        validate_batch(CandidateRound(text=answer), FUNCTION_TOOL_SCHEMAS, set())
