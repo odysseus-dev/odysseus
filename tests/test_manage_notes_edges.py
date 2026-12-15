@@ -60,6 +60,18 @@ def test_the_archived_list_is_only_my_archive(db):
     assert "Old trip" in listed["results"] and "Bob's old" not in listed["results"]
 
 
+def test_add_without_a_body_says_so_in_its_result(db):
+    # DeepSeek V4.1 Flash sent the title and left content out of the call:
+    # the turn then reported a note the user asked to have text in.
+    empty = _plain({"action": "add", "title": "Trip"})
+    assert empty["exit_code"] == 0
+    assert "has no body" in empty["response"] and "call update" in empty["response"]
+    for args in ({"action": "add", "title": "Trip 2", "content": "Paris"},
+                 {"action": "add", "title": "Shopping", "checklist_items": []},
+                 {"action": "add", "title": "Dentist", "due_date": "2030-01-02T09:00:00+00:00"}):
+        assert "has no body" not in _plain(args)["response"]
+
+
 def test_add_returns_the_existing_note_only_when_everything_matches(db):
     first = _plain({"action": "add", "title": "Hardware store", "content": "nails"})
     assert first["exit_code"] == 0

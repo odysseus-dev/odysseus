@@ -618,8 +618,14 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             # confirmation; the model would type "View note" as a markdown
             # link with no target, leaving the user with a click that
             # did nothing and uncertainty about whether the note was made.
+            created = f"{'Reminder' if due_iso else 'Note'} created: \"{title or '(untitled)'}\" (id: {note.id[:8]})"
+            if note_type == "note" and items_raw is None and not due_iso and not str(stored_content or "").strip():
+                # Some models send the title and leave the body out of the
+                # call. Say so in the result, so the turn can still add it.
+                created += (" The note has no body: no content was supplied. If the user gave text for it, "
+                            "call update with this id and that text as content.")
             return {
-                "response": f"{'Reminder' if due_iso else 'Note'} created: \"{title or '(untitled)'}\" (id: {note.id[:8]})",
+                "response": created,
                 "note_id": note.id,
                 "note_title": title or "",
                 "open_url": f"/#open=notes&note={note.id}",
