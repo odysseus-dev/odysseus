@@ -3,7 +3,7 @@
 This is the only ingress that can activate autonomy. It requires the chat's
 authenticated owner on an interactive credential: internal tool loopback is
 refused outright, and a bearer API token may read or end a grant but never
-start one. The chosen scope (workspace, project, permissions, lifetime) is
+start one, nor take a chat out of Plan. The chosen scope (workspace, project, permissions, lifetime) is
 resolved and sealed here, never taken from a later chat request.
 """
 from __future__ import annotations
@@ -87,6 +87,15 @@ def _public(state) -> dict:
     return state.public()
 
 
+def _refuse_delegated_plan_exit(request: Request, owner: str, session_id: str) -> None:
+    """Plan is the owner's read-only choice: a bearer token cannot lift it.
+
+    A token may still tighten a chat (to Plan, or from a grant back to Ask).
+    """
+    if is_delegated_credential(request) and session_policy(owner, session_id).mode is PolicyMode.PLAN:
+        raise HTTPException(403, "API tokens cannot take a chat out of Plan mode")
+
+
 @router.get("/sessions/{session_id}/execution-policy")
 async def get_execution_policy(session_id: str, request: Request):
     return _public(session_policy(_owner(request, session_id), session_id))
@@ -99,10 +108,12 @@ async def put_execution_policy(session_id: str, body: PolicyRequest, request: Re
         mode = PolicyMode(str(body.mode or "").strip().lower())
     except ValueError:
         raise HTTPException(400, "mode must be plan, ask, auto or yolo")
+    if is_delegated_credential(request) and mode in AUTONOMOUS_MODES:
+        raise HTTPException(403, "API tokens cannot activate autonomous execution")
+    if mode is not PolicyMode.PLAN:
+        _refuse_delegated_plan_exit(request, owner, session_id)
     if mode not in AUTONOMOUS_MODES:
         return _public(set_policy(owner, session_id, mode))
-    if is_delegated_credential(request):
-        raise HTTPException(403, "API tokens cannot activate autonomous execution")
     from routes.chat_routes import _request_privileges
     from src.tool_security import owner_is_admin_or_single_user
 
@@ -135,9 +146,13 @@ async def put_execution_policy(session_id: str, body: PolicyRequest, request: Re
 
 @router.delete("/sessions/{session_id}/execution-policy")
 async def revoke_execution_policy(session_id: str, request: Request):
-    return _public(end_policy(_owner(request, session_id), session_id, status="revoked"))
+    owner = _owner(request, session_id)
+    _refuse_delegated_plan_exit(request, owner, session_id)
+    return _public(end_policy(owner, session_id, status="revoked"))
 
 
 @router.post("/sessions/{session_id}/execution-policy/complete")
 async def complete_execution_policy(session_id: str, request: Request):
-    return _public(end_policy(_owner(request, session_id), session_id, status="completed"))
+    owner = _owner(request, session_id)
+    _refuse_delegated_plan_exit(request, owner, session_id)
+    return _public(end_policy(owner, session_id, status="completed"))

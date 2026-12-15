@@ -647,6 +647,29 @@ async def test_delegated_token_can_still_end_a_grant(route, monkeypatch):
     assert (await route.revoke_execution_policy("s1", _Request()))["mode"] == "ask"
 
 
+@pytest.mark.parametrize("leave", ["ask", "revoke", "complete"])
+async def test_delegated_token_cannot_take_a_chat_out_of_plan(route, monkeypatch, leave):
+    from fastapi import HTTPException
+
+    await route.put_execution_policy("s1", route.PolicyRequest(mode="plan"), _Request())
+    monkeypatch.setattr(route, "is_delegated_credential", lambda request: True)
+    with pytest.raises(HTTPException) as error:
+        if leave == "ask":
+            await route.put_execution_policy("s1", route.PolicyRequest(mode="ask"), _Request())
+        elif leave == "revoke":
+            await route.revoke_execution_policy("s1", _Request())
+        else:
+            await route.complete_execution_policy("s1", _Request())
+    assert error.value.status_code == 403
+    assert _policy().session_policy("alice", "s1").mode is _policy().PolicyMode.PLAN
+
+
+async def test_delegated_token_can_still_tighten_a_chat(route, monkeypatch):
+    monkeypatch.setattr(route, "is_delegated_credential", lambda request: True)
+    assert (await route.put_execution_policy("s1", route.PolicyRequest(mode="plan"), _Request()))["mode"] == "plan"
+    assert (await route.put_execution_policy("s1", route.PolicyRequest(mode="plan"), _Request()))["mode"] == "plan"
+
+
 # ── Chat route: the policy is server state, applied to the turn's authority ──
 
 async def _route_authority(monkeypatch, workspace, message, *, delegated=False, internal=False, before=None):
