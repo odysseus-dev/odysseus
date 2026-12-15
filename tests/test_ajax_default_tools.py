@@ -6,15 +6,19 @@ from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
 
 @pytest.mark.parametrize('model', ['Ajax', 'local/Ajax', 'ajax-test'])
 @pytest.mark.parametrize('choice', ['required', {'type': 'function', 'function': {'name': 'manage_tasks'}}])
-def test_ajax_auto_decoding_preserves_selected_tool_boundary(model, choice):
+def test_ajax_tool_choice_keeps_the_menu_stable_for_prefix_cache(model, choice):
     from copy import deepcopy
     tools = [s for s in FUNCTION_TOOL_SCHEMAS if s['function']['name'] in {'manage_tasks', 'manage_notes'}]
     request = {'tools': tools, 'tool_choice': choice}
     original = deepcopy(request)
     compatible = provider_compatible_tool_choice_request(request, model)
-    assert compatible['tool_choice'] == 'auto'
     names = {s['function']['name'] for s in compatible['tools']}
-    assert names == ({'manage_tasks'} if isinstance(choice, dict) else {'manage_tasks', 'manage_notes'})
+    assert names == {'manage_tasks', 'manage_notes'}
+    if isinstance(choice, dict):
+        # Named choice is enforced by the decoder; the tools array is untouched.
+        assert compatible['tool_choice'] == choice
+    else:
+        assert compatible['tool_choice'] == 'auto'
     assert request == original
 
 

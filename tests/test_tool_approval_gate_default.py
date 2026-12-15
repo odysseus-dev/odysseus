@@ -37,12 +37,30 @@ def _probe(gate_value):
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
-def test_gate_is_on_when_the_variable_is_unset():
+def test_gate_ships_off_until_the_setting_enables_it():
     result = _probe(None)
+    # The deployment flag still exists, but the prompt-injection guard is a
+    # user setting (Settings -> Agent) that now ships off by default.
     assert result["enabled"] is True
-    assert result["allowed"] == {
-        "bash": False, "send_email": False, "delete_email": False, "read_file": True,
-    }
+    assert all(result["allowed"].values())
+
+
+def test_setting_turns_the_guard_on_and_off(monkeypatch):
+    import src.settings as settings_mod
+    from src.tool_capabilities import ToolRunSecurityContext
+
+    context = ToolRunSecurityContext(
+        external_untrusted_context_seen=True, external_sources=["read_email"])
+
+    monkeypatch.setattr(settings_mod, "get_setting",
+                        lambda key, default=None: False
+                        if key == "external_untrusted_context_gate" else default)
+    assert context.decision_for("send_email", "{}").allowed
+
+    monkeypatch.setattr(settings_mod, "get_setting",
+                        lambda key, default=None: True
+                        if key == "external_untrusted_context_gate" else default)
+    assert not context.decision_for("send_email", "{}").allowed
 
 
 @pytest.mark.parametrize("value", ["0", "false", "no", "off", " OFF "])

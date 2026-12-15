@@ -114,6 +114,27 @@ def test_email_style_lands_in_untrusted_message(monkeypatch):
     assert found[0]["role"] == "user"
 
 
+def test_email_style_skipped_for_unrelated_turn_with_email_tools(monkeypatch):
+    """Email tools in the menu must not pull style into a non-email turn."""
+    style = "Sign off as: Best, Alice"
+    _patch_email_style(monkeypatch, style)
+
+    from src.agent_loop import _build_system_prompt
+
+    messages = [{"role": "user", "content": "where is sweden"}]
+    out, _ = _build_system_prompt(
+        messages=messages, model="test-model",
+        active_document=None, mcp_mgr=None, owner=None,
+        relevant_tools={"send_email", "reply_to_email", "ui_control"},
+    )
+
+    assert not [m for m in _untrusted_messages(out)
+                if style in (m.get("content") or "")], (
+        "Email writing style leaked into an unrelated turn because email tools "
+        "were merely available."
+    )
+
+
 def test_email_style_hardcoded_rules_stay_in_system_role(monkeypatch):
     """The hardcoded identity/style rules must still be in the system prompt."""
     _patch_email_style(monkeypatch, "Sign off as: Cheers, Bob")

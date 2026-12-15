@@ -128,3 +128,13 @@ _scratch/
 
 # Real-application browser validation reports (scripts/run_real_playwright_validation.py)
 /artifacts/
+
+# Local scratch, test artifacts, and editor backups
+test-results/
+*.bak
+*.bak-*
+*.bak_*
+/data
+/test_memdedup.py
+/PLAN_*.md
+/HANDOFF_*.md

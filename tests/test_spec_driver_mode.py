@@ -207,6 +207,7 @@ def test_spec_driver_wired_in_stream_preview():
     assert '[spec-driver] round=' in src
     assert 'spec_driver_pick(' in src
     assert '[spec-driver] dropped off-pick call name=' in src
+    assert '[spec-driver] admitted off-pick call name=' in src
 
 
 def test_spec_contract_offered_extends_the_model_runtime(monkeypatch):

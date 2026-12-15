@@ -8,7 +8,7 @@ network is mocked, so these run offline.
 import asyncio
 
 from src import builtin_actions as ba
-from src import jeff_decision as jd
+from src import sakos_decision as jd
 
 
 def _answer(score):
@@ -21,12 +21,12 @@ def _run(coro):
 
 
 def _enable(monkeypatch, score):
-    monkeypatch.setenv("ODYSSEUS_JEFF_EMAIL_URGENCY", "1")
+    monkeypatch.setenv("ODYSSEUS_SAKOS_EMAIL_URGENCY", "1")
 
     async def fake(*a, **k):
         return _answer(score)
 
-    monkeypatch.setattr(jd, "jeff_systemone", fake)
+    monkeypatch.setattr(jd, "sakos_systemone", fake)
 
 
 def test_score_value_and_choice_of():
@@ -45,14 +45,14 @@ def test_non_finite_score_falls_back(monkeypatch):
 
 
 def test_disabled_job_does_not_call_adapter(monkeypatch):
-    monkeypatch.setenv("ODYSSEUS_JEFF_EMAIL_URGENCY", "0")
+    monkeypatch.setenv("ODYSSEUS_SAKOS_EMAIL_URGENCY", "0")
     calls = {"n": 0}
 
     async def fake(*a, **k):
         calls["n"] += 1
         return _answer(4)
 
-    monkeypatch.setattr(jd, "jeff_systemone", fake)
+    monkeypatch.setattr(jd, "sakos_systemone", fake)
     out = _run(ba._spec_triage_email_urgency({"subject": "x", "body": "y"}, triage_version=11))
     assert out is None
     assert calls["n"] == 0
@@ -90,10 +90,10 @@ def test_waiting_outside_forces_urgent(monkeypatch):
 
 
 def test_adapter_unavailable_returns_none(monkeypatch):
-    monkeypatch.setenv("ODYSSEUS_JEFF_EMAIL_URGENCY", "1")
+    monkeypatch.setenv("ODYSSEUS_SAKOS_EMAIL_URGENCY", "1")
 
     async def fake(*a, **k):
         return None
 
-    monkeypatch.setattr(jd, "jeff_systemone", fake)
+    monkeypatch.setattr(jd, "sakos_systemone", fake)
     assert _run(ba._spec_triage_email_urgency({"subject": "x", "body": "y"}, triage_version=11)) is None

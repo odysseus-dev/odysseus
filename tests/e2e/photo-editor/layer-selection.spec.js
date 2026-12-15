@@ -324,3 +324,19 @@ test('nested groups preserve hierarchy, ancestor locks, collapse, and server reo
 
   await request.delete(`/api/editor-drafts/${encodeURIComponent(draftId)}`);
 });
+
+test('last remaining layer still exposes its delete control', async ({ page }) => {
+  await openBlankEditor(page, { width: 240, height: 160 }, 'Last layer delete E2E');
+  const editRow = page.locator('.ge-layer-item[data-layer-id]').filter({ hasText: 'Edit' }).first();
+  await editRow.hover();
+  await editRow.locator('.ge-layer-btn.danger').click();
+  await expect.poll(async () => (await editorState(page)).layers.length).toBe(1);
+
+  const lastRow = page.locator('.ge-layer-item[data-layer-id]').first();
+  await lastRow.hover();
+  const deleteButton = lastRow.locator('.ge-layer-btn.danger');
+  await expect(deleteButton).toBeVisible();
+  await deleteButton.click();
+  await page.locator('#styled-confirm-ok').click();
+  await expect.poll(async () => (await editorState(page)).layers.length).toBe(0);
+});

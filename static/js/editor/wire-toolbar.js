@@ -8,7 +8,7 @@
  * come in through getters that are read when a tool is picked.
  */
 import { buildToolbar as _buildToolbar, TOOLS as _TOOLS } from './build/toolbar.js?v=20261010brushpresets';
-import { renderOptionsBar as _renderOptionsBar } from './build/options-bar.js?v=20261009autoselect';
+import { renderOptionsBar as _renderOptionsBar } from './build/options-bar.js?v=20261104autoselectsave';
 import { state } from './state.js';
 import { positionInpaintPanel as _positionInpaintPanel } from './inpaint-popover.js';
 import { syncShapeControls as _syncShapeControls } from './shape-controls.js';

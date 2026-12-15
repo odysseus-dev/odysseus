@@ -230,6 +230,22 @@ def with_completion_gate(func):
         # explicit, vetted runtime workspace may be read for artifact versions.
         trusted_workspace = vet_workspace(bound.get('workspace')) if bound.get('workspace') else ''
         requirements = replace(requirements, workspace_root=trusted_workspace or '')
+        # Plain prose turns (no artifact or verification obligation) never
+        # need the gate to withhold the draft from the screen; stream them
+        # live so the user sees tokens instead of one fading block at the
+        # end. A late replacement still wins because final_response owns the
+        # turn. Turns that must prove work keep the buffered gate.
+        _turn_contract = bound.get('turn_contract')
+        _blocked_before_inference = bool(
+            _turn_contract is not None
+            and getattr(_turn_contract, 'unavailable', None)
+            and 'unknown' not in set(getattr(_turn_contract, 'capabilities', ()) or ())
+        )
+        stream_live = not _blocked_before_inference and not (
+            _execution_obligation(requirements)
+            or requirements.required_artifacts
+            or requirements.verifier_required
+        )
         parent = current_journal()
         journal = ActionJournal(
             workspace=requirements.workspace_root, observed_artifacts=requirements.required_artifacts,
@@ -239,6 +255,7 @@ def with_completion_gate(func):
         journal.effects = (parent.effects if parent is not None and parent.effects is not None
                            else EffectLog(journal.run_id))
         answer_events: list[dict] = []
+        streamed_events = 0
         metrics_events: list[dict] = []
         answer = ''
         has_final = False
@@ -266,6 +283,13 @@ def with_completion_gate(func):
                         yield chunk
                         continue
                     kind = data.get('type')
+                    if kind in {'generated_image', 'editor_progress',
+                                'doc_stream_open', 'doc_stream_delta'}:
+                        # Alternate render owners replace the prose stream.
+                        # Plain tool lifecycle events (tool_start/tool_output/...)
+                        # must NOT freeze the stream: the browser/web answer that
+                        # follows a tool result should start streaming live.
+                        stream_live = False
                     if kind == 'completion_decision':
                         existing = data.get('data') or {}
                         awaiting |= existing.get('status') == 'awaiting_user'
@@ -278,6 +302,9 @@ def with_completion_gate(func):
                         if isinstance(declared, dict):
                             requirements = requirements_from_runtime_context({'completion_requirements': declared})
                             requirements = replace(requirements, workspace_root=trusted_workspace or '')
+                            if (_execution_obligation(requirements) or requirements.required_artifacts
+                                    or requirements.verifier_required):
+                                stream_live = False
                             # New obligations affect future receipts only. Never
                             # backfill historical versions with present bytes.
                             journal.observed_artifacts = tuple(dict.fromkeys(
@@ -297,6 +324,9 @@ def with_completion_gate(func):
                             first_answer_at = perf_counter()
                         answer = str(data.get('content') or '')
                         has_final = True
+                        # Explicit final frames are the provider's whole
+                        # answer; releasing them through the gate keeps a
+                        # late provider error from swapping stacks mid-show.
                         answer_events.append(data)
                         continue
                     if 'delta' in data or isinstance(data.get('thinking'), str):
@@ -306,7 +336,11 @@ def with_completion_gate(func):
                         # a textual thinking companion must not hide an answer
                         # delta. Both shapes remain buffered until the gate.
                         if isinstance(data.get('thinking'), str):
-                            answer_events.append({'delta': data['thinking'], 'thinking': True})
+                            companion = {'delta': data['thinking'], 'thinking': True}
+                            answer_events.append(companion)
+                            if stream_live:
+                                yield _event(companion)
+                                streamed_events += 1
                             data = {key: value for key, value in data.items() if key != 'thinking'}
                             if 'delta' not in data:
                                 continue
@@ -316,6 +350,9 @@ def with_completion_gate(func):
                                 has_final = False
                             answer += str(data.get('delta') or '')
                         answer_events.append(data)
+                        if stream_live:
+                            yield _event(data)
+                            streamed_events += 1
                         continue
                     yield chunk
             if provider_error and not answer_events and not metrics_events:
@@ -374,12 +411,12 @@ def with_completion_gate(func):
                 _, unsafe_reasoning = completion_answer(
                     ''.join(str(event.get('delta') or '') for event in reasoning), ledger,
                     replace(presentation_decision, can_complete=True))
-                if not unsafe_reasoning:
+                if not unsafe_reasoning and not stream_live:
                     for event in reasoning:
                         yield _event(event)
                 yield _event({'type': 'final_response', 'content': safe_answer})
             else:
-                for event in answer_events:
+                for event in answer_events[streamed_events:]:
                     yield _event(event)
                 if disclosure_only:
                     yield _event({'delta': disclosure})

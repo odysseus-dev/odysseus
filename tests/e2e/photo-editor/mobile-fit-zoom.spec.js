@@ -33,6 +33,7 @@ test('minimizing layers keeps a pinch zoom', async ({ page, context, browserName
     const { state: editor } = await import('/static/js/editor/state.js');
     return { zoom: editor.zoom, mode: editor.zoomViewMode };
   });
+  await expect.poll(async () => (await state()).zoom).toBeLessThan(1);
   const fitted = await state();
   const box = await page.locator('.ge-main-canvas').boundingBox();
   const cx = box.x + box.width / 2;

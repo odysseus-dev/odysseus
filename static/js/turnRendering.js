@@ -79,6 +79,10 @@ export function createTurnRendering({ root, start }) {
       if (node.nodeType === 8 && /^(live|canonical)-stream-turn$/.test(node.data)) break;
       if (node.nodeType !== 1) continue;
       if (node.matches('.msg-user')) break;
+      // Generated-image bubbles and the persisted SearXNG preview are durable
+      // result attachments, not answer drafts. A canonical/turn replacement
+      // must not remove them.
+      if (node.matches('.generated-image-wrap, .searxng-search-preview')) continue;
       result.push(node);
     }
     return result;
@@ -123,10 +127,15 @@ export function createTurnRendering({ root, start }) {
     return wanted !== EMPTY && bodies().includes(body) && signature(body, true) === wanted;
   }
 
-  function render({ body, html, raw, messageId, render_owner = renderOwner, replacement_scope }) {
+  function render({ body, html, raw, messageId, render_owner = renderOwner, replacement_scope, force = false }) {
     const candidates = bodies();
     if (!candidates.includes(body)) return { changed: false, accepted: false };
-    if (!accepts({ type: 'final_response', render_owner, replacement_scope })) return { changed: false, accepted: false };
+    if (force) {
+      renderOwner = 'streamed';
+      structuredBody = null;
+    } else if (!accepts({ type: 'final_response', render_owner, replacement_scope })) {
+      return { changed: false, accepted: false };
+    }
     const wanted = expected(html);
     const changed = !isVisible(body, html);
     if (changed) body.innerHTML = html;

@@ -72,3 +72,5 @@ def test_memory_used_pill_reuses_sidebar_brain_icon():
     assert "memory-used-pill-text" in renderer_src
     assert "M12 5a3 3 0 1 0-5.997.125" in renderer_src
     assert "M12 2a7 7 0 0 1 7 7" not in renderer_src
+    assert "×${pinnedCount}" in renderer_src
+    assert "${pinnedCount} pinned" not in renderer_src

@@ -66,6 +66,11 @@ DEFAULT_SETTINGS = {
     "tts_model": "tts-1",
     "tts_voice": "alloy",
     "tts_speed": "1",
+    # Custom TTS endpoint URL. Only used when tts_provider is "custom";
+    # configured ModelEndpoints use endpoint:<id>. OpenAI-compatible servers
+    # use /audio/speech; xAI/Grok URLs use native /v1/tts.
+    "tts_endpoint_url": "",
+    "tts_api_key": "",
     "stt_enabled": False,
     "stt_provider": "disabled",
     "stt_model": "base",
@@ -97,6 +102,9 @@ DEFAULT_SETTINGS = {
     # niche search instances.
     # You.com honors safesearch=off|moderate|strict on both free and keyed paths.
     "search_safesearch": "strict",
+    # Admin-global URL for a plain-text custom blocklist used by Private
+    # Browser for every user. Empty disables the remote list.
+    "browser_blocklist_url": "",
     "brave_api_key": "",
     "google_pse_key": "",
     "google_pse_cx": "",
@@ -124,6 +132,13 @@ DEFAULT_SETTINGS = {
     "research_run_timeout_seconds": 1800,
     "agent_max_tool_calls": 0,
     "tool_approval_mode": "ask",
+    # Prompt-injection guard: when on, tools that read private data are
+    # blocked after the run has seen untrusted external content.
+    "external_untrusted_context_gate": False,
+    # Trusted-owner escape hatch: admin/single-user installs get full tool
+    # access by default. Turn it off in Settings to restore the preview action
+    # subset (callers remain limited to tools offered for the turn).
+    "preview_full_access": True,
     "agent_max_rounds": 20,  # per-message agent step cap (clamped 1..200)
     # Soft input-token budget for the agent loop. The DEFAULT value (6000) is the
     # "auto" sentinel: it means "scale the budget to the model's context window"

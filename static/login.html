@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-visual">
 <title>Odysseus — Login</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 4L16 22L6 22Z' fill='%23e06c75'/%3E%3Cpath d='M16 8L16 22L24 22Z' fill='%23e06c75' opacity='0.6'/%3E%3Cpath d='M4 24Q10 20 16 24Q22 28 28 24' stroke='%23e06c75' stroke-width='2.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
-<link rel="manifest" href="static/manifest.json">
-<link rel="apple-touch-icon" href="static/icons/icon-192.png">
+<link rel="icon" type="image/svg+xml" href="static/icons/odysseus-original-square-sail.svg">
+<link rel="manifest" href="static/manifest.json?v=20261104brand1">
+<link rel="apple-touch-icon" href="static/icons/icon-192.png?v=20261104brand1">
 <script nonce="{{CSP_NONCE}}">
 (function(){
   function computeAppBasePath() {
@@ -150,19 +150,14 @@
     position: relative; z-index: 1;
   }
   .logo {
-    text-align: center; margin-bottom: 1.5rem;
+    display: flex; align-items: center; justify-content: center;
+    gap: 0.16em; font-size: 2rem; margin-bottom: 1.5rem;
   }
-  .logo span {
-    font-family: 'Fira Code', monospace;
-    font-size: 2rem; font-weight: 600;
-    letter-spacing: 0.04em;
-    /* Same gradient as the main app's welcome-screen "Odysseus" title
-       (the main cascade's #welcome-screen .welcome-name) so the brand
-       wordmark is consistent across login + first-launch screens. */
-    background: linear-gradient(135deg, var(--brand-color, var(--red)), color-mix(in srgb, var(--brand-color, var(--red)) 60%, var(--fg)));
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
+  .logo-wordmark {
+    display: inline-block; width: 4.83em; height: 1.28em; flex: none;
+    background: var(--fg);
+    -webkit-mask: url('static/icons/odysseus-wordmark-splash.svg?v=20261104brand3') center / contain no-repeat;
+    mask: url('static/icons/odysseus-wordmark-splash.svg?v=20261104brand3') center / contain no-repeat;
   }
   .setup-note { color: color-mix(in srgb, var(--fg) 60%, transparent); font-size: 0.8rem; margin-bottom: 1rem; text-align: center; }
   label { display: block; font-size: 0.85rem; margin-bottom: 0.3rem; color: color-mix(in srgb, var(--fg) 65%, transparent); }
@@ -263,7 +258,7 @@
   .remember-toggle:hover .remember-dot {
     border-color: color-mix(in srgb, var(--fg) 40%, transparent);
   }
-  .logo-boat { width: 1.6rem; height: 1.6rem; margin-right: 0.4rem; vertical-align: -0.15em; color: var(--red); }
+  .logo-boat { width: 0.95em; height: 0.95em; flex: none; color: var(--brand-color, var(--red)); }
   .version-label {
     position: fixed; bottom: 12px; right: 16px;
     font-size: 0.7rem; opacity: 0.25;
@@ -274,8 +269,8 @@
 </head>
 <body>
 <main class="card">
-  <h1 class="logo">
-    <svg class="logo-boat" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M16 4L16 22L6 22Z" fill="currentColor"/><path d="M16 8L16 22L24 22Z" fill="currentColor" opacity="0.6"/><path d="M4 24Q10 20 16 24Q22 28 28 24" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg><span>Odysseus</span>
+  <h1 class="logo" aria-label="Odysseus">
+    <svg class="logo-boat" viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false"><path d="M16 4v18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M8 8C13.3 7.3 18.7 7.3 24 8c-2.5 3.3-4.4 7.7-3.2 12.2-5.2-.1-10.5-.1-15.6 0C4.5 15.7 5.9 11.2 8 8Z" fill="currentColor"/><path d="M16 7.5c2.7-.2 5.3 0 8 .5-2.5 3.3-4.4 7.7-3.2 12.2-2.6-.1-5.2.1-7.8.5-.8-4.7.8-9.2 3-13.2Z" fill="#fff" opacity=".18"/><path d="M4 24Q10 20 16 24" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M16 22.75Q22 27.2 28 23.6Q28.6 24 28 24.4Q22 28.8 16 25.25Z" fill="currentColor"/></svg><span class="logo-wordmark" aria-hidden="true"></span>
   </h1>
   <p class="setup-note" id="setupNote" style="display:none"></p>
 

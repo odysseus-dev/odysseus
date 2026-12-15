@@ -3,13 +3,14 @@ import { _visibleDocIdsForCurrentSession } from '../documentFlows.js';
 import { API_BASE, activeDocId, isOpen, docs, setActiveDocId, removeDocument, markDeleted } from "../../application/documentState.js";
 import { closePanel, switchToDoc, renderTabs, _syncDocIndicator } from "../../application/documentCommands.js";
 
-import { _accountCanSend, _ATTACH_RE } from "../../domain/emailMessage.js";
+import { _accountCanSend, _ATTACH_RE, _parseEmailHeader } from "../../domain/emailMessage.js";
 
 import { _emailReplyOwnText } from "./emailBody.js";
 
 import { _clearEmailLocalDraft, _sanitizeOutgoingEmailBody } from "./localDraft.js";
 import { _emailPlainTextToHtml, _emailRichbodyActive, _syncEmailRichbody } from "../richEditor/richBodySync.js";
 import { _closeWithoutDeleting } from "../documentFlows.js";
+import { _normalizeComposeRecipientInputs } from './recipients.js';
 import { closeLibrary, isLibraryOpen, loadEmailLibrary, spinnerModule, uiModule } from "../host.js";
 
 function _bodyMentionsAttachment(text) {
@@ -53,9 +54,25 @@ function _confirmMissingAttachment() {
     });
   }
 
-export function _discardEmail() {
+function _composeHasContent(doc) {
+    const to = document.getElementById('doc-email-to')?.value?.trim() || '';
+    const subject = document.getElementById('doc-email-subject')?.value?.trim() || '';
+    const rich = _emailRichbodyActive();
+    const body = (rich ? (rich.innerText || rich.textContent || '') : (document.getElementById('doc-editor-textarea')?.value || '')).trim();
+    return Boolean(to || subject || body || (doc?._composeAtts || []).length);
+  }
+
+export async function _discardEmail() {
     if (!activeDocId) return;
-    // Just close — the Draft button handles saving explicitly
+    const doc = docs.get(activeDocId);
+    if (doc?.language === 'email' && _composeHasContent(doc)) {
+      const saved = await _saveDraft();
+      // If the mailbox draft could not be written, keep the document in the
+      // app library instead of deleting the only copy.
+      _emailComposeClosingSuppressed = true;
+      try { _closeWithoutDeleting(saved); } finally { _emailComposeClosingSuppressed = false; }
+      return;
+    }
     _closeWithoutDeleting(true);
   }
 
@@ -64,6 +81,12 @@ let _emailAccountsCache = null;
 let _emailAccountsCacheAt = 0;
 
 let _emailSendInFlight = false;
+
+let _emailComposeClosingSuppressed = false;
+
+export function _shouldAutoSaveEmailOnClose() {
+    return !_emailComposeClosingSuppressed;
+  }
 
 async function _getEmailAccountsCached() {
     const now = Date.now();
@@ -107,7 +130,8 @@ export async function _saveDraft() {
     const docId = activeDocId;
     if (!docId) return;
     const doc = docs.get(docId);
-    if (!doc || doc.language !== 'email') return;
+    if (!doc || doc.language !== 'email') return false;
+    _normalizeComposeRecipientInputs();
     const to = document.getElementById('doc-email-to')?.value?.trim();
     const cc = document.getElementById('doc-email-cc')?.value?.trim() || '';
     const bcc = document.getElementById('doc-email-bcc')?.value?.trim() || '';
@@ -118,9 +142,18 @@ export async function _saveDraft() {
     if (_rich) _syncEmailRichbody(_rich);
     const textarea = document.getElementById('doc-editor-textarea');
     const rawBody = (_rich ? (_rich.innerText || _rich.textContent || '') : (textarea?.value || '')).trim();
-    const body = _sanitizeOutgoingEmailBody(rawBody, { plainText: Boolean(_rich) });
+    let body = _sanitizeOutgoingEmailBody(rawBody, { plainText: Boolean(_rich) });
     let bodyHtml = _rich ? _rich.innerHTML : null;
-    if (_rich && body !== rawBody) bodyHtml = _emailPlainTextToHtml(body);
+    const savedFields = (doc && doc.language === 'email') ? _parseEmailHeader(doc.content || '') : {};
+    const savedBody = _sanitizeOutgoingEmailBody(savedFields.body || '', { plainText: Boolean(_rich) });
+    if (!body || (inReplyTo && !_emailReplyOwnText(body))) {
+      if (savedBody.trim() && (!inReplyTo || _emailReplyOwnText(savedBody).trim())) {
+        body = savedBody;
+        bodyHtml = _emailPlainTextToHtml(savedBody);
+      }
+    }
+    if (_rich && body !== rawBody && !bodyHtml) bodyHtml = _emailPlainTextToHtml(body);
+    if (!_composeHasContent(doc)) return false;
     const btn = document.getElementById('doc-email-draft-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
     const controller = new AbortController();
@@ -153,12 +186,15 @@ export async function _saveDraft() {
           savedDoc._emailDraftFolder = data.draft_folder || null;
         }
         if (uiModule) uiModule.showToast('Draft saved to mailbox');
+        return true;
       } else {
         if (uiModule) uiModule.showError(data.error || 'Failed to save draft');
+        return false;
       }
     } catch (e) {
       const timedOut = e && e.name === 'AbortError';
       if (uiModule) uiModule.showError(timedOut ? 'Saving draft timed out' : 'Failed to save draft');
+      return false;
     } finally {
       clearTimeout(timeout);
       if (btn) { btn.disabled = false; btn.textContent = 'Draft'; }
@@ -214,6 +250,7 @@ export async function _scheduleSend(anchorEl = null) {
     if (!sendDocId) return;
     const doc = docs.get(sendDocId);
     if (!doc || doc.language !== 'email') return;
+    _normalizeComposeRecipientInputs();
     const to = document.getElementById('doc-email-to')?.value?.trim();
     const cc = document.getElementById('doc-email-cc')?.value?.trim() || '';
     const bcc = document.getElementById('doc-email-bcc')?.value?.trim() || '';
@@ -232,11 +269,13 @@ export async function _scheduleSend(anchorEl = null) {
     const attachments = (doc._composeAtts || []).map(a => a.token);
 
     if (!to || !body) {
-      if (uiModule) uiModule.showError('To and body are required');
+      const draftSaved = await _saveDraft();
+      if (uiModule) uiModule.showError(draftSaved ? 'To and body are required. Draft saved to Drafts.' : 'To and body are required. Could not save a draft.');
       return;
     }
     if (inReplyTo && !_emailReplyOwnText(body)) {
-      if (uiModule) uiModule.showError('Reply body is empty');
+      const draftSaved = await _saveDraft();
+      if (uiModule) uiModule.showError(draftSaved ? 'Reply body is empty. Draft saved to Drafts.' : 'Reply body is empty. Could not save a draft.');
       return;
     }
     if (attachments.length === 0 && _bodyMentionsAttachment(body)) {
@@ -352,6 +391,7 @@ export async function _scheduleSend(anchorEl = null) {
             _clearEmailLocalDraft(sourceUid, sourceFolder, inReplyTo || '');
           }
           cleanup();
+          _emailComposeClosingSuppressed = true;
           // Close only the originating email document
           if (sendDocId && docs.get(sendDocId) === doc) {
             markDeleted(sendDocId);
@@ -369,10 +409,13 @@ export async function _scheduleSend(anchorEl = null) {
             }
             _syncDocIndicator();
           }
+          _emailComposeClosingSuppressed = false;
         } else {
+          await _saveDraft();
           if (uiModule) uiModule.showError(data.error || 'Failed to schedule');
         }
       } catch (e) {
+        await _saveDraft();
         if (uiModule) uiModule.showError('Failed to schedule');
       }
     });
@@ -383,6 +426,8 @@ export async function _sendEmail() {
       if (uiModule) uiModule.showToast('Already sending');
       return;
     }
+    const fixedRecipient = _normalizeComposeRecipientInputs();
+    if (fixedRecipient && uiModule) uiModule.showToast('Fixed a trailing dot in the recipient', { duration: 1800 });
     if (uiModule) uiModule.showToast('Preparing send', { duration: 1200 });
     const sendDocId = activeDocId;
     const to = document.getElementById('doc-email-to')?.value?.trim();
@@ -399,17 +444,27 @@ export async function _sendEmail() {
     if (_rich) _syncEmailRichbody(_rich);
     const textarea = document.getElementById('doc-editor-textarea');
     const rawBody = (_rich ? (_rich.innerText || _rich.textContent || '') : (textarea?.value || '')).trim();
-    const body = _sanitizeOutgoingEmailBody(rawBody, { plainText: Boolean(_rich) });
+    let body = _sanitizeOutgoingEmailBody(rawBody, { plainText: Boolean(_rich) });
     let bodyHtml = _rich ? _rich.innerHTML : null;
-    if (_rich && body !== rawBody) bodyHtml = _emailPlainTextToHtml(body);
     const doc = docs.get(activeDocId);
+    const savedFields = (doc && doc.language === 'email') ? _parseEmailHeader(doc.content || '') : {};
+    const savedBody = _sanitizeOutgoingEmailBody(savedFields.body || '', { plainText: Boolean(_rich) });
+    if (!body || (inReplyTo && !_emailReplyOwnText(body))) {
+      if (savedBody.trim() && (!inReplyTo || _emailReplyOwnText(savedBody).trim())) {
+        body = savedBody;
+        bodyHtml = _emailPlainTextToHtml(savedBody);
+      }
+    }
+    if (_rich && body !== rawBody && !bodyHtml) bodyHtml = _emailPlainTextToHtml(body);
     const attachments = (doc?._composeAtts || []).map(a => a.token);
     if (!to || !body) {
-      if (uiModule) uiModule.showError('To and body are required');
+      const draftSaved = await _saveDraft();
+      if (uiModule) uiModule.showError(draftSaved ? 'To and body are required. Draft saved to Drafts.' : 'To and body are required. Could not save a draft.');
       return;
     }
     if (inReplyTo && !_emailReplyOwnText(body)) {
-      if (uiModule) uiModule.showError('Reply body is empty');
+      const draftSaved = await _saveDraft();
+      if (uiModule) uiModule.showError(draftSaved ? 'Reply body is empty. Draft saved to Drafts.' : 'Reply body is empty. Could not save a draft.');
       return;
     }
     // Warn if body mentions attachments but none are actually attached
@@ -472,6 +527,7 @@ export async function _sendEmail() {
       // Remote SMTP/IMAP confirmation can take several seconds. The request
       // is now committed, so close the composer while the captured document
       // remains available as the recovery draft until delivery is confirmed.
+      _emailComposeClosingSuppressed = true;
       if (isLibraryOpen()) closeLibrary();
       if (isOpen && activeDocId === sendDocId) closePanel();
       const res = await sendRequest;
@@ -567,13 +623,16 @@ export async function _sendEmail() {
         if (uiModule) uiModule.showError(`${data.error || 'Failed to send'} Draft kept in Drafts.`);
       }
     } catch (e) {
+      let draftSaved = recoveryDraftSaved;
+      if (!draftSaved) draftSaved = await _saveDraft();
       if (uiModule) {
         const reason = e?.message || 'connection lost';
-        uiModule.showError(recoveryDraftSaved
+        uiModule.showError(draftSaved
           ? `Send failed: ${reason}. Draft kept in Drafts.`
           : `Send cancelled: ${reason}. Could not save a recovery draft.`);
       }
     } finally {
+      _emailComposeClosingSuppressed = false;
       _emailSendInFlight = false;
       if (sendSpinner) sendSpinner.destroy();
       if (btn) {

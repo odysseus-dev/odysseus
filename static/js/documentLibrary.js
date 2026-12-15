@@ -6,12 +6,12 @@
 
 import { formatArchiveAge, formatRecentAge } from './shared/domain/relativeTime.js';
 import { topPortalZ } from './toolWindowZOrder.js';
+import uiModule from './ui.js?v=20261121spacefix1';
 import { downloadBlob } from './shared/platform/downloads.js';
 import { debounceTrailing } from './shared/platform/debounce.js';
-import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
 import spinnerModule from './spinner.js';
-import markdownModule from './markdown.js';
+import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
 import { makeWindowDraggable } from './windowDrag.js';
 import { langIcon } from './langIcons.js?v=20260831richtexttools91';
 import {

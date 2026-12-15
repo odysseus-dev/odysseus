@@ -631,8 +631,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_WORKSPACE_DEFAULT": (
         "Container and workspace mounts", USER,
-        "Default workspace path the admin-only workspace route reports. Empty means "
-        "no default is configured.",
+        "Default workspace path the admin-only workspace route reports. Empty uses "
+        "the portable <data>/workspace fallback, created on demand.",
     ),
 
     # -- Email --------------------------------------------------------------
@@ -973,9 +973,9 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Seconds the outpainting proxy waits for the image backend before giving "
         "up on a single request.",
     ),
-    "ODYSSEUS_JEFF_": ("Agent loop and tool execution", INTERNAL, "Prefix for per-job decision adapter opt-ins; each job is disabled by default."),
-    "ODYSSEUS_JEFF_TIMEOUT": ("Agent loop and tool execution", INTERNAL, "Timeout in seconds for a decision adapter request."),
-    "ODYSSEUS_JEFF_URL": ("Agent loop and tool execution", INTERNAL, "Base URL of the optional decision adapter service."),
+    "ODYSSEUS_SAKOS_": ("Agent loop and tool execution", INTERNAL, "Prefix for per-job decision adapter opt-ins; each job is disabled by default."),
+    "ODYSSEUS_SAKOS_TIMEOUT": ("Agent loop and tool execution", INTERNAL, "Timeout in seconds for a decision adapter request."),
+    "ODYSSEUS_SAKOS_URL": ("Agent loop and tool execution", INTERNAL, "Base URL of the optional decision adapter service."),
     "ODYSSEUS_PRIVATE_BROWSER_LEGACY": ("Agent loop and tool execution", INTERNAL, "Explicit opt-in to the legacy browser compatibility transport; disabled by default."),
     "ODYSSEUS_SPEC_BROWSER_FALLBACK": ("Agent loop and tool execution", INTERNAL, "Optional browser routing fallback: mcp, web, or 0 to disable."),
     "ODYSSEUS_SPEC_MODE": ("Agent loop and tool execution", INTERNAL, "Spec routing mode for explicitly configured models, including strict and driver."),

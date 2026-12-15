@@ -25,8 +25,10 @@
  *
  *   Pan:
  *     Hand tool / held Space / middle mouse can drag directly over the
- *     image. Empty workspace remains draggable with any tool. The same
- *     path drives one-finger Hand-tool panning on touch screens.
+ *     image. Empty workspace pans only with those direct pan intents on
+ *     a mouse — a press there with Move or an edit tool stays inert so
+ *     it cannot slide the whole canvas. Pen/touch keep empty-area
+ *     panning for one-finger navigation.
  *
  *   Exposes `canvasArea._resetPan()` so the zoom/fit reset can clear
  *   the pan offset.
@@ -37,6 +39,7 @@
  *   continueDraw:      (e: Event) => void,
  *   endDraw:           (e?: Event) => void,
  *   cancelDraw?:       () => void,
+ *   cancelMultiTouch?: () => void,
  *   updateBrushCursor: (e: Event) => void,
  *   syncZoomControls?: () => void,
  *   onTwoFingerTap?:  () => void,
@@ -47,6 +50,7 @@ import { state } from './state.js';
 import { invalidateCanvasCoordsCache } from './canvas-coords.js';
 import {
   applyCanvasPan,
+  canPanEmptyWorkspace,
   isDirectPanIntent,
   nextPanOffset,
   syncPanCursor,
@@ -55,7 +59,7 @@ import { wireCanvasContextMenu } from './canvas-context-menu.js';
 
 let canvasWindowBindings;
 
-export function wireCanvasEvents({ canvasArea, beginDraw, continueDraw, endDraw, cancelDraw, updateBrushCursor, updateEyedropperPreview, syncZoomControls, onViewportChange, onTwoFingerTap, onThreeFingerTap, signal: sessionSignal }) {
+export function wireCanvasEvents({ canvasArea, beginDraw, continueDraw, endDraw, cancelDraw, cancelMultiTouch, updateBrushCursor, updateEyedropperPreview, syncZoomControls, onViewportChange, onTwoFingerTap, onThreeFingerTap, signal: sessionSignal }) {
   canvasWindowBindings?.abort();
   const bindings = new AbortController();
   canvasWindowBindings = bindings;
@@ -223,8 +227,10 @@ export function wireCanvasEvents({ canvasArea, beginDraw, continueDraw, endDraw,
     if (e.touches.length >= 2) {
       // Revert the accidental single-finger stroke the first finger
       // began, then switch to pinch/pan so multi-finger input never
-      // leaves a stray dab behind.
-      if (!multiActive) cancelDraw?.();
+      // leaves a stray dab behind. A transform gesture survives the
+      // pinch: cancel only the in-progress drag so the user can zoom
+      // and keep the frame selected.
+      if (!multiActive) (cancelMultiTouch || cancelDraw)?.();
       multiActive = true;
       const info = touchInfo(e);
       multiStartDist = info.dist;
@@ -250,6 +256,7 @@ export function wireCanvasEvents({ canvasArea, beginDraw, continueDraw, endDraw,
       const ratio = info.dist / Math.max(1, multiStartDist);
       const newZoom = Math.max(0.1, Math.min(5, multiStartZoom * ratio));
       if (Math.abs(newZoom - state.zoom) > 0.001) {
+        state.zoomViewMode = 'scale';
         state.zoom = newZoom;
         // A pinch is an explicit zoom; layout refits must not undo it.
         state.zoomViewMode = 'scale';
@@ -305,7 +312,10 @@ export function wireCanvasEvents({ canvasArea, beginDraw, continueDraw, endDraw,
   });
 
   // Direct pan gestures own the image as well as the surrounding area.
-  // With other tools only empty workspace pans, preserving normal edit input.
+  // A mouse press in the empty workspace pans only for those intents;
+  // with Move or an edit tool it must do nothing (a near-miss grab used
+  // to slide the canvas instead of moving the layer). Pen/touch keep the
+  // empty-area pan for one-finger navigation.
   let panning = false;
   let pid = null;
   let transformPointerId = null;
@@ -362,6 +372,7 @@ export function wireCanvasEvents({ canvasArea, beginDraw, continueDraw, endDraw,
         return;
       }
     }
+    if (!canPanEmptyWorkspace(state.tool, state.spacePanActive, e.button, e.pointerType)) return;
     const off = getOffset();
     panning = true;
     pid = e.pointerId;

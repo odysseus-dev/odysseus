@@ -117,3 +117,23 @@ def test_chat_document_context_is_owner_scoped(document_chat, source, document_o
         assert db.get(case.database.Document, "bob-doc").session_id == (
             "alice-chat" if source in {"session", "email-session"} and document_owner == "bob" else None
         )
+
+
+@pytest.mark.parametrize("state", ["minimized", "closed", "hidden", "none"])
+def test_non_visible_document_is_not_injected_even_when_id_is_sent(document_chat, state):
+    case = document_chat
+    with case.factory() as db:
+        db.add(case.database.Document(
+            id="alice-doc", owner="alice", session_id=None, title="Alice draft",
+            language="markdown", current_content="alice-private-context", is_active=True,
+        ))
+        db.commit()
+    form = {
+        "message": "Summarize my writing", "session": "alice-chat", "mode": "agent",
+        "compare_mode": "true", "no_memory": "true", "use_rag": "false",
+        "active_doc_id": "alice-doc", "active_doc_state": state,
+    }
+    response = case.client.post("/api/chat_stream", data=form)
+    assert response.status_code == 200, response.text
+    assert case.captured == [None]
+    assert "alice-private-context" not in response.text

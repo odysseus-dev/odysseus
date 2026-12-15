@@ -12,6 +12,7 @@ and wraps them in an editorial-quality HTML document with:
 - Collapsible compact sources list
 - Print/Share toolbar
 """
+import hashlib
 import html
 import json
 import logging
@@ -197,6 +198,722 @@ _IMG_OVERLAY_BTNS = (
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'
     '</button>'
 )
+
+
+# Presentation/story mode styles. Kept outside _TEMPLATE so the large block can
+# use normal CSS braces instead of the doubled braces required by str.format.
+_STORY_CSS = r"""
+/* ── Present / story mode ───────────────────────────── */
+.story-mode {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: none;
+  flex-direction: column;
+  background:
+    radial-gradient(45vw 55vh at 18% 16%, var(--aurora-a) 0%, transparent 62%),
+    radial-gradient(50vw 60vh at 84% 8%, var(--aurora-b) 0%, transparent 68%),
+    var(--bg);
+  color: var(--text);
+}
+.story-mode[hidden] { display: none !important; }
+.story-mode.is-open { display: flex; }
+body.story-open { overflow: hidden; }
+html.story-pending body { visibility: hidden !important; }
+.story-top {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem clamp(1rem, 4vw, 2.5rem);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(14px);
+}
+.story-kicker {
+  font-family: var(--font-body);
+  font-size: 0.68rem;
+  font-weight: 750;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.story-mode-title {
+  margin-top: 0.15rem;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+#story-exit {
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 650;
+  padding: 0.48rem 0.9rem;
+  cursor: pointer;
+}
+#story-exit:hover { background: var(--bg-surface-alt); }
+.story-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+#story-listen {
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 650;
+  padding: 0.48rem 0.9rem;
+  cursor: pointer;
+}
+#story-listen:hover { background: var(--bg-surface-alt); }
+#story-listen:disabled { opacity: 0.5; cursor: default; }
+#story-listen.is-playing {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+}
+.tts-word {
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: color .18s ease, background-color .24s ease, background-size .16s linear, text-decoration-color .24s ease;
+}
+.tts-word-active {
+  color: var(--text);
+  background-color: color-mix(in srgb, var(--accent) 20%, transparent);
+  background-image: linear-gradient(to right, var(--accent) 0 100%, transparent 100%);
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+  background-size: calc(var(--tts-word-progress, 1) * 100%) 2px;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tts-word,
+  .tts-word-active {
+    transition: none;
+  }
+}
+.story-stage {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
+  padding: clamp(1.5rem, 5vh, 4rem) clamp(1.25rem, 6vw, 5rem);
+  outline: none;
+}
+.story-slide {
+  display: none;
+  max-width: 960px;
+  margin: 0 auto;
+}
+.story-slide.is-active {
+  display: block;
+  animation: story-rise 0.38s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+.story-cover { padding-top: 3vh; }
+.story-cover-kicker {
+  font-family: var(--font-body);
+  font-size: 0.72rem;
+  font-weight: 750;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.story-cover h1 {
+  max-width: 16ch;
+  margin: 0.5rem 0 2rem;
+  font-family: var(--font-display);
+  font-size: clamp(2.2rem, 5vw, 4.4rem);
+  font-weight: 600;
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+}
+.story-cover .stats-bar,
+.story-cover .evidence-profile { margin-top: 1.5rem; }
+.story-slide-kicker {
+  margin-bottom: 1.1rem;
+  font-family: var(--font-body);
+  font-size: 0.7rem;
+  font-weight: 750;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.story-slide-body > :first-child { margin-top: 0; }
+.story-slide-body h2 {
+  margin: 0 0 1.3rem;
+  padding: 0;
+  border: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.8rem, 3.6vw, 3.1rem);
+  font-weight: 600;
+  line-height: 1.08;
+  letter-spacing: -0.035em;
+}
+.story-slide-body h2::before { display: none !important; }
+.story-slide-body h3 {
+  margin: 2rem 0 0.6rem;
+  font-family: var(--font-display);
+  font-size: clamp(1.25rem, 2vw, 1.55rem);
+  line-height: 1.2;
+}
+.story-slide-body p,
+.story-slide-body li {
+  max-width: 70ch;
+  font-size: clamp(1.05rem, 1.45vw, 1.25rem);
+  line-height: 1.7;
+}
+.story-slide-body p { margin-bottom: 1.2rem; }
+.story-slide-body ul,
+.story-slide-body ol { margin-bottom: 1.2rem; padding-left: 1.4rem; }
+.story-slide-body img {
+  max-width: 100%;
+  max-height: 48vh;
+  object-fit: contain;
+  border-radius: 10px;
+}
+.story-slide-body figure { margin: 1.5rem 0; }
+.story-slide-body figure img { width: 100%; }
+.story-slide-body .visual-diagram-canvas,
+.story-slide-body .visual-diagram svg { max-height: 46vh; }
+.story-slide-body .visual-diagram-canvas svg {
+  width: 100%;
+  height: auto;
+}
+.story-slide-body table {
+  display: block;
+  width: 100%;
+  margin: 1.2rem 0;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+.story-slide-body th,
+.story-slide-body td {
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.story-slide-body th {
+  background: var(--accent-bg);
+  border-bottom: 2px solid var(--border-strong);
+  font-weight: 600;
+}
+.story-slide-body tr:last-child td { border-bottom: none; }
+.story-slide-body pre {
+  margin: 1.2rem 0;
+  padding: 1rem;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-surface-alt);
+}
+.story-slide-body code,
+.story-slide-body pre { font-family: var(--font-mono); font-size: 0.9em; }
+.story-slide-body blockquote {
+  margin: 1.2rem 0;
+  padding-left: 1rem;
+  border-left: 3px solid var(--accent);
+  color: var(--text-dim);
+}
+.story-slide-body .sources-list { max-height: none; }
+.story-hint {
+  display: none;
+  margin-top: 2rem;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+.story-footer {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.8rem clamp(1rem, 4vw, 2.5rem);
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
+  backdrop-filter: blur(14px);
+}
+.story-counter {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.story-progress {
+  flex: 1 1 auto;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+#story-progress-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.story-nav { display: flex; gap: 0.4rem; }
+.story-nav button {
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.story-nav button:hover:not(:disabled) { background: var(--bg-surface-alt); }
+.story-nav button:disabled { opacity: 0.3; cursor: default; }
+@media (min-width: 760px) {
+  .story-hint { display: block; }
+}
+@media (max-width: 600px) {
+  .story-top { padding: 0.75rem 1rem; }
+  .story-stage { padding: 1.25rem 1rem 2rem; }
+  .story-slide-body p,
+  .story-slide-body li { font-size: 1.02rem; }
+  .story-footer { gap: 0.65rem; padding: 0.7rem 1rem; }
+}
+@keyframes story-rise {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .story-slide.is-active { animation: none; }
+  .story-stage { scroll-behavior: auto; }
+}
+
+/* ── Per-report story identities ──────────────────────
+   Every report gets one stable mood, chosen from its session id.
+   The layouts deliberately differ in more than colour: cover
+   alignment, slide rhythm, typography, borders and motion. */
+.story-mode[data-story-style="editorial"] .story-cover h1 { max-width: 15ch; }
+.story-mode[data-story-style="editorial"] .story-slide-kicker { color: var(--accent); }
+.story-mode[data-story-style="editorial"] .story-slide-body h2 {
+  padding-left: 0.65rem;
+  border-left: 3px solid var(--accent);
+}
+.story-mode[data-story-style="editorial"] .story-slide.is-active {
+  animation: story-editorial-in 0.45s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+@keyframes story-editorial-in {
+  from { opacity: 0; transform: translateX(-18px); }
+  to { opacity: 1; transform: none; }
+}
+
+.story-mode[data-story-style="cinematic"] {
+  --bg: #08080a;
+  --text: #f5efe6;
+  --text-muted: #a49c91;
+  --text-dim: #d4ccc1;
+  --accent: #ff6b47;
+  --accent-light: #ffb36b;
+  --border: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.3);
+  --bg-surface: #17171c;
+  --bg-surface-alt: #222229;
+  --font-display: var(--font-body);
+  background:
+    radial-gradient(55vw 65vh at 12% -5%, rgba(255, 82, 45, 0.24), transparent 68%),
+    radial-gradient(45vw 55vh at 96% 10%, rgba(255, 183, 77, 0.13), transparent 70%),
+    #08080a;
+}
+.story-mode[data-story-style="cinematic"] .story-top,
+.story-mode[data-story-style="cinematic"] .story-footer {
+  background: rgba(8, 8, 10, 0.82);
+}
+.story-mode[data-story-style="cinematic"] .story-stage {
+  padding: clamp(1.5rem, 5vh, 4rem) clamp(1.4rem, 7vw, 7rem);
+}
+.story-mode[data-story-style="cinematic"] .story-slide { max-width: 1100px; }
+.story-mode[data-story-style="cinematic"] .story-slide.is-active {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: calc(100vh - 150px);
+  animation: story-cinema-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.story-mode[data-story-style="cinematic"] .story-cover { padding-top: 0; }
+.story-mode[data-story-style="cinematic"] .story-cover h1 {
+  max-width: 14ch;
+  font-size: clamp(2.8rem, 7.4vw, 7rem);
+  font-weight: 800;
+  line-height: 0.9;
+  letter-spacing: -0.065em;
+  text-transform: uppercase;
+}
+.story-mode[data-story-style="cinematic"] .story-cover .stats-bar,
+.story-mode[data-story-style="cinematic"] .story-cover .evidence-profile {
+  max-width: 760px;
+}
+.story-mode[data-story-style="cinematic"] .story-slide-kicker {
+  color: #ff9d7a;
+  letter-spacing: 0.24em;
+}
+.story-mode[data-story-style="cinematic"] .story-slide-body h2 {
+  font-size: clamp(2rem, 4.6vw, 4.2rem);
+  font-weight: 800;
+  line-height: 0.98;
+  letter-spacing: -0.05em;
+  text-transform: uppercase;
+}
+.story-mode[data-story-style="cinematic"] .story-slide-body h3 {
+  font-family: var(--font-body);
+  font-size: clamp(1.05rem, 1.5vw, 1.3rem);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.story-mode[data-story-style="cinematic"] .story-slide-body p,
+.story-mode[data-story-style="cinematic"] .story-slide-body li {
+  max-width: 62ch;
+  color: #e9e2d8;
+}
+.story-mode[data-story-style="cinematic"] .story-slide-body img {
+  max-height: 56vh;
+  border-radius: 0;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+}
+.story-mode[data-story-style="cinematic"] #story-progress-fill {
+  background: linear-gradient(90deg, #ff5a36, #ffc45c);
+}
+@keyframes story-cinema-in {
+  from { opacity: 0; transform: translateY(22px) scale(1.015); }
+  to { opacity: 1; transform: none; }
+}
+
+.story-mode[data-story-style="blueprint"] {
+  --bg: #eef3f7;
+  --text: #102634;
+  --text-muted: #60727d;
+  --text-dim: #3c5563;
+  --accent: #1f6feb;
+  --accent-light: #5a95f0;
+  --border: rgba(16, 38, 52, 0.14);
+  --border-strong: rgba(16, 38, 52, 0.3);
+  --bg-surface: #ffffff;
+  --bg-surface-alt: #e4edf4;
+  background:
+    linear-gradient(rgba(31, 111, 235, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(31, 111, 235, 0.055) 1px, transparent 1px),
+    #eef3f7;
+  background-size: 32px 32px, 32px 32px, auto;
+}
+.story-mode[data-story-style="blueprint"] .story-top,
+.story-mode[data-story-style="blueprint"] .story-footer {
+  background: rgba(238, 243, 247, 0.9);
+}
+.story-mode[data-story-style="blueprint"] .story-stage {
+  padding: clamp(1.5rem, 4vh, 3rem) clamp(1.25rem, 4vw, 3rem);
+}
+.story-mode[data-story-style="blueprint"] .story-slide { max-width: 880px; }
+.story-mode[data-story-style="blueprint"] .story-cover { padding-top: 2vh; }
+.story-mode[data-story-style="blueprint"] .story-cover h1 {
+  max-width: 20ch;
+  font-family: var(--font-mono);
+  font-size: clamp(2rem, 4.6vw, 4rem);
+  letter-spacing: -0.04em;
+}
+.story-mode[data-story-style="blueprint"] .story-cover-kicker,
+.story-mode[data-story-style="blueprint"] .story-slide-kicker {
+  font-family: var(--font-mono);
+  color: #1f6feb;
+}
+.story-mode[data-story-style="blueprint"] .story-slide-body h2 {
+  padding-left: 0.65rem;
+  border-left: 4px solid var(--accent);
+  font-family: var(--font-mono);
+  font-size: clamp(1.6rem, 3.2vw, 2.6rem);
+  letter-spacing: -0.035em;
+}
+.story-mode[data-story-style="blueprint"] .story-slide-body h3 {
+  font-family: var(--font-mono);
+  font-size: clamp(1.05rem, 1.6vw, 1.3rem);
+}
+.story-mode[data-story-style="blueprint"] .story-slide-body p,
+.story-mode[data-story-style="blueprint"] .story-slide-body li {
+  font-size: clamp(1rem, 1.25vw, 1.14rem);
+  line-height: 1.75;
+}
+.story-mode[data-story-style="blueprint"] .story-slide-body img {
+  max-height: 44vh;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+}
+.story-mode[data-story-style="blueprint"] .story-slide-body table {
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+}
+.story-mode[data-story-style="blueprint"] .story-progress {
+  height: 6px;
+  border-radius: 0;
+}
+.story-mode[data-story-style="blueprint"] #story-progress-fill {
+  background: repeating-linear-gradient(90deg, var(--accent) 0 10px, transparent 10px 15px);
+}
+.story-mode[data-story-style="blueprint"] .story-slide.is-active {
+  animation: story-blueprint-in 0.32s ease-out both;
+}
+@keyframes story-blueprint-in {
+  from { opacity: 0; transform: translateX(-10px); }
+  to { opacity: 1; transform: none; }
+}
+
+.story-mode[data-story-style="paper"] {
+  --bg: #f6efe2;
+  --text: #2b2319;
+  --text-muted: #7f7160;
+  --text-dim: #5a4d3d;
+  --accent: #a4472d;
+  --accent-light: #c36a4f;
+  --border: rgba(43, 35, 25, 0.16);
+  --border-strong: rgba(43, 35, 25, 0.3);
+  --bg-surface: #fffaf0;
+  --bg-surface-alt: #efe6d6;
+  background:
+    radial-gradient(120vw 80vh at 50% -20%, rgba(255, 255, 255, 0.75), transparent 70%),
+    repeating-linear-gradient(0deg, rgba(70, 50, 30, 0.018) 0 1px, transparent 1px 4px),
+    #f6efe2;
+}
+.story-mode[data-story-style="paper"] .story-top,
+.story-mode[data-story-style="paper"] .story-footer {
+  background: rgba(246, 239, 226, 0.92);
+}
+.story-mode[data-story-style="paper"] .story-stage {
+  padding: clamp(1.5rem, 4vh, 3rem) clamp(1.5rem, 12vw, 10rem);
+}
+.story-mode[data-story-style="paper"] .story-slide { max-width: 760px; }
+.story-mode[data-story-style="paper"] .story-cover {
+  padding-top: 8vh;
+  text-align: center;
+}
+.story-mode[data-story-style="paper"] .story-cover h1 {
+  max-width: 20ch;
+  margin-left: auto;
+  margin-right: auto;
+  font-size: clamp(2.2rem, 4.8vw, 4rem);
+  letter-spacing: -0.03em;
+}
+.story-mode[data-story-style="paper"] .story-cover-kicker,
+.story-mode[data-story-style="paper"] .story-slide-kicker {
+  color: var(--accent);
+  letter-spacing: 0.18em;
+}
+.story-mode[data-story-style="paper"] .story-slide-kicker { text-align: center; }
+.story-mode[data-story-style="paper"] .story-slide-body h2 {
+  margin-bottom: 1.4rem;
+  font-size: clamp(1.55rem, 2.8vw, 2.2rem);
+  text-align: center;
+}
+.story-mode[data-story-style="paper"] .story-slide-body h3 { font-style: italic; }
+.story-mode[data-story-style="paper"] .story-slide-body p,
+.story-mode[data-story-style="paper"] .story-slide-body li {
+  font-size: clamp(1.05rem, 1.35vw, 1.18rem);
+  line-height: 1.8;
+}
+.story-mode[data-story-style="paper"] .story-slide-body blockquote {
+  border-left: 2px solid var(--accent);
+  font-style: italic;
+}
+.story-mode[data-story-style="paper"] .story-slide-body img {
+  border-radius: 4px;
+  box-shadow: 0 8px 30px rgba(70, 50, 30, 0.12);
+}
+.story-mode[data-story-style="paper"] .story-progress {
+  height: 2px;
+  border-radius: 0;
+}
+.story-mode[data-story-style="paper"] .story-slide.is-active {
+  animation: story-paper-in 0.45s ease both;
+}
+@keyframes story-paper-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (max-width: 600px) {
+  .story-mode[data-story-style="cinematic"] .story-stage,
+  .story-mode[data-story-style="paper"] .story-stage { padding: 1.25rem 1rem 2rem; }
+  .story-mode[data-story-style="cinematic"] .story-slide.is-active {
+    min-height: calc(100vh - 132px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .story-mode[data-story-style] .story-slide.is-active { animation: none; }
+}
+"""
+
+
+# Story-mode behavior. Kept outside _TEMPLATE for the same reason as the CSS.
+_STORY_JS = r"""
+// ── Present / story mode ─────────────────────────────
+(function() {
+  var presentBtn = document.getElementById('btn-present');
+  var storyMode = document.getElementById('story-mode');
+  if (!presentBtn || !storyMode) return;
+  var stage = document.getElementById('story-stage');
+  var counter = document.getElementById('story-counter');
+  var progressFill = document.getElementById('story-progress-fill');
+  var prevBtn = document.getElementById('story-prev');
+  var nextBtn = document.getElementById('story-next');
+  var exitBtn = document.getElementById('story-exit');
+  var slides = [];
+  var index = 0;
+  var built = false;
+
+  function makeSlide(html, extraClass) {
+    var slide = document.createElement('div');
+    slide.className = 'story-slide' + (extraClass ? ' ' + extraClass : '');
+    slide.innerHTML = html;
+    return slide;
+  }
+
+  function buildSlides() {
+    if (built) return;
+    built = true;
+
+    var heroTitle = document.querySelector('.hero h1');
+    var heroLabel = document.querySelector('.hero-label');
+    var stats = document.querySelector('.stats-bar');
+    var evidence = document.querySelector('.evidence-profile');
+    var coverHtml = '<div class="story-cover-kicker">' +
+      (heroLabel ? heroLabel.textContent : 'Odysseus — Deep Research') + '</div>';
+    coverHtml += '<h1>' + (heroTitle ? heroTitle.textContent : document.title) + '</h1>';
+    if (stats) coverHtml += stats.outerHTML;
+    if (evidence) coverHtml += evidence.outerHTML;
+    coverHtml += '<div class="story-hint">Use ← → or Space to move · Esc to exit</div>';
+    slides.push(makeSlide(coverHtml, 'story-cover body'));
+
+    var sections = document.querySelectorAll('.content > .report-section');
+    if (sections.length) {
+      sections.forEach(function(section, sectionIndex) {
+        var html = '<div class="story-slide-kicker">Part ' +
+          (sectionIndex + 1) + ' of ' + sections.length + '</div>';
+        html += '<div class="story-slide-body body">' + section.innerHTML + '</div>';
+        slides.push(makeSlide(html));
+      });
+    } else {
+      var content = document.querySelector('.content');
+      if (content) {
+        slides.push(makeSlide(
+          '<div class="story-slide-body body">' + content.innerHTML + '</div>'
+        ));
+      }
+    }
+
+    var sources = document.querySelector('.sources-panel');
+    if (sources) {
+      var sourcesClone = sources.cloneNode(true);
+      sourcesClone.querySelectorAll('details').forEach(function(detail) {
+        detail.open = true;
+      });
+      slides.push(makeSlide(
+        '<div class="story-slide-kicker">Evidence &amp; method</div>' +
+        '<div class="story-slide-body">' + sourcesClone.innerHTML + '</div>'
+      ));
+    }
+
+    slides.forEach(function(slide) { stage.appendChild(slide); });
+  }
+
+  function show(nextIndex) {
+    if (!slides.length) return;
+    index = Math.max(0, Math.min(slides.length - 1, nextIndex));
+    slides.forEach(function(slide, slideIndex) {
+      var active = slideIndex === index;
+      slide.classList.toggle('is-active', active);
+      slide.setAttribute('aria-hidden', active ? 'false' : 'true');
+    });
+    counter.textContent = (index + 1) + ' / ' + slides.length;
+    progressFill.style.width = ((index + 1) / slides.length * 100) + '%';
+    prevBtn.disabled = index === 0;
+    nextBtn.disabled = index === slides.length - 1;
+    stage.scrollTop = 0;
+    document.dispatchEvent(new CustomEvent('odysseus-story-slide', {
+      detail: { index: index, total: slides.length, slide: slides[index] },
+    }));
+  }
+
+  function enter() {
+    buildSlides();
+    storyMode.hidden = false;
+    storyMode.classList.add('is-open');
+    storyMode.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('story-open');
+    document.documentElement.classList.remove('story-pending');
+    show(0);
+    stage.focus();
+    document.dispatchEvent(new CustomEvent('odysseus-story-open'));
+  }
+
+  function exit() {
+    storyMode.classList.remove('is-open');
+    storyMode.hidden = true;
+    storyMode.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('story-open');
+    document.documentElement.classList.remove('story-pending');
+    presentBtn.focus();
+    document.dispatchEvent(new CustomEvent('odysseus-story-close'));
+  }
+
+  presentBtn.addEventListener('click', enter);
+  exitBtn.addEventListener('click', exit);
+  prevBtn.addEventListener('click', function() { show(index - 1); });
+  nextBtn.addEventListener('click', function() { show(index + 1); });
+
+  document.addEventListener('keydown', function(event) {
+    if (!storyMode.classList.contains('is-open')) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      exit();
+      return;
+    }
+    if (event.key === 'ArrowRight' || event.key === ' ' || event.key === 'PageDown') {
+      event.preventDefault();
+      show(index + 1);
+      return;
+    }
+    if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+      event.preventDefault();
+      show(index - 1);
+      return;
+    }
+    if (event.key === 'Home') {
+      event.preventDefault();
+      show(0);
+      return;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      show(slides.length - 1);
+    }
+  });
+
+  if (new URLSearchParams(window.location.search).get('present') === '1') {
+    requestAnimationFrame(enter);
+  }
+})();
+"""
 
 
 def _wrap_report_sections(report_html: str) -> str:
@@ -1378,8 +2095,10 @@ body[class^="standard-report-"] .report-section:nth-of-type(even) {{
   .layout {{ grid-template-columns: 1fr; }}
   .hero {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
 }}
+{story_css}
 {category_css}
 </style>
+<script src="/static/js/research-story-boot.js?v=20261105storyboot1"></script>
 </head>
 <body class="{body_class}">
 
@@ -1387,6 +2106,14 @@ body[class^="standard-report-"] .report-section:nth-of-type(even) {{
 
 <!-- Toolbar: Export and report display actions -->
 <div class="toolbar">
+  <button id="btn-listen" type="button" title="Listen to this report">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+    <span>Listen</span>
+  </button>
+  <button id="btn-present" type="button" title="Present as story">
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="5,3 19,12 5,21"/></svg>
+    <span>Present</span>
+  </button>
   {restore_btn_html}
   <div class="dropdown export-bookmark">
     <button id="btn-export" type="button" title="Export" aria-haspopup="menu" aria-expanded="false">
@@ -1399,6 +2126,28 @@ body[class^="standard-report-"] .report-section:nth-of-type(even) {{
       <button id="btn-hide-toolbar" class="menu-secondary">Hide toolbar</button>
     </div>
   </div>
+</div>
+
+<div class="story-mode" id="story-mode" data-story-style="{story_style}" hidden aria-hidden="true">
+  <div class="story-top">
+    <div>
+      <div class="story-kicker">Odysseus — Deep Research</div>
+      <div class="story-mode-title">Story view</div>
+    </div>
+    <div class="story-top-actions">
+      <button id="story-listen" type="button" title="Listen to this slide">Listen</button>
+      <button id="story-exit" type="button" title="Exit story view (Esc)">Exit</button>
+    </div>
+  </div>
+  <main class="story-stage" id="story-stage" tabindex="-1"></main>
+  <footer class="story-footer">
+    <span class="story-counter" id="story-counter">1 / 1</span>
+    <div class="story-progress" aria-hidden="true"><span id="story-progress-fill"></span></div>
+    <div class="story-nav">
+      <button id="story-prev" type="button" title="Previous (←)" aria-label="Previous">←</button>
+      <button id="story-next" type="button" title="Next (→ or Space)" aria-label="Next">→</button>
+    </div>
+  </footer>
 </div>
 
 <div class="hero">
@@ -1423,7 +2172,7 @@ body[class^="standard-report-"] .report-section:nth-of-type(even) {{
       {toc_html}
     </nav>
   </aside>
-  <main class="content">
+  <main class="content body">
     {report_html}
 
     {sources_html}
@@ -1449,6 +2198,7 @@ body[class^="standard-report-"] .report-section:nth-of-type(even) {{
   // browser blocks self-close (rare — e.g. report opened by direct URL),
   // fall back to history.back() so ESC still feels responsive.
   document.addEventListener('keydown', function(e) {{
+    if (document.body.classList.contains('story-open')) return;
     if (e.key !== 'Escape' || e.defaultPrevented) return;
     // Don't hijack ESC while typing in a field or with an open dropdown.
     var t = e.target;
@@ -1827,6 +2577,8 @@ body[class^="standard-report-"] .report-section:nth-of-type(even) {{
   }}
 }})();
 
+{story_js}
+
 // Colorize comparison table cells
 if (document.body.classList.contains('category-comparison')) {{
   const pos = /^(yes|excellent|best|great|strong|fast|high|superior|winner|free|unlimited|native|full|advanced|built[- ]in|✓|✅|⭐)/i;
@@ -1841,6 +2593,7 @@ if (document.body.classList.contains('category-comparison')) {{
   }});
 }}
 </script>
+<script type="module" src="/static/js/research-tts.js?v=20261105researchtts1"></script>
 </body>
 </html>
 """
@@ -1853,6 +2606,28 @@ if (document.body.classList.contains('category-comparison')) {{
 def _standard_visual_variant(question: str, session_id: Optional[str] = None) -> int:
     """Standard is a format, so every standard report uses the same palette."""
     return 0
+
+
+_STORY_STYLES = ("editorial", "cinematic", "blueprint", "paper")
+
+
+def _story_style(
+    session_id: Optional[str],
+    question: str = "",
+    category: Optional[str] = None,
+) -> str:
+    """Pick a stable presentation mood for one report.
+
+    The report palette stays tied to its research format; story mode is
+    allowed to feel editorial, cinematic, technical or quiet. Hashing the
+    session id keeps a report consistent across reloads while giving
+    different reports different rhythms.
+    """
+    seed = "|".join((str(category or ""), str(session_id or ""), str(question or "")))
+    if not seed.strip("|"):
+        return _STORY_STYLES[0]
+    digest = hashlib.sha256(seed.encode("utf-8")).digest()
+    return _STORY_STYLES[digest[0] % len(_STORY_STYLES)]
 
 
 def _category_css(category: Optional[str], standard_variant: Optional[int] = None) -> str:
@@ -2993,6 +3768,7 @@ def generate_visual_report(
 
     timestamp = generated_at.strftime("%B %d, %Y at %H:%M")
     standard_variant = None if category else _standard_visual_variant(question, session_id)
+    story_style = _story_style(session_id, question, category)
 
     # Build description for OG/meta tags (first 160 chars of plain text)
     desc_text = re.sub(r'[#*_\[\]()]', '', report_markdown)[:160].strip()
@@ -3048,6 +3824,9 @@ def generate_visual_report(
         chat_cta_html=chat_cta_html,
         restore_btn_html=restore_btn_html,
         timestamp=timestamp,
+        story_css=_STORY_CSS,
+        story_js=_STORY_JS,
+        story_style=story_style,
         category_css=_category_css(category, standard_variant),
         body_class=(
             f"category-{html.escape(str(category))}" if category

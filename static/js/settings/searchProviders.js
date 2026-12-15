@@ -38,6 +38,35 @@ var _searchKeyFields = {
   you_com: 'ydc_api_key',
 };
 
+// Readiness of one provider from saved settings: what the cards, the fallback
+// list and the status line all show.
+function _searchProviderState(prov, settings) {
+  var s = settings || {};
+  if (prov === 'disabled') return { ready: false, label: '', tone: '' };
+  var kf = _searchKeyFields[prov];
+  var legacy = _searchOptionalKey[prov] ? '' : String(s.search_api_key || '').trim();
+  var hasKey = kf ? !!(String(s[kf] || '').trim() || legacy) : false;
+  if (_searchNeedsKey[prov]) {
+    if (!hasKey) return { ready: false, label: 'Needs key', tone: 'bad' };
+    if (prov === 'google_pse' && !String(s.google_pse_cx || '').trim()) {
+      return { ready: false, label: 'Needs CX ID', tone: 'bad' };
+    }
+    return { ready: true, label: 'Key added', tone: 'good' };
+  }
+  if (_searchOptionalKey[prov]) {
+    return { ready: true, label: hasKey ? 'Key added' : 'No key needed', tone: hasKey ? 'good' : '' };
+  }
+  return { ready: true, label: 'No key needed', tone: '' };
+}
+
+function _searchBadgeHtml(state) {
+  if (!state.label) return '';
+  var color = state.tone === 'good' ? '#2e9e5b' : state.tone === 'bad' ? 'var(--red)' : 'inherit';
+  var opacity = state.tone ? '1' : '0.6';
+  var mark = state.tone === 'good' ? '\u2713 ' : '';
+  return '<span style="font-size:10px;line-height:1.2;color:' + color + ';opacity:' + opacity + ';">' + mark + state.label + '</span>';
+}
+
 export async function initSearchSettings() {
   var provSel = el('set-searchProvider');
   var countSel = el('set-searchResultCount');
@@ -51,6 +80,25 @@ export async function initSearchSettings() {
   var hint = el('set-searchHint');
   var msg = el('set-searchMsg');
   var _settings = {};
+
+  // Plain names: the URL box belongs to SearXNG only, and the picker chooses
+  // the primary provider (fallbacks are a separate list below).
+  var _urlLabel = urlRow ? urlRow.querySelector('label') : null;
+  if (_urlLabel) _urlLabel.textContent = 'SearXNG address';
+  var _pickerLabel = document.querySelector('#search-provider-picker .adm-provider-label');
+  if (_pickerLabel) _pickerLabel.textContent = 'Primary provider (used first)';
+  var keyState = document.createElement('span');
+  keyState.id = 'set-searchKeyState';
+  keyState.style.cssText = 'font-size:11px;margin-left:8px;white-space:nowrap;';
+  if (keyRow && keyInput && keyInput.parentNode) keyInput.parentNode.appendChild(keyState);
+  function updateKeyState() {
+    var prov = provSel.value;
+    if (!_searchKeyFields[prov]) { keyState.textContent = ''; return; }
+    var st = _searchProviderState(prov, _settings);
+    var saved = !!String(_settings[_searchKeyFields[prov]] || _settings.search_api_key || '').trim();
+    keyState.textContent = saved ? '\u2713 Saved' : (_searchOptionalKey[prov] ? 'Optional' : 'Not added yet');
+    keyState.style.color = saved ? '#2e9e5b' : (st.tone === 'bad' ? 'var(--red)' : 'inherit');
+  }
 
   function keyFieldFor(prov) { return _searchKeyFields[prov] || ''; }
 
@@ -75,6 +123,7 @@ export async function initSearchSettings() {
     else if (prov === 'you_com') keyInput.placeholder = 'YDC_API_KEY (optional)';
     else keyInput.placeholder = 'API key';
     loadKeyForProvider(prov);
+    updateKeyState();
   }
 
   function updateCountDisplay() {
@@ -115,6 +164,9 @@ export async function initSearchSettings() {
       var sRes = await fetch('/api/auth/settings', { credentials: 'same-origin' });
       var s = await sRes.json();
       _settings = s;
+      _renderSearchPickerGrid();
+      _renderFallbackChain();
+      updateKeyState();
       var active = s.search_provider || 'searxng';
       var label = _searchLabels[active] || active;
       var extra = '';
@@ -163,10 +215,16 @@ export async function initSearchSettings() {
       } else {
         resultCount = parseInt(countSel.value, 10);
       }
+      var urlValue = urlInput.value.trim();
+      if (urlValue && !/^https?:\/\//i.test(urlValue)) {
+        msg.textContent = 'SearXNG address must start with http:// or https://. API keys go in the API Key box of their own provider.';
+        msg.style.color = 'var(--red)';
+        return;
+      }
       var payload = {
         search_provider: prov,
         search_result_count: resultCount,
-        search_url: urlInput.value.trim(),
+        search_url: urlValue,
         google_pse_cx: cxInput.value.trim(),
       };
       var kf = keyFieldFor(prov);
@@ -175,6 +233,12 @@ export async function initSearchSettings() {
         _settings[kf] = keyInput.value.trim();
       }
       await _postSettings(payload);
+      _settings.search_provider = prov;
+      _settings.search_url = urlValue;
+      _settings.google_pse_cx = payload.google_pse_cx;
+      _renderSearchPickerGrid();
+      _renderFallbackChain();
+      updateKeyState();
       msg.textContent = 'Saved'; msg.style.color = 'var(--fg)';
       setTimeout(refreshStatus, 2000);
       if (searchModule && searchModule.refresh) searchModule.refresh();
@@ -187,49 +251,34 @@ export async function initSearchSettings() {
   keyInput.addEventListener('change', saveSearch);
   cxInput.addEventListener('change', saveSearch);
 
-  // ── Provider picker with logos (mirrors the hidden <select>) ──
-  var picker = el('search-provider-picker');
-  var pickerBtn = el('search-provider-btn');
-  var pickerMenu = el('search-provider-menu');
-  var pickerCurrent = picker ? picker.querySelector('.adm-provider-current') : null;
+  // ── Provider picker: one card per provider with its readiness ──
+  var pickerGrid = el('search-provider-grid');
   function _searchProviderLogoSvg(key) {
     return _SEARCH_PROVIDER_LOGOS[key] || '';
   }
-  function _renderSearchPickerMenu() {
-    if (!pickerMenu) return;
-    pickerMenu.innerHTML = Array.from(provSel.options).map(function(o) {
-      var logo = _searchProviderLogoSvg(o.dataset.searchLogo);
-      var active = o.value === provSel.value ? ' active' : '';
-      return '<div class="adm-provider-item' + active + '" role="option" data-value="' + o.value.replace(/"/g, '&quot;') + '">' +
-        '<span class="adm-provider-logo">' + logo + '</span>' +
-        '<span>' + o.textContent + '</span>' +
-      '</div>';
+  function _renderSearchPickerGrid() {
+    if (!pickerGrid) return;
+    pickerGrid.innerHTML = Array.from(provSel.options).map(function(o) {
+      var active = o.value === provSel.value;
+      var state = _searchProviderState(o.value, _settings);
+      var name = _searchLabels[o.value] || o.textContent;
+      return '<button type="button" class="adm-provider-card' + (active ? ' active' : '') + '" role="option" aria-selected="' + active + '" data-value="' + o.value.replace(/"/g, '&quot;') + '" title="' + (active ? 'Primary provider' : 'Make ' + name + ' the primary provider') + '">' +
+        '<span class="adm-provider-card-logo">' + _searchProviderLogoSvg(o.dataset.searchLogo) + '</span>' +
+        '<span style="display:flex;flex-direction:column;min-width:0;gap:1px;">' +
+          '<span class="adm-provider-card-name">' + name + (active ? ' \u00b7 Primary' : '') + '</span>' +
+          _searchBadgeHtml(state) +
+        '</span>' +
+      '</button>';
     }).join('');
   }
-  function _syncSearchPicker() {
-    if (!pickerCurrent) return;
-    var opt = provSel.selectedOptions[0] || provSel.options[0];
-    var logo = _searchProviderLogoSvg(opt.dataset.searchLogo);
-    pickerCurrent.querySelector('.adm-provider-logo').innerHTML = logo;
-    pickerCurrent.querySelector('.adm-provider-name').textContent = opt.textContent;
-  }
-  if (picker && pickerBtn && pickerMenu && pickerCurrent) {
-    _renderSearchPickerMenu();
-    _syncSearchPicker();
-    pickerBtn.addEventListener('click', function(e) {
-      e.stopPropagation();
-      pickerMenu.classList.toggle('hidden');
-    });
-    pickerMenu.addEventListener('click', function(e) {
-      var item = e.target.closest('.adm-provider-item');
-      if (!item) return;
-      provSel.value = item.dataset.value;
+  function _syncSearchPicker() { _renderSearchPickerGrid(); }
+  if (pickerGrid) {
+    _renderSearchPickerGrid();
+    pickerGrid.addEventListener('click', function(e) {
+      var card = e.target.closest('.adm-provider-card');
+      if (!card) return;
+      provSel.value = card.dataset.value;
       provSel.dispatchEvent(new Event('change', { bubbles: true }));
-      pickerMenu.classList.add('hidden');
-      _renderSearchPickerMenu();
-    });
-    document.addEventListener('click', function(e) {
-      if (!picker.contains(e.target)) pickerMenu.classList.add('hidden');
     });
   }
 
@@ -244,7 +293,7 @@ export async function initSearchSettings() {
     var inChain = new Set(chain.concat([primary, 'disabled']));
     return Array.from(provSel.options)
       .map(function(o) { return { value: o.value, label: o.textContent, logo: o.dataset.searchLogo }; })
-      .filter(function(o) { return !inChain.has(o.value); });
+      .filter(function(o) { return !inChain.has(o.value) && _searchProviderState(o.value, _settings).ready; });
   }
   var addBtn = el('set-searchAddFallback');
   var TRASH_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
@@ -281,11 +330,17 @@ export async function initSearchSettings() {
       Array.from(provSel.options).forEach(function(o) {
         if (o.value !== p && others.has(o.value)) return;
         var opt = document.createElement('option');
+        var optState = _searchProviderState(o.value, _settings);
         opt.value = o.value;
-        opt.textContent = o.textContent;
+        opt.textContent = (_searchLabels[o.value] || o.textContent) + (optState.ready ? '' : ' (add key first)');
+        if (!optState.ready && o.value !== p) opt.disabled = true;
         sel.appendChild(opt);
       });
       sel.value = p;
+      var rowState = _searchProviderState(p, _settings);
+      var rowNote = document.createElement('span');
+      rowNote.style.cssText = 'flex-shrink:0;min-width:86px;display:inline-flex;';
+      rowNote.innerHTML = _searchBadgeHtml(rowState.ready ? rowState : { label: rowState.label + ' \u2014 skipped', tone: 'bad' });
       sel.addEventListener('change', function() {
         setLogo(sel.value);
         var next = (_settings.search_fallback_chain || []).slice();
@@ -293,6 +348,16 @@ export async function initSearchSettings() {
         _saveFallbackChain(next);
       });
       row.appendChild(sel);
+      row.appendChild(rowNote);
+
+      var tb = document.createElement('button');
+      tb.type = 'button';
+      tb.className = 'admin-btn-sm';
+      tb.textContent = 'Test';
+      tb.title = 'Run a test query against this fallback';
+      tb.style.cssText = 'flex-shrink:0;';
+      tb.addEventListener('click', function() { _runSearchTest(p, tb); });
+      row.appendChild(tb);
 
       var rm = document.createElement('button');
       rm.type = 'button';
@@ -336,59 +401,57 @@ export async function initSearchSettings() {
   // Re-render whenever the primary changes (it gets filtered out of "Add").
   provSel.addEventListener('change', _renderFallbackChain);
 
-  // ── Test button ── runs a one-off query against the configured provider.
+  // ── Test ── runs a one-off query against one provider and says what came back.
+  async function _runSearchTest(prov, btn) {
+    if (!prov || prov === 'disabled') {
+      msg.textContent = 'Pick a provider first';
+      msg.style.color = 'var(--red)';
+      return;
+    }
+    var label = _searchLabels[prov] || prov;
+    var state = _searchProviderState(prov, _settings);
+    if (!state.ready) {
+      msg.textContent = '\u2717 ' + label + ': ' + state.label.toLowerCase() + '. Pick it as primary to add one.';
+      msg.style.color = 'var(--red)';
+      return;
+    }
+    btn.disabled = true;
+    var origHtml = btn.innerHTML;
+    btn.textContent = 'Testing';
+    msg.textContent = '';
+    var t0 = performance.now();
+    try {
+      var fd = new FormData();
+      fd.append('query', 'hello world');
+      fd.append('provider', prov);
+      fd.append('count', '3');
+      var r = await fetch('/api/search/query', { method: 'POST', body: fd, credentials: 'same-origin' });
+      var d = await r.json();
+      var ms = Math.round(performance.now() - t0);
+      if (d.error) {
+        msg.textContent = '\u2717 ' + label + ': ' + d.error + ' (' + ms + 'ms)';
+        msg.style.color = 'var(--red)';
+      } else if (!d.results || !d.results.length) {
+        msg.textContent = '\u26a0 ' + label + ': no results returned (' + ms + 'ms)';
+        msg.style.color = 'var(--red)';
+      } else {
+        var topTitle = (d.results[0].title || d.results[0].url || '').slice(0, 60);
+        msg.textContent = '\u2713 ' + label + ' works: ' + d.results.length + ' result' + (d.results.length === 1 ? '' : 's') + ' \u00b7 ' + ms + 'ms \u00b7 top: ' + topTitle;
+        msg.style.color = 'var(--fg)';
+      }
+    } catch (e) {
+      msg.textContent = '\u2717 ' + label + ' test failed: ' + (e && e.message ? e.message : e);
+      msg.style.color = 'var(--red)';
+    } finally {
+      btn.disabled = false; btn.innerHTML = origHtml;
+    }
+  }
   var testBtn = el('set-searchTestBtn');
   if (testBtn) {
     testBtn.addEventListener('click', async function() {
-      var prov = provSel.value;
-      if (!prov || prov === 'disabled') {
-        msg.textContent = 'Pick a provider first';
-        msg.style.color = 'var(--red)';
-        return;
-      }
       // Persist current form values first so the test uses what's on screen.
       await saveSearch();
-      testBtn.disabled = true;
-      var origHtml = testBtn.innerHTML;
-      var wp = null;
-      try {
-        var sp = window.spinnerModule || (await import('../spinner.js')).default;
-        wp = sp.createWhirlpool(11);
-        wp.element.style.cssText = 'display:inline-flex;width:11px;height:11px;margin:0 4px 0 0;';
-        testBtn.innerHTML = '';
-        testBtn.appendChild(wp.element);
-        testBtn.appendChild(document.createTextNode('Testing'));
-      } catch (_) {
-        testBtn.innerHTML = origHtml.replace(/>Test\s*$/, '>Testing...');
-      }
-      msg.textContent = '';
-      var t0 = performance.now();
-      try {
-        var fd = new FormData();
-        fd.append('query', 'hello world');
-        fd.append('provider', prov);
-        fd.append('count', '3');
-        var r = await fetch('/api/search/query', { method: 'POST', body: fd, credentials: 'same-origin' });
-        var d = await r.json();
-        var ms = Math.round(performance.now() - t0);
-        if (d.error) {
-          msg.textContent = '✗ ' + d.error + ' (' + ms + 'ms)';
-          msg.style.color = 'var(--red)';
-        } else if (!d.results || !d.results.length) {
-          msg.textContent = '⚠ No results returned (' + ms + 'ms)';
-          msg.style.color = 'var(--red)';
-        } else {
-          var topTitle = (d.results[0].title || d.results[0].url || '').slice(0, 60);
-          msg.textContent = '✓ ' + d.results.length + ' result' + (d.results.length === 1 ? '' : 's') + ' · ' + ms + 'ms · top: ' + topTitle;
-          msg.style.color = 'var(--fg)';
-        }
-      } catch (e) {
-        msg.textContent = '✗ Test failed: ' + (e && e.message ? e.message : e);
-        msg.style.color = 'var(--red)';
-      } finally {
-        if (wp) { try { wp.destroy(); } catch (_) {} }
-        testBtn.disabled = false; testBtn.innerHTML = origHtml;
-      }
+      await _runSearchTest(provSel.value, testBtn);
     });
   }
 }

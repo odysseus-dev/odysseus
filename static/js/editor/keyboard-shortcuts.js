@@ -12,7 +12,8 @@
  *   Ctrl+S         save (Shift = save as / export to gallery)
  *   Ctrl+Shift+T   open resize popup
  *   Ctrl+T         start free transform (Ctrl+Alt+T also works)
- *   Ctrl+Alt+Shift+I invert selection (Ctrl+Alt+I also works)
+ *   Ctrl+I                  invert the active layer (Image ▸ Adjustments ▸ Invert)
+ *   Ctrl+Alt+Shift+I        invert selection (Ctrl+Alt+I also works)
  *   Ctrl+Alt+J     new empty layer
  *   Ctrl/Cmd+J     copy selected pixels to a layer, or duplicate the layer
  *   Ctrl+Alt+G     create/release clipping mask
@@ -39,6 +40,7 @@
  *   nudgeTransform:         (dx: number, dy: number) => boolean,
  *   startTransform:         () => void,
  *   resizeCustomPrompt:     () => void,
+ *   openLiquify:            () => void,
  *   addEmptyLayer:          () => void,
  *   brushSizeSync:          (source: HTMLInputElement | null) => void,
  *   invertSelection:        () => boolean,
@@ -69,8 +71,9 @@ export function wireKeyboardShortcuts(deps) {
     toolbar, toolKeyMap,
     composite, saveState, undo, redo,
     toggleShortcuts, confirmTransform, cancelTransform, startTransform, nudgeTransform,
-    resizeCustomPrompt, addEmptyLayer, brushSizeSync, openLayerAdjustment,
+    resizeCustomPrompt, openLiquify, addEmptyLayer, brushSizeSync, openLayerAdjustment,
     invertSelection,
+    invertLayer,
     wandDeleteSelection, wandCopyToNewLayer, copyPixelsToClipboard,
     lassoDeleteSelection, lassoCopyToLayer,
     activeLayer, deleteSelectedLayers, duplicateActiveLayer, uiModule,
@@ -196,6 +199,8 @@ export function wireKeyboardShortcuts(deps) {
         return;
       }
       if (e.shiftKey && e.key === 'T') { e.preventDefault(); e.stopPropagation(); resizeCustomPrompt(); return; }
+      // Ctrl/Cmd+Shift+X — Filter ▸ Liquify… (Photoshop's Liquify shortcut).
+      if (e.shiftKey && !e.altKey && e.code === 'KeyX') { e.preventDefault(); e.stopPropagation(); openLiquify?.(); return; }
       // Ctrl/Cmd+N — new document. The File menu owns the size dialog, so
       // click its row rather than duplicating the prompt here.
       if (!e.shiftKey && !e.altKey && e.code === 'KeyN') {
@@ -205,6 +210,20 @@ export function wireKeyboardShortcuts(deps) {
       // Ctrl/Cmd+T — free transform (Photoshop). Ctrl+Shift+T stays the canvas
       // resize prompt and Ctrl+Alt+T remains a legacy alias.
       if (!e.shiftKey && e.code === 'KeyT') { e.preventDefault(); e.stopPropagation(); startTransform(); return; }
+      // Ctrl/Cmd+B — Color Balance (Image ▸ Adjustments ▸ Color Balance).
+      if (!e.altKey && !e.shiftKey && e.code === 'KeyB') {
+        e.preventDefault();
+        e.stopPropagation();
+        openLayerAdjustment?.('color-balance');
+        return;
+      }
+      // Ctrl/Cmd+I — Invert (Image ▸ Adjustments ▸ Invert) on the active layer.
+      if (!e.altKey && !e.shiftKey && e.code === 'KeyI') {
+        e.preventDefault();
+        e.stopPropagation();
+        invertLayer?.();
+        return;
+      }
       // Ctrl+Alt+Shift+I (or the previous Ctrl+Alt+I) inverts the selection. Uses e.code so
       // Alt-modified key values (e.g. `ˆ` on Mac with Option+I)
       // don't break the match.

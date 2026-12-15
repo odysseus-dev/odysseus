@@ -70,3 +70,28 @@ def test_generated_image_route_uses_confining_resolver():
     assert 'Path("data/generated_images") / filename' not in source
     assert "resolve_generated_image_path(filename)" in source
     assert "headers=GENERATED_IMAGE_HEADERS" in source
+
+
+def test_build_generated_image_thumbnail_downscales_and_caches(tmp_path):
+    from PIL import Image
+
+    generated_images = _generated_images_module()
+    source = tmp_path / ("c" * 12 + ".png")
+    Image.new("RGB", (1600, 800), (10, 20, 30)).save(source)
+
+    thumb = generated_images.build_generated_image_thumbnail(source, width=600)
+
+    assert thumb.name.endswith("_600.webp")
+    assert thumb.is_file()
+    with Image.open(thumb) as image:
+        assert image.size == (600, 300)
+    first_mtime = thumb.stat().st_mtime_ns
+    assert generated_images.build_generated_image_thumbnail(source, width=600) == thumb
+    assert thumb.stat().st_mtime_ns == first_mtime
+
+
+def test_generated_image_route_supports_thumbnail_query():
+    source = Path("app.py").read_text(encoding="utf-8")
+
+    assert "build_generated_image_thumbnail(img_path, width=w)" in source
+    assert 'media_type="image/webp"' in source

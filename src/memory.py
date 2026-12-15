@@ -5,8 +5,14 @@ import os
 import time
 import uuid
 import re
-from typing import List, Dict, Tuple
+from contextlib import contextmanager
+from typing import Any, List, Dict, Optional, Tuple
 from datetime import datetime
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +32,35 @@ def tokenize(text: str) -> List[str]:
     """Simple tokenizer that splits on whitespace and removes punctuation."""
     return [word.strip('.,!?";') for word in text.split()]
 
+def add_memory_vector(vector, entry: Dict[str, Any], text: Optional[str] = None) -> None:
+    """Add/refresh a memory in the vector index.
+
+    ``MemoryVectorStore`` accepts owner/kind/status metadata; lightweight test
+    doubles and older providers only accept ``(id, text)``. Keep both working
+    and treat vector sync as best-effort: JSON remains the source of truth.
+    """
+    if vector is None or not getattr(vector, "healthy", True):
+        return
+    memory_id = entry.get("id")
+    memory_text = text if text is not None else entry.get("text", "")
+    if not memory_id or not memory_text:
+        return
+    metadata = {
+        "owner": entry.get("owner"),
+        "kind": entry.get("kind") or entry.get("category"),
+        "status": entry.get("status"),
+        "timestamp": entry.get("timestamp"),
+        "session_id": entry.get("session_id") or entry.get("source_session_id"),
+    }
+    try:
+        if getattr(vector, "supports_metadata", False):
+            vector.add(memory_id, memory_text, metadata=metadata)
+        else:
+            vector.add(memory_id, memory_text)
+    except Exception as e:
+        logger.warning("Memory vector sync failed for %s: %s", memory_id, e)
+
+
 def get_text_similarity(text1: str, text2: str) -> float:
     """Calculate Jaccard similarity between two texts."""
     if not text1 or not text2:
@@ -43,6 +78,97 @@ def get_text_similarity(text1: str, text2: str) -> float:
     union = tokens1.union(tokens2)
     
     return len(intersection) / len(union)
+
+
+# ── Provenance / supersession helpers ──
+#
+# Memory used to be append-only at the record level: a corrected fact kept the
+# old row beside the new one. These helpers identify the small set of slots
+# where a later statement is unambiguously the current value (name, email,
+# phone, location, one preference object). Callers use them to mark the old
+# row superseded instead of silently retrieving both.
+
+_ACTIVE_STATUS = "active"
+_SUPERSEDED_STATUS = "superseded"
+
+
+def _normalize_slot_value(value: str) -> str:
+    value = re.sub(r"\s+", " ", str(value or "")).strip(" .,!?:;\"'`“”‘’")
+    value = re.sub(r"^(?:the|a|an)\s+", "", value, flags=re.I)
+    return value.lower()
+
+
+def memory_fact_slot(text: str, category: str = "fact") -> Optional[Tuple[str, str]]:
+    """Return ``(slot_key, normalized_value)`` for facts we can supersede.
+
+    Only high-confidence slots are returned. Generic prose deliberately gets
+    ``None`` so two unrelated memories are never collapsed by a loose token
+    match. Preference slots key on the object ("coffee"), so a changed
+    sentiment ("likes coffee" -> "dislikes coffee") supersedes while a
+    different object ("likes tea") coexists.
+    """
+    raw = re.sub(r"\s+", " ", str(text or "")).strip().lower()
+    if not raw:
+        return None
+
+    patterns = (
+        (r"\b(?:(?:the\s+)?user'?s?\s+)?(?:my\s+)?name\s+is\s+(.+)$", "identity:name"),
+        (r"\b(?:call me|i am called|i'm called|user is called|user wants to be called)\s+(.+)$", "identity:name"),
+    )
+    for pattern, key in patterns:
+        match = re.search(pattern, raw)
+        if match:
+            value = _normalize_slot_value(match.group(1))
+            if value:
+                return key, value
+
+    email = re.search(r"[\w.+-]+@[\w.-]+\.[a-z]{2,}", raw)
+    if email:
+        return "contact:email", email.group(0).lower()
+    email_text = re.search(r"\bemail(?:\s+is|\s*:)?\s+(.+)$", raw)
+    if email_text:
+        value = _normalize_slot_value(email_text.group(1))
+        if value:
+            return "contact:email", value
+
+    if re.search(r"\b(?:phone|mobile|telephone|cell)\b", raw):
+        digits = re.sub(r"\D", "", raw)
+        if len(digits) >= 7:
+            return "contact:phone", digits
+
+    location = re.search(
+        r"\b(?:user\s+)?(?:lives?|living|based|from)\s+in\s+(.+)$", raw
+    )
+    if location and (category or "").lower() in {"identity", "contact", "fact"}:
+        value = _normalize_slot_value(location.group(1))
+        if value:
+            return "contact:location", value
+    address = re.search(
+        r"\b(?:user\s+)?(?:address|home)\s+is\s+(?:in\s+)?(.+)$", raw
+    )
+    if address:
+        value = _normalize_slot_value(address.group(1))
+        if value:
+            return "contact:location", value
+
+    preference = re.search(
+        r"\b(?:user\s+)?(?:(don'?t|do\s+not|doesn'?t|does\s+not|not)\s+)?"
+        r"(likes?|loves?|prefers?|enjoys?|dislikes?|hates?)\s+(.+)$",
+        raw,
+    )
+    if preference and (category or "").lower() in {"preference", "fact"}:
+        negated = preference.group(1)
+        verb = preference.group(2).lower()
+        obj = _normalize_slot_value(preference.group(3))
+        if obj:
+            if negated or verb.startswith(("dislike", "hate")):
+                sentiment = "dislike"
+            else:
+                sentiment = verb.rstrip("s")
+            return f"preference:{obj}", f"{sentiment}:{obj}"
+
+    return None
+
 
 class MemoryManager:
     def __init__(self, data_dir: str):
@@ -186,9 +312,24 @@ class MemoryManager:
         """
         return self._read_entries()
 
-    def load(self, owner: str = None) -> List[Dict]:
-        """Load memory entries, optionally filtered by owner."""
+    @staticmethod
+    def is_active(entry: Dict) -> bool:
+        """Whether an entry may still be injected into prompts or search."""
+        if not isinstance(entry, dict):
+            return False
+        if (entry.get("status") or _ACTIVE_STATUS) != _ACTIVE_STATUS:
+            return False
+        return not entry.get("invalid_at")
+
+    def load(self, owner: str = None, include_inactive: bool = False) -> List[Dict]:
+        """Load memory entries, optionally filtered by owner.
+
+        Inactive (superseded/expired) rows stay in the JSON store so the old
+        value remains auditable, but they must not be retrieved or injected.
+        """
         entries = self.load_all()
+        if not include_inactive:
+            entries = [e for e in entries if self.is_active(e)]
         if owner is None:
             return entries
         return [e for e in entries if e.get("owner") == owner]
@@ -213,21 +354,37 @@ class MemoryManager:
             logger.info("Claimed %d ownerless memories for %s", claimed, owner)
     
     def _validate_entries(self, entries: List[Dict]) -> List[Dict]:
-        """Ensure all entries have required fields."""
+        """Ensure all entries have required fields and provenance defaults."""
         validated = []
+        now = int(time.time())
         for entry in entries:
             if not isinstance(entry, dict):
+                continue
+            text = entry.get("text")
+            if not isinstance(text, str) or not text.strip():
+                logger.warning("Skipping memory entry without usable text: %r", entry.get("id"))
                 continue
             if "id" not in entry:
                 entry["id"] = str(uuid.uuid4())
             if "timestamp" not in entry:
-                entry["timestamp"] = int(time.time())
+                entry["timestamp"] = now
+            try:
+                entry["timestamp"] = int(entry["timestamp"])
+            except (TypeError, ValueError):
+                entry["timestamp"] = now
             if "source" not in entry:
                 entry["source"] = "unknown"
             if "category" not in entry:
                 entry["category"] = "fact"
             if "uses" not in entry:
                 entry["uses"] = 0
+            entry.setdefault("kind", entry.get("category") or "fact")
+            entry.setdefault("status", _ACTIVE_STATUS)
+            entry.setdefault("valid_from", entry["timestamp"])
+            entry.setdefault("last_confirmed_at", entry["timestamp"])
+            entry.setdefault("confidence", 1.0)
+            entry.setdefault("sensitivity", "normal")
+            entry.setdefault("scope", "global")
             validated.append(entry)
         return validated
     
@@ -259,40 +416,207 @@ class MemoryManager:
             return []
     
     def save(self, entries: List[Dict]):
-        """Save memory entries to JSON file."""
-        # Validate entries before saving
-        for entry in entries:
-            if "id" not in entry:
-                entry["id"] = str(uuid.uuid4())
-            if "timestamp" not in entry:
-                entry["timestamp"] = int(time.time())
-            if "source" not in entry:
-                entry["source"] = "user"
-            if "category" not in entry:
-                entry["category"] = "fact"
-        
-        # Use atomic write
-        tmp_file = self.memory_file + ".tmp"
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(entries, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_file, self.memory_file)
+        """Save memory entries to JSON file.
+
+        A unique temp path per writer prevents two processes from writing to
+        the same ``memory.json.tmp`` and replacing each other's data. This
+        does not replace a cross-process lock for read-modify-write cycles,
+        but it removes the silent collision in the write itself.
+        """
+        entries = self._validate_entries(entries)
+
+        tmp_file = f"{self.memory_file}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+        try:
+            with open(tmp_file, "w", encoding="utf-8") as f:
+                json.dump(entries, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_file, self.memory_file)
+        finally:
+            if os.path.exists(tmp_file):
+                try:
+                    os.remove(tmp_file)
+                except OSError:
+                    pass
     
-    def add_entry(self, text: str, source: str = "user", category: str = "fact", owner: str = None) -> Dict:
-        """Add a new memory entry."""
+    def add_entry(
+        self,
+        text: str,
+        source: str = "user",
+        category: str = "fact",
+        owner: str = None,
+        *,
+        session_id: str = None,
+        confidence: float = 1.0,
+        source_quote: str = None,
+        source_message_id: str = None,
+        sensitivity: str = "normal",
+        scope: str = "global",
+        status: str = _ACTIVE_STATUS,
+    ) -> Dict:
+        """Build a new memory entry.
+
+        ``add_entry`` intentionally does not persist. Callers that need the
+        canonical atomic write (dedupe + supersession + vector sync) should
+        use :meth:`remember` instead.
+        """
         if not text.strip():
             raise ValueError("Memory text cannot be empty")
 
+        now = int(time.time())
         entry = {
             "id": str(uuid.uuid4()),
             "text": text.strip(),
-            "timestamp": int(time.time()),
+            "timestamp": now,
             "source": source,
             "category": category,
+            "kind": category,
             "uses": 0,
+            "status": status,
+            "valid_from": now,
+            "last_confirmed_at": now,
+            "confidence": confidence,
+            "sensitivity": sensitivity,
+            "scope": scope,
         }
         if owner:
             entry["owner"] = owner
+        if session_id:
+            entry["session_id"] = session_id
+            entry["source_session_id"] = session_id
+        if source_quote:
+            entry["source_quote"] = source_quote
+        if source_message_id:
+            entry["source_message_id"] = source_message_id
         return entry
+
+    @contextmanager
+    def store_lock(self):
+        """Advisory cross-process lock for JSON read-modify-write cycles.
+
+        The lock file lives beside ``memory.json``. POSIX ``flock`` is used so
+        the app, MCP server, CLI, and scheduled tasks serialize their writes.
+        Falling back to a no-op on platforms without ``fcntl`` keeps the
+        manager usable for read-only or single-writer deployments.
+        """
+        lock_path = self.memory_file + ".lock"
+        os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
+        with open(lock_path, "a+", encoding="utf-8") as lock_file:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if fcntl is not None:
+                    try:
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+
+    @staticmethod
+    def _same_owner(entry: Dict, owner: Optional[str]) -> bool:
+        if owner is None:
+            return not entry.get("owner")
+        return entry.get("owner") == owner
+
+    def classify_write(
+        self,
+        text: str,
+        category: str,
+        entries: List[Dict],
+        owner: Optional[str] = None,
+    ) -> Tuple[str, Optional[Dict]]:
+        """Decide whether a write is an add, no-op, or supersession.
+
+        Returns ``(action, target)`` where action is ``"add"``, ``"noop"``,
+        or ``"supersede"``. Only active, same-owner rows are considered.
+        """
+        candidates = [
+            entry for entry in entries
+            if isinstance(entry, dict)
+            and self.is_active(entry)
+            and self._same_owner(entry, owner)
+        ]
+
+        text_lower = text.strip().lower()
+        for entry in candidates:
+            if str(entry.get("text", "")).strip().lower() == text_lower:
+                return "noop", entry
+
+        slot = memory_fact_slot(text, category)
+        if slot is not None:
+            slot_key, slot_value = slot
+            for entry in candidates:
+                existing_slot = memory_fact_slot(
+                    entry.get("text", ""), entry.get("category", "fact")
+                )
+                if existing_slot is None or existing_slot[0] != slot_key:
+                    continue
+                if existing_slot[1] == slot_value:
+                    return "noop", entry
+                return "supersede", entry
+
+        return "add", None
+
+    def remember(
+        self,
+        text: str,
+        *,
+        owner: Optional[str] = None,
+        session_id: Optional[str] = None,
+        category: str = "fact",
+        source: str = "user",
+        confidence: float = 1.0,
+        source_quote: Optional[str] = None,
+        source_message_id: Optional[str] = None,
+        sensitivity: str = "normal",
+        scope: str = "global",
+        vector=None,
+    ) -> Tuple[Dict, str]:
+        """Canonical single-record write.
+
+        Loads strictly, classifies against the current owner's active rows,
+        marks an old row superseded rather than overwriting it, saves once,
+        and keeps the vector index in step. Returns ``(record, action)``.
+        """
+        with self.store_lock():
+            entries = self.load_all_for_update()
+            action, target = self.classify_write(text, category, entries, owner)
+
+            if action == "noop" and target is not None:
+                target["last_confirmed_at"] = int(time.time())
+                self.save(entries)
+                return target, "noop"
+
+            entry = self.add_entry(
+                text,
+                source=source,
+                category=category,
+                owner=owner,
+                session_id=session_id,
+                confidence=confidence,
+                source_quote=source_quote,
+                source_message_id=source_message_id,
+                sensitivity=sensitivity,
+                scope=scope,
+            )
+
+            if action == "supersede" and target is not None:
+                now = int(time.time())
+                target["status"] = _SUPERSEDED_STATUS
+                target["invalid_at"] = now
+                target["superseded_by"] = entry["id"]
+
+            entries.append(entry)
+            self.save(entries)
+
+        if vector is not None and getattr(vector, "healthy", True):
+            try:
+                if action == "supersede" and target is not None:
+                    vector.remove(target["id"])
+            except Exception as e:
+                logger.warning("Memory vector remove failed for %s: %s", target.get("id") if target else "", e)
+            add_memory_vector(vector, entry)
+
+        return entry, action
 
     def increment_uses(self, ids: List[str]) -> None:
         """Bump the uses counter for each memory id. Called after a memory has
@@ -300,27 +624,32 @@ class MemoryManager:
         if not ids:
             return
         id_set = set(ids)
-        try:
-            entries = self.load_all_for_update()
-        except MemoryStoreUnreadable as e:
-            # Best-effort counter; never worth rewriting the store blind.
-            logger.error("Skipping uses bump, memory store unreadable: %s", e)
-            return
-        changed = False
-        for e in entries:
-            if e.get("id") in id_set:
-                e["uses"] = int(e.get("uses", 0) or 0) + 1
-                changed = True
-        if changed:
-            self.save(entries)
+        with self.store_lock():
+            try:
+                entries = self.load_all_for_update()
+            except MemoryStoreUnreadable as e:
+                # Best-effort counter; never worth rewriting the store blind.
+                logger.error("Skipping uses bump, memory store unreadable: %s", e)
+                return
+            changed = False
+            for e in entries:
+                if e.get("id") in id_set:
+                    e["uses"] = int(e.get("uses", 0) or 0) + 1
+                    changed = True
+            if changed:
+                self.save(entries)
     
     def find_duplicates(self, text: str, entries: List[Dict] = None) -> List[Dict]:
         """Find duplicate memory entries based on text content."""
         if entries is None:
             entries = self.load()
-            
+
         text_lower = text.strip().lower()
-        return [entry for entry in entries if entry["text"].lower() == text_lower]
+        return [
+            entry for entry in entries
+            if isinstance(entry, dict)
+            and str(entry.get("text", "")).strip().lower() == text_lower
+        ]
             
     def categorize_memory_by_relevance(self, message: str, memories: list):
         """Categorize memories by type and relevance"""

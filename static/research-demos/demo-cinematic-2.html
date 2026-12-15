@@ -1,0 +1,2133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The New Economics of Nuclear Power</title>
+<meta name="description" content="&gt; Demo report. Synthetic content created to preview the four story themes. It is not a live research result and should not be treated as factual advice.
+
+For tw">
+<meta property="og:title" content="The New Economics of Nuclear Power">
+<meta property="og:description" content="&gt; Demo report. Synthetic content created to preview the four story themes. It is not a live research result and should not be treated as factual advice.
+
+For tw">
+<meta property="og:type" content="article">
+
+<meta name="theme-color" content="#b8543a" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131214" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='75' font-size='75'>O</text></svg>">
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --font-display: 'Charter', 'Iowan Old Style', Georgia, serif;
+  --font-body: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --bg: #fbf9f4;
+  --bg-surface: #ffffff;
+  --bg-surface-alt: #f1ede4;
+  --border: rgba(0,0,0,0.08);
+  --border-strong: rgba(0,0,0,0.16);
+  --text: #1a1817;
+  --text-dim: #5a5651;
+  --text-muted: #8a8580;
+  --accent: #b8543a;
+  --accent-light: #d97a5e;
+  --accent-bg: rgba(184,84,58,0.06);
+  --gold: #c9952e;
+  --gold-bg: rgba(201,149,46,0.09);
+  --aurora-a: rgba(184,84,58,0.10);
+  --aurora-b: rgba(201,149,46,0.08);
+  --aurora-c: rgba(64,98,128,0.07);
+  --radius: 12px;
+  --shadow-sm: 0 1px 3px rgba(0,0,0,0.05);
+  --shadow-md: 0 4px 24px rgba(0,0,0,0.07);
+  --max-w: 760px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131214; --bg-surface: #1c1a1e; --bg-surface-alt: #25232a;
+    --border: rgba(255,255,255,0.07); --border-strong: rgba(255,255,255,0.16);
+    --text: #ece8e2; --text-dim: #a8a39c; --text-muted: #6f6b66;
+    --accent: #e88f73; --accent-light: #f4ad95; --accent-bg: rgba(232,143,115,0.09);
+    --gold: #e8c05a; --gold-bg: rgba(232,192,90,0.09);
+    --aurora-a: rgba(232,143,115,0.13);
+    --aurora-b: rgba(232,192,90,0.09);
+    --aurora-c: rgba(125,180,224,0.10);
+    --shadow-sm: 0 1px 3px rgba(0,0,0,0.4); --shadow-md: 0 4px 28px rgba(0,0,0,0.55);
+  }
+}
+
+html {
+  scroll-behavior: smooth;
+  /* Give smooth-scroll some breathing room so anchors land below the
+     fixed toolbar instead of being shoved straight under it. */
+  scroll-padding-top: 4rem;
+}
+body {
+  font-family: var(--font-body);
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.75;
+  font-size: 17px;
+  font-feature-settings: 'ss01', 'cv11';
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  position: relative;
+  min-height: 100vh;
+}
+.reading-progress {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 200;
+  height: 3px;
+  background: transparent;
+  pointer-events: none;
+}
+.reading-progress-bar {
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent);
+  transition: width 0.08s linear;
+}
+
+/* ── Aurora background ─────────────────────────────────
+   Slowly-drifting layered blobs in the accent palette. Sits behind
+   the content, fixed to the viewport so scrolling doesn't reset the
+   composition. Subtle grain on top stops it reading as 'flat CSS'. */
+body::before {
+  content: '';
+  position: fixed;
+  inset: -20vh -20vw;
+  z-index: -2;
+  background:
+    radial-gradient(40vw 50vh at 18% 22%, var(--aurora-a) 0%, transparent 60%),
+    radial-gradient(45vw 55vh at 82% 12%, var(--aurora-b) 0%, transparent 65%),
+    radial-gradient(55vw 60vh at 50% 88%, var(--aurora-c) 0%, transparent 70%);
+  filter: blur(20px);
+  animation: aurora-drift 28s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  /* Subtle film-grain — SVG turbulence baked to a data-URL. */
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0.32 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
+  opacity: 0.045;
+  mix-blend-mode: overlay;
+}
+@keyframes aurora-drift {
+  0%   { transform: translate3d(0,0,0) scale(1);     }
+  50%  { transform: translate3d(2vw,-1vh,0) scale(1.04); }
+  100% { transform: translate3d(-1vw,1.5vh,0) scale(1.02); }
+}
+@media (prefers-reduced-motion: reduce) {
+  body::before { animation: none; }
+}
+
+/* ── Toolbar (top-right, anchored to the report) ─── */
+.toolbar {
+  position: absolute;
+  top: 1rem;
+  right: 0;
+  z-index: 100;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  opacity: 0.82;
+  transition: opacity 0.2s ease;
+}
+.toolbar:hover { opacity: 1; }
+.toolbar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: background 0.15s;
+  position: relative;
+}
+.toolbar button:hover { background: var(--bg-surface-alt); }
+.toolbar button svg { width: 14px; height: 14px; flex-shrink: 0; }
+.toolbar .toast {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  background: var(--text);
+  color: var(--bg);
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.15s;
+  pointer-events: none;
+}
+.toolbar .toast.show { opacity: 1; }
+.dropdown { position: relative; }
+.export-bookmark {
+  width: 38px;
+  transition: width 0.2s ease;
+}
+.export-bookmark:hover,
+.export-bookmark:focus-within,
+.export-bookmark.is-open { width: 108px; }
+.toolbar .export-bookmark > #btn-export {
+  width: 100%;
+  min-width: 38px;
+  height: 34px;
+  padding: 6px 10px;
+  overflow: hidden;
+  justify-content: flex-start;
+  white-space: nowrap;
+  border-radius: 7px;
+  box-shadow: var(--shadow-sm);
+}
+.export-bookmark-label,
+.export-bookmark-caret {
+  opacity: 0;
+  transform: translateX(4px);
+  transition: opacity 0.14s ease, transform 0.2s ease;
+}
+.export-bookmark:hover .export-bookmark-label,
+.export-bookmark:hover .export-bookmark-caret,
+.export-bookmark:focus-within .export-bookmark-label,
+.export-bookmark:focus-within .export-bookmark-caret,
+.export-bookmark.is-open .export-bookmark-label,
+.export-bookmark.is-open .export-bookmark-caret {
+  opacity: 1;
+  transform: translateX(0);
+}
+.export-bookmark-caret {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 0.64rem;
+}
+.export-bookmark .dropdown-menu { right: 8px; }
+.dropdown-menu {
+  display: none;
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+  min-width: 140px;
+}
+.dropdown-menu.open { display: block; }
+.dropdown-menu button {
+  display: block;
+  width: 100%;
+  padding: 8px 14px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.8rem;
+  text-align: left;
+  cursor: pointer;
+}
+.dropdown-menu button:hover { background: var(--bg-surface-alt); }
+.dropdown-menu button.menu-secondary {
+  border-top: 1px solid var(--border-strong);
+  color: var(--text-muted);
+}
+
+/* ── Hero ──────────────────────────────────────────── */
+.hero {
+  position: relative;
+  background: transparent;
+  color: var(--text);
+  padding: 5.5rem 2rem 2.5rem;
+  text-align: center;
+  overflow: hidden;
+}
+.hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 70% 60% at 50% 40%, color-mix(in srgb, var(--accent) 10%, transparent) 0%, transparent 70%);
+  pointer-events: none;
+}
+/* A hair-thin gradient hairline divider under the hero to anchor it
+   without putting it on a heavy boxed background. */
+.hero::after {
+  content: '';
+  position: absolute;
+  left: 50%; bottom: 0;
+  width: min(60%, 320px);
+  height: 1px;
+  transform: translateX(-50%);
+  background: linear-gradient(90deg, transparent, var(--border-strong), transparent);
+}
+.hero-label {
+  position: relative;
+  text-transform: uppercase;
+  letter-spacing: 0.28em;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--accent);
+  opacity: 0.85;
+  margin-bottom: 1.4rem;
+  font-family: var(--font-body);
+}
+.hero h1 {
+  position: relative;
+  font-family: var(--font-display);
+  font-size: clamp(2rem, 4.5vw, 3rem);
+  font-weight: 600;
+  font-variation-settings: 'opsz' 120, 'SOFT' 50;
+  line-height: 1.15;
+  max-width: 720px;
+  margin: 0 auto;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+/* ── Hero image ───────────────────────────────────── */
+.hero-image {
+  max-width: 920px;
+  margin: -2rem auto 0;
+  position: relative;
+  z-index: 1;
+  padding: 0 2rem;
+}
+.hero-image img {
+  width: 100%;
+  aspect-ratio: 2 / 1;
+  object-fit: cover;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: var(--shadow-md);
+  display: block;
+}
+.hero-image figcaption {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.55rem 0.25rem 0;
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  line-height: 1.35;
+}
+.hero-image figcaption span:last-child { white-space: nowrap; }
+
+/* ── Section images ───────────────────────────────── */
+.section-image {
+  width: calc(100% + 4rem);
+  margin: 2rem 0 2rem -2rem;
+  position: relative;
+}
+.section-image img {
+  width: 100%;
+  aspect-ratio: 16 / 8;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm);
+  display: block;
+}
+.section-image figcaption {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.55rem 0.25rem 0;
+  color: var(--text-muted);
+  font-family: var(--font-body);
+  font-size: 0.68rem;
+  line-height: 1.35;
+}
+.section-image figcaption span:first-child { overflow-wrap: anywhere; }
+.section-image figcaption span:last-child { white-space: nowrap; }
+
+/* ── Per-image hide button ────────────────────────────
+   A small X that appears on hover (or always on touch) so users can
+   remove irrelevant OG images. Click POSTs the URL to the backend so
+   the next render skips it. */
+.img-hide-btn {
+  position: absolute;
+  top: 10px; right: 10px;
+  width: 28px; height: 28px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,0.55);
+  color: #fff;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease, transform 0.05s ease;
+  z-index: 2;
+  padding: 0;
+}
+.hero-image .img-hide-btn { top: 14px; right: 2.5rem; }
+/* Reroll sits just to the left of the hide button. */
+.img-reroll-btn {
+  position: absolute;
+  top: 10px; right: 46px;
+  width: 28px; height: 28px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,0.55);
+  color: #fff;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease, transform 0.05s ease;
+  z-index: 2;
+  padding: 0;
+}
+.hero-image .img-reroll-btn { top: 14px; right: calc(2.5rem + 36px); }
+.section-image:hover .img-hide-btn,
+.section-image:hover .img-reroll-btn,
+.hero-image:hover .img-hide-btn,
+.hero-image:hover .img-reroll-btn { opacity: 1; }
+.img-hide-btn:hover { background: var(--accent); }
+.img-reroll-btn:hover { background: var(--accent); }
+.img-hide-btn:active,
+.img-reroll-btn:active { transform: scale(0.92); }
+.img-reroll-btn.spinning svg { animation: img-reroll-spin 0.6s linear infinite; }
+.img-reroll-btn:disabled { display: none; }
+@keyframes img-reroll-spin { to { transform: rotate(360deg); } }
+@media (hover: none) {
+  /* Touch devices have no hover — show the buttons at low opacity always. */
+  .img-hide-btn, .img-reroll-btn { opacity: 0.7; }
+}
+.section-image.fading,
+.hero-image.fading {
+  opacity: 0;
+  transform: scale(0.96);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+/* ── Stats bar ─────────────────────────────────────── */
+.stats-bar {
+  display: flex;
+  justify-content: center;
+  gap: 1.5rem;
+  flex-wrap: wrap;
+  padding: 0.9rem 2rem;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.82rem;
+  color: var(--text-dim);
+}
+.stat { display: flex; align-items: center; gap: 0.35rem; }
+.stat-value { font-weight: 600; color: var(--text); }
+
+/* ── Evidence profile ──────────────────────────────── */
+.evidence-profile {
+  max-width: calc(var(--max-w) + 260px);
+  margin: 0 auto;
+  padding: 1.15rem 2rem;
+  display: grid;
+  grid-template-columns: minmax(150px, 1.25fr) repeat(4, minmax(90px, 1fr));
+  border-bottom: 1px solid var(--border);
+}
+.evidence-intro { padding-right: 1.5rem; }
+.evidence-read-time {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: var(--text);
+  font-size: 0.82rem;
+}
+.evidence-read-time svg {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+.evidence-read-time strong { font-size: 1rem; font-weight: 650; }
+.evidence-kicker {
+  display: block;
+  color: var(--accent);
+  font-size: 0.67rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+.evidence-caption {
+  display: block;
+  margin-top: 0.18rem;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  line-height: 1.35;
+}
+.evidence-metric {
+  padding: 0 1rem;
+  border-left: 1px solid var(--border);
+}
+.evidence-value {
+  display: block;
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 650;
+  line-height: 1.25;
+}
+.evidence-label {
+  display: block;
+  margin-top: 0.16rem;
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  line-height: 1.25;
+}
+.mobile-section-nav { display: none; }
+
+/* ── Layout ────────────────────────────────────────── */
+.layout {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  max-width: calc(var(--max-w) + 260px);
+  margin: 0 auto;
+}
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; }
+  .toc-sidebar { display: none; }
+}
+
+/* ── TOC sidebar ───────────────────────────────────── */
+.toc-sidebar {
+  position: sticky; top: 0; height: 100vh; overflow-y: auto;
+  padding: 3.2rem 0.8rem 2rem 1.4rem;
+  border-right: 1px solid var(--border);
+  font-size: 0.78rem;
+}
+.toc-sidebar nav { position: relative; }
+.toc-title {
+  margin: 0 0 0.75rem 0.85rem;
+  color: var(--text-muted);
+  font-size: 0.64rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+.toc-sidebar nav a {
+  position: relative;
+  display: block;
+  color: var(--text-dim);
+  text-decoration: none;
+  padding: 0.42rem 0.7rem 0.42rem 0.85rem;
+  margin: 1px 0;
+  border-radius: 6px;
+  line-height: 1.4;
+  letter-spacing: -0.005em;
+  transition: color 0.18s ease, background 0.18s ease, padding-left 0.18s ease;
+}
+/* Sliding accent indicator on the left edge of each TOC link */
+.toc-sidebar nav a::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 50%;
+  width: 2px; height: 0;
+  background: var(--accent);
+  transform: translateY(-50%);
+  border-radius: 1px;
+  transition: height 0.18s ease, opacity 0.18s ease;
+  opacity: 0;
+}
+.toc-sidebar nav a:hover {
+  color: var(--text);
+  background: var(--accent-bg);
+  padding-left: 1rem;
+}
+.toc-sidebar nav a:hover::before {
+  height: 60%;
+  opacity: 1;
+}
+.toc-sidebar nav a.active {
+  color: var(--accent);
+  font-weight: 600;
+  background: var(--accent-bg);
+}
+.toc-sidebar nav a.active::before {
+  height: 80%;
+  opacity: 1;
+}
+.toc-sidebar nav a.depth-3 {
+  padding-left: 1.3rem;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+.toc-sidebar nav a.depth-3:hover { padding-left: 1.45rem; }
+
+/* ── Content ───────────────────────────────────────── */
+.content {
+  max-width: var(--max-w);
+  min-width: 0;
+  width: 100%;
+  padding: 3rem 2.5rem 4rem;
+  counter-reset: report-section;
+}
+.report-section {
+  position: relative;
+  margin-bottom: 4.25rem;
+  counter-increment: report-section;
+}
+.report-section:last-of-type { margin-bottom: 1rem; }
+body[class^="standard-report-"] .report-section {
+  padding-left: 1.2rem;
+  border-left: 1px solid var(--border);
+}
+body[class^="standard-report-"] .report-section > h2::before {
+  content: counter(report-section, decimal-leading-zero);
+  display: block;
+  margin-bottom: 0.5rem;
+  color: var(--accent);
+  font-family: var(--font-body);
+  font-size: 0.65rem;
+  font-weight: 750;
+  line-height: 1;
+  letter-spacing: 0.12em;
+}
+body[class^="standard-report-"] .report-section:nth-of-type(even) {
+  border-left-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+/* Display headings — Fraunces optical-size driven so they get more
+   contrast and personality at the larger end. */
+.content h2 {
+  font-family: var(--font-display);
+  font-size: clamp(1.55rem, 2.4vw, 1.85rem);
+  font-weight: 600;
+  font-variation-settings: 'opsz' 96, 'SOFT' 50;
+  margin: 3rem 0 1rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid transparent;
+  border-image: linear-gradient(90deg, var(--accent) 0%, transparent 65%) 1;
+  letter-spacing: -0.022em;
+  line-height: 1.2;
+  color: var(--text);
+}
+.content > h2:first-child,
+.report-section:first-of-type > h2:first-child { margin-top: 0; }
+.content h3 {
+  font-family: var(--font-display);
+  font-size: 1.22rem;
+  font-weight: 600;
+  font-variation-settings: 'opsz' 32;
+  margin: 2.2rem 0 0.6rem;
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+.content h4 {
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--text-dim);
+  margin: 1.6rem 0 0.5rem;
+}
+.content p { margin-bottom: 1.1rem; hanging-punctuation: first last; }
+
+/* Drop cap on the very first paragraph of the body — old-school editorial
+   touch that anchors the reader. */
+.content > p:first-of-type::first-letter,
+.content > h2:first-child + p::first-letter,
+.report-section:first-of-type > h2:first-child + p::first-letter {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-variation-settings: 'opsz' 144;
+  font-size: 3.6em;
+  line-height: 0.85;
+  float: left;
+  margin: 0.15em 0.12em 0 -0.04em;
+  color: var(--accent);
+}
+
+.content a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.15s, color 0.15s;
+}
+.content a:hover {
+  text-decoration-color: var(--accent);
+  color: var(--accent-light);
+}
+.content ul, .content ol { margin: 0 0 1.1rem 1.6rem; }
+.content li { margin-bottom: 0.4rem; }
+.content li::marker { color: var(--accent); }
+.content li > ul, .content li > ol { margin-top: 0.4rem; margin-bottom: 0; }
+.content blockquote {
+  position: relative;
+  border-left: 3px solid var(--gold);
+  background: var(--gold-bg);
+  padding: 1.1rem 1.4rem 1.1rem 2.6rem;
+  margin: 1.5rem 0;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 1.05rem;
+  line-height: 1.55;
+}
+.content blockquote::before {
+  content: '\201C';
+  position: absolute;
+  left: 0.5rem; top: 0.3rem;
+  font-family: var(--font-display);
+  font-size: 3rem;
+  font-style: normal;
+  color: var(--gold);
+  opacity: 0.5;
+  line-height: 1;
+}
+.content hr { border: none; height: 1px; background: linear-gradient(90deg, transparent, var(--border-strong), transparent); margin: 2rem 0; }
+.content code { font-family: var(--font-mono); font-size: 0.86em; background: var(--bg-surface-alt); padding: 0.15em 0.4em; border-radius: 4px; }
+.content pre { background: var(--bg-surface-alt); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem 1.5rem; overflow-x: auto; margin: 1.25rem 0; font-size: 0.86rem; line-height: 1.6; }
+.content pre code { background: none; padding: 0; }
+.content table { width: 100%; border-collapse: collapse; margin: 1.25rem 0; font-size: 0.9rem; border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow-sm); }
+.content th { text-align: left; padding: 0.7rem 1rem; background: var(--accent-bg); font-weight: 600; border-bottom: 2px solid var(--border-strong); }
+.content td { padding: 0.6rem 1rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+.content tr:last-child td { border-bottom: none; }
+.content tr:hover td { background: var(--accent-bg); }
+
+/* Generated visual explanations */
+.visual-html-story {
+  width: calc(100% + 3rem);
+  margin: 1.5rem 0 2.5rem -1.5rem;
+  border-block: 1px solid var(--border-strong);
+  background: var(--bg);
+}
+.visual-html-story iframe {
+  display: block;
+  width: 100%;
+  min-height: 680px;
+  border: 0;
+  background: var(--bg);
+  color-scheme: dark light;
+}
+.visual-diagram {
+  width: calc(100% + 2rem);
+  margin: 2rem 0 2.25rem -1rem;
+  padding: 1.1rem 1rem 1rem;
+  border-block: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-surface) 82%, transparent);
+}
+.visual-diagram figcaption {
+  margin: 0 0 0.8rem;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.visual-diagram-canvas {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.visual-diagram svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-width: 660px;
+  color: var(--accent);
+}
+.visual-diagram-layers svg,
+.visual-diagram-timeline svg { min-width: 540px; }
+.visual-edge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--accent) 66%, var(--text-muted));
+  stroke-width: 2.25;
+}
+.visual-edge-label {
+  fill: var(--text-muted);
+  font-family: var(--font-body);
+  font-size: 12px;
+  paint-order: stroke;
+  stroke: var(--bg-surface);
+  stroke-width: 5px;
+  stroke-linejoin: round;
+}
+.visual-diagram marker path { fill: var(--accent); }
+.visual-node rect {
+  fill: var(--bg-surface);
+  stroke: color-mix(in srgb, var(--accent) 52%, var(--border-strong));
+  stroke-width: 1.5;
+}
+.visual-node-1 rect { fill: color-mix(in srgb, var(--accent) 7%, var(--bg-surface)); }
+.visual-node-2 rect { fill: color-mix(in srgb, var(--gold) 7%, var(--bg-surface)); }
+.visual-node-3 rect { fill: color-mix(in srgb, var(--text-muted) 7%, var(--bg-surface)); }
+.visual-node-index { fill: var(--accent); }
+.visual-node-index-text {
+  fill: #fff;
+  font-family: var(--font-body);
+  font-size: 11px;
+  font-weight: 750;
+}
+.visual-node-label {
+  fill: var(--text);
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-weight: 700;
+}
+.visual-node-detail {
+  fill: var(--text-muted);
+  font-family: var(--font-body);
+  font-size: 11.5px;
+}
+@media (max-width: 600px) {
+  .visual-html-story {
+    width: calc(100% + 1.5rem);
+    margin-left: -0.75rem;
+  }
+  .visual-html-story iframe { min-height: 760px; }
+  .visual-diagram {
+    width: calc(100% + 1.5rem);
+    margin-left: -0.75rem;
+    padding-inline: 0.75rem;
+  }
+  .visual-diagram figcaption { font-size: 0.92rem; }
+}
+
+/* ── Sources (collapsible list) ───────────────────── */
+.sources-panel { margin-top: 3rem; border-top: 2px solid var(--border); padding-top: 1.5rem; }
+.sources-panel details { margin: 0; }
+.sources-panel summary {
+  display: flex; align-items: center; gap: 0.5rem;
+  cursor: pointer; font-size: 1rem; font-weight: 600;
+  color: var(--text); padding: 0.5rem 0; list-style: none;
+  user-select: none;
+}
+.sources-panel summary::-webkit-details-marker { display: none; }
+.sources-panel summary::before {
+  content: '\25B6'; font-size: 0.65em; color: var(--text-muted);
+  transition: transform 0.2s;
+}
+.sources-panel details[open] summary::before { transform: rotate(90deg); }
+.sources-list { padding: 0.5rem 0 0; }
+.sources-list a {
+  display: grid;
+  grid-template-columns: 1.8rem minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.65rem;
+  padding: 0.7rem 0.25rem;
+  font-size: 0.85rem;
+  color: var(--text); text-decoration: none;
+  border-bottom: 1px solid var(--border);
+  transition: color 0.15s, background 0.15s;
+}
+.sources-list a:last-child { border-bottom: 0; }
+.sources-list a:hover { color: var(--accent); background: var(--accent-bg); }
+.sources-list .snum {
+  color: var(--text-muted); font-size: 0.75rem;
+  text-align: right;
+}
+.source-copy { min-width: 0; line-height: 1.35; }
+.source-title { display: block; overflow-wrap: anywhere; }
+.source-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-top: 0.28rem;
+  color: var(--text-muted);
+  font-size: 0.7rem;
+}
+.source-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.25rem;
+  padding: 0 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-surface-alt);
+  color: var(--text-dim);
+  font-size: 0.64rem;
+  font-weight: 650;
+  text-transform: capitalize;
+}
+.source-badge.primary {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.source-score {
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  white-space: nowrap;
+}
+
+/* ── Research trace ─────────────────────────────────── */
+.research-trace {
+  margin: 3rem 0 0;
+  padding-top: 1.5rem;
+  border-top: 2px solid var(--border);
+  color: var(--text-dim);
+  font-family: var(--font-body);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.research-trace > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  padding: 0.5rem 0;
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 600;
+  list-style: none;
+  user-select: none;
+}
+.research-trace > summary::-webkit-details-marker { display: none; }
+.research-trace > summary::before {
+  content: 'B6';
+  color: var(--text-muted);
+  font-size: 0.65em;
+  transition: transform 0.2s;
+}
+.research-trace[open] > summary::before { transform: rotate(90deg); }
+.research-trace h3 {
+  margin: 1rem 0 0.35rem;
+  color: var(--text-dim);
+  font-family: var(--font-body);
+  font-size: 11px;
+  letter-spacing: 0;
+}
+.research-trace ul,
+.research-trace ol { margin: 0.35rem 0 0.7rem 1.2rem; }
+.research-trace li { margin-bottom: 0.22rem; }
+.research-trace pre {
+  margin: 0.45rem 0 0.8rem;
+  padding: 0.7rem 0.8rem;
+  border-radius: 6px;
+  font-size: 10px;
+  line-height: 1.45;
+}
+.research-trace code { font-size: 10px; }
+.sources-panel > .research-trace {
+  margin: 0;
+  padding-top: 0;
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 900px) {
+  .toolbar { top: 0.75rem; }
+  .evidence-profile {
+    grid-template-columns: repeat(2, 1fr);
+    padding: 0.9rem 1rem;
+    row-gap: 0.8rem;
+  }
+  .evidence-intro { grid-column: 1 / -1; padding-right: 0; }
+  .evidence-metric { padding: 0 0.75rem; }
+  .evidence-metric:nth-last-child(-n+2) { border-top: 1px solid var(--border); padding-top: 0.75rem; }
+  .mobile-section-nav {
+    position: sticky;
+    top: 0;
+    z-index: 90;
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-height: 2.75rem;
+    padding: 0.45rem 0.75rem;
+    background: color-mix(in srgb, var(--panel, var(--bg)) 94%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+    border-radius: 6px;
+    margin: 0 0.75rem 0.75rem;
+    box-shadow: 0 2px 12px color-mix(in srgb, var(--accent) 8%, transparent);
+    backdrop-filter: blur(14px);
+  }
+  .mobile-section-nav svg { width: 15px; height: 15px; color: var(--accent); opacity: 0.85; flex: 0 0 auto; }
+  .mobile-section-nav select {
+    width: 100%;
+    min-width: 0;
+    min-height: 1.9rem;
+    padding: 0 1.8rem 0 0.55rem;
+    border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+    border-radius: 4px;
+    appearance: auto;
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    color: var(--text);
+    font: 600 0.78rem/1.35 var(--font-body);
+    outline: none;
+    cursor: pointer;
+    color-scheme: dark;
+  }
+  .mobile-section-nav select option {
+    background: var(--bg);
+    color: var(--text);
+  }
+  .mobile-section-nav select:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .content { padding: 2.25rem 1.25rem 3rem; }
+  .section-image { width: 100%; margin: 1.5rem 0; }
+  .hero-image { padding: 0 1rem; }
+  .hero-image figcaption { padding-inline: 0.1rem; }
+  body[class^="standard-report-"] .report-section { padding-left: 0.8rem; }
+  .toolbar button { padding: 6px 9px; }
+}
+
+@media (max-width: 600px) {
+  /* The chapter jump bar sits outside .content, so let it use the complete
+     mobile viewport instead of inheriting article-style side margins. */
+  .mobile-section-nav {
+    width: 100%;
+    box-sizing: border-box;
+    margin-left: 0;
+    margin-right: 0;
+    border-left: 0;
+    border-right: 0;
+    border-radius: 0;
+  }
+  .export-bookmark { width: 38px; }
+  .export-bookmark.is-open { width: 108px; }
+}
+
+@media (hover: none) {
+  .export-bookmark { width: 38px; }
+  .export-bookmark.is-open { width: 108px; }
+}
+
+/* ── Chat-about CTA ────────────────────────────────── */
+.chat-cta {
+  margin: 3rem 0 1rem; padding: 1.5rem;
+  text-align: center;
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--bg-surface);
+}
+.chat-cta-btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 10px 18px; font-size: 0.95rem; font-weight: 600;
+  background: var(--accent); color: #fff;
+  border: none; border-radius: 8px; cursor: pointer;
+  font-family: inherit;
+  transition: filter 0.15s, transform 0.05s;
+}
+.chat-cta-btn:hover:not(:disabled) { filter: brightness(1.1); }
+.chat-cta-btn:active:not(:disabled) { transform: translateY(1px); }
+.chat-cta-btn:disabled { opacity: 0.6; cursor: progress; }
+.chat-cta-hint {
+  margin-top: 8px; font-size: 0.8rem; color: var(--text-muted);
+}
+
+/* ── Footer ────────────────────────────────────────── */
+.report-footer {
+  text-align: center; padding: 2rem; font-size: 0.75rem;
+  color: var(--text-muted); border-top: 1px solid var(--border); margin-top: 2rem;
+}
+
+/* ── Animations ────────────────────────────────────── */
+@media (prefers-reduced-motion: no-preference) {
+  .report-section, .content > p, .content > details {
+    animation: fadeUp 0.4s ease both;
+  }
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(8px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+}
+
+/* ── Print ─────────────────────────────────────────── */
+@media print {
+  .toc-sidebar, .toolbar, .mobile-section-nav, .reading-progress { display: none !important; }
+  .layout { grid-template-columns: 1fr; }
+  .hero { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+
+/* ── Present / story mode ───────────────────────────── */
+.story-mode {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: none;
+  flex-direction: column;
+  background:
+    radial-gradient(45vw 55vh at 18% 16%, var(--aurora-a) 0%, transparent 62%),
+    radial-gradient(50vw 60vh at 84% 8%, var(--aurora-b) 0%, transparent 68%),
+    var(--bg);
+  color: var(--text);
+}
+.story-mode[hidden] { display: none !important; }
+.story-mode.is-open { display: flex; }
+body.story-open { overflow: hidden; }
+.story-top {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem clamp(1rem, 4vw, 2.5rem);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(14px);
+}
+.story-kicker {
+  font-family: var(--font-body);
+  font-size: 0.68rem;
+  font-weight: 750;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.story-mode-title {
+  margin-top: 0.15rem;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+#story-exit {
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 650;
+  padding: 0.48rem 0.9rem;
+  cursor: pointer;
+}
+#story-exit:hover { background: var(--bg-surface-alt); }
+.story-stage {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
+  padding: clamp(1.5rem, 5vh, 4rem) clamp(1.25rem, 6vw, 5rem);
+  outline: none;
+}
+.story-slide {
+  display: none;
+  max-width: 960px;
+  margin: 0 auto;
+}
+.story-slide.is-active {
+  display: block;
+  animation: story-rise 0.38s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+.story-cover { padding-top: 3vh; }
+.story-cover-kicker {
+  font-family: var(--font-body);
+  font-size: 0.72rem;
+  font-weight: 750;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.story-cover h1 {
+  max-width: 16ch;
+  margin: 0.5rem 0 2rem;
+  font-family: var(--font-display);
+  font-size: clamp(2.2rem, 5vw, 4.4rem);
+  font-weight: 600;
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+}
+.story-cover .stats-bar,
+.story-cover .evidence-profile { margin-top: 1.5rem; }
+.story-slide-kicker {
+  margin-bottom: 1.1rem;
+  font-family: var(--font-body);
+  font-size: 0.7rem;
+  font-weight: 750;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.story-slide-body > :first-child { margin-top: 0; }
+.story-slide-body h2 {
+  margin: 0 0 1.3rem;
+  padding: 0;
+  border: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.8rem, 3.6vw, 3.1rem);
+  font-weight: 600;
+  line-height: 1.08;
+  letter-spacing: -0.035em;
+}
+.story-slide-body h2::before { display: none !important; }
+.story-slide-body h3 {
+  margin: 2rem 0 0.6rem;
+  font-family: var(--font-display);
+  font-size: clamp(1.25rem, 2vw, 1.55rem);
+  line-height: 1.2;
+}
+.story-slide-body p,
+.story-slide-body li {
+  max-width: 70ch;
+  font-size: clamp(1.05rem, 1.45vw, 1.25rem);
+  line-height: 1.7;
+}
+.story-slide-body p { margin-bottom: 1.2rem; }
+.story-slide-body ul,
+.story-slide-body ol { margin-bottom: 1.2rem; padding-left: 1.4rem; }
+.story-slide-body img {
+  max-width: 100%;
+  max-height: 48vh;
+  object-fit: contain;
+  border-radius: 10px;
+}
+.story-slide-body figure { margin: 1.5rem 0; }
+.story-slide-body figure img { width: 100%; }
+.story-slide-body .visual-diagram-canvas,
+.story-slide-body .visual-diagram svg { max-height: 46vh; }
+.story-slide-body .visual-diagram-canvas svg {
+  width: 100%;
+  height: auto;
+}
+.story-slide-body table {
+  display: block;
+  width: 100%;
+  margin: 1.2rem 0;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+.story-slide-body th,
+.story-slide-body td {
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.story-slide-body th {
+  background: var(--accent-bg);
+  border-bottom: 2px solid var(--border-strong);
+  font-weight: 600;
+}
+.story-slide-body tr:last-child td { border-bottom: none; }
+.story-slide-body pre {
+  margin: 1.2rem 0;
+  padding: 1rem;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-surface-alt);
+}
+.story-slide-body code,
+.story-slide-body pre { font-family: var(--font-mono); font-size: 0.9em; }
+.story-slide-body blockquote {
+  margin: 1.2rem 0;
+  padding-left: 1rem;
+  border-left: 3px solid var(--accent);
+  color: var(--text-dim);
+}
+.story-slide-body .sources-list { max-height: none; }
+.story-hint {
+  display: none;
+  margin-top: 2rem;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+.story-footer {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.8rem clamp(1rem, 4vw, 2.5rem);
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
+  backdrop-filter: blur(14px);
+}
+.story-counter {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.story-progress {
+  flex: 1 1 auto;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+#story-progress-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.story-nav { display: flex; gap: 0.4rem; }
+.story-nav button {
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.story-nav button:hover:not(:disabled) { background: var(--bg-surface-alt); }
+.story-nav button:disabled { opacity: 0.3; cursor: default; }
+@media (min-width: 760px) {
+  .story-hint { display: block; }
+}
+@media (max-width: 600px) {
+  .story-top { padding: 0.75rem 1rem; }
+  .story-stage { padding: 1.25rem 1rem 2rem; }
+  .story-slide-body p,
+  .story-slide-body li { font-size: 1.02rem; }
+  .story-footer { gap: 0.65rem; padding: 0.7rem 1rem; }
+}
+@keyframes story-rise {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .story-slide.is-active { animation: none; }
+  .story-stage { scroll-behavior: auto; }
+}
+
+/* ── Per-report story identities ──────────────────────
+   Every report gets one stable mood, chosen from its session id.
+   The layouts deliberately differ in more than colour: cover
+   alignment, slide rhythm, typography, borders and motion. */
+.story-mode[data-story-style="editorial"] .story-cover h1 { max-width: 15ch; }
+.story-mode[data-story-style="editorial"] .story-slide-kicker { color: var(--accent); }
+.story-mode[data-story-style="editorial"] .story-slide-body h2 {
+  padding-left: 0.65rem;
+  border-left: 3px solid var(--accent);
+}
+.story-mode[data-story-style="editorial"] .story-slide.is-active {
+  animation: story-editorial-in 0.45s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+@keyframes story-editorial-in {
+  from { opacity: 0; transform: translateX(-18px); }
+  to { opacity: 1; transform: none; }
+}
+
+.story-mode[data-story-style="cinematic"] {
+  --bg: #08080a;
+  --text: #f5efe6;
+  --text-muted: #a49c91;
+  --text-dim: #d4ccc1;
+  --accent: #ff6b47;
+  --accent-light: #ffb36b;
+  --border: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.3);
+  --bg-surface: #17171c;
+  --bg-surface-alt: #222229;
+  --font-display: var(--font-body);
+  background:
+    radial-gradient(55vw 65vh at 12% -5%, rgba(255, 82, 45, 0.24), transparent 68%),
+    radial-gradient(45vw 55vh at 96% 10%, rgba(255, 183, 77, 0.13), transparent 70%),
+    #08080a;
+}
+.story-mode[data-story-style="cinematic"] .story-top,
+.story-mode[data-story-style="cinematic"] .story-footer {
+  background: rgba(8, 8, 10, 0.82);
+}
+.story-mode[data-story-style="cinematic"] .story-stage {
+  padding: clamp(1.5rem, 5vh, 4rem) clamp(1.4rem, 7vw, 7rem);
+}
+.story-mode[data-story-style="cinematic"] .story-slide { max-width: 1100px; }
+.story-mode[data-story-style="cinematic"] .story-slide.is-active {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: calc(100vh - 150px);
+  animation: story-cinema-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.story-mode[data-story-style="cinematic"] .story-cover { padding-top: 0; }
+.story-mode[data-story-style="cinematic"] .story-cover h1 {
+  max-width: 14ch;
+  font-size: clamp(2.8rem, 7.4vw, 7rem);
+  font-weight: 800;
+  line-height: 0.9;
+  letter-spacing: -0.065em;
+  text-transform: uppercase;
+}
+.story-mode[data-story-style="cinematic"] .story-cover .stats-bar,
+.story-mode[data-story-style="cinematic"] .story-cover .evidence-profile {
+  max-width: 760px;
+}
+.story-mode[data-story-style="cinematic"] .story-slide-kicker {
+  color: #ff9d7a;
+  letter-spacing: 0.24em;
+}
+.story-mode[data-story-style="cinematic"] .story-slide-body h2 {
+  font-size: clamp(2rem, 4.6vw, 4.2rem);
+  font-weight: 800;
+  line-height: 0.98;
+  letter-spacing: -0.05em;
+  text-transform: uppercase;
+}
+.story-mode[data-story-style="cinematic"] .story-slide-body h3 {
+  font-family: var(--font-body);
+  font-size: clamp(1.05rem, 1.5vw, 1.3rem);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.story-mode[data-story-style="cinematic"] .story-slide-body p,
+.story-mode[data-story-style="cinematic"] .story-slide-body li {
+  max-width: 62ch;
+  color: #e9e2d8;
+}
+.story-mode[data-story-style="cinematic"] .story-slide-body img {
+  max-height: 56vh;
+  border-radius: 0;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+}
+.story-mode[data-story-style="cinematic"] #story-progress-fill {
+  background: linear-gradient(90deg, #ff5a36, #ffc45c);
+}
+@keyframes story-cinema-in {
+  from { opacity: 0; transform: translateY(22px) scale(1.015); }
+  to { opacity: 1; transform: none; }
+}
+
+.story-mode[data-story-style="blueprint"] {
+  --bg: #eef3f7;
+  --text: #102634;
+  --text-muted: #60727d;
+  --text-dim: #3c5563;
+  --accent: #1f6feb;
+  --accent-light: #5a95f0;
+  --border: rgba(16, 38, 52, 0.14);
+  --border-strong: rgba(16, 38, 52, 0.3);
+  --bg-surface: #ffffff;
+  --bg-surface-alt: #e4edf4;
+  background:
+    linear-gradient(rgba(31, 111, 235, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(31, 111, 235, 0.055) 1px, transparent 1px),
+    #eef3f7;
+  background-size: 32px 32px, 32px 32px, auto;
+}
+.story-mode[data-story-style="blueprint"] .story-top,
+.story-mode[data-story-style="blueprint"] .story-footer {
+  background: rgba(238, 243, 247, 0.9);
+}
+.story-mode[data-story-style="blueprint"] .story-stage {
+  padding: clamp(1.5rem, 4vh, 3rem) clamp(1.25rem, 4vw, 3rem);
+}
+.story-mode[data-story-style="blueprint"] .story-slide { max-width: 880px; }
+.story-mode[data-story-style="blueprint"] .story-cover { padding-top: 2vh; }
+.story-mode[data-story-style="blueprint"] .story-cover h1 {
+  max-width: 20ch;
+  font-family: var(--font-mono);
+  font-size: clamp(2rem, 4.6vw, 4rem);
+  letter-spacing: -0.04em;
+}
+.story-mode[data-story-style="blueprint"] .story-cover-kicker,
+.story-mode[data-story-style="blueprint"] .story-slide-kicker {
+  font-family: var(--font-mono);
+  color: #1f6feb;
+}
+.story-mode[data-story-style="blueprint"] .story-slide-body h2 {
+  padding-left: 0.65rem;
+  border-left: 4px solid var(--accent);
+  font-family: var(--font-mono);
+  font-size: clamp(1.6rem, 3.2vw, 2.6rem);
+  letter-spacing: -0.035em;
+}
+.story-mode[data-story-style="blueprint"] .story-slide-body h3 {
+  font-family: var(--font-mono);
+  font-size: clamp(1.05rem, 1.6vw, 1.3rem);
+}
+.story-mode[data-story-style="blueprint"] .story-slide-body p,
+.story-mode[data-story-style="blueprint"] .story-slide-body li {
+  font-size: clamp(1rem, 1.25vw, 1.14rem);
+  line-height: 1.75;
+}
+.story-mode[data-story-style="blueprint"] .story-slide-body img {
+  max-height: 44vh;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+}
+.story-mode[data-story-style="blueprint"] .story-slide-body table {
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+}
+.story-mode[data-story-style="blueprint"] .story-progress {
+  height: 6px;
+  border-radius: 0;
+}
+.story-mode[data-story-style="blueprint"] #story-progress-fill {
+  background: repeating-linear-gradient(90deg, var(--accent) 0 10px, transparent 10px 15px);
+}
+.story-mode[data-story-style="blueprint"] .story-slide.is-active {
+  animation: story-blueprint-in 0.32s ease-out both;
+}
+@keyframes story-blueprint-in {
+  from { opacity: 0; transform: translateX(-10px); }
+  to { opacity: 1; transform: none; }
+}
+
+.story-mode[data-story-style="paper"] {
+  --bg: #f6efe2;
+  --text: #2b2319;
+  --text-muted: #7f7160;
+  --text-dim: #5a4d3d;
+  --accent: #a4472d;
+  --accent-light: #c36a4f;
+  --border: rgba(43, 35, 25, 0.16);
+  --border-strong: rgba(43, 35, 25, 0.3);
+  --bg-surface: #fffaf0;
+  --bg-surface-alt: #efe6d6;
+  background:
+    radial-gradient(120vw 80vh at 50% -20%, rgba(255, 255, 255, 0.75), transparent 70%),
+    repeating-linear-gradient(0deg, rgba(70, 50, 30, 0.018) 0 1px, transparent 1px 4px),
+    #f6efe2;
+}
+.story-mode[data-story-style="paper"] .story-top,
+.story-mode[data-story-style="paper"] .story-footer {
+  background: rgba(246, 239, 226, 0.92);
+}
+.story-mode[data-story-style="paper"] .story-stage {
+  padding: clamp(1.5rem, 4vh, 3rem) clamp(1.5rem, 12vw, 10rem);
+}
+.story-mode[data-story-style="paper"] .story-slide { max-width: 760px; }
+.story-mode[data-story-style="paper"] .story-cover {
+  padding-top: 8vh;
+  text-align: center;
+}
+.story-mode[data-story-style="paper"] .story-cover h1 {
+  max-width: 20ch;
+  margin-left: auto;
+  margin-right: auto;
+  font-size: clamp(2.2rem, 4.8vw, 4rem);
+  letter-spacing: -0.03em;
+}
+.story-mode[data-story-style="paper"] .story-cover-kicker,
+.story-mode[data-story-style="paper"] .story-slide-kicker {
+  color: var(--accent);
+  letter-spacing: 0.18em;
+}
+.story-mode[data-story-style="paper"] .story-slide-kicker { text-align: center; }
+.story-mode[data-story-style="paper"] .story-slide-body h2 {
+  margin-bottom: 1.4rem;
+  font-size: clamp(1.55rem, 2.8vw, 2.2rem);
+  text-align: center;
+}
+.story-mode[data-story-style="paper"] .story-slide-body h3 { font-style: italic; }
+.story-mode[data-story-style="paper"] .story-slide-body p,
+.story-mode[data-story-style="paper"] .story-slide-body li {
+  font-size: clamp(1.05rem, 1.35vw, 1.18rem);
+  line-height: 1.8;
+}
+.story-mode[data-story-style="paper"] .story-slide-body blockquote {
+  border-left: 2px solid var(--accent);
+  font-style: italic;
+}
+.story-mode[data-story-style="paper"] .story-slide-body img {
+  border-radius: 4px;
+  box-shadow: 0 8px 30px rgba(70, 50, 30, 0.12);
+}
+.story-mode[data-story-style="paper"] .story-progress {
+  height: 2px;
+  border-radius: 0;
+}
+.story-mode[data-story-style="paper"] .story-slide.is-active {
+  animation: story-paper-in 0.45s ease both;
+}
+@keyframes story-paper-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (max-width: 600px) {
+  .story-mode[data-story-style="cinematic"] .story-stage,
+  .story-mode[data-story-style="paper"] .story-stage { padding: 1.25rem 1rem 2rem; }
+  .story-mode[data-story-style="cinematic"] .story-slide.is-active {
+    min-height: calc(100vh - 132px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .story-mode[data-story-style] .story-slide.is-active { animation: none; }
+}
+
+
+/* ── Category palettes ───────────────────────────────────
+   Override the accent + aurora vars per category so each report
+   type has a distinct visual identity. */
+body.category-product {
+  --accent: #2a8a8c;
+  --accent-light: #4ab0b2;
+  --accent-bg: rgba(42,138,140,0.07);
+  --aurora-a: rgba(42,138,140,0.11);
+  --aurora-b: rgba(201,149,46,0.06);
+  --aurora-c: rgba(64,98,128,0.06);
+}
+body.category-comparison {
+  --accent: #7a4cb8;
+  --accent-light: #9d76d0;
+  --accent-bg: rgba(122,76,184,0.07);
+  --aurora-a: rgba(122,76,184,0.11);
+  --aurora-b: rgba(184,84,58,0.05);
+  --aurora-c: rgba(64,98,128,0.07);
+}
+body.category-howto {
+  --accent: #3d8a3d;
+  --accent-light: #62b162;
+  --accent-bg: rgba(61,138,61,0.07);
+  --aurora-a: rgba(61,138,61,0.11);
+  --aurora-b: rgba(201,149,46,0.07);
+  --aurora-c: rgba(42,138,140,0.05);
+}
+body.category-landscape {
+  --accent: #b88a2e;
+  --accent-light: #d4a955;
+  --accent-bg: rgba(184,138,46,0.08);
+  --aurora-a: rgba(184,138,46,0.13);
+  --aurora-b: rgba(184,84,58,0.06);
+  --aurora-c: rgba(122,76,184,0.05);
+}
+body.category-visual {
+  --accent: #247f78;
+  --accent-light: #45aaa0;
+  --accent-bg: rgba(36,127,120,0.08);
+  --aurora-a: rgba(36,127,120,0.12);
+  --aurora-b: rgba(181,72,105,0.06);
+  --aurora-c: rgba(62,102,146,0.07);
+}
+@media (prefers-color-scheme: dark) {
+  body.category-product {
+    --accent: #5cc8cb; --accent-light: #8fdde0;
+    --accent-bg: rgba(92,200,203,0.10);
+    --aurora-a: rgba(92,200,203,0.13);
+    --aurora-b: rgba(232,192,90,0.07);
+    --aurora-c: rgba(125,180,224,0.08);
+  }
+  body.category-comparison {
+    --accent: #b896e8; --accent-light: #d0b8f0;
+    --accent-bg: rgba(184,150,232,0.10);
+    --aurora-a: rgba(184,150,232,0.13);
+    --aurora-b: rgba(232,143,115,0.06);
+    --aurora-c: rgba(125,180,224,0.08);
+  }
+  body.category-howto {
+    --accent: #82c882; --accent-light: #a8dba8;
+    --accent-bg: rgba(130,200,130,0.09);
+    --aurora-a: rgba(130,200,130,0.12);
+    --aurora-b: rgba(232,192,90,0.07);
+    --aurora-c: rgba(92,200,203,0.07);
+  }
+  body.category-landscape {
+    --accent: #e6c069; --accent-light: #f0d390;
+    --accent-bg: rgba(230,192,105,0.10);
+    --aurora-a: rgba(230,192,105,0.15);
+    --aurora-b: rgba(232,143,115,0.07);
+    --aurora-c: rgba(184,150,232,0.06);
+  }
+  body.category-visual {
+    --accent: #62c9bf; --accent-light: #91ded7;
+    --accent-bg: rgba(98,201,191,0.10);
+    --aurora-a: rgba(98,201,191,0.13);
+    --aurora-b: rgba(224,115,147,0.07);
+    --aurora-c: rgba(115,165,218,0.08);
+  }
+}
+
+/* ── Per-category font pairings ───────────────────────
+   Body font shifts between serif (long-form categories) and sans
+   (practical/data categories) so each report reads as a different
+   publication, not just a re-tinted version of the same template. */
+
+/* Long-form: literary serif for both display and body */
+body:not([class*="category-"]),
+body.category-landscape {
+  --font-body: 'Source Serif 4', 'Iowan Old Style', Georgia, serif;
+}
+
+/* Comparison: analytical serif display + clean sans body */
+body.category-comparison {
+  --font-display: 'Playfair Display', Georgia, serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+}
+
+/* How-to: friendly geometric sans, top to bottom */
+body.category-howto {
+  --font-display: 'Manrope', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+}
+
+/* Product: techy/engineery — IBM Plex Sans display + Inter body */
+body.category-product {
+  --font-display: 'IBM Plex Sans', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+}
+
+/* Visual: neutral sans keeps diagram labels and prose in one system. */
+body.category-visual {
+  --font-display: 'Manrope', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+}
+
+/* Source Serif sits visually larger than Inter at the same px — pull it
+   back one notch for the categories that use it as body so line length
+   and rhythm stay comparable across categories. */
+body:not([class*="category-"]) body, /* no-op selector, kept for clarity */
+body.category-landscape { font-size: 16.5px; }
+
+/* Drop cap looks bad on geometric sans — kill it for those categories */
+body.category-product   .content > p:first-of-type::first-letter,
+body.category-howto     .content > p:first-of-type::first-letter,
+body.category-comparison .content > p:first-of-type::first-letter,
+body.category-product   .content > h2:first-child + p::first-letter,
+body.category-howto     .content > h2:first-child + p::first-letter,
+body.category-comparison .content > h2:first-child + p::first-letter {
+  font-size: 1em; float: none; margin: 0; color: inherit;
+  font-family: inherit; font-weight: inherit;
+}
+body.category-visual .content > p:first-of-type::first-letter,
+body.category-visual .content > h2:first-child + p::first-letter {
+  font-size: 1em; float: none; margin: 0; color: inherit;
+  font-family: inherit; font-weight: inherit;
+}
+
+/* ── Per-category background effects ───────────────
+   Each category overrides body::before so the page reads as a
+   distinctly-textured surface. Aurora stays the default. */
+
+/* Product → blueprint grid that slowly pans */
+body.category-product::before {
+  background:
+    linear-gradient(to right, var(--aurora-a) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--aurora-a) 1px, transparent 1px),
+    radial-gradient(70vw 60vh at 50% 50%, var(--aurora-a) 0%, transparent 75%);
+  background-size: 56px 56px, 56px 56px, 100% 100%;
+  filter: none;
+  animation: cat-grid-pan 60s linear infinite;
+}
+@keyframes cat-grid-pan {
+  to { background-position: 56px 56px, 56px 56px, 0 0; }
+}
+
+/* Comparison → dot grid + slow opacity pulse */
+body.category-comparison::before {
+  background:
+    radial-gradient(circle, var(--aurora-a) 1.4px, transparent 1.8px),
+    radial-gradient(60vw 55vh at 25% 25%, var(--aurora-b) 0%, transparent 65%),
+    radial-gradient(60vw 55vh at 75% 75%, var(--aurora-c) 0%, transparent 65%);
+  background-size: 26px 26px, 100% 100%, 100% 100%;
+  filter: none;
+  animation: cat-dot-pulse 14s ease-in-out infinite alternate;
+}
+@keyframes cat-dot-pulse {
+  from { opacity: 0.65; }
+  to   { opacity: 1; }
+}
+
+/* How-to → flat surface with a very subtle vignette. Drop the flow-lines
+   pattern — it competes visually with the step number rails on the
+   right-hand side of each H2. The reading should feel like an O'Reilly
+   procedure: clean, scannable, no decoration in the way. */
+body.category-howto::before {
+  background:
+    radial-gradient(70vw 70vh at 50% 0%, var(--aurora-a) 0%, transparent 60%),
+    radial-gradient(50vw 50vh at 50% 100%, var(--aurora-b) 0%, transparent 65%);
+  filter: blur(40px);
+  animation: none;
+}
+
+/* Landscape → horizontal horizon bands that slowly shift sideways */
+body.category-landscape::before {
+  background:
+    linear-gradient(
+      180deg,
+      transparent 0%,
+      var(--aurora-a) 22%,
+      transparent 35%,
+      var(--aurora-b) 55%,
+      transparent 68%,
+      var(--aurora-c) 85%,
+      transparent 100%
+    );
+  background-size: 100% 200%;
+  filter: blur(40px);
+  animation: cat-horizon-drift 36s ease-in-out infinite alternate;
+}
+@keyframes cat-horizon-drift {
+  0%   { background-position: 0 0; }
+  100% { background-position: 0 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.category-product::before,
+  body.category-comparison::before,
+  body.category-howto::before,
+  body.category-landscape::before,
+  body.category-visual::before {
+    animation: none;
+  }
+}
+
+/* ─────────────────────────────────────────────────────
+   PER-CATEGORY STRUCTURAL TREATMENTS
+   Each category gets distinctive structural CSS so the page
+   reads as a different publication — not just retinted.
+   ───────────────────────────────────────────────────── */
+
+/* ── HOWTO: O'Reilly-style numbered procedure ─────── */
+body.category-howto .content { counter-reset: howto-step; }
+body.category-howto .content h2 {
+  counter-increment: howto-step;
+  display: flex; align-items: center; gap: 14px;
+  border-bottom: none;
+  padding-left: 0;
+  margin-top: 3.5rem;
+}
+body.category-howto .content h2::before {
+  content: counter(howto-step);
+  display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+  width: 40px; height: 40px;
+  border-radius: 12px;
+  background: var(--accent);
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+/* Step body gets a colored left rail so you can scan "this is step 1's stuff" */
+body.category-howto .content h2 ~ p,
+body.category-howto .content h2 ~ ul,
+body.category-howto .content h2 ~ ol,
+body.category-howto .content h2 ~ pre,
+body.category-howto .content h2 ~ blockquote {
+  border-left: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  padding-left: 1rem;
+  margin-left: 4px;
+}
+body.category-howto .content h2:has(+ *) ~ h2 ~ * { border-left: none; padding-left: 0; margin-left: 0; }
+/* Terminal-style code blocks — green $ prompt, monospaced, dark surface */
+body.category-howto .content pre {
+  background: #1a1a1e;
+  color: #d4e4d4;
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
+  border-radius: 8px;
+  position: relative;
+  padding-left: 2.6rem;
+}
+body.category-howto .content pre::before {
+  content: '$';
+  position: absolute;
+  left: 1.1rem; top: 1.15rem;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 0.86rem;
+  opacity: 0.85;
+}
+body.category-howto .content pre code { color: inherit; }
+
+/* ── LANDSCAPE: editorial briefing with H3 player cards ─ */
+body.category-landscape .content h3 {
+  /* Each H3 in landscape = a "player" in the field — give it a card frame */
+  margin-top: 2.5rem;
+  padding: 14px 18px 4px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+  border-radius: 0 8px 8px 0;
+  font-family: var(--font-display);
+  font-size: 1.18rem;
+}
+body.category-landscape .content h3 + p {
+  margin-top: 0;
+  padding: 0 18px 14px;
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+  border-left: 3px solid var(--accent);
+  margin-left: 0;
+  border-radius: 0 0 8px 0;
+}
+/* Pull-quote treatment for any standalone blockquote */
+body.category-landscape .content blockquote {
+  font-size: 1.2rem;
+  line-height: 1.5;
+  max-width: 90%;
+  margin: 2rem auto;
+  text-align: center;
+  border-left: none;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  background: transparent;
+  border-radius: 0;
+  padding: 1.5rem 1rem;
+  font-style: italic;
+}
+body.category-landscape .content blockquote::before {
+  display: none;
+}
+
+/* ── COMPARISON: lab-report tables with winner badges ─ */
+body.category-comparison .content {
+  font-feature-settings: 'tnum' on, 'ss01';  /* tabular numerals for tables */
+}
+body.category-comparison .content table {
+  font-size: 0.92rem;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.06);
+}
+body.category-comparison .content th {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-surface));
+  color: var(--text);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+body.category-comparison .content td:first-child {
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+/* The first H3 inside a comparison report often names the recommended pick */
+body.category-comparison .content h3:first-of-type::after {
+  content: 'Pick';
+  display: inline-block;
+  margin-left: 10px;
+  padding: 2px 10px;
+  background: var(--accent);
+  color: #fff;
+  font-family: var(--font-body);
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  border-radius: 999px;
+  vertical-align: middle;
+}
+
+/* ── PRODUCT: spec-sheet cards for each H3 ─────────── */
+body.category-product .content h3 {
+  /* Each product gets a spec-card frame — bordered, slight bg lift */
+  margin-top: 2.4rem;
+  padding: 16px 18px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  background: var(--bg-surface);
+  border-radius: 10px;
+  display: flex; align-items: baseline; gap: 10px;
+  font-family: var(--font-display);
+  letter-spacing: -0.01em;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+}
+body.category-product .content h3::after {
+  /* small "spec" tag on each product heading */
+  content: 'SPEC';
+  margin-left: auto;
+  font-family: var(--font-body);
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  padding: 3px 8px;
+  border-radius: 4px;
+}
+body.category-product .content h3 + p,
+body.category-product .content h3 + ul,
+body.category-product .content h3 + table {
+  margin-top: 0.8rem;
+  padding-left: 4px;
+}
+
+/* Landscape category */
+.category-landscape .content h3 {
+  display:flex; align-items:center; gap:8px;
+  padding:8px 0; border-bottom:1px solid var(--border);
+}
+.category-landscape .content table {
+  width:100%; border-collapse:collapse; margin:1em 0; font-size:0.92em;
+}
+.category-landscape .content table th {
+  background:var(--accent); color:#fff; padding:8px 12px; text-align:left;
+}
+.category-landscape .content table td { padding:8px 12px; border-bottom:1px solid var(--border); }
+.category-landscape .content table tr:nth-child(even) td { background:var(--bg-surface); }
+.category-landscape .content blockquote {
+  border-left:3px solid var(--gold, #d4a73a);
+  background:color-mix(in srgb, var(--gold, #d4a73a) 8%, transparent);
+  padding:10px 14px; border-radius:0 6px 6px 0;
+}
+
+html.story-pending body { visibility: hidden !important; }
+</style>
+<script src="/static/js/research-story-boot.js?v=20261105storyboot1"></script>
+</head>
+<body class="category-landscape">
+
+<div class="reading-progress" aria-hidden="true"><div class="reading-progress-bar"></div></div>
+
+<!-- Toolbar: Export and report display actions -->
+<div class="toolbar">
+  <button id="btn-present" type="button" title="Present as story">
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="5,3 19,12 5,21"/></svg>
+    <span>Present</span>
+  </button>
+  
+  <div class="dropdown export-bookmark">
+    <button id="btn-export" type="button" title="Export" aria-haspopup="menu" aria-expanded="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      <span class="export-bookmark-label">Export</span><span class="export-bookmark-caret" aria-hidden="true">&#9662;</span>
+    </button>
+    <div class="dropdown-menu" id="export-menu" role="menu">
+      <button id="btn-pdf">Save as PDF</button>
+      <button id="btn-html">Download HTML</button>
+      <button id="btn-hide-toolbar" class="menu-secondary">Hide toolbar</button>
+    </div>
+  </div>
+</div>
+
+<div class="story-mode" id="story-mode" data-story-style="cinematic" hidden aria-hidden="true">
+  <div class="story-top">
+    <div>
+      <div class="story-kicker">Odysseus — Deep Research</div>
+      <div class="story-mode-title">Story view</div>
+    </div>
+    <button id="story-exit" type="button" title="Exit story view (Esc)">Exit</button>
+  </div>
+  <main class="story-stage" id="story-stage" tabindex="-1"></main>
+  <footer class="story-footer">
+    <span class="story-counter" id="story-counter">1 / 1</span>
+    <div class="story-progress" aria-hidden="true"><span id="story-progress-fill"></span></div>
+    <div class="story-nav">
+      <button id="story-prev" type="button" title="Previous (←)" aria-label="Previous">←</button>
+      <button id="story-next" type="button" title="Next (→ or Space)" aria-label="Next">→</button>
+    </div>
+  </footer>
+</div>
+
+<div class="hero">
+  <div class="hero-label">Odysseus &mdash; Deep Research Report</div>
+  <h1>The New Economics of Nuclear Power</h1>
+</div>
+
+
+
+<div class="stats-bar">
+  <div class="stat"><span class="stat-value">5m 03s</span> Duration</div>
+  <div class="stat"><span class="stat-value">7</span> Rounds</div>
+  <div class="stat"><span class="stat-value">18</span> Queries</div>
+  <div class="stat"><span class="stat-value">27</span> URLs Analyzed</div>
+</div>
+
+<section class="evidence-profile" aria-label="Evidence profile"><div class="evidence-intro evidence-read-time"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span><strong>3 min</strong> read</span></div><div class="evidence-metric"><span class="evidence-value">5</span><span class="evidence-label">Sources used</span></div><div class="evidence-metric"><span class="evidence-value">3</span><span class="evidence-label">Distinct domains</span></div><div class="evidence-metric"><span class="evidence-value">4</span><span class="evidence-label">Primary sources</span></div><div class="evidence-metric"><span class="evidence-value">89/100</span><span class="evidence-label">Average quality across 5 rated sources</span></div></section>
+
+<div class="mobile-section-nav"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg><select id="mobile-section-select" aria-label="Jump to report section"><option value="the-demand-shock">The demand shock</option><option value="why-smrs-are-not-just-smaller-reactors">Why SMRs are not just smaller reactors</option><option value="the-cost-problem">The cost problem</option><option value="three-scenarios">Three scenarios</option><option value="what-to-watch">What to watch</option></select></div>
+
+<div class="layout">
+  <aside class="toc-sidebar">
+    <nav>
+      <div class="toc-title">In this report</div>
+      <a href="#the-demand-shock" class="depth-2">The demand shock</a>
+      <a href="#why-smrs-are-not-just-smaller-reactors" class="depth-2">Why SMRs are not just smaller reactors</a>
+      <a href="#the-cost-problem" class="depth-2">The cost problem</a>
+      <a href="#three-scenarios" class="depth-2">Three scenarios</a>
+      <a href="#what-to-watch" class="depth-2">What to watch</a>
+    </nav>
+  </aside>
+  <main class="content">
+    <blockquote>
+<p><strong>Demo report.</strong> Synthetic content created to preview the four story themes. It is not a live research result and should not be treated as factual advice.</p>
+</blockquote>
+<p>For two decades, nuclear power was priced as a political argument. Now it is being repriced as an engineering and finance problem. The change is not that reactors became cheap. The change is that the alternatives became harder to schedule.</p>
+<section class="report-section"><h2 id="the-demand-shock">The demand shock</h2>
+<p>Electricity demand in advanced economies had been flat for years. Data centres, electrified heating, and industrial reshoring have broken that pattern. The new load is concentrated, reliability-sensitive, and willing to pay for firm capacity.</p>
+<p>That does not make nuclear automatically competitive. It makes the comparison different: a wind farm plus storage plus transmission is no longer obviously cheaper than a reactor that can run through a still, cold week.</p>
+</section><section class="report-section"><h2 id="why-smrs-are-not-just-smaller-reactors">Why SMRs are not just smaller reactors</h2>
+<p>Small modular reactors are attractive because they promise factory repetition. The physics is similar; the business model is not.</p>
+<table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Construction logic</th>
+<th>Main risk</th>
+<th>Best fit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Large reactor</td>
+<td>On-site megaproject</td>
+<td>Schedule and financing</td>
+<td>Centralised grids</td>
+</tr>
+<tr>
+<td>SMR</td>
+<td>Factory-built modules</td>
+<td>First-of-a-kind cost</td>
+<td>Industrial clusters</td>
+</tr>
+<tr>
+<td>Microreactor</td>
+<td>Transportable unit</td>
+<td>Regulation and fuel</td>
+<td>Remote sites</td>
+</tr>
+<tr>
+<td>Existing fleet</td>
+<td>Life extension</td>
+<td>Ageing components</td>
+<td>Near-term capacity</td>
+</tr>
+</tbody>
+</table>
+<figure class="visual-diagram visual-diagram-cycle" role="group"><figcaption>The nuclear cost problem is a learning-curve problem</figcaption><div class="visual-diagram-canvas"><svg aria-label="The nuclear cost problem is a learning-curve problem" preserveaspectratio="xMidYMid meet" role="img" viewbox="0 0 960 520"><defs><marker id="visual-arrow-0" markerheight="7" markerwidth="7" orient="auto-start-reverse" refx="8" refy="5" viewbox="0 0 10 10"><path d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs><path class="visual-edge" d="M 515.7 111.0 L 610.7 180.0" marker-end="url(#visual-arrow-0)"></path><path class="visual-edge" d="M 632.8 247.9 L 596.5 359.6" marker-end="url(#visual-arrow-0)"></path><path class="visual-edge" d="M 538.7 401.6 L 421.3 401.6" marker-end="url(#visual-arrow-0)"></path><path class="visual-edge" d="M 363.5 359.6 L 327.2 247.9" marker-end="url(#visual-arrow-0)"></path><path class="visual-edge" d="M 349.3 180.0 L 444.3 111.0" marker-end="url(#visual-arrow-0)"></path><g class="visual-node visual-node-0"><rect height="92.0" rx="12" width="176.0" x="392.0" y="39.0"></rect><circle class="visual-node-index" cx="409.0" cy="56.0" r="10"></circle><text class="visual-node-index-text" text-anchor="middle" x="409.0" y="60.0">1</text><text class="visual-node-label" text-anchor="middle" x="480.0" y="77.0"><tspan dy="0" x="480.0">Design</tspan></text><text class="visual-node-detail" text-anchor="middle" x="480.0" y="105.0"><tspan dy="0" x="480.0">Standardise before</tspan><tspan dy="14" x="480.0">construction begins</tspan></text></g><g class="visual-node visual-node-1"><rect height="92.0" rx="12" width="176.0" x="558.4" y="159.9"></rect><circle class="visual-node-index" cx="575.4" cy="176.9" r="10"></circle><text class="visual-node-index-text" text-anchor="middle" x="575.4" y="180.9">2</text><text class="visual-node-label" text-anchor="middle" x="646.4" y="197.9"><tspan dy="0" x="646.4">Regulate</tspan></text><text class="visual-node-detail" text-anchor="middle" x="646.4" y="225.9"><tspan dy="0" x="646.4">Certify the design once,</tspan><tspan dy="14" x="646.4">not every site</tspan></text></g><g class="visual-node visual-node-2"><rect height="92.0" rx="12" width="176.0" x="494.9" y="355.6"></rect><circle class="visual-node-index" cx="511.9" cy="372.6" r="10"></circle><text class="visual-node-index-text" text-anchor="middle" x="511.9" y="376.6">3</text><text class="visual-node-label" text-anchor="middle" x="582.9" y="393.6"><tspan dy="0" x="582.9">Build</tspan></text><text class="visual-node-detail" text-anchor="middle" x="582.9" y="421.6"><tspan dy="0" x="582.9">Repeat the same module in</tspan><tspan dy="14" x="582.9">the same order</tspan></text></g><g class="visual-node visual-node-3"><rect height="92.0" rx="12" width="176.0" x="289.1" y="355.6"></rect><circle class="visual-node-index" cx="306.1" cy="372.6" r="10"></circle><text class="visual-node-index-text" text-anchor="middle" x="306.1" y="376.6">4</text><text class="visual-node-label" text-anchor="middle" x="377.1" y="393.6"><tspan dy="0" x="377.1">Finance</tspan></text><text class="visual-node-detail" text-anchor="middle" x="377.1" y="421.6"><tspan dy="0" x="377.1">Lower cost of capital with</tspan><tspan dy="14" x="377.1">credible schedules</tspan></text></g><g class="visual-node visual-node-0"><rect height="92.0" rx="12" width="176.0" x="225.6" y="159.9"></rect><circle class="visual-node-index" cx="242.6" cy="176.9" r="10"></circle><text class="visual-node-index-text" text-anchor="middle" x="242.6" y="180.9">5</text><text class="visual-node-label" text-anchor="middle" x="313.6" y="197.9"><tspan dy="0" x="313.6">Operate</tspan></text><text class="visual-node-detail" text-anchor="middle" x="313.6" y="225.9"><tspan dy="0" x="313.6">Capture learning and feed</tspan><tspan dy="14" x="313.6">it back to design</tspan></text></g></svg></div></figure>
+</section><section class="report-section"><h2 id="the-cost-problem">The cost problem</h2>
+<p>The industry has a bad habit of confusing a low marginal fuel cost with a low total cost. Nuclear is cheap to run and expensive to build. That means the decisive variables are interest rates, construction time, and the credibility of the delivery team.</p>
+<blockquote>
+<p>The industry's problem is not physics. It is project delivery. A reactor that arrives five years late is not a climate solution; it is a cautionary tale with a turbine.</p>
+</blockquote>
+<p>The positive version of the story is happening in places with a repeatable supply chain and a state willing to underwrite first-of-a-kind risk. The negative version is happening wherever every project is treated as a bespoke masterpiece.</p>
+</section><section class="report-section"><h2 id="three-scenarios">Three scenarios</h2>
+<figure class="visual-diagram visual-diagram-timeline" role="group"><figcaption>Three plausible nuclear paths to 2035</figcaption><div class="visual-diagram-canvas"><svg aria-label="Three plausible nuclear paths to 2035" preserveaspectratio="xMidYMid meet" role="img" viewbox="0 0 960 466"><defs><marker id="visual-arrow-1" markerheight="7" markerwidth="7" orient="auto-start-reverse" refx="8" refy="5" viewbox="0 0 10 10"><path d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs><path class="visual-edge" d="M 349.9 93.4 L 610.1 162.6" marker-end="url(#visual-arrow-1)"></path><path class="visual-edge" d="M 610.1 185.4 L 349.9 254.6" marker-end="url(#visual-arrow-1)"></path><g class="visual-node visual-node-0"><rect height="92.0" rx="12" width="176.0" x="219.2" y="36.0"></rect><circle class="visual-node-index" cx="236.2" cy="53.0" r="10"></circle><text class="visual-node-index-text" text-anchor="middle" x="236.2" y="57.0">1</text><text class="visual-node-label" text-anchor="middle" x="307.2" y="74.0"><tspan dy="0" x="307.2">Base</tspan></text><text class="visual-node-detail" text-anchor="middle" x="307.2" y="102.0"><tspan dy="0" x="307.2">Life extensions plus a</tspan><tspan dy="14" x="307.2">handful of SMRs</tspan></text></g><g class="visual-node visual-node-1"><rect height="92.0" rx="12" width="176.0" x="564.8" y="128.0"></rect><circle class="visual-node-index" cx="581.8" cy="145.0" r="10"></circle><text class="visual-node-index-text" text-anchor="middle" x="581.8" y="149.0">2</text><text class="visual-node-label" text-anchor="middle" x="652.8" y="166.0"><tspan dy="0" x="652.8">Fast</tspan></text><text class="visual-node-detail" text-anchor="middle" x="652.8" y="194.0"><tspan dy="0" x="652.8">Standardised SMR fleets</tspan><tspan dy="14" x="652.8">and industrial heat</tspan></text></g><g class="visual-node visual-node-2"><rect height="92.0" rx="12" width="176.0" x="219.2" y="220.0"></rect><circle class="visual-node-index" cx="236.2" cy="237.0" r="10"></circle><text class="visual-node-index-text" text-anchor="middle" x="236.2" y="241.0">3</text><text class="visual-node-label" text-anchor="middle" x="307.2" y="258.0"><tspan dy="0" x="307.2">Slow</tspan></text><text class="visual-node-detail" text-anchor="middle" x="307.2" y="286.0"><tspan dy="0" x="307.2">Cost overruns freeze new</tspan><tspan dy="14" x="307.2">orders</tspan></text></g></svg></div></figure>
+<p>The base case is boring and likely: existing plants run longer, a few flagship SMRs get built, and the grid absorbs more renewables. The fast case requires a regulatory and manufacturing breakthrough that is plausible but not yet demonstrated. The slow case is what happens if the first SMR projects repeat the mega-project playbook.</p>
+</section><section class="report-section"><h2 id="what-to-watch">What to watch</h2>
+<ul>
+<li><strong>Order books, not announcements.</strong> A real programme places repeated orders for the same design.</li>
+<li><strong>Cost of capital.</strong> Nuclear is a finance product as much as an energy product.</li>
+<li><strong>Industrial heat.</strong> The most interesting near-term market may not be electricity at all.</li>
+<li><strong>Fuel supply.</strong> Enrichment and fabrication capacity are quiet bottlenecks.</li>
+</ul>
+<p>The new economics of nuclear power are not a promise of cheap electricity. They are a test of whether the industry can become boring, repeatable, and financeable. That would be a bigger achievement than any record-breaking reactor.</p></section>
+
+    <div class="sources-panel">
+<details>
+<summary>Sources (5)</summary>
+<div class="sources-list">
+<a href="https://www.iea.org/reports/world-energy-outlook-2025" target="_blank" rel="noopener noreferrer"><span class="snum">1.</span><span class="source-copy"><span class="source-title">World Energy Outlook 2025</span><span class="source-meta"><span>iea.org</span><span class="source-badge primary">primary</span></span></span><span class="source-score" title="Demand and generation scenarios">94/100</span></a>
+<a href="https://www.iaea.org/publications/15163/small-modular-reactors-challenges-and-opportunities" target="_blank" rel="noopener noreferrer"><span class="snum">2.</span><span class="source-copy"><span class="source-title">Small Modular Reactors: Challenges and Opportunities</span><span class="source-meta"><span>iaea.org</span><span class="source-badge primary">primary</span></span></span><span class="source-score" title="Technology and deployment review">91/100</span></a>
+<a href="https://www.iea.org/reports/nuclear-power-and-secure-energy-transitions" target="_blank" rel="noopener noreferrer"><span class="snum">3.</span><span class="source-copy"><span class="source-title">Nuclear Power and Secure Energy Transitions</span><span class="source-meta"><span>iea.org</span><span class="source-badge primary">primary</span></span></span><span class="source-score" title="System cost and policy analysis">90/100</span></a>
+<a href="https://www.world-nuclear.org/information-library/economic-aspects/economics-of-nuclear-power.aspx" target="_blank" rel="noopener noreferrer"><span class="snum">4.</span><span class="source-copy"><span class="source-title">The economics of nuclear power</span><span class="source-meta"><span>world-nuclear.org</span><span class="source-badge">secondary</span></span></span><span class="source-score" title="Industry cost benchmarks">82/100</span></a>
+<a href="https://www.iea.org/reports/energy-and-ai" target="_blank" rel="noopener noreferrer"><span class="snum">5.</span><span class="source-copy"><span class="source-title">Data centres and the grid</span><span class="source-meta"><span>iea.org</span><span class="source-badge primary">primary</span></span></span><span class="source-score" title="Data-centre electricity demand">88/100</span></a>
+</div>
+</details>
+</div>
+
+    <div class="chat-cta"><button id="btn-chat-about" class="chat-cta-btn" data-research-id="demo-cinematic-2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Discuss</span></button><div class="chat-cta-hint">Opens a new chat with this report as context.</div></div>
+  </main>
+</div>
+
+<div class="report-footer">
+  Generated by Odysseus Deep Research &middot; November 05, 2026 at 02:42
+</div>
+
+<script src="demo-cinematic-2.js"></script>
+<script type="module" src="/static/js/research-tts.js?v=20261105researchtts1"></script>
+</body>
+</html>

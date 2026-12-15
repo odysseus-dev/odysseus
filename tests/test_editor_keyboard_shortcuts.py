@@ -60,3 +60,29 @@ def test_ctrl_alt_shift_e_stamps_the_visible_layers():
     # merges every visible layer into a new layer on top and keeps the originals.
     assert "e.altKey && e.shiftKey && e.code === 'KeyE'" in keyboard
     assert "document.getElementById('ge-flatten')" in keyboard
+
+
+def test_ctrl_i_inverts_the_active_layer():
+    keyboard = (ROOT / "static/js/editor/keyboard-shortcuts.js").read_text(encoding="utf-8")
+    editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    # Photoshop Ctrl/Cmd+I inverts the active layer; Ctrl+Alt+Shift+I stays the
+    # selection inverse.
+    assert "invertLayer," in keyboard
+    assert "if (!e.altKey && !e.shiftKey && e.code === 'KeyI') {" in keyboard
+    assert "invertLayer?.();" in keyboard
+    assert "invertLayer: () => {" in editor
+    assert "'adjustments.apply', { type: 'invert' }" in editor
+    assert "Select an image layer first" in editor
+
+
+def test_ctrl_b_opens_color_balance():
+    keyboard = (ROOT / "static/js/editor/keyboard-shortcuts.js").read_text(encoding="utf-8")
+    # Photoshop Ctrl/Cmd+B opens Color Balance on the active layer.
+    assert "if (!e.altKey && !e.shiftKey && e.code === 'KeyB') {" in keyboard
+    assert "openLayerAdjustment?.('color-balance');" in keyboard
+
+
+def test_adjustment_hotkeys_fall_back_to_a_real_layer_on_empty_layers():
+    src = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    assert "if (_isLayerEmpty(layer)) {" in src
+    assert "_addAdjustmentLayer(type, document.getElementById('ge-image-menu-btn'));" in src

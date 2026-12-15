@@ -23,7 +23,7 @@ import { TOOLS as _TOOLS } from '../build/toolbar.js?v=20261010brushpresets';
 import { state } from '../state.js';
 import { createApplyImageTool } from '../ai-tool-runner.js';
 import { colorForName as _colorForName, formatCropRect as _formatCropRect } from '../nl-edit.js';
-import { resolveInpaintModel, resolveQuickEditModel, resolveQuickEditAgentModel } from '../ai-models.js';
+import { resolveInpaintModel, resolveQuickEditModel, resolveQuickEditAgentModel } from '../ai-models.js?v=20261119customapi2';
 import { finishQuickEditJob } from '../quick-edit-job.js';
 import { lookRecipeSteps } from '../look-recipes.js';
 import { combineLayers as _combineLayers } from '../shape-boolean.js';
@@ -479,7 +479,7 @@ export function createQuickEdit({
       </button>
     </div>
     <form class="ge-ai-command-form" id="ge-ai-command-form">
-      <input type="text" class="ge-ai-command-input" id="ge-ai-command-input" autocomplete="off" aria-label="Describe the image edit" placeholder="Describe an edit, or choose an action" title="Tip: press Tab to switch routing mode" />
+      <input type="text" class="ge-ai-command-input" id="ge-ai-command-input" autocomplete="off" aria-label="Describe the image edit" placeholder="Describe an edit, or press ↑ for your last prompt" title="Tip: press ↑ to reuse your last prompt, Tab to switch routing mode" />
       <button type="button" class="ge-ai-command-clear" id="ge-ai-command-clear" title="Clear command" aria-label="Clear command" hidden>
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
       </button>
@@ -525,18 +525,6 @@ export function createQuickEdit({
     { label: 'Style edit', insert: 'style: ', hint: 'Run a full-image prompt edit', kind: 'AI', aliases: ['style', 'paint', 'anime', 'photo', 'prompt'] },
   ];
 
-  // Curated starter prompts shown the moment Quick Edit opens with an empty field
-  // and no history yet — Photoshop's generative box likewise offers example
-  // prompts so an empty box is never a dead end. Each maps to a real route.
-  const _AI_EXAMPLE_PROMPTS = [
-    { label: 'Remove the background', insert: 'remove background', hint: 'Cut out the subject' },
-    { label: 'Make it cinematic', insert: 'make it cinematic', hint: 'Teal-and-orange film grade' },
-    { label: 'Replace the sky with a sunset', insert: 'replace the sky with a sunset', hint: 'Generative sky swap' },
-    { label: 'Warm golden-hour light', insert: 'warm golden-hour light', hint: 'Sunlit amber tone' },
-    { label: 'Enhance face', insert: 'enhance face', hint: 'Restore portrait detail' },
-    { label: 'Turn it black and white', insert: 'turn it black and white', hint: 'Classic monochrome' },
-  ];
-
   // Every toolbar tool is available from Quick Edit too, carrying its SVG icon so
   // the command list matches the toolbar. Selecting one switches the active tool.
   const _QUICK_EDIT_TOOL_SUGGESTIONS = Object.entries(_TOOLS).map(([id, t]) => ({
@@ -546,7 +534,7 @@ export function createQuickEdit({
     kind: 'Tool',
     icon: t.icon || '',
     toolId: id,
-    runPrompt: id === 'rembg' ? 'remove background' : null,
+    toolAction: id === 'rembg' ? '#ge-rembg-run' : null,
     aliases: [id],
   }));
   const _QUICK_EDIT_CATALOG = [..._QUICK_EDIT_TOOL_SUGGESTIONS, ..._AI_COMMAND_SUGGESTIONS];
@@ -713,6 +701,37 @@ export function createQuickEdit({
     }
     let suggestionItems = [];
     let suggestionIndex = 0;
+    let historyIndex = -1;
+    let historyDraft = '';
+    // Terminal-style prompt recall: ArrowUp walks back through the recent
+    // prompts, ArrowDown walks forward, and stepping past the newest prompt
+    // restores whatever was half-typed.
+    const recallPromptHistory = (dir) => {
+      const recents = _getRecentPrompts();
+      if (!recents.length) return false;
+      if (historyIndex === -1) {
+        if (dir > 0) return false;
+        historyDraft = input.value;
+        historyIndex = 0;
+      } else {
+        const next = historyIndex + (dir < 0 ? 1 : -1);
+        if (next >= recents.length) return true;
+        if (next < 0) {
+          historyIndex = -1;
+          input.value = historyDraft;
+          syncClearButton();
+          hideSuggestions();
+          renderSuggestions();
+          return true;
+        }
+        historyIndex = next;
+      }
+      input.value = recents[historyIndex];
+      syncClearButton();
+      hideSuggestions();
+      try { input.setSelectionRange(input.value.length, input.value.length); } catch (_) {}
+      return true;
+    };
     const syncClearButton = () => {
       if (clearBtn) clearBtn.hidden = !input.value;
     };
@@ -727,13 +746,12 @@ export function createQuickEdit({
     const renderSuggestions = () => {
       if (!suggestions || wrap.classList.contains('ge-ai-command-collapsed')) return;
       if (!input.value.trim()) {
-        const recents = _getRecentPrompts();
-        suggestionItems = recents.length
-          ? recents.map((p) => ({ label: p, insert: p, hint: 'Recent prompt', kind: 'Recent' }))
-          : _AI_EXAMPLE_PROMPTS.map((e) => ({ label: e.label, insert: e.insert, hint: e.hint, kind: 'Example' }));
-      } else {
-        suggestionItems = _matchAiCommandSuggestions(input.value);
+        // Keep the empty box clean: recent prompts stay recallable with
+        // ArrowUp, but they are not dumped as a list.
+        hideSuggestions();
+        return;
       }
+      suggestionItems = _matchAiCommandSuggestions(input.value);
       suggestionIndex = Math.min(suggestionIndex, Math.max(0, suggestionItems.length - 1));
       if (!suggestionItems.length) {
         hideSuggestions();
@@ -754,14 +772,20 @@ export function createQuickEdit({
       if (!item) return false;
       if (item.toolId) {
         _clickToolButton(item.toolId);
-        _setAiCommandStatus(`${item.label} tool`, 'done');
-        if (item.runPrompt) {
-          input.value = item.runPrompt;
-          syncClearButton();
-        }
         hideSuggestions();
+        input.value = '';
+        syncClearButton();
         input.focus();
-        if (run && item.runPrompt) form.requestSubmit();
+        if (run && item.toolAction) {
+          const action = document.querySelector(item.toolAction);
+          const runRow = action?.closest('#ge-rembg-run-row');
+          const unavailable = runRow && runRow.style.display === 'none';
+          if (action && !unavailable && !action.disabled) {
+            requestAnimationFrame(() => action.click());
+            return true;
+          }
+        }
+        _setAiCommandStatus(`${item.label} tool`, 'done');
         return true;
       }
       input.value = item.insert;
@@ -812,6 +836,8 @@ export function createQuickEdit({
     closeBtn?.addEventListener('click', () => setOpen(false));
     clearBtn?.addEventListener('click', () => {
       input.value = '';
+      historyIndex = -1;
+      historyDraft = '';
       syncClearButton();
       _setAiCommandStatus('', '');
       hideSuggestions();
@@ -819,10 +845,17 @@ export function createQuickEdit({
       renderSuggestions();
     });
     input.addEventListener('input', () => {
+      historyIndex = -1;
       syncClearButton();
       renderSuggestions();
     });
     input.addEventListener('keydown', (e) => {
+      if ((historyIndex !== -1 || !input.value.trim()) && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        if (recallPromptHistory(e.key === 'ArrowUp' ? -1 : 1)) {
+          e.preventDefault();
+          return;
+        }
+      }
       const open = suggestions && !suggestions.hidden && suggestionItems.length;
       if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
         e.preventDefault();
@@ -2624,6 +2657,8 @@ export function createQuickEdit({
       e.preventDefault();
       hideSuggestions();
       _pushRecentPrompt(input.value);
+      historyIndex = -1;
+      historyDraft = '';
       enqueueQuickEditJob(input.value, false);
     });
     syncClearButton();
@@ -2652,7 +2687,6 @@ export function createQuickEdit({
     _getQuickEditActiveJob,
     // For tests/test_editor_quick_edit_contract_js.py.
     _QUICK_EDIT_CATALOG,
-    _AI_EXAMPLE_PROMPTS,
     _matchTool,
     _matchAiCommandSuggestions,
     _getRecentPrompts,

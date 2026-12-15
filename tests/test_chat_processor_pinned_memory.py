@@ -31,7 +31,7 @@ def test_pinned_memory_does_not_inject_every_unrelated_fact():
     rows = [
         {
             "id": "identity",
-            "text": "User's name is Felix.",
+            "text": "User's name is alex.",
             "category": "identity",
             "pinned": True,
             "timestamp": 3,
@@ -60,7 +60,7 @@ def test_pinned_memory_does_not_inject_every_unrelated_fact():
     )
 
     text = _context_text(preface)
-    assert "User's name is Felix." in text
+    assert "User's name is alex." in text
     assert "birthday party with sack races" not in text
     assert "dark roast coffee" not in text
 
@@ -181,7 +181,7 @@ def test_total_memory_injection_is_capped_at_five_across_pinned_and_recalled():
 def test_explicit_memory_management_skips_recall_injection():
     rows = [{
         "id": "identity",
-        "text": "User's name is Felix.",
+        "text": "User's name is alex.",
         "category": "identity",
         "pinned": True,
         "timestamp": 1,
@@ -195,7 +195,7 @@ def test_explicit_memory_management_skips_recall_injection():
         use_memory=True,
     )
 
-    assert "User's name is Felix." not in _context_text(preface)
+    assert "User's name is alex." not in _context_text(preface)
     assert processor._last_used_memories == []
 
 

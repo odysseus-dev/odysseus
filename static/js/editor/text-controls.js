@@ -24,6 +24,11 @@ function _activeTextLayer() {
   return layer?.kind === 'text' && layer.text ? layer : null;
 }
 
+function _fontFamilyCss(family) {
+  const name = String(family || 'Inter').replace(/["\\]/g, '');
+  return `"${name}", Arial, sans-serif`;
+}
+
 function _syncTextControls() {
   const section = document.getElementById('ge-text-section');
   if (!section) return;
@@ -37,6 +42,8 @@ function _syncTextControls() {
   };
   setValue('ge-text-content', text.content);
   setValue('ge-text-font', text.fontFamily);
+  const fontSelect = document.getElementById('ge-text-font');
+  if (fontSelect) fontSelect.style.fontFamily = _fontFamilyCss(text.fontFamily);
   setValue('ge-text-size', text.fontSize);
   setValue('ge-text-color', text.color);
   setValue('ge-text-line-height', text.lineHeight);
@@ -176,6 +183,9 @@ export function createTextControls({
         const allow = new Set(_availableEditorFonts());
         Array.from(_fontSel.options).forEach((opt) => { if (!allow.has(opt.value)) opt.remove(); });
         if (!_fontSel.options.length) _availableEditorFonts().forEach((f) => _fontSel.appendChild(new Option(f, f)));
+        Array.from(_fontSel.options).forEach((opt) => { opt.style.fontFamily = _fontFamilyCss(opt.value); });
+        _fontSel.style.fontFamily = _fontFamilyCss(_fontSel.value);
+        _fontSel.addEventListener('change', () => { _fontSel.style.fontFamily = _fontFamilyCss(_fontSel.value); });
         let redrew = false;
         (state.layers || []).forEach((layer) => { if (layer && layer.kind === 'text') { _renderTextLayer(layer); redrew = true; } });
         if (redrew) { try { composite(); } catch (_) {} }
@@ -196,6 +206,14 @@ export function createTextControls({
         _rerenderTextLayer(layer, _textDataFromControls(layer.text));
       });
       input.addEventListener('change', () => {
+        const layer = _activeTextLayer();
+        // A select change may not emit an input event on every browser/device.
+        // Re-rasterize explicitly so a new font (or alignment/warp) previews
+        // immediately instead of waiting for the next unrelated edit.
+        if (layer && input.tagName === 'SELECT') {
+          _rerenderTextLayer(layer, _textDataFromControls(layer.text));
+          _syncTextControls();
+        }
         input.dataset.geHistorySaved = 'false';
         _renderLayerPanel();
       });

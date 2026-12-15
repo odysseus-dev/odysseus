@@ -146,7 +146,7 @@ def test_every_changed_approval_module_is_cache_busted_together():
     ]
 
     def versions(module_name):
-        pattern = re.compile(rf"{re.escape(module_name)}\?v=([A-Za-z0-9_-]+)")
+        pattern = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(module_name)}\?v=([A-Za-z0-9_-]+)")
         return [match for source in sources for match in pattern.findall(source)]
 
     # Every URL for a stateful module must resolve to one ES-module instance.

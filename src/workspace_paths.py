@@ -42,6 +42,26 @@ def workspace_mount_pairs() -> list[tuple[str, str]]:
     return _path_pairs()
 
 
+def default_workspace_candidate() -> str:
+    """Resolve the deployment's default workspace without binding it.
+
+    An explicit ``ODYSSEUS_WORKSPACE_DEFAULT`` wins. Otherwise the portable
+    fallback lives inside the persistent data directory so a fresh clone or
+    container works without a machine-specific .env entry.
+    """
+    configured = os.environ.get("ODYSSEUS_WORKSPACE_DEFAULT", "").strip()
+    if configured:
+        return backend_workspace_path(configured)
+    from src.constants import DATA_DIR
+
+    target = os.path.join(DATA_DIR, "workspace")
+    try:
+        os.makedirs(target, exist_ok=True)
+    except OSError:
+        return ""
+    return target
+
+
 def backend_workspace_path(path: str | None) -> str:
     """Translate a user-facing host workspace path into a backend-visible path."""
     original = str(path or "").strip()

@@ -16,14 +16,14 @@ test('copy-chat header has exact shape and values', () => {
     sourceCommit: 'a1b2c3d4e5f6',
     model: 'gpt-4o',
     endpointUrl: 'https://api.example.com/v1',
-    toolSurface: 'Ajax Spec (router)',
+    toolSurface: 'Sakos (router)',
     sessionId: 'sess-123',
     copiedAt: new Date(Date.UTC(2026, 9, 13, 5, 30)),
   });
   const expected = [
     '--- Odysseus info ---',
     'Odysseus: 1.0.3 | Harness build: 20261006.1 | Commit: a1b2c3d4',
-    'Model: gpt-4o @ https://api.example.com/v1 | Tool surface: Ajax Spec (router)',
+    'Model: gpt-4o @ https://api.example.com/v1 | Tool surface: Sakos (router)',
     'Copied: 2026-10-13 14:30 JST | Session: sess-123',
     '----------------------',
   ].join('\n');
@@ -53,7 +53,7 @@ test('closing separator is exactly 22 dashes', () => {
 test('tool surface labels map modes to human labels', () => {
   assert.equal(_toolSurfaceLabel('full'), 'Regular tools');
   assert.equal(_toolSurfaceLabel('compact'), 'Ajax Compact');
-  assert.equal(_toolSurfaceLabel('spec'), 'Ajax Spec (router)');
+  assert.equal(_toolSurfaceLabel('spec'), 'Sakos (router)');
   assert.equal(_toolSurfaceLabel('none'), 'Tools off');
   assert.equal(_toolSurfaceLabel(''), 'Auto');
   assert.equal(_toolSurfaceLabel(undefined), 'Auto');

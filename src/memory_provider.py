@@ -146,27 +146,32 @@ class NativeMemoryProvider(MemoryProvider):
         source: str = "user",
         metadata: Optional[Dict[str, Any]] = None,
     ) -> MemoryRecord:
-        entry = self.memory_manager.add_entry(
+        metadata = dict(metadata or {})
+        entry, _action = self.memory_manager.remember(
             text,
-            source=source,
-            category=category,
             owner=owner,
+            session_id=session_id,
+            category=category,
+            source=source,
+            confidence=float(metadata.pop("confidence", 1.0) or 1.0),
+            source_quote=metadata.pop("source_quote", None),
+            source_message_id=metadata.pop("source_message_id", None),
+            sensitivity=str(metadata.get("sensitivity", "normal") or "normal"),
+            scope=str(metadata.get("scope", "global") or "global"),
+            vector=self.memory_vector if self._vector_available() else None,
         )
-        if session_id:
-            entry["session_id"] = session_id
         if metadata:
-            entry["metadata"] = dict(metadata)
-
-        # Strict load: read-modify-write. `load_all` degrades an unreadable
-        # store to [], which would save this single entry over everything
-        # already stored (issue #5673). The provider API has no error channel,
-        # so MemoryStoreUnreadable propagates to the caller.
-        memories = self.memory_manager.load_all_for_update()
-        memories.append(entry)
-        self.memory_manager.save(memories)
-
-        if self._vector_available():
-            self.memory_vector.add(entry["id"], entry["text"])
+            # The canonical write already saved; persist provider-specific
+            # metadata without replacing the row, so a concurrent supersession
+            # cannot be reverted by this secondary write.
+            with self.memory_manager.store_lock():
+                memories = self.memory_manager.load_all_for_update()
+                for existing in memories:
+                    if existing.get("id") == entry["id"]:
+                        existing["metadata"] = dict(metadata)
+                        entry = existing
+                        break
+                self.memory_manager.save(memories)
 
         return self._to_record(entry)
 

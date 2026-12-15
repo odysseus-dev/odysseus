@@ -6,7 +6,7 @@
 
 import { drawHistogram } from '../fx/histogram.js';
 import { applyCanvasPan } from '../canvas-navigation.js';
-import { attachColorPicker, getRecentColors, suggestColorsFor, recordRecentColor } from '../../colorPicker.js?v=20260910eyedropper1';
+import { attachColorPicker, getRecentColors, suggestColorsFor, recordRecentColor, removeRecentColor, clearRecentColors } from '../../colorPicker.js?v=20261118swatchremove1';
 
 const SWATCHES = [
   '#000000', '#404040', '#808080', '#c0c0c0', '#ffffff', '#ff0000', '#ff8000',
@@ -124,6 +124,20 @@ export function createColorPanels({
   const sugLabel = el('div', 'ge-swatch-row-label'); sugLabel.textContent = 'Suggestions';
   const recLabel = el('div', 'ge-swatch-row-label'); recLabel.textContent = 'Recent';
   const favLabel = el('div', 'ge-swatch-row-label'); favLabel.textContent = 'Favorites';
+  const makeClearButton = (label, onClick) => {
+    const btn = el('button', 'ge-swatch-clear', '×');
+    btn.type = 'button';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    btn.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+    return btn;
+  };
+  const recClear = makeClearButton('Clear recent colours', () => { clearRecentColors(); renderInlineSwatches(); });
+  const favClear = makeClearButton('Clear favorite colours', () => { setFavoriteColors([]); renderInlineSwatches(); });
+  recClear.id = 'ge-swatch-recent-clear';
+  favClear.id = 'ge-swatch-fav-clear';
+  recLabel.appendChild(recClear);
+  favLabel.appendChild(favClear);
   swatchCol.append(sugLabel, suggestRow, recLabel, recentRow, favLabel, favRow);
   swatchBody.appendChild(swatchCol);
   const FAV_KEY = 'ge-color-favorites';
@@ -160,6 +174,8 @@ export function createColorPanels({
     favRow.innerHTML = favs.length
       ? favs.map(h => `<button type="button" class="ge-mini-swatch" title="${h}" data-hex="${h}" style="background:${h}"></button>`).join('')
       : '<span class="ge-mini-empty">star a colour to save it</span>';
+    recClear.hidden = !recs.length;
+    favClear.hidden = !favs.length;
     if (typeof hexFav !== 'undefined' && hexFav) hexFav.classList.toggle('active', isFavorite(cur));
   };
 
@@ -295,6 +311,72 @@ export function createColorPanels({
     _setHex(hex);
     setPickerFromColor(hex);
     renderInlineSwatches();
+  });
+  // Right-click a swatch to remove it (Recent / Favorites) or save it to
+  // Favorites. Photoshop's swatches panel likewise lets you delete individual
+  // swatches instead of only clearing the whole set.
+  let _swatchMenu = null;
+  let _swatchMenuCleanup = null;
+  const closeSwatchMenu = () => {
+    if (_swatchMenuCleanup) { _swatchMenuCleanup(); _swatchMenuCleanup = null; }
+    if (!_swatchMenu) return;
+    _swatchMenu.remove();
+    _swatchMenu = null;
+  };
+  const addFavorite = (hex) => {
+    const h = String(hex || '').toLowerCase();
+    const list = getFavoriteColors().map((x) => x.toLowerCase());
+    if (!/^#[0-9a-f]{6}$/.test(h) || list.includes(h)) return;
+    list.unshift(h);
+    setFavoriteColors(list);
+  };
+  const openSwatchMenu = (event, row, hex) => {
+    closeSwatchMenu();
+    const menu = el('div', 'ge-swatch-menu');
+    menu.setAttribute('role', 'menu');
+    const items = [];
+    if (row === 'fav') items.push(['Remove from Favorites', () => {
+      setFavoriteColors(getFavoriteColors().filter((h) => h.toLowerCase() !== hex.toLowerCase()));
+    }]);
+    if (row === 'rec') items.push(['Remove from Recent', () => { removeRecentColor(hex); }]);
+    if (row !== 'fav') items.push(['Save to Favorites', () => { addFavorite(hex); }]);
+    for (const [label, action] of items) {
+      const item = el('button', 'ge-swatch-menu-item', label);
+      item.type = 'button';
+      item.setAttribute('role', 'menuitem');
+      item.addEventListener('click', () => { closeSwatchMenu(); action(); renderInlineSwatches(); });
+      menu.appendChild(item);
+    }
+    menu.style.left = `${Math.max(6, Math.min(event.clientX, window.innerWidth - 210))}px`;
+    menu.style.top = `${Math.max(6, Math.min(event.clientY, window.innerHeight - 96))}px`;
+    document.body.appendChild(menu);
+    _swatchMenu = menu;
+    const onPointer = (ev) => { if (!menu.contains(ev.target)) closeSwatchMenu(); };
+    // The editor's Escape hard-guard swallows keydown at window capture, so a
+    // later keydown listener never runs. keyup is untouched, and closing on
+    // keyup is indistinguishable to the user.
+    const onKey = (ev) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeSwatchMenu();
+    };
+    _swatchMenuCleanup = () => {
+      document.removeEventListener('pointerdown', onPointer, true);
+      window.removeEventListener('keyup', onKey, true);
+    };
+    requestAnimationFrame(() => {
+      if (_swatchMenu !== menu) return;
+      document.addEventListener('pointerdown', onPointer, true);
+      window.addEventListener('keyup', onKey, true);
+    });
+  };
+  swatchBody.addEventListener('contextmenu', (e) => {
+    const btn = e.target.closest('.ge-mini-swatch');
+    if (!btn || !btn.dataset.hex) return;
+    e.preventDefault();
+    const row = btn.closest('.ge-swatch-row');
+    openSwatchMenu(e, row === favRow ? 'fav' : row === recentRow ? 'rec' : 'sug', btn.dataset.hex);
   });
   colorInput.addEventListener('input', () => {
     _syncForeground(colorInput.value);

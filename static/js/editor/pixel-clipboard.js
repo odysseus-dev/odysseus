@@ -100,12 +100,43 @@ export function createPixelClipboard({
     return canvas;
   }
 
+  function _trimCanvasToAlpha(canvas) {
+    const w = canvas.width, h = canvas.height;
+    if (!w || !h) return { canvas, x: 0, y: 0 };
+    let data;
+    try { data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data; }
+    catch (_) { return { canvas, x: 0, y: 0 }; }
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (data[(y * w + x) * 4 + 3] > 0) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) return { canvas, x: 0, y: 0 };
+    const tw = maxX - minX + 1, th = maxY - minY + 1;
+    if (tw === w && th === h) return { canvas, x: 0, y: 0 };
+    const out = document.createElement('canvas');
+    out.width = tw;
+    out.height = th;
+    out.getContext('2d').drawImage(canvas, -minX, -minY);
+    return { canvas: out, x: minX, y: minY };
+  }
+
   async function _copyPixelsToClipboard({ cut = false } = {}) {
     const target = cut ? await _preparePixelTarget('cutting pixels', { erase: true }) : _readPixelTarget();
     if (!target) return;
-    const canvas = _captureSelectedPixels(target);
+    // Snug copy: keep only the selected pixels' bounding box so pasting a
+    // selection no longer produces a layer the size of the whole source layer.
+    const trimmed = _trimCanvasToAlpha(_captureSelectedPixels(target));
+    const canvas = trimmed.canvas;
     state.internalClipboard = canvas;
-    state.internalClipboardOffset = { ...target.offset };
+    state.internalClipboardOffset = { x: target.offset.x + trimmed.x, y: target.offset.y + trimmed.y };
+    state.internalClipboardFresh = true;
     if (cut) {
       if (state.wandMask) await _wandDeleteSelection({ message: 'Selection cut' });
       else {

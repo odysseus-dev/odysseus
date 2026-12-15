@@ -8,6 +8,7 @@ import json
 import ast
 import asyncio
 import inspect
+import re
 import time
 from types import SimpleNamespace
 
@@ -149,9 +150,11 @@ def test_direct_image_dispatch_preserves_permissions(monkeypatch, editing, restr
     namespace = dict(
         tool_policy=policy, chat_handler=None, att_ids=[], _user='test',
         _first_image_attachment=lambda *args, **kwargs: {'path': '/test.png'} if editing else None,
+        _image_attachments=lambda *args, **kwargs: [{'path': '/test.png'}] if editing else [],
         message='A thumbnail', session='test-session', sess=_session(model='gpt-5-image'),
         incognito=True, _active_streams={'test-session': object()},
-        asyncio=asyncio, time=time, json=json, Dict=dict, Any=object,
+        asyncio=asyncio, time=time, json=json, re=re, Dict=dict, Any=object,
+        looks_like_video_generation_model=getattr(chat_routes, "looks_like_video_generation_model"),
         _request_authority=SimpleNamespace(owner_is_current=lambda: True),
     )
     exec(compile(module, '<image route>', 'exec'), namespace)

@@ -274,7 +274,7 @@
       "deployment": "js/features/notes/index.js",
       "legacyImports": [
         {
-          "specifier": "/static/js/ui.js?v=20260916largetoolscroll1",
+          "specifier": "/static/js/ui.js?v=20261121spacefix1",
           "reason": "Existing shared UI/platform identity, injected at Notes composition. Remove when that shared responsibility migrates to maintained source."
         },
         {
@@ -282,7 +282,7 @@
           "reason": "Existing shared UI/platform identity, injected at Notes composition. Remove when that shared responsibility migrates to maintained source."
         },
         {
-          "specifier": "/static/js/colorPicker.js?v=20260910eyedropper1",
+          "specifier": "/static/js/colorPicker.js?v=20261118swatchremove1",
           "reason": "Existing shared UI/platform identity, injected at Notes composition. Remove when that shared responsibility migrates to maintained source."
         },
         {
@@ -290,7 +290,7 @@
           "reason": "Existing shared UI/platform identity, injected at Notes composition. Remove when that shared responsibility migrates to maintained source."
         },
         {
-          "specifier": "/static/js/markdown.js",
+          "specifier": "/static/js/markdown.js?v=20261205eventsmorecalendar1",
           "reason": "Shared markdown renderer, injected at Notes composition so note cards use the same renderer as the rest of the app. Remove when markdown rendering migrates to maintained source."
         }
       ]
@@ -500,7 +500,7 @@
       "deployment": "js/document/ui/host.js",
       "legacyImports": [
         {
-          "specifier": "/static/js/ui.js?v=20260916largetoolscroll1",
+          "specifier": "/static/js/ui.js?v=20261121spacefix1",
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
@@ -516,7 +516,7 @@
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
-          "specifier": "/static/js/markdown.js",
+          "specifier": "/static/js/markdown.js?v=20261205eventsmorecalendar1",
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
@@ -548,11 +548,11 @@
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
-          "specifier": "/static/js/colorPicker.js?v=20260910eyedropper1",
+          "specifier": "/static/js/colorPicker.js?v=20261118swatchremove1",
           "reason": "Legacy host bridge re-exporting platform dependency with exact query string identity (Decision D6)."
         },
         {
-          "specifier": "/static/js/emailLibrary.js?v=20260915trashmove2",
+          "specifier": "/static/js/emailLibrary.js?v=20261205bubbleactions2",
           "reason": "Legacy host bridge dynamically loading emailLibrary with exact query string identity."
         }
       ]
@@ -638,7 +638,7 @@
       "deployment": "js/document/ui/panel/panelLifecycle.js",
       "legacyImports": [
         {
-          "specifier": "/static/js/notes.js?v=20260911notesselectioncancel1",
+          "specifier": "/static/js/notes.js?v=20261205opennotefix1",
           "reason": "Preserve the existing notes-panel module URL identity while invoking the legacy notes panel from document lifecycle."
         }
       ]

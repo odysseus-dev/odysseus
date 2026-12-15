@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def _load_cli(monkeypatch):
     svc = types.ModuleType("services.memory.memory")
     svc.MemoryManager = MagicMock()
+    svc.MemoryStoreUnreadable = RuntimeError
     monkeypatch.setitem(sys.modules, "services.memory.memory", svc)
     path = ROOT / "scripts" / "odysseus-memory"
     loader = importlib.machinery.SourceFileLoader("odysseus_memory_cli_add", str(path))
@@ -28,19 +29,16 @@ def _load_cli(monkeypatch):
     return module
 
 
-def test_cmd_add_tolerates_non_dict_existing_row(monkeypatch):
+def test_cmd_add_uses_canonical_remember(monkeypatch):
     cli = _load_cli(monkeypatch)
     cli._mgr = MagicMock()
-    cli._mgr.add_entry.return_value = {"id": "m2", "text": "new"}
-    cli._mgr.load_all.return_value = [
-        {"id": "m1", "text": "existing"},
-        "corrupt-row",
-        None,
-    ]
+    cli._mgr.remember.return_value = ({"id": "m2", "text": "new"}, "add")
     emitted = []
     monkeypatch.setattr(cli, "emit", lambda value, args: emitted.append(value))
 
     cli.cmd_add(SimpleNamespace(text="new", category="fact", owner=None))
 
-    assert emitted == [{"id": "m2", "text": "new"}]
-    cli._mgr.save.assert_called_once()
+    assert emitted == [{"action": "add", "memory": {"id": "m2", "text": "new"}}]
+    cli._mgr.remember.assert_called_once_with(
+        "new", owner=None, source="cli", category="fact"
+    )

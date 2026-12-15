@@ -30,3 +30,11 @@ def test_light_theme_keeps_native_selects_light():
     assert "--select-bg: #eaeaea;" in light_theme_block
     assert "--select-option-bg: var(--panel);" in light_theme_block
     assert ":root.light select { color-scheme: light; }" in css
+
+
+def test_select_with_one_real_option_is_interactive():
+    css = _style_text()
+
+    assert "option[value=\"\"]:first-child:nth-last-child(2)" not in css
+    assert ".settings-panels select:has(> option:only-of-type)" in css
+    assert "#email-lib-settings-page select:has(> option:only-of-type)" in css

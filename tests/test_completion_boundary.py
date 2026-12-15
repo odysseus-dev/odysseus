@@ -72,7 +72,7 @@ async def test_provider_error_preserves_partial_content_despite_empty_terminal_r
         yield DONE
 
     chunks = [chunk async for chunk in stream([])]
-    assert _labels(chunks) == ['tool_start', 'final_response', 'completion_decision', 'metrics', 'error']
+    assert _labels(chunks) == ['tool_start', 'delta', 'final_response', 'completion_decision', 'metrics', 'error']
     assert any('Safe partial result.' in chunk for chunk in chunks)
     assert chunks[-1] == ERROR
     assert DONE not in chunks
@@ -144,9 +144,10 @@ async def test_provider_error_releases_partial_then_decision_terminal_and_origin
             closed.append(current_journal() is not None)
 
     chunks = [chunk async for chunk in stream([])]
-    assert _labels(chunks) == [
-        'tool_start', 'final_response', 'completion_decision', 'agent_terminal', 'error',
-    ], _labels(chunks)
+    expected = ['tool_start'] + (['delta'] if partial else []) + [
+        'final_response', 'completion_decision', 'agent_terminal', 'error',
+    ]
+    assert _labels(chunks) == expected, _labels(chunks)
     assert chunks[-1] == ERROR
     assert DONE not in chunks
     assert _decision(chunks)['can_complete'] is False
@@ -323,7 +324,7 @@ async def test_cancellation_closes_inner_stream_without_releasing_completion(aft
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    assert _labels(chunks) == ['tool_start']
+    assert _labels(chunks) == ['delta', 'tool_start']
     assert closed == [True]
     assert current_journal() is None
 

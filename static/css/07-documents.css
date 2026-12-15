@@ -545,6 +545,16 @@ body:not(.email-doc-split-active) #email-lib-modal.email-lib-fullscreen:not(.mod
     overflow: hidden !important;
     max-height: none !important;
   }
+  /* Settings cards are scroll content, not viewport panes. Let them grow
+     to their natural height so .email-settings-body can scroll the whole
+     list instead of clipping the bottom tiles on phones. */
+  #email-lib-modal #email-lib-settings-page .email-settings-home,
+  #email-lib-modal #email-lib-settings-page .email-settings-role {
+    flex: 0 0 auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
   #email-lib-modal .doclib-grid {
     flex: 1 1 auto !important;
     min-height: 0 !important;

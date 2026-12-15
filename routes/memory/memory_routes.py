@@ -22,6 +22,7 @@ def _strip_list_prefix(text: str) -> str:
     return _LIST_PREFIX_RE.sub("", text, count=1).strip()
 
 from services.memory import MemoryManager, MemoryStoreUnreadable
+from src.memory import add_memory_vector
 from core.session_manager import SessionManager
 from src.request_models import MemoryAddRequest
 from core.database import SessionLocal
@@ -118,10 +119,6 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         text = (memory_data.text or "").strip()
         if not text:
             raise HTTPException(400, "empty memory")
-        user_mem = memory_manager.load(owner=user)
-        if memory_manager.find_duplicates(text, user_mem):
-            return {"ok": True, "count": len(user_mem), "message": "Memory already exists"}
-
         if memory_data.session_id:
             try:
                 session_obj = session_manager.get_session(memory_data.session_id)
@@ -129,21 +126,28 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
                 raise HTTPException(404, "Session not found")
             _assert_session_owner(session_obj, user)
 
-        new_entry = memory_manager.add_entry(text, memory_data.source, memory_data.category, owner=user)
-        if memory_data.session_id:
-            new_entry["session_id"] = memory_data.session_id
-        all_mem = _load_for_update(memory_manager)
-        all_mem.append(new_entry)
-        memory_manager.save(all_mem)
-        # Sync vector index
-        if memory_vector and memory_vector.healthy:
-            memory_vector.add(new_entry["id"], text)
         try:
-            from src.event_bus import fire_event
-            fire_event("memory_added", user)
-        except Exception:
-            logger.debug("memory_added event dispatch failed", exc_info=True)
-        return {"ok": True, "count": len([m for m in all_mem if m.get("owner") == user])}
+            new_entry, action = memory_manager.remember(
+                text,
+                owner=user,
+                session_id=memory_data.session_id,
+                source=memory_data.source,
+                category=memory_data.category,
+                vector=memory_vector,
+            )
+        except MemoryStoreUnreadable as e:
+            raise HTTPException(503, f"Memory store is temporarily unreadable: {e}")
+
+        if action != "noop":
+            try:
+                from src.event_bus import fire_event
+                fire_event("memory_added", user)
+            except Exception:
+                logger.debug("memory_added event dispatch failed", exc_info=True)
+
+        count = len(memory_manager.load(owner=user))
+        message = "Memory already exists" if action == "noop" else "Memory saved"
+        return {"ok": True, "count": count, "message": message}
 
     @router.get("")
     def api_get_memory(request: Request):
@@ -508,7 +512,8 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
 
     @router.post("/{memory_id}/pin")
     def pin_memory(request: Request, memory_id: str, pinned: bool = Form(True)):
-        """Pin or unpin a memory. Pinned memories are always included in context."""
+        """Pin or unpin a memory. Core identity/contact pins are always included;
+        other pinned memories are preferred by relevance within the token budget."""
         user = _owner(request)
         all_mem = _load_for_update(memory_manager)
         for i, memory in enumerate(all_mem):
@@ -535,20 +540,26 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
     def update_memory(request: Request, memory_id: str, text: str = Form(...), category: str = Form(None)):
         """Update an existing memory item with new text and optional category."""
         user = _owner(request)
+        text = (text or "").strip()
+        if not text:
+            raise HTTPException(400, "empty memory")
+        now = int(time.time())
         all_mem = _load_for_update(memory_manager)
         for i, memory in enumerate(all_mem):
             if memory["id"] == memory_id:
                 _verify_memory_owner(memory, user)
-                all_mem[i]["text"] = text.strip()
+                all_mem[i]["text"] = text
                 if category:
                     all_mem[i]["category"] = category
-                all_mem[i]["timestamp"] = int(time.time())
+                    all_mem[i]["kind"] = category
+                all_mem[i]["timestamp"] = now
+                all_mem[i]["last_confirmed_at"] = now
 
                 memory_manager.save(all_mem)
                 # Sync vector index (remove old, add updated)
                 if memory_vector and memory_vector.healthy:
                     memory_vector.remove(memory_id)
-                    memory_vector.add(memory_id, text.strip())
+                    add_memory_vector(memory_vector, all_mem[i], text)
                 return {"ok": True, "message": "Memory updated successfully"}
 
         raise HTTPException(404, f"Memory item {memory_id} not found")

@@ -37,7 +37,8 @@ def test_restored_private_browser_preview_uses_module_escape():
 
     assert "private-browser-preview-img" in renderer
     assert "uiModule.esc(screenshotSrc)" in renderer
-    assert "uiModule.esc(_privateBrowserActionLabel(command))" in renderer
+    assert "uiModule.esc(url ?" in renderer
+    assert "_privateBrowserActionLabel(command)" in renderer
     assert "${esc(screenshotSrc)}" not in renderer
 
 

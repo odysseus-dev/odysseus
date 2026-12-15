@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 from src.clean_agent_preview import conversation
@@ -25,3 +26,31 @@ def test_web_heavy_followup_keeps_conversation_subject():
         'Look up news Ethan and Hila', 'Tell me more', 'What did the crew members say?'
     ]
     assert any('H3 podcast crew' in m.get('content', '') for m in result)
+
+
+def test_email_heavy_booking_flow_keeps_original_constraints():
+    def turn(question, answer, tool_name='search_emails'):
+        trace = [
+            {'role': 'assistant', 'tool_calls': [{'id': 't', 'function': {'name': tool_name, 'arguments': '{}'}}]},
+            {'role': 'tool', 'tool_call_id': 't', 'content': 'Email body. ' * 900},
+            {'role': 'assistant', 'content': answer},
+        ]
+        return [
+            {'role': 'user', 'content': question},
+            {'role': 'assistant', 'content': answer, 'metadata': {'clean_v3_turn': trace}},
+        ]
+
+    history = []
+    history += turn('I land 1 Dec and leave 17 Dec. Book a car.', 'Pickup 1 Dec, return 17 Dec.')
+    for i in range(7):
+        history += turn(f'follow up {i}', f'Follow up answer {i}.', 'search_emails')
+    history.append({'role': 'user', 'content': 'What dates should you book?'})
+
+    result = conversation(SimpleNamespace(history=history), [
+        {'role': 'user', 'content': 'What dates should you book?'},
+    ])
+
+    users = [m['content'] for m in result if m['role'] == 'user']
+    assert users[0] == 'I land 1 Dec and leave 17 Dec. Book a car.'
+    assert any('Pickup 1 Dec, return 17 Dec.' in str(m.get('content') or '') for m in result)
+    assert len(json.dumps(result)) < 60000

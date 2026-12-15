@@ -9,6 +9,8 @@ Handles:
 - Launching the FastAPI server (importing and running app.py).
 """
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -116,6 +118,30 @@ def setup_system_tray(url):
         pass
 
 
+def open_app_window(url):
+    if sys.platform != "win32":
+        webbrowser.open(url)
+        return
+    local = os.environ.get("LOCALAPPDATA", "")
+    candidates = [
+        os.path.join(os.environ.get("ProgramFiles(x86)", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
+        os.path.join(os.environ.get("ProgramFiles", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
+        os.path.join(local, "Microsoft", "Edge", "Application", "msedge.exe"),
+        os.path.join(os.environ.get("ProgramFiles", ""), "Google", "Chrome", "Application", "chrome.exe"),
+        os.path.join(os.environ.get("ProgramFiles(x86)", ""), "Google", "Chrome", "Application", "chrome.exe"),
+        os.path.join(local, "Google", "Chrome", "Application", "chrome.exe"),
+    ]
+    for exe in candidates:
+        if exe and os.path.exists(exe):
+            subprocess.Popen([exe, f"--app={url}", "--window-size=1280,900"])
+            return
+    browser = shutil.which("msedge") or shutil.which("chrome")
+    if browser:
+        subprocess.Popen([browser, f"--app={url}", "--window-size=1280,900"])
+        return
+    webbrowser.open(url)
+
+
 def open_browser(url):
     # Allow uvicorn and app lifecycles to complete warmups
     time.sleep(3.5)
@@ -128,7 +154,7 @@ def open_browser(url):
     except Exception:
         pass
 
-    webbrowser.open(url)
+    open_app_window(url)
 
 
 if __name__ == "__main__":

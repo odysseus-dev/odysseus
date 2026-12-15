@@ -1,9 +1,10 @@
 """Behaviour contract for the Quick Edit suggestion catalog and matchers.
 
 Drives `static/js/editor/quick-edit/quick-edit.js` in Node with stub
-coordinator functions. The tool and command catalog, the starter prompts,
-`_matchTool`, `_matchAiCommandSuggestions` and the recent-prompt helpers
-must give the same answers as before.
+coordinator functions. The tool and command catalog, `_matchTool`,
+`_matchAiCommandSuggestions` and the recent-prompt helpers must give the
+same answers as before. The starter prompt examples were intentionally
+removed from the quick-edit box.
 
 The snapshot lives in `tests/fixtures/editor_quick_edit_contract.json`. It
 was recorded from these declarations as they stood inside galleryEditor.js,
@@ -39,10 +40,10 @@ PROBE = """
         const hash = (s) => { let h = 2166136261 >>> 0; for (let i = 0; i < s.length; i += 1) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h.toString(16).padStart(8, '0'); };
         const deps = Object.fromEntries(DEPS.map((name) => [name, () => { throw new Error(`unexpected call to ${name}`); }]));
         const qe = createQuickEdit(deps);
-        // expects: qe = { _QUICK_EDIT_CATALOG, _AI_EXAMPLE_PROMPTS, _matchTool, _matchAiCommandSuggestions, _getRecentPrompts, _pushRecentPrompt }, store (localStorage backing Map)
+        // expects: qe = { _QUICK_EDIT_CATALOG, _matchTool, _matchAiCommandSuggestions, _getRecentPrompts, _pushRecentPrompt }, store (localStorage backing Map)
         const out = {};
-        out.catalog = qe._QUICK_EDIT_CATALOG.map((i) => ({ label: i.label, insert: i.insert, hint: i.hint, kind: i.kind, toolId: i.toolId || null, runPrompt: i.runPrompt || null, aliases: i.aliases || [], icon: i.icon ? hash(i.icon) : '' }));
-        out.examples = qe._AI_EXAMPLE_PROMPTS;
+        out.catalog = qe._QUICK_EDIT_CATALOG.map((i) => ({ label: i.label, insert: i.insert, hint: i.hint, kind: i.kind, toolId: i.toolId || null, toolAction: i.toolAction || null, aliases: i.aliases || [], icon: i.icon ? hash(i.icon) : '' }));
+        out.examplesRemoved = typeof qe._AI_EXAMPLE_PROMPTS === 'undefined';
         const toolQueries = [];
         for (const i of qe._QUICK_EDIT_CATALOG) if (i.toolId) toolQueries.push(i.label, i.label.toUpperCase(), i.toolId, `use the ${i.label.toLowerCase()} tool`, `switch to ${i.toolId}`, `select ${i.label.toLowerCase()}`, `pick the ${i.toolId} brush`);
         toolQueries.push('', '   ', null, 'make it brighter', 'use the magic tool', 'apply sepia', 'open the pod bay doors', 'Brush', 'switch to   brush', 'remove background');
@@ -89,11 +90,11 @@ def test_catalog_lists_every_tool_then_every_command_as_before():
     assert catalog == _snapshot()["catalog"]
     kinds = [entry["kind"] for entry in catalog]
     assert kinds.index("Local") == kinds.count("Tool")
-    assert {entry["runPrompt"] for entry in catalog if entry["kind"] == "Tool"} == {None, "remove background"}
+    assert {entry["toolAction"] for entry in catalog if entry["kind"] == "Tool"} == {None, "#ge-rembg-run"}
 
 
-def test_starter_prompts_are_unchanged():
-    assert _probe()["examples"] == _snapshot()["examples"]
+def test_starter_prompt_examples_are_removed():
+    assert _probe()["examplesRemoved"] is True
 
 
 def test_match_tool_resolves_the_same_tool_for_every_query():

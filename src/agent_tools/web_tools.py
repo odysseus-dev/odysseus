@@ -662,6 +662,67 @@ class WebFetchTool:
             "exit_code": 0 if successful else 1,
         }
 
+    async def _fetch_with_private_browser(self, url: str, query: str, ctx: dict) -> dict | None:
+        """Render a single URL in the private browser and capture a screenshot.
+
+        Returns ``None`` when no browser session is available or the browser
+        cannot produce text or pixels, so the normal HTTP reader can fall back.
+        """
+
+        if not isinstance(ctx, dict) or not str(ctx.get("session_id") or "").strip():
+            return None
+        try:
+            from src.agent_tools.web_tools_prewave3 import PrivateBrowserTool
+        except Exception:
+            return None
+        browser = PrivateBrowserTool()
+
+        async def _run(action: str, **args) -> dict:
+            payload = {"action": action, "timeout_ms": 25_000, **args}
+            try:
+                result = await browser.execute(json.dumps(payload), ctx)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                return {}
+            return result if isinstance(result, dict) else {}
+
+        read_result = await _run("read", url=url)
+        text = ""
+        if read_result.get("exit_code") == 0:
+            text = str(read_result.get("output") or "").strip()
+
+        screenshot_result = await _run("screenshot")
+        images = screenshot_result.get("images")
+        if not isinstance(images, list):
+            images = []
+        images = [
+            image for image in images
+            if isinstance(image, dict) and image.get("data") and image.get("mimeType")
+        ]
+        if not text and not images:
+            return None
+
+        note = (
+            "[Rendered with the private browser; a screenshot is attached.]\n\n"
+            if images else ""
+        )
+        if text:
+            body = text
+            if query:
+                body = self._focused_passages(
+                    body, query, MAX_OUTPUT_CHARS - len(note) - 500
+                )
+        else:
+            body = f"Source: {url}\n"
+        output = note + body
+        if len(output) > MAX_OUTPUT_CHARS:
+            output = output[:MAX_OUTPUT_CHARS] + "\n\n[...truncated]"
+        result = {"output": output, "exit_code": 0, "page_entries": []}
+        if images:
+            result["images"] = images
+        return result
+
     async def execute(self, content: str, ctx: dict) -> dict:
         from src.search.content import fetch_webpage_content
         from src.constants import WEB_FETCH_HARD_MAX_BYTES
@@ -732,7 +793,8 @@ class WebFetchTool:
             return {"error": f"web_fetch: unsupported URL scheme (only http/https): {url[:80]}", "exit_code": 1}
         if not low.startswith(("http://", "https://")):
             url = "https://" + url
-        if re.search(r"(?:\.pdf(?:[?#]|$)|arxiv\.org/pdf/)", url, re.IGNORECASE) and not query:
+        is_pdf = bool(re.search(r"(?:\.pdf(?:[?#]|$)|arxiv\.org/pdf/)", url, re.IGNORECASE))
+        if is_pdf and not query:
             runtime_context = ctx.get("client_runtime_context") if isinstance(ctx, dict) else None
             request_text = (
                 str(runtime_context.get("request_text") or "")
@@ -748,6 +810,10 @@ class WebFetchTool:
                     ),
                     "exit_code": 1,
                 }
+        if not is_pdf:
+            browser_result = await self._fetch_with_private_browser(url, query, ctx)
+            if browser_result is not None:
+                return browser_result
         loop = asyncio.get_running_loop()
         try:
             def _fetch():
@@ -2130,21 +2196,117 @@ class YouTubeTool:
         output = "\n".join(lines)
         return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
 
+    @staticmethod
+    def _fmt_count(value) -> str:
+        try:
+            return f"{int(value):,}"
+        except (TypeError, ValueError):
+            return str(value or "")
+
+    @staticmethod
+    def _fmt_duration(value) -> str:
+        if isinstance(value, str) and ":" in value:
+            return value
+        try:
+            total = max(0, int(float(value)))
+        except (TypeError, ValueError):
+            return str(value or "")
+        hours, rem = divmod(total, 3600)
+        minutes, seconds = divmod(rem, 60)
+        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+
+    @staticmethod
+    def _fmt_timestamp(value) -> str:
+        try:
+            total = max(0, int(float(value)))
+        except (TypeError, ValueError):
+            return str(value or "") or "??:??"
+        hours, rem = divmod(total, 3600)
+        minutes, seconds = divmod(rem, 60)
+        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+
+    @staticmethod
+    def _fmt_upload_date(value) -> str:
+        text = str(value or "").strip()
+        if re.fullmatch(r"\d{8}", text):
+            return f"{text[:4]}-{text[4:6]}-{text[6:]}"
+        return text
+
+    def _format_metadata(self, data: dict, url: str) -> str:
+        channel = str(data.get("channel") or data.get("uploader") or "").strip()
+        handle = str(data.get("uploader_id") or "").strip()
+        if handle and not handle.startswith("@"):
+            handle = ""
+        lines = [f"Title: {data.get('title') or ''}"]
+        if channel:
+            lines.append(f"Channel: {channel}{f' ({handle})' if handle else ''}")
+        channel_url = str(data.get("channel_url") or data.get("uploader_url") or "").strip()
+        if channel_url:
+            lines.append(f"Channel URL: {channel_url}")
+        if data.get("channel_follower_count") is not None:
+            lines.append(f"Subscribers: {self._fmt_count(data.get('channel_follower_count'))}")
+        lines.append(f"URL: {data.get('webpage_url') or url}")
+        duration = self._fmt_duration(data.get("duration_string") or data.get("duration"))
+        if duration:
+            lines.append(f"Duration: {duration}")
+        published = self._fmt_upload_date(data.get("upload_date"))
+        if published:
+            lines.append(f"Published: {published}")
+        for label, key in (("Views", "view_count"), ("Likes", "like_count"), ("Comments", "comment_count")):
+            if data.get(key) is not None:
+                lines.append(f"{label}: {self._fmt_count(data.get(key))}")
+        categories = [str(c) for c in (data.get("categories") or []) if str(c).strip()]
+        if categories:
+            lines.append(f"Category: {', '.join(categories)}")
+        tags = [str(t).strip() for t in (data.get("tags") or []) if str(t).strip()]
+        if tags:
+            tag_text = ", ".join(tags[:25])
+            if len(tags) > 25:
+                tag_text += f" (+{len(tags) - 25} more)"
+            lines.append(f"Tags: {tag_text}")
+        if data.get("availability"):
+            lines.append(f"Availability: {data.get('availability')}")
+        if data.get("live_status") and data.get("live_status") != "not_live":
+            lines.append(f"Live status: {data.get('live_status')}")
+        if data.get("age_limit"):
+            lines.append(f"Age restricted: yes ({data.get('age_limit')}+)")
+        for label, key in (("Subtitles", "subtitles"), ("Auto captions", "automatic_captions")):
+            languages = data.get(key)
+            if not isinstance(languages, dict) or not languages:
+                continue
+            names = sorted(str(name) for name in languages.keys())
+            if label == "Auto captions" and len(names) > 12:
+                has_english = any(name.lower().startswith("en") for name in names)
+                if has_english:
+                    lines.append(f"{label}: English + {len(names) - 1} more")
+                else:
+                    lines.append(f"{label}: {len(names)} languages")
+                continue
+            shown = ", ".join(names[:8])
+            if len(names) > 8:
+                shown += f" (+{len(names) - 8} more)"
+            lines.append(f"{label}: {shown}")
+        chapters = [c for c in (data.get("chapters") or []) if isinstance(c, dict)]
+        if chapters:
+            lines.append("Chapters:")
+            for chapter in chapters:
+                timestamp = self._fmt_timestamp(chapter.get("start_time"))
+                title = str(chapter.get("title") or "").strip()
+                lines.append(f"  {timestamp} {title}".rstrip())
+        description = str(data.get("description") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if description:
+            cap = 6000
+            if len(description) > cap:
+                description = description[:cap].rstrip() + "\n\n[description truncated]"
+            lines.extend(["", "Description:", description])
+        output = "\n".join(lines)
+        return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
+
     async def _metadata(self, url: str) -> dict:
         result = await self._ytdlp_json(url, timeout=30)
         if not result.get("success"):
             return {"error": f"youtube_tool metadata: {result.get('error')}", "exit_code": 1, "untrusted_content": True}
-        data = result["data"]
-        lines = [
-            f"Title: {data.get('title') or ''}",
-            f"Channel: {data.get('channel') or data.get('uploader') or ''}",
-            f"URL: {data.get('webpage_url') or url}",
-            f"Duration: {data.get('duration_string') or data.get('duration') or ''}",
-            f"View count: {data.get('view_count') or ''}",
-            f"Like count: {data.get('like_count') or ''}",
-            f"Upload date: {data.get('upload_date') or ''}",
-        ]
-        return {"output": "\n".join(lines), "exit_code": 0, "untrusted_content": True}
+        return {"output": self._format_metadata(result["data"], url), "exit_code": 0, "untrusted_content": True}
 
     async def _latest_channel_video(self, channel: str, *, max_results: int = 5) -> dict:
         original_channel = channel
@@ -2187,7 +2349,10 @@ class YouTubeTool:
             return {"error": "youtube_tool latest_channel_video: no videos found", "exit_code": 1, "untrusted_content": True}
         entries = entries[:max_results]
         heading = "Latest channel video" if len(entries) == 1 else f"Latest {len(entries)} channel videos"
+        channel_name = str(data.get("channel") or data.get("uploader") or "").strip()
         lines = [f"{heading} for {channel}", ""]
+        if channel_name:
+            lines.insert(1, f"Channel: {channel_name}")
         for idx, entry in enumerate(entries, 1):
             video_id = entry.get("id") or ""
             video_url = entry.get("url") or entry.get("webpage_url") or ""
@@ -2196,9 +2361,16 @@ class YouTubeTool:
             lines.extend([
                 f"{idx}. {entry.get('title') or ''}",
                 f"   URL: {video_url}",
-                f"   Duration: {entry.get('duration_string') or entry.get('duration') or ''}",
                 f"   Video ID: {video_id}",
             ])
+            duration = self._fmt_duration(entry.get("duration_string") or entry.get("duration"))
+            if duration:
+                lines.append(f"   Duration: {duration}")
+            if entry.get("view_count") is not None:
+                lines.append(f"   Views: {self._fmt_count(entry.get('view_count'))}")
+            published = self._fmt_upload_date(entry.get("upload_date"))
+            if published:
+                lines.append(f"   Published: {published}")
         return {"output": "\n".join(lines), "exit_code": 0, "untrusted_content": True}
 
     async def _resolve_channel_from_search(self, channel: str) -> str:

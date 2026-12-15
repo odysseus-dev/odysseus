@@ -3,6 +3,18 @@ export function isDirectPanIntent(tool, temporaryPan, button = 0) {
   return tool === 'hand' || temporaryPan === true || button === 1;
 }
 
+/**
+ * Mouse drags only pan from the empty workspace with a direct pan intent
+ * (Hand tool, held Space, middle button). With Move and the other edit
+ * tools a press in the surrounding area must stay inert — otherwise a
+ * slightly-off grab reads as the whole canvas sliding instead of the
+ * layer moving. Pen/touch keep the legacy empty-area pan so one-finger
+ * navigation still works on tablets.
+ */
+export function canPanEmptyWorkspace(tool, temporaryPan, button = 0, pointerType = 'mouse') {
+  return isDirectPanIntent(tool, temporaryPan, button) || pointerType !== 'mouse';
+}
+
 export function nextPanOffset(startPointer, startPan, currentPointer) {
   return {
     x: startPan.x + currentPointer.x - startPointer.x,

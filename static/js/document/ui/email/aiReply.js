@@ -53,16 +53,8 @@ async function _aiReply(opts = {}) {
     const generationDocId = activeDocId;
     let generationBody = currentBody;
     const generationRich = _emailRichbodyActive();
-    const richDraftSnapshot = () => {
-      if (!generationRich) return '';
-      const clone = generationRich.cloneNode(true);
-      // Focusing an empty reply inserts a caret slot, not a user edit.
-      clone.querySelectorAll('.email-reply-edit-slot').forEach(slot => {
-        if (!slot.textContent.trim() && !slot.querySelector('img,video,audio,iframe,table')) slot.remove();
-      });
-      return clone.innerHTML;
-    };
-    let generationRichHtml = richDraftSnapshot();
+    // Rich editors may normalize programmatic HTML asynchronously, so user
+    // edits are detected by the input listener instead of a DOM snapshot.
     let manuallyEdited = false;
     const markEdited = () => { manuallyEdited = true; };
     textarea.addEventListener('input', markEdited);
@@ -71,8 +63,7 @@ async function _aiReply(opts = {}) {
       generationId === _emailAiReplyGeneration &&
       !manuallyEdited &&
       activeDocId === generationDocId &&
-      textarea.value === generationBody &&
-      (!generationRich || richDraftSnapshot() === generationRichHtml)
+      textarea.value === generationBody
     );
 
     // Use the current chat model
@@ -119,7 +110,6 @@ async function _aiReply(opts = {}) {
         const quote = splitCurrent.quote || '';
         _setEmailBodyText(textarea, text + (quote ? `\n\n${quote}` : ''));
         generationBody = textarea.value;
-        generationRichHtml = richDraftSnapshot();
         return true;
       });
       if (!res.ok) {
@@ -230,9 +220,11 @@ export function _showDocAiReplyChoice(btn) {
     const estHeight = 150;
     const spaceBelow = window.innerHeight - rect.bottom - 8;
     const spaceAbove = rect.top - 8;
-    const top = (spaceBelow >= estHeight || spaceBelow >= spaceAbove)
+    const placeBelow = spaceBelow >= estHeight || spaceBelow >= spaceAbove;
+    const top = placeBelow
       ? Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - estHeight - 8))
       : Math.max(8, rect.top - estHeight - 6);
+    menu.classList.add(placeBelow ? 'is-below' : 'is-above');
     menu.style.cssText = [
       'position:fixed',
       `left:${left}px`,
@@ -245,7 +237,7 @@ export function _showDocAiReplyChoice(btn) {
       'padding:6px',
       'background:var(--bg,#111)',
       'border:1px solid var(--border,#333)',
-      'border-radius:7px',
+      'border-radius:12px',
       'box-shadow:0 8px 24px rgba(0,0,0,.28)',
     ].join(';');
     menu.innerHTML = `
@@ -270,6 +262,9 @@ export function _showDocAiReplyChoice(btn) {
     setTimeout(() => noteInput?.focus(), 0);
     menu.addEventListener('mousedown', (ev) => ev.stopPropagation());
     document.body.appendChild(menu);
+    const menuWidth = menu.offsetWidth || menuMaxW;
+    const tailLeft = Math.max(14, Math.min(rect.left + rect.width / 2 - left, menuWidth - 14));
+    menu.style.setProperty('--doc-ai-tail-left', `${tailLeft}px`);
     _docAiReplyChoiceMenu = menu;
     // Outside-click AND Escape both route through the central esc-stack via
     // bindMenuDismiss; onClose owns the actual teardown (node removal + state).

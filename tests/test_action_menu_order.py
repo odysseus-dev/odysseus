@@ -173,7 +173,7 @@ def test_email_settings_show_away_account_and_compact_display_controls() -> None
     assert "var(--color-success, #4caf50)" in style
     assert ".email-style-settings-extract svg" in style
     assert "export async function mountEmailSettings(host)" in source
-    assert "_openGlobalEmailSettings('show-tags')" in source
+    assert "_showEmailSettingsPage();" in source
     assert source.count('class="admin-card email-settings-section') == 5
     assert 'id="settings-email-default-card"' in (ROOT / "static/index.html").read_text(encoding="utf-8")
     assert "multipleAccounts" in source
@@ -221,6 +221,19 @@ def test_agent_unsubscribe_uses_the_reviewed_target_without_rescanning() -> None
     assert "Exact unsubscribe URL" in prompt
     assert "bulk_email action=delete" in prompt
     assert "Email UID(s)" in prompt
+    assert "click the unsubscribe control" in prompt
+    assert "fill any required fields" in prompt
+    assert "press the submit or confirm button" in prompt
+
+
+def test_agent_unsubscribe_starts_fresh_agent_chat_with_tools() -> None:
+    source = email_library_source()
+    assert "window.__odysseusStartNewChat" in source
+    assert "window.__odysseusSetChatMode('agent')" in source
+    assert "web-toggle-btn" in source
+    assert "click the unsubscribe control" in source
+    app = (ROOT / "static/app.js").read_text(encoding="utf-8")
+    assert "window.__odysseusStartNewChat = (options = {}) => _handleNewChatAction(options);" in app
 
 
 def test_email_clean_always_forces_a_fresh_unsubscribe_scan() -> None:

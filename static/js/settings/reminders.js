@@ -5,7 +5,7 @@
 import { byId as el } from './dom.js';
 import { postSettings as _postSettings } from './api.js';
 import { esc } from './html.js';
-import uiModule from '../ui.js?v=20260916largetoolscroll1';
+import uiModule from '../ui.js?v=20261121spacefix1';
 
 export async function initReminderSettings(modalEl, { canManage, restricted = () => false }) {
   const root = el('settings-modal');

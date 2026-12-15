@@ -1,5 +1,6 @@
 from src.agent_loop import (
     _DOMAIN_TOOL_MAP,
+    _assistant_claimed_email_unavailable,
     _classify_agent_request,
     _compact_native_route_tools,
 )
@@ -70,3 +71,96 @@ def test_chinese_calendar_and_notes_requests_select_personal_tools() -> None:
         intent = _intent(prompt)
         assert intent["low_signal"] is False
         assert "notes_calendar_tasks" in intent["domains"]
+
+
+def test_email_address_without_mail_keyword_selects_mailbox_tools() -> None:
+    prompt = (
+        'in traveler@example.com I made some purchases to a sweden address '
+        'find the tracking number or order number info for all'
+    )
+    intent = _intent(prompt)
+
+    assert intent["low_signal"] is False
+    assert "email" in intent["domains"]
+    compact = _compact_native_route_tools(
+        {
+            "ask_user", "bash", "pdf_extract", "private_browser", "python",
+            "read_file", "search_hf_models", "web_fetch", "web_search",
+            "youtube_tool",
+        },
+        prompt,
+        intent["domains"],
+    )
+    assert compact is not None
+    assert {
+        "list_email_accounts", "list_emails", "search_emails", "read_email",
+    } <= compact
+
+
+def test_payment_instructions_without_mail_word_selects_mailbox_tools() -> None:
+    prompt = "Help me find the payment instructions from Seki sui"
+    intent = _intent(prompt)
+
+    assert "email" in intent["domains"]
+    compact = _compact_native_route_tools(
+        {
+            "ask_user", "bash", "pdf_extract", "private_browser", "python",
+            "read_file", "search_hf_models", "web_fetch", "web_search",
+            "youtube_tool",
+        },
+        prompt,
+        intent["domains"],
+    )
+    assert compact is not None
+    assert {
+        "list_email_accounts", "list_emails", "search_emails", "read_email",
+        "download_attachment",
+    } <= compact
+
+
+def test_stale_email_unavailable_claim_is_detected() -> None:
+    denied = [{"role": "assistant", "content":
+               "I don't have email access in this session — no mailbox search tool is enabled for this turn."}]
+    assert _assistant_claimed_email_unavailable(denied)
+    assert not _assistant_claimed_email_unavailable([
+        {"role": "assistant", "content": "I found the payment instructions in your email."},
+    ])
+
+
+def test_find_from_sender_selects_mailbox_without_mail_word() -> None:
+    prompt = "find the confirmation from Alex Morgan"
+    intent = _intent(prompt)
+
+    assert "email" in intent["domains"]
+    compact = _compact_native_route_tools(
+        {
+            "ask_user", "bash", "pdf_extract", "private_browser", "python",
+            "read_file", "search_hf_models", "web_fetch", "web_search",
+            "youtube_tool",
+        },
+        prompt,
+        intent["domains"],
+    )
+    assert compact is not None
+    assert {"list_email_accounts", "list_emails", "search_emails", "read_email"} <= compact
+
+
+def test_find_from_local_folder_does_not_select_mailbox() -> None:
+    prompt = "find the file from Downloads folder"
+    assert "email" not in _intent(prompt)["domains"]
+
+
+def test_whatsapp_typo_selects_mailbox_like_read_tools() -> None:
+    prompt = "whats my whasapp msg"
+    intent = _intent(prompt)
+
+    assert "whatsapp" in intent["domains"]
+    compact = _compact_native_route_tools(
+        set(_DOMAIN_TOOL_MAP["whatsapp"]),
+        prompt,
+        {"whatsapp"},
+    )
+    assert compact is not None
+    assert {"whatsapp_list_chats", "whatsapp_list_messages"} <= compact
+    assert "whatsapp_search_messages" in compact
+    assert not {"list_emails", "search_emails", "read_email"} & compact

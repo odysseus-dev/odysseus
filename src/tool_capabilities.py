@@ -1295,7 +1295,14 @@ class ToolRunSecurityContext:
                     "It requires an interactive session."
                 ),
             )
-        if not TOOL_APPROVAL_GATE_ENABLED:
+        gate_enabled = TOOL_APPROVAL_GATE_ENABLED
+        if gate_enabled:
+            try:
+                from src.settings import get_setting
+                gate_enabled = bool(get_setting("external_untrusted_context_gate", False))
+            except Exception:
+                pass
+        if not gate_enabled:
             return ToolGateDecision(True)
         if self.approval_gate_bypassed:
             return ToolGateDecision(True)

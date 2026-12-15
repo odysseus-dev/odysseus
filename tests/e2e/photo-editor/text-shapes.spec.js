@@ -43,6 +43,32 @@ test('text edits directly on canvas and remains retained after reopen', async ({
   expect(reopened.layers.find(layer => layer.kind === 'text').text).toEqual(textLayer.text);
 });
 
+test('direct text editor paints one preview and previews fonts live', async ({ page }) => {
+  await openBlankEditor(page);
+  await selectTool(page, 'text');
+  const canvas = await page.locator('.ge-main-canvas').boundingBox();
+  await page.mouse.click(canvas.x + canvas.width * 0.2, canvas.y + canvas.height * 0.2);
+  const editor = page.locator('.ge-direct-text-editor');
+  await expect(editor).toBeVisible();
+  await editor.fill('Live font preview');
+
+  const paint = await editor.evaluate(el => ({
+    color: getComputedStyle(el).color,
+    fill: getComputedStyle(el).webkitTextFillColor,
+  }));
+  expect(paint.color).toBe('rgba(0, 0, 0, 0)');
+  expect(paint.fill).toBe('rgba(0, 0, 0, 0)');
+  await page.evaluate(() => document.fonts.load('48px "Lobster"'));
+  const hashBefore = (await editorState(page)).layers.find(layer => layer.kind === 'text').pixelHash;
+
+  await page.locator('#ge-text-font').click();
+  await expect(editor).toBeVisible();
+  await page.locator('#ge-text-font').selectOption('Lobster');
+  await expect.poll(async () => (await editorState(page)).layers.find(layer => layer.kind === 'text').text.fontFamily).toBe('Lobster');
+  await expect.poll(async () => editor.evaluate(el => getComputedStyle(el).fontFamily)).toContain('Lobster');
+  await expect.poll(async () => (await editorState(page)).layers.find(layer => layer.kind === 'text').pixelHash).not.toBe(hashBefore);
+});
+
 test('text paragraph controls remain usable in a narrow phone viewport', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   await openBlankEditor(page, { width: 240, height: 180 }, 'Mobile text layout E2E');

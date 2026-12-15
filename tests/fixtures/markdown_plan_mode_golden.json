@@ -83,7 +83,7 @@
   },
   {
    "input": "| a | b |\n|---|---|\n| 1 | 2 |",
-   "html": "<p><table style=\"border-collapse: collapse; width: 100%; margin: 10px 0;\"><tr><th style=\"padding: 8px; text-align: left; border-bottom: 1px solid var(--border);\">a</th><th style=\"padding: 8px; text-align: left; border-bottom: 1px solid var(--border);\">b</th></tr><tbody><tr><td style=\"padding: 8px; text-align: left; border-bottom: 1px solid var(--border);\">1</td><td style=\"padding: 8px; text-align: left; border-bottom: 1px solid var(--border);\">2</td></tr></tbody></table></p>"
+   "html": "<table style=\"border-collapse: collapse; width: 100%; margin: 10px 0;\"><tr><th style=\"padding: 8px; text-align: left; border-bottom: 1px solid var(--border);\">a</th><th style=\"padding: 8px; text-align: left; border-bottom: 1px solid var(--border);\">b</th></tr><tbody><tr><td style=\"padding: 8px; text-align: left; border-bottom: 1px solid var(--border);\">1</td><td style=\"padding: 8px; text-align: left; border-bottom: 1px solid var(--border);\">2</td></tr></tbody></table>"
   },
   {
    "input": "Plan:\n- [ ] [link](https://example.org)\n- [x] ![img](https://example.org/i.png)",

@@ -3,7 +3,7 @@
 
 import { byId as el } from '../../dom.js';
 import { notifyIntegrationsChanged } from '../events.js';
-import uiModule from '../../../ui.js?v=20260916largetoolscroll1';
+import uiModule from '../../../ui.js?v=20261121spacefix1';
 import { esc } from '../../html.js';
 import { downloadBlob } from '../../../shared/platform/downloads.js';
 

@@ -1,6 +1,6 @@
 from bs4 import BeautifulSoup
 
-from src.visual_report import _source_evidence_summary, generate_visual_report
+from src.visual_report import _source_evidence_summary, _story_style, generate_visual_report
 
 
 def test_visual_report_toc_links_match_rendered_heading_ids():
@@ -104,6 +104,35 @@ def test_visual_report_has_reading_progress_and_mobile_section_navigation():
         "— Detail",
     ]
     assert [option["value"] for option in options] == ["first-section", "detail"]
+
+
+def test_visual_report_offers_a_present_story_view():
+    html = generate_visual_report(
+        "Story report",
+        "# Story report\n\n## Opening\n\nBody.\n\n## Analysis\n\nMore body.",
+        sources=[{"title": "Source", "url": "https://example.com/source"}],
+        stats={},
+        session_id="story-session",
+    )
+
+    assert 'id="btn-present"' in html
+    assert 'id="story-mode"' in html
+    assert 'data-story-style="' in html
+    assert 'id="story-stage"' in html
+    assert ".story-mode.is-open" in html
+    assert ".story-slide-body th," in html
+    assert "document.querySelectorAll('.content > .report-section')" in html
+    assert "document.body.classList.add('story-open')" in html
+    assert "new URLSearchParams(window.location.search).get('present') === '1'" in html
+
+
+def test_story_style_is_stable_per_report_and_varies_between_reports():
+    styles = {_story_style(f"rp-{index}", f"query {index}", None) for index in range(24)}
+
+    assert len(styles) >= 3
+    assert _story_style("rp-stable", "same query", "comparison") == _story_style(
+        "rp-stable", "same query", "comparison"
+    )
 
 
 def test_visual_report_wraps_editorial_sections_and_captions_source_images():
@@ -314,3 +343,32 @@ def test_visual_report_accepts_plain_html_fence_only_for_visual_category():
 
     assert 'class="visual-html-story"' in visual
     assert 'class="visual-html-story"' not in standard
+
+
+def test_visual_report_opens_story_before_first_paint():
+    html = generate_visual_report("TTS report", "## Opening\n\nBody.", [], {}, session_id="rp-boot")
+
+    assert "research-story-boot.js?v=20261105storyboot1" in html
+    assert "html.story-pending body" in html
+    assert "requestAnimationFrame(enter);" in html
+    assert "setTimeout(enter, 80)" not in html
+
+
+def test_visual_report_offers_tts_readalong():
+    html = generate_visual_report(
+        "TTS report",
+        "## Opening\n\nBody.",
+        [],
+        {},
+        session_id="rp-tts",
+        hidden_images=[],
+    )
+
+    assert 'id="btn-listen"' in html
+    assert 'id="story-listen"' in html
+    assert "research-tts.js?v=20261105researchtts1" in html
+    assert "odysseus-story-slide" in html
+    assert "odysseus-story-open" in html
+    assert "odysseus-story-close" in html
+    assert 'class="content body"' in html
+    assert "story-slide-body body" in html

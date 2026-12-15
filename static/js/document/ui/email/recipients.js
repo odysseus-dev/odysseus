@@ -2,6 +2,66 @@ import { API_BASE } from "../../application/documentState.js";
 
 import { _escHtml } from "../../domain/documentKinds.js";
 
+
+function _splitRecipientTokens(raw) {
+    const out = [];
+    let buf = '';
+    let quote = false;
+    let angle = 0;
+    const text = String(raw || '');
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (ch === '"' && text[i - 1] !== '\\') quote = !quote;
+      if (!quote && ch === '<') angle += 1;
+      else if (!quote && ch === '>' && angle > 0) angle -= 1;
+      if (!quote && angle === 0 && (ch === ',' || ch === ';')) {
+        out.push(buf);
+        buf = '';
+      } else {
+        buf += ch;
+      }
+    }
+    out.push(buf);
+    return out;
+  }
+
+function _cleanRecipientToken(token) {
+    let part = String(token || '').trim();
+    if (!part) return '';
+    const angled = part.match(/^(.*?)<([^>]+)>\s*[.,;:]*$/);
+    if (angled) {
+      const name = angled[1].trim();
+      const addr = angled[2].trim().replace(/[.,;:]+$/, '').trim();
+      if (!addr) return '';
+      return name ? `${name} <${addr}>` : addr;
+    }
+    if (part.includes('@')) {
+      part = part.replace(/[.,;:]+$/, '').trim();
+    }
+    return part;
+  }
+
+export function _normalizeRecipientField(raw) {
+    return _splitRecipientTokens(raw)
+      .map(_cleanRecipientToken)
+      .filter(Boolean)
+      .join(', ');
+  }
+
+export function _normalizeComposeRecipientInputs(ids = ['doc-email-to', 'doc-email-cc', 'doc-email-bcc']) {
+    let changed = false;
+    for (const id of ids) {
+      const input = document.getElementById(id);
+      if (!input) continue;
+      const next = _normalizeRecipientField(input.value || '');
+      if (next !== input.value) {
+        input.value = next;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
 function _commitRecipient(input, sugg, email) {
     if (!input) return;
     const { confirmed } = _splitRecipientsAndFragment(input.value);

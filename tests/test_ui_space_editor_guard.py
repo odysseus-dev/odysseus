@@ -20,3 +20,11 @@ def test_space_always_types_in_a_text_field_even_outside_the_hovered_surface():
     block = UI[start:end]
     assert "if (_isTextEditingTarget(target)) return true;" in block
     assert "_isTextEditingTarget(target)) return !surface" not in block
+
+
+def test_space_does_not_minimize_the_private_browser():
+    start = UI.index("const id = _spaceWindowId(hoveredToggleWindow);")
+    block = UI[start:start + 500]
+    guard = block.index("if (id === 'live-browser-modal') return;")
+    minimize = block.index("Modals.minimize(id);")
+    assert guard < minimize

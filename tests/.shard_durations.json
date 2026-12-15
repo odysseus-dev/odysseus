@@ -933,7 +933,7 @@
     "tests/test_is_youtube_url_nonstring.py": 0.004,
     "tests/test_is_youtube_url_nonstring_svc.py": 0.002,
     "tests/test_issue_description_check.py": 0.19,
-    "tests/test_jeff_decision.py": 0.008,
+    "tests/test_sakos_decision.py": 0.008,
     "tests/test_keybind_altgr_js.py": 0.333,
     "tests/test_kimi_code_hosts.py": 0.012,
     "tests/test_kimi_code_user_agent.py": 0.026,

@@ -76,7 +76,8 @@ from routes.document_helpers import (
     DocumentCreate, DocumentUpdate, DocumentPatch,
     _doc_to_dict, _version_to_dict,
     _verify_doc_owner, _owner_session_filter,
-    _slug, _resolve_user_upload_path, _assert_pdf_marker_upload_owned, _derive_title,
+    _slug, _resolve_user_upload_path, _upload_path_inside,
+    _assert_pdf_marker_upload_owned, _derive_title,
     _PDF_RENDER_SCALE,
 )
 
@@ -96,7 +97,22 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         if upload_handler is None:
             return None
         auth_manager = getattr(getattr(request.app, "state", None), "auth_manager", None)
-        return _resolve_user_upload_path(upload_handler, upload_id, user, auth_manager)
+        path = _resolve_user_upload_path(upload_handler, upload_id, user, auth_manager)
+        if path or not user:
+            return path
+        # Documents can outlive their uploads.json row (legacy imports kept the
+        # file on disk but lost the index entry). The caller has already
+        # verified document ownership, so an unindexed file under the upload
+        # root is still safe to render for this owner.
+        candidate = upload_handler._find_upload_path(upload_id)
+        upload_dir = getattr(upload_handler, "upload_dir", None)
+        if candidate and upload_dir and _upload_path_inside(upload_dir, candidate):
+            logger.warning(
+                "Using unindexed upload %s referenced by an owned document",
+                upload_id,
+            )
+            return candidate
+        return None
 
     def _load_pdf_viewer_fitz():
         from src.pdf_runtime import load_pymupdf_for_pdf_viewer

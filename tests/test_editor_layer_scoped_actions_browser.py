@@ -344,9 +344,11 @@ def test_quick_edit_background_removal_precedes_creative_routing():
 def test_background_tool_suggestion_prepares_command_and_enter_submits(page, run):
     source = (ROOT / 'static/js/editor/quick-edit/quick-edit.js').read_text()
     picker = 'const pickSuggestion = ' + source.split('const pickSuggestion = ', 1)[1].split("  wrap.addEventListener('pointerdown'", 1)[0]
-    assert "runPrompt: id === 'rembg' ? 'remove background' : null" in source
-    result = page.evaluate("""({picker, run}) => {
-      const suggestionItems = [{toolId:'rembg', label:'Bg Remove', runPrompt:'remove background'}];
+    assert "toolAction: id === 'rembg' ? '#ge-rembg-run' : null" in source
+    result = page.evaluate("""async ({picker, run}) => {
+      const button = document.createElement('button'); button.id = 'ge-rembg-run'; document.body.append(button);
+      let clicked = 0; button.addEventListener('click', () => clicked++);
+      const suggestionItems = [{toolId:'rembg', label:'Bg Remove', toolAction:'#ge-rembg-run'}];
       const input = document.createElement('input'); input.value = 'bg';
       let submitted = 0, selected = null, clearSynced = false;
       const form = {requestSubmit: () => submitted++};
@@ -355,9 +357,10 @@ def test_background_tool_suggestion_prepares_command_and_enter_submits(page, run
       const hideSuggestions = () => {};
       const syncClearButton = () => clearSynced = true;
       eval(picker + '; pickSuggestion(0, run);');
-      return {prompt:input.value, submitted, selected, clearSynced};
+      await new Promise(requestAnimationFrame);
+      return {prompt:input.value, submitted, selected, clearSynced, clicked};
     }""", {'picker':picker, 'run':run})
-    assert result == dict(prompt='remove background', submitted=int(run), selected='rembg', clearSynced=True)
+    assert result == dict(prompt='', submitted=0, selected='rembg', clearSynced=True, clicked=int(run))
 
 
 @pytest.mark.parametrize('tool', ['dodge', 'burn'])

@@ -91,6 +91,8 @@ def test_auth_enabled_null_user_gallery_routes_fail_closed(monkeypatch, tmp_path
         "queued": 0,
         "total_untagged": 0,
         "image_ids": [],
+        "estimated_cost_usd": None,
+        "cost_model": "",
     }
 
 
@@ -146,4 +148,6 @@ def test_authenticated_gallery_routes_remain_owner_scoped(monkeypatch, tmp_path)
         "queued": 1,
         "total_untagged": 1,
         "image_ids": ["img-alice"],
+        "estimated_cost_usd": None,
+        "cost_model": "",
     }

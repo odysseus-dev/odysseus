@@ -156,3 +156,31 @@ export async function initModelCustomization() {
     showMessage('Could not load the model list', true);
   }
 }
+
+/**
+ * Reveal the per-model settings card for one endpoint/model. The card stays
+ * hidden until a model is picked in the Added Models list, so the panel is not
+ * permanently occupied by an empty form.
+ */
+export async function openModelCustomization(epId, modelId) {
+  const card = byId('adm-modelCustomCard');
+  if (!card || !(window._canManageSettings ?? window._isAdmin)) return false;
+  await initModelCustomization();
+  let endpoint = cascadeData.find((ep) => ep.id === epId);
+  if (!endpoint) {
+    await refresh();
+    endpoint = cascadeData.find((ep) => ep.id === epId);
+  }
+  if (!endpoint) return false;
+  byId('adm-mcEndpoint').value = epId;
+  renderEndpoint();
+  if (modelId && endpoint.models.some((m) => m.model === modelId)) {
+    byId('adm-mcModel').value = modelId;
+    renderModel();
+  }
+  card.hidden = false;
+  card.style.display = '';
+  showMessage('', false);
+  setTimeout(() => card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 80);
+  return true;
+}

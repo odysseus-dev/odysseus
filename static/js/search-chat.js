@@ -1,12 +1,20 @@
 // Search Chat Module — Ctrl+K command palette for searching conversations
 
-import uiModule from './ui.js?v=20260916largetoolscroll1';
+import uiModule from './ui.js?v=20261121spacefix1';
 import { debounceTrailing } from './shared/platform/debounce.js';
 import sessionModule from './sessions.js';
 
 let API_BASE = '';
 let selectedIndex = -1;
 let results = [];
+let rawResults = [];
+let currentQuery = '';
+const SEARCH_SORT_KEY = 'odysseus-search-sort';
+let sortMode = 'relevance';
+try {
+  const savedSort = localStorage.getItem(SEARCH_SORT_KEY);
+  if (['relevance', 'newest', 'oldest'].includes(savedSort)) sortMode = savedSort;
+} catch (_) {}
 
 function el(id) { return document.getElementById(id); }
 
@@ -49,6 +57,10 @@ export function openSearch() {
   }
   selectedIndex = -1;
   results = [];
+  rawResults = [];
+  currentQuery = '';
+  const controls = el('search-controls');
+  if (controls) controls.hidden = true;
   el('search-results').innerHTML = '';
 }
 
@@ -57,8 +69,12 @@ export function closeSearch() {
   if (!overlay) return;
   overlay.classList.add('hidden');
   el('search-results').innerHTML = '';
+  const controls = el('search-controls');
+  if (controls) controls.hidden = true;
   selectedIndex = -1;
   results = [];
+  rawResults = [];
+  currentQuery = '';
 }
 
 export function isOpen() {
@@ -89,13 +105,29 @@ function formatTimestamp(iso) {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+function sortResults(data) {
+  const rows = Array.isArray(data) ? data.slice() : [];
+  if (sortMode === 'newest' || sortMode === 'oldest') {
+    const direction = sortMode === 'newest' ? -1 : 1;
+    rows.sort((a, b) => {
+      const at = Date.parse(a.timestamp) || 0;
+      const bt = Date.parse(b.timestamp) || 0;
+      return (at - bt) * direction;
+    });
+  }
+  return rows;
+}
+
 function renderResults(data, query) {
-  results = data;
+  rawResults = Array.isArray(data) ? data.slice() : [];
+  results = sortResults(rawResults);
   selectedIndex = -1;
   const container = el('search-results');
+  const controls = el('search-controls');
+  if (controls) controls.hidden = !query;
   if (!container) return;
 
-  if (!data || data.length === 0) {
+  if (!results || results.length === 0) {
     container.innerHTML = query
       ? '<div class="search-empty">No results found</div>'
       : '';
@@ -104,7 +136,7 @@ function renderResults(data, query) {
 
   // Group by session
   const grouped = {};
-  for (const r of data) {
+  for (const r of results) {
     if (!grouped[r.session_id]) {
       grouped[r.session_id] = { name: r.session_name, items: [] };
     }
@@ -185,6 +217,7 @@ const searchAfterPause = debounceTrailing(async (query) => {
     const res = await fetch(`${API_BASE}/api/search?q=${encodeURIComponent(query)}&limit=20`);
     if (!res.ok) return;
     const data = await res.json();
+    if (currentQuery !== query) return;
     renderResults(data, query);
   } catch (err) {
     console.error('Search error:', err);
@@ -193,6 +226,7 @@ const searchAfterPause = debounceTrailing(async (query) => {
 
 function handleInput(e) {
   const query = e.target.value.trim();
+  currentQuery = query;
   if (!query) {
     searchAfterPause.cancel();
     renderResults([], '');
@@ -208,6 +242,16 @@ export function init(apiBase) {
   if (input) {
     input.addEventListener('input', handleInput);
     input.addEventListener('keydown', handleKeydown);
+  }
+
+  const sortSelect = el('search-sort');
+  if (sortSelect) {
+    sortSelect.value = sortMode;
+    sortSelect.addEventListener('change', () => {
+      sortMode = sortSelect.value;
+      try { localStorage.setItem(SEARCH_SORT_KEY, sortMode); } catch (_) {}
+      if (currentQuery) renderResults(rawResults, currentQuery);
+    });
   }
 
   // Close on overlay click (not popup click)

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Dict, Any
 import os
 
-from .memory import MemoryManager
+from .memory import MemoryManager, MemoryStoreUnreadable
 from .memory_vector import MemoryVectorStore
 from src.memory_provider import MemoryRecord, NativeMemoryProvider
 from src.constants import DATA_DIR
@@ -115,7 +115,10 @@ class MemoryService:
 
     def delete(self, memory_id: str) -> bool:
         """Delete a memory by ID."""
-        memories = self.manager.load_all()
+        try:
+            memories = self.manager.load_all_for_update()
+        except MemoryStoreUnreadable:
+            return False
         remaining = [m for m in memories if m.get("id") != memory_id]
         if len(remaining) == len(memories):
             return False

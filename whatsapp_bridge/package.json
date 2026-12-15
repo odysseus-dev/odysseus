@@ -1,0 +1,13 @@
+{
+  "name": "odysseus-whatsapp-bridge",
+  "private": true,
+  "type": "module",
+  "description": "Local Baileys bridge for Odysseus WhatsApp integration",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.24",
+    "qrcode": "^1.5.4"
+  }
+}

@@ -869,8 +869,9 @@ def _confine_compose_upload_path(token: str) -> Optional[Path]:
 def _attach_compose_uploads(outer: MIMEMultipart, tokens) -> None:
     """Read each staged upload token, build a MIMEBase part, and attach to
     `outer`. Tokens are confined inside COMPOSE_UPLOADS_DIR to prevent traversal.
-    Missing files are skipped silently. Used by /send, scheduled delivery,
-    and the agent send pipeline."""
+    A missing staged file raises instead of being skipped: sending a mail
+    without the attachment the user attached is worse than failing the send.
+    Used by /send, scheduled delivery, and the agent send pipeline."""
     if not tokens:
         return
     for token in tokens:
@@ -881,7 +882,8 @@ def _attach_compose_uploads(outer: MIMEMultipart, tokens) -> None:
         safe_token = path.name
         if not path.is_file():
             logger.warning(f"Attachment token not found: {safe_token}")
-            continue
+            original_name = safe_token.split("_", 1)[1] if "_" in safe_token else safe_token
+            raise FileNotFoundError(f"Attachment is no longer available: {original_name}")
         ctype, encoding = mimetypes.guess_type(str(path))
         if ctype is None or encoding is not None:
             ctype = "application/octet-stream"
