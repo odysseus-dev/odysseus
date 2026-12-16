@@ -1523,6 +1523,13 @@ class ToolRunSecurityContext:
             allow_session_bypass = False
             if yolo_requires_confirmation(binding, tool_name, content):
                 return ToolGateDecision(False, "This operation needs separate approval under YOLO.")
+        # Starting from a private note permits editing that note. Calendar
+        # writes in Ask still need consent, independently of skills discovery.
+        if binding is None and tool_name == "manage_calendar":
+            from core.note_agent_scope import current_note_edit_scope
+            if (current_note_edit_scope() is not None
+                    and capabilities_for_action(tool_name, content).effects - {ToolEffect.READ_PRIVATE}):
+                return ToolGateDecision(False, "Calendar changes from a note require approval.")
         if not TOOL_APPROVAL_GATE_ENABLED:
             return ToolGateDecision(True)
         if allow_session_bypass and (self.approval_gate_bypassed or (
