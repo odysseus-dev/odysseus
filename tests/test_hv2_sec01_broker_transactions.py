@@ -272,3 +272,30 @@ def test_recovery_refuses_mismatched_store_and_concurrent_workspace_writer(tmp_p
             open_broker(wrong_root, wrong_state)
     open_broker(root, state).close()
     open_broker(other_root, other_state).close()
+
+
+@pytest.mark.parametrize("layout", ["repository", "worktree"])
+def test_separate_git_metadata_refused_before_patch_entry(tmp_path, layout):
+    workspace, state = broker_dirs(tmp_path)
+    separate = workspace / "metadata"
+    separate.mkdir()
+    (workspace / ".git").write_text("gitdir: metadata\n")
+    (separate / "HEAD").write_text("ref: refs/heads/main")
+    if layout == "repository":
+        (separate / "objects").mkdir()
+        (separate / "refs").mkdir()
+    else:
+        (separate / "commondir").write_text("../main")
+        (separate / "gitdir").write_text("../.git")
+    tx = open_broker(workspace, state)
+    try:
+        result = tx.execute("metadata", "b" * 64, (
+            Mutation("Makefile", "add", None, b"all:"),
+            Mutation("metadata/hooks/test", "add", None, b"test"),
+        ))
+        assert result["phase"] == "refused_before_entry"
+        assert not result["mutation_attempted"]
+        assert not (workspace / "Makefile").exists()
+        assert not (separate / "hooks").exists()
+    finally:
+        tx.close()

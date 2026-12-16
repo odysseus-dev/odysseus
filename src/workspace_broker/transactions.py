@@ -49,6 +49,13 @@ def _persist(path: Path, value: dict) -> None:
     _sync_dir(path.parent)
 
 
+def _check_write_directory(fd):
+    from src.agent_runtime.path_policy import git_metadata_directory
+
+    if git_metadata_directory(dir_fd=fd):
+        raise TransactionError("Protected patches cannot modify Git metadata")
+
+
 def _relative(value: str) -> tuple[str, ...]:
     if not isinstance(value, str) or not value or "\0" in value or "\\" in value:
         raise ValueError("Invalid workspace-relative target")
@@ -118,11 +125,13 @@ class WorkspaceTransactions:
     def close(self) -> None:
         self._storage.close()
 
-    def _parent(self, relative: str, *, create: bool = False) -> tuple[int, str, Path]:
+    def _parent(self, relative: str, *, create: bool = False, writing: bool = False) -> tuple[int, str, Path]:
         parts = _relative(relative)
         fd = os.open(self.workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         parent = self.workspace
         try:
+            if writing:
+                _check_write_directory(fd)
             for part in parts[:-1]:
                 if create:
                     try:
@@ -133,6 +142,8 @@ class WorkspaceTransactions:
                 next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
                 os.close(fd)
                 fd = next_fd
+                if writing:
+                    _check_write_directory(fd)
                 parent = parent / part
             return fd, parts[-1], parent
         except BaseException:
@@ -145,6 +156,7 @@ class WorkspaceTransactions:
         missing = False
         result = []
         try:
+            _check_write_directory(fd)
             for index, part in enumerate(parts):
                 if missing:
                     result.append("/".join(parts[:index + 1]))
@@ -158,6 +170,7 @@ class WorkspaceTransactions:
                     continue
                 os.close(fd)
                 fd = next_fd
+                _check_write_directory(fd)
             return tuple(result)
         finally:
             os.close(fd)
@@ -320,7 +333,8 @@ class WorkspaceTransactions:
                 record["mutation_attempted"] = True
                 _persist(record_path, record)
                 for entry in entries:
-                    parent_fd, leaf, parent = self._parent(entry["path"], create=entry["kind"] == "add")
+                    parent_fd, leaf, parent = self._parent(
+                        entry["path"], create=entry["kind"] == "add", writing=True)
                     try:
                         current = self._identity(parent_fd, leaf)
                         prior_identity = tuple(entry["prior"]) if entry["prior"] else None

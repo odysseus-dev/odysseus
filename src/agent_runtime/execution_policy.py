@@ -286,22 +286,16 @@ def _runs_outside_the_grant(path) -> bool:
     return any(part.rstrip(" .").casefold() == ".git" for part in parts)
 
 
-def _git_directory(path):
-    def present(name):
-        return os.path.lexists(os.path.join(path, name))
-
-    return ((present("objects") and present("refs"))
-            or (present("commondir") and present("gitdir")))
-
-
 def yolo_git_target(binding, operation) -> bool:
     """Check the dispatcher's sealed paths, including separate Git directories."""
     if (binding is None or binding.mode is not PolicyMode.YOLO or operation is None
             or operation.operation.tool not in {"write_file", "edit_file", "apply_patch"}):
         return False
+    from .path_policy import git_metadata_directory
+
     # Inspect only observed ancestors within the root, never follow gitfiles.
     return any(_runs_outside_the_grant(target.resource.path)
-               or any(_git_directory(parent.path) for parent in target.resource.ancestors)
+               or any(git_metadata_directory(parent.path) for parent in target.resource.ancestors)
                for target in operation.bindings)
 
 
