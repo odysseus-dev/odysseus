@@ -966,3 +966,28 @@ async def test_yolo_mixed_patch_cannot_delete_before_exact_approval(security_adm
                                 owner="alice", session_id="s1")
     assert victim.read_text() == "original"
     assert not (security_admin / "other.txt").exists()
+
+
+@pytest.mark.parametrize("leave", ["ask", "revoke", "complete"])
+async def test_delegated_transition_checks_plan_at_commit(route, monkeypatch, leave):
+    from fastapi import HTTPException
+
+    await route.put_execution_policy("s1", route.PolicyRequest(mode="auto"), _Request())
+    monkeypatch.setattr(route, "is_delegated_credential", lambda request: True)
+    method = "set_policy" if leave == "ask" else "end_policy"
+    change = getattr(route, method)
+
+    def owner_commits_first(*args, **kwargs):
+        _policy().set_policy("alice", "s1", "plan")
+        return change(*args, **kwargs)
+
+    monkeypatch.setattr(route, method, owner_commits_first)
+    with pytest.raises(HTTPException) as error:
+        if leave == "ask":
+            await route.put_execution_policy("s1", route.PolicyRequest(mode="ask"), _Request())
+        elif leave == "revoke":
+            await route.revoke_execution_policy("s1", _Request())
+        else:
+            await route.complete_execution_policy("s1", _Request())
+    assert error.value.status_code == 403
+    assert _policy().session_policy("alice", "s1").mode is _policy().PolicyMode.PLAN

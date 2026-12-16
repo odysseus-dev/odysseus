@@ -449,10 +449,16 @@ def session_policy(owner: str, session_id: str) -> PolicyState:
     return PolicyState(mode, grant)
 
 
+def _require_plan_exit(entry):
+    # Check the same snapshot we are about to replace, under the store lock.
+    if isinstance(entry, dict) and entry.get("mode") == PolicyMode.PLAN.value:
+        raise PermissionError("API tokens cannot take a chat out of Plan mode")
+
+
 @store_transaction(_store_path)
 def set_policy(owner: str, session_id: str, mode: PolicyMode | str, *, workspace: str = "",
                project_id: str | None = None, permissions=None, lifetime_s: int | None = None,
-               objective: str = "") -> PolicyState:
+               objective: str = "", delegated: bool = False) -> PolicyState:
     """Authenticated owner activation. Replaces and ends any previous grant."""
     if not owner or not session_id:
         raise PolicyError("A policy requires an authenticated owner and chat")
@@ -462,6 +468,10 @@ def set_policy(owner: str, session_id: str, mode: PolicyMode | str, *, workspace
     _prune(data, now)
     key = _key(owner, session_id)
     previous = data["sessions"].get(key)
+    if delegated and mode in AUTONOMOUS_MODES:
+        raise PermissionError("API tokens cannot activate autonomous execution")
+    if delegated and mode is not PolicyMode.PLAN:
+        _require_plan_exit(previous)
     if isinstance(previous, dict) and previous.get("grant_id"):
         _end(data, previous["grant_id"], "revoked", now)
     if mode not in AUTONOMOUS_MODES:
@@ -488,13 +498,15 @@ def set_policy(owner: str, session_id: str, mode: PolicyMode | str, *, workspace
 
 
 @store_transaction(_store_path)
-def end_policy(owner: str, session_id: str, *, status: str = "revoked") -> PolicyState:
+def end_policy(owner: str, session_id: str, *, status: str = "revoked", delegated: bool = False) -> PolicyState:
     """Revoke or complete the chat's grant. The chat returns to Ask."""
     if status not in {"revoked", "completed"}:
         raise PolicyError("Unknown grant ending")
     data = _load()
     key = _key(owner, session_id)
     entry = data["sessions"].get(key)
+    if delegated:
+        _require_plan_exit(entry)
     grant = None
     if isinstance(entry, dict) and entry.get("grant_id"):
         _end(data, entry["grant_id"], status, time.time())

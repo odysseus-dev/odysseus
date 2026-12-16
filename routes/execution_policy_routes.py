@@ -87,13 +87,11 @@ def _public(state) -> dict:
     return state.public()
 
 
-def _refuse_delegated_plan_exit(request: Request, owner: str, session_id: str) -> None:
-    """Plan is the owner's read-only choice: a bearer token cannot lift it.
-
-    A token may still tighten a chat (to Plan, or from a grant back to Ask).
-    """
-    if is_delegated_credential(request) and session_policy(owner, session_id).mode is PolicyMode.PLAN:
-        raise HTTPException(403, "API tokens cannot take a chat out of Plan mode")
+def _change_policy(request, change, owner, session_id, *args, **kwargs):
+    try:
+        return _public(change(owner, session_id, *args, delegated=is_delegated_credential(request), **kwargs))
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
 
 
 @router.get("/sessions/{session_id}/execution-policy")
@@ -110,10 +108,8 @@ async def put_execution_policy(session_id: str, body: PolicyRequest, request: Re
         raise HTTPException(400, "mode must be plan, ask, auto or yolo")
     if is_delegated_credential(request) and mode in AUTONOMOUS_MODES:
         raise HTTPException(403, "API tokens cannot activate autonomous execution")
-    if mode is not PolicyMode.PLAN:
-        _refuse_delegated_plan_exit(request, owner, session_id)
     if mode not in AUTONOMOUS_MODES:
-        return _public(set_policy(owner, session_id, mode))
+        return _change_policy(request, set_policy, owner, session_id, mode)
     from routes.chat_routes import _request_privileges
     from src.tool_security import owner_is_admin_or_single_user
 
@@ -147,12 +143,10 @@ async def put_execution_policy(session_id: str, body: PolicyRequest, request: Re
 @router.delete("/sessions/{session_id}/execution-policy")
 async def revoke_execution_policy(session_id: str, request: Request):
     owner = _owner(request, session_id)
-    _refuse_delegated_plan_exit(request, owner, session_id)
-    return _public(end_policy(owner, session_id, status="revoked"))
+    return _change_policy(request, end_policy, owner, session_id, status="revoked")
 
 
 @router.post("/sessions/{session_id}/execution-policy/complete")
 async def complete_execution_policy(session_id: str, request: Request):
     owner = _owner(request, session_id)
-    _refuse_delegated_plan_exit(request, owner, session_id)
-    return _public(end_policy(owner, session_id, status="completed"))
+    return _change_policy(request, end_policy, owner, session_id, status="completed")
