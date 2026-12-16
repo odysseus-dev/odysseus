@@ -368,7 +368,7 @@ def resource_confirmation(commits: Iterable[Any]) -> str:
 
 def _execution_obligation(requirements: CompletionRequirements) -> bool:
     """A derived view of the existing contract, never a separate declaration."""
-    return bool(requirements.action_requested or requirements.required_artifacts or requirements.verifier_required
+    return bool(requirements.required_artifacts or requirements.verifier_required
                 or requirements.executable_verifier_available or requirements.verifier_commands
                 or requirements.required_commands)
 

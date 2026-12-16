@@ -182,6 +182,13 @@ def _verified_effects(ledger: EvidenceLedger, stated: set[str]) -> str:
     return text if ledger._acknowledgement_safe else text + ' ' + _UNSETTLED_QUALIFIER
 
 
+def _execution_required(ledger: EvidenceLedger) -> bool:
+    # A routing signal prevents an empty turn from claiming success. It does
+    # not impose a new artifact/verifier contract on a settled tool response.
+    return (_execution_obligation(ledger.requirements)
+            or (ledger.requirements.action_requested and not ledger.completed_operations()))
+
+
 def _supported_prose(text: str, ledger: EvidenceLedger,
                      decision: CompletionDecision) -> tuple[str, str, set[str]]:
     """Remove unsupported assertions at statement boundaries.
@@ -193,7 +200,7 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
     third result names the records stated that way.
     """
     incomplete = decision.reason if not decision.can_complete and decision.status != CompletionStatus.AWAITING_USER else ''
-    execution_required = _execution_obligation(ledger.requirements)
+    execution_required = _execution_required(ledger)
     # Bare "Done." cannot stand for an external effect nobody verified.
     terminal_claims = execution_required or ledger.uncertain_patch_effect or bool(ledger.unverified_external_effects())
     kept = []
@@ -290,7 +297,7 @@ def _disclosure(answer: str, ledger: EvidenceLedger) -> str:
 
 def _completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDecision) -> tuple[str, str]:
     incomplete = decision.reason if not decision.can_complete and decision.status != CompletionStatus.AWAITING_USER else ''
-    execution_required = _execution_obligation(ledger.requirements)
+    execution_required = _execution_required(ledger)
     prose, removed, stated = _supported_prose(text, ledger, decision)
     effects = _verified_effects(ledger, stated) if removed else ''
     if incomplete or (removed and execution_required and decision.status in {CompletionStatus.UNVERIFIED, CompletionStatus.AWAITING_USER}):
@@ -566,7 +573,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                 if decision.can_complete:
                     decision = replace(decision, status=CompletionStatus.BLOCKED, can_complete=False,
                                        reason='The model ended without a visible answer')
-            if reason and _execution_obligation(requirements) and decision.can_complete and decision.status == CompletionStatus.UNVERIFIED:
+            if reason and _execution_required(ledger) and decision.can_complete and decision.status == CompletionStatus.UNVERIFIED:
                 decision = CompletionDecision(CompletionStatus.UNVERIFIED, False, reason,
                                               decision.evidence_ids, decision.missing_artifacts)
             if holder is not None:
