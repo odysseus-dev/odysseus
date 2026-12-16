@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1199-pr40-editor-precache';
+const CACHE_NAME = 'odysseus-v1200-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -161,6 +161,8 @@ const PRECACHE = [
   '/static/js/chatStream.js?v=20261026devsync1',
   '/static/js/chat.js?v=20260917toolttft1',
   '/static/js/cookbook.js',
+  '/static/js/cookbook/domain/running/taskPresentation.js',
+  '/static/js/cookbook/domain/running/servePhase.js',
   '/static/js/cookbookModelDirectories.js',
   '/static/js/cookbookSchedule.js',
   '/static/js/search-chat.js',
