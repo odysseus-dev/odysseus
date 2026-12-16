@@ -346,7 +346,7 @@ async def test_second_provider_failure_never_replays_a_completed_tool(monkeypatc
     assert next(e['data'] for e in events if e.get('type') == 'completion_decision')['status'] == 'failed'
 
 
-@pytest.mark.parametrize("final", ["answer", "empty", "native", "textual", "alternate", "invoke", "error", "budget", "failed-read"])
+@pytest.mark.parametrize("final", ["answer", "empty", "native", "textual", "alternate", "invoke", "raw", "error", "budget", "failed-read"])
 async def test_empty_source_answer_has_one_bounded_dispatch_free_recovery(monkeypatch, security_admin, final):
     source = security_admin / "input.txt"
     if final != "failed-read":
@@ -360,6 +360,7 @@ async def test_empty_source_answer_has_one_bounded_dispatch_free_recovery(monkey
         "textual": frames(answer='<tool_call>{"name":"write_file","arguments":{}}</tool_call>'),
         "alternate": frames(answer='[TOOL_CALL] read_file({"path":"x"})'),
         "invoke": frames(answer='<invoke name="read_file"></invoke>'),
+        "raw": frames(answer='call:create_document{"title":"hidden"}'),
         "error": ['event: error\ndata: {"error":"failure"}\n\n'],
     }
     rounds = [frames(read), [event({"delta": "private trace", "thinking": True}), DONE]]
@@ -1350,3 +1351,14 @@ async def test_repeated_failure_preserves_one_recovery_round(monkeypatch, securi
     starts = [event['call_id'] for event in events if event.get('type') == 'tool_start']
     assert starts == (['first', 'repair'] if repairs else ['first'])
     assert chunks.count(DONE) == 1
+
+
+@pytest.mark.parametrize('quote', ['`{}`', '```xml\n{}\n```', '~~~\n{}\n~~~', '> {}', '```\n{}'])
+async def test_textual_example_never_dispatches(monkeypatch, security_admin, quote):
+    (security_admin / 'input.txt').write_text('private')
+    example = quote.format('<tool_call>{"name":"read_file","arguments":{"path":"input.txt"}}</tool_call>')
+    requests = script(monkeypatch, [frames(answer=example), frames(answer='unexpected')])
+    _, events = await run(request(security_admin, 'main', force_textual_tool_transport=True))
+    assert not any(e.get('type') == 'tool_start' for e in events)
+    assert len(requests) == 1
+    assert example in ''.join(e.get('content', '') + e.get('delta', '') for e in events)

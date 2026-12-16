@@ -253,11 +253,23 @@ def _argument_diagnostic(error):
     return f"{path}: violates the {constraint} constraint in the offered schema"
 
 
-_CODE_SPAN = re.compile(r'```.*?```|`[^`\n]+`', re.S)
+# Mask display text at its original offsets. Decode a real envelope from
+# the original bytes so Markdown inside a JSON string stays intact.
+_CODE_SPAN = re.compile(
+    r'^[ \t]*(?P<fence>`{3,}|~{3,})[^\n]*(?:\n.*?^[ \t]*(?P=fence)[`~]*[ \t]*$|.*\Z)'
+    r'|^[ \t]*>[^\n]*|(?P<ticks>`+)(?!`).*?(?P=ticks)(?!`)'
+    r'|["“\x27]<tool_call>.*?</tool_call>["”\x27]', re.S | re.M)
+_TEXTUAL_CALL = re.compile(r'<tool_call>(.*?)</tool_call>', re.S)
+
+
+def _protocol_text(text):
+    return _CODE_SPAN.sub(lambda match: ' ' * len(match.group()), text)
+
+
 # Textual call formats this engine does not execute. Each needs the opening of
 # an actual call, not the bare name of the format.
 _UNSUPPORTED_TEXTUAL_CALL = re.compile(
-    r'<\s*invoke\s+name\s*=|[｜|]\s*DSML\s*[｜|]|\[/TOOL_CALL\]|</tool_code>|'
+    r'\bcall:[\w.-]+\s*\{|<\s*invoke\s+name\s*=|[｜|]\s*DSML\s*[｜|]|\[/TOOL_CALL\]|</tool_code>|'
     r'(?:\[TOOL_CALL\]|<tool_code>)\s*(?:\{|[\w.-]+\s*\()', re.I)
 
 
@@ -274,15 +286,13 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
     calls = copy.deepcopy(round_result.calls)
     if not round_result.native_seen:
         text = round_result.text
-        matches = list(re.finditer(r'<tool_call>(.*?)</tool_call>', text, re.S))
-        # Judge markup outside code spans only, and by its call structure: an
-        # answer that names a format ("DeepSeek calls this DSML") is prose.
-        prose = _CODE_SPAN.sub(' ', text)
-        if (prose.count('<tool_call') != len(re.findall(r'<tool_call>.*?</tool_call>', prose, re.S))
+        prose = _protocol_text(text)
+        matches = list(_TEXTUAL_CALL.finditer(prose))
+        if (prose.count('<tool_call') != len(matches) or prose.count('</tool_call>') != len(matches)
                 or _UNSUPPORTED_TEXTUAL_CALL.search(prose)):
             raise RunValidationError('Incomplete or unsupported textual tool batch')
         for index, match in enumerate(matches):
-            item = _strict_json_loads(match.group(1))
+            item = _strict_json_loads(text[match.start(1):match.end(1)])
             if not isinstance(item, dict) or not isinstance(item.get('arguments'), dict):
                 raise RunValidationError('Textual arguments must be an explicit object')
             calls.append({'id': f'text:{round_number}:{index}', 'name': item.get('name'),
@@ -1460,14 +1470,17 @@ async def stream_execution(options, profile):
                     error = result.error
                     break
                 state.transition(Phase.VALIDATING)
-                if recovering_answer:
-                    from src.tool_parsing import _contains_explicit_tool_markup, strip_tool_blocks
+                if recovering_answer or spec_answer_mode:
+                    from src.tool_parsing import _contains_explicit_tool_markup
 
                     # Recovery has no tool offer. Do not present an action envelope
                     # as an answer, even when it uses an unsupported spelling.
-                    attempted = (result.native_seen or result.calls or '<tool_call' in result.text
-                                 or _contains_explicit_tool_markup(result.text))
-                    answer = '' if attempted else strip_tool_blocks(result.text, skip_fenced=True).strip()
+                    prose = _protocol_text(result.text)
+                    attempted = (result.native_seen or result.calls or '<tool_call' in prose
+                                 or _UNSUPPORTED_TEXTUAL_CALL.search(prose)
+                                 or _contains_explicit_tool_markup(prose))
+                    answer = '' if attempted else result.text.strip()
+                if recovering_answer:
                     if recovering_answer is AnswerRecovery.TOOL_FAILURE:
                         if not answer:
                             answer = 'The previous tool call failed and I could not complete the requested operation.'
@@ -1475,9 +1488,6 @@ async def stream_execution(options, profile):
                     yield event({'type': 'final_response', 'content': answer})
                     break
                 if spec_answer_mode:
-                    from src.tool_parsing import strip_tool_blocks
-
-                    answer = strip_tool_blocks(result.text, skip_fenced=True).strip()
                     if not answer:
                         raise RunValidationError('Spec direct answer contained no visible text')
                     yield event({'delta': answer})
@@ -1490,7 +1500,7 @@ async def stream_execution(options, profile):
                                            denial_authority=effective_authority.restrict(
                                                disabled_tools=native_denials))
                 except ValueError as exc:
-                    if hook is not None or not (result.calls or '<tool_call' in (result.text or '')):
+                    if hook is not None or not (result.calls or '<tool_call' in _protocol_text(result.text or '')):
                         raise
                     state.transition(Phase.EXECUTING)
                     err_msg = _validation_message(exc)
