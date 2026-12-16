@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
-  _isFinishedDownload, _statusLabel, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
+  _isFinishedDownload, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
 } from '../static/js/cookbook/domain/running/taskPresentation.js';
 import { _parseServePhase } from '../static/js/cookbook/domain/running/servePhase.js';
 
@@ -108,4 +110,97 @@ test('serve log phases retain priority and output fields', () => {
   ];
   for (const [snapshot, expected] of cases) assert.deepEqual(_parseServePhase(snapshot), expected);
   assert.throws(() => _parseServePhase(1), TypeError);
+});
+
+test('background status monitor updates #cookbook-bg-status for active downloads without throwing ReferenceError', () => {
+  const cookbookUrl = new URL('../static/js/cookbook.js', import.meta.url).href;
+  const runningUrl = new URL('../static/js/cookbookRunning.js', import.meta.url).href;
+  const script = `
+    import assert from 'node:assert/strict';
+    const store = new Map();
+    const elements = new Map();
+    function makeEl(id) {
+      return {
+        id, style: { display: 'none', color: '' }, textContent: '', innerHTML: '', className: '',
+        dataset: {}, children: [],
+        classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+        addEventListener() {}, removeEventListener() {},
+        querySelector() { return null; }, querySelectorAll() { return []; },
+        appendChild() {}, remove() {}, setAttribute() {}, getAttribute() { return null; },
+      };
+    }
+    const statusEl = makeEl('cookbook-bg-status');
+    elements.set('cookbook-bg-status', statusEl);
+    globalThis.HTMLElement = class {};
+    globalThis.HTMLInputElement = class extends globalThis.HTMLElement { get value() { return ''; } set value(_) {} };
+    globalThis.MutationObserver = class { observe() {} disconnect() {} };
+    globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+    globalThis.requestAnimationFrame = () => 0;
+    globalThis.cancelAnimationFrame = () => {};
+    let intervalFn = null;
+    globalThis.setInterval = (fn) => { intervalFn = fn; return 1; };
+    globalThis.clearInterval = () => {};
+    globalThis.window = {
+      addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+      location: { origin: 'http://127.0.0.1:7000', protocol: 'http:', host: '127.0.0.1:7000' },
+      localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) },
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    };
+    globalThis.localStorage = globalThis.window.localStorage;
+    globalThis.document = {
+      hidden: false,
+      visibilityState: 'visible',
+      documentElement: makeEl('html'),
+      body: makeEl('body'),
+      head: makeEl('head'),
+      getElementById: id => elements.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: tag => makeEl(tag),
+      addEventListener() {}, removeEventListener() {},
+    };
+    globalThis.CustomEvent = class CustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail; } };
+    globalThis.CSS = { escape: s => String(s) };
+    const responses = [
+      [{ session_id: 'dl_1', type: 'download', status: 'running', progress: '47% · 8 MB/s', model: 'Qwen/Qwen3-8B' }],
+      [{ session_id: 'dl_1', type: 'download', status: 'running', progress: 'Downloading (incomplete total...)', model: 'Qwen/Qwen3-8B' }],
+      [{ session_id: 'srv_1', type: 'serve', status: 'running', progress: 'warming up', model: 'Qwen/Qwen3-8B' }],
+      [],
+    ];
+    let pollIdx = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/api/cookbook/state')) return { ok: true, json: async () => ({ tasks: [] }) };
+      if (String(url).includes('/api/cookbook/tasks/status')) {
+        const tasks = responses[Math.min(pollIdx++, responses.length - 1)];
+        return { ok: true, json: async () => ({ tasks }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    };
+    await import(${JSON.stringify(cookbookUrl)});
+    const running = await import(${JSON.stringify(runningUrl)});
+    running._startBackgroundMonitor();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(statusEl.textContent, 'downloading 47%');
+    assert.equal(statusEl.style.display, '');
+    assert.equal(typeof intervalFn, 'function');
+    intervalFn();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(statusEl.textContent, 'downloading');
+    assert.equal(statusEl.style.display, '');
+    intervalFn();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(statusEl.textContent, 'warming up');
+    assert.equal(statusEl.style.display, '');
+    intervalFn();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(statusEl.style.display, 'none');
+    process.exit(0);
+  `;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
 });

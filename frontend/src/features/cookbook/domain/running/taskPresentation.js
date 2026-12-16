@@ -88,4 +88,4 @@ function _taskDisplayName(task) {
   return part ? `${name} · ${part}` : name;
 }
 
-export { _isFinishedDownload, _statusLabel, _taskBadge, _downloadNameFromPayload, _taskDisplayName };
+export { _isFinishedDownload, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName };

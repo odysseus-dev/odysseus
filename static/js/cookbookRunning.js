@@ -12,7 +12,7 @@ import { portOf, nextFreePort } from './cookbookPorts.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 
 import {
-  _isFinishedDownload, _statusLabel, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
+  _isFinishedDownload, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
 } from './cookbook/domain/running/taskPresentation.js';
 import { _parseServePhase } from './cookbook/domain/running/servePhase.js';
 
