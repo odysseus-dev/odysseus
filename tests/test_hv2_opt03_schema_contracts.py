@@ -519,6 +519,34 @@ def test_requested_body_cannot_be_omitted(action, content):
     assert validate_batch(proposal, schema, set())
 
 
+@pytest.mark.parametrize("args", [
+    # "Create Side with the content Lisbon, and pin my existing note Trip":
+    # the pin is its own operation and has no body to supply.
+    {"action": "update", "id": "n1", "pinned": True},
+    {"action": "update", "id": "n1", "archived": True},
+    {"action": "update", "id": "n1", "label": "travel"},
+    {"action": "update", "id": "n1", "checklist_items": [{"text": "milk", "done": True}]},
+    {"action": "add", "title": "Shop", "checklist_items": [{"text": "milk"}]},
+])
+def test_requested_body_does_not_refuse_a_call_with_its_own_change(args):
+    schema = [s for s in FUNCTION_TOOL_SCHEMAS if s["function"]["name"] == "manage_notes"]
+    proposal = CandidateRound(native_seen=True, calls=[
+        {"id": "n", "name": "manage_notes", "arguments": json.dumps(args)}])
+    assert validate_batch(proposal, schema, set(), note_body_required=True)
+
+
+@pytest.mark.parametrize("args", [
+    {"action": "update", "id": "n1", "title": "Trip"},
+    {"action": "add", "title": "Trip", "note_type": "note"},
+])
+def test_requested_body_is_still_required_when_the_call_changes_nothing_else(args):
+    schema = [s for s in FUNCTION_TOOL_SCHEMAS if s["function"]["name"] == "manage_notes"]
+    proposal = CandidateRound(native_seen=True, calls=[
+        {"id": "n", "name": "manage_notes", "arguments": json.dumps(args)}])
+    with pytest.raises(ValueError, match="requested note body"):
+        validate_batch(proposal, schema, set(), note_body_required=True)
+
+
 def test_mixed_example_and_call_preserve_original_json():
     example = '<tool_call>{"name":"read_file","arguments":{"path":"example"}}</tool_call>'
     content = "Use `code` or call:create_document{} as a literal."

@@ -296,6 +296,10 @@ def _requests_note_body(message):
             r"\b(?:empty|blank|no)\s+(?:note|body|content|text)\b", message, re.I))
 
 
+_NOTE_CHANGES_WITHOUT_BODY = frozenset({
+    "pinned", "archived", "checklist_items", "items", "color", "label", "due_date"})
+
+
 def validate_batch(round_result, schemas, dispatched_ids, *, external_names=frozenset(),
                    required_read=None, round_number=1, denial_inventory=(), denial_authority=None,
                    note_body_required=False):
@@ -367,7 +371,12 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
         except jsonschema.ValidationError as exc:
             raise RunValidationError(_argument_diagnostic(exc)) from exc
         if (note_body_required and name == "manage_notes" and not denial_only
-                and args.get("action") in {"add", "update"}):
+                and args.get("action") in {"add", "update"}
+                # The request's body belongs to one call. A call that carries its
+                # own change (a pin, an archive, checklist items) is another
+                # operation of the same message, often on another note: asking
+                # it for "the requested note body" invites writing that body there.
+                and not _NOTE_CHANGES_WITHOUT_BODY.intersection(args)):
             body = args.get("content")
             if args["action"] == "add" and args.get("title"):
                 body = body or args.get("body") or args.get("text")
