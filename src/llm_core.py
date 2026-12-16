@@ -4561,6 +4561,10 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     response_started = False
     # ── Native Ollama streaming ──
     if provider == "ollama":
+        import secrets
+        # Older native responses omit IDs. A positional ID alone repeats on
+        # every round and collides with the canonical replay ledger.
+        call_prefix = secrets.token_hex(12)
         _ollama_tool_calls: List[Dict] = []
         _harmony_router = _HarmonyStreamRouter()
         _ollama_actual_model = ""
@@ -4623,7 +4627,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             yield _incomplete_stream_event()
                             return
                         _ollama_tool_calls.append({
-                            "id": tc.get("id") or f"call_{len(_ollama_tool_calls)}",
+                            "id": tc.get("id") or f"call_{call_prefix}_{len(_ollama_tool_calls)}",
                             "name": _unalias_harmony_tool_name(fn.get("name") or "", model),
                             "arguments": json.dumps(arguments),
                         })

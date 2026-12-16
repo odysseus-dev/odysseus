@@ -311,7 +311,12 @@ async def test_native_ollama_stream_generates_distinct_route_ids_and_preserves_t
         ]}, "done": True})]
     _, events, _ = await _stream(monkeypatch, lines, url="http://localhost:11434")
     calls = next(event["calls"] for event in events if event.get("type") == "tool_calls")
-    assert [call["id"] for call in calls] == ["call_0", "call_1"]
+    _, later, _ = await _stream(monkeypatch, lines, url="http://localhost:11434")
+    second = next(event["calls"] for event in later if event.get("type") == "tool_calls")
+    ids = [call["id"] for call in calls + second]
+    assert all(ids) and len(set(ids)) == 4
+    for group in (calls, second):
+        assert [identity["id"].rsplit("_", 1)[1] for identity in group] == ["0", "1"]
     assert [json.loads(call["arguments"]) for call in calls] == [{"query": "Lisbon"}, {"query": "Porto"}]
     assert any(event.get("delta") == "native reasoning" and event.get("thinking") for event in events)
 
@@ -503,3 +508,16 @@ async def test_duplicate_live_ids_rejected_by_other_native_adapters(monkeypatch,
     assert any(c.startswith('event: error') for c in chunks)
     assert not any(e.get('type') == 'tool_calls' for e in events)
     assert 'data: [DONE]\n\n' not in chunks
+
+async def test_ollama_replay_and_partial_batch_are_not_renumbered(monkeypatch):
+    url = "http://localhost:11434"
+    one = {"id": "given", "function": {"name": "web_search", "arguments": {"query": "test"}}}
+    for batch, done in [([one, one], True), ([one], False)]:
+        chunks, events, _ = await _stream(monkeypatch, [
+            json.dumps({"message": {"tool_calls": batch}, "done": done})], url=url)
+        assert not any(event.get("type") == "tool_calls" for event in events)
+        assert any("event: error" in chunk for chunk in chunks)
+    for _ in range(2):
+        _, events, _ = await _stream(monkeypatch, [
+            json.dumps({"message": {"tool_calls": [one]}, "done": True})], url=url)
+        assert next(e["calls"][0]["id"] for e in events if e.get("type") == "tool_calls") == "given"
