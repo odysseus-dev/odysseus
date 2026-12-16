@@ -99,36 +99,57 @@ def test_openrouter_refusal_of_disabled_reasoning_is_retried_once_and_remembered
             self.end_headers()
             self.wfile.write(data)
 
-    monkeypatch.setattr(llm_core, "_OPENROUTER_REASONING_MANDATORY", set())
+    monkeypatch.setattr(llm_core, "_OPENROUTER_REASONING_MANDATORY", {})
     server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
 
-    async def post(payload, **kwargs):
+    model = "openai/gpt-oss-20b"
+    monkeypatch.setattr(llm_core, "_detect_provider", lambda url: "openrouter")
+    monkeypatch.setattr(llm_core, "_is_host_dead", lambda *args: False)
+
+    async def post(model, budget=None):
         async with httpx.AsyncClient(trust_env=False) as client:
-            async with llm_core._provider_stream_with_reasoning_retry(client, "POST", url, json=payload, **kwargs) as response:
-                return response.status_code, (await response.aread()).decode()
+            monkeypatch.setattr(llm_core, "_get_http_client", lambda: client)
+            return "".join([chunk async for chunk in llm_core.stream_llm(
+                url, model, [{"role": "user", "content": "hello"}], thinking_mode="off",
+                _completion=llm_core.StreamCompletion.STRICT, _strict_retry=budget)])
 
     try:
-        payload = {"model": "openai/gpt-oss-20b", "reasoning": {"effort": "none"}}
-        # Without the retry (a sealed body), the refusal reaches the caller intact.
-        status, raw = asyncio.run(post(dict(payload)))
-        assert status == 400 and "Reasoning is mandatory" in raw
-        status, _ = asyncio.run(post(payload, reasoning_retry=(payload, "openai/gpt-oss-20b")))
-        assert status == 200
+        exhausted = llm_core.StrictProviderRetry()
+        exhausted.retries = 2
+        assert '400' in asyncio.run(post("exhausted", exhausted))
+        budget = llm_core.StrictProviderRetry()
+        assert "[DONE]" in asyncio.run(post(model, budget))
+        assert budget.retries == 1
         assert [("reasoning" in body) for body in bodies] == [True, True, False]
-        # Another 400 is not a reasoning refusal and is passed through once.
-        other = {"model": "m", "reasoning": {"effort": "none"}, "unrelated": True}
+        assert "[DONE]" in asyncio.run(post(model))
+        assert len(bodies) == 4 and "reasoning" not in bodies[-1]
+        assert not llm_core._openrouter_refused_disabled_reasoning(
+            '{"error":{"message":"Bad request"}}', bodies[0], model, url)
         monkeypatch.setattr(llm_core, "_openrouter_refused_disabled_reasoning", lambda *args: False)
-        assert asyncio.run(post(other, reasoning_retry=(other, "m")))[0] == 400
-        assert len(bodies) == 4
+        assert "400" in asyncio.run(post("m"))
+        assert len(bodies) == 5
     finally:
         server.shutdown()
         server.server_close()
 
-    later = {}
-    llm_core._apply_hosted_thinking_mode(later, "openrouter", "openai/gpt-oss-20b:free", "off")
-    assert "reasoning" not in later
-    untouched = {}
-    llm_core._apply_hosted_thinking_mode(untouched, "openrouter", "moonshotai/kimi-k3", "off")
-    assert untouched["reasoning"] == {"effort": "none"}
+    for target, name in [(url, model + ":free"), (url + "/other", model), (url, "moonshotai/kimi-k3")]:
+        untouched = {}
+        llm_core._apply_hosted_thinking_mode(untouched, "openrouter", name, "off", target)
+        assert untouched["reasoning"] == {"effort": "none"}
+
+
+def test_mandatory_reasoning_cache_is_bounded_and_route_specific(monkeypatch):
+    cache = {}
+    monkeypatch.setattr(llm_core, "_OPENROUTER_REASONING_MANDATORY", cache)
+    monkeypatch.setattr(llm_core, "_REASONING_CACHE_LIMIT", 2)
+    for model in ("a", "b", "c"):
+        assert llm_core._openrouter_refused_disabled_reasoning(
+            '{"error":{"message":"Reasoning is mandatory"}}',
+            {"reasoning": {"effort": "none"}, "provider": {"order": ["x"]}}, model, "url")
+    assert len(cache) == 2
+    for model, route, omitted in (("a", "x", False), ("c", "x", True), ("c", "y", False)):
+        payload = {"provider": {"order": [route]}}
+        llm_core._apply_hosted_thinking_mode(payload, "openrouter", model, "off", "url")
+        assert ("reasoning" not in payload) is omitted

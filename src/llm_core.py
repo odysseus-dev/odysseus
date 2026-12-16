@@ -1842,6 +1842,7 @@ def _apply_hosted_thinking_mode(
     provider: str,
     model: str,
     thinking_mode: Optional[str],
+    target: str = "",
 ) -> None:
     """Translate the shared thinking switch for hosted APIs that support it."""
     mode = _normalize_thinking_mode(thinking_mode)
@@ -1849,7 +1850,9 @@ def _apply_hosted_thinking_mode(
     if not mode:
         return
     if provider == "openrouter":
-        if mode == "off" and _openrouter_requires_reasoning(model_id):
+        with _reasoning_cache_lock:
+            mandatory = _reasoning_route(target, model, payload) in _OPENROUTER_REASONING_MANDATORY
+        if mode == "off" and (mandatory or model_id.split(":", 1)[0] in {"x-ai/grok-4.5", "grok-4.5"}):
             payload.pop("reasoning", None)
             return
         payload["reasoning"] = {"enabled": True} if mode == "on" else {"effort": "none"}
@@ -1857,30 +1860,32 @@ def _apply_hosted_thinking_mode(
         payload["thinking"] = {"type": "enabled" if mode == "on" else "disabled"}
 
 
-# Models OpenRouter refused "reasoning: effort none" for in this process.
-# There is no list to ask for, so the refusal itself is the source.
-_OPENROUTER_REASONING_MANDATORY: set = set()
+# Only an explicit refusal of our opt-out establishes this capability.
+_OPENROUTER_REASONING_MANDATORY = {}
+_REASONING_CACHE_LIMIT = 128
+_reasoning_cache_lock = threading.Lock()
 
 
-def _openrouter_requires_reasoning(model: str) -> bool:
-    """Return whether OpenRouter exposes a model as reasoning-mandatory."""
-    model_id = str(model or "").strip().lower().split(":", 1)[0]
-    return model_id in {"x-ai/grok-4.5", "grok-4.5"} or model_id in _OPENROUTER_REASONING_MANDATORY
+def _reasoning_route(target, model, payload):
+    return target, model, json.dumps(payload.get("provider"), sort_keys=True)
 
 
-def _openrouter_refused_disabled_reasoning(raw: str, payload, model: str) -> bool:
-    """Whether a 400 body is OpenRouter refusing our "effort none" for this model.
-
-    Such models ("Reasoning is mandatory for this endpoint and cannot be
-    disabled") fail every turn of a chat whose thinking switch is off. The
-    model is remembered so later requests leave the field out.
-    """
-    reasoning = payload.get("reasoning") if isinstance(payload, dict) else None
+def _openrouter_refused_disabled_reasoning(raw, payload, model, target):
+    reasoning = payload.get("reasoning")
     if not isinstance(reasoning, dict) or reasoning.get("effort") != "none":
         return False
-    if not re.search(r"reasoning is mandatory", str(raw or ""), re.I):
+    try:
+        error = json.loads(raw)["error"]
+        message = error["message"]
+    except (ValueError, KeyError, TypeError):
         return False
-    _OPENROUTER_REASONING_MANDATORY.add(str(model or "").strip().lower().split(":", 1)[0])
+    if not isinstance(message, str) or not re.match(r"^\s*Reasoning is mandatory\b", message, re.I):
+        return False
+    key = _reasoning_route(target, model, payload)
+    with _reasoning_cache_lock:
+        _OPENROUTER_REASONING_MANDATORY[key] = True
+        if len(_OPENROUTER_REASONING_MANDATORY) > _REASONING_CACHE_LIMIT:
+            del _OPENROUTER_REASONING_MANDATORY[next(iter(_OPENROUTER_REASONING_MANDATORY))]
     return True
 
 
@@ -3021,7 +3026,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
         model_customization.apply_sampling(payload, url, model)
         _apply_local_generation_stability(payload, target_url, model)
         _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
-        _apply_hosted_thinking_mode(payload, provider, model, thinking_mode)
+        _apply_hosted_thinking_mode(payload, provider, model, thinking_mode, target_url)
         _apply_deepseek_v4_reasoning_defaults(
             payload, target_url, model, thinking_mode
         )
@@ -3431,7 +3436,7 @@ async def llm_call_async(
         model_customization.apply_sampling(payload, url, model)
         _apply_local_generation_stability(payload, target_url, model)
         _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
-        _apply_hosted_thinking_mode(payload, provider, model, thinking_mode)
+        _apply_hosted_thinking_mode(payload, provider, model, thinking_mode, target_url)
         _apply_deepseek_v4_reasoning_defaults(
             payload, target_url, model, thinking_mode
         )
@@ -3719,29 +3724,6 @@ async def _provider_stream_context(client, *args, **kwargs):
             raise ProviderTransportCleanupError("Provider transport cleanup failed") from exc
         raise
 
-
-@asynccontextmanager
-async def _provider_stream_with_reasoning_retry(client, *args, reasoning_retry=None, **kwargs):
-    """Open one provider stream, resending once if OpenRouter insists on reasoning.
-
-    ``reasoning_retry`` is ``(payload, model)`` for a request whose body is the
-    mutable ``json=payload``: when OpenRouter refuses the disabled-reasoning
-    field for a reasoning-mandatory model, the field is dropped and the request
-    is sent once more instead of failing the turn.
-    """
-    if reasoning_retry is not None:
-        payload, model = reasoning_retry
-        refused = False
-        async with _provider_stream_context(client, *args, **kwargs) as first:
-            if first.status_code == 400:
-                raw = (await first.aread()).decode(errors="replace")
-                refused = _openrouter_refused_disabled_reasoning(raw, payload, model)
-            if not refused:
-                yield first
-                return
-        payload.pop("reasoning", None)
-    async with _provider_stream_context(client, *args, **kwargs) as response:
-        yield response
 
 def _trailer_error_payload(message: str, status: int = 502) -> dict:
     return {"error": message, "status": status, "fallback_eligible": False}
@@ -4223,13 +4205,15 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                      and all(tool.get("type") == "function" for tool in tools or ()) else None)
             from src.agent_runtime.authority import active_request_authority
 
+            reasoning_retry = (_d13_submission is None and _detect_provider(url) == "openrouter"
+                               and _normalize_thinking_mode(thinking_mode) == "off")
             while True:
                 # Every provider attempt is a new outbound request for the
                 # admitted account, including a pre-content retry.
                 authority = active_request_authority()
                 if authority is not None and not authority.owner_is_current():
                     raise _FallbackIneligibleHTTPException(403, "The account for this operation is no longer active.")
-                attempt = {} if retry is not None else None
+                attempt = {} if retry is not None or reasoning_retry else None
                 if attempt is not None:
                     strict_options["_precontent_attempt"] = attempt
                 delay = None
@@ -4252,7 +4236,12 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                 )) as stream:
                     async for chunk in stream:
                         if attempt and not emitted and chunk.startswith("event: error"):
-                            delay = retry.next_delay(attempt["retry_after"])
+                            if attempt.get("mandatory_reasoning") and reasoning_retry:
+                                reasoning_retry = False
+                                if retry is None or retry.next_delay(None) is not None:
+                                    delay = 0
+                            elif retry is not None and "retry_after" in attempt:
+                                delay = retry.next_delay(attempt["retry_after"])
                             if delay is not None:
                                 break
                         emitted = True
@@ -4309,7 +4298,7 @@ def _openai_stream_payload(url, target_url, provider, model, messages, temperatu
     model_customization.apply_sampling(payload, url, model)
     _apply_local_generation_stability(payload, target_url, model)
     _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
-    _apply_hosted_thinking_mode(payload, provider, model, thinking_mode)
+    _apply_hosted_thinking_mode(payload, provider, model, thinking_mode, target_url)
     _apply_deepseek_v4_reasoning_defaults(
         payload, target_url, model, thinking_mode
     )
@@ -4903,17 +4892,17 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
             _d13_submission.require_current(final=True)
         else:
             request_body = {"json": payload}
-        async with _provider_stream_with_reasoning_retry(
-            client, 'POST', target_url, headers=h, timeout=stream_timeout,
-            # A sealed D13 body cannot be edited; the refusal is still learned below.
-            reasoning_retry=(payload, model) if _d13_submission is None else None, **request_body,
+        async with _provider_stream_context(
+            client, 'POST', target_url, headers=h, timeout=stream_timeout, **request_body,
         ) as r:
             response_started = True
             _clear_host_dead(target_url)
             if r.status_code != 200:
                 raw = (await r.aread()).decode(errors="replace")
-                if r.status_code == 400:
-                    _openrouter_refused_disabled_reasoning(raw, payload, model)
+                if (r.status_code == 400 and provider == "openrouter" and _d13_submission is None
+                        and _precontent_attempt is not None
+                        and _openrouter_refused_disabled_reasoning(raw, payload, model, target_url)):
+                    _precontent_attempt["mandatory_reasoning"] = True
                 friendly = _format_upstream_error(r.status_code, raw, target_url)
                 _note_precontent_http_failure(_precontent_attempt, r)
                 yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly})}\n\n'

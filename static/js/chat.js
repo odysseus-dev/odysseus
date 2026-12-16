@@ -848,6 +848,7 @@ import { invalidateSettings } from './appConfig.js';
     thinkingToggle.className = `chat-context-toggle${thinkingOn ? ' active' : ''}`;
     thinkingToggle.setAttribute('role', 'switch');
     thinkingToggle.setAttribute('aria-label', 'Thinking for this chat');
+    thinkingRow.title = 'Off hides thinking and requests that the provider disable it. Some models require reasoning.';
     thinkingToggle.setAttribute('aria-checked', thinkingOn ? 'true' : 'false');
     thinkingToggle.addEventListener('click', async (event) => {
       event.stopPropagation();
@@ -857,7 +858,7 @@ import { invalidateSettings } from './appConfig.js';
         thinkingToggle.classList.toggle('active', next);
         thinkingToggle.setAttribute('aria-checked', next ? 'true' : 'false');
         thinkingRow.querySelector('.chat-context-toggle-state').textContent = next ? 'On' : 'Off';
-        uiModule.showToast(`Thinking ${next ? 'on' : 'off'} for this chat`);
+        uiModule.showToast(next ? 'Thinking on for this chat' : 'Thinking hidden. Some models require reasoning.');
       }
       thinkingToggle.disabled = false;
     });
