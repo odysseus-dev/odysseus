@@ -266,6 +266,17 @@ def _protocol_text(text):
     return _CODE_SPAN.sub(lambda match: ' ' * len(match.group()), text)
 
 
+def _direct_answer(text):
+    """Keep Spec prose and examples while discarding unoffered proposals."""
+    parts = []
+    start = 0
+    for match in _TEXTUAL_CALL.finditer(_protocol_text(text)):
+        parts.append(text[start:match.start()])
+        start = match.end()
+    parts.append(text[start:])
+    return ' '.join(parts).strip()
+
+
 # Textual call formats this engine does not execute. Each needs the opening of
 # an actual call, not the bare name of the format.
 _UNSUPPORTED_TEXTUAL_CALL = re.compile(
@@ -1496,11 +1507,14 @@ async def stream_execution(options, profile):
                 if recovering_answer or spec_answer_mode:
                     # Recovery has no tool offer. Do not present an action envelope
                     # as an answer, even when it uses an unsupported spelling.
-                    prose = _protocol_text(result.text)
-                    attempted = (result.native_seen or result.calls or '<tool_call' in prose
+                    answer = result.text.strip() if recovering_answer else _direct_answer(result.text)
+                    prose = _protocol_text(answer)
+                    attempted = ((recovering_answer and (result.native_seen or result.calls))
+                                 or '<tool_call' in prose
                                  or _UNSUPPORTED_TEXTUAL_CALL.search(prose)
                                  or '</tool_call>' in prose)
-                    answer = '' if attempted else result.text.strip()
+                    if attempted:
+                        answer = ''
                 if recovering_answer:
                     if recovering_answer is AnswerRecovery.TOOL_FAILURE:
                         if not answer:

@@ -19,7 +19,8 @@ def test_spec_direct_mode_defaults(monkeypatch):
 
 @pytest.mark.parametrize('entry', ['main', 'wrapped'])
 @pytest.mark.parametrize('mode', ['empty_menu', 'tool_choice_none'])
-async def test_spec_direct_filters_proposals_before_dispatch(monkeypatch, security_admin, entry, mode):
+@pytest.mark.parametrize('example', [False, True])
+async def test_spec_direct_filters_proposals_before_dispatch(monkeypatch, security_admin, entry, mode, example):
     options = request(security_admin, entry)
     monkeypatch.setattr(model_tool_surface, '_configured_model_tool_surface_raw', lambda *a, **k: 'spec')
     monkeypatch.setenv('ODYSSEUS_SPEC_DIRECT_NOTOOLS', '1')
@@ -31,14 +32,15 @@ async def test_spec_direct_filters_proposals_before_dispatch(monkeypatch, securi
 
     monkeypatch.setattr(spec_router, 'spec_route_tools_async', rank)
     markup = '<tool_call>{"name":"read_file","arguments":{"path":"input.txt"}}</tool_call>'
-    requests = script(monkeypatch, [frames(call(), answer='Answer.' + markup)])
+    answer = f'Example: `{markup}`.' if example else 'Answer.'
+    requests = script(monkeypatch, [frames(call(), answer=answer + markup)])
     chunks, events = await run(dict(options, thinking_mode='off'), entry)
     assert len(requests) == 1, chunks
     sent = requests[0][0]
     assert sent['tool_choice_none'] == (mode == 'tool_choice_none')
     assert bool(sent['tools']) == (mode == 'tool_choice_none')
     assert sent['thinking_mode'] == 'off'
-    assert ''.join(e.get('delta', '') for e in events) == 'Answer.'
+    assert ''.join(e.get('delta', '') for e in events) == answer
     assert not any(e.get('type') in ('tool_start', 'tool_output') for e in events)
 
 
