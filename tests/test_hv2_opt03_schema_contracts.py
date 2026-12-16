@@ -517,3 +517,12 @@ def test_requested_body_cannot_be_omitted(action, content):
     with pytest.raises(ValueError, match="requested note body"):
         validate_batch(proposal, schema, set(), note_body_required=True)
     assert validate_batch(proposal, schema, set())
+
+
+def test_mixed_example_and_call_preserve_original_json():
+    example = '<tool_call>{"name":"read_file","arguments":{"path":"example"}}</tool_call>'
+    content = "Use `code` or call:create_document{} as a literal."
+    call = {"name": "create_document", "arguments": {"title": "Syntax", "content": content}}
+    text = "```xml\n" + example + "\n```\n<tool_call>" + json.dumps(call) + "</tool_call>"
+    [(validated, _)] = validate_batch(CandidateRound(text=text), FUNCTION_TOOL_SCHEMAS, set())
+    assert json.loads(validated["arguments"]) == call["arguments"]

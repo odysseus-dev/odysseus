@@ -662,3 +662,12 @@ def test_manager_success_cannot_cover_another_target_or_attempt():
         assert completion_answer(claim, ledger, ledger.evaluate())[1]
     claim = "I ran manage_notes delete on note n2 and manage_calendar delete on event n1."
     assert completion_answer(claim, ledger, ledger.evaluate()) == (claim, "")
+
+
+def test_explicit_operations_bind_to_their_own_tools():
+    ledger = _receipts(("manage_notes", {"action": "list"}, 0),
+                       ("manage_calendar", {"action": "delete"}, 0))
+    claim = "I ran manage_notes with action=list and manage_calendar with action=delete."
+    assert completion_answer(claim, ledger, ledger.evaluate()) == (claim, "")
+    assert completion_answer("I ran manage_notes with action=delete and manage_calendar with action=list.",
+                             ledger, ledger.evaluate())[1]

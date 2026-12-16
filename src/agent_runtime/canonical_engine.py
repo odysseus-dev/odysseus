@@ -257,7 +257,7 @@ def _argument_diagnostic(error):
 # the original bytes so Markdown inside a JSON string stays intact.
 _CODE_SPAN = re.compile(
     r'^[ \t]*(?P<fence>`{3,}|~{3,})[^\n]*(?:\n.*?^[ \t]*(?P=fence)[`~]*[ \t]*$|.*\Z)'
-    r'|^[ \t]*>[^\n]*|(?P<ticks>`+)(?!`).*?(?P=ticks)(?!`)'
+    r'|^[ \t]*>[^\n]*|(?<!`)(?P<ticks>`+)(?!`).*?(?P=ticks)(?!`)'
     r'|["“\x27]<tool_call>.*?</tool_call>["”\x27]', re.S | re.M)
 _TEXTUAL_CALL = re.compile(r'<tool_call>(.*?)</tool_call>', re.S)
 
@@ -269,6 +269,7 @@ def _protocol_text(text):
 # Textual call formats this engine does not execute. Each needs the opening of
 # an actual call, not the bare name of the format.
 _UNSUPPORTED_TEXTUAL_CALL = re.compile(
+    r'<\|tool_call\|>|<｜tool▁call▁begin｜>|<(?:function_call|function_model)>\s*\{|'
     r'\bcall:[\w.-]+\s*\{|<\s*invoke\s+name\s*=|[｜|]\s*DSML\s*[｜|]|\[/TOOL_CALL\]|</tool_code>|'
     r'(?:\[TOOL_CALL\]|<tool_code>)\s*(?:\{|[\w.-]+\s*\()', re.I)
 
@@ -301,7 +302,7 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
         prose = _protocol_text(text)
         matches = list(_TEXTUAL_CALL.finditer(prose))
         if (prose.count('<tool_call') != len(matches) or prose.count('</tool_call>') != len(matches)
-                or _UNSUPPORTED_TEXTUAL_CALL.search(prose)):
+                or _UNSUPPORTED_TEXTUAL_CALL.search(_TEXTUAL_CALL.sub(' ', prose))):
             raise RunValidationError('Incomplete or unsupported textual tool batch')
         for index, match in enumerate(matches):
             item = _strict_json_loads(text[match.start(1):match.end(1)])
@@ -1493,14 +1494,12 @@ async def stream_execution(options, profile):
                     break
                 state.transition(Phase.VALIDATING)
                 if recovering_answer or spec_answer_mode:
-                    from src.tool_parsing import _contains_explicit_tool_markup
-
                     # Recovery has no tool offer. Do not present an action envelope
                     # as an answer, even when it uses an unsupported spelling.
                     prose = _protocol_text(result.text)
                     attempted = (result.native_seen or result.calls or '<tool_call' in prose
                                  or _UNSUPPORTED_TEXTUAL_CALL.search(prose)
-                                 or _contains_explicit_tool_markup(prose))
+                                 or '</tool_call>' in prose)
                     answer = '' if attempted else result.text.strip()
                 if recovering_answer:
                     if recovering_answer is AnswerRecovery.TOOL_FAILURE:

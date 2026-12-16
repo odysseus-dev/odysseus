@@ -1231,8 +1231,8 @@ class EvidenceLedger:
     def _supports_operation_claim(self, statement: str) -> bool:
         """A run claim that names operations this turn's receipts show succeeded.
 
-        "I ran the list action" names ``list``; "I ran manage_notes" names every
-        manage_notes operation. Each named operation needs an authoritative
+        A tool name scopes its actions, selectors and count to the successful
+        calls of that tool. Each named operation needs an authoritative
         successful receipt. A claim naming none, or any remote success, stays
         unsupported: a remote acknowledgement never shows the remote state.
         """
@@ -1243,7 +1243,7 @@ class EvidenceLedger:
 
         # Bind an action and its selectors to one receipt. An unsuccessful
         # sibling (including the same action on another target) proves nothing.
-        text = statement.replace("`", "").strip()
+        text = statement.replace("`", "").strip().rstrip(".!?")
         tools = {tool.lower() for tool, *_ in self._operations if tool}
         named = [m for m in re.finditer(r"\b[\w-]+\b", text)
                  if m.group().lower() in tools or m.group().lower().startswith("manage_")]
@@ -1258,8 +1258,15 @@ class EvidenceLedger:
         return True
 
     def _supports_invocations(self, text, tool, external):
-        receipts = [(action.lower(), args) for name, action, ok, identity, args in self._operations
-                    if ok and identity not in external and (not tool or name.lower() == tool)]
+        receipts = []
+        seen = set()
+        for name, action, ok, identity, args in self._operations:
+            if not ok or identity in external or (tool and name.lower() != tool):
+                continue
+            if identity and identity in seen:
+                continue
+            seen.add(identity)
+            receipts.append((action.lower(), args))
         if not receipts:
             return False
         fields = {}
@@ -1322,6 +1329,7 @@ class EvidenceLedger:
                     for entry in self.unverified_external_effects()}
         return tuple(dict.fromkeys(f"{tool} {action}".strip() for tool, action, ok, action_id, _ in self._operations
                                    if ok and tool and action_id not in external))
+
     def _supports_artifact_claim(self, kind: EvidenceKind, paths: Sequence[str]) -> bool:
         """Match every claimed artifact by identity, never by basename."""
         targets = tuple(paths) or self.requirements.required_artifacts
