@@ -2138,7 +2138,11 @@ async def execute_tool_block(
                 remote_execution = external_resource_call and operation.tool in CONTAINED_EXECUTION_TOOLS
                 depends_on_grant = (authority.autonomy is not None
                                     and not authority.permits(operation, allow_autonomy=False))
-                if remote_execution or depends_on_grant:
+                from src.agent_runtime.execution_policy import yolo_git_target
+                if yolo_git_target(authority.autonomy, resource_operation):
+                    from src.tool_capabilities import ToolGateDecision
+                    decision = ToolGateDecision(False, "Git metadata needs separate approval under YOLO.")
+                elif remote_execution or depends_on_grant:
                     # Session-wide and native-client conveniences only apply to
                     # independently authorized operations. An Auto/YOLO grant
                     # retains its own external-context and backend limits.

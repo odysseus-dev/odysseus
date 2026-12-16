@@ -210,6 +210,8 @@ class BoundFilesystemOperation:
             target_fd = os.open(name, flags, mode, dir_fd=parent_fd)
             try:
                 self._require_identity(target_fd, resource.identity)
+                if not read_only and os.fstat(target_fd).st_nlink != 1:
+                    raise ResourceIdentityError("Sealed write target has another link")
                 yield target_fd
             finally:
                 os.close(target_fd)

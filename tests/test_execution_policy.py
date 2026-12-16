@@ -834,6 +834,8 @@ async def test_yolo_defaults_are_local_and_bounded(route, monkeypatch, workspace
     ("manage_skills", {"action": "publish"}),
     ("manage_notes", {"action": "unknown"}),
     ("manage_notes", {"action": "update", "checklist_items": []}),
+    ("manage_notes", {"action": "update", "checklist_items": [{"text": " "}]}),
+    ("manage_calendar", {"action": "update_event", "description": " "}),
     ("manage_notes", {"action": "update", "id": "n", "content": ""}),
     ("manage_notes", {"action": "update", "id": "n", "content": " \n"}),
     ("manage_settings", {"action": "get"}),
@@ -991,3 +993,54 @@ async def test_delegated_transition_checks_plan_at_commit(route, monkeypatch, le
             await route.complete_execution_policy("s1", _Request())
     assert error.value.status_code == 403
     assert _policy().session_policy("alice", "s1").mode is _policy().PolicyMode.PLAN
+
+
+@pytest.mark.parametrize("kind", ["write_file", "edit_file", "apply_patch", "gitdir", "hardlink", "source"])
+async def test_yolo_bound_workspace_targets(security_admin, kind):
+    from src.tool_approvals import tool_approval_store
+    from src.tool_execution import ToolBlock, execute_tool_block
+
+    workspace = security_admin
+    metadata = workspace / ("repo-data" if kind == "gitdir" else ".git")
+    (metadata / "hooks").mkdir(parents=True)
+    (metadata / "objects").mkdir()
+    (metadata / "refs").mkdir()
+    (metadata / "HEAD").write_text("ref: refs/heads/main")
+    if kind == "gitdir":
+        (workspace / ".git").write_text("gitdir: repo-data\n")
+    hook = metadata / "hooks" / "pre-commit"
+    hook.write_text("before\n")
+    alias = workspace / "alias"
+    if kind == "hardlink":
+        alias.hardlink_to(hook)
+    else:
+        alias.symlink_to(hook)
+    tool = "write_file"
+    args = {"path": "alias", "content": "after"}
+    if kind == "gitdir":
+        args["path"] = "repo-data/hooks/pre-commit"
+    if kind == "source":
+        args["path"] = "Makefile"
+    if kind == "edit_file":
+        tool, args = kind, {"path": "alias", "old_string": "before", "new_string": "after"}
+    if kind == "apply_patch":
+        tool, args = kind, {"patch_text": "*** Begin Patch\n*** Update File: alias\n@@\n-before\n+after\n*** End Patch"}
+    binding = _policy().set_policy("alice", "s1", "yolo", workspace=str(workspace)).binding()
+    authority = _authority(workspace, "Edit files in my workspace.", binding=binding)
+    _, result = await execute_tool_block(
+        ToolBlock(tool, json.dumps(args)), owner="alice", session_id="s1", workspace=str(workspace),
+        security_context=_security(workspace), request_authority=authority)
+    assert hook.read_text() == "before\n", result
+    if kind == "hardlink":
+        assert result["blocked"]
+    elif kind == "source":
+        assert (workspace / "Makefile").read_text() == "after"
+    else:
+        assert result.get("approval_required"), result
+        tool_approval_store.consume(result["ask_user"]["approval_id"], decision="deny",
+                                    owner="alice", session_id="s1")
+
+def test_yolo_document_replacement_cannot_clear_body(security_admin):
+    ep = _policy()
+    grant = ep.set_policy("alice", "s1", "yolo").grant
+    assert ep.yolo_requires_confirmation(grant, "update_document", "  ")

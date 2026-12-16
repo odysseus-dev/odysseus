@@ -227,14 +227,22 @@ def _sensitive_action(tool, content, effects) -> bool:
             return False
         if action not in _PRIVATE_ACTION_WRITES.get(tool, ()) or tool == "manage_skills":
             return True
-    if action == "update" and E.WRITE_PRIVATE in effects:
+    if action in {"update", "edit", "update_event"} and E.WRITE_PRIVATE in effects:
         args = _parse_tool_args(content)
-        if any(args.get(key) == [] for key in ("items", "checklist_items")):
-            return True
+        for key in ("items", "checklist_items"):
+            if key in args:
+                items = args[key]
+                if not isinstance(items, list) or not items or any(
+                        not isinstance(item, dict) or not isinstance(item.get("text"), str)
+                        or not item["text"].strip() for item in items):
+                    return True
         # Blanking a stored body is a deletion of its content, like a blank
         # write_file below.
-        if any(isinstance(args.get(key), str) and not args[key].strip() for key in ("content", "body", "text")):
+        if any(isinstance(args.get(key), str) and not args[key].strip() for key in (
+                "content", "body", "text", "description", "summary")):
             return True
+    if tool == "update_document":
+        return not isinstance(content, str) or not content.strip()
     if tool == "manage_tasks":
         if action == "pause":
             return False
@@ -270,14 +278,31 @@ def _runs_outside_the_grant(path) -> bool:
 
     Commands need a card under YOLO; a file under ``.git`` (a hook, or config
     naming one) is a command the user runs later with no card and no sandbox.
-    Judged on the requested path: a missing or unreadable one is not waved through.
+    Check the selector here and every bound destination before dispatch.
     """
     if not isinstance(path, str) or not path.strip():
         return True
-    import os
+    parts = path.strip().replace("\\", "/").split("/")
+    return any(part.rstrip(" .").casefold() == ".git" for part in parts)
 
-    parts = os.path.normpath(path.strip().replace("\\", "/")).split("/")
-    return any(part.lower() == ".git" for part in parts)
+
+def _git_directory(path):
+    def present(name):
+        return os.path.lexists(os.path.join(path, name))
+
+    return ((present("objects") and present("refs"))
+            or (present("commondir") and present("gitdir")))
+
+
+def yolo_git_target(binding, operation) -> bool:
+    """Check the dispatcher's sealed paths, including separate Git directories."""
+    if (binding is None or binding.mode is not PolicyMode.YOLO or operation is None
+            or operation.operation.tool not in {"write_file", "edit_file", "apply_patch"}):
+        return False
+    # Inspect only observed ancestors within the root, never follow gitfiles.
+    return any(_runs_outside_the_grant(target.resource.path)
+               or any(_git_directory(parent.path) for parent in target.resource.ancestors)
+               for target in operation.bindings)
 
 
 def yolo_requires_confirmation(binding, tool_name, content) -> bool:
