@@ -84,7 +84,7 @@ _TEST_STATUS_CLAIM = re.compile(
     r'(?:pass(?:ed|ing)?|succeeded|successful(?:ly)?|green)\b|'
     r'\b(?:zero|no|0)\s+(?:test\s+)?failures\b', re.I)
 _EXECUTION_CLAIM = re.compile(
-    r'\b(?:(?:I|we|I\'ve|we\'ve|and)\s+(?:have\s+)?(?:successfully\s+)?(?:ran|executed|tested|verified|created|added|updated|edited|modified|wrote|saved|stored|fixed|completed|sent|deleted|submitted|published|deployed|configured|uploaded)|'
+    r'\b(?:(?:I|we|I\'ve|we\'ve|and)\s+(?:have\s+)?(?:successfully\s+)?(?:ran|called(?=\s+`?[\w-]+_[\w-]+)|executed|tested|verified|created|added|updated|edited|modified|wrote|saved|stored|fixed|completed|sent|deleted|submitted|published|deployed|configured|uploaded)|'
     rf'(?:file|artifact|document|note|memory|command|script|service|server|email|message|record|resource|{_ARTIFACT_PATH})\s+(?:was\s+|has\s+been\s+|is\s+)?(?:successfully\s+)?(?:created|added|updated|edited|written|saved|stored|executed|started|sent|deleted|submitted|published|deployed|configured)|'
     r'(?:successfully\s+)(?:ran|executed|created|added|updated|edited|saved|stored|completed|sent|deleted|submitted|published|deployed)|'
     r'(?:the\s+)?(?:remote\s+)?(?:operation|request|call|mutation|action)\s+(?:was\s+|has\s+)?(?:successfully\s+)?(?:completed|succeeded|finished))\b', re.I)
@@ -394,7 +394,17 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
         # A completion declaration is not a filesystem permission. Only the
         # explicit, vetted runtime workspace may be read for artifact versions.
         trusted_workspace = vet_workspace(bound.get('workspace')) if bound.get('workspace') else ''
-        requirements = replace(requirements, workspace_root=trusted_workspace or '')
+        from backend.agent.capabilities import explanatory_request, explicit_execution_request, explicit_manager_write
+        from src.action_intents import classify_tool_intent
+
+        contract = bound.get('turn_contract')
+        action_requested = bool(getattr(contract, 'required', ()) or getattr(contract, 'unavailable', ())
+                                or explicit_manager_write(trusted_instruction)
+                                or explicit_execution_request(trusted_instruction)
+                                or (not explanatory_request(trusted_instruction)
+                                    and classify_tool_intent(trusted_instruction).needs_tools))
+        requirements = replace(requirements, workspace_root=trusted_workspace or '',
+                               action_requested=action_requested)
         # The user's literal commands are fixed by the instruction alone; nothing
         # the inner stream declares later can add or remove them.
         user_commands = (requirements.required_commands, requirements.unresolved_commands)
@@ -469,7 +479,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                             requirements = requirements_from_runtime_context({'completion_requirements': declared})
                             requirements = replace(
                                 requirements, workspace_root=trusted_workspace or '',
-                                required_commands=user_commands[0], unresolved_commands=user_commands[1],
+                                action_requested=action_requested, required_commands=user_commands[0], unresolved_commands=user_commands[1],
                                 verifier_required=requirements.verifier_required or bool(user_commands[0]))
                             journal.completion_requirements = requirements
                             # New obligations affect future receipts only. Never

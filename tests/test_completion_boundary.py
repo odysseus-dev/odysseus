@@ -624,3 +624,41 @@ def test_missing_mutation_evidence_does_not_assert_file_absence():
     decision, answer = _artifact_turn([_READ])
     assert not decision.can_complete and decision.missing_artifacts == ('one.txt',)
     assert 'Missing artifacts' not in answer and 'one.txt' in answer
+
+
+@pytest.mark.parametrize('claim', [
+    'I ran `manage_notes` with `action="delete"`.',
+    'I ran manage_notes delete.',
+    'I ran the manage_notes delete action.',
+    'I called manage_notes twice.',
+    'I ran manage_calendar delete on event 99.',
+    'I ran manage_calendar with action=delete and id="99".',
+    'I ran manage_notes list and manage_calendar list.',
+])
+def test_invocation_needs_correlated_success(claim):
+    ledger = _receipts(('manage_notes', {'action': 'list'}, 0),
+                       ('manage_calendar', {'action': 'delete', 'id': '42'}, 0))
+    assert completion_answer(claim, ledger, ledger.evaluate())[1]
+
+
+@pytest.mark.parametrize("claim", ["The note was created.", "We added the note.", "Done."])
+async def test_action_request_cannot_be_downgraded_to_conversation(claim):
+    @with_completion_gate
+    async def stream(messages):
+        yield _event({"type": "metrics", "data": {"completion_requirements": {}}})
+        yield _event({"type": "final_response", "content": claim})
+        yield DONE
+
+    chunks = [c async for c in stream([{"role": "user", "content": "Create a note called Trip."}])]
+    assert claim not in "".join(chunks)
+    assert not _decision(chunks)["can_complete"]
+
+
+def test_manager_success_cannot_cover_another_target_or_attempt():
+    ledger = _receipts(("manage_notes", {"action": "delete", "id": "n1"}, 1),
+                       ("manage_notes", {"action": "delete", "id": "n2"}, 0),
+                       ("manage_calendar", {"action": "delete", "id": "n1"}, 0))
+    for claim in ("I ran manage_notes delete on note n1.", "I ran manage_notes delete twice."):
+        assert completion_answer(claim, ledger, ledger.evaluate())[1]
+    claim = "I ran manage_notes delete on note n2 and manage_calendar delete on event n1."
+    assert completion_answer(claim, ledger, ledger.evaluate()) == (claim, "")

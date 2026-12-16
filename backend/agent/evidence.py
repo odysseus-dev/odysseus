@@ -94,9 +94,12 @@ class CompletionRequirements:
     # Run directives whose command could not be read literally and safely. They
     # are recorded so the gap is explicit; no evidence is ever attributed to them.
     unresolved_commands: tuple[str, ...] = ()
+    # Set only from the trusted request or the server turn contract.
+    action_requested: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
+        data.pop("action_requested")
         data["required_artifacts"] = list(self.required_artifacts)
         data["verifier_commands"] = list(self.verifier_commands)
         # Emitted only when present so every other payload keeps its prior shape.
@@ -365,7 +368,7 @@ def resource_confirmation(commits: Iterable[Any]) -> str:
 
 def _execution_obligation(requirements: CompletionRequirements) -> bool:
     """A derived view of the existing contract, never a separate declaration."""
-    return bool(requirements.required_artifacts or requirements.verifier_required
+    return bool(requirements.action_requested or requirements.required_artifacts or requirements.verifier_required
                 or requirements.executable_verifier_available or requirements.verifier_commands
                 or requirements.required_commands)
 
@@ -742,7 +745,7 @@ class EvidenceLedger:
         self._action_order: dict[str, int] = {}
         # Receipt operation identity (tool, action, succeeded, action id), kept
         # privately so prose naming an operation can be matched to its receipt.
-        self._operations: list[tuple[str, str, bool, str]] = []
+        self._operations: list[tuple[str, str, bool, str, dict]] = []
         self.uncertain_patch_effect = False
         self.resource_commits = ()
         # Whether every attempted side-effecting operation of the logical turn
@@ -969,7 +972,8 @@ class EvidenceLedger:
             arguments = {}
         action = arguments.get("action") if isinstance(arguments, Mapping) else ""
         self._operations.append((tool, action if isinstance(action, str) else "",
-                                 bool(authoritative and success), str(event.get("action_id") or "")))
+                                 bool(authoritative and success), str(event.get("action_id") or ""),
+                                 arguments if isinstance(arguments, dict) else {}))
         self._append(
             kind=EvidenceKind.TOOL_RESULT,
             success=success,
@@ -1237,59 +1241,76 @@ class EvidenceLedger:
         external = {str(getattr(entry["assessment"], "action_id", "") or "")
                     for entry in self.unverified_external_effects()}
 
-        def said(word: str, suffix: str = "") -> bool:
-            return bool(word) and re.search(rf'(?<![\w-]){re.escape(word)}(?![\w-]){suffix}', statement, re.I) is not None
-
-        nouns = r'\s+(?:actions?|operations?|calls?|commands?|requests?)\b'
-        kinds = r'(?:\s+and\s+[\w-]+)*' + nouns
-        # Every operation the sentence lists ("the list and delete actions"),
-        # read from the text rather than the receipts: one with no successful
-        # receipt makes the whole claim unsupported.
-        tools = {tool.lower() for tool, _, _, _ in self._operations}
-        for listed in re.finditer(r'((?:[\w-]+\s*,\s*)*[\w-]+(?:\s*,?\s+and\s+[\w-]+)*)' + nouns, statement, re.I):
-            for word in re.split(r'\s*,\s*(?:and\s+)?|\s+and\s+', listed.group(1)):
-                word = word.strip().lower()
-                if not word or word.isdigit() or word in tools or word in _GENERIC_OPERATION_WORDS:
-                    continue
-                if not any(action.lower() == word and ok and action_id not in external
-                           for _, action, ok, action_id in self._operations):
-                    return False
-        # An argument spelling (action="delete", action: delete) names that
-        # operation as plainly as "the delete action" does.
-        for claimed in re.finditer(r'\baction[`\'"]?\s*[=:]\s*[`\'"]?([A-Za-z_][\w-]*)', statement, re.I):
-            if not any(action.lower() == claimed.group(1).lower() and ok and action_id not in external
-                       for _, action, ok, action_id in self._operations):
-                return False
-        # The same list after a tool's name, with no noun ("manage_notes list
-        # and delete"). It counts once its first word is an action that tool
-        # ran, and ends at the clause, so "manage_notes list and it returned
-        # 13 notes" lists only list.
-        word = r'[A-Za-z][\w-]*'
-        separator = r'\s*(?:,\s*(?:and\s+|then\s+)?|\s+and\s+(?:then\s+)?|\s+then\s+)'
-        ends = r'(?=\s*(?:[.,;:!?)]|$)|\s+(?:on|for|to|with|in|from|at|of|by)\b)'
-        for tool in {tool for tool, _, _, _ in self._operations if tool}:
-            ran = {action.lower() for receipt_tool, action, _, _ in self._operations if receipt_tool == tool and action}
-            for listed in re.finditer(rf'(?<![\w-]){re.escape(tool)}\s+({word}(?:{separator}{word})*){ends}', statement, re.I):
-                words = [w.lower() for w in re.findall(word, listed.group(1)) if w.lower() not in {"and", "then"}]
-                if not words or words[0] not in ran:
-                    continue
-                for listed_word in words[1:]:
-                    if not any(receipt_tool == tool and action.lower() == listed_word and ok and action_id not in external
-                               for receipt_tool, action, ok, action_id in self._operations):
-                        return False
-        named: set[tuple[str, str]] = set()
-        for tool, action, _, _ in self._operations:
-            tool_named = said(tool)
-            if action and (said(action, kinds) or ("_" in action and said(action)) or (tool_named and said(action))):
-                named.add((tool, action))
-        for tool, action, _, _ in self._operations:
-            if said(tool) and not any(named_tool == tool for named_tool, _ in named):
-                named.add((tool, action))
+        # Bind an action and its selectors to one receipt. An unsuccessful
+        # sibling (including the same action on another target) proves nothing.
+        text = statement.replace("`", "").strip()
+        tools = {tool.lower() for tool, *_ in self._operations if tool}
+        named = [m for m in re.finditer(r"\b[\w-]+\b", text)
+                 if m.group().lower() in tools or m.group().lower().startswith("manage_")]
         if not named:
+            return self._supports_invocations(text, "", external)
+        for index, match in enumerate(named):
+            tool = match.group().lower()
+            start = match.start() if index else 0
+            end = named[index + 1].start() if index + 1 < len(named) else len(text)
+            if tool not in tools or not self._supports_invocations(text[start:end], tool, external):
+                return False
+        return True
+
+    def _supports_invocations(self, text, tool, external):
+        receipts = [(action.lower(), args) for name, action, ok, identity, args in self._operations
+                    if ok and identity not in external and (not tool or name.lower() == tool)]
+        if not receipts:
             return False
-        return all(any((tool, action) == operation and ok and action_id not in external
-                       for tool, action, ok, action_id in self._operations)
-                   for operation in named)
+        fields = {}
+        for match in re.finditer(
+                r"""\b(action|(?:\w+_)?id|index|uid|path|title|query|label)['"]?\s*[=:]\s*"""
+                r"""(?:"([^"]*)"|'([^']*)'|([\w./-]+))""", text, re.I):
+            key = match[1].lower()
+            value = next(v for v in match.groups()[1:] if v is not None)
+            if key in fields and fields[key] != value:
+                return False
+            fields[key] = value
+        for match in re.finditer(r"\b(?:on|for)\s+(?:the\s+)?(item|note|event|document|file)\s+#?([\w/-]+)", text, re.I):
+            key = "index" if match[1].lower() == "item" else "path" if match[1].lower() == "file" else "id"
+            if key in fields and fields[key] != match[2]:
+                return False
+            fields[key] = match[2]
+        explicit = fields.pop("action", "").lower()
+        receipts = [(action, args) for action, args in receipts
+                    if all(key in args and str(args[key]) == value for key, value in fields.items())]
+
+        actions = []
+        if explicit:
+            actions.append(explicit)
+        word = r"[A-Za-z][\w-]*"
+        series = word + rf"(?:(?:,\s*(?:and\s+|then\s+)?|\s+and\s+(?:then\s+)?|\s+then\s+){word})*"
+        nouns = r"\s+(?:actions?|operations?|calls?|commands?|requests?)\b(?!\s*[=:])"
+        for match in re.finditer(rf"\b({series}){nouns}", text, re.I):
+            actions.extend(w for w in re.findall(word, match[1].lower())
+                           if w not in _GENERIC_OPERATION_WORDS and w not in {"and", "then", tool})
+        if tool:
+            # Bare action lists follow a tool name or a labelled list of calls.
+            match = re.search(rf"\b{re.escape(tool)}(?:\s+calls?:)?\s+({series})", text, re.I)
+            if match:
+                words = re.findall(word, match[1].lower())
+                if words[0] not in {"tool", "with", "using", "and", "for", "on", "twice", "once",
+                                    "three", "call", "calls", "to", "action", "then"}:
+                    actions.extend(w for w in words if w not in {"and", "then", "it", "which"})
+        if not tool and not actions:
+            return False
+        if actions:
+            receipts = [(action, args) for action, args in receipts if action in actions]
+            if any(not any(action == required for action, _ in receipts) for required in actions):
+                return False
+        count = re.search(r"\b(once|twice|thrice)\b|\b(\d+|one|two|three|four|five)\s+(?:[\w-]+\s+)?(?:times?|calls?|operations?|actions?)\b", text, re.I)
+        if count:
+            value = (count[1] or count[2]).lower()
+            numbers = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                       "once": 1, "twice": 2, "thrice": 3}
+            if str(len(receipts)) != str(numbers.get(value, value)):
+                return False
+        return bool(receipts)
 
     def completed_operations(self) -> tuple[str, ...]:
         """"tool action" for each operation with a successful receipt, in order.
@@ -1299,7 +1320,7 @@ class EvidenceLedger:
         """
         external = {str(getattr(entry["assessment"], "action_id", "") or "")
                     for entry in self.unverified_external_effects()}
-        return tuple(dict.fromkeys(f"{tool} {action}".strip() for tool, action, ok, action_id in self._operations
+        return tuple(dict.fromkeys(f"{tool} {action}".strip() for tool, action, ok, action_id, _ in self._operations
                                    if ok and tool and action_id not in external))
     def _supports_artifact_claim(self, kind: EvidenceKind, paths: Sequence[str]) -> bool:
         """Match every claimed artifact by identity, never by basename."""
