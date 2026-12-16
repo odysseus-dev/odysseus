@@ -500,3 +500,20 @@ def test_an_answer_that_names_a_tool_call_format_is_prose(answer):
 def test_an_unsupported_or_incomplete_textual_call_still_fails_the_batch(answer):
     with pytest.raises(ValueError, match="Incomplete or unsupported textual tool batch"):
         validate_batch(CandidateRound(text=answer), FUNCTION_TOOL_SCHEMAS, set())
+
+
+@pytest.mark.parametrize("action", ["add", "update"])
+@pytest.mark.parametrize("content", [None, "", "   "])
+def test_requested_body_cannot_be_omitted(action, content):
+    from src.agent_runtime.canonical_engine import _requests_note_body
+    assert _requests_note_body("Create a note titled Trip with content Bring the map.")
+    assert not _requests_note_body("Create an empty note called Trip.")
+    schema = [s for s in FUNCTION_TOOL_SCHEMAS if s["function"]["name"] == "manage_notes"]
+    args = {"action": action, "title": "Trip"}
+    if content is not None:
+        args["content"] = content
+    proposal = CandidateRound(native_seen=True, calls=[
+        {"id": "n", "name": "manage_notes", "arguments": json.dumps(args)}])
+    with pytest.raises(ValueError, match="requested note body"):
+        validate_batch(proposal, schema, set(), note_body_required=True)
+    assert validate_batch(proposal, schema, set())

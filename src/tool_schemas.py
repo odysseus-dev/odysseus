@@ -1154,7 +1154,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_notes",
-            "description": "Manage saved notes and checklists. For add, use title and content or checklist_items. Search by title/topic. Use get with an explicit id for full body and indexed items. Filter list by label or archived. Archive via update. Delete only on explicit request. A due_date sends a reminder, so avoid duplicate calendar events.",
+            "description": "Manage saved notes and checklists. For add or update, put requested body text in content. A title alone creates an empty note. Use checklist_items for tasks. Search by title/topic. Use get with an explicit id for full body and indexed items. Filter list by label or archived. Archive via update. Delete only on explicit request. A due_date sends a reminder, so avoid duplicate calendar events.",
             "parameters": {
                 "type": "object",
                 "properties": {

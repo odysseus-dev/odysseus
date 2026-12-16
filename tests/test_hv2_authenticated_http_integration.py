@@ -31,6 +31,7 @@ calls = []
 proposal_offers = {}
 ordinary_memory = 'Store the fact that my instrument is a cello.'
 ordinary_note = 'Jot down the packing plan.'
+body_request = 'Create a note titled Trip with content Bring the map.'
 memory_change = 'Correct my saved memory about my room to the downstairs study.'
 readonly_notes = 'List my saved notes.'
 document_rounds = 0
@@ -91,6 +92,16 @@ async def provider(**kwargs):
                                          'text': 'I prefer the upstairs study room.'})}]}) + '\n\n'
         else:
             yield 'data: ' + json.dumps({'delta': 'Recorded.'}) + '\n\n'
+    elif user == body_request:
+        results = [m for m in messages if m.get('role') == 'tool']
+        if not results or 'content' in results[-1]['content'] and 'not run' in results[-1]['content']:
+            args = {'action': 'add', 'title': 'Trip'}
+            if results:
+                args['content'] = 'Bring the map.'
+            yield 'data: ' + json.dumps({'type': 'tool_calls', 'calls': [{
+                'id': 'trip-' + str(len(results)), 'name': 'manage_notes', 'arguments': json.dumps(args)}]}) + '\n\n'
+        else:
+            yield 'data: ' + json.dumps({'delta': 'Turn settled.'}) + '\n\n'
     elif user in {ordinary_memory, ordinary_note, memory_change, readonly_notes}:
         tool = 'manage_memory' if user in {ordinary_memory, memory_change} else 'manage_notes'
         proposal_offers[user] = [
@@ -241,6 +252,17 @@ async def main():
         with SessionLocal() as db:
             note = db.query(Note).filter_by(owner='alice', title='Packing plan').one()
             assert note.content == 'Bring the printed itinerary.'
+
+        manager.create_session('note-body', 'Body', 'http://fake.test', 'fake-model', owner='alice')
+        response = await alice.post('/api/chat_stream', data=chat('note-body', body_request))
+        assert response.status_code == 200 and 'content' in response.text
+        if '"approval_id"' in response.text:
+            with SessionLocal() as db:
+                assert db.query(Note).filter_by(owner='alice', title='Trip').count() == 0
+            response = await decide(alice, 'note-body', approval_card(response), 'approve')
+        with SessionLocal() as db:
+            trip = db.query(Note).filter_by(owner='alice', title='Trip').one()
+            assert trip.content == 'Bring the map.', response.text[-1200:]
 
         manager.create_session('memory-change', 'Change', 'http://fake.test', 'fake-model', owner='alice')
         edited = await alice.post('/api/chat_stream', data=chat('memory-change', memory_change))

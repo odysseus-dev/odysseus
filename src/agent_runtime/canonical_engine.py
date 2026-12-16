@@ -273,8 +273,20 @@ _UNSUPPORTED_TEXTUAL_CALL = re.compile(
     r'(?:\[TOOL_CALL\]|<tool_code>)\s*(?:\{|[\w.-]+\s*\()', re.I)
 
 
+def _requests_note_body(message):
+    """Only explicit body instructions narrow an otherwise optional field."""
+    if not re.search(r"\b(?:notes?|manage_notes)\b", message, re.I):
+        return False
+    return bool(re.search(
+        r"\b(?:with|and|set|include|put)\s+(?:the\s+)?(?:following\s+)?(?:body|content|text)\b"
+        r"|\b(?:body|content|text)\s*[:=]|\b(?:saying|containing|that says)\s+\S",
+        message, re.I) and not re.search(
+            r"\b(?:empty|blank|no)\s+(?:note|body|content|text)\b", message, re.I))
+
+
 def validate_batch(round_result, schemas, dispatched_ids, *, external_names=frozenset(),
-                   required_read=None, round_number=1, denial_inventory=(), denial_authority=None):
+                   required_read=None, round_number=1, denial_inventory=(), denial_authority=None,
+                   note_body_required=False):
     """All or nothing, before conversion can repair/coerce malformed arguments."""
     from src.tool_parsing import _strict_json_loads
     from src.tool_schemas import function_call_to_tool_block, normalize_native_function_args, unsupported_field_error
@@ -342,6 +354,15 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
             jsonschema.validate(args, schema.get('parameters') or {'type': 'object'})
         except jsonschema.ValidationError as exc:
             raise RunValidationError(_argument_diagnostic(exc)) from exc
+        if (note_body_required and name == "manage_notes" and not denial_only
+                and args.get("action") in {"add", "update"}):
+            body = args.get("content")
+            if args["action"] == "add" and args.get("title"):
+                body = body or args.get("body") or args.get("text")
+            if not isinstance(body, str) or not body.strip():
+                raise RunValidationError(
+                    "manage_notes was not run. Supply the requested note body in content. "
+                    "For an update, keep the existing id and revision. Do not create a second note.")
         normalized_raw = json.dumps(args, ensure_ascii=False, allow_nan=False)
         block = (ToolBlock(name, raw) if name in external_names
                  else function_call_to_tool_block(name, normalized_raw))
@@ -738,6 +759,7 @@ async def stream_execution(options, profile):
 
         last_user = next((message_content_text(message) for message in reversed(options['messages'])
                           if message.get('role') == 'user' and is_direct_conversation_message(message)), '')
+        note_body_required = _requests_note_body(last_user)
         ui_state = (options.get('client_runtime_context') or {}).get('web_ui_state')
         if (hook is None and d13 is None and last_user and not guide_only
                 and not (policy and policy.block_all_tool_calls)
@@ -1494,6 +1516,7 @@ async def stream_execution(options, profile):
                     break
                 try:
                     batch = validate_batch(result, round_schemas, state.dispatched_ids,
+                                           note_body_required=note_body_required,
                                            external_names=frozenset(external),
                                            required_read=getattr(contract, 'required_read_operation', None),
                                            round_number=state.rounds, denial_inventory=denial_inventory,
