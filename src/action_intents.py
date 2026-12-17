@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, Pattern
 
+from src.text_scanning import scrub_payloads
+
 
 @dataclass(frozen=True)
 class ToolIntent:
@@ -223,6 +225,7 @@ def classify_tool_intent(text: str) -> ToolIntent:
     """Classify whether a chat message should be promoted to agent mode."""
     if not text:
         return ToolIntent(False, reason="empty message")
+    text = scrub_payloads(text)
     if _EXPLANATORY_PREFIX.search(text):
         return ToolIntent(False, reason="explanatory feature question")
     for category, reason, pattern in _ROUTING_PATTERNS:

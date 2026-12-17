@@ -8,8 +8,8 @@ every embedded prefix.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
-from typing import Match, Pattern
+from collections.abc import Iterator, Mapping
+from typing import Any, Match, Pattern
 
 
 def iter_prefixed_token_matches(
@@ -284,3 +284,61 @@ def terminal_dot_field(text, start, *, punctuation=False, last_newline=None):
         if capture_end == cursor:
             capture_end = end
     return (text[cursor:capture_end],)
+
+
+ATTACHMENT_PLACEHOLDER = "[attachment]"
+
+# A saved turn that carried an image stores the image bytes as a base64 data URL
+# inside the message content. The intent classifiers regex-scan persisted
+# message content, so a multi-megabyte base64 run turned each sub-millisecond
+# classification pass into seconds of synchronous work on the event loop
+# (measured: 6.8 s of regex CPU in an 8 s window, 0.46 s for one
+# ``_read_request_and_limit`` call, and the stall repeats on every later turn
+# because the attachment stays in history). Attachment bytes are never intent
+# signal, so they are replaced before any classifier sees the text.
+_BASE64_DATA_URL = re.compile(r"data:[^,\s]{0,256};base64,[A-Za-z0-9+/=\s]{1024,}")
+_BARE_BASE64_RUN = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{1024,}={0,2}(?![A-Za-z0-9+/=])")
+# Strings shorter than this cannot hold an attachment payload; skip scanning.
+_MIN_PAYLOAD_LENGTH = 1024
+
+
+def scrub_payloads(value: Any) -> Any:
+    """Return ``value`` with base64 attachment payloads replaced.
+
+    Structure is preserved (message dicts and content-part lists keep their
+    shape); only long base64 runs become ``ATTACHMENT_PLACEHOLDER``. Ordinary
+    prose is returned unchanged, so classification behaviour on text turns is
+    bit-identical.
+    """
+    if isinstance(value, str):
+        if len(value) < _MIN_PAYLOAD_LENGTH:
+            return value
+        cleaned = _BASE64_DATA_URL.sub(ATTACHMENT_PLACEHOLDER, value)
+        cleaned = _BARE_BASE64_RUN.sub(ATTACHMENT_PLACEHOLDER, cleaned)
+        return cleaned
+    if isinstance(value, Mapping):
+        return {key: scrub_payloads(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [scrub_payloads(item) for item in value]
+    return value
+
+
+def scrub_history(history) -> list:
+    """Payload-free view of a persisted history for intent classification.
+
+    Rows that cannot carry a payload are returned unchanged (same object), so a
+    text-only session pays only a shallow walk per turn.
+    """
+    if not history:
+        return list(history or ())
+    rows = []
+    for row in history:
+        if isinstance(row, Mapping):
+            content = row.get("content")
+            if isinstance(content, str):
+                if len(content) >= _MIN_PAYLOAD_LENGTH:
+                    row = {**row, "content": scrub_payloads(content)}
+            elif isinstance(content, (Mapping, list, tuple)):
+                row = {**row, "content": scrub_payloads(content)}
+        rows.append(row)
+    return rows
