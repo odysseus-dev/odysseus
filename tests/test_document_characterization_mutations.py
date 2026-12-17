@@ -30,7 +30,9 @@ EXPECTED_MUTATION_FUNCTIONS = {
     "_undoPdfPaneAction": 2,
     "_syncPdfPaneToDoc": 1,
     "_convertDocxToRichText": 1,
-    "_applySuggestions": 1,
+    # Accepted suggestions commit through one exact-revision save, then
+    # show the saved content.
+    "_showAcceptedContent": 1,
     # Visual Markdown editor: the single owner that writes the serialized visual
     # surface into the document it is bound to.
     "syncVisualMarkdownToDoc": 1,

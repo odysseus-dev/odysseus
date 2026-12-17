@@ -223,8 +223,13 @@ def test_api_version_reports_version_build_and_commit():
 
     from app import app
 
-    with TestClient(app) as client:
+    # This payload needs no service startup. Running the application lifespan
+    # here stops the whole process runtime and leaks shutdown into other tests.
+    client = TestClient(app)
+    try:
         payload = client.get("/api/version").json()
+    finally:
+        client.close()
 
     assert set(payload) >= {"version", "build", "source_commit"}
     # Absent values are reported as "unknown", never omitted or null, which is

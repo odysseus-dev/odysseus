@@ -2,7 +2,14 @@
 
 This is a deny predicate, not an authorization grant or a workspace scope.
 """
+import os
 import re
+
+CODENAV_SKIP_DIRS = frozenset({
+    ".git", ".hg", ".svn", "node_modules", "venv", ".venv", "__pycache__",
+    ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build",
+    ".next", ".cache", "site-packages", ".idea", ".tox",
+})
 
 _SENSITIVE_BASENAMES: set[str] = {
     ".ssh", ".gnupg", ".gitconfig",
@@ -46,3 +53,18 @@ def _is_sensitive_path(resolved: str) -> bool:
     if filename.startswith(".env.") and filename not in _SAFE_ENV_TEMPLATES_CF:
         return True
     return False
+
+def git_metadata_directory(path=".", *, dir_fd=None):
+    """Recognize Git storage and linked worktree directories under any name."""
+    def present(name):
+        try:
+            os.stat(os.path.join(path, name), dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            # An inaccessible marker cannot establish a routine write.
+            return True
+        return True
+
+    return ((present("objects") and present("refs"))
+            or (present("commondir") and present("gitdir")))

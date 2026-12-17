@@ -10,14 +10,18 @@ These tests lock in two things:
   1. stream_llm passes the llama.cpp `timings` through on the usage event as
      gen_tps / prefill_tps (captured-stream fixture), and omits them when the
      backend doesn't report timings (e.g. cloud APIs).
-  2. _compute_final_metrics prefers the backend gen speed over wall-clock when
+  2. The canonical engine prefers the backend gen speed over wall-clock when
      present, tags tps_source accordingly, and surfaces prefill_tps.
 """
 import json
 import asyncio
 
 from src import llm_core
-from src.agent_loop import _compute_final_metrics
+import pytest
+
+from src.agent_runtime.canonical_engine import event
+from tests.approval_security_helpers import security_admin
+from tests.test_canonical_execution_candidate import DONE, request, run, script
 
 
 # --- captured-stream harness (mirrors test_llm_core_streaming.py) -----------
@@ -178,37 +182,18 @@ def test_stream_llm_surfaces_provider_resolved_model(monkeypatch):
     assert usage["model"] == "meta-llama/llama-3.3-70b-instruct:free"
 
 
-# --- _compute_final_metrics preference logic --------------------------------
-
-def _metrics(**overrides):
-    kwargs = dict(
-        messages=[{"role": "user", "content": "hi"}],
-        full_response="hello world",
-        total_duration=10.0,           # wall-clock: 42/10 = 4.2 t/s (reads low)
-        time_to_first_token=0.5,
-        context_length=4096,
-        real_input_tokens=15,
-        real_output_tokens=42,
-        has_real_usage=True,
-        tool_events=[],
-        round_texts=[],
-        model="qwen-local",
-    )
-    kwargs.update(overrides)
-    return _compute_final_metrics(**kwargs)
-
-
-def test_metrics_prefer_backend_gen_tps_over_wallclock():
-    m = _metrics(backend_gen_tps=78.91, backend_prefill_tps=512.34)
-    # Uses the backend's true decode speed, NOT 42/10 = 4.2.
-    assert m["tokens_per_second"] == 78.91
-    assert m["tps_source"] == "backend"
-    assert m["prefill_tps"] == 512.34
-
-
-def test_metrics_fall_back_to_wallclock_without_backend_timings():
-    m = _metrics(backend_gen_tps=0, backend_prefill_tps=0)
-    # 42 output tokens / 10s wall-clock.
-    assert m["tokens_per_second"] == 4.2
-    assert m["tps_source"] == "computed"
-    assert "prefill_tps" not in m
+@pytest.mark.parametrize("timings,expected,source", [
+    ({"gen_tps": 78.91, "prefill_tps": 512.34}, 78.91, "backend"),
+    ({}, 4.2, "computed"),
+    ({"gen_tps": "bad", "prefill_tps": -1}, 4.2, "computed"),
+])
+async def test_canonical_terminal_speed(monkeypatch, security_admin, timings, expected, source):
+    times = iter([1.0, 11.0])
+    monkeypatch.setattr("src.agent_runtime.canonical_engine.perf_counter", lambda: next(times))
+    script(monkeypatch, [[event({"delta": "Reply."}), event({"type": "usage", "data": {
+        "input_tokens": 15, "output_tokens": 42, **timings}}), DONE]])
+    chunks, events = await run(request(security_admin, "main"))
+    metrics = next(e["data"] for e in events if e.get("type") == "metrics")
+    assert chunks.count(DONE) == 1
+    assert (metrics["tokens_per_second"], metrics["tps_source"]) == (expected, source)
+    assert metrics.get("prefill_tps") == (512.34 if source == "backend" else None)

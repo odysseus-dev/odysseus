@@ -7,6 +7,8 @@ import { chromium } from 'playwright';
 // adapters. These are behavioral DOM tests, not assertions about source text.
 const renderer = await readFile(new URL('../static/js/chatRenderer.js', import.meta.url), 'utf8');
 const chat = await readFile(new URL('../static/js/chat.js', import.meta.url), 'utf8');
+const cards = renderer.slice(renderer.indexOf('export function removeAskUserCards('),
+  renderer.indexOf('export function addMessage(')).replaceAll('export function', 'function');
 const addMessage = renderer.slice(renderer.indexOf('export function addMessage('), renderer.indexOf('\nconst chatRenderer =')).replace('export ', '');
 const resume = chat.slice(chat.indexOf('export async function resumeStream('), chat.indexOf('\n  /**\n   * Check for background streams')).replace('export ', '');
 let browser;
@@ -24,7 +26,7 @@ async function setup() {
     return route.fulfill({ contentType: 'text/javascript', body: source });
   });
   await page.goto('http://render.test/');
-  await page.evaluate(async ({ addMessage, resume }) => {
+  await page.evaluate(async ({ addMessage, resume, cards }) => {
     const noop = () => {};
     const esc = value => { const node = document.createElement('div'); node.textContent = String(value ?? ''); return node.innerHTML; };
     Object.assign(window, {
@@ -58,9 +60,11 @@ async function setup() {
     window.applyModelRouteEventState = (await import('/static/js/chatModelProvenance.js')).applyModelRouteEventState;
     window.createTerminalStreamError = (await import('/static/js/chatStreamErrors.js')).createTerminalStreamError;
     window.generatedImageResult = (await import('/static/js/generatedImageResult.js')).generatedImageResult;
+    window.svgifyEmoji = text => text;
+    (0, eval)(cards);
     window.addMessage = (0, eval)('(' + addMessage + ')');
     window.resumeStream = (0, eval)('(' + resume + ')');
-    window.chatRenderer = { addMessage: window.addMessage, recordSessionMetricsCost: noop, buildSourcesBox, buildFindingsBox, buildRagSourcesBox };
+    window.chatRenderer = { toolPresentation, renderAskUserCard, addMessage: window.addMessage, recordSessionMetricsCost: noop, buildSourcesBox, buildFindingsBox, buildRagSourcesBox };
     let controller;
     const stream = new ReadableStream({ start(value) { controller = value; } });
     window.send = event => controller.enqueue(new TextEncoder().encode('data: ' + (typeof event === 'string' ? event : JSON.stringify(event)) + '\n\n'));
@@ -68,7 +72,7 @@ async function setup() {
     window.fetch = async url => String(url).includes('/api/chat/resume/')
       ? new Response(stream, { headers: { 'X-Odysseus-Run-Id': 'run-1' } })
       : new Response(JSON.stringify({ history: window.savedHistory }));
-  }, { addMessage, resume });
+  }, { addMessage, resume, cards });
   return page;
 }
 
@@ -309,5 +313,27 @@ test('resume keeps the same initial bubble through preparation and round-one sta
       return {same, count};
     });
     assert.deepEqual(result, {same: true, count: 1});
+  } finally { await page.close(); }
+});
+
+test('canonical history places a sealed decision between proposal and execution', async () => {
+  const page = await setup();
+  try {
+    const history = await page.evaluate(() => {
+      const question = 'Allow this exact operation?';
+      const card = { question, kind: 'tool_approval', approval_id: 'p', resolved: 'approve_task',
+        action: { tool: 'manage_notes', digest: 'abc' },
+        options: [{ label: 'Allow once', value: 'approve_task' }, { label: 'Deny', value: 'deny' }] };
+      const meta = { _fromHistory: true, canonical_engine_candidate: true };
+      addMessage('assistant', question, 'test', { ...meta, round_texts: [question],
+        tool_events: [{ round: 1, tool: 'manage_notes', ask_user: card, exit_code: 0 }] });
+      addMessage('assistant', 'Saved', 'test', { ...meta, round_texts: ['Saved'],
+        tool_events: [{ round: 1, tool: 'manage_notes', operation_succeeded: true }] });
+      return [...document.querySelector('#chat-history').children].map(el => [
+        el.classList[0], el.querySelector('.agent-thread-status, .ask-user-answer-value, .body')?.innerText.trim(),
+      ]);
+    });
+    assert.deepEqual(history, [['agent-thread', 'approval requested'], ['ask-user-card', 'Allow once'],
+      ['agent-thread', 'done'], ['msg', 'Saved']]);
   } finally { await page.close(); }
 });

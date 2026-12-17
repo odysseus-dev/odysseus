@@ -35,7 +35,7 @@ async def test_paused_skill_test_closes_the_agent_stream_in_its_own_task(monkeyp
     closed = []
     events = [{"type": "tool_output", "output": "blocked", "ask_user": _APPROVAL},
               {"delta": "never reached"}]
-    monkeypatch.setattr("src.agent_loop.stream_agent_loop", _fake_stream(events, closed))
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", _fake_stream(events, closed))
     key = ("alice", "demo")
     skills_routes._skill_test_jobs[key] = {"log": [], "status": "running"}
     try:
@@ -52,7 +52,7 @@ async def test_audit_arm_closes_the_agent_stream_when_it_stops_for_approval(monk
     closed = []
     events = [{"type": "tool_output", "output": "blocked", "ask_user": _APPROVAL},
               {"delta": "never reached"}]
-    monkeypatch.setattr("src.agent_loop.stream_agent_loop", _fake_stream(events, closed))
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", _fake_stream(events, closed))
 
     _, _, approval = await skills_routes._run_skill_audit_arm(
         [{"role": "user", "content": "task"}], "http://model.test", "m", {}, "alice")

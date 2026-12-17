@@ -82,7 +82,7 @@ jobs:
         with:
           python-version: "3.11"
       # Byte-compile sources — catches syntax errors without installing deps.
-      - run: python -m compileall -q app.py core routes src services scripts tests
+      - run: python -m compileall -q app.py backend core routes src services scripts tests
       - name: Check committed frontend deployment modules
         run: python scripts/build_frontend.py --check
 

@@ -403,6 +403,9 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
     if bound is not None:
         bound.validate()
 
+    from src.agent_runtime.identity import digest
+    from src.agent_runtime.journal import ResourceCommit, record_resource_commit
+
     lines = _manage_memory_lines(content)
     if not lines:
         return {"error": "Need at least 1 line: action"}
@@ -447,6 +450,8 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
             return {"error": "Memory store is temporarily unreadable — nothing was saved."}
         memories.append(entry)
         _memory_manager.save(memories)
+        record_resource_commit(ResourceCommit("memory", entry.get("owner"), entry["id"],
+                                              digest(entry), text, "create"))
 
         # Update vector index if available
         if _memory_vector and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
@@ -488,6 +493,8 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         if not found:
             return {"error": f"Memory '{memory_id}' not found"}
         _memory_manager.save(memories)
+        record_resource_commit(ResourceCommit("memory", m.get("owner"), full_id,
+                                              digest(m), new_text, "update"))
 
         # Update vector index
         if _memory_vector and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
