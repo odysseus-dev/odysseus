@@ -3,8 +3,6 @@ from src.turn_contract import RequiredReadOperation, resolve_turn_contract, reso
 from dataclasses import replace
 from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
 from src.tool_policy import ToolPolicy
-from src.clean_agent_preview import sealed_read_arguments
-import json
 import pytest
 
 
@@ -97,37 +95,6 @@ def test_url_offers_page_and_video_readers_without_forcing_a_call(prompt):
         policy=ToolPolicy(disabled_tools=frozenset({'web_fetch', 'youtube_tool'})))
     result = select_experiment_inventory(blocked, routed, [], MODEL_CHOICE_MODE, user_text=prompt)
     assert not result.permits('web_fetch') and not result.permits('youtube_tool')
-
-
-def test_model_choice_preserves_router_sealed_safe_read_only():
-    from src.tool_routing_experiment import MODEL_CHOICE_MODE
-    from src.turn_contract import RequiredReadOperation
-
-    policy = ToolPolicy()
-    inventory = resolve_full_inventory_contract(
-        schemas=FUNCTION_TOOL_SCHEMAS, policy=policy,
-    )
-    operation = RequiredReadOperation(
-        'manage_skills', {'action': 'search', 'query': 'email or docs'}, 3,
-    )
-    routed = resolve_turn_contract(
-        capabilities={'skills'}, schemas=FUNCTION_TOOL_SCHEMAS, policy=policy,
-        required_read_operation=operation,
-    )
-    model_choice = select_experiment_inventory(
-        inventory, routed, [], MODEL_CHOICE_MODE,
-        user_text='any skills about email or docs?',
-    )
-    assert model_choice.required_read_operation == operation
-    assert sealed_read_arguments(
-        model_choice,
-        'manage_skills',
-        {'action': 'list', 'command': 'limit 3'},
-    ) == {'action': 'search', 'query': 'email or docs'}
-
-    # Other ablation modes retain their original unforced semantics.
-    recent = select_experiment_inventory(inventory, routed, [], 'recent')
-    assert recent.required_read_operation is None
 
 
 def test_model_choice_preserves_explicit_single_image_editor_requirement():
@@ -291,47 +258,6 @@ def test_web_reference_does_not_match_email_local_path_or_decimal(text):
     assert not WEB_REFERENCE.search(text)
 
 
-def test_model_choice_private_actions_preserve_real_tool_boundaries():
-    from src.tool_routing_experiment import (
-        MODEL_CHOICE_MODE, MODEL_CHOICE_MODEL, model_choice_private_tools,
-    )
-    from src.clean_agent_preview import evaluate_preview_call
-    policy = ToolPolicy(disabled_tools=frozenset({'manage_memory'}))
-    inventory = resolve_full_inventory_contract(schemas=FUNCTION_TOOL_SCHEMAS, policy=policy)
-    routed = resolve_turn_contract(capabilities={'notes', 'memory'}, schemas=FUNCTION_TOOL_SCHEMAS, policy=policy)
-    contract = select_experiment_inventory(inventory, routed, [], MODEL_CHOICE_MODE)
-    allowed = model_choice_private_tools('pewds', MODEL_CHOICE_MODEL, contract)
-    assert 'manage_notes' in allowed
-    assert 'manage_memory' not in allowed
-    assert not model_choice_private_tools('someone-else', MODEL_CHOICE_MODEL, contract)
-    assert not model_choice_private_tools('pewds', 'other-model', contract)
-    kwargs = dict(model_choice_private_tools=allowed)
-    assert evaluate_preview_call('manage_notes', {'action': 'delete', 'id': 'owned-note'},
-                                 'plz delte those', **kwargs).allowed
-    assert not evaluate_preview_call('manage_notes', {'action': 'execute'}, 'do it', **kwargs).allowed
-    assert not evaluate_preview_call('manage_memory', {'action': 'delete', 'id': 'x'}, 'do it', **kwargs).allowed
-    assert not evaluate_preview_call('bash', {'command': 'echo x'}, 'do it', **kwargs).allowed
-    assert not evaluate_preview_call('send_email', {'to': 'test@example.org'}, 'do it', **kwargs).allowed
-
-
-def test_family_gate_ablation_only_allows_explicit_fixture_deletion():
-    from src.clean_agent_preview import evaluate_preview_call
-    kwargs = dict(turn_authorized_families=frozenset({'calendar'}),
-                  experiment_fixture_ids=frozenset({'fixture'}))
-    args = {'action': 'delete', 'id': 'fixture'}
-    prompt = 'delete japan today and groceries from that list'
-    assert evaluate_preview_call('manage_notes', args, prompt, **kwargs).allowed
-    assert not evaluate_preview_call('manage_notes', args, prompt,
-        turn_authorized_families=frozenset({'calendar'})).allowed
-    # Policy no longer guesses the target family. The backend fixture fence
-    # independently protects non-fixture targets after normal target resolution.
-    assert evaluate_preview_call('manage_notes', {"action":"delete", "title":"Japan"}, prompt, **kwargs).allowed
-    assert not evaluate_preview_call('manage_notes', args, "don't delete anything", **kwargs).allowed
-    assert not evaluate_preview_call('bash', {'command': 'echo x'}, 'run it', **kwargs).allowed
-    assert experiment_mode('recent_no_family_gate', 'pewds') == 'baseline'
-    assert experiment_mode('recent_no_family_gate', 'sft_alex_creator') == 'recent_no_family_gate'
-
-
 def test_fixture_experiments_are_test_owner_only_and_keep_recent_inventory():
     from src.tool_routing_experiment import FIXTURE_MODES
     policy = ToolPolicy()
@@ -344,19 +270,6 @@ def test_fixture_experiments_are_test_owner_only_and_keep_recent_inventory():
         candidate = select_experiment_inventory(inventory, routed, [], mode)
         assert candidate.offered == expected
         assert candidate.required_read_operation is None
-
-
-def test_action_gate_bypass_requires_fixture_scope_and_remains_notes_only():
-    from src.clean_agent_preview import evaluate_preview_call
-    args = {'action': 'delete', 'id': 'fixture'}
-    prompt = 'plz delte those'
-    assert not evaluate_preview_call('manage_notes', args, prompt,
-        experiment_skip_action_gate=True).allowed
-    kwargs = dict(experiment_skip_action_gate=True,
-                  experiment_fixture_ids=frozenset({'fixture'}))
-    assert evaluate_preview_call('manage_notes', args, prompt, **kwargs).allowed
-    assert not evaluate_preview_call('manage_calendar', {'action':'delete_event','uid':'event'}, prompt, **kwargs).allowed
-    assert not evaluate_preview_call('bash', {'command':'echo x'}, prompt, **kwargs).allowed
 
 
 def test_retired_hint_index_and_recovery_modes_are_not_selectable():
@@ -376,8 +289,6 @@ def test_recent_retains_notes_despite_calendar_classification_without_granting_w
     assert not result.permits('bash') and not result.permits('list_emails')
     assert result.active_capabilities == routed.active_capabilities
     assert result.required_read_operation is None
-    args = {'action': 'delete', 'uid': 'invalid-key'}
-    assert sealed_read_arguments(result, 'manage_notes', args, user_text='what about my notes') == args
 
 
 def test_all_is_filtered_by_permissions_and_baseline_remains_unchanged():
@@ -427,52 +338,3 @@ def test_model_choice_keeps_verified_failed_attempt_for_correction_not_denials(t
     expired = history(event) + [{'role': 'user', 'content': 'Other topic'}] * 7
     assert not select_experiment_inventory(inventory, routed, expired, 'recent_model_choice').permits(tool)
     assert not select_experiment_inventory(inventory, routed, history(event), 'recent').permits(tool)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('mode', ['all', 'recent_model_choice'])
-async def test_experiment_request_uses_compact_tools_auto_choice_and_no_thinking(monkeypatch, mode):
-    import src.clean_agent_preview as preview
-    requests = []
-
-    class Response:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        def raise_for_status(self): pass
-        async def aiter_lines(self):
-            yield 'data: ' + json.dumps({'choices': [{'delta': {'content': 'Hello.'}}]})
-            yield 'data: [DONE]'
-
-    class Client:
-        def __init__(self, **kwargs): pass
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        def stream(self, *args, **kwargs):
-            requests.append(kwargs['json'])
-            return Response()
-
-    monkeypatch.setattr(preview.httpx, 'AsyncClient', Client)
-    schemas = [s for s in FUNCTION_TOOL_SCHEMAS
-               if s['function']['name'] in {'manage_notes', 'manage_calendar'}]
-    policy = ToolPolicy()
-    inventory = resolve_full_inventory_contract(schemas=schemas, policy=policy)
-    routed = resolve_turn_contract(capabilities={'notes'}, schemas=schemas, policy=policy,
-                                   message='List my notes')
-    contract = select_experiment_inventory(inventory, routed, [], mode)
-    _ = [chunk async for chunk in preview.stream_preview(
-        endpoint_url='http://test', model='test', messages=[{'role': 'user', 'content': 'List my notes'}],
-        headers={}, turn_contract=contract, session_id='test', owner='test',
-        disabled_tools=set(), tool_policy=policy,
-    )]
-    assert len(requests) == 1
-    assert requests[0]['chat_template_kwargs'] == {'enable_thinking': False}
-    if mode == 'recent_model_choice':
-        assert requests[0]['tool_choice'] == {
-            'type': 'function', 'function': {'name': 'manage_notes'},
-        }
-    else:
-        assert 'tool_choice' not in requests[0]
-    instruction = requests[0]['messages'][0]['content']
-    assert ('URL words and titles are not page evidence' in instruction) == (mode == 'recent_model_choice')
-    expected = {'manage_notes', 'manage_calendar'} if mode == 'all' else {'manage_notes'}
-    assert {s['function']['name'] for s in requests[0]['tools']} == expected

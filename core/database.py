@@ -1,16 +1,20 @@
 import os
 import json
 import logging
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote, urlparse
+from uuid import uuid4
 from sqlalchemy import DDL, event, create_engine, Column, String, Text, Boolean, DateTime, Integer, Float, ForeignKey, JSON, Index, func, inspect, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.ext.declarative import declarative_base, declared_attr
 from sqlalchemy.orm import relationship, sessionmaker, backref, deferred
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.expression import FunctionElement
 
 from src.runtime_paths import get_app_root
 from core.platform_compat import safe_chmod, IS_WINDOWS
@@ -26,19 +30,64 @@ def utcnow_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+class _UtcTimestampServerDefault(FunctionElement):
+    """Keep the existing SQLite wire format with portable external DDL."""
+    type = DateTime()
+    inherit_cache = True
+
+
+@compiles(_UtcTimestampServerDefault)
+def _compile_utc_timestamp_default(element, compiler, **kwargs):
+    return "CURRENT_TIMESTAMP"
+
+
+@compiles(_UtcTimestampServerDefault, "sqlite")
+def _compile_sqlite_utc_timestamp_default(element, compiler, **kwargs):
+    return "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+
+
+@compiles(_UtcTimestampServerDefault, "postgresql")
+def _compile_postgresql_utc_timestamp_default(element, compiler, **kwargs):
+    return "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')"
+
+
 class TimestampMixin:
     """Mixin that adds timestamp fields to models"""
     @declared_attr
     def created_at(cls):
-        return Column(DateTime, default=utcnow_naive, nullable=False)
+        return Column(
+            DateTime,
+            default=utcnow_naive,
+            server_default=_UtcTimestampServerDefault(),
+            nullable=False,
+        )
     
     @declared_attr
     def updated_at(cls):
-        return Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive, nullable=False)
+        return Column(
+            DateTime,
+            default=utcnow_naive,
+            onupdate=utcnow_naive,
+            server_default=_UtcTimestampServerDefault(),
+            nullable=False,
+        )
 
 # Ensure the writable data directory exists before SQLite connects.
 from src.constants import DATA_DIR, AUTH_FILE, MEMORY_FILE, USER_PREFS_FILE, SETTINGS_FILE
-Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
+
+# Explicit activation must own the persistence domain before this module's
+# import-time migrations, or any later application import, can write to it.
+# The normal legacy import contract remains unchanged when activation is off.
+_hv2_activation_value = os.getenv("ODYSSEUS_HV2_ACTIVATE", "").strip().lower()
+if _hv2_activation_value not in {"", "0", "false", "1", "true"}:
+    raise ValueError("Invalid ODYSSEUS_HV2_ACTIVATE value")
+_hv2_activation = _hv2_activation_value in {"1", "true"}
+_hv2_native_http = os.getenv("ODYSSEUS_HV2_NATIVE_HTTP", "").strip().lower()
+if _hv2_native_http not in {"", "0", "false", "1", "true"} or (
+        _hv2_native_http in {"1", "true"} and not _hv2_activation):
+    raise ValueError("Native HTTP serving requires explicit Harness V2 activation")
+if not _hv2_activation:
+    Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
 
 
 def _default_database_url() -> str:
@@ -81,12 +130,35 @@ def _normalize_database_url(url: str) -> str:
 # Get database URL from environment, default to SQLite in DATA_DIR
 DATABASE_URL = _normalize_database_url(os.getenv("DATABASE_URL", _default_database_url()))
 
-# Create engine
 engine = create_engine(
     DATABASE_URL,
     connect_args={"check_same_thread": False, "timeout": 30}
     if make_url(DATABASE_URL).get_backend_name() == "sqlite" else {},
 )
+
+hv2_bootstrap_ownership = None
+if _hv2_activation:
+    from src.agent_runtime.durability.contracts import Conflict
+    from src.agent_runtime.durability.ownership import LocalDomainOwnership
+
+    if (os.getenv("ODYSSEUS_CANONICAL_ENGINE_CANDIDATE", "").lower() not in {"1", "true"}
+            or os.getenv("ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED", "").lower() not in {"1", "true"}
+            or os.getenv("AUTH_ENABLED", "").lower() not in {"1", "true"}
+            or os.getenv("LOCALHOST_BYPASS", "").lower() in {"1", "true"}
+            or os.getenv("WEB_CONCURRENCY", "1") != "1"):
+        raise Conflict("Harness V2 activation requires canonical, policy and authenticated single-worker configuration")
+    if (engine.url.drivername not in ("sqlite", "sqlite+pysqlite") or engine.url.query
+            or not engine.url.database or not Path(DATA_DIR).is_dir()):
+        raise Conflict("Harness V2 activation requires an existing local SQLite data directory")
+    _hv2_database_path = Path(engine.url.database)
+    if not _hv2_database_path.is_absolute() or _hv2_database_path.parent != Path(DATA_DIR).absolute():
+        raise Conflict("Harness V2 database must be in the configured data directory")
+    try:
+        hv2_bootstrap_ownership = LocalDomainOwnership.acquire(
+            _hv2_database_path, _hv2_database_path.parent / "effects", enabled=True,
+        )
+    except BlockingIOError as error:
+        raise Conflict("Harness V2 persistence domain is already held") from error
 
 
 # Sidecar files SQLite can create next to the main DB. -journal is the default
@@ -223,6 +295,9 @@ class Session(TimestampMixin, Base):
     
     # Primary key
     id = Column(String, primary_key=True, index=True)
+    # Existing rows retain NULL. Every new ORM-created row gets a distinct
+    # identity even when a caller reuses the session ID and owner.
+    incarnation = Column(String(32), default=lambda: uuid4().hex, nullable=True)
     
     # Session metadata
     name = Column(String, nullable=False)
@@ -920,6 +995,36 @@ class EditorDraft(TimestampMixin, Base):
     )
 
 
+class Project(TimestampMixin, Base):
+    """Authoritative project representation."""
+    __tablename__ = "projects"
+
+    id = Column(String, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    owner = Column(String, nullable=False, index=True)
+    revision = Column(Integer, default=1, nullable=False)
+
+
+class ProjectMember(TimestampMixin, Base):
+    """Membership in an authoritative project."""
+    __tablename__ = "project_members"
+
+    id = Column(String, primary_key=True)
+    project_id = Column(String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    role = Column(String, default="member", nullable=False)
+    is_revoked = Column(Boolean, default=False, nullable=False)
+
+
+class SessionProject(TimestampMixin, Base):
+    """Authoritative association between a session and a project."""
+    __tablename__ = "session_projects"
+
+    session_id = Column(String, ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True)
+    project_id = Column(String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    assigned_by = Column(String, nullable=False)
+
+
 class TaskRun(Base):
     """Record of a single execution of a ScheduledTask."""
     __tablename__ = "task_runs"
@@ -995,196 +1100,119 @@ class Memory(Base):
         Index('ix_memories_session', 'session_id', 'timestamp'),  # Composite for session-based queries
     )
 
+
 def _migrate_add_last_message_at_column():
     """Add last_message_at to sessions + backfill from the latest message
     timestamp per session (fallback to last_accessed / created_at when a
     session has no messages). Idempotent: column-add is guarded, and the
     backfill only touches rows where last_message_at is still NULL so it
     won't clobber live values on later restarts."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(sessions)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if "last_message_at" not in columns:
-            conn.execute("ALTER TABLE sessions ADD COLUMN last_message_at DATETIME")
-        # Backfill any NULL rows: newest message timestamp, else last_accessed,
-        # else created_at. Only fills NULLs so it's safe on every startup.
-        conn.execute(
-            """
-            UPDATE sessions
-               SET last_message_at = COALESCE(
-                   (SELECT MAX(timestamp) FROM chat_messages
-                     WHERE chat_messages.session_id = sessions.id),
-                   last_accessed,
-                   created_at
-               )
-             WHERE last_message_at IS NULL
-            """
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS ix_sessions_last_message_at "
-            "ON sessions(archived, last_message_at)"
-        )
-        conn.commit()
-        logging.getLogger(__name__).info("Migrated: added + backfilled 'last_message_at' on sessions")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "sessions")
+            if "last_message_at" not in columns:
+                timestamp_type = "DATETIME" if conn.dialect.name == "sqlite" else "TIMESTAMP"
+                conn.exec_driver_sql(f"ALTER TABLE sessions ADD COLUMN last_message_at {timestamp_type}")
+            # Backfill any NULL rows: newest message timestamp, else last_accessed,
+            # else created_at. Only fills NULLs so it's safe on every startup.
+            conn.exec_driver_sql(
+                """
+                UPDATE sessions
+                   SET last_message_at = COALESCE(
+                       (SELECT MAX(timestamp) FROM chat_messages
+                         WHERE chat_messages.session_id = sessions.id),
+                       last_accessed,
+                       created_at
+                   )
+                 WHERE last_message_at IS NULL
+                """
+            )
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_sessions_last_message_at "
+                "ON sessions(archived, last_message_at)"
+            )
+            logging.getLogger(__name__).info("Migrated: added + backfilled 'last_message_at' on sessions")
     except Exception as e:
         logging.getLogger(__name__).warning(f"last_message_at migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_memory_extraction_enabled_column():
     """Add per-session auto memory extraction toggle."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        columns = [row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()]
-        if "memory_extraction_enabled" not in columns:
-            conn.execute("ALTER TABLE sessions ADD COLUMN memory_extraction_enabled BOOLEAN DEFAULT 1")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added memory_extraction_enabled to sessions")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "sessions")
+            if "memory_extraction_enabled" not in columns:
+                conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN memory_extraction_enabled BOOLEAN DEFAULT TRUE")
+                logging.getLogger(__name__).info("Migrated: added memory_extraction_enabled to sessions")
     except Exception as e:
         logging.getLogger(__name__).warning(f"memory_extraction_enabled migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_skill_injection_enabled_column():
     """Add per-session skill injection toggle."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        columns = [row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()]
-        if "skill_injection_enabled" not in columns:
-            conn.execute("ALTER TABLE sessions ADD COLUMN skill_injection_enabled BOOLEAN DEFAULT 1")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added skill_injection_enabled to sessions")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "sessions")
+            if "skill_injection_enabled" not in columns:
+                conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN skill_injection_enabled BOOLEAN DEFAULT TRUE")
+                logging.getLogger(__name__).info("Migrated: added skill_injection_enabled to sessions")
     except Exception as e:
         logging.getLogger(__name__).warning(f"skill_injection_enabled migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_memory_injection_enabled_column():
     """Add per-session memory context injection toggle."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        columns = [row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()]
-        if "memory_injection_enabled" not in columns:
-            conn.execute("ALTER TABLE sessions ADD COLUMN memory_injection_enabled BOOLEAN DEFAULT 1")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added memory_injection_enabled to sessions")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "sessions")
+            if "memory_injection_enabled" not in columns:
+                conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN memory_injection_enabled BOOLEAN DEFAULT TRUE")
+                logging.getLogger(__name__).info("Migrated: added memory_injection_enabled to sessions")
     except Exception as e:
         logging.getLogger(__name__).warning(f"memory_injection_enabled migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_session_generation_settings_columns():
     """Add per-chat model generation controls."""
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
-        additions = {
-            "thinking_mode": "VARCHAR DEFAULT 'off'",
-            "temperature_override": "FLOAT",
-            "max_tokens_override": "INTEGER",
-            "note_scope_id": "VARCHAR",
-            "note_focus_task": "TEXT",
-        }
-        for name, sql_type in additions.items():
-            if name not in columns:
-                conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {sql_type}")
-        conn.commit()
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "sessions")
+            additions = {
+                "thinking_mode": "VARCHAR DEFAULT 'off'",
+                "temperature_override": "FLOAT",
+                "max_tokens_override": "INTEGER",
+                "note_scope_id": "VARCHAR",
+                "note_focus_task": "TEXT",
+            }
+            for name, sql_type in additions.items():
+                if name not in columns:
+                    conn.exec_driver_sql(f"ALTER TABLE sessions ADD COLUMN {name} {sql_type}")
     except Exception as e:
         logging.getLogger(__name__).warning(f"session generation settings migration failed: {e}")
-    finally:
-        if conn is not None:
-            conn.close()
 
 def _migrate_add_document_archived_column():
     """Add `archived` to documents (soft-archive flag). Guarded + idempotent."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(documents)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if "archived" not in columns:
-            conn.execute("ALTER TABLE documents ADD COLUMN archived BOOLEAN DEFAULT 0")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'archived' to documents")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "documents")
+            if "archived" not in columns:
+                conn.exec_driver_sql("ALTER TABLE documents ADD COLUMN archived BOOLEAN DEFAULT FALSE")
+                logging.getLogger(__name__).info("Migrated: added 'archived' to documents")
     except Exception as e:
         logging.getLogger(__name__).warning(f"documents.archived migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
 
 def _migrate_add_owner_column():
     """Add owner column to sessions table if it doesn't exist."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(sessions)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if "owner" not in columns:
-            conn.execute("ALTER TABLE sessions ADD COLUMN owner TEXT")
-            conn.execute("CREATE INDEX IF NOT EXISTS ix_sessions_owner ON sessions(owner)")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'owner' column to sessions")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "sessions")
+            if "owner" not in columns:
+                conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN owner TEXT")
+                conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_sessions_owner ON sessions(owner)")
+                logging.getLogger(__name__).info("Migrated: added 'owner' column to sessions")
     except Exception as e:
         logging.getLogger(__name__).warning(f"Migration check failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_model_endpoints():
-    """Recreate model_endpoints table if schema changed (url->base_url)."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
+    """Recreate the pre-base_url model_endpoints table on legacy SQLite files."""
+    db_path = _sqlite_db_path(make_url(DATABASE_URL))
+    if db_path is None or not os.path.exists(db_path):
         return
     conn = None
     try:
@@ -1205,26 +1233,14 @@ def _migrate_model_endpoints():
 
 def _migrate_add_hidden_models_column():
     """Add hidden_models column to model_endpoints if it doesn't exist."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(model_endpoints)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "hidden_models" not in columns:
-            conn.execute("ALTER TABLE model_endpoints ADD COLUMN hidden_models TEXT")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'hidden_models' column to model_endpoints")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "model_endpoints")
+            if columns and "hidden_models" not in columns:
+                conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN hidden_models TEXT")
+                logging.getLogger(__name__).info("Migrated: added 'hidden_models' column to model_endpoints")
     except Exception as e:
         logging.getLogger(__name__).warning(f"hidden_models migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_model_endpoint_owner_column():
     """Add owner column to model_endpoints if it doesn't exist.
@@ -1235,221 +1251,108 @@ def _migrate_add_model_endpoint_owner_column():
     with an empty picker even when `allowed_models` is unrestricted.
     Backfills NULL for existing rows (treated as shared by the filter).
     """
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(model_endpoints)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "owner" not in columns:
-            conn.execute("ALTER TABLE model_endpoints ADD COLUMN owner VARCHAR")
-            conn.execute("CREATE INDEX IF NOT EXISTS ix_model_endpoints_owner ON model_endpoints(owner)")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'owner' column + index to model_endpoints")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "model_endpoints")
+            if columns and "owner" not in columns:
+                conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN owner VARCHAR")
+                conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_model_endpoints_owner ON model_endpoints(owner)")
+                logging.getLogger(__name__).info("Migrated: added 'owner' column + index to model_endpoints")
     except Exception as e:
         logging.getLogger(__name__).warning(f"model_endpoints.owner migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
 
 def _migrate_add_provider_auth_id_column():
     """Add provider_auth_id column to model_endpoints if it doesn't exist."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(model_endpoints)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "provider_auth_id" not in columns:
-            conn.execute("ALTER TABLE model_endpoints ADD COLUMN provider_auth_id VARCHAR")
-            conn.execute("CREATE INDEX IF NOT EXISTS ix_model_endpoints_provider_auth_id ON model_endpoints(provider_auth_id)")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'provider_auth_id' column + index to model_endpoints")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "model_endpoints")
+            if columns and "provider_auth_id" not in columns:
+                conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN provider_auth_id VARCHAR")
+                conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_model_endpoints_provider_auth_id ON model_endpoints(provider_auth_id)")
+                logging.getLogger(__name__).info("Migrated: added 'provider_auth_id' column + index to model_endpoints")
     except Exception as e:
         logging.getLogger(__name__).warning(f"model_endpoints.provider_auth_id migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
 
 def _migrate_add_model_type_column():
     """Add model_type column to model_endpoints if it doesn't exist."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(model_endpoints)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "model_type" not in columns:
-            conn.execute("ALTER TABLE model_endpoints ADD COLUMN model_type TEXT DEFAULT 'llm'")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'model_type' column to model_endpoints")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "model_endpoints")
+            if columns and "model_type" not in columns:
+                conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN model_type TEXT DEFAULT 'llm'")
+                logging.getLogger(__name__).info("Migrated: added 'model_type' column to model_endpoints")
     except Exception as e:
         logging.getLogger(__name__).warning(f"model_type migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_model_endpoint_refresh_columns():
     """Add endpoint classification / refresh policy columns if missing."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(model_endpoints)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "endpoint_kind" not in columns:
-            conn.execute("ALTER TABLE model_endpoints ADD COLUMN endpoint_kind TEXT DEFAULT 'auto'")
-        if columns and "model_refresh_mode" not in columns:
-            conn.execute("ALTER TABLE model_endpoints ADD COLUMN model_refresh_mode TEXT DEFAULT 'auto'")
-        if columns and "model_refresh_interval" not in columns:
-            conn.execute("ALTER TABLE model_endpoints ADD COLUMN model_refresh_interval INTEGER")
-        if columns and "model_refresh_timeout" not in columns:
-            conn.execute("ALTER TABLE model_endpoints ADD COLUMN model_refresh_timeout INTEGER")
-        conn.commit()
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "model_endpoints")
+            if columns and "endpoint_kind" not in columns:
+                conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN endpoint_kind TEXT DEFAULT 'auto'")
+            if columns and "model_refresh_mode" not in columns:
+                conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN model_refresh_mode TEXT DEFAULT 'auto'")
+            if columns and "model_refresh_interval" not in columns:
+                conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN model_refresh_interval INTEGER")
+            if columns and "model_refresh_timeout" not in columns:
+                conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN model_refresh_timeout INTEGER")
     except Exception as e:
         logging.getLogger(__name__).warning(f"model_endpoints refresh-policy migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_task_run_model_column():
     """Add model column to task_runs if it doesn't exist (records which model ran)."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(task_runs)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "model" not in columns:
-            conn.execute("ALTER TABLE task_runs ADD COLUMN model TEXT")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'model' column to task_runs")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "task_runs")
+            if columns and "model" not in columns:
+                conn.exec_driver_sql("ALTER TABLE task_runs ADD COLUMN model TEXT")
+                logging.getLogger(__name__).info("Migrated: added 'model' column to task_runs")
     except Exception as e:
         logging.getLogger(__name__).warning(f"task_runs model migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_supports_tools_column():
     """Add supports_tools column to model_endpoints if it doesn't exist."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(model_endpoints)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "supports_tools" not in columns:
-            conn.execute("ALTER TABLE model_endpoints ADD COLUMN supports_tools BOOLEAN")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'supports_tools' column to model_endpoints")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "model_endpoints")
+            if columns and "supports_tools" not in columns:
+                conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN supports_tools BOOLEAN")
+                logging.getLogger(__name__).info("Migrated: added 'supports_tools' column to model_endpoints")
     except Exception as e:
         logging.getLogger(__name__).warning(f"supports_tools migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
 
 def _migrate_add_model_tool_modes_column():
     """Add per-model tool-surface preferences to model_endpoints if missing."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(model_endpoints)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "model_tool_modes" not in columns:
-            conn.execute("ALTER TABLE model_endpoints ADD COLUMN model_tool_modes TEXT")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'model_tool_modes' column to model_endpoints")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "model_endpoints")
+            if columns and "model_tool_modes" not in columns:
+                conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN model_tool_modes TEXT")
+                logging.getLogger(__name__).info("Migrated: added 'model_tool_modes' column to model_endpoints")
     except Exception as e:
         logging.getLogger(__name__).warning(f"model_tool_modes migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
 
 def _migrate_add_cached_models_column():
     """Add cached_models column to model_endpoints if it doesn't exist."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(model_endpoints)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "cached_models" not in columns:
-            conn.execute("ALTER TABLE model_endpoints ADD COLUMN cached_models TEXT")
-            conn.commit()
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "model_endpoints")
+            if columns and "cached_models" not in columns:
+                conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN cached_models TEXT")
     except Exception as e:
         logging.getLogger(__name__).warning(f"cached_models migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_pinned_models_column():
     """Add pinned_models column to model_endpoints if it doesn't exist."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(model_endpoints)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "pinned_models" not in columns:
-            conn.execute("ALTER TABLE model_endpoints ADD COLUMN pinned_models TEXT")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'pinned_models' column to model_endpoints")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "model_endpoints")
+            if columns and "pinned_models" not in columns:
+                conn.exec_driver_sql("ALTER TABLE model_endpoints ADD COLUMN pinned_models TEXT")
+                logging.getLogger(__name__).info("Migrated: added 'pinned_models' column to model_endpoints")
     except Exception as e:
         logging.getLogger(__name__).warning(f"pinned_models migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
 
 def _migrate_add_cookbook_serve_session_id_column():
     """Bind Cookbook cleanup to the serve session that owns the endpoint."""
@@ -1472,37 +1375,25 @@ def _migrate_add_cookbook_serve_session_id_column():
 
 def _migrate_add_notes_sort_order():
     """Add sort_order, image_url, repeat columns to notes if they don't exist."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(notes)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "sort_order" not in columns:
-            conn.execute("ALTER TABLE notes ADD COLUMN sort_order INTEGER DEFAULT 0")
-        if columns and "image_url" not in columns:
-            conn.execute("ALTER TABLE notes ADD COLUMN image_url TEXT")
-        if columns and "repeat" not in columns:
-            conn.execute("ALTER TABLE notes ADD COLUMN repeat TEXT DEFAULT 'none'")
-        if columns and "ai_classification" not in columns:
-            conn.execute("ALTER TABLE notes ADD COLUMN ai_classification TEXT")
-        if columns and "ai_content_hash" not in columns:
-            conn.execute("ALTER TABLE notes ADD COLUMN ai_content_hash TEXT")
-        if columns and "agent_session_id" not in columns:
-            conn.execute("ALTER TABLE notes ADD COLUMN agent_session_id TEXT")
-        if columns and "agent_undo" not in columns:
-            conn.execute("ALTER TABLE notes ADD COLUMN agent_undo TEXT")
-        conn.commit()
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "notes")
+            if columns and "sort_order" not in columns:
+                conn.exec_driver_sql("ALTER TABLE notes ADD COLUMN sort_order INTEGER DEFAULT 0")
+            if columns and "image_url" not in columns:
+                conn.exec_driver_sql("ALTER TABLE notes ADD COLUMN image_url TEXT")
+            if columns and "repeat" not in columns:
+                conn.exec_driver_sql("ALTER TABLE notes ADD COLUMN repeat TEXT DEFAULT 'none'")
+            if columns and "ai_classification" not in columns:
+                conn.exec_driver_sql("ALTER TABLE notes ADD COLUMN ai_classification TEXT")
+            if columns and "ai_content_hash" not in columns:
+                conn.exec_driver_sql("ALTER TABLE notes ADD COLUMN ai_content_hash TEXT")
+            if columns and "agent_session_id" not in columns:
+                conn.exec_driver_sql("ALTER TABLE notes ADD COLUMN agent_session_id TEXT")
+            if columns and "agent_undo" not in columns:
+                conn.exec_driver_sql("ALTER TABLE notes ADD COLUMN agent_undo TEXT")
     except Exception as e:
         logging.getLogger(__name__).warning(f"notes migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 
 # Original values of every note the markdown-content migrations rewrote. A row
@@ -1862,72 +1753,36 @@ def _migrate_note_shares_cascade():
 
 def _migrate_add_mode_column():
     """Add mode column to sessions table if it doesn't exist."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(sessions)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if "mode" not in columns:
-            conn.execute("ALTER TABLE sessions ADD COLUMN mode TEXT")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'mode' column to sessions")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "sessions")
+            if "mode" not in columns:
+                conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN mode TEXT")
+                logging.getLogger(__name__).info("Migrated: added 'mode' column to sessions")
     except Exception as e:
         logging.getLogger(__name__).warning(f"Migration check for mode failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_folder_column():
     """Add folder column to sessions table if it doesn't exist."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(sessions)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if "folder" not in columns:
-            conn.execute("ALTER TABLE sessions ADD COLUMN folder TEXT")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'folder' column to sessions")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "sessions")
+            if "folder" not in columns:
+                conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN folder TEXT")
+                logging.getLogger(__name__).info("Migrated: added 'folder' column to sessions")
     except Exception as e:
         logging.getLogger(__name__).warning(f"Migration check for folder failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_session_cwd_column():
     """Add cwd column to sessions table if it doesn't exist."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(sessions)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if "cwd" not in columns:
-            conn.execute("ALTER TABLE sessions ADD COLUMN cwd TEXT")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'cwd' column to sessions")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "sessions")
+            if "cwd" not in columns:
+                conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN cwd TEXT")
+                logging.getLogger(__name__).info("Migrated: added 'cwd' column to sessions")
     except Exception as e:
         logging.getLogger(__name__).warning(f"Migration check for cwd failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_session_is_incognito_column(target_engine=None):
     """Add explicit `is_incognito` metadata column + index on sessions (SQLite & PostgreSQL).
@@ -1974,74 +1829,37 @@ def _migrate_add_session_endpoint_id_column():
 
 def _migrate_add_token_columns():
     """Add cumulative token tracking columns to sessions table."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(sessions)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if "total_input_tokens" not in columns:
-            conn.execute("ALTER TABLE sessions ADD COLUMN total_input_tokens INTEGER DEFAULT 0")
-            conn.execute("ALTER TABLE sessions ADD COLUMN total_output_tokens INTEGER DEFAULT 0")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added token tracking columns to sessions")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "sessions")
+            for column in ("total_input_tokens", "total_output_tokens"):
+                if column not in columns:
+                    conn.exec_driver_sql(f"ALTER TABLE sessions ADD COLUMN {column} INTEGER DEFAULT 0")
     except Exception as e:
         logging.getLogger(__name__).warning(f"Migration check for token columns failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_total_cost_usd():
     """Add cumulative USD cost column to sessions table."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(sessions)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if "total_cost_usd" not in columns:
-            conn.execute("ALTER TABLE sessions ADD COLUMN total_cost_usd REAL DEFAULT 0.0")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added total_cost_usd column to sessions")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "sessions")
+            if "total_cost_usd" not in columns:
+                conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN total_cost_usd REAL DEFAULT 0.0")
+                logging.getLogger(__name__).info("Migrated: added total_cost_usd column to sessions")
     except Exception as e:
         logging.getLogger(__name__).warning(f"Migration check for total_cost_usd failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_owner_to_table(table_name: str, index_name: str):
     """Generic helper: add owner TEXT column + index to a table if missing."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute(f"PRAGMA table_info({table_name})")
-        columns = [row[1] for row in cursor.fetchall()]
-        if "owner" not in columns:
-            conn.execute(f"ALTER TABLE {table_name} ADD COLUMN owner TEXT")
-            conn.execute(f"CREATE INDEX IF NOT EXISTS {index_name} ON {table_name}(owner)")
-            conn.commit()
-            logging.getLogger(__name__).info(f"Migrated: added 'owner' column to {table_name}")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, table_name)
+            if "owner" not in columns:
+                conn.exec_driver_sql(f"ALTER TABLE {table_name} ADD COLUMN owner TEXT")
+                conn.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS {index_name} ON {table_name}(owner)")
+                logging.getLogger(__name__).info(f"Migrated: added 'owner' column to {table_name}")
     except Exception as e:
         logging.getLogger(__name__).warning(f"Migration owner column for {table_name} failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_multiuser_owner_columns():
     """Add owner column to memories, gallery_images, user_tools, comparisons."""
@@ -2057,26 +1875,14 @@ def _migrate_add_multiuser_owner_columns():
 
 def _migrate_add_gallery_caption_column():
     """Add OCR/vision caption storage for gallery images."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        columns = [row[1] for row in conn.execute("PRAGMA table_info(gallery_images)").fetchall()]
-        if columns and "caption" not in columns:
-            conn.execute("ALTER TABLE gallery_images ADD COLUMN caption TEXT DEFAULT ''")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added caption column to gallery_images")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "gallery_images")
+            if columns and "caption" not in columns:
+                conn.exec_driver_sql("ALTER TABLE gallery_images ADD COLUMN caption TEXT DEFAULT ''")
+                logging.getLogger(__name__).info("Migrated: added caption column to gallery_images")
     except Exception as e:
         logging.getLogger(__name__).warning(f"Migration gallery caption column failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
 
 def _migrate_add_api_token_scopes_column():
     """Add API token scopes for existing installs.
@@ -2085,26 +1891,15 @@ def _migrate_add_api_token_scopes_column():
     working after the schema migration, but route checks no longer treat tokens
     as an unscoped bearer credential.
     """
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        columns = [row[1] for row in conn.execute("PRAGMA table_info(api_tokens)").fetchall()]
-        if columns and "scopes" not in columns:
-            conn.execute("ALTER TABLE api_tokens ADD COLUMN scopes TEXT NOT NULL DEFAULT 'chat'")
-            conn.execute("UPDATE api_tokens SET scopes = 'chat' WHERE scopes IS NULL OR scopes = ''")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added scopes column to api_tokens")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "api_tokens")
+            if columns and "scopes" not in columns:
+                conn.exec_driver_sql("ALTER TABLE api_tokens ADD COLUMN scopes TEXT NOT NULL DEFAULT 'chat'")
+                conn.exec_driver_sql("UPDATE api_tokens SET scopes = 'chat' WHERE scopes IS NULL OR scopes = ''")
+                logging.getLogger(__name__).info("Migrated: added scopes column to api_tokens")
     except Exception as e:
         logging.getLogger(__name__).warning(f"api_tokens.scopes migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_assign_legacy_owner():
     """Assign all null-owner data to the first (admin) user.
@@ -2114,13 +1909,16 @@ def _migrate_assign_legacy_owner():
     sit in the DB as world-visible. Previously only swept 5 tables; the
     actual set of owner-bearing tables is much larger.
     """
-    import sqlite3
     import json as _json
+
+    db_path = _sqlite_db_path(make_url(DATABASE_URL))
+    if db_path is None or not os.path.exists(db_path):
+        return
 
     # Find admin user from auth.json. The auth schema uses `is_admin: True`,
     # not `role: "admin"` — old code looked for the wrong field and silently
     # fell through to "first user" every time.
-    auth_path = os.path.join(os.path.dirname(DATABASE_URL.replace("sqlite:///", "")), "auth.json")
+    auth_path = os.path.join(os.path.dirname(db_path), "auth.json")
     if not os.path.isabs(auth_path):
         auth_path = AUTH_FILE
     admin_user = None
@@ -2139,10 +1937,6 @@ def _migrate_assign_legacy_owner():
         pass
 
     if not admin_user:
-        return
-
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
         return
 
     logger = logging.getLogger(__name__)
@@ -2325,97 +2119,183 @@ def _migrate_add_calendar_source_email_cols():
                 f"ON calendar_events ({column_name})"
             ))
 
-def _migrate_add_task_automation_columns():
-    """Add automation columns to scheduled_tasks table if missing."""
-    new_cols = {
-        "task_type": "VARCHAR DEFAULT 'llm'",
-        "action": "VARCHAR",
-        "trigger_type": "VARCHAR DEFAULT 'schedule'",
-        "trigger_event": "VARCHAR",
-        "trigger_count": "INTEGER",
-        "trigger_counter": "INTEGER DEFAULT 0",
+_TASK_AUTOMATION_COLUMNS = {
+    "task_type": "VARCHAR DEFAULT 'llm'",
+    "action": "VARCHAR",
+    "trigger_type": "VARCHAR DEFAULT 'schedule'",
+    "trigger_event": "VARCHAR",
+    "trigger_count": "INTEGER",
+    "trigger_counter": "INTEGER DEFAULT 0",
+}
+_LEGACY_TASK_REQUIRED = {"prompt": "TEXT", "schedule": "VARCHAR", "scheduled_time": "VARCHAR"}
+
+
+def _rebuild_sqlite_scheduler_tables(conn, tables, required):
+    """Relax the old scheduler declarations while preserving the original schemas."""
+    for table, target in conn.exec_driver_sql('''
+        SELECT t.name, fk."table"
+        FROM main.sqlite_schema AS t JOIN pragma_foreign_key_list(t.name, 'main') AS fk
+        WHERE t.type = 'table' AND lower(fk."table") IN ('scheduled_tasks', 'task_runs')
+    '''):
+        if table.lower() not in tables:
+            raise RuntimeError(f"Scheduler migration cannot rebuild {target}: referenced by {table}")
+
+    parent_sql = tables["scheduled_tasks"]
+    for name in required:
+        # Accept the historical simple declarations. A different constraint
+        # shape must be reviewed before any table is replaced.
+        declaration = rf'(?<=[,(])(\s*(?:{name}|"{name}"|`{name}`|\[{name}\])\s+{_LEGACY_TASK_REQUIRED[name]})\s+NOT\s+NULL(?=\s*[,\)])'
+        parent_sql, count = re.subn(declaration, r"\1", parent_sql, flags=re.IGNORECASE)
+        if count != 1:
+            raise RuntimeError(f"Unsupported legacy scheduled_tasks declaration for {name}")
+
+    quote = conn.dialect.identifier_preparer.quote_identifier
+    copies = {}
+    objects = {"index": [], "trigger": []}
+    for table in tables:
+        if conn.exec_driver_sql(f"PRAGMA main.foreign_key_check({quote(table)})").first():
+            raise RuntimeError(f"Existing foreign key violation in {table}; scheduler migration stopped")
+        for kind, name, sql in conn.exec_driver_sql('''
+            SELECT type, name, sql FROM main.sqlite_schema
+            WHERE lower(tbl_name) = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL
+            ORDER BY rowid
+        ''', (table,)):
+            objects[kind].append((name, sql))
+        columns = ", ".join(
+            quote(row[1]) for row in conn.exec_driver_sql(f"PRAGMA main.table_xinfo({quote(table)})")
+            if row[6] == 0  # Generated columns are restored by their original declarations.
+        )
+        backup = quote(f"_scheduler_migration_{table}")
+        conn.exec_driver_sql(f"CREATE TEMP TABLE {backup} ({columns})")
+        conn.exec_driver_sql(f"INSERT INTO temp.{backup} SELECT {columns} FROM main.{quote(table)}")
+        copies[table] = (backup, columns)
+
+    # An implicit self-FK update during DROP TABLE can fire user triggers.
+    for name, _ in objects["trigger"]:
+        conn.exec_driver_sql(f"DROP TRIGGER main.{quote(name)}")
+
+    # Remove the child before dropping the parent, so FK actions cannot erase
+    # history. The original names are never renamed or retargeted by SQLite.
+    for table in reversed(tables):
+        conn.exec_driver_sql(f"DROP TABLE main.{quote(table)}")
+    conn.exec_driver_sql(parent_sql)
+    if "task_runs" in tables:
+        conn.exec_driver_sql(tables["task_runs"])
+    for _, sql in objects["index"]:
+        conn.exec_driver_sql(sql)
+    for table, (backup, columns) in copies.items():
+        conn.exec_driver_sql(f"INSERT INTO main.{quote(table)} ({columns}) SELECT {columns} FROM temp.{backup}")
+        conn.exec_driver_sql(f"DROP TABLE temp.{backup}")
+    for _, sql in objects["trigger"]:
+        conn.exec_driver_sql(sql)
+
+    if any(not column["nullable"] for column in inspect(conn).get_columns("scheduled_tasks")
+           if column["name"] in required):
+        raise RuntimeError("Scheduler migration did not relax the legacy constraints")
+    for table in tables:
+        if conn.exec_driver_sql(f"PRAGMA main.foreign_key_check({quote(table)})").first():
+            raise RuntimeError(f"Foreign key violation after rebuilding {table}")
+
+
+def _upgrade_sqlite_scheduler(conn):
+    # A dict in parent-first order also fixes the copy and restore order.
+    tables = {}
+    for table in ("scheduled_tasks", "task_runs"):
+        sql = conn.exec_driver_sql(
+            "SELECT sql FROM main.sqlite_schema WHERE type = 'table' AND lower(name) = ?", (table,)
+        ).scalar_one_or_none()
+        if sql is not None:
+            tables[table] = sql
+    if not tables:
+        return  # Fresh schema is created by the models.
+    if conn.exec_driver_sql("PRAGMA foreign_keys").scalar_one() != 1:
+        raise RuntimeError("SQLite scheduler migration requires foreign key enforcement")
+    for table in tables:
+        missing = conn.exec_driver_sql('''
+            SELECT fk."table" FROM pragma_foreign_key_list(?, 'main') AS fk
+            WHERE NOT EXISTS (
+                SELECT 1 FROM main.sqlite_schema
+                WHERE type = 'table' AND name = fk."table" COLLATE NOCASE
+            )
+        ''', (table,)).first()
+        if missing:
+            raise RuntimeError(f"{table} references missing table {missing[0]}; restore a valid scheduler database")
+    if "scheduled_tasks" not in tables:
+        raise RuntimeError("Scheduler migration found task_runs without scheduled_tasks")
+
+    schema = inspect(conn)
+    columns = {column["name"]: column for column in schema.get_columns("scheduled_tasks")}
+    required = [name for name in _LEGACY_TASK_REQUIRED if name in columns and not columns[name]["nullable"]]
+    if required:
+        _rebuild_sqlite_scheduler_tables(conn, tables, required)
+
+    additions = {
+        **_TASK_AUTOMATION_COLUMNS,
+        "request_authority_json": "TEXT",
+        "cron_expression": "VARCHAR",
+        "then_task_id": "VARCHAR REFERENCES scheduled_tasks(id) ON DELETE SET NULL",
+        "webhook_token": "VARCHAR",
+        "crew_member_id": "TEXT",
+        "character_id": "VARCHAR",
+        "max_steps": "INTEGER",
+        "email_results": "BOOLEAN DEFAULT TRUE",
+        "notifications_enabled": "BOOLEAN DEFAULT TRUE",
     }
+    for name, definition in additions.items():
+        if name not in columns:
+            conn.exec_driver_sql(f"ALTER TABLE scheduled_tasks ADD COLUMN {name} {definition}")
+    if not conn.exec_driver_sql('''
+        SELECT 1 FROM pragma_index_list('scheduled_tasks', 'main') AS idx
+        JOIN pragma_index_info(idx.name, 'main') AS col
+        WHERE idx."unique" AND NOT idx.partial
+        GROUP BY idx.name HAVING count(*) = 1 AND max(col.name) = 'webhook_token'
+    ''').first():
+        conn.exec_driver_sql("CREATE UNIQUE INDEX ix_scheduled_tasks_webhook ON scheduled_tasks(webhook_token)")
+    if "task_runs" in tables and "model" not in _migration_columns(conn, "task_runs"):
+        conn.exec_driver_sql("ALTER TABLE task_runs ADD COLUMN model TEXT")
+    if required:
+        for table in tables:
+            for index in sorted(Base.metadata.tables[table].indexes, key=lambda index: index.name):
+                index.create(conn, checkfirst=True)
+    _ensure_scheduler_indexes(conn)
+
+
+def _ensure_scheduler_indexes(conn):
+    """Create the scheduler lookup indexes that create_all adds only to new tables."""
+    conn.exec_driver_sql(
+        "CREATE INDEX IF NOT EXISTS ix_scheduled_tasks_due ON scheduled_tasks (status, next_run)"
+    )
+    conn.exec_driver_sql(
+        "CREATE INDEX IF NOT EXISTS ix_scheduled_tasks_event "
+        "ON scheduled_tasks (trigger_type, trigger_event, status)"
+    )
+
+
+def _migrate_add_task_automation_columns():
+    """Upgrade scheduler schema atomically; startup must propagate a failure."""
     try:
         with engine.begin() as conn:
-            columns = _migration_columns(conn, "scheduled_tasks")
-            if not columns:
+            if conn.dialect.name == "sqlite":
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+                _upgrade_sqlite_scheduler(conn)
                 return
-            _migration_add_columns(conn, "scheduled_tasks", new_cols)
 
-            # Check if prompt/schedule/scheduled_time are still NOT NULL — need table rebuild
-            columns = _migration_columns(conn, "scheduled_tasks")
-            constrained_columns = [
-                column_name
-                for column_name in ("prompt", "schedule", "scheduled_time")
-                if column_name in columns and not columns[column_name].get("nullable", True)
-            ]
-            if constrained_columns and conn.dialect.name == "postgresql":
-                for column_name in constrained_columns:
-                    conn.execute(text(
-                        f"ALTER TABLE scheduled_tasks ALTER COLUMN {column_name} DROP NOT NULL"
-                    ))
-            elif constrained_columns and conn.dialect.name != "sqlite":
+            columns = {column["name"]: column for column in inspect(conn).get_columns("scheduled_tasks")}
+            for col_name, col_def in _TASK_AUTOMATION_COLUMNS.items():
+                if col_name not in columns:
+                    conn.execute(text(f"ALTER TABLE scheduled_tasks ADD COLUMN {col_name} {col_def}"))
+            constrained = [name for name in _LEGACY_TASK_REQUIRED
+                           if name in columns and not columns[name]["nullable"]]
+            if constrained and conn.dialect.name != "postgresql":
                 raise RuntimeError(
                     "scheduled_tasks nullable migration is unsupported for database "
                     f"dialect {conn.dialect.name}"
                 )
-            needs_rebuild = bool(
-                constrained_columns and conn.dialect.name == "sqlite"
-            )
-            if needs_rebuild:
-                logging.getLogger(__name__).info("Rebuilding scheduled_tasks to make prompt/schedule/scheduled_time nullable")
-                conn.execute(text("ALTER TABLE scheduled_tasks RENAME TO _old_scheduled_tasks"))
-                conn.execute(text("""
-                    CREATE TABLE scheduled_tasks (
-                        id VARCHAR PRIMARY KEY,
-                        owner VARCHAR,
-                        name VARCHAR NOT NULL,
-                        prompt TEXT,
-                        schedule VARCHAR,
-                        scheduled_time VARCHAR,
-                        scheduled_day INTEGER,
-                        scheduled_date DATETIME,
-                        next_run DATETIME,
-                        last_run DATETIME,
-                        status VARCHAR,
-                        output_target VARCHAR,
-                        session_id VARCHAR,
-                        model VARCHAR,
-                        endpoint_url VARCHAR,
-                        run_count INTEGER,
-                        created_at DATETIME NOT NULL,
-                        updated_at DATETIME NOT NULL,
-                        task_type VARCHAR DEFAULT 'llm',
-                        action VARCHAR,
-                        trigger_type VARCHAR DEFAULT 'schedule',
-                        trigger_event VARCHAR,
-                        trigger_count INTEGER,
-                        trigger_counter INTEGER DEFAULT 0
-                    )
-                """))
-                conn.execute(text("""
-                    INSERT INTO scheduled_tasks
-                    SELECT id, owner, name, prompt, schedule, scheduled_time,
-                           scheduled_day, scheduled_date, next_run, last_run,
-                           status, output_target, session_id, model, endpoint_url,
-                           run_count, created_at, updated_at,
-                           task_type, action, trigger_type, trigger_event,
-                           trigger_count, trigger_counter
-                    FROM _old_scheduled_tasks
-                """))
-                conn.execute(text("DROP TABLE _old_scheduled_tasks"))
-
-            conn.execute(text(
-                "CREATE INDEX IF NOT EXISTS ix_scheduled_tasks_due "
-                "ON scheduled_tasks (status, next_run)"
-            ))
-            conn.execute(text(
-                "CREATE INDEX IF NOT EXISTS ix_scheduled_tasks_event "
-                "ON scheduled_tasks (trigger_type, trigger_event, status)"
-            ))
-            logging.getLogger(__name__).info("Task automation columns migration complete")
+            for name in constrained:
+                conn.exec_driver_sql(f"ALTER TABLE scheduled_tasks ALTER COLUMN {name} DROP NOT NULL")
+            _ensure_scheduler_indexes(conn)
     except Exception as e:
-        logging.getLogger(__name__).exception(f"task automation migration failed: {e}")
+        logging.getLogger(__name__).warning(f"task automation migration: {e}")
         raise
 
 def _migrate_add_email_oauth_columns():
@@ -2986,12 +2866,26 @@ def _migrate_assign_ownerless_email_accounts(target_engine=None, *, auth_file=No
 # constraints will fail. To perform such operations, foreign_keys must be
 # temporarily disabled around the migration workflow.
 def _migrate_add_task_authority_column():
-    """Retain snapshots after legacy task-table rebuilds; support all DBs."""
+    """Add support for request authority snapshots to existing task tables."""
     from sqlalchemy import inspect
     with engine.begin() as conn:
         columns = {column["name"] for column in inspect(conn).get_columns("scheduled_tasks")}
         if "request_authority_json" not in columns:
             conn.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN request_authority_json TEXT"))
+
+
+def _migrate_session_incarnation(target_engine=None):
+    """Add detached-stream row identity without rewriting existing sessions."""
+    with (target_engine if target_engine is not None else engine).begin() as conn:
+        if conn.dialect.name == "postgresql":
+            conn.exec_driver_sql(
+                "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS incarnation VARCHAR(32)"
+            )
+        else:
+            if conn.dialect.name == "sqlite":
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if "incarnation" not in {column["name"] for column in inspect(conn).get_columns("sessions")}:
+                conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN incarnation VARCHAR(32)")
 
 
 def init_db():
@@ -3002,8 +2896,33 @@ def init_db():
     # Before anything can call secret_storage.encrypt(), which would create a
     # throwaway .app_key and hide the loss of the real one.
     key_evidence = _preflight_app_key_for_encrypted_rows()
+    sqlite = engine.dialect.name == "sqlite"
+    if sqlite:
+        # Fail before other startup writes, including creation of run history.
+        _migrate_add_task_automation_columns()
     _migrate_model_endpoints()
     Base.metadata.create_all(bind=engine)
+    _migrate_session_incarnation()
+    if sqlite:
+        # create_all cannot add the CP019 session FK to an existing table.
+        from src.agent_runtime.project_authority import ensure_project_tables
+        raw = engine.raw_connection()
+        try:
+            ensure_project_tables(raw)
+            raw.commit()
+        except BaseException:
+            raw.rollback()
+            raise
+        finally:
+            raw.close()
+    from src.settings import held_native_authority_enabled
+
+    if held_native_authority_enabled():
+        from src.agent_runtime.tool_policy_authority import ToolPolicyMigrationError, initialize_tool_policy
+
+        if not sqlite:
+            raise ToolPolicyMigrationError("Held native tool policy requires SQLite")
+        initialize_tool_policy(engine)
     # Lock the DB file (and any SQLite sidecars) to 0o600 — it holds bearer-token
     # + bcrypt hashes and encrypted provider keys. POSIX only; safe_chmod no-ops
     # on Windows (ACL-restricted profile dir) and the path helper returns None for
@@ -3081,7 +3000,8 @@ def init_db():
     _migrate_add_calendar_source_email_cols()
     _migrate_add_oauth_config()
     _migrate_add_email_oauth_columns()
-    _migrate_add_task_automation_columns()
+    if not sqlite:
+        _migrate_add_task_automation_columns()
     _migrate_add_task_authority_column()
     _migrate_add_disabled_tools()
     _migrate_add_mcp_oauth_tokens_column()
@@ -3133,11 +3053,8 @@ def _migrate_backfill_task_folders():
 
 def _migrate_chat_messages_fts():
     """Create and backfill the session transcript FTS index for SQLite."""
-    if not DATABASE_URL.startswith("sqlite"):
-        return
-
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if db_path == ":memory:":
+    db_path = _sqlite_db_path(make_url(DATABASE_URL))
+    if db_path is None:
         return
     conn = None
     try:
@@ -3266,34 +3183,21 @@ def _scrub_legacy_chat_message_fts_media(conn) -> None:
 
 def _migrate_add_email_smtp_security():
     """Add explicit SMTP security mode for Proton Bridge/custom local SMTP."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(email_accounts)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "smtp_security" not in columns:
-            conn.execute("ALTER TABLE email_accounts ADD COLUMN smtp_security TEXT DEFAULT 'ssl'")
-            conn.execute(
-                "UPDATE email_accounts SET smtp_security = CASE "
-                "WHEN COALESCE(smtp_port, 465) = 587 THEN 'starttls' "
-                "WHEN COALESCE(smtp_port, 465) = 465 THEN 'ssl' "
-                "ELSE 'ssl' END "
-                "WHERE smtp_security IS NULL OR smtp_security = ''"
-            )
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added smtp_security column to email_accounts")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "email_accounts")
+            if columns and "smtp_security" not in columns:
+                conn.exec_driver_sql("ALTER TABLE email_accounts ADD COLUMN smtp_security TEXT DEFAULT 'ssl'")
+                conn.exec_driver_sql(
+                    "UPDATE email_accounts SET smtp_security = CASE "
+                    "WHEN COALESCE(smtp_port, 465) = 587 THEN 'starttls' "
+                    "WHEN COALESCE(smtp_port, 465) = 465 THEN 'ssl' "
+                    "ELSE 'ssl' END "
+                    "WHERE smtp_security IS NULL OR smtp_security = ''"
+                )
+                logging.getLogger(__name__).info("Migrated: added smtp_security column to email_accounts")
     except Exception as e:
         logging.getLogger(__name__).warning(f"smtp_security migration skipped: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
 
 # String columns that hold secret_storage ciphertext without an Encrypted*
 # column type. EncryptedText / EncryptedJSON columns are found from the models.
@@ -3602,195 +3506,107 @@ def _migrate_add_calendar_is_utc():
     """Add is_utc column to calendar_events so imported events can preserve
     their original UTC timestamps (Z-suffix on the wire) without touching
     legacy naive-local rows."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(calendar_events)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "is_utc" not in columns:
-            conn.execute("ALTER TABLE calendar_events ADD COLUMN is_utc BOOLEAN DEFAULT 0 NOT NULL")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'is_utc' column to calendar_events")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "calendar_events")
+            if columns and "is_utc" not in columns:
+                conn.exec_driver_sql("ALTER TABLE calendar_events ADD COLUMN is_utc BOOLEAN DEFAULT FALSE NOT NULL")
+                logging.getLogger(__name__).info("Migrated: added 'is_utc' column to calendar_events")
     except Exception as e:
         logging.getLogger(__name__).warning(f"is_utc migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
 
 def _migrate_add_calendar_origin():
     """Add `origin` to calendar_events so the CalDAV sync can tell server-pulled
     rows (prunable when they vanish upstream) from locally-created ones (agent /
     email triage / failed write-back), which must never be pruned. Idempotent."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(calendar_events)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "origin" not in columns:
-            conn.execute("ALTER TABLE calendar_events ADD COLUMN origin TEXT")
-            conn.execute("CREATE INDEX IF NOT EXISTS ix_calendar_events_origin ON calendar_events(origin)")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'origin' column to calendar_events")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "calendar_events")
+            if columns and "origin" not in columns:
+                conn.exec_driver_sql("ALTER TABLE calendar_events ADD COLUMN origin TEXT")
+                conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_calendar_events_origin ON calendar_events(origin)")
+                logging.getLogger(__name__).info("Migrated: added 'origin' column to calendar_events")
     except Exception as e:
         logging.getLogger(__name__).warning(f"calendar_events.origin migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
 
 def _migrate_add_calendar_account_id():
     """Add `account_id` to calendars so each CalDAV-backed calendar knows which
     credential set (from caldav_accounts in user prefs) owns it. Idempotent."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(calendars)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "account_id" not in columns:
-            conn.execute("ALTER TABLE calendars ADD COLUMN account_id TEXT")
-            conn.execute("CREATE INDEX IF NOT EXISTS ix_calendars_account_id ON calendars(account_id)")
-            conn.commit()
-            logging.getLogger(__name__).info("Migrated: added 'account_id' column to calendars")
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "calendars")
+            if columns and "account_id" not in columns:
+                conn.exec_driver_sql("ALTER TABLE calendars ADD COLUMN account_id TEXT")
+                conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_calendars_account_id ON calendars(account_id)")
+                logging.getLogger(__name__).info("Migrated: added 'account_id' column to calendars")
     except Exception as e:
         logging.getLogger(__name__).warning(f"calendars.account_id migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
 
 def _migrate_add_caldav_sync_columns():
     """Add remote CalDAV metadata used for bidirectional sync."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
     try:
-        conn = sqlite3.connect(db_path)
-        ev_columns = [row[1] for row in conn.execute("PRAGMA table_info(calendar_events)").fetchall()]
-        if ev_columns and "remote_href" not in ev_columns:
-            conn.execute("ALTER TABLE calendar_events ADD COLUMN remote_href TEXT")
-        if ev_columns and "remote_etag" not in ev_columns:
-            conn.execute("ALTER TABLE calendar_events ADD COLUMN remote_etag TEXT")
-        if ev_columns and "caldav_sync_pending" not in ev_columns:
-            conn.execute("ALTER TABLE calendar_events ADD COLUMN caldav_sync_pending TEXT")
+        with engine.begin() as conn:
+            ev_columns = _migration_columns(conn, "calendar_events")
+            if ev_columns and "remote_href" not in ev_columns:
+                conn.exec_driver_sql("ALTER TABLE calendar_events ADD COLUMN remote_href TEXT")
+            if ev_columns and "remote_etag" not in ev_columns:
+                conn.exec_driver_sql("ALTER TABLE calendar_events ADD COLUMN remote_etag TEXT")
+            if ev_columns and "caldav_sync_pending" not in ev_columns:
+                conn.exec_driver_sql("ALTER TABLE calendar_events ADD COLUMN caldav_sync_pending TEXT")
 
-        cal_columns = [row[1] for row in conn.execute("PRAGMA table_info(calendars)").fetchall()]
-        if cal_columns and "caldav_base_url" not in cal_columns:
-            conn.execute("ALTER TABLE calendars ADD COLUMN caldav_base_url TEXT")
-        conn.commit()
-        conn.close()
+            cal_columns = _migration_columns(conn, "calendars")
+            if cal_columns and "caldav_base_url" not in cal_columns:
+                conn.exec_driver_sql("ALTER TABLE calendars ADD COLUMN caldav_base_url TEXT")
     except Exception as e:
         logging.getLogger(__name__).warning(f"CalDAV sync metadata migration failed: {e}")
 
 
+
 def _migrate_add_calendar_metadata():
     """Add importance/event_type/last_pinged columns to calendar_events table."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.execute("PRAGMA table_info(calendar_events)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if columns and "importance" not in columns:
-            conn.execute("ALTER TABLE calendar_events ADD COLUMN importance TEXT DEFAULT 'normal'")
-        if columns and "event_type" not in columns:
-            conn.execute("ALTER TABLE calendar_events ADD COLUMN event_type TEXT")
-        if columns and "last_pinged" not in columns:
-            conn.execute("ALTER TABLE calendar_events ADD COLUMN last_pinged DATETIME")
-        conn.commit()
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "calendar_events")
+            if columns and "importance" not in columns:
+                conn.exec_driver_sql("ALTER TABLE calendar_events ADD COLUMN importance TEXT DEFAULT 'normal'")
+            if columns and "event_type" not in columns:
+                conn.exec_driver_sql("ALTER TABLE calendar_events ADD COLUMN event_type TEXT")
+            if columns and "last_pinged" not in columns:
+                timestamp_type = "DATETIME" if conn.dialect.name == "sqlite" else "TIMESTAMP"
+                conn.exec_driver_sql(f"ALTER TABLE calendar_events ADD COLUMN last_pinged {timestamp_type}")
     except Exception as e:
         logging.getLogger(__name__).warning(f"calendar_events migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
 
 def _migrate_add_calendar_recurrence_exdates():
     """Add skipped recurrence occurrences for deleting one instance of a series."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        columns = [row[1] for row in conn.execute("PRAGMA table_info(calendar_events)").fetchall()]
-        if columns and "recurrence_exdates" not in columns:
-            conn.execute("ALTER TABLE calendar_events ADD COLUMN recurrence_exdates TEXT DEFAULT ''")
-        conn.commit()
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "calendar_events")
+            if columns and "recurrence_exdates" not in columns:
+                conn.exec_driver_sql("ALTER TABLE calendar_events ADD COLUMN recurrence_exdates TEXT DEFAULT ''")
     except Exception as e:
         logging.getLogger(__name__).warning(f"calendar_events recurrence_exdates migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_calendar_tzid():
     """Store the source TZID so imported recurring events expand in their own zone."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        columns = [row[1] for row in conn.execute("PRAGMA table_info(calendar_events)").fetchall()]
-        if columns and "tzid" not in columns:
-            conn.execute("ALTER TABLE calendar_events ADD COLUMN tzid TEXT")
-        conn.commit()
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "calendar_events")
+            if columns and "tzid" not in columns:
+                conn.exec_driver_sql("ALTER TABLE calendar_events ADD COLUMN tzid TEXT")
     except Exception as e:
         logging.getLogger(__name__).warning(f"calendar_events tzid migration failed: {e}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 def _migrate_add_note_gallery_id():
     """Keep a drawn note linked to one Gallery image across edits."""
-    import sqlite3
-    db_path = DATABASE_URL.replace("sqlite:///", "")
-    if not os.path.exists(db_path):
-        return
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        columns = [row[1] for row in conn.execute("PRAGMA table_info(notes)").fetchall()]
-        if columns and "gallery_id" not in columns:
-            conn.execute("ALTER TABLE notes ADD COLUMN gallery_id VARCHAR")
-            conn.execute("CREATE INDEX IF NOT EXISTS ix_notes_gallery_id ON notes(gallery_id)")
-            conn.commit()
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "notes")
+            if columns and "gallery_id" not in columns:
+                conn.exec_driver_sql("ALTER TABLE notes ADD COLUMN gallery_id VARCHAR")
+                conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_notes_gallery_id ON notes(gallery_id)")
     except Exception as e:
         logging.getLogger(__name__).warning(f"notes gallery_id migration failed: {e}")
-    finally:
-        if conn is not None:
-            conn.close()
-
 
 def get_db():
     """
@@ -3903,7 +3719,7 @@ def get_session_mode(session_id: str):
         logger.warning("Failed to read mode for session %s", session_id)
         return None
 
-def set_session_mode(session_id: str, mode: str) -> bool:
+def set_session_mode(session_id: str, mode: str, *, session_identity=None) -> bool:
     """Persist a session's `mode`. Best-effort: never raises, returns success.
 
     Routed through get_db_session() so a failure mid-write (e.g. a SQLite
@@ -3911,7 +3727,11 @@ def set_session_mode(session_id: str, mode: str) -> bool:
     to the pool instead of leaking it — repeated leaks would exhaust it."""
     try:
         with get_db_session() as db:
-            db.query(Session).filter(Session.id == session_id).update({"mode": mode})
+            query = db.query(Session).filter(Session.id == session_id)
+            if session_identity is not None:
+                owner, incarnation = session_identity
+                query = query.filter(Session.owner == owner, Session.incarnation == incarnation)
+            query.update({"mode": mode})
         return True
     except Exception:
         logger.warning("Failed to persist mode %r for session %s", mode, session_id)

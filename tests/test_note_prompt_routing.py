@@ -6,6 +6,10 @@ every note run, and "search" the web family. A notice that said "list"
 made the stalled-notes fallback replace the model's own view or update with
 a list of every note, round after round. Each request below is routed with
 and without the notices, and must come out the same.
+
+The canonical chat route classifies a turn with classify_tool_intent and
+requested_capabilities only (routes/chat_routes.py, src/agent_runtime/authority.py).
+The legacy loop's private classifiers were retired with that loop.
 """
 import re
 from pathlib import Path
@@ -13,7 +17,6 @@ from pathlib import Path
 import pytest
 
 from src.action_intents import classify_tool_intent
-from src.agent_loop import _classify_agent_request, _parse_simple_notes_tool_request
 from src.turn_contract import requested_capabilities
 
 RULES = Path(__file__).resolve().parents[1] / "frontend/src/features/notes/domain/noteRules.js"
@@ -30,9 +33,7 @@ ATTACHED = "The note is attached as the selected note."
 
 def _route(text):
     intent = classify_tool_intent(text)
-    request = _classify_agent_request([{"role": "user", "content": text}], text)
-    return ((intent.needs_tools, intent.category), sorted(request.get("domains") or ()),
-            sorted(requested_capabilities(text, [])), _parse_simple_notes_tool_request(text))
+    return ((intent.needs_tools, intent.category), sorted(requested_capabilities(text, [])))
 
 
 @pytest.mark.parametrize("request_text", [

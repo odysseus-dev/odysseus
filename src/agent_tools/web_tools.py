@@ -1241,9 +1241,8 @@ class PdfExtractTool:
             return ""
         local_path = PdfExtractTool._local_pdf_path(url)
         if local_path is not None:
-            if not local_path.is_file():
-                return ""
-            pdf_bytes = local_path.read_bytes()
+            with PdfExtractTool._open_local_pdf(local_path) as source:
+                pdf_bytes = source.read(PDF_EXTRACT_MAX_BYTES + 1)
             declared_size = len(pdf_bytes)
         else:
             headers = {
@@ -1690,6 +1689,20 @@ class PdfExtractTool:
         )
 
     @staticmethod
+    @contextlib.contextmanager
+    def _open_local_pdf(path):
+        from src.agent_runtime.resource_binding import active_resource_operation
+
+        bound = active_resource_operation()
+        if bound is None:
+            with path.open("rb") as source:
+                yield source
+        else:
+            with bound.open_file(str(path), read_only=True) as fd:
+                with os.fdopen(fd, "rb", closefd=False) as source:
+                    yield source
+
+    @staticmethod
     def _local_text_evidence(path: Path, query: str) -> str:
         """Return focused text pages when a local PDF has no positioned rows."""
         try:
@@ -1707,7 +1720,7 @@ class PdfExtractTool:
         pages: list[tuple[int, int, str]] = []
         page_columns: list[tuple[int, str, str]] = []
         try:
-            with pdfplumber.open(path) as pdf:
+            with PdfExtractTool._open_local_pdf(path) as source, pdfplumber.open(source) as pdf:
                 for page_number, page in enumerate(pdf.pages, 1):
                     text = str(page.extract_text(layout=True) or "").strip()
                     if not text:
@@ -1816,17 +1829,18 @@ class PdfExtractTool:
                 ),
                 "exit_code": 1,
             }
-        loop = asyncio.get_running_loop()
         local_path = self._local_pdf_path(url)
+        source = url
         if local_path is not None:
             from src.tool_execution import _display_tool_path
 
-            url = _display_tool_path(str(local_path))
+            source = str(local_path)
+            url = _display_tool_path(source)
 
         async def _positioned_evidence() -> str:
             try:
                 return await asyncio.wait_for(
-                    loop.run_in_executor(None, self._positioned_table_evidence, url, query),
+                    asyncio.to_thread(self._positioned_table_evidence, source, query),
                     timeout=30,
                 )
             except Exception:
@@ -1907,9 +1921,7 @@ class PdfExtractTool:
                 return {"output": f"Source: {url}\n\n{positioned}", "exit_code": 0}
             if local_path is not None:
                 text_evidence = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        None, self._local_text_evidence, local_path, query
-                    ),
+                    asyncio.to_thread(self._local_text_evidence, local_path, query),
                     timeout=30,
                 )
                 if text_evidence:

@@ -1247,10 +1247,7 @@ async def test_write_file_rejects_missing_content_in_legacy_native_shape(monkeyp
 
 @pytest.mark.asyncio
 async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(monkeypatch):
-    """Plan-mode safety for bare email aliases must hold from the STATIC
-    partition alone — no MCP read-only inventory involved: mutators (the
-    draft/download tools included) are blocked before dispatch, while the
-    explicitly read-only search_emails goes through."""
+    """Unqualified remote email aliases cannot dispatch in plan mode."""
     _install_admin_auth_stub(monkeypatch)
     import src.tool_execution as tool_execution
     from src.tool_execution import execute_tool_block
@@ -1261,7 +1258,8 @@ async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(mon
     denied = plan_mode_disabled_tools()
 
     for tool_name in ("draft_email", "draft_email_reply", "ai_draft_email_reply",
-                      "download_attachment", "send_email", "delete_email", "unsubscribe_email"):
+                      "download_attachment", "send_email", "delete_email", "unsubscribe_email",
+                      "search_emails", "scan_email_unsubscribes"):
         desc, result = await _execute_without_run_context(
             execute_tool_block,
             SimpleNamespace(tool_type=tool_name, content="{}"),
@@ -1270,30 +1268,6 @@ async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(mon
         )
         assert result["exit_code"] == 1, tool_name
         assert mcp.calls == [], f"{tool_name} reached the MCP server in plan mode"
-
-    desc, result = await _execute_without_run_context(
-        execute_tool_block,
-        SimpleNamespace(tool_type="search_emails", content='{"query": "x"}'),
-        owner="admin-user",
-        disabled_tools=denied,
-    )
-    assert result["exit_code"] == 0
-    assert mcp.calls == [
-        ("mcp__email__search_emails", {"query": "x", "_odysseus_owner": "admin-user"}),
-    ]
-
-    mcp.calls.clear()
-    desc, result = await _execute_without_run_context(
-        execute_tool_block,
-        SimpleNamespace(tool_type="scan_email_unsubscribes", content='{"limit": 1}'),
-        owner="admin-user",
-        disabled_tools=denied,
-    )
-    assert result["exit_code"] == 0
-    assert mcp.calls == [
-        ("mcp__email__scan_email_unsubscribes", {"limit": 1, "_odysseus_owner": "admin-user"}),
-    ]
-
 
 @pytest.mark.asyncio
 async def test_bare_email_dispatch_empty_content_calls_with_empty_args(monkeypatch):

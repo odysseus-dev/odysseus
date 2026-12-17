@@ -94,7 +94,7 @@ def _session_local_returning(owner_value):
     """Mock SessionLocal whose query(...).filter(...).first() yields a row with
     the given owner (or None for 'no such session')."""
     db = MagicMock()
-    row = None if owner_value is _MISSING else SimpleNamespace(owner=owner_value)
+    row = None if owner_value is _MISSING else SimpleNamespace(owner=owner_value, incarnation=None)
     db.query.return_value.filter.return_value.first.return_value = row
     return MagicMock(return_value=db)
 
@@ -133,6 +133,7 @@ def test_missing_session_is_404(monkeypatch):
 
 
 def test_unauthenticated_caller_rejected(monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
     req = _req(api_token=False, current_user=None)
     with pytest.raises(HTTPException) as exc:
         SR._verify_session_owner(req, "sid")

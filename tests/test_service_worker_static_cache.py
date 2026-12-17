@@ -13,8 +13,11 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from urllib.parse import urljoin
 
 import pytest
+
+from tests.helpers.stylesheets import stylesheet_cache_version
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "static"
@@ -79,6 +82,26 @@ def test_every_module_in_the_lazy_editor_graph_is_precached_with_its_exact_url()
         "the editor imports these modules, but the /static/-scoped worker never "
         f"sees the SPA page load that would cache them: {missing}"
     )
+
+
+def test_app_preload_and_script_share_the_stylesheet_precache_version():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    expected = f"/static/app.js?v={stylesheet_cache_version()}"
+    for attribute in ("href", "src"):
+        assert re.findall(rf'''{attribute}=["'](/static/app\.js[^"']*)["']''', html) == [expected]
+    assert expected in _list("PRECACHE")
+
+
+def test_execution_policy_and_its_static_imports_are_precached():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    entries = re.findall(r'''src=["']/static/js/(executionPolicy\.js[^"']*)["']''', html)
+    assert len(entries) == 1
+    entry = entries[0]
+    shell = _list("PRECACHE")
+    assert f"/static/js/{entry}" in shell
+    urls = {urljoin("/static/js/", module) for module in _static_import_graph(entry)}
+    missing = urls - shell - _list("PANEL_PRECACHE")
+    assert not missing, sorted(missing)
 
 
 def test_every_module_in_the_settings_static_graph_is_precached_with_its_exact_url():

@@ -15,8 +15,9 @@ import re
 import shlex
 from typing import Any, Optional
 
+from src.tool_capabilities import qualified_native_capability
 from src.tool_types import ToolBlock, TOOL_TAGS
-from src.tool_parsing import _TOOL_NAME_MAP
+from src.tool_parsing import StrictJSONContractError, _TOOL_NAME_MAP, _strict_json_loads
 from src.tool_security import BUILTIN_EMAIL_TOOLS
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,40 @@ def _repair_function_arg_aliases(tool_type: str, args: dict[str, Any]) -> dict[s
     when the function schema advertises ``query``/``url``. Treat these as
     transport-shape repairs, not semantic rewrites of the model's request.
     """
+    action = args.get("action")
+    if tool_type == "manage_calendar" and isinstance(action, str):
+        args["action"] = {"create": "create_event", "list": "list_events",
+                          "update": "update_event", "delete": "delete_event"}.get(action, action)
+    elif tool_type == "manage_notes" and action == "create":
+        args["action"] = "add"
+    elif tool_type == "update_plan" and "steps" in args:
+        steps = args.pop("steps")
+        if not isinstance(steps, list) or not steps:
+            raise ValueError("steps must be a non-empty array of plan steps")
+        checklist = []
+        for index, step in enumerate(steps):
+            if (not isinstance(step, dict) or set(step) - {"title", "status"}
+                    or not isinstance(step.get("title"), str) or not step["title"].strip()
+                    or len(step["title"].splitlines()) != 1):
+                raise ValueError(f"steps[{index}] requires a single-line title and an optional status")
+            status = step.get("status", "pending")
+            if status not in ("pending", "in_progress", "completed"):
+                raise ValueError(f"steps[{index}].status must be pending, in_progress, or completed")
+            checklist.append(f"- [{'x' if status == 'completed' else ' '}] {step['title'].strip()}")
+        plan = "\n".join(checklist)
+        if "plan" in args and args["plan"] != plan:
+            raise ValueError("plan and steps specify different checklists")
+        args["plan"] = plan
+    elif tool_type == "todowrite" and isinstance(args.get("todos"), list):
+        args["todos"] = [{"priority": "medium", **todo} if isinstance(todo, dict) else todo
+                         for todo in args["todos"]]
+    elif tool_type == "apply_patch":
+        aliases = [args.pop(key) for key in ("patch_text", "patchText", "patch") if key in args]
+        if aliases:
+            if any(not isinstance(value, str) or value != aliases[0] for value in aliases):
+                raise ValueError("Provide one unambiguous patch_text")
+            args["patch_text"] = aliases[0]
+
     if tool_type == "write_file" and not str(args.get("path") or "").strip():
         # The legacy text-tool transport represented a write as
         # ``path\ncontent`` under a generic ``command`` field.  Some native
@@ -104,17 +139,10 @@ def _repair_function_arg_aliases(tool_type: str, args: dict[str, Any]) -> dict[s
         url = _first_nonempty_string(args, ("href", "link", "uri", "command"))
         if url:
             args["url"] = url
-    elif tool_type == "pdf_extract" and not str(args.get("url") or "").strip():
-        # The public PDF contract historically called every source ``url``,
-        # even though local benchmark/user files are paths.  Native models
-        # correctly generalize from the rest of the workspace tools and emit
-        # ``path``.  Preserve that unambiguous target and normalize only the
-        # transport key expected by PdfExtractTool.
-        path = _first_nonempty_string(args, ("path", "file_path"))
-        if path:
-            args["url"] = path
-            args.pop("path", None)
-            args.pop("file_path", None)
+    elif tool_type == "pdf_extract" and "file_path" in args:
+        if "url" in args or ("path" in args and args["path"] != args["file_path"]):
+            raise ValueError("pdf_extract requires one PDF source")
+        args["path"] = args.pop("file_path")
     elif (
         tool_type == "ui_control"
         and str(args.get("action") or "").casefold() == "open_panel"
@@ -179,6 +207,13 @@ def _normalize_function_args_for_schema(name: str, tool_type: str, args: dict[st
             args["command"] = "pwd"
         elif action in {"cat", "read", "read_file"} and path:
             args["command"] = f"sed -n '1,240p' -- {shlex.quote(path)}"
+    if tool_type == "app_api" and not str(args.get("action") or "").strip():
+        if args.get("filter") is not None and not str(args.get("path") or "").strip():
+            args["action"] = "endpoints"
+        elif str(args.get("path") or "").strip() or str(args.get("method") or "").strip():
+            args["action"] = "call"
+    if tool_type in {"api_call", "app_api"} and isinstance(args.get("method"), str):
+        args["method"] = args["method"].strip().upper()
 
     properties = _schema_properties_for_tool(name, tool_type)
     if not properties:
@@ -198,7 +233,7 @@ def _normalize_function_args_for_schema(name: str, tool_type: str, args: dict[st
                 value = decoded
                 logger.warning("Normalized JSON-encoded `%s` argument for %s", key, tool_type)
         if not isinstance(value, str):
-            if spec.get("type") == "string" and value is not None and not isinstance(value, (dict, list)):
+            if spec.get("type") == "string" and value is not None and not isinstance(value, (dict, list, bool)):
                 args[key] = str(value)
             continue
         stripped = value.strip()
@@ -250,9 +285,29 @@ def normalize_native_function_args(name: str, args: dict[str, Any]) -> tuple[str
     it again defensively before producing the legacy ToolBlock transport.
     """
     tool_type = _TOOL_NAME_MAP.get(name, name)
+    if tool_type == "create_document":
+        from src.agent_tools.document_tools import _document_creation_fields
+
+        # Preserve schema-specific unknown-field handling. Compatibility
+        # schemas allow extra keys, while the qualified native schema rejects
+        # them during batch validation.
+        fields = dict(args)
+        document = _document_creation_fields(fields)
+        fields.pop("language", None)
+        fields.update(document)
+        return tool_type, fields
     normalized = _repair_function_arg_aliases(tool_type, dict(args))
     normalized = _normalize_function_args_for_schema(name, tool_type, normalized)
     return tool_type, normalized
+
+
+def unsupported_field_error(args, allowed, tool, hint):
+    """Locate a bad key in submitted JSON order without reflecting model text."""
+    for position, key in enumerate(args, 1):
+        if key not in allowed:
+            return (f"{tool}: remove unsupported fields starting with field #{position} "
+                    f"(counting from 1). Rebuild the arguments using the schema. {hint}")
+    return None
 
 
 def normalized_native_function_argument_error(
@@ -264,6 +319,18 @@ def normalized_native_function_argument_error(
     that transport strict, but tell the model how to recover instead of
     returning an opaque converter failure.
     """
+    if tool_type in {"read_file", "write_file"}:
+        path = args.get("path")
+        if isinstance(path, str) and (not path.strip() or "\n" in path or "\r" in path):
+            return f"{tool_type}: path must be a non-empty single-line string"
+    if tool_type == "manage_notes" and args.get("action") == "add":
+        # Creation permits untitled notes. A misspelled field must not silently
+        # create one or discard part of the body. Keep legacy handler inputs.
+        fields = _schema_properties_for_tool(tool_type, tool_type)
+        legacy = {"text", "body", "items", "session_id", "noteId"}
+        return unsupported_field_error(
+            args, fields.keys() | legacy, "manage_notes add",
+            'Use action "add", title (one string), content (body string) or checklist_items (array).')
     if tool_type == "pdf_extract":
         source = str(args.get("url") or "").strip()
         if (
@@ -525,13 +592,13 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Read a local file from disk. This does not download URLs; use web_fetch for http:// or https:// resources. Optionally read a line range with offset/limit for large local files.",
+            "description": "Read local files. For HTTP(S) use web_fetch. Limit large reads by line range.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "File path to read"},
-                    "offset": {"type": "integer", "description": "1-based line to start reading from (optional)"},
-                    "limit": {"type": "integer", "description": "Max number of lines to read from offset (optional)"}
+                    "path": {"type": "string", "description": "Local file"},
+                    "offset": {"type": "integer", "description": "First line (1-based)"},
+                    "limit": {"type": "integer", "description": "Maximum lines"}
                 },
                 "required": ["path"]
             }
@@ -541,15 +608,15 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "grep",
-            "description": "Search file contents for a regular expression across a directory tree (uses ripgrep when available, respecting .gitignore). Returns file:line:match. PREFER this over `bash grep/rg` for code search — confined to the allowed roots, structured output.",
+            "description": "Search file contents by regex within allowed roots. Returns file:line:match. Uses ripgrep and respects .gitignore when available.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "pattern": {"type": "string", "description": "Regular expression to search for"},
-                    "path": {"type": "string", "description": "Directory or file to search (optional; defaults to the project root)"},
-                    "glob": {"type": "string", "description": "Only search files matching this glob, e.g. '*.py' (optional)"},
-                    "ignore_case": {"type": "boolean", "description": "Case-insensitive match (optional)"},
-                    "max_results": {"type": "integer", "description": "Max matches to return (optional)"}
+                    "pattern": {"type": "string", "description": "Regular expression"},
+                    "path": {"type": "string", "description": "File or directory (default project root)"},
+                    "glob": {"type": "string", "description": "Filter files, e.g. '*.py'"},
+                    "ignore_case": {"type": "boolean", "description": "Case-insensitive search"},
+                    "max_results": {"type": "integer", "description": "Maximum matches"}
                 },
                 "required": ["pattern"]
             }
@@ -559,12 +626,12 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "glob",
-            "description": "Find files by glob pattern (recursive), newest first. e.g. '**/*.py'. PREFER this over `bash find/ls` for locating files — confined to the allowed roots.",
+            "description": "Find files recursively within allowed roots, newest first.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "pattern": {"type": "string", "description": "Glob pattern, e.g. '**/*.ts' or 'src/**/test_*.py'"},
-                    "path": {"type": "string", "description": "Base directory (optional; defaults to the project root)"}
+                    "pattern": {"type": "string", "description": "Glob, e.g. 'src/**/*.py'"},
+                    "path": {"type": "string", "description": "Base directory (default project root)"}
                 },
                 "required": ["pattern"]
             }
@@ -574,11 +641,11 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "ls",
-            "description": "List the entries of a directory (folders first, then files with sizes). PREFER this over `bash ls` — confined to the allowed roots.",
+            "description": "List an allowed directory, folders first, then files with sizes.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Directory to list (optional; defaults to the project root)"}
+                    "path": {"type": "string", "description": "Directory (default project root)"}
                 },
                 "required": []
             }
@@ -588,23 +655,20 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "get_workspace",
-            "description": "Return the absolute path of the active workspace folder the user is working in. File tools are confined to it; the shell starts there but is not sandboxed. Call this first when the user refers to 'the project'/'the code'/'this folder' without a path, instead of asking them. Takes no arguments.",
-            "parameters": {"type": "object", "properties": {}, "required": []}
+            "description": "Look up the workspace root when unknown. If already attached, use relative file paths directly. Filesystem policy applies.",
+            "parameters": qualified_native_capability("get_workspace").argument_schema
         }
     },
     {
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": (
-                "Write/save one file to disk; when several independent files are required, "
-                "issue multiple write_file calls in the same response."
-            ),
+            "description": "Write a complete file to disk. Batch independent files in one response.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "File path to write to. For SVG content, use a .svg path; render it to .png/.jpg with inspect_media instead of writing SVG XML under a raster extension."},
-                    "content": {"type": "string", "description": "Complete file content to write. Keep generated artifacts within the response budget; prefer loops, reusable functions, CSS, and data arrays over repetitive literal markup."}
+                    "path": {"type": "string", "description": "Use .svg for SVG. Render to PNG/JPEG via inspect_media before saving as raster."},
+                    "content": {"type": "string", "description": "Full contents. Fit the output budget with loops, functions, CSS and data arrays."}
                 },
                 "required": ["path", "content"]
             }
@@ -614,14 +678,14 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "edit_file",
-            "description": "Edit a file ON DISK by exact string replacement (home folder, project files, any real path like ~/sweden.txt or /path/to/file). This is the right tool for files on disk — NOT edit_document (that's for editor-panel documents). PREFER this over bash (sed/echo) — it shows a diff. old_string must match the file exactly and be unique (or set replace_all). Use write_file to create a new file.",
+            "description": "Replace exact text in a disk file with a diff. Use write_file for new files and edit_document for editor documents.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "File path to edit"},
-                    "old_string": {"type": "string", "description": "Exact text to replace (must match the file, including indentation)"},
-                    "new_string": {"type": "string", "description": "Replacement text"},
-                    "replace_all": {"type": "boolean", "description": "Replace all occurrences instead of requiring a unique match"}
+                    "path": {"type": "string", "description": "Disk file"},
+                    "old_string": {"type": "string", "description": "Exact match including indentation, unique unless replace_all"},
+                    "new_string": {"type": "string", "description": "Replacement"},
+                    "replace_all": {"type": "boolean", "description": "Replace every match"}
                 },
                 "required": ["path", "old_string", "new_string"]
             }
@@ -674,7 +738,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "create_document",
-            "description": "Create a new document in the editor panel. Use this when the user asks to write, create, build, make, or generate code, scripts, programs, games, apps, or any long-form or structured content that is more than a short paragraph, AND there is no already-open document/email draft that the request refers to. If an email compose draft is open, edit that draft instead of creating another document. NEVER put large generated content directly in chat — use this tool instead.",
+            "description": "Create an editor document for code, games, apps or long/structured output. Keep large content out of chat. Edit an existing target document or email draft in place. Include the requested format in language.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -682,7 +746,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "language": {
                         "type": "string",
                         "enum": ["python", "javascript", "typescript", "html", "css", "richtext", "markdown", "json", "yaml", "bash", "sql", "rust", "go", "java", "c", "cpp", "xml", "toml", "ini", "ruby", "php", "csv", "email", "text", "plain", "svg"],
-                        "description": "Editor language or format. This is not a human-language code: use richtext for formatted prose/articles and markdown or text for plain prose; use html only for requested HTML source or a runnable page."
+                        "description": "Editor format. Use text for plain text, markdown for Markdown, richtext for formatted prose and html for requested HTML source or runnable pages. Never use a human language code."
                     },
                     "content": {"type": "string", "description": "The document content"}
                 },
@@ -1090,20 +1154,20 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_notes",
-            "description": "Saved notes/checklists only; no tools for word definitions like musical note or pinned; tagged/archive lists use action=list+label/archived; archive uses update. Use get (alias view) only with an explicit note id when you need the full body; it lists checklist items as `[x] i: text` with the index toggle_item takes. Search is only for saved-note title/topic lookup. IMPORTANT: For to-do lists / checklists, set note_type='checklist' and pass the items as the `checklist_items` array — do NOT serialize them into `content` as plain text. For freeform notes, use note_type='note' and put the body in `content`. `due_date` accepts natural language like 'tomorrow at 9am' (parsed in the user's timezone) and fires a notification — do not also create a calendar event for the same reminder. Delete only when the user explicitly says delete.",
+            "description": "Manage saved notes and checklists. For add or update, put requested body text in content. A title alone creates an empty note. Use checklist_items for tasks. Search by title/topic. Use get with an explicit id for full body and indexed items. Filter list by label or archived. Archive via update. Delete only on explicit request. A due_date sends a reminder, so avoid duplicate calendar events.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string",
                                "enum": ["list", "search", "view", "add", "update", "delete", "toggle_item", "get"],
-                               "description": "The action to perform. list and get show who a note is shared with; sharing itself is changed by the user in the Notes window, not by this tool"},
+                               "description": "list and get show sharing. Only users can change sharing in Notes."},
                     "id": {"type": "string", "description": "Note id (for get/update/delete/toggle_item); 8-char prefix is fine"},
-                    "note_id": {"type": "string", "description": "Alias for id; accepted for view/update/delete/toggle_item when the model emits note_id"},
-                    "query": {"type": "string", "description": "Search text for action='search'"},
-                    "title": {"type": "string", "description": "Note title (for add/update, or exact-title delete when no id is available)"},
-                    "content": {"type": "string", "description": "Markdown body. Use this for note_type='note'. A note stores its checklist as `- [ ]` / `- [x]` lines inside content, so content you write may contain them; to create or replace a checklist, still pass `checklist_items`. Images are `![alt](/api/upload/<id>)` (an upload on this server), a base64 `data:image/` PNG, JPEG, GIF or WebP URL, or a same-origin `blob:` URL, optionally sized with the title `\"w=33\"` or `\"w=66\"` (percent of the note width); any other image URL is not loaded and shows as a link."},
+                    "note_id": {"type": "string", "description": "Alias for id on view/update/delete/toggle_item"},
+                    "query": {"type": "string", "description": "Search text"},
+                    "title": {"type": "string", "description": "Note title for add/update or exact-title delete without an id"},
+                    "content": {"type": "string", "description": "Markdown body. For checklists supply checklist_items even when content has checkbox lines. Images support /api/upload/<id>, base64 PNG/JPEG/GIF/WebP data and same-origin blob URLs. Optional width titles: \"w=33\" or \"w=66\" percent. Other images display as links."},
                     "note_type": {"type": "string", "enum": ["note", "checklist"],
-                                  "description": "'note' = freeform text in `content`. 'checklist' = structured to-do items in `checklist_items`. Defaults to 'checklist' if checklist_items is supplied, else 'note'."},
+                                  "description": "Defaults to checklist with checklist_items, otherwise note."},
                     "checklist_items": {"type": "array",
                                         "items": {"type": "object",
                                                   "properties": {
@@ -1111,12 +1175,12 @@ FUNCTION_TOOL_SCHEMAS = [
                                                       "done": {"type": "boolean", "description": "Whether the item is checked off"}
                                                   },
                                                   "required": ["text"]},
-                                        "description": "Checklist items for note_type='checklist'. Each item is {text, done}. REQUIRED for checklists — leaving this empty produces a blank note."},
+                                        "description": "Required for checklists. An empty array creates a blank checklist."},
                     "color": {"type": "string", "description": "Optional color label (e.g. 'yellow', 'blue', 'green')"},
                     "label": {"type": "string", "description": "Optional category label (also used as a list filter)"},
                     "pinned": {"type": "boolean", "description": "Pin the note to the top"},
                     "archived": {"type": "boolean", "description": "For update: archive/unarchive. For list: show archived notes when true."},
-                    "due_date": {"type": "string", "description": "Reminder time. Accepts natural language ('tomorrow at 9am', '11pm today') or ISO 8601. Fires a notification at that time."},
+                    "due_date": {"type": "string", "description": "Reminder in user time, e.g. tomorrow at 9am or ISO 8601."},
                     "index": {"type": "integer", "description": "Required for toggle_item: 0-based checklist item index from get/view."},
                     "body_revision": {"type": "string", "description": "Required for toggle_item and recommended for update: copy the Body revision from get/view. On conflict, view again and verify the item before retrying."},
                     "done": {"type": "boolean", "description": "For toggle_item: target checked state; omit to toggle."}
@@ -2138,11 +2202,40 @@ def _repair_truncated_readonly_inspect_args(
 def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock]:
     """Convert a native function call into a ToolBlock for the existing execution pipeline."""
     tool_type = _TOOL_NAME_MAP.get(name, name)
+    if tool_type == "create_document":
+        from src.agent_tools.document_tools import _document_creation_fields
+
+        try:
+            fields = _document_creation_fields(arguments)
+        except (ValueError, TypeError, RecursionError):
+            return None
+        return ToolBlock(
+            tool_type, json.dumps(fields, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        )
+    qualified = qualified_native_capability(tool_type)
+    if qualified is not None:
+        try:
+            if isinstance(arguments, str):
+                if arguments.strip():
+                    _strict_json_loads(arguments)
+                content = qualified.canonical_input(arguments)
+            elif isinstance(arguments, dict):
+                content = qualified.canonical_input(json.dumps(arguments, allow_nan=False))
+            else:
+                return None
+        except (ValueError, TypeError, RecursionError):
+            return None
+        return ToolBlock(tool_type, content)
     try:
         if not arguments or (isinstance(arguments, str) and not arguments.strip()):
             args = {}
         else:
-            args = json.loads(arguments) if isinstance(arguments, str) else arguments
+            args = _strict_json_loads(arguments) if isinstance(arguments, str) else arguments
+    except StrictJSONContractError as exc:
+        logger.warning("Rejecting strict JSON contract violation: %s", exc)
+        return None
+    except RecursionError:
+        return None
     except (json.JSONDecodeError, TypeError):
         args = _repair_document_function_args(tool_type, arguments)
         if args is None:
@@ -2166,7 +2259,17 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
         logger.warning("Treating non-object function call arguments as empty")
         args = {}
 
-    tool_type, args = normalize_native_function_args(name, args)
+    if not isinstance(arguments, str):
+        try:
+            json.dumps(args, allow_nan=False)
+        except (ValueError, TypeError, RecursionError):
+            return None
+
+    try:
+        tool_type, args = normalize_native_function_args(name, args)
+    except ValueError:
+        logger.warning("Rejected conflicting or malformed aliases for %s", name)
+        return None
 
     if tool_type == "web_fetch" and isinstance(args.get("urls"), list):
         # Some compact-model calls encode a URL as [url, label] inside the
@@ -2281,17 +2384,15 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
             content = json.dumps({"query": content, "time_filter": tf})
     elif tool_type == "read_file":
         # Plain path (back-compat) unless a line range is requested → JSON.
-        if args.get("offset") or args.get("limit"):
+        if args.get("offset") or args.get("limit") or str(args.get("path")).lstrip().startswith("{"):
             content = json.dumps(args)
         else:
             content = args.get("path", "")
     elif tool_type in ("grep", "glob", "ls"):
         content = json.dumps(args) if args else "{}"
-    elif tool_type == "get_workspace":
-        content = ""
     elif tool_type == "write_file":
         body = args.get("content")
-        if isinstance(body, str) and body.strip():
+        if isinstance(body, str) and body.strip() and not str(args.get("path")).lstrip().startswith("{"):
             content = args.get("path", "") + "\n" + body
         else:
             # Preserve missing/empty intent for WriteFileTool instead of folding
@@ -2303,18 +2404,6 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
         content = args.get("patch_text") or args.get("patchText") or args.get("patch") or ""
     elif tool_type == "todowrite":
         content = json.dumps(args)
-    elif tool_type == "create_document":
-        parts = [args.get("title", "Untitled")]
-        language = str(args.get("language") or "").strip().casefold()
-        # A common model slip is treating this editor-format field as a human
-        # language and emitting ``en``/``English``.  The legacy line transport
-        # interpreted an unknown second line as document content, visibly
-        # prepending it to the user's prose.  Preserve the document body and
-        # let the executor's content sniffer select markdown instead.
-        if language not in {"en", "eng", "english"} and language:
-            parts.append(language)
-        parts.append(args.get("content", ""))
-        content = "\n".join(parts)
     elif tool_type == "edit_document":
         if args.get("command"):
             content = args.get("command", "")

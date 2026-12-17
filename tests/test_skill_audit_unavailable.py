@@ -13,7 +13,7 @@ def test_audit_stream_errors_are_not_skill_evidence(monkeypatch, frame):
     async def stream(*args, **kwargs):
         yield frame
 
-    monkeypatch.setattr("src.agent_loop.stream_agent_loop", stream)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", stream)
     with pytest.raises(routes.SkillAuditUnavailable):
         asyncio.run(routes._run_skill_audit_arm([], "url", "model", {}, "alice"))
 
