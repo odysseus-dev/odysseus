@@ -19,6 +19,7 @@ These tests enforce the secure authorization model:
    remain authoritative.
 """
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
@@ -862,13 +863,14 @@ async def test_disposable_stdio_mcp_runtime_validation(monkeypatch):
     )
 
     manager = McpManager()
-    ok = await manager.connect_server(
+    # Registration completes in a separate request task while stdio stays open.
+    ok = await asyncio.wait_for(manager.connect_server(
         server_id,
         "Disposable Server",
         "stdio",
         command=sys.executable,
         args=["-c", server_script],
-    )
+    ), timeout=10)
     assert ok is True
     set_mcp_manager(manager)
     monkeypatch.setattr(execution, "get_mcp_manager", lambda: manager)
@@ -923,6 +925,9 @@ async def test_disposable_stdio_mcp_runtime_validation(monkeypatch):
     finally:
         await manager.disconnect_server(server_id)
         set_mcp_manager(None)
+    assert manager.get_all_tools() == []
+    assert not manager._owner_tasks
+    assert not manager._stacks
 
 
 def test_local_continuation_requires_request_and_resource_authority(declared):

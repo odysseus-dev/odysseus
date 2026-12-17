@@ -1,11 +1,9 @@
 import copy
-import json
-import os
 from types import SimpleNamespace
 
 import pytest
 
-from src.clean_agent_preview import conversation
+from backend.agent.compact_history import conversation
 from src.tool_policy import ToolPolicy
 from src.tool_routing_experiment import MODEL_CHOICE_MODE, select_experiment_inventory
 from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
@@ -91,36 +89,3 @@ def test_result_reference_uses_the_actual_domain():
                {'role': 'assistant', 'content': 'Found a note', 'metadata': {
                    'tool_events': [{'tool': 'manage_notes', 'exit_code': 0}]}}]
     assert requested_capabilities('More info', history) == {'notes'}
-
-
-@pytest.mark.asyncio
-@pytest.mark.skipif(not os.getenv('ODYSSEUS_AJAX_TEST_URL'), reason='Opt-in live Ajax replay')
-async def test_live_ajax_links_observed_sources_without_local_files(monkeypatch):
-    import src.clean_agent_preview as preview
-    calls = []
-
-    async def execute(block, *args, **kwargs):
-        calls.append(block.tool_type)
-        return 'fixture', {'exit_code': 0, 'output':
-            '[1] Release guide\n https://example.org/release\n'
-            '[2] Details\n https://example.org/details'}
-
-    monkeypatch.setattr(preview, 'execute_tool_block', execute)
-    rows = search_history(30000)
-    policy = ToolPolicy()
-    prompt = 'Link more info'
-    routed = resolve_turn_contract(capabilities=requested_capabilities(prompt, rows),
-                                   schemas=FUNCTION_TOOL_SCHEMAS, policy=policy)
-    inventory = resolve_full_inventory_contract(schemas=FUNCTION_TOOL_SCHEMAS, policy=policy)
-    contract = select_experiment_inventory(inventory, routed, rows, MODEL_CHOICE_MODE, user_text=prompt)
-    events = [json.loads(chunk[6:]) async for chunk in preview.stream_preview(
-        endpoint_url=os.environ['ODYSSEUS_AJAX_TEST_URL'], model='Ajax', headers={},
-        turn_contract=contract, messages=[{'role': 'user', 'content': prompt}],
-        history_session=SimpleNamespace(history=rows), session_id='source-reference-test',
-        owner='test', disabled_tools=set(), tool_policy=policy, thinking_mode='off',
-    ) if '[DONE]' not in chunk]
-    answer = ''.join(e.get('delta', '') or e.get('content', '') for e in events)
-    # The renderer supports both Markdown links and bare HTTP(S) autolinks.
-    assert 'https://example.org/release' in answer, json.dumps(events, ensure_ascii=False)
-    assert 'https://example.org/details' in answer, answer
-    assert not set(calls) & {'read_file', 'bash', 'python'}

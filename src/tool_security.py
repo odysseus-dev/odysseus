@@ -108,6 +108,9 @@ NON_ADMIN_BLOCKED_TOOLS = BUILTIN_EMAIL_TOOLS | {
 # mode blocks it outright rather than relying on a prompt to keep it well-behaved.
 # Code/file discovery is covered by the dedicated read-only tools below
 # (read_file, grep, glob, ls) instead of freestyle shell.
+# Carried by existing plan-mode callers through ToolPolicy and sealed authority.
+PLAN_MODE_UNQUALIFIED_DENY = "plan_mode_unqualified_capabilities"
+
 PLAN_MODE_READONLY_TOOLS = {
     "read_file",
     "grep",
@@ -119,21 +122,6 @@ PLAN_MODE_READONLY_TOOLS = {
     "search_chats",
     "list_models",
     "list_sessions",
-    # Read-only email tools. list_email_accounts must be here because the
-    # bare/qualified alias gate in execute_tool_block works both ways: it has
-    # a native function schema, so plan mode's schema-derived bare denylist
-    # contains it — and without this allowlist entry that bare entry would
-    # also block the qualified mcp__email__list_email_accounts call that the
-    # MCP read-only filter deliberately allows.
-    "list_email_accounts",
-    "list_emails",
-    "read_email",
-    # Explicitly read-only rather than allowed-by-omission: this PR makes
-    # every BUILTIN_EMAIL_TOOLS name fence-taggable, so each one must be
-    # classified — see the plan-mode partition test in
-    # tests/test_email_registry_sync.py.
-    "search_emails",
-    "scan_email_unsubscribes",
     "list_served_models",
     "list_downloads",
     "list_cached_models",
@@ -196,8 +184,8 @@ def plan_mode_disabled_tools() -> Set[str]:
     return the inverse: every known tool name minus the allowlist. Known names
     come from the function-tool schemas, backstopped by _PLAN_MODE_KNOWN_MUTATORS
     (see above) so XML-only tools and a failed schema import can't leave a mutator
-    enabled. MCP tools are handled separately — the loop drops the MCP manager
-    entirely in plan mode."""
+    enabled. The plan marker also restricts dynamically discovered operations
+    at the authorization boundary, including aliases and backend rewrites."""
     try:
         # agent_tools / tool_parsing / tool_schemas form a mutually-circular
         # cluster that only resolves cleanly when entered via agent_tools.
@@ -217,7 +205,19 @@ def plan_mode_disabled_tools() -> Set[str]:
     # Subtract the allowlist from all known tool names (schema-derived plus the
     # static mutator backstop). Fail closed: if the schema import failed above,
     # the backstop alone still blocks known mutators.
-    return (all_names | _PLAN_MODE_KNOWN_MUTATORS) - PLAN_MODE_READONLY_TOOLS
+    disabled = (all_names | _PLAN_MODE_KNOWN_MUTATORS) - PLAN_MODE_READONLY_TOOLS
+    return disabled | BUILTIN_EMAIL_TOOLS | {PLAN_MODE_UNQUALIFIED_DENY}
+
+
+def plan_read_allowed(tool_name: str, *, backend_namespace: str = "native") -> bool:
+    from src.tool_capabilities import qualified_native_capability
+
+    if backend_namespace != "native":
+        return False
+    qualified = qualified_native_capability(tool_name)
+    if qualified is not None:
+        return qualified.plan_readable
+    return tool_name in PLAN_MODE_READONLY_TOOLS
 
 
 def email_tool_policy_names(tool_name: str) -> frozenset:

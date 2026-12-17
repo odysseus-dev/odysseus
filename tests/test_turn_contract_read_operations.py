@@ -33,6 +33,7 @@ def resolve(message, *, history=(), **kwargs):
         ("hey can u glance at my calendar? just want a few event titles, nothing else", "manage_calendar", "list_events", 3),
         ("morning — anythin on my calendar today? just the headlines please", "manage_calendar", "list_events", None),
         ("What have you got stored in memory for me? Three bullets, no changes.", "manage_memory", "list", 3),
+        ("Show my saved memories. Two bullets.", "manage_memory", "list", 2),
         ("gimme my notes, top three titles pls", "manage_notes", "list", 3),
         ("show me my calendar — couple titles, no edits", "manage_calendar", "list_events", 3),
         ("List stored mems, max 3, no changes.", "manage_memory", "list", 3),

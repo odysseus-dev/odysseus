@@ -258,6 +258,10 @@ async def run_scheduled_skill_audit(skills_manager: SkillsManager,
     )
 
 
+def cancel_skill_jobs_for_shutdown():
+    return _job_coordinator.cancel_jobs_for_shutdown(deps=_audit_dependencies())
+
+
 def _audit_dependencies() -> AuditDependencies:
     """Bind current compatibility symbols without shared mutable rebinding."""
     return AuditDependencies(
@@ -373,7 +377,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             return s[:240]
 
         try:
-            from src.agent_loop import TOOL_SECTIONS, get_builtin_overrides
+            from backend.agent.prompt_tools import TOOL_SECTIONS, get_builtin_overrides
         except Exception as e:
             from core.log_safety import safe_error_message
             return {"builtin": [], "count": 0, "error": safe_error_message("Failed to load built-in skills", e, logger=logger)}
@@ -399,7 +403,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         """Full text of a built-in tool's instruction block — the override
         if one is set, plus the shipped default (for the revert button)."""
         try:
-            from src.agent_loop import TOOL_SECTIONS, get_builtin_overrides
+            from backend.agent.prompt_tools import TOOL_SECTIONS, get_builtin_overrides
         except Exception as e:
             raise HTTPException(500, str(e))
         default = None
@@ -424,7 +428,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         WARNING surfaced in the UI — this changes how the assistant is
         told to use a native tool."""
         require_admin(request)
-        from src.agent_loop import TOOL_SECTIONS
+        from backend.agent.prompt_tools import TOOL_SECTIONS
         valid = set()
         for key in TOOL_SECTIONS:
             valid.update(key if isinstance(key, tuple) else (key,))
@@ -607,7 +611,9 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         body = await request.json()
         task = (body.get("task") or "").strip()
         from src.agent_runtime.authority import RequestAuthority, request_authority_for_http
-        request_authority = (request_authority_for_http(request, task, owner=user)
+        from src.tool_security import owner_is_admin_or_single_user
+        request_authority = (request_authority_for_http(request, task, owner=user,
+            execution_allowed=owner_is_admin_or_single_user(user))
                              if task else RequestAuthority.admitted_empty(owner=user))
 
         skills = skills_manager.load(owner=user)
@@ -698,6 +704,9 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             or pending.session_id != ""
         ):
             raise HTTPException(409, "This tool approval is invalid or expired.")
+        from src.shutdown import is_shutting_down
+        if is_shutting_down():
+            raise HTTPException(503, "Application is shutting down; approval remains pending.")
         exact_approval = tool_approval_store.consume(
             approval_id,
             decision=decision,

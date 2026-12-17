@@ -67,7 +67,12 @@ def seal_launch_scope(backend, root, *, env=None):
 def validate_launch_spec(launch, spec):
     scope = launch.scope
     scope.validate()
-    if (spec.workspace != scope.root.path or spec.required != scope.required or spec.network != scope.network
+    # The only permitted difference from the sealed reservation is a stricter
+    # network: an isolated namespace that the spec also requires.
+    isolated = (spec.network == "none" and scope.network == "inherit"
+                and spec.required == scope.required | {"network"})
+    if (spec.workspace != scope.root.path
+            or (not isolated and (spec.required != scope.required or spec.network != scope.network))
             or spec.wall_clock_s > scope.max_runtime_s or spec.writable_extra
             or tuple(spec.readonly_extra) != tuple(r.path for r in scope.runtime_roots)):
         raise ResourceIdentityError("Producer launch boundary exceeds the sealed reservation")

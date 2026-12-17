@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 import hashlib
 import html
@@ -114,6 +115,71 @@ def _most_recent_owned_document(db, Document, owner: Optional[str], active_only:
         q = q.filter(Document.is_active == True)
     q = _owned_document_query(q, Document, owner)
     return q.order_by(Document.updated_at.desc()).first()
+
+
+def update_document_if_current(db, document, *, content, version, language):
+    """Update the selected row only if its observed revision is still current."""
+    from core.database import Document
+
+    with db.no_autoflush:
+        return db.query(Document).filter(
+            Document.id == document.id,
+            Document.owner == document.owner,
+            Document.session_id == document.session_id,
+            Document.is_active == document.is_active,
+            Document.version_count == document.version_count,
+            Document.current_content == document.current_content,
+            Document.updated_at == document.updated_at,
+        ).update({
+            Document.current_content: content,
+            Document.version_count: version,
+            Document.language: language,
+        }, synchronize_session=False) == 1
+
+
+def _commit_editor_version(db, document, version, *, language):
+    """Publish the row, version history and (only after commit) a receipt binding.
+
+    Standalone and cross-session document tools retain normal persistence. They
+    cannot advance a session's active editor. No public tool result can create
+    this binding.
+    """
+    from src.agent_runtime.journal import ResourceCommit, current_action_receipt, record_resource_commit
+    from src.agent_runtime.owned_resources import EditorCommit, EditorRevision, active_owned_operation
+
+    bound = active_owned_operation()
+    action = current_action_receipt()
+    before = None
+    if (action is not None and action.execution_attempted and bound is not None
+            and bound.operation.tool == action.tool and bound.operation.tool in {'edit_document', 'update_document'}
+            and bound.document_id == document.id and document.session_id == bound.thread_id):
+        before = EditorRevision.from_document(document, owner=bound.owner, session_id=bound.thread_id)
+        before.require(bound)
+    if not update_document_if_current(db, document, content=version.content, version=version.version_number, language=language):
+        return False
+    db.add(version)
+    if before is not None:
+        db.flush()
+        db.refresh(document)
+        after = EditorRevision.from_document(document, owner=bound.owner, session_id=bound.thread_id)
+        if after.version != before.version + 1 or document.current_content != version.content:
+            raise ValueError('Document version does not match the edited row')
+        commit = EditorCommit(before, after, version.id)
+    document_commit = ResourceCommit("document", document.owner, document.id, version.id,
+                                     document.title, "update")
+    db.commit()
+    record_resource_commit(document_commit)
+    if before is not None:
+        action._editor_commit = commit
+    return True
+
+
+def _document_revision_conflict():
+    return {
+        "error": "The target document changed. Review the latest version and request the edit again.",
+        "exit_code": 1,
+        "document_changed": True,
+    }
 
 
 def _approved_document_version_error(doc: Any, ctx: dict) -> Optional[Dict]:
@@ -484,9 +550,13 @@ def _create_pdf_text_derivative(db, *, source_doc, content: str, owner: Optional
         summary=summary,
         source="ai",
     )
+    from src.agent_runtime.journal import ResourceCommit, record_resource_commit
+
     db.add(new_doc)
     db.add(ver)
+    committed_owner = new_doc.owner
     db.commit()
+    record_resource_commit(ResourceCommit("document", committed_owner, doc_id, ver_id, title, "create"))
     set_active_document(doc_id)
     return {
         "action": "create",
@@ -499,66 +569,142 @@ def _create_pdf_text_derivative(db, *, source_doc, content: str, owner: Optional
     }
 
 
+@dataclass(frozen=True, repr=False)
+class _DocumentDraft:
+    title: str
+    language: str
+    content: str
+
+
+_DOCUMENT_FORMATS = frozenset({
+    "python", "javascript", "typescript", "html", "css", "richtext", "markdown", "json",
+    "yaml", "bash", "sql", "rust", "go", "java", "c", "cpp", "xml", "toml",
+    "ini", "ruby", "php", "csv", "email", "text", "plain", "svg",
+})
+_DOCUMENT_LANGUAGE_ALIASES = frozenset({"en", "eng", "english"})
+_DOCUMENT_FIELD_TAG = re.compile(r"</?(?:title|language|content)\b", re.IGNORECASE)
+_DOCUMENT_CONTENT_TAG = re.compile(r"</?content\b", re.IGNORECASE)
+
+
+def _document_creation_fields(arguments: str | dict) -> dict[str, str]:
+    from src.tool_parsing import _strict_json_loads
+
+    if isinstance(arguments, str):
+        arguments = _strict_json_loads(arguments)
+    if not isinstance(arguments, dict):
+        raise ValueError("Document arguments must be a JSON object")
+
+    title = arguments.get("title")
+    content = arguments.get("content")
+    if not isinstance(title, str) or not title.strip() or not isinstance(content, str):
+        raise ValueError("Document creation requires a nonblank title and string content")
+
+    fields = {"title": title.strip(), "content": content}
+    if "language" in arguments:
+        language = arguments["language"]
+        if not isinstance(language, str):
+            raise ValueError("Document format must be a string")
+        language = language.strip().casefold()
+        if language and language not in _DOCUMENT_LANGUAGE_ALIASES:
+            if language not in _DOCUMENT_FORMATS:
+                raise ValueError("Unsupported document format")
+            fields["language"] = language
+    return fields
+
+
+def _parse_document_creation(raw: str) -> _DocumentDraft:
+    """Parse structured, tagged and title-first document creation input."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("Document creation requires a nonblank title and string content")
+
+    leading = raw.lstrip()
+    if leading.startswith("{"):
+        fields = _document_creation_fields(raw)
+    elif _DOCUMENT_FIELD_TAG.match(leading):
+        fields = {}
+        remaining = leading
+        while remaining:
+            opening = _DOCUMENT_FIELD_TAG.match(remaining)
+            if (opening is None or remaining.startswith("</")
+                    or not remaining.startswith(">", opening.end())):
+                raise ValueError("Malformed document creation fields")
+            name = opening.group()[1:].casefold()
+            if name in fields:
+                raise ValueError("Ambiguous document creation fields")
+
+            # The next reserved marker must close this field. Document bodies
+            # may contain title and language markup. Keep offsets in the original
+            # string since case folding can change the length of Unicode text.
+            start = opening.end() + 1
+            marker = _DOCUMENT_CONTENT_TAG if name == "content" else _DOCUMENT_FIELD_TAG
+            closing = marker.search(remaining, start)
+            if closing is None or not remaining.startswith(">", closing.end()):
+                raise ValueError("Malformed document creation fields")
+            # As in the previous ignore-case backreference, capital dotted I
+            # matches i in a closing tag, while dotless i stays distinct.
+            expected = "</" + opening.group()[1:].replace("İ", "i").lower()
+            if closing.group().replace("İ", "i").lower() != expected:
+                raise ValueError("Ambiguous document creation fields")
+            fields[name] = remaining[start:closing.start()]
+            remaining = remaining[closing.end() + 1:].lstrip()
+        fields = _document_creation_fields(fields)
+    else:
+        title, _, remainder = raw.partition("\n")
+        if _DOCUMENT_FIELD_TAG.search(title):
+            raise ValueError("Malformed document creation fields")
+        format_line, _, body = remainder.partition("\n")
+        candidate = format_line.strip().casefold()
+        fields = {"title": title, "content": remainder}
+        if candidate in _DOCUMENT_FORMATS:
+            fields.update(language=candidate, content=body)
+        fields = _document_creation_fields(fields)
+
+    title, content = fields["title"], fields["content"]
+    language = fields.get("language") or _sniff_doc_language(content)
+    if _looks_like_email_document(content, title):
+        language = "email"
+    return _DocumentDraft(title, language, content)
+
+
+def _stage_document_creation(db, draft: _DocumentDraft, *, owner, session_id, doc_id, ver_id, summary):
+    """Stage the same document and initial version for both creation modes."""
+    from src.database import Document, DocumentVersion
+
+    doc = Document(
+        id=doc_id,
+        session_id=session_id,
+        title=draft.title,
+        language=draft.language,
+        current_content=draft.content,
+        version_count=1,
+        is_active=True,
+        owner=owner,
+    )
+    ver = DocumentVersion(
+        id=ver_id,
+        document_id=doc_id,
+        version_number=1,
+        content=draft.content,
+        summary=summary,
+        source="ai",
+    )
+    db.add(doc)
+    db.add(ver)
+
+
 class CreateDocumentTool:
     async def execute(self, content: str, ctx: dict) -> dict:
-        """Create a new document. Supports two formats:
-        1) Line-based: line 1 = title, line 2 (optional) = language, rest = content
-        2) XML-like tags: <title>...</title><language>...</language><content>...</content>
-        Some models mix them — strip any XML-style tags and fall back to line parsing."""
-        import uuid, re as _re
-        from src.database import SessionLocal, Document, DocumentVersion, Session as DbSession
+        """Validate document fields before staging the document and first version."""
+        try:
+            draft = _parse_document_creation(content)
+        except (ValueError, RecursionError) as error:
+            return {"error": str(error), "exit_code": 1}
 
-        raw = content or ""
+        import uuid
+        from src.database import SessionLocal, Session as DbSession
+
         session_id = ctx.get("session_id")
         owner = ctx.get("owner")
-
-        # Known languages the editor understands (match the <select> in HTML)
-        _KNOWN_LANGS = {
-            "python", "javascript", "typescript", "html", "css", "richtext", "markdown", "json",
-            "yaml", "bash", "sql", "rust", "go", "java", "c", "cpp", "xml", "toml",
-            "ini", "ruby", "php", "csv", "email", "text", "plain", "svg",
-        }
-
-        # Try XML tag extraction first
-        title = None
-        language = None
-        content = None
-        mt = _re.search(r"<title>\s*(.*?)\s*</title>", raw, _re.DOTALL | _re.IGNORECASE)
-        ml = _re.search(r"<language>\s*(.*?)\s*</language>", raw, _re.DOTALL | _re.IGNORECASE)
-        mc = _re.search(r"<content>\s*(.*?)\s*</content>", raw, _re.DOTALL | _re.IGNORECASE)
-        if mt or mc:
-            title = mt.group(1).strip() if mt else None
-            language = ml.group(1).strip().lower() if ml else None
-            content = mc.group(1) if mc else None
-
-        # Fall back to line-based parsing. First strip any stray XML-ish tags.
-        if title is None or content is None:
-            cleaned = _re.sub(r"</?(?:title|language|content)>", "", raw)
-            lines = cleaned.strip().split("\n")
-            if title is None:
-                title = lines[0].strip() if lines else "Untitled"
-                lines = lines[1:]
-            # Only consume second line as language if it looks like a valid short lang token
-            if language is None and lines:
-                candidate = lines[0].strip().lower()
-                if candidate and len(candidate) < 20 and " " not in candidate and candidate in _KNOWN_LANGS:
-                    language = candidate
-                    lines = lines[1:]
-            if content is None:
-                content = "\n".join(lines)
-
-        # Validate language: must be in known set, else default based on content
-        if language and language not in _KNOWN_LANGS:
-            language = None
-        if not language:
-            # No explicit language — sniff it from the content so an SVG / HTML / JSON
-            # / code document isn't silently saved as markdown. Prose → markdown.
-            language = _sniff_doc_language(content)
-        if _looks_like_email_document(content, title):
-            language = "email"
-
-        if not title:
-            title = "Untitled"
 
         if not session_id:
             return {"error": "No session context for document creation"}
@@ -575,35 +721,19 @@ class CreateDocumentTool:
                 return {"error": "Cannot create document in another user's session"}
             _owner = _sess.owner if _sess else None
 
-            missing_id = _missing_document_upload(db, _owner, content)
+            missing_id = _missing_document_upload(db, _owner, draft.content)
             if missing_id:
                 return {
                     "error": f"Referenced upload is no longer available: {missing_id}",
                     "exit_code": 1,
                 }
 
-            doc = Document(
-                id=doc_id,
-                session_id=session_id,
-                title=title,
-                language=language,
-                current_content=content,
-                version_count=1,
-                is_active=True,
-                owner=_owner,
-            )
-            ver = DocumentVersion(
-                id=ver_id,
-                document_id=doc_id,
-                version_number=1,
-                content=content,
-                summary=f"Created by {_active_model or 'AI'}",
-                source="ai",
-            )
-            db.add(doc)
-            db.add(ver)
+            _stage_document_creation(db, draft, owner=_owner, session_id=session_id, doc_id=doc_id,
+                                     ver_id=ver_id, summary=f"Created by {_active_model or 'AI'}")
             db.commit()
+            from src.agent_runtime.journal import ResourceCommit, record_resource_commit
 
+            record_resource_commit(ResourceCommit("document", _owner, doc_id, ver_id, draft.title, "create"))
             set_active_document(doc_id)
             try:
                 from src.event_bus import fire_event
@@ -614,9 +744,9 @@ class CreateDocumentTool:
             return {
                 "action": "create",
                 "doc_id": doc_id,
-                "title": title,
-                "language": language,
-                "content": content,
+                "title": draft.title,
+                "language": draft.language,
+                "content": draft.content,
                 "version": 1,
             }
         except Exception as e:
@@ -662,8 +792,7 @@ class UpdateDocumentTool:
 
             is_email_doc = doc.language == "email" or _looks_like_email_document(doc.current_content or "", doc.title or "")
             new_content = _coerce_email_document_content(doc.current_content or "", content) if is_email_doc else content.strip()
-            if is_email_doc:
-                doc.language = "email"
+            language = "email" if is_email_doc else doc.language
 
             if new_content == (doc.current_content or ""):
                 return {
@@ -696,10 +825,8 @@ class UpdateDocumentTool:
                 summary=f"Updated by {_active_model or 'AI'}",
                 source="ai",
             )
-            doc.current_content = new_content
-            doc.version_count = new_ver
-            db.add(ver)
-            db.commit()
+            if not _commit_editor_version(db, doc, ver, language=language):
+                return _document_revision_conflict()
 
             return {
                 "action": "update",
@@ -834,7 +961,6 @@ class EditDocumentTool:
                     updated_content = _coerce_email_document_content(doc.current_content or "", replacement_body)
                     applied = 1
                     skipped = max(0, len(edits) - 1)
-                    doc.language = "email"
                     missing_id = _missing_document_upload(db, owner, updated_content)
                     if missing_id:
                         return {
@@ -850,10 +976,8 @@ class EditDocumentTool:
                         summary=f"Edited email body by {_active_model or 'AI'}",
                         source="ai",
                     )
-                    doc.current_content = updated_content
-                    doc.version_count = new_ver
-                    db.add(ver)
-                    db.commit()
+                    if not _commit_editor_version(db, doc, ver, language="email"):
+                        return _document_revision_conflict()
                     return {
                         "action": "edit",
                         "doc_id": target_id,
@@ -954,10 +1078,8 @@ class EditDocumentTool:
                 summary=f"Edited by {_active_model or 'AI'} ({applied} edit(s))",
                 source="ai",
             )
-            doc.current_content = updated_content
-            doc.version_count = new_ver
-            db.add(ver)
-            db.commit()
+            if not _commit_editor_version(db, doc, ver, language=doc.language):
+                return _document_revision_conflict()
 
             result = {
                 "action": "edit",
@@ -1055,6 +1177,9 @@ class SuggestDocumentTool:
                 "action": "suggest",
                 "doc_id": target_id,
                 "suggestions": valid,
+                "reviewed_revision": {"doc_id": doc.id, "session_id": doc.session_id,
+                                      "version": doc.version_count,
+                                      "digest": document_content_digest(doc.current_content)},
                 "count": len(valid),
                 "partial": bool(invalid),
                 "rejected": len(invalid),
