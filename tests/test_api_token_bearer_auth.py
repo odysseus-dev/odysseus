@@ -1,4 +1,8 @@
-"""A valid API token must authenticate through the real auth middleware (#7486)."""
+"""A valid API token must authenticate through the real auth middleware (#7486).
+
+Drives the public HTTP flow end to end: create the admin, sign in, mint a token
+through /api/tokens, then call an API route with it as a bearer token.
+"""
 
 import json
 import os
@@ -11,7 +15,7 @@ import textwrap
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_real_auth_middleware_accepts_a_valid_api_token(tmp_path):
+def test_a_minted_api_token_authenticates_a_bearer_request(tmp_path):
     env = os.environ.copy()
     env.update({
         "AUTH_ENABLED": "true",
@@ -28,90 +32,31 @@ def test_real_auth_middleware_accepts_a_valid_api_token(tmp_path):
     })
     probe = textwrap.dedent(
         """
-        import asyncio
         import json
 
-        import bcrypt
-        from starlette.applications import Starlette
-        from starlette.responses import JSONResponse
-        from starlette.routing import Route
+        from starlette.testclient import TestClient
 
         import app as app_module
 
-        RAW_TOKEN = "ody_" + "a" * 43
-        GENERATION = "created-1"
+        client = TestClient(app_module.app, base_url="https://testserver")
+        credentials = {"username": "admin", "password": "correct-horse-battery-9"}
+        setup = client.post("/api/auth/setup", json=credentials)
+        login = client.post("/api/auth/login", json=credentials)
+        minted = client.post("/api/tokens", data={"name": "probe"})
+        token = minted.json()["token"]
 
-
-        class _AuthManager:
-            is_configured = True
-            users = {"alice": {}}
-
-            @staticmethod
-            def get_session_identity(_token):
-                return None
-
-            @staticmethod
-            def get_user_created_stamp(_name):
-                return GENERATION
-
-
-        async def _request(authorization):
-            manager = _AuthManager()
-            app_module.auth_manager = manager
-            app_module.app.state.auth_manager = manager
-            app_module.app.state._token_cache_dirty = False
-            app_module._token_cache = {
-                RAW_TOKEN[:8]: [
-                    ("tok-1", bcrypt.hashpw(RAW_TOKEN.encode(), bcrypt.gensalt(4)).decode(), "alice", ["chat"], GENERATION),
-                ],
-            }
-            seen = []
-
-            async def endpoint(request):
-                seen.append((request.state.api_token, request.state.api_token_owner))
-                return JSONResponse({"reached": True})
-
-            downstream = Starlette(routes=[Route("/api/models", endpoint)])
-            middleware = app_module.AuthMiddleware(downstream)
-            scope = {
-                "type": "http",
-                "http_version": "1.1",
-                "method": "GET",
-                "scheme": "http",
-                "path": "/api/models",
-                "raw_path": b"/api/models",
-                "root_path": "",
-                "query_string": b"",
-                "headers": [(b"authorization", authorization.encode())],
-                "client": ("192.0.2.10", 4321),
-                "server": ("testserver", 80),
-                "app": downstream,
-            }
-            sent = []
-            request_sent = False
-
-            async def receive():
-                nonlocal request_sent
-                if request_sent:
-                    return {"type": "http.disconnect"}
-                request_sent = True
-                return {"type": "http.request", "body": b"", "more_body": False}
-
-            async def send(message):
-                sent.append(message)
-
-            await middleware(scope, receive, send)
-            start = next(m for m in sent if m["type"] == "http.response.start")
-            return {"status": start["status"], "seen": seen}
-
-
-        async def main():
-            valid = await _request("Bearer " + RAW_TOKEN)
-            wrong = await _request("Bearer ody_" + "b" * 43)
-            print("RESULT=" + json.dumps({"valid": valid, "wrong": wrong}, sort_keys=True))
-
-
-        asyncio.run(main())
+        anonymous = TestClient(app_module.app, base_url="https://testserver")
+        valid = anonymous.get("/api/companion/ping", headers={"Authorization": "Bearer " + token})
+        wrong = anonymous.get(
+            "/api/companion/ping", headers={"Authorization": "Bearer ody_" + "x" * 43}
+        )
+        print("RESULT=" + json.dumps({
+            "setup": setup.status_code,
+            "login": login.status_code,
+            "minted": minted.status_code,
+            "valid": [valid.status_code, valid.json()],
+            "wrong": [wrong.status_code, wrong.json()],
+        }, sort_keys=True))
         """
     )
     result = subprocess.run(
@@ -120,7 +65,7 @@ def test_real_auth_middleware_accepts_a_valid_api_token(tmp_path):
         env=env,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
         check=False,
     )
 
@@ -132,5 +77,7 @@ def test_real_auth_middleware_accepts_a_valid_api_token(tmp_path):
     assert result_line is not None, result.stdout
     payload = json.loads(result_line.removeprefix("RESULT="))
 
-    assert payload["valid"] == {"status": 200, "seen": [[True, "alice"]]}
-    assert payload["wrong"] == {"status": 401, "seen": []}
+    assert (payload["setup"], payload["login"], payload["minted"]) == (200, 200, 200)
+    assert payload["valid"][0] == 200, payload["valid"]
+    assert payload["valid"][1].get("auth") == "token"
+    assert payload["wrong"] == [401, {"error": "Invalid API token"}]
