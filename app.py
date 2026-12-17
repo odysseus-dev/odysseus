@@ -1,5 +1,6 @@
 # app.py — slim orchestrator
 import mimetypes
+from pathlib import Path
 import os
 import sys
 import asyncio
