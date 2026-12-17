@@ -3,10 +3,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = ROOT / "static/js/galleryEditor.js"
+QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 
 
 def test_view_menu_block_drives_the_real_menu_items():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     start = src.index("// --- View menu (Photoshop View")
     block = src[start:src.index("// No deterministic local op matched", start)]
     # Drives the real View-menu items so the overlay refresh + persistence run.
@@ -20,7 +21,7 @@ def test_view_menu_block_drives_the_real_menu_items():
 
 
 def test_view_menu_requires_an_explicit_view_verb():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     start = src.index("// --- View menu (Photoshop View")
     block = src[start:src.index("// No deterministic local op matched", start)]
     assert "if (/\\b(rulers?|grid|guides?|snap(?:ping)?)\\b/.test(p)) {" in block
@@ -32,7 +33,7 @@ def test_view_menu_requires_an_explicit_view_verb():
 
 
 def test_view_menu_status_messages():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     start = src.index("// --- View menu (Photoshop View")
     block = src[start:src.index("// No deterministic local op matched", start)]
     assert "_setAiCommandStatus('Cleared the guides.', 'done');" in block
@@ -42,7 +43,7 @@ def test_view_menu_status_messages():
 
 
 def test_view_menu_block_sits_after_clipboard_and_before_the_fallthrough():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     paste = src.index("await _runQuickControlOp('selection.paste', {});")
     view = src.index("// --- View menu (Photoshop View")
     fallthrough = src.index("// No deterministic local op matched")

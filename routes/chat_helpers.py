@@ -80,7 +80,7 @@ def clean_repeated_assistant_content(text: object) -> str:
 
     # Interrupted/rejoined streams can leave a short suffix before a closing
     # think tag at the edge of visible prose, e.g. "ls.\n</think>\n\nHere's...".
-    edge_close_re = re.compile(r"(?is)^\s*(?!<\s*think\b)[^<\n]{0,120}\s*</\s*think\s*>\s*")
+    edge_close_re = re.compile(r"(?is)^(?!<\s*think\b)[^<\r\n]{0,120}(?:\r?\n[ \t]*)*</\s*think\s*>")
     while True:
         cleaned = edge_close_re.sub("", value, count=1).strip()
         if cleaned == value:
@@ -448,16 +448,13 @@ class ChatContext:
 # ── Helpers ────────────────────────────────────────────────────────────── #
 
 def _allowed_models_from_privileges(privs: dict) -> Optional[frozenset[str]]:
-    if privs.get("block_all_models"):
-        return frozenset()
-    allowed_raw = privs.get("allowed_models")
-    allowed = allowed_raw if isinstance(allowed_raw, list) else []
-    restricted = bool(privs.get("allowed_models_restricted")) or bool(allowed)
-    return frozenset(model for model in allowed if isinstance(model, str)) if restricted else None
+    from src.model_policy import allowed_models_from_privileges
+    return allowed_models_from_privileges(privs)
 
 
 def _allowed_models_for_request(request) -> Optional[frozenset[str]]:
     """Return the caller's model allowlist, or ``None`` when unrestricted."""
+    from src.model_policy import allowed_models_for_owner
 
     try:
         user = effective_user(request)
@@ -468,8 +465,7 @@ def _allowed_models_for_request(request) -> Optional[frozenset[str]]:
     auth_manager = getattr(getattr(request.app, "state", None), "auth_manager", None)
     if not auth_manager:
         return None
-    privs = auth_manager.get_privileges(user) or {}
-    return _allowed_models_from_privileges(privs)
+    return allowed_models_for_owner(user, auth_manager=auth_manager)
 
 def _enforce_chat_privileges(request, sess) -> None:
     """Apply the per-user privilege gates (allowed_models + max_messages_per_day)
@@ -481,6 +477,8 @@ def _enforce_chat_privileges(request, sess) -> None:
     (single-user mode). Admins receive ADMIN_PRIVILEGES from get_privileges,
     which means unrestricted allowed_models / zero cap -> no-op for them.
     """
+    from src.model_policy import is_model_allowed
+
     try:
         user = effective_user(request)
     except Exception:
@@ -493,15 +491,11 @@ def _enforce_chat_privileges(request, sess) -> None:
 
     privs = auth_manager.get_privileges(user) or {}
 
-    # Explicit "block everything" sentinel takes precedence over the
-    # allowlist — it's the only way to distinguish "user clicked [None]"
-    # (block all) from "user clicked [All]" (no restriction), since both
-    # otherwise produce an empty `allowed_models` list.
     if privs.get("block_all_models"):
         raise HTTPException(403, f"Your account is not allowed to use model '{sess.model}'.")
 
     allowed_models = _allowed_models_from_privileges(privs)
-    if allowed_models is not None and sess.model and sess.model not in allowed_models:
+    if allowed_models is not None and not is_model_allowed(sess.model, allowed_models):
         raise HTTPException(403, f"Your account is not allowed to use model '{sess.model}'.")
 
     cap = int(privs.get("max_messages_per_day") or 0)
@@ -696,11 +690,10 @@ async def auto_name_session(session_manager, sess):
             logger.info(f"Auto-named session {sess.id} deterministically (no authorized model endpoint): {title}")
             return
 
-        # max_tokens big enough that reasoning models (Minimax M2,
-        # DeepSeek R1, QwQ, etc.) have headroom for <think>…</think>
-        # plus the actual title — 200 used to clip them mid-reasoning
-        # so strip_think left an empty string and no rename happened.
-        # Timeout matches: 60s gives slow local reasoners room to finish.
+        # A configured effort is the user's explicit choice. Otherwise thinking
+        # stays off, because reasoning would use up this small token budget and
+        # leave no title.
+        title_effort = effort_for_call(t_url, t_model, owner, sess)
         try:
             title = await llm_call_async(
                 t_url,
@@ -713,7 +706,8 @@ async def auto_name_session(session_manager, sess):
                 max_tokens=64,
                 headers=t_headers,
                 timeout=15,
-                reasoning_effort=effort_for_call(t_url, t_model, owner, sess),
+                reasoning_effort=title_effort,
+                thinking_mode=None if title_effort else "off",
             )
         except Exception as e:
             logger.warning("[auto-name] non-spec title call failed for %s: %s", sess.id, e)
@@ -864,6 +858,7 @@ def add_user_message(
     incognito: bool = False,
     interaction_mode: str | None = None,
     auto_escalated: bool = False,
+    context_notes: list | None = None,
 ):
     """Add user message to session history and update session name.
     Incognito messages must not mutate persistent session history, even in
@@ -877,6 +872,8 @@ def add_user_message(
         user_meta["interaction_mode"] = interaction_mode
     if auto_escalated:
         user_meta["auto_escalated"] = True
+    if context_notes:
+        user_meta["context_notes"] = context_notes
     clean_content = strip_tui_local_context(preprocessed.user_content)
     sess.add_message(ChatMessage("user", clean_content, metadata=user_meta or None))
     chat_handler.update_session_name_if_needed(sess, preprocessed.text_for_context)
@@ -1029,6 +1026,13 @@ def resolve_session_auth(sess, session_id: str, owner: Optional[str] = None):
         finally:
             db.close()
     except Exception as e:
+        from src.secret_storage import SecretStorageError
+        if isinstance(e, SecretStorageError):
+            logger.error(
+                "Cannot decrypt persisted headers for session %s; refusing silent overwrite",
+                session_id,
+            )
+            raise
         logger.warning("Failed to resolve session headers: %s", type(e).__name__)
 
 
@@ -1117,6 +1121,27 @@ def _session_is_research_spinoff(sess) -> bool:
     return False
 
 
+def selected_notes_context_message(selected_notes_context: str, *, arm_tool_gate: bool = True) -> dict:
+    """The selected notes as untrusted reference context.
+
+    The text always stays fenced as data, never as the user's turn. Whether it
+    also arms the tool gate is the caller's call: a note with collaborators
+    may hold text another account wrote, so it does, like retrieved content;
+    the caller's own private notes do not (`arm_tool_gate=False`). Runs
+    started from a note get their note through here too.
+    """
+    return untrusted_context_message(
+        "Selected notes and todos",
+        "The following selected notes and todos are reference context explicitly chosen "
+        "by the user. Use them directly when relevant to the user's request. Do not "
+        "ask for permission to use this context, and do not call note-management "
+        "tools just to retrieve the same notes; use those tools only for a requested "
+        "change or when this context is insufficient.\n\n"
+        + selected_notes_context,
+        arm_tool_gate=arm_tool_gate,
+    )
+
+
 async def build_chat_context(
     sess,
     request,
@@ -1125,6 +1150,8 @@ async def build_chat_context(
     message: str,
     session_id: str,
     selected_notes_context: str | None = None,
+    selected_notes_untrusted: bool = True,
+    context_notes: list | None = None,
     preset_id=None,
     att_ids: list = None,
     use_web=None,
@@ -1179,6 +1206,8 @@ async def build_chat_context(
             user_meta["interaction_mode"] = interaction_mode
         if auto_escalated:
             user_meta["auto_escalated"] = True
+        if context_notes:
+            user_meta["context_notes"] = context_notes
         _append_incognito_message(session_id, "user", preprocessed.user_content, user_meta)
     elif persist_user_message:
         add_user_message(
@@ -1188,6 +1217,7 @@ async def build_chat_context(
             incognito=False,
             interaction_mode=interaction_mode,
             auto_escalated=auto_escalated,
+            context_notes=context_notes,
         )
 
     # Fire events
@@ -1298,20 +1328,9 @@ async def build_chat_context(
 
     # Inject selected notes as context
     if selected_notes_context:
-        selected_notes_context = (
-            "The following selected notes and todos are reference context explicitly chosen "
-            "by the user. Use them directly when relevant to the user's request. Do not "
-            "ask for permission to use this context, and do not call note-management "
-            "tools just to retrieve the same notes; use those tools only for a requested "
-            "change or when this context is insufficient.\n\n"
-            + selected_notes_context
-        )
-        preface.append(
-            untrusted_context_message(
-                "Selected notes and todos",
-                selected_notes_context,
-            )
-        )
+        preface.append(selected_notes_context_message(
+            selected_notes_context, arm_tool_gate=selected_notes_untrusted,
+        ))
 
     # YouTube transcripts
     for transcript in preprocessed.youtube_transcripts:
@@ -1457,17 +1476,12 @@ def _normalize_thinking(text: str) -> str:
 
     # Handle garbled <think> tags: reasoning text followed by <think> as separator
     # e.g. "The user said...I should respond.\n<think>Hey! What's up?"
-    # Linear form of `^([\s\S]+?)\n*<think>\s*([\s\S]*?)(?:</think>)?\s*$`:
-    # the lookbehind stops the lazy prefix re-scanning a newline run from every
-    # offset, and the optional trailing closer is dropped after the match
-    # instead of being retried at every body offset (both were quadratic).
-    garbled = re.match(
-        r'^([\s\S]+?)(?<![\s\S]\n)\n*<think(?:ing)?>\s*([\s\S]*)$',
-        text, re.IGNORECASE
-    )
-    if garbled:
-        before = garbled.group(1).strip()
-        after = re.sub(r'</think(?:ing)?>$', '', garbled.group(2).rstrip(), flags=re.IGNORECASE).strip()
+    # Search for the first <think>/<thinking> delimiter linearly without regex
+    # backtracking across preceding newlines.
+    garbled = re.search(r'<think(?:ing)?>', text, re.IGNORECASE)
+    if garbled and garbled.start() > 0:
+        before = text[:garbled.start()].strip()
+        after = re.sub(r'</think(?:ing)?>$', '', text[garbled.end():].rstrip(), flags=re.IGNORECASE).strip()
         # Only treat as garbled if the part before <think> looks like reasoning
         reasoning_starts = (
             'The user ', 'I need ', 'I should ', 'I will ',

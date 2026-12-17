@@ -11,14 +11,14 @@ grid already used by Clouds / Difference Clouds / Fibers.
 """
 
 from pathlib import Path
-import re
 
 ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text()
 WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text()
+FILTER_COMMANDS = (ROOT / "static/js/editor/filters/filter-commands.js").read_text()
 EFFECTS = (ROOT / "static/js/editor/filters/effects.js").read_text()
-SW = (ROOT / "static/sw.js").read_text()
 
 
 def test_new_menu_items_present():
@@ -33,10 +33,10 @@ def test_other_custom_chain_present():
     assert 'data-filter-action="other-custom"' in TOPBAR
     assert "else if (action === 'other-custom') applyCustom?.();" in WIRE
     assert "applyCustom: () => _applyCustom()," in EDITOR
-    assert "function _applyCustom(" in EDITOR
+    assert "function _applyCustom(" in FILTER_COMMANDS
     assert "export function customKernel(" in EFFECTS
-    assert "customKernel as _customKernel," in EDITOR
-    assert "custom: 'other-custom'" in EDITOR
+    assert "customKernel as _customKernel," in FILTER_COMMANDS
+    assert "custom: 'other-custom'" in CONTROL_COMMANDS
 
 
 def test_image_replace_color_wire_branch_present():
@@ -64,7 +64,7 @@ def test_new_filter_apply_deps_are_threaded():
 
 def test_gallery_defines_new_apply_wrappers():
     for name in ("LensFlare", "Fibers", "OilPaint", "LensCorrection", "ReplaceColor"):
-        assert f"function _apply{name}(" in EDITOR, name
+        assert f"function _apply{name}(" in FILTER_COMMANDS, name
 
 
 def test_effects_module_exports_new_renderers():
@@ -74,23 +74,23 @@ def test_effects_module_exports_new_renderers():
 
 def test_gallery_imports_new_renderers():
     for alias in ("_replaceColor", "_lensFlare", "_fibers", "_oilPaint", "_lensCorrection"):
-        assert alias in EDITOR, alias
+        assert alias in FILTER_COMMANDS, alias
 
 
 def test_new_filter_aliases_registered():
-    assert "'lens-flare': 'render-lens-flare'" in EDITOR
-    assert "flare: 'render-lens-flare'" in EDITOR
-    assert "fibers: 'render-fibers'" in EDITOR
-    assert "'oil-paint': 'stylize-oil-paint'" in EDITOR
-    assert "'lens-correction': 'distort-lens-correction'" in EDITOR
+    assert "'lens-flare': 'render-lens-flare'" in CONTROL_COMMANDS
+    assert "flare: 'render-lens-flare'" in CONTROL_COMMANDS
+    assert "fibers: 'render-fibers'" in CONTROL_COMMANDS
+    assert "'oil-paint': 'stylize-oil-paint'" in CONTROL_COMMANDS
+    assert "'lens-correction': 'distort-lens-correction'" in CONTROL_COMMANDS
 
 
 def test_new_renderers_reuse_live_filter_dialog():
-    assert "renderer: _lensFlare," in EDITOR
-    assert "renderer: _fibers," in EDITOR
-    assert "renderer: _oilPaint," in EDITOR
-    assert "renderer: _lensCorrection," in EDITOR
-    assert "renderer: _replaceColor," in EDITOR
+    assert "renderer: _lensFlare," in FILTER_COMMANDS
+    assert "renderer: _fibers," in FILTER_COMMANDS
+    assert "renderer: _oilPaint," in FILTER_COMMANDS
+    assert "renderer: _lensCorrection," in FILTER_COMMANDS
+    assert "renderer: _replaceColor," in FILTER_COMMANDS
 
 
 def test_replace_color_is_deterministic_per_pixel_math():
@@ -110,9 +110,3 @@ def test_oil_paint_and_lens_correction_are_self_contained():
     assert "function lensFlare(snap, v, dst)" in EFFECTS
     assert "const glows = [" in EFFECTS
     assert "function clampIndex(n, max)" in EFFECTS
-
-
-def test_sw_version_is_current():
-    m = re.search(r"const CACHE_NAME = '([^']+)'", SW)
-    assert m, "CACHE_NAME not found"
-    assert re.fullmatch(r"odysseus-v\d+-pr40-editor-precache", m.group(1)), m.group(1)

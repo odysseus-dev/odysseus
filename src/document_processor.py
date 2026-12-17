@@ -166,7 +166,8 @@ def _process_pdf(
             return "\n\n[PDF processed but no readable content found]"
 
     except Exception as e:
-        return f"\n\n[PDF processing failed: {str(e)}]"
+        logger.warning("PDF processing failed: %s", e)
+        return f"\n\n[PDF processing failed ({type(e).__name__})]"
 
 
 def _truncate_inline(text: str, limit: int = 15000) -> tuple[str, str]:

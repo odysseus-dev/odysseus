@@ -5,7 +5,7 @@ A stub resolver is injected so the tests never touch real DNS.
 
 import pytest
 
-from src.url_safety import check_outbound_url
+from src.url_safety import check_outbound_host, check_outbound_url
 
 
 def _resolver(mapping):
@@ -282,3 +282,51 @@ def test_ordinary_ipv6_behaviour_is_unchanged():
     LL6 = _resolver({"ll.example": ["fe80::1"]})
     ok, reason = check_outbound_url("http://ll.example/", resolver=LL6)
     assert ok is False and "link-local" in reason
+
+
+@pytest.mark.parametrize(
+    "addr_str",
+    [
+        "fd00:ec2::254",
+        "FD00:EC2::254",
+        "fd00:0ec2:0000:0000:0000:0000:0000:0254",
+        "fd00:ec2::0254",
+    ],
+)
+@pytest.mark.parametrize("block_private", [False, True])
+def test_aws_ipv6_imds_metadata_address_always_blocked(addr_str, block_private):
+    # AWS IPv6 IMDS (fd00:ec2::254) sits in ULA space (fc00::/7) and must be
+    # rejected unconditionally even under local-first block_private=False.
+    res = _resolver({"imds6.example": [addr_str]})
+    ok, reason = check_outbound_url(
+        "http://imds6.example/latest/meta-data/",
+        block_private=block_private,
+        resolver=res,
+    )
+    assert ok is False, f"Expected DNS-resolved {addr_str} to be blocked"
+    assert "metadata" in reason
+
+    ok_lit, reason_lit = check_outbound_url(
+        f"http://[{addr_str}]/latest/meta-data/",
+        block_private=block_private,
+        resolver=_resolver({addr_str.lower(): [addr_str]}),
+    )
+    assert ok_lit is False, f"Expected literal [{addr_str}] to be blocked"
+    assert "metadata" in reason_lit
+
+    ok_host, reason_host = check_outbound_host(addr_str, block_private=block_private)
+    assert ok_host is False and "metadata" in reason_host
+
+    ok_bracket, reason_bracket = check_outbound_host(
+        f"[{addr_str}]", block_private=block_private
+    )
+    assert ok_bracket is False and "metadata" in reason_bracket
+
+
+def test_non_metadata_ula_remains_allowed_when_local_first():
+    # Legitimate local ULA hosts remain reachable when block_private=False,
+    # while remaining blocked under strict block_private=True.
+    ok, reason = check_outbound_host("fd12:3456::1", block_private=False)
+    assert ok is True, reason
+    ok_strict, reason_strict = check_outbound_host("fd12:3456::1", block_private=True)
+    assert ok_strict is False and "private" in reason_strict

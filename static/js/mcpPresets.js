@@ -1,8 +1,9 @@
 // static/js/mcpPresets.js — MCP server preset catalog
 //
 // Single source of truth for the "Add MCP Server" preset dropdown. Consumed by
-// the live Integrations form (settings.js showMcpForm) and by the legacy admin
-// form (admin.js initMcpForm). Each entry fills Name / Command / Args / Env.
+// the live Integrations form (settings/integrations/forms/mcp.js) and by the
+// legacy admin form (admin.js initMcpForm). Each entry fills Name / Command /
+// Args / Env.
 //
 // `help` is shown as setup instructions after a preset is picked. `oauthFile`,
 // `oauth` and `providerDropdown` are extra hints the admin form used; the live

@@ -50,9 +50,9 @@ def test_modify_items_are_wired_to_control_ops_and_disabled_without_a_selection(
 
 
 def test_border_op_builds_an_edge_band_by_subtracting_an_eroded_selection():
-    editor = _read("static/js/galleryEditor.js")
-    start = editor.index("'selection.border':")
-    op = editor[start:editor.index("'selection.smooth':", start)]
+    control_commands = _read("static/js/editor/control-commands.js")
+    start = control_commands.index("'selection.border':")
+    op = control_commands[start:control_commands.index("'selection.smooth':", start)]
 
     assert "if (!state.wandMask) throw new Error('no selection');" in op
     assert "const wdt = Math.max(1, Math.min(64, Number(p.width) || 4));" in op
@@ -65,9 +65,9 @@ def test_border_op_builds_an_edge_band_by_subtracting_an_eroded_selection():
 
 
 def test_smooth_op_rounds_corners_then_re_binarises_the_selection():
-    editor = _read("static/js/galleryEditor.js")
-    start = editor.index("'selection.smooth':")
-    op = editor[start:editor.index("'selection.grow':", start)]
+    control_commands = _read("static/js/editor/control-commands.js")
+    start = control_commands.index("'selection.smooth':")
+    op = control_commands[start:control_commands.index("'selection.grow':", start)]
 
     assert "if (!state.wandMask) throw new Error('no selection');" in op
     assert "const r = Math.max(1, Math.min(64, Number(p.radius) || 4));" in op
@@ -80,6 +80,6 @@ def test_smooth_op_rounds_corners_then_re_binarises_the_selection():
 
 
 def test_the_pre_existing_modify_ops_are_still_available():
-    editor = _read("static/js/galleryEditor.js")
+    control_commands = _read("static/js/editor/control-commands.js")
     for op in ("'selection.feather'", "'selection.expand'", "'selection.contract'", "'selection.grow'", "'selection.similar'"):
-        assert op in editor
+        assert op in control_commands

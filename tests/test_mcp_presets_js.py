@@ -1,7 +1,8 @@
 """MCP preset catalog invariants (shared module used by the live Add Server form).
 
 `static/js/mcpPresets.js` is the single source of truth for the preset dropdown
-in settings.js `showMcpForm`. These pin the properties the UI depends on:
+in settings/integrations/forms/mcp.js `showMcpForm`. These pin the properties
+the UI depends on:
 
   * every preset can actually populate the form (name/command/args present),
   * preset names are unique — a duplicate would render two identical options
@@ -56,6 +57,16 @@ def test_preset_names_are_unique():
     names = _run("MCP_PRESETS.map(p => p.name)")
     dupes = {n for n in names if names.count(n) > 1}
     assert not dupes, f"duplicate preset names render as identical options: {sorted(dupes)}"
+
+
+def test_live_mcp_form_wires_the_preset_dropdown():
+    source = (
+        _REPO / "static" / "js" / "settings" / "integrations" / "forms" / "mcp.js"
+    ).read_text(encoding="utf-8")
+    assert "from '../../../mcpPresets.js'" in source
+    assert 'id="uf-mcp-preset"' in source
+    assert "presetServerName(p.name)" in source
+    assert "MCP_PRESETS.forEach" in source
 
 
 @pytest.mark.skipif(not _HAS_NODE, reason="node binary not on PATH")

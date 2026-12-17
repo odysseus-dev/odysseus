@@ -316,7 +316,8 @@ def test_contract_sealed_hwfit_get_is_allowed_but_generic_app_api_is_not():
     args = {
         'action': 'call',
         'method': 'GET',
-        'path': '/api/hwfit/models?fit_only=true&limit=10&sort=fit',
+        'path': '/api/hwfit/models',
+        'query': {'fit_only': True, 'limit': 10, 'sort': 'fit'},
     }
     allowed = evaluate_preview_call(
         'app_api', args, 'find the best model to run on my hardware',
@@ -1470,6 +1471,18 @@ def test_read_only_gate_blocks_mutation_and_network_shell():
     assert not readonly_call('bash', {'command': 'curl https://example.com'})
     assert not readonly_call('mcp__email__send_email', {})
 
+
+
+@pytest.mark.parametrize('action', ['get', 'read', 'show', 'open'])
+def test_manage_notes_read_aliases_are_private_reads(action):
+    # `get` is in the manage_notes schema; the other spellings are what models
+    # emit for it. All of them read one note and must classify like `view`.
+    from src.tool_capabilities import ToolEffect, capabilities_for_action
+
+    args = {'action': action, 'id': 'abc'}
+    assert capabilities_for_action('manage_notes', json.dumps(args)).effects == frozenset({ToolEffect.READ_PRIVATE})
+    assert readonly_call('manage_notes', args)
+    assert preview_call_allowed('manage_notes', args, 'show my note abc')
 
 def test_preview_allows_safe_personal_writes_only():
     assert preview_call_allowed('manage_notes', {'action': 'add', 'title': 'x'}, 'add a note')
@@ -3447,7 +3460,8 @@ def test_every_compactly_offered_preview_tool_has_valid_policy_permitted_call():
             'read_file': ({'path': '/workspace/input.txt'}, 'read this file'),
             'app_api': ({
             'action': 'call', 'method': 'GET',
-            'path': '/api/hwfit/models?fit_only=true&limit=10&sort=fit',
+            'path': '/api/hwfit/models',
+            'query': {'fit_only': True, 'limit': 10, 'sort': 'fit'},
             }, 'find the best model to run on my hardware'),
             'ask_teacher': ({'problem': 'Check whether this claim is grounded'}, 'ask the teacher model to review this claim'),
         'extract_text': ({'path': 'odysseus://attachment/fixture.png'}, 'OCR this image'),

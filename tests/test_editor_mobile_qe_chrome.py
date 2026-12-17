@@ -7,16 +7,15 @@ no separator bar) and the full-contrast "New Chat" header.
 """
 
 from pathlib import Path
-import re
 
 ROOT = Path(__file__).resolve().parents[1]
-JS = (ROOT / "static/js/galleryEditor.js").read_text()
+EDITOR_CHROME = (ROOT / "static/js/editor/editor-chrome.js").read_text()
+QUICK_EDIT = (ROOT / "static/js/editor/quick-edit/quick-edit.js").read_text()
 CSS = (ROOT / "static/css/13-image-editor.css").read_text()
-SW = (ROOT / "static/sw.js").read_text()
 
 
 def test_qe_open_body_class_is_toggled():
-    assert "document.body.classList.toggle('ge-qe-open', !!open);" in JS
+    assert "document.body.classList.toggle('ge-qe-open', !!open);" in QUICK_EDIT
 
 
 def test_qe_open_forces_peek_and_hides_footer():
@@ -48,7 +47,7 @@ def test_dropdown_menus_are_capped_to_the_viewport():
 
 def test_menu_scroll_thumb_is_present():
     assert ".ge-menu-thumb {" in CSS
-    assert "ge-menu-thumb" in JS
+    assert "ge-menu-thumb" in EDITOR_CHROME
 
 
 def test_dropdown_scrollbar_is_visible():
@@ -64,11 +63,5 @@ def test_long_dropdowns_are_capped():
 
 def test_menu_scroll_thumb_exists():
     assert ".ge-menu-thumb {" in CSS
-    assert "ge-menu-thumb" in JS
-    assert "wireMenuThumb" in JS
-
-
-def test_sw_version_is_current():
-    m = re.search(r"const CACHE_NAME = '([^']+)'", SW)
-    assert m, "CACHE_NAME not found"
-    assert re.fullmatch(r"odysseus-v\d+-pr40-editor-precache", m.group(1)), m.group(1)
+    assert "ge-menu-thumb" in EDITOR_CHROME
+    assert "wireMenuThumb" in EDITOR_CHROME

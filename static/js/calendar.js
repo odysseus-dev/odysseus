@@ -9,6 +9,7 @@ import { topPortalZ } from './toolWindowZOrder.js';
 import { makeWindowDraggable } from './windowDrag.js';
 import { attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
 import { bindMenuDismiss } from './escMenuStack.js';
+import { escapeHtml } from './shared/domain/html.js';
 import {
   WEEKDAYS, WEEKDAYS_SUN, MONTHS, MON_SHORT,
   CAL_PALETTE, CAL_COLORS, _CAL_CUSTOM_GRADIENT, _TYPE_PALETTE,
@@ -257,7 +258,10 @@ function _optimisticEvent(data, uid) {
 // All three flows now inspect `r.ok` and roll back the optimistic
 // state + surface a toast on the failure path.
 async function _createEvent(data) {
-  const tempUid = 'temp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const randomPart = globalThis.crypto?.randomUUID
+    ? globalThis.crypto.randomUUID()
+    : Array.from(globalThis.crypto.getRandomValues(new Uint32Array(2)), n => n.toString(36)).join('');
+  const tempUid = 'temp-' + Date.now() + '-' + randomPart;
   _allEvents[tempUid] = _optimisticEvent(data, tempUid);
   try {
     const r = await fetch(`${API_BASE}/api/calendar/events`, {
@@ -400,9 +404,13 @@ function _eventsForDay(dateStr) {
     }
     // Multi-day timed events: show on each day they span
     const startDate = _localDateOf(e.dtstart);
-    const endDate = _localDateOf(e.dtend);
-    if (startDate !== endDate) return startDate <= dateStr && endDate >= dateStr;
-    return startDate === dateStr;
+    const start = new Date(e.dtstart);
+    const end = new Date(e.dtend || e.dtstart);
+    // DTEND is exclusive, including at local midnight and across DST.
+    const endDate = end > start
+      ? _localDateOf(new Date(end.getTime() - 1).toISOString())
+      : startDate;
+    return startDate <= dateStr && endDate >= dateStr;
   });
 }
 
@@ -1158,51 +1166,25 @@ async function _renderMonth() {
   const dow = _weekStartSun ? first.getDay() : (first.getDay() + 6) % 7;
   const gs = new Date(y, m, 1 - dow);
 
-  const multiDay = _events.filter(e => {
-    if (!_eventVisible(e)) return false;
-    const startD = new Date(e.dtstart), endD = new Date(e.dtend);
-    return Math.round((endD - startD) / 86400000) > 1 || (!e.all_day && _localDateOf(e.dtstart) !== _localDateOf(e.dtend));
-  });
-  const multiUids = new Set(multiDay.map(e => e.uid));
-
-  // Render 6 week rows. Each row is a positioned container that holds
-  // 7 day cells AND any multi-day bars that span the row, drawn as an
-  // absolute overlay on top of the cells. This avoids the old "each
-  // bar lives inside its start cell and gets clipped at the cell edge"
-  // problem so a multi-day event reads as one continuous line across
-  // every day it covers.
+  // Use the existing inline event rows for every day an event covers.
   for (let row = 0; row < 6; row++) {
-    // Count how many multi-day bars overlap any column in this row so
-    // cells can reserve top padding for them — otherwise the bars
-    // (drawn as absolute overlays) sit on top of the day-number and
-    // single-event rows below.
-    const rowStartCd0 = new Date(gs); rowStartCd0.setDate(gs.getDate() + row * 7);
-    const rowEndCd0 = new Date(gs); rowEndCd0.setDate(gs.getDate() + row * 7 + 6);
-    const rowStart0 = _ds(rowStartCd0);
-    const rowEnd0 = _ds(rowEndCd0);
-    const barsInRow = multiDay.filter(md => {
-      const mdStart = _localDateOf(md.dtstart);
-      const mdEnd = _localDateOf(md.dtend);
-      return !(mdEnd < rowStart0 || mdStart > rowEnd0);
-    }).length;
-    h += `<div class="cal-week-row" style="--bars:${barsInRow}">`;
+    h += '<div class="cal-week-row" style="--bars:0">';
     // Day cells for this row
     for (let col = 0; col < 7; col++) {
       const i = row * 7 + col;
       const cd = new Date(gs); cd.setDate(gs.getDate() + i);
       const d = _ds(cd);
       const isOther = cd.getMonth() !== m;
-      const singles = _eventsForDay(d).filter(e => !multiUids.has(e.uid));
+      const dayEvents = _eventsForDay(d);
       const isWeekend = cd.getDay() === 0 || cd.getDay() === 6;
-      const cls = 'cal-day' + (isOther ? ' cal-other' : '') + (isWeekend ? ' cal-weekend' : '') + (!singles.length ? ' cal-empty-day' : '') + (d === today ? ' cal-today' : '') + (d === _selectedDay ? ' cal-selected' : '');
+      const cls = 'cal-day' + (isOther ? ' cal-other' : '') + (isWeekend ? ' cal-weekend' : '') + (!dayEvents.length ? ' cal-empty-day' : '') + (d === today ? ' cal-today' : '') + (d === _selectedDay ? ' cal-selected' : '');
       h += `<div class="${cls}" data-date="${d}"><span class="cal-day-num">${cd.getDate()}</span>`;
-      // Single events — show up to 3 inline rows (multi-day events are
-      // drawn separately as an overlay below).
-      if (singles.length) {
+      // Reuse the same rows for single-day and continuing events.
+      if (dayEvents.length) {
         const maxInline = window.innerWidth <= 768 ? 2 : 3;
-        const showInline = singles.slice(0, maxInline);
+        const showInline = dayEvents.slice(0, maxInline);
         for (const ev of showInline) {
-          const t = ev.all_day ? '' : _fmtTime(ev.dtstart);
+          const t = ev.all_day || _localDateOf(ev.dtstart) !== d ? '' : _fmtTime(ev.dtstart);
           const _impMark = ev.importance === 'critical' ? '<span style="color:var(--red);margin-right:2px" title="critical">!!</span>'
                          : ev.importance === 'high' ? '<span style="color:var(--orange,#e5a33a);margin-right:2px" title="high">!</span>' : '';
           const _typeBadge = ev.event_type ? `<span class="cal-event-type-badge" data-type="${_e(ev.event_type)}" title="${_e(ev.event_type)}"></span>` : '';
@@ -1213,62 +1195,9 @@ async function _renderMonth() {
             <span class="cal-event-row-name">${_impMark}${_e(ev.summary)}${_eventReminderHtml(ev)}${_eventSourceHtml(ev)}</span>
           </div>`;
         }
-        if (singles.length > maxInline) h += `<div class="cal-event-more">+${singles.length - maxInline} more</div>`;
+        if (dayEvents.length > maxInline) h += `<div class="cal-event-more">+${dayEvents.length - maxInline} more</div>`;
       }
       h += '</div>';
-    }
-    // Multi-day overlay bars for this row. Stack each bar one slot below
-    // the previous so two events on the same row don't overlap.
-    let barSlot = 0;
-    for (const md of multiDay) {
-      const mdStart = _localDateOf(md.dtstart);
-      const mdEnd = _localDateOf(md.dtend);
-      // Compute the row's date range
-      const rowStartCd = new Date(gs); rowStartCd.setDate(gs.getDate() + row * 7);
-      const rowEndCd = new Date(gs); rowEndCd.setDate(gs.getDate() + row * 7 + 6);
-      const rowStart = _ds(rowStartCd);
-      const rowEnd = _ds(rowEndCd);
-      if (mdEnd < rowStart || mdStart > rowEnd) continue; // not in this row
-      // Column within the row where the bar starts and how many days it spans
-      const startCol = mdStart < rowStart ? 0 : ((new Date(mdStart + 'T00:00:00') - rowStartCd) / 86400000);
-      const endCol   = mdEnd > rowEnd     ? 6 : ((new Date(mdEnd   + 'T00:00:00') - rowStartCd) / 86400000);
-      const startColInt = Math.round(startCol);
-      const endColInt = Math.round(endCol);
-      const span = endColInt - startColInt + 1;
-      // Proportional offsets for timed events that span across midnight
-      // (e.g. 8 PM Mon → 5 AM Tue). Without this, an overnight serve
-      // window visually fills the ENTIRE next day even when it only
-      // covers a few hours. All-day events keep the full-day shape.
-      // Bar visually spans from column (col+startFrac) to (col+span-1+endFrac),
-      // so a 8 PM→5 AM run shows ~17% of day 1 + ~21% of day 2, not 200%.
-      let startFrac = 0;
-      let endFrac = 1;
-      if (!md.all_day) {
-        try {
-          const sIso = md.dtstart || '';
-          const eIso = md.dtend || '';
-          const sDate = sIso ? new Date(sIso) : null;
-          const eDate = eIso ? new Date(eIso) : null;
-          // First-visible-day fraction (0 = midnight start). Clamp to 0
-          // when the event started before this row, so the bar still
-          // starts at the row's left edge.
-          if (sDate && !isNaN(sDate) && mdStart >= rowStart) {
-            const midnight = new Date(sDate); midnight.setHours(0, 0, 0, 0);
-            startFrac = Math.max(0, Math.min(1, (sDate - midnight) / 86400000));
-          }
-          if (eDate && !isNaN(eDate) && mdEnd <= rowEnd) {
-            const midnight = new Date(eDate); midnight.setHours(0, 0, 0, 0);
-            endFrac = Math.max(0, Math.min(1, (eDate - midnight) / 86400000));
-            // CalDAV end-times are exclusive: an event ending at exactly
-            // 00:00 on day N really ended at end-of-day N-1, so endFrac=0
-            // would visually paint a zero-width slice. Snap to a small
-            // visible minimum (5% of a day) so the bar still registers.
-            if (endFrac === 0) endFrac = 1;
-          }
-        } catch (_) { startFrac = 0; endFrac = 1; }
-      }
-      h += `<div class="cal-multiday" style="--col:${startColInt};--span:${span};--slot:${barSlot};--start-frac:${startFrac.toFixed(4)};--end-frac:${endFrac.toFixed(4)};background:${_calColor(md)};--cal-event-fg:${_calEventFg(md)}" draggable="true" data-uid="${_e(md.uid)}" title="${_e(md.summary)}">${_e(md.summary)}${_eventReminderHtml(md)}${_eventSourceHtml(md)}</div>`;
-      barSlot++;
     }
     h += '</div>';
   }
@@ -3429,11 +3358,13 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
       }
     }).catch(() => {});
   }
-  const ds = existing ? _localDateOf(existing.dtstart) : (defaultDate || _today());
-  const de = existing && existing.dtend ? _localDateOf(existing.dtend) : (defaultEndDate || ds);
+  const _safeDateVal = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
+  const _safeTimeVal = (v) => (/^\d{2}:\d{2}$/.test(String(v || '')) ? String(v) : '');
+  const ds = _safeDateVal(existing ? _localDateOf(existing.dtstart) : (defaultDate || _today()));
+  const de = _safeDateVal(existing && existing.dtend ? _localDateOf(existing.dtend) : (defaultEndDate || ds));
   const isMultiDay = ds !== de;
-  const st = existing && !existing.all_day ? _fmtTime(existing.dtstart) : '09:00';
-  const et = existing && !existing.all_day && existing.dtend ? _fmtTime(existing.dtend) : '10:00';
+  const st = _safeTimeVal(existing && !existing.all_day ? _fmtTime(existing.dtstart) : '09:00') || '09:00';
+  const et = _safeTimeVal(existing && !existing.all_day && existing.dtend ? _fmtTime(existing.dtend) : '10:00') || '10:00';
   // Default to all-day when dragging across multiple days
   const ad = existing ? existing.all_day : (defaultEndDate && defaultEndDate !== defaultDate);
 
@@ -3487,18 +3418,18 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
 
     <div class="cal-form-details" id="cal-form-details" aria-hidden="${_expandedAtStart ? 'false' : 'true'}">
       <div class="cal-form-row">
-        <input type="date" id="cal-f-date" value="${ds}" class="cal-input" />
+        <input type="date" id="cal-f-date" value="${_e(ds)}" class="cal-input" />
         <span style="opacity:0.3">to</span>
-        <input type="date" id="cal-f-date-end" value="${de}" class="cal-input" />
+        <input type="date" id="cal-f-date-end" value="${_e(de)}" class="cal-input" />
         <div class="cal-allday-ctrl">
           <span class="cal-allday-label">All day</span>
           <label class="admin-switch cal-allday-switch"><input type="checkbox" id="cal-f-allday" ${ad ? 'checked' : ''} /><span class="admin-slider"></span></label>
         </div>
       </div>
       <div class="cal-form-row" id="cal-time-row" style="${ad ? 'display:none' : ''}">
-        <input type="time" id="cal-f-start" value="${st}" class="cal-input cal-input-time" />
+        <input type="time" id="cal-f-start" value="${_e(st)}" class="cal-input cal-input-time" />
         <span style="opacity:0.3">–</span>
-        <input type="time" id="cal-f-end" value="${et}" class="cal-input cal-input-time" />
+        <input type="time" id="cal-f-end" value="${_e(et)}" class="cal-input cal-input-time" />
       </div>
       <div class="cal-loc-row">
         <div class="cal-loc-input-wrap">
@@ -3997,7 +3928,7 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
     const clockEl = document.getElementById('cal-hero-clock');
     const ampmEl = document.getElementById('cal-hero-ampm');
     const dateEl = document.getElementById('cal-hero-date');
-    if (clockEl) clockEl.innerHTML = allday ? '<span class="cal-hero-clock-allday">All day</span>' : _clockFace(startVal);
+    if (clockEl) _renderHeroClock(clockEl, allday, startVal);
     if (ampmEl) ampmEl.textContent = allday ? '' : _clockAmpm(startVal);
     if (dateEl) dateEl.textContent = _clockDate(dateVal);
   };
@@ -4032,19 +3963,47 @@ function _fmtDate(s) { return new Date(s + 'T00:00:00').toLocaleDateString(undef
 // _clockFace returns the colon-separated digits ("HH : MM"), _clockAmpm
 // returns "AM"/"PM"/"" (empty for all-day), _clockDate is a long form
 // "Sat · May 10, 2026". 24-h time stays without an AM/PM marker.
+function _clockFaceParts(hhmm) {
+  if (!hhmm) return { hhStr: '—', mmStr: '—' };
+  const [h, m] = String(hhmm).split(':');
+  const rawH = parseInt(h, 10);
+  const rawM = parseInt(m, 10);
+  if (!Number.isFinite(rawH) || !Number.isFinite(rawM)) return { hhStr: '—', mmStr: '—' };
+  const use12 = (new Date()).toLocaleString().toLowerCase().match(/am|pm/);
+  let hh = rawH;
+  if (use12) { hh = ((hh + 11) % 12) + 1; }
+  return {
+    hhStr: String(hh).padStart(2, '0'),
+    mmStr: String(rawM).padStart(2, '0'),
+  };
+}
 function _clockFace(hhmm) {
   // Return the clock split into hh / separator / mm sub-spans so each
-  // segment is individually clickable. The wrapping #cal-hero-clock has
-  // its innerHTML re-set by _syncHero, so the spans round-trip cleanly.
-  if (!hhmm) {
-    return '<span class="cal-hero-clock-hh" data-seg="hh">—</span><span class="cal-hero-sep"> : </span><span class="cal-hero-clock-mm" data-seg="mm">—</span>';
+  // segment is individually clickable.
+  const { hhStr, mmStr } = _clockFaceParts(hhmm);
+  return `<span class="cal-hero-clock-hh" data-seg="hh">${hhStr}</span><span class="cal-hero-sep"> : </span><span class="cal-hero-clock-mm" data-seg="mm">${mmStr}</span>`;
+}
+function _renderHeroClock(clockEl, allday, startVal) {
+  if (allday) {
+    const span = document.createElement('span');
+    span.className = 'cal-hero-clock-allday';
+    span.textContent = 'All day';
+    clockEl.replaceChildren(span);
+    return;
   }
-  const [h, m] = hhmm.split(':');
-  const use12 = (new Date()).toLocaleString().toLowerCase().match(/am|pm/);
-  let hh = parseInt(h, 10);
-  if (use12) { hh = ((hh + 11) % 12) + 1; }
-  const hhStr = String(hh).padStart(2, '0');
-  return `<span class="cal-hero-clock-hh" data-seg="hh">${hhStr}</span><span class="cal-hero-sep"> : </span><span class="cal-hero-clock-mm" data-seg="mm">${m}</span>`;
+  const { hhStr, mmStr } = _clockFaceParts(startVal);
+  const hhEl = document.createElement('span');
+  hhEl.className = 'cal-hero-clock-hh';
+  hhEl.dataset.seg = 'hh';
+  hhEl.textContent = hhStr;
+  const sepEl = document.createElement('span');
+  sepEl.className = 'cal-hero-sep';
+  sepEl.textContent = ' : ';
+  const mmEl = document.createElement('span');
+  mmEl.className = 'cal-hero-clock-mm';
+  mmEl.dataset.seg = 'mm';
+  mmEl.textContent = mmStr;
+  clockEl.replaceChildren(hhEl, sepEl, mmEl);
 }
 function _clockAmpm(hhmm) {
   if (!hhmm) return '';
@@ -4162,7 +4121,7 @@ function _eventDurationMinutes(ev) {
   return Math.max(15, durationMin);
 }
 
-function _e(s) { return uiModule.esc ? uiModule.esc(s || '') : (s || '').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function _e(s) { return uiModule.esc ? uiModule.esc(s || '') : escapeHtml(s || ''); }
 
 // Linkify a location string: URLs become clickable, plain addresses get a Maps link.
 function _locHTML(loc, description = '') {

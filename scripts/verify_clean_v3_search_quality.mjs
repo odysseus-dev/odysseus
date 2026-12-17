@@ -219,7 +219,14 @@ try {
           })(),
           no_reasoning_leak: noLeak(turn.final),
           answer_contains_requested_information: index === 0
-            ? /https:\/\/packaging\.python\.org\b/.test(turn.final)
+            ? (turn.final.match(/https:\/\/[^\s<>)"'`]+/g) || []).some((rawUrl) => {
+              try {
+                const parsed = new URL(rawUrl.replace(/[.,;:!?)]+$/, ''));
+                return parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'packaging.python.org';
+              } catch {
+                return false;
+              }
+            })
             : index === 2
               ? /pyproject\.toml/i.test(turn.final) && /\bwheel\b/i.test(turn.final)
                 && /\b(?:sdist|source distribution)\b/i.test(turn.final)

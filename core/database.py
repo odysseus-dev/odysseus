@@ -1,4 +1,5 @@
 import os
+import json
 import logging
 import sqlite3
 from datetime import datetime, timezone
@@ -9,7 +10,7 @@ from sqlalchemy import DDL, event, create_engine, Column, String, Text, Boolean,
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.ext.declarative import declarative_base, declared_attr
-from sqlalchemy.orm import relationship, sessionmaker, backref
+from sqlalchemy.orm import relationship, sessionmaker, backref, deferred
 
 from src.runtime_paths import get_app_root
 from core.platform_compat import safe_chmod, IS_WINDOWS
@@ -69,13 +70,22 @@ def _normalize_sqlite_url(url: str) -> str:
     )
 
 
+def _normalize_database_url(url: str) -> str:
+    """Keep bare PostgreSQL URLs on the driver shipped with the application."""
+    # SQLAlchemy 2.1 changed its default to psycopg (version 3).
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + url.removeprefix("postgresql://")
+    return _normalize_sqlite_url(url)
+
+
 # Get database URL from environment, default to SQLite in DATA_DIR
-DATABASE_URL = _normalize_sqlite_url(os.getenv("DATABASE_URL", _default_database_url()))
+DATABASE_URL = _normalize_database_url(os.getenv("DATABASE_URL", _default_database_url()))
 
 # Create engine
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False, "timeout": 30} if "sqlite" in DATABASE_URL else {}
+    connect_args={"check_same_thread": False, "timeout": 30}
+    if make_url(DATABASE_URL).get_backend_name() == "sqlite" else {},
 )
 
 
@@ -174,6 +184,36 @@ class EncryptedText(TypeDecorator):
         return decrypt(value)
 
 
+class EncryptedJSON(TypeDecorator):
+    """JSON dict column transparently encrypted at rest via src.secret_storage.
+
+    Uses TEXT storage (SQLite and PostgreSQL compatible). Non-empty dicts are
+    Fernet-encrypted with the `enc:` prefix; reads strictly decrypt and decode
+    via `decrypt_json_strict` so wrong/missing keys or corrupted ciphertext
+    raise `SecretDecryptionError` instead of silently discarding credentials.
+    """
+    impl = Text
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return "{}"
+        if isinstance(value, str):
+            from src.secret_storage import is_encrypted, decrypt_json_strict, encrypt_json
+            if is_encrypted(value):
+                return value
+            parsed = decrypt_json_strict(value, context="sessions.headers")
+            return encrypt_json(parsed)
+        from src.secret_storage import encrypt_json
+        return encrypt_json(value)
+
+    def process_result_value(self, value, dialect):
+        from src.secret_storage import decrypt_json_strict
+        from core.session_header_migration import runtime_session_headers
+        parsed = decrypt_json_strict(value, context="sessions.headers")
+        return runtime_session_headers(parsed)
+
+
 class Session(TimestampMixin, Base):
     """
     SQLAlchemy model for Session table.
@@ -193,6 +233,7 @@ class Session(TimestampMixin, Base):
     # Configuration flags
     rag = Column(Boolean, default=False)
     archived = Column(Boolean, default=False)
+    is_incognito = Column(Boolean, default=False, nullable=False, index=True)
     memory_extraction_enabled = Column(Boolean, default=True)
     memory_injection_enabled = Column(Boolean, default=True)
     skill_injection_enabled = Column(Boolean, default=True)
@@ -210,8 +251,12 @@ class Session(TimestampMixin, Base):
     # deterministic, owner-scoped resolution persists a binding.
     endpoint_id = Column(String, nullable=True, index=True)
     
-    # Headers stored as JSON
-    headers = Column(JSON, default=dict)
+    # Headers encrypted at rest via EncryptedJSON (deferred so listing/cleanup
+    # queries never decrypt or fail globally on a single unreadable row).
+    headers = deferred(Column(EncryptedJSON, default=dict))
+    # Recovery-only encrypted bytes share the session's ownership/deletion
+    # lifecycle but are never included in normal header writes or reads.
+    _headers_quarantine = deferred(Column("headers_quarantine", Text, nullable=True))
     
     # Timestamps are provided by TimestampMixin
     last_accessed = Column(DateTime, default=func.now(), onupdate=func.now())
@@ -221,6 +266,14 @@ class Session(TimestampMixin, Base):
     # opening the chat (all of which bump updated_at and last_accessed).
     # The "Last active" sort uses this.
     last_message_at = Column(DateTime, nullable=True, default=None)
+    # A chat started from a note (its agent runs): the one note this chat's
+    # manage_notes may change. Set once, server-side, when the session is
+    # created from that note; every later turn in the chat keeps it.
+    note_scope_id = Column(String, nullable=True, default=None)
+    # The checklist item a per-item run from that note is about, one line.
+    # Set with note_scope_id at creation and put in the context of every
+    # turn of the chat; a request never supplies it.
+    note_focus_task = Column(Text, nullable=True, default=None)
     
     
     # Indexes - optimized composites
@@ -255,6 +308,7 @@ class Session(TimestampMixin, Base):
             'endpoint_url': self.endpoint_url,
             'rag': self.rag,
             'archived': self.archived,
+            'is_incognito': bool(getattr(self, 'is_incognito', False)),
             'memory_extraction_enabled': self.memory_extraction_enabled is not False,
             'memory_injection_enabled': self.memory_injection_enabled is not False,
             'skill_injection_enabled': self.skill_injection_enabled is not False,
@@ -482,6 +536,21 @@ class EmailAccountOwnerLock(Base):
     __tablename__ = "email_account_owner_locks"
 
     owner_key = Column(String, primary_key=True)
+
+
+class EmailLegacyMigrationState(Base):
+    """Durable one-time legacy import/ownership assessment, without user data."""
+    __tablename__ = "email_legacy_migration_state"
+    name = Column(String, primary_key=True)
+
+
+class EmailAccountOwnershipResolution(Base):
+    """Ownership recovery receipt retained with the mailbox, never its credentials."""
+    __tablename__ = "email_account_ownership_resolutions"
+    account_id = Column(String, ForeignKey("email_accounts.id", ondelete="CASCADE"), primary_key=True)
+    assigned_owner = Column(String, nullable=False)
+    source = Column(String, nullable=False)
+    resolved_at = Column(DateTime, nullable=False)
 
 
 _EMAIL_ACCOUNT_DEFAULT_INDEX = "ux_email_accounts_one_default_per_owner"
@@ -1050,6 +1119,8 @@ def _migrate_add_session_generation_settings_columns():
             "thinking_mode": "VARCHAR DEFAULT 'off'",
             "temperature_override": "FLOAT",
             "max_tokens_override": "INTEGER",
+            "note_scope_id": "VARCHAR",
+            "note_focus_task": "TEXT",
         }
         for name, sql_type in additions.items():
             if name not in columns:
@@ -1422,6 +1493,8 @@ def _migrate_add_notes_sort_order():
             conn.execute("ALTER TABLE notes ADD COLUMN ai_content_hash TEXT")
         if columns and "agent_session_id" not in columns:
             conn.execute("ALTER TABLE notes ADD COLUMN agent_session_id TEXT")
+        if columns and "agent_undo" not in columns:
+            conn.execute("ALTER TABLE notes ADD COLUMN agent_undo TEXT")
         conn.commit()
     except Exception as e:
         logging.getLogger(__name__).warning(f"notes migration failed: {e}")
@@ -1430,6 +1503,362 @@ def _migrate_add_notes_sort_order():
             conn.close()
         except Exception:
             pass
+
+
+# Original values of every note the markdown-content migrations rewrote. A row
+# is written once, before that note is first changed, and never overwritten, so
+# it always holds the pre-migration state. Rolling back is plain SQL:
+#
+#   UPDATE notes SET
+#     content   = (SELECT content   FROM note_legacy_fields WHERE note_id = notes.id),
+#     items     = (SELECT items     FROM note_legacy_fields WHERE note_id = notes.id),
+#     image_url = (SELECT image_url FROM note_legacy_fields WHERE note_id = notes.id),
+#     note_type = (SELECT note_type FROM note_legacy_fields WHERE note_id = notes.id)
+#   WHERE id IN (SELECT note_id FROM note_legacy_fields);
+#   DELETE FROM note_legacy_fields;
+#   DROP TRIGGER IF EXISTS note_legacy_fields_follow_note_delete;
+#
+# That restores the columns as they were at migration time; edits made to
+# those notes afterwards are lost, so it is a rollback, not a merge.
+NOTE_LEGACY_FIELDS_DDL = (
+    "CREATE TABLE IF NOT EXISTS note_legacy_fields ("
+    "note_id TEXT PRIMARY KEY, content TEXT, items TEXT, image_url TEXT, "
+    "note_type TEXT, migrated_at TEXT NOT NULL)"
+)
+
+
+# A backup row is only useful while its note exists. Every delete path (the
+# route, the agent tool, calendar deletes, the CLI, the admin wipe, account
+# deletion) goes through the `notes` table, so one trigger removes the row
+# with its note instead of each path having to remember it.
+NOTE_LEGACY_FIELDS_TRIGGER = "note_legacy_fields_follow_note_delete"
+NOTE_LEGACY_FIELDS_TRIGGER_DDL = (
+    f"CREATE TRIGGER IF NOT EXISTS {NOTE_LEGACY_FIELDS_TRIGGER} AFTER DELETE ON notes "
+    "BEGIN DELETE FROM note_legacy_fields WHERE note_id = OLD.id; END"
+)
+
+def _note_migration_db_path() -> Optional[str]:
+    """The SQLite file the note migrations open, or None.
+
+    Resolved through `_sqlite_db_path`, so a driver-qualified URL such as
+    `sqlite+pysqlite:///...` migrates like `sqlite:///...`. None for another
+    backend, an in-memory database, or a file that does not exist yet.
+    """
+    try:
+        path = _sqlite_db_path(make_url(DATABASE_URL))
+    except Exception:
+        return None
+    if not path or not os.path.exists(path):
+        return None
+    return path
+
+
+def _backup_note_legacy_fields(conn, note_id, content, items, image_url, note_type):
+    conn.execute(
+        "INSERT OR IGNORE INTO note_legacy_fields "
+        "(note_id, content, items, image_url, note_type, migrated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (note_id, content, items, image_url, note_type, datetime.now(timezone.utc).isoformat()),
+    )
+
+
+def _migrate_unify_notes():
+    """Fold the legacy `items` checklist into markdown task lines in `content`.
+
+    A note is one markdown document now; the API derives `items` from the task
+    lines. Every row that still has a non-empty `items` array gets the items
+    appended to its content (see `merge_items_into_content`), then `items` is
+    cleared. The original columns go to `note_legacy_fields` first, in the same
+    transaction as the rewrite.
+
+    Each row commits or rolls back on its own: one malformed legacy row is
+    skipped, keeps its `items` for the next boot, and does not stop the rows
+    after it. Idempotent: a converted row has `items` NULL and is not selected
+    again.
+    """
+    import sqlite3
+    from core.notes_markdown import load_legacy_items, merge_items_into_content
+    db_path = _note_migration_db_path()
+    if not db_path:
+        return
+    log = logging.getLogger(__name__)
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path, timeout=30.0)
+        conn.isolation_level = None
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(notes)").fetchall()]
+        if not columns or "items" not in columns:
+            return
+        conn.execute(NOTE_LEGACY_FIELDS_DDL)
+        candidate_ids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM notes "
+                "WHERE items IS NOT NULL AND items != '' AND items != '[]'"
+            ).fetchall()
+        ]
+        converted = skipped = 0
+        for note_id in candidate_ids:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute(
+                        "SELECT id, content, items, image_url, note_type FROM notes "
+                        "WHERE id = ? AND items IS NOT NULL AND items != '' AND items != '[]'",
+                        (note_id,),
+                    ).fetchone()
+                    if not row:
+                        conn.execute("COMMIT")
+                        continue
+                    _, content, items_raw, image_url, note_type = row
+                    items = load_legacy_items(items_raw)
+                    if items is None:
+                        raise ValueError("items is not a JSON array")
+                    new_content = merge_items_into_content(content, items)
+                    _backup_note_legacy_fields(conn, note_id, content, items_raw, image_url, note_type)
+                    conn.execute(
+                        "UPDATE notes SET content = ?, items = NULL WHERE id = ?",
+                        (new_content, note_id),
+                    )
+                    conn.execute("COMMIT")
+                    converted += 1
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+            except Exception as row_err:
+                skipped += 1
+                log.warning(f"notes unify migration: skipped note {note_id}: {row_err}")
+        if skipped:
+            log.warning(f"notes unify migration: {skipped} note(s) kept their items for a retry")
+        if converted:
+            log.info(f"Migrated: folded checklist items into content for {converted} note(s)")
+    except Exception as e:
+        log.warning(f"notes unify migration skipped: {e}")
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _migrate_fold_image_url():
+    """Move the legacy single `image_url` into content as `![](image_url)`.
+
+    Keep the column as the identity of the legacy attachment for old writers.
+    Skip content that already references the URL. `gallery_id` is left alone.
+    Same backup, per-row isolation and idempotency as
+    `_migrate_unify_notes`.
+    """
+    import sqlite3
+    from core.notes_markdown import fold_image_url
+    db_path = _note_migration_db_path()
+    if not db_path:
+        return
+    log = logging.getLogger(__name__)
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path, timeout=30.0)
+        conn.isolation_level = None
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(notes)").fetchall()]
+        if not columns or "image_url" not in columns:
+            return
+        conn.execute(NOTE_LEGACY_FIELDS_DDL)
+        candidate_ids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM notes "
+                "WHERE image_url IS NOT NULL AND TRIM(image_url) != ''"
+            ).fetchall()
+        ]
+        converted = skipped = 0
+        for note_id in candidate_ids:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute(
+                        "SELECT id, content, items, image_url, note_type FROM notes "
+                        "WHERE id = ? AND image_url IS NOT NULL AND TRIM(image_url) != ''",
+                        (note_id,),
+                    ).fetchone()
+                    if not row:
+                        conn.execute("COMMIT")
+                        continue
+                    _, content, items_raw, image_url, note_type = row
+                    new_content = fold_image_url(content, image_url)
+                    if new_content == content:
+                        conn.execute("COMMIT")
+                        continue
+                    _backup_note_legacy_fields(conn, note_id, content, items_raw, image_url, note_type)
+                    conn.execute(
+                        "UPDATE notes SET content = ? WHERE id = ?",
+                        (new_content, note_id),
+                    )
+                    conn.execute("COMMIT")
+                    converted += 1
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+            except Exception as row_err:
+                skipped += 1
+                log.warning(f"notes image migration: skipped note {note_id}: {row_err}")
+        if converted:
+            log.info(f"Migrated: moved image_url into content for {converted} note(s)")
+    except Exception as e:
+        log.warning(f"notes image migration skipped: {e}")
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _migrate_note_legacy_fields_cleanup():
+    """Tie `note_legacy_fields` rows to their note's lifetime.
+
+    Installs `NOTE_LEGACY_FIELDS_TRIGGER` once the backup table exists and
+    drops the rows whose note was deleted before the trigger was there.
+    Idempotent; a database without the backup table is left alone.
+    """
+    import sqlite3
+    db_path = _note_migration_db_path()
+    if not db_path:
+        return
+    log = logging.getLogger(__name__)
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "note_legacy_fields" not in tables or "notes" not in tables:
+            return
+        with conn:
+            conn.execute(NOTE_LEGACY_FIELDS_TRIGGER_DDL)
+            dropped = conn.execute(
+                "DELETE FROM note_legacy_fields WHERE note_id NOT IN (SELECT id FROM notes)"
+            ).rowcount
+        if dropped:
+            log.info(f"Cleaned up: dropped {dropped} note_legacy_fields row(s) of deleted notes")
+    except Exception as e:
+        log.warning(f"note_legacy_fields cleanup skipped: {e}")
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _migrate_note_shares_cascade():
+    """Rebuild a `note_shares` table that predates the `ON DELETE CASCADE`.
+
+    Test builds of an earlier sharing design created `note_shares` with a
+    plain `REFERENCES notes (id)` and a differently named unique index.
+    `create_all` skips an existing table, so on those DBs deleting a shared
+    note raised an IntegrityError. When the foreign key lacks the cascade,
+    the table is recreated from the current model (columns, FK, indexes) and
+    its rows copied, in one transaction. A table that already cascades is
+    left alone.
+
+    The copy is defensive about what those builds may have left: a missing
+    `id`, timestamp or `permission` column, or a NULL in one, gets a default
+    (`view` for the permission, the least access); an unknown permission
+    becomes `view`; usernames are trimmed and lowercased; duplicate grants
+    for one account collapse into one, keeping `edit` over `view`. Only rows
+    that cannot be kept (no note, no username, a duplicate) are dropped, and
+    each reason is counted in the log. `PRAGMA foreign_key_check` runs before
+    the commit, so a rebuild that would leave a dangling row rolls back.
+    """
+    import sqlite3
+    from sqlalchemy.dialects import sqlite as sqlite_dialect
+    from sqlalchemy.schema import CreateIndex, CreateTable
+    db_path = _note_migration_db_path()
+    if not db_path:
+        return
+    log = logging.getLogger(__name__)
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path, isolation_level=None)
+        fks = conn.execute("PRAGMA foreign_key_list(note_shares)").fetchall()
+        # (id, seq, table, from, to, on_update, on_delete, match)
+        note_fk = [fk for fk in fks if fk[2] == "notes" and fk[3] == "note_id"]
+        if not note_fk or all(fk[6].upper() == "CASCADE" for fk in note_fk):
+            return
+        table = NoteShare.__table__
+        dialect = sqlite_dialect.dialect()
+        create_sql = str(CreateTable(table).compile(dialect=dialect)).strip()
+        if not create_sql.startswith("CREATE TABLE note_shares ("):
+            raise RuntimeError("unexpected note_shares DDL")
+        create_sql = create_sql.replace("CREATE TABLE note_shares (", "CREATE TABLE note_shares_new (", 1)
+        index_sqls = [str(CreateIndex(ix).compile(dialect=dialect)) for ix in table.indexes]
+        old_cols = {row[1] for row in conn.execute("PRAGMA table_info(note_shares)").fetchall()}
+        if not {"note_id", "shared_with"} <= old_cols:
+            raise RuntimeError("note_shares has no note_id/shared_with columns")
+        now = "strftime('%Y-%m-%d %H:%M:%f', 'now')"
+        source = {
+            "id": "COALESCE(NULLIF(TRIM(id), ''), lower(hex(randomblob(16))))" if "id" in old_cols else "lower(hex(randomblob(16)))",
+            "note_id": "note_id",
+            "shared_with": "lower(trim(shared_with))",
+            "permission": (
+                "CASE WHEN lower(trim(permission)) IN ('view', 'edit') THEN lower(trim(permission)) ELSE 'view' END"
+                if "permission" in old_cols else "'view'"
+            ),
+            "created_at": f"COALESCE(created_at, {now})" if "created_at" in old_cols else now,
+            "updated_at": (
+                f"COALESCE(updated_at, created_at, {now})" if "updated_at" in old_cols and "created_at" in old_cols
+                else f"COALESCE(updated_at, {now})" if "updated_at" in old_cols
+                else f"COALESCE(created_at, {now})" if "created_at" in old_cols
+                else now
+            ),
+        }
+        cols = [c.name for c in table.columns]
+        missing = [c for c in cols if c not in source]
+        if missing:
+            raise RuntimeError(f"no copy rule for note_shares column(s) {missing}")
+        ordered = ", ".join(f"{source[c]} AS {c}" for c in cols)
+        rank_order = "CASE permission WHEN 'edit' THEN 0 ELSE 1 END, created_at, id"
+        copy_sql = (
+            f"INSERT INTO note_shares_new ({', '.join(cols)}) "
+            f"SELECT {', '.join(cols)} FROM ("
+            f"  SELECT *, ROW_NUMBER() OVER (PARTITION BY note_id, shared_with ORDER BY {rank_order}) AS rn"
+            f"  FROM (SELECT {ordered} FROM note_shares"
+            f"        WHERE note_id IN (SELECT id FROM notes) AND trim(COALESCE(shared_with, '')) != '')"
+            f") WHERE rn = 1"
+        )
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("BEGIN")
+        try:
+            total = conn.execute("SELECT COUNT(*) FROM note_shares").fetchone()[0]
+            orphans = conn.execute(
+                "SELECT COUNT(*) FROM note_shares WHERE note_id IS NULL OR note_id NOT IN (SELECT id FROM notes)"
+            ).fetchone()[0]
+            no_user = conn.execute(
+                "SELECT COUNT(*) FROM note_shares WHERE note_id IN (SELECT id FROM notes) "
+                "AND trim(COALESCE(shared_with, '')) = ''"
+            ).fetchone()[0]
+            conn.execute("DROP TABLE IF EXISTS note_shares_new")
+            conn.execute(create_sql)
+            conn.execute(copy_sql)
+            copied = conn.execute("SELECT COUNT(*) FROM note_shares_new").fetchone()[0]
+            conn.execute("DROP TABLE note_shares")
+            conn.execute("ALTER TABLE note_shares_new RENAME TO note_shares")
+            for sql in index_sqls:
+                conn.execute(sql)
+            dangling = conn.execute("PRAGMA foreign_key_check(note_shares)").fetchall()
+            if dangling:
+                raise RuntimeError(f"{len(dangling)} note_shares row(s) would point at a missing note")
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        duplicates = total - orphans - no_user - copied
+        dropped = total - copied
+        detail = f"{copied} row(s) kept, {dropped} dropped"
+        if dropped:
+            detail += f": {orphans} without a note, {no_user} without a username, {duplicates} duplicate(s)"
+        log.info(f"Migrated: rebuilt note_shares with ON DELETE CASCADE ({detail})")
+        if dropped:
+            log.warning(f"note_shares cascade migration dropped {dropped} row(s) ({detail})")
+    except Exception as e:
+        log.warning(f"note_shares cascade migration skipped: {e}")
+    finally:
+        if conn is not None:
+            try:
+                conn.execute("PRAGMA foreign_keys=ON")
+            except Exception:
+                pass
+            conn.close()
+
 
 def _migrate_add_mode_column():
     """Add mode column to sessions table if it doesn't exist."""
@@ -1499,6 +1928,36 @@ def _migrate_add_session_cwd_column():
             conn.close()
         except Exception:
             pass
+
+def _migrate_add_session_is_incognito_column(target_engine=None):
+    """Add explicit `is_incognito` metadata column + index on sessions (SQLite & PostgreSQL).
+
+    NEVER infers incognito state from historical session display names (`Nobody`
+    or `Incognito`); all pre-existing sessions safely default to False.
+    """
+    eff_engine = target_engine if target_engine is not None else engine
+    with eff_engine.begin() as connection:
+        schema = inspect(connection)
+        if not schema.has_table("sessions"):
+            return
+        columns = {column["name"] for column in schema.get_columns("sessions")}
+        if "is_incognito" not in columns:
+            if connection.dialect.name == "postgresql":
+                connection.execute(
+                    text("ALTER TABLE sessions ADD COLUMN is_incognito BOOLEAN NOT NULL DEFAULT FALSE")
+                )
+            else:
+                connection.execute(
+                    text("ALTER TABLE sessions ADD COLUMN is_incognito BOOLEAN NOT NULL DEFAULT 0")
+                )
+            logger.info("Migrated: added 'is_incognito' column to sessions")
+        index = next(
+            (idx for idx in Session.__table__.indexes if idx.name == "ix_sessions_is_incognito"),
+            None,
+        )
+        if index is not None:
+            index.create(bind=connection, checkfirst=True)
+
 
 def _migrate_add_session_endpoint_id_column():
     """Add the nullable binding and index without rewriting existing sessions."""
@@ -1742,8 +2201,8 @@ def _migrate_assign_legacy_owner():
     prefs_path = USER_PREFS_FILE
     try:
         if os.path.exists(prefs_path):
-            with open(prefs_path, "r", encoding="utf-8") as f:
-                prefs = _json.load(f)
+            from core.optional_json import read_optional_json, write_optional_json
+            prefs = read_optional_json(prefs_path)
             if "_users" not in prefs and prefs:
                 # Flat format → nest ordinary preferences under the admin
                 # user. Foreground fallback is an explicit per-owner opt-in,
@@ -1764,11 +2223,33 @@ def _migrate_assign_legacy_owner():
                     if key in prefs
                 }
                 new_prefs["_users"] = {admin_user: named_prefs}
-                with open(prefs_path, "w", encoding="utf-8") as f:
-                    _json.dump(new_prefs, f, indent=2)
+                write_optional_json(prefs_path, new_prefs, indent=2)
                 logger.info(f"Migrated user_prefs.json to per-user format under '{admin_user}'")
     except Exception as e:
         logger.warning(f"user_prefs.json migration failed: {e}")
+
+
+def _migration_columns(conn, table_name: str) -> dict[str, dict]:
+    """Return portable column metadata for an existing migration table."""
+    schema = inspect(conn)
+    if not schema.has_table(table_name):
+        return {}
+    return {column["name"]: column for column in schema.get_columns(table_name)}
+
+
+def _migration_add_columns(conn, table_name: str, columns: dict[str, str]) -> set[str]:
+    """Add missing columns and return the names created in this transaction."""
+    if not inspect(conn).has_table(table_name):
+        return set()
+    existing = _migration_columns(conn, table_name)
+    added = set()
+    for column_name, column_definition in columns.items():
+        if column_name not in existing:
+            conn.execute(text(
+                f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_definition}"
+            ))
+            added.add(column_name)
+    return added
 
 
 def _migrate_backfill_document_owner_from_session():
@@ -1778,37 +2259,28 @@ def _migrate_backfill_document_owner_from_session():
     legacy-owner sweep, so session-linked docs get their *true* owner
     while only genuinely orphaned (sessionless) docs fall through to the
     admin assignment. Idempotent — only touches NULL-owner rows."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(documents)"))]
-            if "owner" not in cols:
-                return
-            res = conn.execute(text(
-                "UPDATE documents SET owner = ("
-                "  SELECT s.owner FROM sessions s WHERE s.id = documents.session_id"
-                ") WHERE owner IS NULL AND session_id IS NOT NULL "
-                "AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = documents.session_id "
-                "            AND s.owner IS NOT NULL)"
-            ))
-            conn.commit()
-            if res.rowcount:
-                logging.getLogger(__name__).info(
-                    f"Backfilled owner on {res.rowcount} session-linked documents")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"document owner backfill: {e}")
+    with engine.begin() as conn:
+        columns = _migration_columns(conn, "documents")
+        if not {"owner", "session_id"}.issubset(columns):
+            return
+        res = conn.execute(text(
+            "UPDATE documents SET owner = ("
+            "  SELECT s.owner FROM sessions s WHERE s.id = documents.session_id"
+            ") WHERE owner IS NULL AND session_id IS NOT NULL "
+            "AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = documents.session_id "
+            "            AND s.owner IS NOT NULL)"
+        ))
+        if res.rowcount:
+            logging.getLogger(__name__).info(
+                f"Backfilled owner on {res.rowcount} session-linked documents")
 
 
 def _migrate_add_tidy_verdict():
     """Add tidy_verdict column to documents table if missing."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(documents)"))]
-            if "tidy_verdict" not in cols:
-                conn.execute(text("ALTER TABLE documents ADD COLUMN tidy_verdict VARCHAR"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added tidy_verdict column to documents")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"tidy_verdict migration: {e}")
+    with engine.begin() as conn:
+        added = _migration_add_columns(conn, "documents", {"tidy_verdict": "VARCHAR"})
+        if added:
+            logging.getLogger(__name__).info("Added tidy_verdict column to documents")
 
 
 def _migrate_add_doc_source_email_cols():
@@ -1819,21 +2291,18 @@ def _migrate_add_doc_source_email_cols():
         "source_email_account_id": "VARCHAR",
         "source_email_message_id": "VARCHAR",
     }
-    try:
-        with engine.connect() as conn:
-            existing = {r[1] for r in conn.execute(text("PRAGMA table_info(documents)"))}
-            for col, spec in cols_to_add.items():
-                if col not in existing:
-                    conn.execute(text(f"ALTER TABLE documents ADD COLUMN {col} {spec}"))
-                    logging.getLogger(__name__).info(f"Added {col} column to documents")
-            # Index for lookup-by-message-id (the "find existing draft" path)
-            conn.execute(text(
-                "CREATE INDEX IF NOT EXISTS ix_documents_source_email_message_id "
-                "ON documents (source_email_message_id)"
-            ))
-            conn.commit()
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"doc source-email migration: {e}")
+    with engine.begin() as conn:
+        if not _migration_columns(conn, "documents"):
+            return
+        added = _migration_add_columns(conn, "documents", cols_to_add)
+        for column_name in sorted(added):
+            logging.getLogger(__name__).info(
+                f"Added {column_name} column to documents"
+            )
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_documents_source_email_message_id "
+            "ON documents (source_email_message_id)"
+        ))
 
 
 def _migrate_add_calendar_source_email_cols():
@@ -1844,19 +2313,17 @@ def _migrate_add_calendar_source_email_cols():
         "source_email_account_id": "VARCHAR",
         "source_email_message_id": "VARCHAR",
     }
-    try:
-        with engine.connect() as conn:
-            existing = {r[1] for r in conn.execute(text("PRAGMA table_info(calendar_events)"))}
-            for col, spec in cols_to_add.items():
-                if col not in existing:
-                    conn.execute(text(f"ALTER TABLE calendar_events ADD COLUMN {col} {spec}"))
+    with engine.begin() as conn:
+        if not _migration_columns(conn, "calendar_events"):
+            return
+        _migration_add_columns(conn, "calendar_events", cols_to_add)
+        for column_name in (
+            "source_email_uid", "source_email_account_id", "source_email_message_id"
+        ):
             conn.execute(text(
-                "CREATE INDEX IF NOT EXISTS ix_calendar_events_source_email_message_id "
-                "ON calendar_events (source_email_message_id)"
+                f"CREATE INDEX IF NOT EXISTS ix_calendar_events_{column_name} "
+                f"ON calendar_events ({column_name})"
             ))
-            conn.commit()
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"calendar source-email migration: {e}")
 
 def _migrate_add_task_automation_columns():
     """Add automation columns to scheduled_tasks table if missing."""
@@ -1869,19 +2336,31 @@ def _migrate_add_task_automation_columns():
         "trigger_counter": "INTEGER DEFAULT 0",
     }
     try:
-        with engine.connect() as conn:
-            cols_info = list(conn.execute(text("PRAGMA table_info(scheduled_tasks)")))
-            col_names = [r[1] for r in cols_info]
-            for col_name, col_def in new_cols.items():
-                if col_name not in col_names:
-                    conn.execute(text(f"ALTER TABLE scheduled_tasks ADD COLUMN {col_name} {col_def}"))
+        with engine.begin() as conn:
+            columns = _migration_columns(conn, "scheduled_tasks")
+            if not columns:
+                return
+            _migration_add_columns(conn, "scheduled_tasks", new_cols)
 
             # Check if prompt/schedule/scheduled_time are still NOT NULL — need table rebuild
-            notnull_map = {r[1]: r[3] for r in cols_info}
-            needs_rebuild = (
-                notnull_map.get("prompt", 0) == 1 or
-                notnull_map.get("schedule", 0) == 1 or
-                notnull_map.get("scheduled_time", 0) == 1
+            columns = _migration_columns(conn, "scheduled_tasks")
+            constrained_columns = [
+                column_name
+                for column_name in ("prompt", "schedule", "scheduled_time")
+                if column_name in columns and not columns[column_name].get("nullable", True)
+            ]
+            if constrained_columns and conn.dialect.name == "postgresql":
+                for column_name in constrained_columns:
+                    conn.execute(text(
+                        f"ALTER TABLE scheduled_tasks ALTER COLUMN {column_name} DROP NOT NULL"
+                    ))
+            elif constrained_columns and conn.dialect.name != "sqlite":
+                raise RuntimeError(
+                    "scheduled_tasks nullable migration is unsupported for database "
+                    f"dialect {conn.dialect.name}"
+                )
+            needs_rebuild = bool(
+                constrained_columns and conn.dialect.name == "sqlite"
             )
             if needs_rebuild:
                 logging.getLogger(__name__).info("Rebuilding scheduled_tasks to make prompt/schedule/scheduled_time nullable")
@@ -1926,53 +2405,44 @@ def _migrate_add_task_automation_columns():
                 """))
                 conn.execute(text("DROP TABLE _old_scheduled_tasks"))
 
-            conn.commit()
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_scheduled_tasks_due "
+                "ON scheduled_tasks (status, next_run)"
+            ))
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_scheduled_tasks_event "
+                "ON scheduled_tasks (trigger_type, trigger_event, status)"
+            ))
             logging.getLogger(__name__).info("Task automation columns migration complete")
     except Exception as e:
-        logging.getLogger(__name__).warning(f"task automation migration: {e}")
+        logging.getLogger(__name__).exception(f"task automation migration failed: {e}")
+        raise
 
 def _migrate_add_email_oauth_columns():
     """Add Google OAuth and display_name columns to email_accounts if missing."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(email_accounts)"))]
-            for col, typedef in [
-                ("oauth_provider",      "TEXT"),
-                ("oauth_access_token",  "TEXT"),
-                ("oauth_refresh_token", "TEXT"),
-                ("oauth_token_expiry",  "TEXT"),
-                ("display_name",        "TEXT"),
-            ]:
-                if col not in cols:
-                    conn.execute(text(f"ALTER TABLE email_accounts ADD COLUMN {col} {typedef}"))
-            conn.commit()
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"email oauth columns migration: {e}")
+    with engine.begin() as conn:
+        _migration_add_columns(conn, "email_accounts", {
+            "oauth_provider": "TEXT",
+            "oauth_access_token": "TEXT",
+            "oauth_refresh_token": "TEXT",
+            "oauth_token_expiry": "TEXT",
+            "display_name": "TEXT",
+        })
 
 
 def _migrate_add_oauth_config():
     """Add oauth_config column to mcp_servers table if missing."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(mcp_servers)"))]
-            if "oauth_config" not in cols:
-                conn.execute(text("ALTER TABLE mcp_servers ADD COLUMN oauth_config TEXT"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added oauth_config column to mcp_servers")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"oauth_config migration: {e}")
+    with engine.begin() as conn:
+        added = _migration_add_columns(conn, "mcp_servers", {"oauth_config": "TEXT"})
+        if added:
+            logging.getLogger(__name__).info("Added oauth_config column to mcp_servers")
 
 def _migrate_add_disabled_tools():
     """Add disabled_tools column to mcp_servers table if missing."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(mcp_servers)"))]
-            if "disabled_tools" not in cols:
-                conn.execute(text("ALTER TABLE mcp_servers ADD COLUMN disabled_tools TEXT"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added disabled_tools column to mcp_servers")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"disabled_tools migration: {e}")
+    with engine.begin() as conn:
+        added = _migration_add_columns(conn, "mcp_servers", {"disabled_tools": "TEXT"})
+        if added:
+            logging.getLogger(__name__).info("Added disabled_tools column to mcp_servers")
 
 def _migrate_add_mcp_oauth_tokens_column():
     """Add oauth_tokens column to mcp_servers table if missing.
@@ -1981,15 +2451,10 @@ def _migrate_add_mcp_oauth_tokens_column():
     TEXT on purpose: EncryptedText is a SQLAlchemy TypeDecorator that encrypts at
     the Python layer and stores the ciphertext as TEXT, so the DB column type is
     TEXT. This matches the existing encrypted columns (see _migrate_encrypt_*)."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(mcp_servers)"))]
-            if "oauth_tokens" not in cols:
-                conn.execute(text("ALTER TABLE mcp_servers ADD COLUMN oauth_tokens TEXT"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added oauth_tokens column to mcp_servers")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"oauth_tokens migration: {e}")
+    with engine.begin() as conn:
+        added = _migration_add_columns(conn, "mcp_servers", {"oauth_tokens": "TEXT"})
+        if added:
+            logging.getLogger(__name__).info("Added oauth_tokens column to mcp_servers")
 
 def _migrate_add_task_v2_columns():
     """Add cron_expression, then_task_id, webhook_token to scheduled_tasks."""
@@ -1998,18 +2463,28 @@ def _migrate_add_task_v2_columns():
         "then_task_id": "VARCHAR",
         "webhook_token": "VARCHAR",
     }
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(scheduled_tasks)"))]
-            for col_name, col_def in new_cols.items():
-                if col_name not in cols:
-                    conn.execute(text(f"ALTER TABLE scheduled_tasks ADD COLUMN {col_name} {col_def}"))
-            if "webhook_token" not in cols:
-                conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_scheduled_tasks_webhook ON scheduled_tasks(webhook_token)"))
-            conn.commit()
-            logging.getLogger(__name__).info("Task v2 columns migration complete")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"task v2 migration: {e}")
+    with engine.begin() as conn:
+        if not _migration_columns(conn, "scheduled_tasks"):
+            return
+        _migration_add_columns(conn, "scheduled_tasks", new_cols)
+        conn.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_scheduled_tasks_webhook "
+            "ON scheduled_tasks (webhook_token)"
+        ))
+        if conn.dialect.name == "postgresql":
+            then_task_fk = any(
+                fk.get("constrained_columns") == ["then_task_id"]
+                and fk.get("referred_table") == "scheduled_tasks"
+                for fk in inspect(conn).get_foreign_keys("scheduled_tasks")
+            )
+            if not then_task_fk:
+                conn.execute(text(
+                    "ALTER TABLE scheduled_tasks "
+                    "ADD CONSTRAINT fk_scheduled_tasks_then_task_id "
+                    "FOREIGN KEY (then_task_id) REFERENCES scheduled_tasks(id) "
+                    "ON DELETE SET NULL"
+                ))
+        logging.getLogger(__name__).info("Task v2 columns migration complete")
 
 def _migrate_drop_ping_notes_tasks():
     """One-time cleanup: ping_notes and ping_events used to be seeded as
@@ -2034,49 +2509,45 @@ def _migrate_drop_ping_notes_tasks():
 
 def _migrate_add_notifications_enabled():
     """Per-task notification on/off toggle (default ON)."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(scheduled_tasks)"))]
-            if "notifications_enabled" not in cols:
-                conn.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN notifications_enabled BOOLEAN DEFAULT 1"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added notifications_enabled column to scheduled_tasks")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"notifications_enabled migration: {e}")
+    with engine.begin() as conn:
+        added = _migration_add_columns(
+            conn, "scheduled_tasks", {"notifications_enabled": "BOOLEAN DEFAULT TRUE"}
+        )
+        if added:
+            logging.getLogger(__name__).info(
+                "Added notifications_enabled column to scheduled_tasks"
+            )
 
 
 def _migrate_add_crew_member_id():
     """Add crew_member_id column to sessions and scheduled_tasks tables if missing."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(sessions)"))]
-            if "crew_member_id" not in cols:
-                conn.execute(text("ALTER TABLE sessions ADD COLUMN crew_member_id TEXT"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added crew_member_id column to sessions")
-            cols2 = [r[1] for r in conn.execute(text("PRAGMA table_info(scheduled_tasks)"))]
-            if "crew_member_id" not in cols2:
-                conn.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN crew_member_id TEXT"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added crew_member_id column to scheduled_tasks")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"crew_member_id migration: {e}")
+    with engine.begin() as conn:
+        session_added = _migration_add_columns(
+            conn, "sessions", {"crew_member_id": "TEXT"}
+        )
+        task_added = _migration_add_columns(
+            conn, "scheduled_tasks", {"crew_member_id": "TEXT"}
+        )
+        if session_added:
+            logging.getLogger(__name__).info("Added crew_member_id column to sessions")
+        if task_added:
+            logging.getLogger(__name__).info(
+                "Added crew_member_id column to scheduled_tasks"
+            )
 
 def _migrate_add_assistant_columns():
     """Add is_default_assistant + timezone columns to crew_members for the personal-assistant feature."""
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(crew_members)"))]
-            if "is_default_assistant" not in cols:
-                conn.execute(text("ALTER TABLE crew_members ADD COLUMN is_default_assistant BOOLEAN DEFAULT 0"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added is_default_assistant column to crew_members")
-            if "timezone" not in cols:
-                conn.execute(text("ALTER TABLE crew_members ADD COLUMN timezone TEXT"))
-                conn.commit()
-                logging.getLogger(__name__).info("Added timezone column to crew_members")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"assistant columns migration: {e}")
+    with engine.begin() as conn:
+        added = _migration_add_columns(conn, "crew_members", {
+            "is_default_assistant": "BOOLEAN DEFAULT FALSE",
+            "timezone": "TEXT",
+        })
+        if "is_default_assistant" in added:
+            logging.getLogger(__name__).info(
+                "Added is_default_assistant column to crew_members"
+            )
+        if "timezone" in added:
+            logging.getLogger(__name__).info("Added timezone column to crew_members")
 
 
 
@@ -2111,6 +2582,48 @@ class Note(TimestampMixin, Base):
     # Chat session spawned by the note's "Agent" button (solve-this-todo).
     # The note shows a clickable tag that opens this session for review.
     agent_session_id  = Column(String, nullable=True)
+    # The note as it was before the last agent edit (JSON: title, content,
+    # items as stored, plus a digest of what the agent wrote), so the owner
+    # can undo it while nobody has changed the note since.
+    agent_undo        = Column(Text, nullable=True)
+
+
+class NoteShare(TimestampMixin, Base):
+    """Another account's access to a note: `view` (read) or `edit` (content,
+    title and tasks). The owner stays on `Note.owner`; one row per
+    collaborator."""
+    __tablename__ = "note_shares"
+    __table_args__ = (
+        Index("ux_note_shares_note_user", "note_id", "shared_with", unique=True),
+    )
+
+    id          = Column(String, primary_key=True, index=True)
+    note_id     = Column(String, ForeignKey("notes.id", ondelete="CASCADE"), nullable=False, index=True)
+    shared_with = Column(String, nullable=False, index=True)  # username, lowercased
+    permission  = Column(String, nullable=False, default="view")  # "view" | "edit"
+
+
+class NoteVersion(Base):
+    """An earlier state of a note, kept so its owner can go back to it.
+
+    `fields` is the note's `core.note_agent_scope.UNDO_FIELDS` as stored just
+    before a change (JSON), `source` what made that change: `agent`, `user`
+    (a save in the window, a tick, an added task) or `restore`. `author` is
+    the account that saved (a collaborator's edit stays in the owner's
+    history); `session_id` the chat, for an agent edit. Written and read by
+    core.note_versions only.
+    """
+    __tablename__ = "note_versions"
+
+    id         = Column(Integer, primary_key=True, autoincrement=True)
+    note_id    = Column(String, ForeignKey("notes.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner      = Column(String, nullable=True, index=True)
+    created_at = Column(DateTime, default=utcnow_naive, nullable=False)
+    source     = Column(String, nullable=False)
+    session_id = Column(String, nullable=True)
+    author     = Column(String, nullable=True)
+    fields     = Column(Text, nullable=False)
+    digest     = Column(String, nullable=False)
 
 
 class CalendarCal(TimestampMixin, Base):
@@ -2149,6 +2662,7 @@ class CalendarEvent(TimestampMixin, Base):
     is_utc      = Column(Boolean, default=False, nullable=False)
     rrule       = Column(String, default="")
     recurrence_exdates = Column(Text, default="")  # JSON list of skipped occurrence starts
+    tzid        = Column(String, nullable=True)
     color       = Column(String, nullable=True)  # per-event color override
     status      = Column(String, default="confirmed")  # confirmed, cancelled
     importance  = Column(String, default="normal")    # low | normal | high | critical
@@ -2292,7 +2806,8 @@ def _migrate_seed_email_account():
     if not settings_file.exists():
         return
     try:
-        s = _json.loads(settings_file.read_text(encoding="utf-8"))
+        from core.optional_json import read_optional_json
+        s = read_optional_json(settings_file, store="settings")
     except Exception:
         return
 
@@ -2307,8 +2822,14 @@ def _migrate_seed_email_account():
             return
         db = SessionLocal()
         lock_email_account_owner_mutations(db, "")
+        if db.get(EmailLegacyMigrationState, "settings-import-v1") is not None:
+            return
         existing = db.execute(text("SELECT COUNT(*) FROM email_accounts")).scalar() or 0
+        # A previously configured account already supersedes flat settings.
+        # Mark the import even then, so later deletion cannot resurrect it.
+        db.add(EmailLegacyMigrationState(name="settings-import-v1"))
         if existing > 0:
+            db.commit()
             return
 
         now = utcnow_naive()
@@ -2353,6 +2874,113 @@ def _migrate_seed_email_account():
             db.close()
 
 
+def _legacy_single_user_owner(auth_file):
+    """Only the historical top-level single-user format proves sole identity."""
+    import re
+    import stat
+    from src.owner_identity import RESERVED_AUTH_USERNAMES
+
+    from src.constants import USERNAME_MAX_LENGTH
+
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate authentication key")
+            result[key] = value
+        return result
+
+    path = Path(auth_file)
+    try:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode):
+            return ""
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            opened = os.fstat(handle.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+                return ""
+            data = json.load(handle, object_pairs_hook=unique_keys)
+            after = os.fstat(handle.fileno())
+            if not os.path.samestat(after, path.lstat()) or (
+                opened.st_size, opened.st_mtime_ns
+            ) != (after.st_size, after.st_mtime_ns):
+                return ""
+    except (OSError, ValueError, RecursionError):
+        return ""
+    if not isinstance(data, dict) or "users" in data or "deleting" in data:
+        return ""
+    username = data.get("username")
+    hashed = data.get("password_hash")
+    if not isinstance(username, str) or not isinstance(hashed, str):
+        return ""
+    owner = username.strip().lower()
+    if not owner or len(owner) > USERNAME_MAX_LENGTH or owner in RESERVED_AUTH_USERNAMES or owner in (".", "..") or any(
+        c in "/\\" or not c.isprintable() for c in owner
+    ):
+        return ""
+    if not re.fullmatch(r"\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}", hashed):
+        return ""
+    return owner
+
+
+def _assign_legacy_mailbox(db, row, owner, source):
+    """Assign one unresolved row under both owner mutexes; audit atomically."""
+    if str(row.owner or "").strip():
+        raise ValueError("Mailbox already has an explicit owner")
+    existing_default = db.query(EmailAccount.id).filter(
+        func.lower(func.trim(EmailAccount.owner)) == owner,
+        EmailAccount.is_default.is_(True),
+    ).first()
+    if existing_default:
+        row.is_default = False
+    row.owner = owner
+    db.add(EmailAccountOwnershipResolution(
+        account_id=row.id, assigned_owner=owner, source=source,
+        resolved_at=utcnow_naive(),
+    ))
+    db.flush()
+
+
+def _migrate_assign_ownerless_email_accounts(target_engine=None, *, auth_file=None) -> int:
+    """Assess ownership once, before the historical auth format is upgraded.
+
+    A current sole user, first admin or mailbox address is not evidence.
+    If no trustworthy old single-user record exists, retain unresolved rows.
+    The assessment and any assignments commit together, so restart cannot
+    rerun the automatic policy against a different set of accounts.
+    """
+    eff_engine = target_engine if target_engine is not None else engine
+    if not inspect(eff_engine).has_table("email_accounts"):
+        return 0
+    owner = _legacy_single_user_owner(auth_file or AUTH_FILE)
+    factory = sessionmaker(bind=eff_engine)
+    migrated = 0
+    with factory.begin() as db:
+        lock_email_account_owner_mutations(db, "", owner)
+        if db.get(EmailLegacyMigrationState, "ownership-v1") is not None:
+            return 0
+        # Explicit evidence of another identity contradicts single-user
+        # provenance, even if the old authentication file still exists.
+        if owner and db.query(EmailAccount.id).filter(
+            func.trim(func.coalesce(EmailAccount.owner, "")) != "",
+            func.lower(func.trim(EmailAccount.owner)) != owner,
+        ).first():
+            owner = ""
+        if owner:
+            rows = db.query(EmailAccount).filter(
+                func.trim(func.coalesce(EmailAccount.owner, "")) == "",
+            ).order_by(EmailAccount.is_default.desc(), EmailAccount.id).all()
+            for row in rows:
+                _assign_legacy_mailbox(db, row, owner, "legacy-single-user")
+                migrated += 1
+        db.add(EmailLegacyMigrationState(name="ownership-v1"))
+    if migrated:
+        logger.info("Restored %d legacy mailbox ownership bindings from historical single-user auth", migrated)
+    return migrated
+
+
+
 # WARNING: Foreign-key enforcement is enabled globally for all SQLite connections.
 # Any future migrations or schema changes that temporarily violate foreign-key
 # constraints will fail. To perform such operations, foreign_keys must be
@@ -2371,6 +2999,9 @@ def init_db():
     Initialize the database by creating all tables.
     Should be called when starting the application.
     """
+    # Before anything can call secret_storage.encrypt(), which would create a
+    # throwaway .app_key and hide the loss of the real one.
+    key_evidence = _preflight_app_key_for_encrypted_rows()
     _migrate_model_endpoints()
     Base.metadata.create_all(bind=engine)
     # Lock the DB file (and any SQLite sidecars) to 0o600 — it holds bearer-token
@@ -2408,11 +3039,17 @@ def init_db():
                     "Could not restrict %s to 0o600; it may expose DB pages.",
                     sidecar,
                 )
+    # Preserve the SQLite permission boundary before writing recovery data.
+    _migrate_encrypt_session_headers(verified_key_digest=key_evidence)
     _migrate_add_hidden_models_column()
     _migrate_add_cached_models_column()
     _migrate_add_pinned_models_column()
     _migrate_add_cookbook_serve_session_id_column()
     _migrate_add_notes_sort_order()
+    _migrate_unify_notes()
+    _migrate_fold_image_url()
+    _migrate_note_legacy_fields_cleanup()
+    _migrate_note_shares_cascade()
     _migrate_add_model_type_column()
     _migrate_add_model_endpoint_refresh_columns()
     _migrate_add_model_endpoint_owner_column()
@@ -2430,6 +3067,7 @@ def init_db():
     _migrate_add_folder_column()
     _migrate_add_session_cwd_column()
     _migrate_add_session_endpoint_id_column()
+    _migrate_add_session_is_incognito_column()
     _migrate_add_token_columns()
     _migrate_add_total_cost_usd()
     _migrate_add_mode_column()
@@ -2455,12 +3093,14 @@ def init_db():
     _migrate_add_email_smtp_security()
     _migrate_email_account_default_invariant()
     _migrate_seed_email_account()
+    _migrate_assign_ownerless_email_accounts()
     _migrate_add_calendar_metadata()
     _migrate_add_calendar_is_utc()
     _migrate_add_calendar_origin()
     _migrate_add_calendar_account_id()
     _migrate_add_caldav_sync_columns()
     _migrate_add_calendar_recurrence_exdates()
+    _migrate_add_calendar_tzid()
     _migrate_add_note_gallery_id()
     _migrate_chat_messages_fts()
     _migrate_encrypt_email_passwords()
@@ -2477,22 +3117,18 @@ def _migrate_backfill_task_folders():
     older sessions that predate that assignment.  Idempotent — only touches
     rows where folder is NULL or empty and the title matches known prefixes.
     """
-    try:
-        with engine.connect() as conn:
-            cols = [r[1] for r in conn.execute(text("PRAGMA table_info(sessions)"))]
-            if "folder" not in cols:
-                return
-            res = conn.execute(text(
-                "UPDATE sessions SET folder = 'Tasks' "
-                "WHERE (folder IS NULL OR folder = '') "
-                "AND (name LIKE '[Task] %' OR name LIKE '[Research] %')"
-            ))
-            conn.commit()
-            if res.rowcount:
-                logging.getLogger(__name__).info(
-                    f"Backfilled folder='Tasks' on {res.rowcount} task/research sessions")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"task folder backfill: {e}")
+    with engine.begin() as conn:
+        columns = _migration_columns(conn, "sessions")
+        if not {"folder", "name"}.issubset(columns):
+            return
+        res = conn.execute(text(
+            "UPDATE sessions SET folder = 'Tasks' "
+            "WHERE (folder IS NULL OR folder = '') "
+            "AND (name LIKE '[Task] %' OR name LIKE '[Research] %')"
+        ))
+        if res.rowcount:
+            logging.getLogger(__name__).info(
+                f"Backfilled folder='Tasks' on {res.rowcount} task/research sessions")
 
 
 def _migrate_chat_messages_fts():
@@ -2657,6 +3293,219 @@ def _migrate_add_email_smtp_security():
             conn.close()
         except Exception:
             pass
+
+
+# String columns that hold secret_storage ciphertext without an Encrypted*
+# column type. EncryptedText / EncryptedJSON columns are found from the models.
+_PLAIN_TYPED_ENCRYPTED_COLUMNS = (
+    ("sessions", "headers_quarantine"),
+    ("email_accounts", "imap_password"),
+    ("email_accounts", "smtp_password"),
+    ("email_accounts", "oauth_access_token"),
+    ("email_accounts", "oauth_refresh_token"),
+)
+
+
+def _encrypted_columns() -> list[tuple[str, str]]:
+    """Every (table, column) whose values may carry the `enc:` prefix."""
+    columns = set(_PLAIN_TYPED_ENCRYPTED_COLUMNS)
+    for table in Base.metadata.sorted_tables:
+        for column in table.columns:
+            if isinstance(column.type, (EncryptedText, EncryptedJSON)):
+                columns.add((table.name, column.name))
+    return sorted(columns)
+
+
+def _app_key_file_paths() -> dict[str, Path]:
+    """Persistent JSON stores whose selected fields use the application key."""
+    from src.constants import (
+        COOKBOOK_STATE_FILE,
+        EMBEDDING_ENDPOINT_FILE,
+        INTEGRATIONS_FILE,
+        VAULT_FILE,
+    )
+
+    return {
+        "vault": Path(VAULT_FILE),
+        "settings": Path(SETTINGS_FILE),
+        "integrations": Path(INTEGRATIONS_FILE),
+        "embedding": Path(EMBEDDING_ENDPOINT_FILE),
+        "cookbook": Path(COOKBOOK_STATE_FILE),
+        "prefs": Path(USER_PREFS_FILE),
+    }
+
+
+def _file_app_key_values(store: str, data) -> list[tuple[str, object]]:
+    """Inspect known credential locations, including malformed reserved subtrees."""
+    from core.optional_json import inspect_store_credentials
+
+    values, problems = inspect_store_credentials(store, data)
+    if problems:
+        logger.warning(
+            "Retained unexpected credential-store shapes at %s; repair the original configuration offline.",
+            ", ".join(sorted(problems)),
+        )
+    return values
+
+
+
+
+
+def _iter_file_app_key_ciphertexts(file_paths=None):
+    from src.secret_storage import SecretStorageError, is_encrypted
+
+    paths = _app_key_file_paths() if file_paths is None else file_paths
+    for store, raw_path in paths.items():
+        path = Path(raw_path)
+        try:
+            from core.optional_json import read_optional_json
+
+            data = read_optional_json(path, list if store == "integrations" else dict, warn_empty=True)
+            candidates = _file_app_key_values(store, data)
+        except Exception as exc:
+            # Unknown or inaccessible state is not equivalent to a missing
+            # optional file. Do not follow symlinks or replace it with defaults.
+            raise SecretStorageError(
+                f"Cannot inspect encrypted store {store} at {path} ({type(exc).__name__}). "
+                "Keep the original file and app key; repair permissions or restore "
+                "a verified regular JSON file from backup before restarting."
+            ) from None
+        for context, value in candidates:
+            if isinstance(value, str) and is_encrypted(value):
+                yield context, value
+
+
+def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None) -> bytes | None:
+    """Verify the key against persistent app-key ciphertext before writes.
+
+    Must run before any migration that encrypts: secret_storage.encrypt()
+    creates a new key when none exists, after which a missing key looks like a
+    wrong key and every value encrypted during that boot is lost once the
+    original key is restored. A present key must also decrypt stored
+    ciphertext, so migrations never write under an unintended replacement key.
+
+    Startup is refused when Fernet-shaped ciphertext exists and the key is
+    missing, or when none of it decrypts with the present key. Values that
+    only carry the `enc:` marker are not ciphertext under any key. Mixed
+    failures do not establish which key belongs to unreadable values; retain
+    them and report their locations. Return evidence of the exact key that
+    authenticated at least one stored token, not proof it decrypts every value.
+    """
+    from src import secret_storage
+    from src.secret_storage import (
+        SecretDecryptionError,
+        SecretStorageError,
+        decrypt_strict,
+        is_encrypted,
+        is_fernet_shaped,
+    )
+
+    eff_engine = target_engine if target_engine is not None else engine
+    plain_pattern = secret_storage._PREFIX + "%"
+    json_pattern = '"' + secret_storage._PREFIX + '%"'
+    verified = 0
+    undecryptable: dict[str, int] = {}
+    first_failure: SecretDecryptionError | None = None
+    not_ciphertext: dict[str, int] = {}
+
+    def verify(value: str, context: str) -> None:
+        nonlocal verified, first_failure
+        if not is_fernet_shaped(value):
+            not_ciphertext[context] = not_ciphertext.get(context, 0) + 1
+            return
+        if not secret_storage.key_exists():
+            raise SecretStorageError(
+                f"Encrypted values exist in {context}, but the encryption key is missing at "
+                f"{secret_storage._KEY_PATH}. Refusing to generate a new mismatched key; "
+                "restore the original key file."
+            )
+        try:
+            decrypt_strict(value, context=context)
+        except SecretDecryptionError as exc:
+            undecryptable[context] = undecryptable.get(context, 0) + 1
+            if first_failure is None:
+                first_failure = exc
+            return
+        verified += 1
+
+    with eff_engine.connect() as conn:
+        inspector = inspect(conn)
+        for table, column in _encrypted_columns():
+            if not inspector.has_table(table):
+                continue
+            if column not in {c["name"] for c in inspector.get_columns(table)}:
+                continue
+            if (table, column) == ("sessions", "headers_quarantine"):
+                from core.session_header_migration import _check_quarantine
+
+                for sid, raw in conn.execute(text(
+                    "SELECT id, headers_quarantine FROM sessions WHERE headers_quarantine IS NOT NULL"
+                ).execution_options(yield_per=1000)):
+                    if _check_quarantine(raw, sid):
+                        verified += 1
+                continue
+            if (table, column) == ("sessions", "headers"):
+                from core.session_header_migration import iter_session_header_ciphertexts
+
+                for _, value in iter_session_header_ciphertexts(conn):
+                    verify(value, f"{table}.{column}")
+                continue
+            # The second pattern covers a legacy PostgreSQL JSON/JSONB scalar,
+            # whose text representation wraps the ciphertext in JSON quotes.
+            rows = conn.execute(
+                text(
+                    f'SELECT CAST("{column}" AS TEXT) FROM "{table}" '
+                    f'WHERE CAST("{column}" AS TEXT) LIKE :plain '
+                    f'OR CAST("{column}" AS TEXT) LIKE :json'
+                ).execution_options(yield_per=1000),
+                {"plain": plain_pattern, "json": json_pattern},
+            )
+            for (raw_value,) in rows:
+                value = raw_value
+                if isinstance(raw_value, str) and not is_encrypted(raw_value):
+                    try:
+                        decoded = json.loads(raw_value)
+                    except (TypeError, ValueError):
+                        decoded = None
+                    if isinstance(decoded, str):
+                        value = decoded
+                if isinstance(value, str) and is_encrypted(value):
+                    verify(value, f"{table}.{column}")
+
+    for context, value in _iter_file_app_key_ciphertexts(file_paths):
+        verify(value, context)
+
+    if first_failure is not None and not verified:
+        raise first_failure
+    if undecryptable:
+        logger.warning(
+            "Left %d encrypted value(s) that do not decrypt with the active key unchanged: %s",
+            sum(undecryptable.values()),
+            ", ".join(f"{name} ({count})" for name, count in sorted(undecryptable.items())),
+        )
+    if not_ciphertext:
+        logger.warning(
+            "Left %d stored value(s) that carry the encryption marker but are not ciphertext unchanged: %s",
+            sum(not_ciphertext.values()),
+            ", ".join(f"{name} ({count})" for name, count in sorted(not_ciphertext.items())),
+        )
+    return secret_storage.existing_key_digest() if verified else None
+
+
+def _migrate_encrypt_session_headers(
+    target_engine=None, *, batch_size: int = 100, verified_key_digest: bytes | None = None
+):
+    """Encrypt any plaintext session headers in `sessions.headers`.
+
+    Idempotent, dialect-aware (SQLite and PostgreSQL), and resumable in bounded
+    batches. Refuses missing or unverified keys; preserves mixed unreadable
+    headers in an encrypted same-row quarantine instead of discarding them.
+    """
+    from core.session_header_migration import migrate_encrypt_session_headers
+    eff_engine = target_engine if target_engine is not None else engine
+    return migrate_encrypt_session_headers(
+        eff_engine, batch_size=batch_size, verified_key_digest=verified_key_digest
+    )
 
 
 def _migrate_encrypt_endpoint_keys():
@@ -2895,6 +3744,27 @@ def _migrate_add_calendar_recurrence_exdates():
         conn.commit()
     except Exception as e:
         logging.getLogger(__name__).warning(f"calendar_events recurrence_exdates migration failed: {e}")
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+def _migrate_add_calendar_tzid():
+    """Store the source TZID so imported recurring events expand in their own zone."""
+    import sqlite3
+    db_path = DATABASE_URL.replace("sqlite:///", "")
+    if not os.path.exists(db_path):
+        return
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(calendar_events)").fetchall()]
+        if columns and "tzid" not in columns:
+            conn.execute("ALTER TABLE calendar_events ADD COLUMN tzid TEXT")
+        conn.commit()
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"calendar_events tzid migration failed: {e}")
     finally:
         try:
             conn.close()

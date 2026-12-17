@@ -62,6 +62,19 @@ def _parse_msg_content(raw):
     return raw
 
 
+def _seeded_thinking_mode(endpoint_url: str, model: str) -> str:
+    """Starting thinking mode for a new chat: the model's saved setting, else "off"."""
+    try:
+        from src.model_profiles import supports_user_thinking_toggle
+        if not supports_user_thinking_toggle(model):
+            return "off"
+        from src.model_customization import seed_thinking_mode
+        return seed_thinking_mode(endpoint_url, model) or "off"
+    except Exception:
+        logger.warning("Could not read model customizations for a new chat", exc_info=True)
+        return "off"
+
+
 class SessionManager:
     """
     Manages chat sessions with database persistence.
@@ -94,6 +107,7 @@ class SessionManager:
         try:
             db_sessions = db.query(DbSession).filter(
                 DbSession.archived == False,
+                DbSession.is_incognito == False,
                 DbSession.messages.any(),
             ).order_by(DbSession.last_accessed.desc()).limit(100).all()
 
@@ -111,6 +125,7 @@ class SessionManager:
                 )
 
             loaded_count = 0
+            from src.secret_storage import SecretDecryptionError
             for db_session in db_sessions:
                 try:
                     session = self._db_to_session_meta(db_session)
@@ -118,8 +133,14 @@ class SessionManager:
                         session.message_count = message_counts[db_session.id]
                         self.sessions[db_session.id] = session
                         loaded_count += 1
+                except SecretDecryptionError:
+                    logger.error(
+                        "Cannot decrypt stored headers for session %s; skipping startup hydration without modifying row",
+                        db_session.id,
+                    )
+                    continue
                 except Exception as e:
-                    logger.error(f"Error loading session {db_session.id}: {e}")
+                    logger.error("Error loading session %s (%s)", db_session.id, type(e).__name__)
                     continue
 
             logger.info(f"Loaded {loaded_count} session(s) (metadata only)")
@@ -134,11 +155,11 @@ class SessionManager:
         """Build a Session with empty history. `get_session` will hydrate
         messages from the DB on first read."""
         headers = db_session.headers
-        if isinstance(headers, str):
-            try:
-                headers = json.loads(headers)
-            except json.JSONDecodeError:
-                headers = {}
+        if headers is None:
+            headers = {}
+        elif isinstance(headers, str):
+            from src.secret_storage import decrypt_json_strict
+            headers = decrypt_json_strict(headers, context=f"sessions.headers[{db_session.id}]")
         session = Session(
             id=db_session.id,
             name=db_session.name,
@@ -150,6 +171,7 @@ class SessionManager:
             history=[],
             owner=getattr(db_session, "owner", None),
             is_important=getattr(db_session, "is_important", False) or False,
+            is_incognito=bool(getattr(db_session, "is_incognito", False)),
             memory_extraction_enabled=getattr(db_session, "memory_extraction_enabled", True) is not False,
             memory_injection_enabled=getattr(db_session, "memory_injection_enabled", True) is not False,
             skill_injection_enabled=getattr(db_session, "skill_injection_enabled", True) is not False,
@@ -197,13 +219,13 @@ class SessionManager:
         if not history:
             return None
 
-        # Parse headers
+        # Parse headers strictly (never silently discard unreadable encrypted headers)
         headers = db_session.headers
-        if isinstance(headers, str):
-            try:
-                headers = json.loads(headers)
-            except json.JSONDecodeError:
-                headers = {}
+        if headers is None:
+            headers = {}
+        elif isinstance(headers, str):
+            from src.secret_storage import decrypt_json_strict
+            headers = decrypt_json_strict(headers, context=f"sessions.headers[{db_session.id}]")
 
         session = Session(
             id=db_session.id,
@@ -216,6 +238,7 @@ class SessionManager:
             history=history,
             owner=getattr(db_session, 'owner', None),
             is_important=getattr(db_session, 'is_important', False) or False,
+            is_incognito=bool(getattr(db_session, 'is_incognito', False)),
             memory_extraction_enabled=getattr(db_session, 'memory_extraction_enabled', True) is not False,
             memory_injection_enabled=getattr(db_session, 'memory_injection_enabled', True) is not False,
             skill_injection_enabled=getattr(db_session, 'skill_injection_enabled', True) is not False,
@@ -275,6 +298,7 @@ class SessionManager:
                 getattr(db_session, "owner", None),
                 message.content,
                 message.metadata,
+                db=db,
             )
             if missing_upload_id:
                 raise ValueError(
@@ -387,6 +411,7 @@ class SessionManager:
                     getattr(db_session, "owner", None),
                     message.content,
                     message.metadata,
+                    db=db,
                 )
                 if missing_upload_id:
                     raise ValueError(
@@ -488,21 +513,25 @@ class SessionManager:
             if db_session is None:
                 return False
             headers = db_session.headers
-            if isinstance(headers, str):
-                try:
-                    headers = json.loads(headers)
-                except json.JSONDecodeError:
-                    headers = {}
+            if headers is None:
+                headers = {}
+            elif isinstance(headers, str):
+                from src.secret_storage import decrypt_json_strict
+                headers = decrypt_json_strict(headers, context=f"sessions.headers[{session_id}]")
             session.name = db_session.name
             session.endpoint_url = db_session.endpoint_url or ""
             session.endpoint_id = getattr(db_session, "endpoint_id", None) or None
             session.model = db_session.model or ""
-            session.headers = headers or {}
+            session.headers = headers
             session.rag = db_session.rag
             session.archived = db_session.archived
             session.owner = getattr(db_session, "owner", None)
             session.is_important = getattr(db_session, "is_important", False) or False
+            session.is_incognito = bool(getattr(db_session, "is_incognito", False))
             session.cwd = getattr(db_session, "cwd", None) or None
+            session.thinking_mode = getattr(db_session, "thinking_mode", "") or "off"
+            session.temperature_override = getattr(db_session, "temperature_override", None)
+            session.max_tokens_override = getattr(db_session, "max_tokens_override", None)
             session.message_count = (
                 db.query(DbChatMessage)
                 .filter(DbChatMessage.session_id == session_id)
@@ -510,7 +539,14 @@ class SessionManager:
             )
             return True
         except Exception as e:
-            logger.error(f"Error syncing session metadata {session_id}: {e}")
+            from src.secret_storage import SecretStorageError
+            if isinstance(e, SecretStorageError):
+                logger.error(
+                    "Cannot decrypt stored headers while syncing session %s; preserving ciphertext",
+                    session_id,
+                )
+                raise
+            logger.error("Error syncing session metadata %s (%s)", session_id, type(e).__name__)
             return False
         finally:
             db.close()
@@ -567,11 +603,14 @@ class SessionManager:
         cwd: str = None,
         headers: Optional[Dict[str, str]] = None,
         endpoint_id: Optional[str] = None,
+        is_incognito: bool = False,
     ) -> Session:
         """Create a new session and save to database."""
         from src.chatgpt_subscription import is_chatgpt_subscription_base
         session_headers = {} if is_chatgpt_subscription_base(endpoint_url) else dict(headers or {})
         endpoint_id = (endpoint_id or "").strip() or None
+        thinking_mode = _seeded_thinking_mode(endpoint_url, model)
+        incognito_flag = bool(is_incognito)
         db = SessionLocal()
         try:
             db_session = DbSession(
@@ -580,10 +619,12 @@ class SessionManager:
                 endpoint_url=endpoint_url,
                 model=model,
                 rag=rag,
+                is_incognito=incognito_flag,
                 headers=session_headers,
                 owner=owner,
                 cwd=cwd or None,
                 endpoint_id=endpoint_id,
+                thinking_mode=thinking_mode,
                 created_at=datetime.now(timezone.utc),
                 updated_at=datetime.now(timezone.utc)
             )
@@ -596,10 +637,12 @@ class SessionManager:
                 endpoint_url=endpoint_url,
                 model=model,
                 rag=rag,
+                is_incognito=incognito_flag,
                 headers=session_headers,
                 owner=owner,
                 cwd=cwd or None,
                 endpoint_id=endpoint_id,
+                thinking_mode=thinking_mode,
             )
 
             self.sessions[session_id] = session

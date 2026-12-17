@@ -84,8 +84,8 @@ from routes.document_helpers import (
 def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
     router = APIRouter(tags=["documents"])
 
-    def _reserve_document_uploads(user: Optional[str], content: str) -> None:
-        missing_id = reserve_upload_references(upload_handler, user, content)
+    def _reserve_document_uploads(db, user: Optional[str], content: str) -> None:
+        missing_id = reserve_upload_references(upload_handler, user, content, db=db)
         if missing_id:
             raise HTTPException(
                 409,
@@ -138,7 +138,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             if _looks_like_email_document(req.content, req.title):
                 language = "email"
 
-            _reserve_document_uploads(user, req.content)
+            _reserve_document_uploads(db, user, req.content)
             _assert_pdf_marker_upload_owned(request, req.content, user, upload_handler)
 
             # Reply drafts are keyed to the source email. If a UI/tool path tries
@@ -236,6 +236,13 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         with a `pdf_source` marker so the viewer renders the pages without
         overlays.
         """
+        from src.auth_helpers import require_privilege
+        from src.upload_reference_guard import run_upload_lifecycle
+
+        user = require_privilege(request, "can_use_documents")
+        return await run_upload_lifecycle(request, user, upload_handler, _import_pdf_sync, request, file, session_id, user)
+
+    def _import_pdf_sync(request, file, session_id, user):
         from src.pdf_forms import has_form_fields, extract_fields
         from src.pdf_form_doc import (
             save_field_sidecar,
@@ -244,9 +251,6 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         )
         from src.document_processor import _process_pdf, strip_pdf_content_marker
         import os
-
-        from src.auth_helpers import require_privilege
-        user = require_privilege(request, "can_use_documents")
 
         # session_id is optional — a library import isn't tied to a chat. When
         # given, validate it; otherwise the PDF becomes a session-less library
@@ -338,10 +342,15 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         paper preview through Mammoth.
         """
         from src.auth_helpers import require_privilege
+        from src.upload_reference_guard import run_upload_lifecycle
+
+        user = require_privilege(request, "can_use_documents")
+        return await run_upload_lifecycle(request, user, upload_handler, _import_docx_sync, request, file, session_id, user)
+
+    def _import_docx_sync(request, file, session_id, user):
         from src.markitdown_runtime import convert_to_markdown
         from src.office_doc import create_office_document
 
-        user = require_privilege(request, "can_use_documents")
         if session_id:
             db = SessionLocal()
             try:
@@ -365,7 +374,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         if not path:
             raise HTTPException(500, "Saved DOCX could not be located")
         try:
-            extracted = await asyncio.to_thread(convert_to_markdown, path) or ""
+            extracted = convert_to_markdown(path) or ""
         except Exception as exc:
             logger.warning("DOCX text extraction failed for %s: %s", path, exc)
             extracted = ""
@@ -870,7 +879,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             if doc.current_content == incoming_content and not req.force_version:
                 return _doc_to_dict(doc)
 
-            _reserve_document_uploads(user, incoming_content)
+            _reserve_document_uploads(db, user, incoming_content)
             _assert_pdf_marker_upload_owned(request, incoming_content, user, upload_handler)
 
             # Check if we can coalesce with the latest version
@@ -929,7 +938,52 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 raise HTTPException(404, "Document not found")
             _verify_doc_owner(db, doc, user)
             if req.title is not None:
-                doc.title = req.title
+                normalized_title = req.title.strip()
+                if req.if_untitled:
+                    updated = (
+                        db.query(Document)
+                        .filter(
+                            Document.id == doc_id,
+                            or_(
+                                Document.title == "Untitled",
+                                Document.title.is_(None),
+                                Document.title == "",
+                            ),
+                        )
+                        .update({"title": normalized_title}, synchronize_session=False)
+                    )
+                    if updated == 0:
+                        raise HTTPException(409, "Document title condition not met: document is not untitled")
+                    doc.title = normalized_title
+                elif req.expected_title is not None:
+                    expected_val = req.expected_title.strip()
+                    if expected_val in ("Untitled", "", None):
+                        updated = (
+                            db.query(Document)
+                            .filter(
+                                Document.id == doc_id,
+                                or_(
+                                    Document.title == "Untitled",
+                                    Document.title.is_(None),
+                                    Document.title == "",
+                                ),
+                            )
+                            .update({"title": normalized_title}, synchronize_session=False)
+                        )
+                    else:
+                        updated = (
+                            db.query(Document)
+                            .filter(
+                                Document.id == doc_id,
+                                Document.title == req.expected_title,
+                            )
+                            .update({"title": normalized_title}, synchronize_session=False)
+                        )
+                    if updated == 0:
+                        raise HTTPException(409, f"Document title condition not met: expected {req.expected_title!r}")
+                    doc.title = normalized_title
+                else:
+                    doc.title = normalized_title
             if req.language is not None:
                 doc.language = req.language
             if req.session_id is not None:

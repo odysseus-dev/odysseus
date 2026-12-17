@@ -29,6 +29,28 @@ def _owner(value):
     return str(value or "").strip().casefold()
 
 
+def _owner_created(owner):
+    """The owner account's creation stamp at admission, or None.
+
+    Stored on the authority so a long agent run that outlives its account
+    cannot write as a same-named account created later (see
+    core.auth.AuthManager.account_mutation_guard).
+    """
+    if not owner:
+        return None
+    try:
+        from src.owner_identity import auth_disabled
+        if auth_disabled():
+            return None
+        from core.auth import get_auth_manager
+        stamp = get_auth_manager().get_user_created_stamp(owner)
+    except Exception:
+        return None
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
+        return None
+    return float(stamp)
+
+
 def _pairs(pairs):
     result = {}
     for key, value in pairs:
@@ -128,6 +150,8 @@ class RequestAuthority:
     job_resources: tuple[BackgroundJobResource, ...] | None = None
     browser_sessions: tuple[BrowserSessionResource, ...] | None = None
     browser_pages: tuple[BrowserPageResource, ...] | None = None
+    # The owner account's creation stamp when the request was admitted.
+    owner_created: float | None = None
 
     def __post_init__(self):
         if (not isinstance(self.request_id, str) or not self.request_id
@@ -137,7 +161,8 @@ class RequestAuthority:
                 or len({g.tool for g in self.grants}) != len(self.grants)
                 or not isinstance(self.denied, frozenset)
                 or any(not isinstance(n, str) or canonical_tool(n) != n for n in self.denied)
-                or any(type(v) is not bool for v in (self.block_all, self.disable_mcp, self.inherited))):
+                or any(type(v) is not bool for v in (self.block_all, self.disable_mcp, self.inherited))
+                or (self.owner_created is not None and type(self.owner_created) is not float)):
             raise ValueError("Malformed request authority")
         if self.resource_roots is None:
             roots = ()
@@ -210,9 +235,26 @@ class RequestAuthority:
         return cls(uuid4().hex, _owner(owner), str(session_id or ""), str(workspace or ""),
                    resource_roots=(), backend_resources=(), owned_scopes=(), launch_scopes=(), job_resources=(), browser_sessions=(), browser_pages=())
 
+    @classmethod
+    def admitted_empty(cls, *, owner=None, session_id=None, workspace=None):
+        """No grants, admitted now for the owner's current account.
+
+        ``empty()`` carries no account generation, which the generation fence
+        reads as a revoked account once auth is configured. Use this where
+        new work starts without a parent authority, so it is fenced against
+        a later deletion instead of refused outright.
+        """
+        return replace(cls.empty(owner=owner, session_id=session_id, workspace=workspace),
+                       owner_created=_owner_created(_owner(owner)))
+
     def bound_to(self, *, owner=None, session_id=None, workspace=None):
         return (self.owner == _owner(owner) and self.session_id == str(session_id or "")
                 and self.workspace == str(workspace or ""))
+
+    def owner_is_current(self):
+        from core.account_operations import account_generation_is_current
+
+        return account_generation_is_current(self.owner, self.owner_created)
 
     def restricted(self, operation):
         return (self.block_all or operation.tool in self.denied
@@ -286,7 +328,8 @@ class RequestAuthority:
                 "process_resources": [r.to_dict() for r in self.process_resources],
                 "job_resources": [r.to_dict() for r in self.job_resources],
                 "browser_sessions": [r.to_dict() for r in self.browser_sessions],
-                "browser_pages": [r.to_dict() for r in self.browser_pages]}
+                "browser_pages": [r.to_dict() for r in self.browser_pages],
+                "owner_created": self.owner_created}
 
     @classmethod
     def from_dict(cls, value):
@@ -322,7 +365,9 @@ class RequestAuthority:
                    tuple(ProcessResource.from_dict(r) for r in process_fields["process_resources"]),
                    tuple(BackgroundJobResource.from_dict(r) for r in process_fields["job_resources"]),
                    tuple(BrowserSessionResource.from_dict(r) for r in value["browser_sessions"]) if value["version"] >= 5 else (),
-                   tuple(BrowserPageResource.from_dict(r) for r in value["browser_pages"]) if value["version"] >= 5 else ())
+                   tuple(BrowserPageResource.from_dict(r) for r in value["browser_pages"]) if value["version"] >= 5 else (),
+                   owner_created=(float(value["owner_created"])
+                                  if type(value.get("owner_created")) in (int, float) else None))
 
 
 _BROWSER_READ_ACTIONS = frozenset({"open", "navigate", "snapshot", "text", "read", "find",
@@ -501,10 +546,11 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                 actions |= frozenset(action for action in ("click", "fill", "type", "press", "evaluate", "select")
                                      if re.search(r"\b" + action + r"\b", request_text, re.I))
         if operation is not None and name == canonical_tool(operation.tool):
-            inputs = frozenset({ExactOperation.normalize(name, _json(dict(operation.args))).input})
+            inputs = frozenset({ExactOperation.normalize(name, _json(operation.execution_args())).input})
         grants.append(OperationGrant(name, actions, inputs))
     authority = RequestAuthority(uuid4().hex, _owner(owner), str(session_id or ""),
-                                 str(workspace or ""), tuple(grants))
+                                 str(workspace or ""), tuple(grants),
+                                 owner_created=_owner_created(_owner(owner)))
     if client_runtime_context is not None:
         from src.agent_runtime.remote_resources import seal_backends
         authority = replace(authority, backend_resources=seal_backends(
@@ -536,9 +582,12 @@ def require_user_approval_request(request):
 def request_authority_for_http(request, request_text, **context):
     """Known tool loopback is a continuation, never a fresh user grant source."""
     if is_internal_tool_request(request):
-        return RequestAuthority.empty(owner=context.get("owner"),
+        return RequestAuthority.admitted_empty(owner=context.get("owner"),
             session_id=context.get("session_id"), workspace=context.get("workspace")).restrict(context.get("policy"))
-    return create_request_authority(request_text, **context)
+    authority = create_request_authority(request_text, **context)
+    if hasattr(request.state, "owner_created"):
+        authority = replace(authority, owner_created=request.state.owner_created)
+    return authority
 
 
 @contextmanager
@@ -584,12 +633,12 @@ def with_request_authority(func):
             if parent is not None:
                 authority = parent
             elif approval is not None:
-                authority = approval.pending.request_authority or RequestAuthority.empty(
+                authority = approval.pending.request_authority or RequestAuthority.admitted_empty(
                     owner=parameters.get("owner"), session_id=parameters.get("session_id"),
                     workspace=parameters.get("workspace"))
             elif (parameters.get("_parent_run_id") or parameters.get("_is_teacher_run")
                   or parameters.get("workload") == "background"):
-                authority = RequestAuthority.empty(owner=parameters.get("owner"),
+                authority = RequestAuthority.admitted_empty(owner=parameters.get("owner"),
                     session_id=parameters.get("session_id"), workspace=parameters.get("workspace"))
             else:
                 authority = create_request_authority(_request_text(parameters.get("messages")),
@@ -638,7 +687,7 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
                 (*authority.backend_resources, backend))))
     parent = active_request_authority() if parent_authority is MISSING_AUTHORITY else parent_authority
     if parent_authority is None:
-        parent = RequestAuthority.empty(owner=owner)
+        parent = RequestAuthority.admitted_empty(owner=owner)
     if parent is not None:
         authority = parent.intersect(replace(authority, session_id=parent.session_id,
                                             workspace=parent.workspace,

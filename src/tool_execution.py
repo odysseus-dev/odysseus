@@ -1717,6 +1717,11 @@ async def execute_tool_block(
     parent = active_request_authority()
     if isinstance(authority, RequestAuthority) and parent is not None and authority is not parent:
         authority = parent.intersect(authority)
+    if isinstance(authority, RequestAuthority) and not authority.owner_is_current():
+        return f"{getattr(block, 'tool_type', '')}: BLOCKED", {
+            "error": "The account for this operation is no longer active.",
+            "exit_code": 1, "blocked": True, "failure_kind": "request_authority_denied",
+        }
     try:
         operation = ExactOperation.normalize(getattr(block, "tool_type", None), getattr(block, "content", None))
         valid = isinstance(authority, RequestAuthority) and authority.bound_to(
@@ -1917,16 +1922,22 @@ async def execute_tool_block(
             )
 
     if isinstance(security_context, ToolRunSecurityContext) and not approval_claimed:
+        # A note-started chat's gate decides by which note the call changes.
+        # Judge the id the binder resolved, the one the tool will write, not
+        # the raw reference the model sent.
+        gate_content = getattr(block, "content", None)
+        if owned_operation is not None and getattr(block, "tool_type", None) == "manage_notes":
+            gate_content = owned_operation.execution_input
         if isinstance(authority, RequestAuthority):
             with bind_request_authority(authority):
                 decision = security_context.decision_for(
                     getattr(block, "tool_type", None),
-                    getattr(block, "content", None),
+                    gate_content,
                 )
         else:
             decision = security_context.decision_for(
                 getattr(block, "tool_type", None),
-                getattr(block, "content", None),
+                gate_content,
             )
         if not decision.allowed:
             logger.warning(
@@ -1939,6 +1950,8 @@ async def execute_tool_block(
             )
 
     token = _active_workspace.set(workspace or None)
+    from core.account_operations import AccountBusy, admitted_account_operation
+
     try:
         backend_operation.validate(client_runtime_context)
         if process_operation is not None and approval_claimed:
@@ -1947,9 +1960,12 @@ async def execute_tool_block(
             browser_operation = replace(browser_operation, exact_approval=exact_approval)
         normalized = resource_operation or owned_operation
         sealed_document = owned_operation or (exact_approval.pending if approval_claimed else None)
-        with (bind_request_authority(authority), bind_resource_operation(resource_operation),
+        with (admitted_account_operation(authority.owner),
+              bind_request_authority(authority), bind_resource_operation(resource_operation),
               bind_backend_operation(backend_operation), bind_owned_operation(owned_operation),
               bind_process_operation(process_operation), bind_browser_operation(browser_operation)):
+            if not authority.owner_is_current():
+                raise AccountBusy("The account for this operation is no longer active.")
             output = await _execute_tool_block_impl(
                 ToolBlock(transport, normalized.execution_input) if normalized is not None else block,
                 session_id=session_id,
@@ -1970,6 +1986,11 @@ async def execute_tool_block(
                 getattr(block, "content", None),
             )
         return output
+    except AccountBusy as error:
+        return f"{transport}: BLOCKED", {
+            "error": str(error), "exit_code": 1, "blocked": True,
+            "failure_kind": "request_authority_denied",
+        }
     except ResourceIdentityError as error:
         if native_browser(operation, backend_operation.resource) and str(error) == PAGE_FAILURE:
             return f"{transport}: UNSUPPORTED", page_unavailable()
@@ -2562,6 +2583,16 @@ def _compact_binary_like_output(value: object) -> str:
 
 def format_tool_result(description: str, result: Dict) -> str:
     """Format a tool result into text for feeding back to the LLM."""
+    if (
+        description.startswith("manage_documents:")
+        and isinstance(result.get("document"), dict)
+        and "response" in result
+    ):
+        # Document reads already budget their complete page, anchor and
+        # next_offset notice. A heading or a second JSON copy of the content
+        # would exhaust that budget and obscure the continuation again.
+        return _truncate(result["response"])
+
     parts = [f"### {description}"]
 
     if "stdout" in result:
