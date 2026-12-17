@@ -76,7 +76,7 @@ def test_run_post_response_tasks_skips_captioning_without_confirmed_route(monkey
         "routes.chat_helpers._run_extraction_jobs_sequentially",
         lambda *a, **k: None,
     )
-    monkeypatch.setattr("routes.chat_helpers._spawn_bg", lambda coro: None)
+    monkeypatch.setattr("routes.chat_helpers._spawn_bg", lambda coro, **_kw: coro.close())
     run_post_response_tasks(
         sess, session_manager=SimpleNamespace(), session_id="s1", message="hi", full_response="ok",
         last_metrics=None, uprefs={}, memory_manager=None, memory_vector=None, webhook_manager=None,
@@ -99,7 +99,7 @@ def test_run_post_response_tasks_skips_already_captioned_image(monkeypatch):
         "routes.chat_helpers._caption_multimodal_image_attachments",
         lambda atts, *a, **k: queued.append(atts),
     )
-    monkeypatch.setattr("routes.chat_helpers._spawn_bg", lambda coro: None)
+    monkeypatch.setattr("routes.chat_helpers._spawn_bg", lambda coro, **_kw: coro.close())
     run_post_response_tasks(
         sess, session_manager=SimpleNamespace(), session_id="s1", message="hi", full_response="ok",
         last_metrics=None, uprefs={}, memory_manager=None, memory_vector=None, webhook_manager=None,
@@ -178,7 +178,7 @@ def _schedule(monkeypatch, **overrides):
         "routes.chat_helpers._caption_multimodal_image_attachments",
         lambda atts, *a, **k: queued.append(atts),
     )
-    monkeypatch.setattr("routes.chat_helpers._spawn_bg", lambda coro: None)
+    monkeypatch.setattr("routes.chat_helpers._spawn_bg", lambda coro, **_kw: coro.close())
     kwargs = dict(
         allow_background_extraction=True,
         attachment_meta=[{"id": "att1", "mime": "image/png"}],
