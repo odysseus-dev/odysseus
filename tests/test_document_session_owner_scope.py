@@ -152,3 +152,65 @@ def test_owner_session_filter_noops_for_auth_disabled_single_user(monkeypatch):
             db.close()
     finally:
         droutes.SessionLocal = previous_session_local
+
+
+@pytest.mark.asyncio
+async def test_manual_document_update_coalesces_only_the_current_revision(monkeypatch):
+    from core.database import DocumentVersion
+    from routes.document_helpers import DocumentUpdate
+    from src.agent_tools import document_tools
+
+    monkeypatch.setattr(droutes, "SessionLocal", _TS)
+    _, _, document_id, _, _ = _seed()
+    update_document = _endpoint("PUT", "/api/document/{doc_id}")
+    first = await update_document(_req(), document_id, DocumentUpdate(content="first save"))
+    second = await update_document(_req(), document_id, DocumentUpdate(content="coalesced save"))
+    assert first["version_count"] == second["version_count"] == 2
+
+    update = document_tools.update_document_if_current
+
+    def change_document_before_save(db, document, **proposed):
+        with _TS() as other_db:
+            other = other_db.get(Document, document_id)
+            other.current_content = "newer save"
+            other_db.commit()
+        return update(db, document, **proposed)
+
+    monkeypatch.setattr(document_tools, "update_document_if_current", change_document_before_save)
+    with pytest.raises(HTTPException) as error:
+        await update_document(_req(), document_id, DocumentUpdate(content="stale save"))
+
+    assert error.value.status_code == 409
+    with _TS() as db:
+        assert db.get(Document, document_id).current_content == "newer save"
+        revision = db.query(DocumentVersion).filter_by(document_id=document_id).one()
+        assert revision.version_number == 2 and revision.content == "coalesced save"
+
+
+@pytest.mark.parametrize('change', [None, 'session_id', 'doc_id', 'version', 'draft', 'digest', 'server_content'])
+async def test_suggestion_save_requires_the_reviewed_and_visible_revision(monkeypatch, change):
+    from core.database import DocumentVersion
+    from routes.document_helpers import DocumentUpdate
+    from src.tool_approvals import document_content_digest
+
+    monkeypatch.setattr(droutes, "SessionLocal", _TS)
+    session, _, doc_id, _, _ = _seed()
+    update = _endpoint('PUT', '/api/document/{doc_id}')
+    original = 'alice body'
+    review = dict(doc_id=doc_id, session_id=session, version=1, digest=document_content_digest(original), draft=original)
+    if change == 'server_content':
+        with _TS.begin() as db:
+            db.get(Document, doc_id).current_content += ' (coalesced edit)'
+    elif change:
+        review[change] = 2 if change == 'version' else 'different'
+    request = DocumentUpdate(content='accepted', reviewed_revision=review, force_version=True)
+    if not change:
+        result = await update(_req(), doc_id, request)
+        assert result['current_content'] == 'accepted'
+        assert result['reviewed_revision'] == dict(doc_id=doc_id, session_id=session, version=2,
+                                                  digest=document_content_digest('accepted'))
+    with pytest.raises(HTTPException) as error:
+        await update(_req(), doc_id, request)
+    assert error.value.status_code == 409
+    with _TS() as db:
+        assert db.query(DocumentVersion).filter_by(document_id=doc_id).count() == int(not change)

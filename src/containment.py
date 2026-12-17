@@ -58,6 +58,8 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -597,6 +599,50 @@ def _validate_spec(spec: ContainmentSpec) -> ContainmentSpec:
     return replace(spec, workspace=workspace, writable_extra=writable, readonly_extra=readonly)
 
 
+# Set by the dispatcher when enclosed execution requires an isolated network
+# namespace. Containment enforces it in every mode.
+_NETWORK_ISOLATION: ContextVar[bool] = ContextVar("containment_network_isolation", default=False)
+
+
+@contextmanager
+def network_isolation(required: bool):
+    token = _NETWORK_ISOLATION.set(bool(required) or _NETWORK_ISOLATION.get())
+    try:
+        yield
+    finally:
+        _NETWORK_ISOLATION.reset(token)
+
+
+def network_isolation_required() -> bool:
+    return _NETWORK_ISOLATION.get()
+
+
+# A protected workspace (SEC-01) is invisible to this process. Execution there
+# runs over a private, disposable copy: the logical workspace path is what the
+# spec, the launch scope and the command see, and only the bubblewrap mount
+# table maps it to the copy. Any other mechanism would run against the empty
+# logical directory, so a view makes the filesystem boundary mandatory.
+_WORKSPACE_VIEW: ContextVar[Optional[tuple[str, str]]] = ContextVar("containment_workspace_view", default=None)
+
+
+@contextmanager
+def workspace_view(logical: str, source: str):
+    if _WORKSPACE_VIEW.get() is not None:
+        raise RuntimeError("A workspace view is already active")
+    token = _WORKSPACE_VIEW.set((os.path.realpath(logical), os.path.realpath(source)))
+    try:
+        yield
+    finally:
+        _WORKSPACE_VIEW.reset(token)
+
+
+def workspace_view_source(workspace: str) -> Optional[str]:
+    view = _WORKSPACE_VIEW.get()
+    if view is None or os.path.realpath(workspace) != view[0]:
+        return None
+    return view[1]
+
+
 def agent_spec(
     workspace: str,
     env: Mapping[str, str],
@@ -607,14 +653,19 @@ def agent_spec(
 
     One factory so no call site can quietly pass a weaker ``required`` set:
     ``required`` is :data:`DEFAULT_REQUIRED` and is not overridable here.
-    Widening or narrowing it is a change to this module, reviewed as one.
+    Widening or narrowing it is a change to this module, reviewed as one. The
+    only strengthening is network isolation for a call that requires it.
     """
     overrides.pop("required", None)
+    required = DEFAULT_REQUIRED
+    if network_isolation_required():
+        overrides["network"] = NETWORK_NONE
+        required = DEFAULT_REQUIRED | {NETWORK}
     return ContainmentSpec(
         workspace=workspace,
         env=env,
         wall_clock_s=wall_clock_s,
-        required=DEFAULT_REQUIRED,
+        required=required,
         **overrides,
     )
 
@@ -726,7 +777,8 @@ def acquire(spec: ContainmentSpec, *, owner: str) -> ContainmentGrant:
     missing_required = frozenset(spec.required) - enforced
     name = mechanism.name if mechanism else "none"
 
-    if missing_required and CONTAINMENT_MODE == MODE_ENFORCING:
+    if missing_required and (CONTAINMENT_MODE == MODE_ENFORCING or network_isolation_required()
+                             or _WORKSPACE_VIEW.get() is not None):
         # The command does not run. This is the whole point: "not executed" is
         # the one outcome a model cannot mistake for success.
         raise ContainmentUnavailable(missing_required, name)
@@ -867,13 +919,15 @@ def _bwrap_prefix(spec: ContainmentSpec) -> list[str]:
             args.extend((flag, path, path))
             mounted += (path,)
     # Mount workspace last so a read-only ancestor never hides its writable bind.
-    args.extend(("--dir", WORKSPACE_MOUNT, "--bind", spec.workspace, WORKSPACE_MOUNT))
+    # A protected workspace view binds its private copy at the logical path.
+    source = workspace_view_source(spec.workspace) or spec.workspace
+    args.extend(("--dir", WORKSPACE_MOUNT, "--bind", source, WORKSPACE_MOUNT))
     # Preserve absolute workspace paths in generated scripts without exposing
     # a writable parent directory.
     workspace = os.path.realpath(spec.workspace)
     if workspace not in _RESERVED_BIND_DESTS and workspace not in {"/usr", "/etc"}:
         args.extend(_dir_chain(workspace, mounted))
-        args.extend(("--bind", workspace, workspace))
+        args.extend(("--bind", source, workspace))
     if spec.network == NETWORK_NONE:
         args.append("--unshare-net")
     args.extend(("--chdir", WORKSPACE_MOUNT))

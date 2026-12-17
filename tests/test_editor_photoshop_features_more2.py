@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text()
 WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
 EXTRA = (ROOT / "static/js/editor/wire-extra-menus.js").read_text()
-EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text()
 
 
 def test_image_equalize_menu_item_present():
@@ -69,20 +69,20 @@ def test_layer_arrange_wire_branches_present():
 
 
 def test_selection_grow_similar_ops_present():
-    assert "'selection.grow': {" in EDITOR
-    assert "'selection.similar': {" in EDITOR
-    assert "_growMaskCanvas(state.wandMask, amt, true)" in EDITOR
-    assert "_colorRangeMask(src.data, src.w, src.h, target, fuzz)" in EDITOR
+    assert "'selection.grow': {" in CONTROL_COMMANDS
+    assert "'selection.similar': {" in CONTROL_COMMANDS
+    assert "_growMaskCanvas(state.wandMask, amt, true)" in CONTROL_COMMANDS
+    assert "_colorRangeMask(src.data, src.w, src.h, target, fuzz)" in CONTROL_COMMANDS
 
 
 def test_equalize_op_present():
-    assert "'adjustments.equalize': {" in EDITOR
-    assert "_writeLayerData(layer, out);" in EDITOR
+    assert "'adjustments.equalize': {" in CONTROL_COMMANDS
+    assert "_writeLayerData(layer, out);" in CONTROL_COMMANDS
 
 
 def test_arrange_reuses_existing_reorder_op():
-    assert "'layers.reorder': { description:" in EDITOR
-    assert "direction:up|down|top|bottom" in EDITOR or "direction: up|down|top|bottom" in EDITOR
+    assert "'layers.reorder': { description:" in CONTROL_COMMANDS
+    assert "direction:up|down|top|bottom" in CONTROL_COMMANDS or "direction: up|down|top|bottom" in CONTROL_COMMANDS
 
 
 def test_stroke_reuses_retained_effect_machinery():

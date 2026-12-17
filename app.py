@@ -1,11 +1,44 @@
 # app.py — slim orchestrator
-import mimetypes
 import os
 import sys
+
+# A directly executed script is replayed by multiprocessing's spawn bootstrap
+# under ``__mp_main__``. Re-enter through a guarded module so that child
+# bootstraps do not execute this application's imports a second time.
+if __name__ == "__main__" and not getattr(sys, "frozen", False):
+    _app_root = os.path.dirname(os.path.abspath(__file__))
+    _interpreter_flags = sys.orig_argv[1:-len(sys.argv)]
+    if _interpreter_flags and _interpreter_flags[-1] in {"-m", "-c"}:
+        _interpreter_flags.pop()
+    os.execv(
+        sys.executable,
+        [sys.executable, *_interpreter_flags, os.path.join(_app_root, "src", "app_cli.py"), *sys.argv[1:]],
+    )
+
+import mimetypes
+from pathlib import Path
 import asyncio
 import time
 import shutil
 import socket
+
+MIN_PYTHON_VERSION = (3, 11, 5)
+
+
+def check_python_version(version_info=None) -> None:
+    """Fail fast on Python < 3.11.5 (required for patched soupsieve>=4.0.0)."""
+    current = tuple((version_info or sys.version_info)[:3])
+    if current < MIN_PYTHON_VERSION:
+        cur_str = ".".join(str(x) for x in current)
+        req_str = ".".join(str(x) for x in MIN_PYTHON_VERSION)
+        raise SystemExit(
+            f"ERROR: Odysseus requires Python {req_str} or newer (found Python {cur_str}). "
+            f"Python >= {req_str} is required for patched dependency constraints (soupsieve>=4.0.0). "
+            "Upgrade Python and rebuild your virtual environment."
+        )
+
+
+check_python_version()
 
 # On Windows, asyncio.create_subprocess_exec/shell require the ProactorEventLoop.
 # When started via `python -m uvicorn` from a terminal, uvicorn sets this
@@ -68,7 +101,7 @@ from core.constants import (
     BASE_DIR, STATIC_DIR, SESSIONS_FILE,
     REQUEST_TIMEOUT, OPENAI_API_KEY, AUTH_FILE,
 )
-from core.database import SessionLocal, ApiToken
+from core.database import SessionLocal, ApiToken, hv2_bootstrap_ownership
 from core.middleware import (
     SecurityHeadersMiddleware,
     get_application_route_path,
@@ -92,10 +125,11 @@ from starlette.responses import RedirectResponse
 # ========= LOGGING =========
 import logging.handlers
 from core.constants import DATA_DIR
+from core.log_safety import SanitizingFormatter
 
 _root_logger = logging.getLogger()
 _root_logger.setLevel(logging.INFO)
-_formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+_formatter = SanitizingFormatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
 # Clear existing handlers to avoid duplicates
 for _h in list(_root_logger.handlers):
@@ -132,6 +166,23 @@ app = FastAPI(
     description="Comprehensive AI chat with memory, research, and multi-modal capabilities",
     version="1.0.0",
 )
+if hv2_bootstrap_ownership is not None:
+    from src.agent_runtime.native_lifecycle import NativeArbitrationConfig
+    from src.agent_runtime.resource_arbitration import ArbitrationLimits
+
+    app.state._native_arbitration_config = NativeArbitrationConfig(
+        hv2_bootstrap_ownership.path.parent,
+        ArbitrationLimits(2, 2, 1, 1),
+        1000,
+    )
+    app.state._hv2_effective_config = {"startup_owned": True, "canonical_ingress": True,
+                                       "canonical_cohort": "agent",
+                                       "native_http": os.getenv("ODYSSEUS_HV2_NATIVE_HTTP", "").lower() in {"1", "true"},
+                                       "workers": 2,
+                                       "database": str(hv2_bootstrap_ownership.database_path)}
+else:
+    app.state._hv2_effective_config = {"startup_owned": False, "canonical_ingress": False,
+                                       "native_http": False}
 
 # ========= CORS =========
 CORS_ALLOW_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
@@ -308,7 +359,6 @@ if AUTH_ENABLED:
         "/api/auth/logout",
         "/api/auth/status",
         "/api/auth/features",
-        "/api/auth/settings",
         "/api/auth/integrations/presets",
         "/api/health",
         "/api/version",
@@ -335,7 +385,7 @@ if AUTH_ENABLED:
             return True
         return any(p.match(path) for p in AUTH_EXEMPT_PATTERNS)
 
-    # In-memory token cache: prefix → list[(token_id, token_hash, owner, scopes)]. The DB
+    # In-memory token cache: prefix → [(token_id, token_hash, owner, scopes, generation)]. The DB
     # query was running on every API-bearer request and scanning bcrypt
     # checks linearly. With this cache, we hit the DB only when the cache
     # version bumps (token created/revoked) — see _token_cache_invalidate
@@ -360,10 +410,15 @@ if AUTH_ENABLED:
         new_map = defaultdict(list)
         db = SessionLocal()
         try:
+            generations = {
+                name: auth_manager.get_user_created_stamp(name)
+                for name in auth_manager.users
+            }
             rows = db.query(ApiToken).filter(ApiToken.is_active == True).all()
             for r in rows:
                 owner_key = normalize_known_username(auth_manager.users, getattr(r, "owner", None))
-                if not owner_key:
+                generation = generations.get(owner_key)
+                if generation is None:
                     logger.warning(
                         "Ignoring active API token '%s' for unknown auth user '%s'",
                         getattr(r, "id", ""),
@@ -371,7 +426,7 @@ if AUTH_ENABLED:
                     )
                     continue
                 scopes = [s.strip() for s in (getattr(r, "scopes", "") or "chat").split(",") if s.strip()]
-                new_map[r.token_prefix].append((r.id, r.token_hash, owner_key, scopes))
+                new_map[r.token_prefix].append((r.id, r.token_hash, owner_key, scopes, generation))
         finally:
             db.close()
         _token_cache = dict(new_map)
@@ -487,7 +542,7 @@ if AUTH_ENABLED:
                     matched_id = None
                     matched_owner = None
                     matched_scopes = []
-                    for tid, thash, owner, scopes in candidates:
+                    for tid, thash, owner, scopes, generation in candidates:
                         if _bcrypt.checkpw(raw_token.encode(), thash.encode()):
                             matched_id = tid
                             matched_owner = owner
@@ -495,7 +550,7 @@ if AUTH_ENABLED:
                             break
                     if matched_id:
                         auth_mgr = getattr(app.state, "auth_manager", None) or auth_manager
-                        if auth_mgr and hasattr(auth_mgr, "is_user_active") and not auth_mgr.is_user_active(matched_owner):
+                        if auth_mgr.get_user_created_stamp(matched_owner) != generation:
                             app.state._token_cache_dirty = True
                             return JSONResponse(status_code=401, content={"error": "API token owner account is inactive or pending deletion"})
                         # Update last_used_at off the hot path. Doing it
@@ -521,6 +576,7 @@ if AUTH_ENABLED:
                         request.state.api_token = True
                         request.state.api_token_id = matched_id
                         request.state.api_token_owner = matched_owner
+                        request.state.owner_created = generation
                         request.state.api_token_scopes = matched_scopes
                         return await call_next(request)
                 except Exception:
@@ -530,7 +586,8 @@ if AUTH_ENABLED:
 
             # --- Cookie-based session auth ---
             token = request.cookies.get(SESSION_COOKIE)
-            if not auth_manager.validate_token(token):
+            identity = auth_manager.get_session_identity(token)
+            if identity is None:
                 if path.startswith("/api/"):
                     return JSONResponse(status_code=401, content={"error": "Not authenticated"})
                 return RedirectResponse(
@@ -539,7 +596,7 @@ if AUTH_ENABLED:
                 )
 
             # Attach current username to request state for downstream routes
-            request.state.current_user = auth_manager.get_username_for_token(token)
+            request.state.current_user, request.state.owner_created = identity
             request.state.api_token = False
             return await call_next(request)
 
@@ -554,7 +611,7 @@ os.makedirs(STATIC_DIR, exist_ok=True)
 
 class _RevalidatingStatic(StaticFiles):
     """Serve static assets normally, but force the browser to REVALIDATE
-    source files (.js/.css/.html) on every load instead of serving a stale
+    source files (.js/.mjs/.css/.html) on every load instead of serving a stale
     copy from disk cache. The app ships raw ES modules with no build step or
     versioned URLs, so browsers were caching modules across deploys — a code
     change wouldn't appear without a manual hard-refresh. `no-cache` keeps the
@@ -563,7 +620,7 @@ class _RevalidatingStatic(StaticFiles):
 
     async def get_response(self, path, scope):
         resp = await super().get_response(path, scope)
-        if path.endswith((".js", ".css", ".html")):
+        if path.endswith((".js", ".mjs", ".css", ".html")):
             resp.headers["Cache-Control"] = "no-cache"
         return resp
 
@@ -581,11 +638,20 @@ async def serve_generated_image(filename: str, request: Request):
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     # 2. Ownership verification:
-    # If auth is enabled, verify caller identity and ownership BEFORE probing disk,
-    # preventing existence oracles during outages or unauthorized requests.
-    from src.auth_helpers import auth_disabled, effective_user
+    # If auth is enabled, verify caller identity, delegated token scope, and
+    # ownership BEFORE probing disk, preventing existence oracles during
+    # outages or unauthorized requests.
+    from src.auth_helpers import (
+        auth_disabled,
+        effective_user,
+        is_delegated_credential,
+        require_api_token_scope,
+    )
     if not auth_disabled():
-        _user = effective_user(request)
+        if is_delegated_credential(request):
+            _user = require_api_token_scope(request, "chat")
+        else:
+            _user = effective_user(request)
         if not _user:
             raise HTTPException(status_code=401, detail="Not authenticated")
 
@@ -785,6 +851,10 @@ app.include_router(setup_session_routes(
     upload_handler=upload_handler,
     skills_manager=skills_manager,
 ))
+
+# Per-chat execution policy (Plan / Ask / Auto / YOLO), owner-only.
+from routes.execution_policy_routes import router as execution_policy_router
+app.include_router(execution_policy_router)
 
 # Admin Danger Zone wipes (Settings → System → Danger Zone)
 from routes.admin_wipe.admin_wipe_routes import setup_admin_wipe_routes
@@ -1207,19 +1277,50 @@ def _docker_default_gateway_ip() -> str:
 # ========= LIFECYCLE =========
 
 @asynccontextmanager
-async def _lifespan(app):
-    """Modern lifespan context manager replacing deprecated @app.on_event."""
-    # ── STARTUP ──
-    await _startup_event()
-    yield
-    # ── SHUTDOWN ──
-    await _shutdown_event()
+async def _lifespan(application):
+    """Own application services for one ASGI lifespan."""
+    from src import shutdown
+
+    config = getattr(application.state, "_native_arbitration_config", None)
+    if config is not None:
+        if (application is not app or shutdown.is_shutting_down()
+                or getattr(application.state, "_native_arbitration_started", False)):
+            raise RuntimeError("Native arbitration requires a fresh application process")
+        application.state._native_arbitration_started = True
+    native = None
+    from src.workspace_broker import runtime as protected_runtime
+    try:
+        # SEC-01: a launcher-configured protected workspace is authenticated
+        # and status-reconciled before any run can start, or startup fails.
+        await protected_runtime.open_configured_workspace(hv2_bootstrap_ownership)
+        if config is not None:
+            from src.agent_runtime.native_lifecycle import NativeArbitrationLifecycle
+
+            native = NativeArbitrationLifecycle.start(config)
+        await _startup_event()
+        if native is not None:
+            if shutdown.is_shutting_down():
+                raise RuntimeError("Shutdown interrupted native arbitration startup")
+            application.state._native_arbitration = native
+            native = None  # Shutdown now owns the published binding.
+        yield
+    finally:
+        if native is not None:
+            native.close()
+            unfinished = await native.drain(10)
+            if unfinished:
+                logger.warning("Native startup cleanup left %s operation(s) unfinished", unfinished)
+        await _shutdown_event(application)
+        protected_runtime.close_protected_workspace()
 
 app.router.lifespan_context = _lifespan
 
 
 async def _startup_event():
     global upload_cleanup_task
+    from src import shutdown
+    if shutdown.is_shutting_down():
+        return
     logger.info("Application starting up...")
 
     # Enforce single-writer deployment contract across processes
@@ -1244,23 +1345,17 @@ async def _startup_event():
             ) from e
 
     webhook_manager.set_loop(asyncio.get_running_loop())
-    # Wipe any leftover incognito sessions from previous process — they're
-    # ephemeral by design and must not survive a restart.
+    # Wipe any leftover explicitly-marked incognito sessions from previous process
+    # (never infers incognito state from display names like Nobody or Incognito).
     try:
-        from core.database import SessionLocal as _SL, Session as _DbSess, ChatMessage as _DbMsg
-        _db = _SL()
-        try:
-            _ghosts = _db.query(_DbSess).filter(_DbSess.name.in_(("Nobody", "Incognito"))).all()
-            for _g in _ghosts:
-                _db.query(_DbMsg).filter(_DbMsg.session_id == _g.id).delete()
-                _db.delete(_g)
-            if _ghosts:
-                _db.commit()
-                logger.info(f"Purged {len(_ghosts)} leftover incognito session(s)")
-        finally:
-            _db.close()
+        from src.incognito_cleanup import purge_incognito_sessions
+        purge_incognito_sessions(
+            startup_mode=True,
+            session_manager=session_manager,
+            limit=500,
+        )
     except Exception as e:
-        logger.debug(f"Incognito purge skipped: {e}")
+        logger.debug("Incognito purge skipped (%s)", type(e).__name__)
     # Strong refs to fire-and-forget startup tasks. Without this, Python may
     # GC tasks created with `asyncio.create_task(...)` before they finish.
     _startup_tasks: list[asyncio.Task] = getattr(app.state, "_startup_tasks", [])
@@ -1289,13 +1384,15 @@ async def _startup_event():
         try:
             from src.builtin_mcp import register_builtin_servers
             await register_builtin_servers(mcp_manager)
-        except BaseException as e:
+        except Exception as e:
             logger.warning(f"Built-in MCP registration failed (non-critical): {type(e).__name__}: {e}")
+        if shutdown.is_shutting_down():
+            return
         try:
             await mcp_manager.connect_all_enabled()
         except asyncio.TimeoutError:
             logger.warning("User MCP startup timed out (non-critical)")
-        except BaseException as e:
+        except Exception as e:
             logger.warning(f"MCP startup failed (non-critical): {type(e).__name__}: {e}")
 
     _startup_tasks.append(asyncio.create_task(_startup_mcp_connections()))
@@ -1411,6 +1508,8 @@ async def _startup_event():
     # Reconcile built-in tasks before the runner starts. Otherwise legacy
     # scheduled built-ins can fire once before being converted to event tasks.
     await _ensure_default_tasks()
+    if shutdown.is_shutting_down():
+        return
 
     # Disk-backed skills are not covered by the DB legacy-owner sweep. Repair
     # ownerless or deleted/test-owner SKILL.md files so strict owner filtering
@@ -1453,6 +1552,8 @@ async def _startup_event():
             "In-process task scheduler disabled (ODYSSEUS_INPROCESS_TASKS=0); "
             "drive task firing externally (e.g. cron)."
         )
+    if shutdown.is_shutting_down():
+        return
     # Periodic null-owner sweep — re-runs the legacy-owner assignment hourly
     # so any data created while auth was disabled / localhost-bypassed gets
     # claimed by the admin instead of staying world-visible (M19).
@@ -1492,42 +1593,89 @@ async def _startup_event():
 
     logger.info("Application startup complete")
 
-async def _shutdown_event():
+def _begin_runtime_shutdown(application=None):
+    """Start shutdown once, including from the pre-uvicorn-wait signal path."""
+    from src import shutdown as _shutdown
+
+    if application is None:
+        application = app
+    task = getattr(application.state, '_runtime_shutdown_task', None)
+    if task is None:
+        native = getattr(application.state, "_native_arbitration", None)
+        if native is not None:
+            native.close()
+        _shutdown.request_shutdown()
+        startup_tasks = list(getattr(application.state, '_startup_tasks', ()))
+        if upload_cleanup_task is not None:
+            startup_tasks.append(upload_cleanup_task)
+        from routes.chat_helpers import chat_tasks_for_shutdown
+        from routes.skills_routes import cancel_skill_jobs_for_shutdown
+        startup_tasks.extend(chat_tasks_for_shutdown())
+        startup_tasks.extend(cancel_skill_jobs_for_shutdown())
+        task = asyncio.create_task(_shutdown.stop_runtime(
+            scheduler=task_scheduler, research_handler=research_handler,
+            startup_tasks=startup_tasks,
+            drain_native=native.drain if native is not None else None,
+        ))
+        application.state._runtime_shutdown_task = task
+    return task
+
+
+async def _shutdown_event(application=None):
+    if application is None:
+        application = app
+    task = getattr(application.state, '_application_shutdown_task', None)
+    if task is None:
+        task = asyncio.create_task(_shutdown_application(application))
+        application.state._application_shutdown_task = task
+    done, _ = await asyncio.wait({task}, timeout=27)
+    if done:
+        task.result()
+    else:
+        logger.warning('Application shutdown deadline reached')
+
+
+async def _shutdown_application(application):
     logger.info("Application shutting down...")
-    background_delivery = getattr(app.state, 'background_tool_delivery_task', None)
-    if background_delivery:
-        background_delivery.cancel()
-        try:
-            await background_delivery
-        except asyncio.CancelledError:
-            pass
+    from src import shutdown
+    # asyncio.wait does not forward a lifespan cancellation into the owner.
+    runtime_task = _begin_runtime_shutdown(application)
+    done, _ = await asyncio.wait({runtime_task}, timeout=11)
+    if not done or runtime_task.result():
+        # Cleanup still owns these transports. Do not sever them underneath a
+        # pending save/tool or report a complete shutdown after its deadline.
+        logger.warning('Application shutdown deadline reached with unfinished runtime cleanup')
+        return
+    if getattr(application.state, "_native_arbitration", None) is not None:
+        application.state._native_arbitration = None
+    completed = True
     try:
         from src.agent_tools.web_tools import shutdown_private_browser_sessions
-        await shutdown_private_browser_sessions()
+        completed = await shutdown.close_resource(shutdown_private_browser_sessions()) and completed
     except Exception as e:
+        completed = False
         logger.warning(f"Private browser shutdown error: {e}")
-    if upload_cleanup_task:
-        upload_cleanup_task.cancel()
-        try:
-            await upload_cleanup_task
-        except asyncio.CancelledError:
-            pass
-    # Stop task scheduler (no-op if it never started under the gate)
-    try:
-        await task_scheduler.stop()
-    except Exception:
-        pass
     # Close webhook manager
     try:
-        await webhook_manager.close()
+        completed = await shutdown.close_resource(webhook_manager.close()) and completed
     except Exception as e:
+        completed = False
         logger.warning(f"Webhook manager shutdown error: {e}")
     # Disconnect all MCP servers
     try:
-        await mcp_manager.disconnect_all()
+        completed = await shutdown.close_resource(mcp_manager.disconnect_all()) and completed
     except Exception as e:
+        completed = False
         logger.warning(f"MCP shutdown error: {e}")
-
+    # The ASGI loop owns the primary provider client. Close it only after
+    # runtime producers have drained, on this same loop.
+    try:
+        llm_core = sys.modules.get("src.llm_core")
+        if llm_core is not None:
+            completed = await shutdown.close_resource(llm_core.aclose_loop_http_client()) and completed
+    except Exception as e:
+        completed = False
+        logger.warning("Provider client shutdown error: %s", e)
     _lock_f = getattr(app.state, "_writer_lock_file", None)
     if _lock_f:
         try:
@@ -1537,45 +1685,15 @@ async def _shutdown_event():
             _lock_f.close()
         except Exception:
             pass
-
-    logger.info("Application shutdown complete")
+    if completed:
+        logger.info("Application shutdown complete")
+    else:
+        logger.warning("Application shutdown incomplete: supporting resource cleanup failed")
 
 
 if __name__ == "__main__":
-    import uvicorn
+    # Frozen launchers retain their existing direct server path. Source
+    # execution has already re-entered through the guarded CLI shim.
+    from src.app_cli import start_server
 
-    bind_host = os.getenv("APP_BIND", "127.0.0.1")
-    bind_port = int(os.getenv("APP_PORT", "7011"))
-
-    # Give in-flight requests time to finish on SIGTERM instead of being cut
-    # off mid-flight. Diffusion edits run 60-120 s; outpaint/extend can run up
-    # to ~330 s (provider cap 900 s), so default the graceful window to 900 s.
-    # systemd's TimeoutStopSec must exceed this (see the graceful-stop drop-in).
-    #
-    # We hook uvicorn's signal handler so a SIGTERM also flips src.shutdown:
-    # SSE / streaming generators check it and end promptly, so an open browser
-    # stream cannot stall a restart for the whole window. The long window stays
-    # a safety net for genuine in-flight image ops.
-    from src import shutdown as _shutdown
-
-    config = uvicorn.Config(
-        app,
-        host=bind_host,
-        port=bind_port,
-        log_level="info",
-        timeout_graceful_shutdown=int(os.getenv("ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT", "900") or 900),
-    )
-    server = uvicorn.Server(config)
-
-    # uvicorn's capture_signals() wires SIGINT/SIGTERM to self.handle_exit, so
-    # wrapping that method lets us set the shutdown flag before the normal exit
-    # path runs (this uvicorn version has no install_signal_handlers kwarg).
-    _uvicorn_handle_exit = server.handle_exit
-
-    def _handle_shutdown_signal(signum, frame):
-        _shutdown.request_shutdown()
-        _uvicorn_handle_exit(signum, frame)
-
-    server.handle_exit = _handle_shutdown_signal
-
-    server.run()
+    start_server(app, _begin_runtime_shutdown)

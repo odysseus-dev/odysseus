@@ -4,8 +4,9 @@ rapidocr==3.9.2
 onnxruntime>=1.20,<2
 # The app handles their absence gracefully (clear error message on first use).
 #
-# Note: chromadb-client + fastembed moved to requirements.txt — RAG, semantic
-# memory, and tool selection are core paths, so they ship by default now.
+# Note: chromadb-client + fastembed are core dependencies for RAG, semantic
+# memory, and tool selection. Speech-to-text remains optional because both
+# consumers lazy-load it and return an installation hint when it is absent.
 
 # Local speech-to-text (microphone -> text) via faster-whisper, for the
 # "local" STT provider. Runs on CPU out of the box (CTranslate2 backend, no
@@ -15,9 +16,11 @@ onnxruntime>=1.20,<2
 # GPU-accelerated transcription — it's auto-detected, CPU is used otherwise.
 faster-whisper
 # faster-whisper <=1.2.1 calls av.open(metadata_errors=...), removed in PyAV 19.
-# Exact pin per the 30-day release-age policy (#485); 18.1.1 is too new.
-# Drop once faster-whisper ships a PyAV 19 compatible release.
-av==18.1.0
+# av==18.1.0 was yanked on PyPI for double-free memory corruption when decoding
+# audio with custom channel layouts (PyAV#2444). Pin av==18.1.1 (published
+# 2026-11-21) under the security-fix exception in issue #485; reaches 30-day
+# release age on 2026-12-21. Drop once faster-whisper supports PyAV 19.
+av==18.1.1
 
 # Local text-to-speech via Kokoro-82M for the "local" TTS provider.
 # Kokoro 0.9.4 declares Python >=3.10,<3.13; Odysseus itself requires 3.11+,

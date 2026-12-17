@@ -36,13 +36,13 @@ def test_list_sorts_parsed_dates_without_changing_row_schema(monkeypatch, dates,
             return 'OK', [(b'1 (FLAGS (\\Seen) RFC822.HEADER)', (raw+'\r\n').encode())]
 
     @contextmanager
-    def imap(_):
+    def imap(_account, owner=""):
         yield Connection()
 
     rows = []
     monkeypatch.setattr(cli, '_imap', imap)
     monkeypatch.setattr(cli, 'emit', lambda value, args: rows.extend(value))
-    cli.cmd_list(SimpleNamespace(account='fixture', folder='INBOX', limit=20))
+    cli.cmd_list(SimpleNamespace(account='fixture', owner=None, folder='INBOX', limit=20))
     assert [row['uid'] for row in rows] == expected
     assert fetched == [str(i) for i in range(len(dates), 0, -1)]
     assert all(set(row) == {'uid', 'date', 'from_addr', 'from_name', 'subject', 'is_read', 'is_answered'} for row in rows)
@@ -59,8 +59,8 @@ def test_list_still_limits_the_arrival_batch(monkeypatch):
             fetched.append(uid)
             return 'OK', [(b'3 (FLAGS () RFC822.HEADER)', b'From: x@example.com\r\nSubject: bounded\r\n\r\n')]
     @contextmanager
-    def imap(_):yield Connection()
+    def imap(_account, owner=""):yield Connection()
     monkeypatch.setattr(cli, '_imap', imap)
     monkeypatch.setattr(cli, 'emit', lambda *_:None)
-    cli.cmd_list(SimpleNamespace(account='fixture', folder='INBOX', limit=1))
+    cli.cmd_list(SimpleNamespace(account='fixture', owner=None, folder='INBOX', limit=1))
     assert fetched == [b'3']

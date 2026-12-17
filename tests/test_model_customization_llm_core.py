@@ -15,6 +15,13 @@ import pytest
 
 from core import database
 from src import llm_core
+from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
+
+
+@pytest.fixture(autouse=True)
+def _route_outbound_to_patched_httpx(monkeypatch):
+    # These tests fake the network by patching httpx methods; see the helper.
+    route_safe_requests_to_patched_httpx(monkeypatch)
 from src import model_customization as mc
 from tests.helpers.sqlite_db import make_temp_sqlite
 

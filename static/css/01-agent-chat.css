@@ -2498,6 +2498,78 @@ body.bg-pattern-ascii-fireflies {
 	      grid-template-columns: minmax(0, 1fr) auto;
 	      align-items: start;
 	    }
+
+    .chat-input-top:has(> .execution-policy:not([hidden])) {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+    }
+    .chat-input-top:has(> .execution-policy:not([hidden])) > :is(.model-picker-wrap, .cmp-eval-wrap) {
+      grid-column: 3;
+    }
+    .chat-input-top:has(> .execution-policy:not([hidden])) #model-picker-label {
+      max-width: min(120px, 23vw);
+    }
+    .execution-policy:not([hidden]) {
+      grid-column: 2;
+      grid-row: 1;
+      display: flex;
+      margin-right: 3px;
+    }
+    .execution-policy[data-mode]:not([data-mode="ask"]) #execution-policy-toggle {
+      color: var(--fg);
+      background: color-mix(in srgb, var(--accent, var(--red)) 12%, transparent);
+      border-color: color-mix(in srgb, var(--accent, var(--red)) 35%, transparent);
+    }
+    #execution-policy-toggle:disabled { opacity: .65; cursor: default; }
+    #execution-policy-toggle:focus-visible,
+    #execution-policy-panel :focus-visible { outline: 2px solid var(--accent, var(--red)); outline-offset: 2px; }
+    #execution-policy-panel {
+      position: fixed;
+      inset: auto;
+      margin: 0;
+      box-sizing: border-box;
+      width: min(340px, 100vw - 24px);
+      max-height: 75dvh;
+      overflow: auto;
+      overscroll-behavior: contain;
+      overflow-wrap: anywhere;
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--panel);
+      color: var(--fg);
+      font: inherit;
+      font-size: 12px;
+      line-height: 1.5;
+      box-shadow: 0 8px 26px rgb(0 0 0 / 20%);
+    }
+    #execution-policy-panel .settings-select { max-width: 100%; }
+    #execution-policy-panel .confirm-btn { padding: 6px 10px; font-size: inherit; }
+    #execution-policy-status { white-space: pre-line; margin-top: 8px; }
+    #execution-policy-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    #execution-policy-form { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 10px; }
+    @media (pointer: coarse) {
+      #execution-policy-toggle, #execution-policy-panel .confirm-btn { min-height: 32px; }
+      #execution-policy-panel :is(input[type="text"], select) { font-size: 16px; }
+    }
+    #execution-policy-form-title { font-weight: 600; }
+    #execution-policy-form > div { margin-bottom: 6px; }
+    #execution-policy-yolo-perms label {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      padding: 3px 0;
+    }
+    #execution-policy-yolo-perms input {
+      flex: none;
+      margin: 0;
+      accent-color: var(--accent, var(--red));
+    }
+    #execution-policy-objective {
+      display: block;
+      box-sizing: border-box;
+      width: 100%;
+      margin: 8px 0;
+    }
 	    .plan-mode-status {
 	      position: absolute;
 	      right: 0;
@@ -2516,6 +2588,9 @@ body.bg-pattern-ascii-fireflies {
 		      font-weight: 700;
 		      line-height: 1;
 		      transition: opacity 0.22s ease, transform 0.22s ease;
+		    }
+		    .chat-input-top:has(.execution-policy:not([hidden])) .plan-mode-status {
+		      display: none;
 		    }
 		    .plan-mode-status[hidden] {
 		      display: none !important;
@@ -2559,7 +2634,7 @@ body.bg-pattern-ascii-fireflies {
 	      transition: opacity 0.22s ease, transform 0.22s ease;
 	      will-change: opacity, transform;
 	    }
-	    body.plan-mode-active .chat-input-top > .model-picker-wrap {
+	    body.plan-mode-active .chat-input-top:not(:has(.execution-policy:not([hidden]))) > .model-picker-wrap {
 	      opacity: 0;
 	      pointer-events: none;
 	      transform: translateY(-4px) scale(0.96);

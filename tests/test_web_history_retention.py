@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from src.clean_agent_preview import conversation
+from backend.agent.compact_history import conversation
 
 
 def test_web_heavy_followup_keeps_conversation_subject():

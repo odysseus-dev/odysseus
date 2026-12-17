@@ -11,6 +11,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 import ssl
+import zlib
 from typing import Callable, Iterable, cast
 from urllib.parse import urljoin, urlparse
 
@@ -23,6 +24,7 @@ from src.constants import WEB_FETCH_HARD_MAX_BYTES, WEB_FETCH_SOFT_MAX_BYTES
 _PRIVATE_NETWORKS = (
     ipaddress.ip_network("0.0.0.0/8"),
     ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("172.16.0.0/12"),
@@ -34,6 +36,10 @@ _PRIVATE_NETWORKS = (
 
 
 def _is_private_address(addr: ipaddress._BaseAddress) -> bool:
+    from src.url_safety import _classify
+
+    if _classify(addr, block_private=True) is not None:
+        return True
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
     return (
@@ -160,6 +166,58 @@ _HTTPCORE_TO_HTTPX_EXC = {
 }
 
 
+class BodyTooLargeError(Exception):
+    """The response body exceeded the hard fetch ceiling."""
+
+    def __init__(self, url: str, declared_bytes: int):
+        self.url = url
+        self.declared_bytes = declared_bytes
+        super().__init__(
+            f"response body is {declared_bytes:,} bytes, over the "
+            f"{WEB_FETCH_HARD_MAX_BYTES:,}-byte hard cap"
+        )
+
+
+def _map_httpcore_exception(exc: Exception) -> Exception:
+    mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
+    return mapped(str(exc)) if mapped is not None else exc
+
+
+class _PinnedResponseStream(httpx.SyncByteStream):
+    """Expose an httpcore stream without buffering and cap raw input."""
+
+    def __init__(self, stream: Iterable[bytes], url: str):
+        self._stream = stream
+        self._url = url
+        self._closed = False
+
+    def __iter__(self):
+        read = 0
+        try:
+            for chunk in self._stream:
+                read += len(chunk)
+                if read > WEB_FETCH_HARD_MAX_BYTES:
+                    self.close()
+                    raise BodyTooLargeError(self._url, read)
+                yield chunk
+        except BodyTooLargeError:
+            raise
+        except Exception as exc:
+            self.close()
+            mapped = _map_httpcore_exception(exc)
+            if mapped is exc:
+                raise
+            raise mapped from exc
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        close = getattr(self._stream, "close", None)
+        if close is not None:
+            close()
+
+
 class _PinnedTransport(httpx.BaseTransport):
     """Transport that pins every TCP connect to a pre-resolved IP."""
 
@@ -193,34 +251,23 @@ class _PinnedTransport(httpx.BaseTransport):
         )
         try:
             httpcore_resp = self._pool.handle_request(httpcore_req)
-            content = b"".join(cast(Iterable[bytes], httpcore_resp.stream))
         except Exception as exc:
-            mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
-            if mapped is not None:
-                raise mapped(str(exc)) from exc
-            raise
+            mapped = _map_httpcore_exception(exc)
+            if mapped is exc:
+                raise
+            raise mapped from exc
 
         return httpx.Response(
             status_code=httpcore_resp.status,
             headers=httpcore_resp.headers,
-            content=content,
+            stream=_PinnedResponseStream(
+                cast(Iterable[bytes], httpcore_resp.stream), str(request.url)
+            ),
             extensions=httpcore_resp.extensions,
         )
 
     def close(self) -> None:
         self._pool.close()
-
-
-class BodyTooLargeError(Exception):
-    """The server declared a body larger than the hard fetch ceiling."""
-
-    def __init__(self, url: str, declared_bytes: int):
-        self.url = url
-        self.declared_bytes = declared_bytes
-        super().__init__(
-            f"response body is {declared_bytes:,} bytes, over the "
-            f"{WEB_FETCH_HARD_MAX_BYTES:,}-byte hard cap"
-        )
 
 
 class _CappedFetch:
@@ -281,11 +328,12 @@ def _get_public_url(
     """Capped streaming GET with SSRF-guarded, DNS-pinned redirects."""
     resolve_public_ips = resolve_public_ips or _resolve_public_ips
     transport_factory = transport_factory or _PinnedTransport
-    cap = min(max_bytes or WEB_FETCH_SOFT_MAX_BYTES, WEB_FETCH_HARD_MAX_BYTES)
+    cap = max(0, min(max_bytes or WEB_FETCH_SOFT_MAX_BYTES, WEB_FETCH_HARD_MAX_BYTES))
     current = url
     for _ in range(max_redirects + 1):
         ips = resolve_public_ips(current)
-        req_headers = dict(headers or {})
+        req_headers = httpx.Headers(headers)
+        req_headers["Accept-Encoding"] = "gzip, deflate"
 
         with httpx.Client(
             headers=req_headers,
@@ -326,7 +374,7 @@ def _get_public_url(
                 chunks = []
                 read = 0
                 truncated = False
-                for chunk in response.iter_bytes():
+                for chunk in _iter_bounded_body(response, enc, cap):
                     read += len(chunk)
                     if read > cap:
                         keep = cap - (read - len(chunk))
@@ -349,3 +397,63 @@ def _get_public_url(
     raise httpx.RequestError(
         "Too many redirects", request=httpx.Request("GET", current)
     )
+
+
+_GZIP_MAGIC = b"\x1f\x8b"
+
+
+def _iter_bounded_body(
+    response: httpx.Response, encoding: str, cap: int
+) -> Iterable[bytes]:
+    if encoding in ("", "identity"):
+        yield from response.iter_raw()
+        return
+    if encoding not in ("gzip", "deflate"):
+        raise httpx.DecodingError("Unsupported response content encoding", request=response.request)
+
+    gzip = encoding == "gzip"
+    window = zlib.MAX_WBITS
+    decoder = zlib.decompressobj(window | 16 if gzip else window)
+    remaining = cap + 1
+    started = False
+    prefix = b""
+    try:
+        for chunk in response.iter_raw():
+            if not gzip and not started and len(prefix) + len(chunk) < 2:
+                prefix += chunk
+                continue
+            if prefix:
+                chunk = prefix + chunk
+                prefix = b""
+            while chunk:
+                if decoder.eof:
+                    if not gzip:
+                        raise httpx.DecodingError("Unexpected data after deflate stream", request=response.request)
+                    magic = _GZIP_MAGIC[: len(chunk)]
+                    if not chunk.startswith(magic):
+                        # Padding or junk after the last member. httpx ignores
+                        # it too, so end the body here instead of failing.
+                        return
+                    if len(chunk) < len(_GZIP_MAGIC):
+                        prefix = chunk
+                        break
+                    decoder = zlib.decompressobj(window | 16)
+                try:
+                    decoded = decoder.decompress(chunk, remaining)
+                except zlib.error:
+                    if gzip or started:
+                        raise
+                    # Some servers send raw deflate without a zlib wrapper.
+                    decoder = zlib.decompressobj(-window)
+                    decoded = decoder.decompress(chunk, remaining)
+                started = True
+                remaining -= len(decoded)
+                if decoded:
+                    yield decoded
+                if remaining == 0:
+                    return
+                chunk = decoder.unused_data if decoder.eof else decoder.unconsumed_tail
+    except zlib.error as exc:
+        raise httpx.DecodingError("Invalid compressed response", request=response.request) from exc
+    if not decoder.eof and (prefix or started):
+        raise httpx.DecodingError("Incomplete compressed response", request=response.request)

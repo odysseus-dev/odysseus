@@ -53,7 +53,8 @@ async def _turn(monkeypatch, db, session_id, selected=None):
     async def agent_stream(*args, **kwargs):
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", agent_stream)
+    # The route runs the canonical agent runtime through its application adapter.
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", agent_stream)
     monkeypatch.setattr(chat_routes, "SessionLocal", db)
     monkeypatch.setattr(chat_routes, "coerce_message_and_session", lambda *a, **kw: ("edit it", session_id))
     request = _RouteRequest("agent")
@@ -123,14 +124,18 @@ def test_the_user_message_records_its_context_notes():
 
 def test_the_sessions_list_names_a_chats_note(monkeypatch, db):
     from unittest.mock import MagicMock
+    from fastapi import APIRouter
     import routes.session_routes as session_routes
+    # Route registration captures this test's manager in each endpoint.
+    monkeypatch.setattr(session_routes, "router", APIRouter(
+        prefix="/api", dependencies=session_routes.router.dependencies))
     monkeypatch.setattr(session_routes, "SessionLocal", db)
     monkeypatch.setattr(session_routes, "effective_user", lambda request: "alice")
     manager = MagicMock()
     # Both chats are live in memory, so the list keeps them though they have no messages.
     manager.get_sessions_for_user.return_value = {SID: MagicMock(), PLAIN: MagicMock()}
     router = session_routes.setup_session_routes(manager, {})
-    endpoint = [r.endpoint for r in router.routes if getattr(r, "path", "") == "/api/sessions" and "GET" in getattr(r, "methods", set())][-1]
+    endpoint, = (r.endpoint for r in router.routes if r.path == "/api/sessions" and "GET" in r.methods)
     listed = {row["id"]: row for row in endpoint(request=MagicMock())}
     assert listed[SID]["note_scope_id"] == MINE
     assert listed[PLAIN]["note_scope_id"] is None

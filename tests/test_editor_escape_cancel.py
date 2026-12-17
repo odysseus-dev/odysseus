@@ -14,7 +14,7 @@ def test_escape_cancels_transient_editor_tools_before_editor_guard():
     lasso = EDITOR.index("if (state.lassoActive || state.lassoPoints.length)", marquee)
     gradient = EDITOR.index("if (state.gradientActive)", lasso)
     stroke = EDITOR.index("if (state.drawing)", gradient)
-    shape = EDITOR.index("if (_shapeDraft)", stroke)
+    shape = EDITOR.index("if (_hasShapeDraft())", stroke)
     guard = EDITOR.index("if (window.__galleryEditLive || _galleryEditMounted())", shape)
     assert crop < marquee < lasso < gradient < stroke < shape < guard
     assert "_marqueeTool.cancel('escape')" in EDITOR

@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_hover_thumbnail_uses_rendered_layer_output():
-    source = (ROOT / "static/js/galleryEditor.js").read_text()
+    source = (ROOT / "static/js/editor/layer-thumb.js").read_text()
     start = source.index("function _showLayerThumb")
     end = source.index("function _hideLayerThumb", start)
     block = source[start:end]

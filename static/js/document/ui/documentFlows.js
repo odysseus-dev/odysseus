@@ -292,7 +292,7 @@ export async function loadDocument(docId) {
     _ensureDocPaneMounted();
     _showLoadingOverlay();
     try {
-      const res = await fetch(`${API_BASE}/api/document/${docId}`);
+      const res = await fetch(`${API_BASE}/api/document/${encodeURIComponent(docId)}`);
       if (!res.ok) throw new Error(res.status === 404 ? 'Not found' : `HTTP ${res.status}`);
       const doc = await res.json();
       if (generation !== _documentNavigationGeneration) return false;

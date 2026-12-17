@@ -14,6 +14,7 @@ import {
   _TALON_WROTE, _TALON_FROM, _TALON_SENT, _TALON_ORIG_RE,
   _SIG_BLOAT_MIN_CHARS,
 } from './utils.js';
+import { _htmlToPlainText } from '../document/domain/documentKinds.js';
 
 // No leading icon on the signature fold — the user explicitly does not
 // want a star/emoji-style glyph in this header.
@@ -34,7 +35,7 @@ function _esc(text) {
 // hit → signature.
 export function _looksLikeSignature(html) {
   if (!html) return false;
-  const txt = String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const txt = _htmlToPlainText(html).replace(/\s+/g, ' ').trim();
   if (!txt) return false;
   let score = 0;
   const SIG_TELLS = [
@@ -134,14 +135,7 @@ export function _foldSummary(label, iconSvg, meta) {
 // "Jane Doe · Mon, Apr 18, 2026 at 9:31 AM" or `''`.
 export function _extractQuoteMeta(html) {
   if (typeof html !== 'string' || !html) return '';
-  const txt = html
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
+  const txt = _htmlToPlainText(html)
     .replace(/\s+/g, ' ')
     .slice(0, 1500);
 
@@ -187,8 +181,7 @@ export function _peelSigNameLine(htmlAfterClosing) {
   let nameConsumed = false;
   let mm;
   while ((mm = breakRe.exec(htmlAfterClosing)) !== null) {
-    const seg = htmlAfterClosing.slice(cursor, mm.index)
-      .replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim();
+    const seg = _htmlToPlainText(htmlAfterClosing.slice(cursor, mm.index)).trim();
     if (seg.length > 0) {
       const looksBloat = /[@]|tel\.?:|mobile:|phone:|www\.|https?:\/\/|sent from|^\+?\d[\d \-().]{6,}$/i.test(seg);
       if (looksBloat) {
@@ -213,12 +206,7 @@ export function _peelSigNameLine(htmlAfterClosing) {
 
 export function _isBloatedSig(htmlFragment) {
   if (!htmlFragment) return false;
-  const plain = htmlFragment
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+  const plain = _htmlToPlainText(htmlFragment)
     .replace(/\s+/g, ' ')
     .trim();
   return plain.length >= _SIG_BLOAT_MIN_CHARS;

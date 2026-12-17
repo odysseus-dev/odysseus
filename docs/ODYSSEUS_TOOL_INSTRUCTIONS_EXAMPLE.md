@@ -214,4 +214,4 @@ Rule: Call it for an explicit web lookup, then answer from its returned evidence
 
 For “Show my notes,” it may instead receive only `manage_notes`. Tool retrieval reduces prompt size and cross-family confusion, while warm-tool continuity keeps a recently used family available for referential follow-ups.
 
-The authoritative implementation is in `src/tool_schemas.py`, `src/tool_index.py`, `src/turn_contract.py`, and `src/clean_agent_preview.py`. This document is the human-readable example.
+The authoritative implementation is in `src/tool_schemas.py`, `src/tool_index.py`, `src/turn_contract.py`, and `src/agent_runtime/canonical_engine.py`. This document is the human-readable example.

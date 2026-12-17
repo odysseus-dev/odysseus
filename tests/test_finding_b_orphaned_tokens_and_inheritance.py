@@ -647,8 +647,15 @@ def test_single_writer_deployment_lock_enforcement(tmp_path, monkeypatch):
     """P1: Multi-worker consistency: app.py startup rejects concurrent processes on odysseus.lock."""
     import fcntl
     import os
+    import threading
     import app as odysseus_app
+    from src import shutdown
 
+    # Keep this app lifecycle's shutdown signal and completed tasks local to the test.
+    monkeypatch.setattr(shutdown, "_SHUTTING_DOWN", threading.Event())
+    state = odysseus_app.app.state
+    for name in ("_runtime_shutdown_task", "_application_shutdown_task", "_writer_lock_file"):
+        monkeypatch.setattr(state, name, None, raising=False)
     monkeypatch.setattr(odysseus_app, "DATA_DIR", str(tmp_path))
     lock_path = tmp_path / "odysseus.lock"
 
@@ -680,6 +687,8 @@ def test_single_writer_deployment_lock_enforcement(tmp_path, monkeypatch):
 
     # Shutdown releases lock cleanly
     asyncio.run(odysseus_app._shutdown_event())
+    assert shutdown.is_shutting_down()
+    assert state._writer_lock_file.closed
 
 
 def test_auth_cross_process_lock_fails_closed_on_lock_failure(tmp_path, monkeypatch):

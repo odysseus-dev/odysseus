@@ -41,7 +41,7 @@ def execution(tmp_path, monkeypatch):
             captured.update(endpoint_url=kwargs["endpoint_url"], headers=kwargs["headers"])
             yield 'data: {"delta": "Complete"}\n\n'
 
-        monkeypatch.setattr("src.agent_loop.stream_agent_loop", stream)
+        monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", stream)
         researcher = SimpleNamespace(research=AsyncMock(return_value="Complete"),
                                      get_stats=lambda: {}, findings=[])
 

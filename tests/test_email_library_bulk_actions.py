@@ -319,8 +319,14 @@ def _create_test_app(monkeypatch, mailbox: _MockImapConn | None = None, assert_o
         monkeypatch.setattr(routes, "_assert_owns_account", assert_owns_fn)
 
     app = FastAPI()
+
+    @app.middleware("http")
+    async def _auth_browser_session(request, call_next):
+        request.state.current_user = "test-user"
+        request.state.api_token = False
+        return await call_next(request)
+
     app.include_router(routes.setup_email_routes())
-    app.dependency_overrides[routes.require_owner] = lambda: "test-user"
     return TestClient(app)
 
 
@@ -458,8 +464,14 @@ def test_messages_download_bulk_mid_batch_failure_accounting(monkeypatch):
     monkeypatch.setattr(routes, "_imap", mock_imap)
 
     app = FastAPI()
+
+    @app.middleware("http")
+    async def _auth_browser_session(request, call_next):
+        request.state.current_user = "test-user"
+        request.state.api_token = False
+        return await call_next(request)
+
     app.include_router(routes.setup_email_routes())
-    app.dependency_overrides[routes.require_owner] = lambda: "test-user"
     client = TestClient(app)
 
     rows = [{"uid": str(i)} for i in range(1, 11)]
@@ -504,8 +516,14 @@ def test_messages_download_bulk_size_cap_413_boundary(monkeypatch):
     monkeypatch.setattr(routes, "_imap", mock_imap)
 
     app = FastAPI()
+
+    @app.middleware("http")
+    async def _auth_browser_session(request, call_next):
+        request.state.current_user = "test-user"
+        request.state.api_token = False
+        return await call_next(request)
+
     app.include_router(routes.setup_email_routes())
-    app.dependency_overrides[routes.require_owner] = lambda: "test-user"
     client = TestClient(app)
 
     # 52 messages of 10 MB = 520 MB > 512 MiB limit
@@ -537,8 +555,14 @@ def test_messages_download_bulk_per_message_limit_413(monkeypatch):
     monkeypatch.setattr(routes, "_imap", mock_imap)
 
     app = FastAPI()
+
+    @app.middleware("http")
+    async def _auth_browser_session(request, call_next):
+        request.state.current_user = "test-user"
+        request.state.api_token = False
+        return await call_next(request)
+
     app.include_router(routes.setup_email_routes())
-    app.dependency_overrides[routes.require_owner] = lambda: "test-user"
     client = TestClient(app)
 
     res = client.post("/api/email/messages-download-bulk", json={

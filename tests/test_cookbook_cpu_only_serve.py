@@ -7,29 +7,89 @@ on by an Auto profile) produced a command that mixes "zero GPU layers" with
 CUDA/flash-attn and fails to start. The builder now drops those GPU-only flags
 when ngl == 0, per the maintainer's guidance.
 
-cookbook.js pulls in browser globals so it can't run under node; guard the fix
-at the source level: a `_cpuOnly` gate exists and is applied to flash-attn and
-the CUDA unified-memory env.
+Run the real command builder in Chromium with controlled hardware scan results.
 """
-import re
+import json
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
+
+from routes.cookbook_helpers import _powershell_serve_statement, _validate_serve_cmd
 
 SRC = Path(__file__).resolve().parent.parent / "static/js/cookbook.js"
 SERVE_SRC = Path(__file__).resolve().parent.parent / "static/js/cookbookServe.js"
 ROOT = SRC.parent.parent.parent
 ROUTES_SRC = ROOT / "routes/cookbook_routes.py"
 
-def test_cpu_only_drops_gpu_only_flags():
-    text = SRC.read_text(encoding="utf-8")
-    # A CPU-only flag derived from ngl == 0.
-    assert re.search(r"_cpuOnly\s*=\s*String\(f\.ngl\)\.trim\(\)\s*===\s*'0'", text), \
-        "expected a _cpuOnly gate derived from ngl==0"
-    # flash-attn must be suppressed for CPU-only.
-    assert re.search(r"if\s*\(\s*f\.flash_attn\s*&&\s*!_cpuOnly\s*\)", text), \
-        "flash-attn must be gated on !_cpuOnly"
-    # The CUDA unified-memory env must be suppressed for CPU-only too.
-    assert "f.unified_mem && !_cpuOnly" in text, \
-        "GGML_CUDA_ENABLE_UNIFIED_MEMORY must be gated on !_cpuOnly"
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+def test_llamacpp_gpu_prefix_matches_launch_target_and_mode():
+    script = r'''
+      import { chromium } from 'playwright';
+      const browser = await chromium.launch();
+      try {
+        const page = await browser.newPage();
+        await page.goto(process.env.ODYSSEUS_TEST_STATIC_ORIGIN + '/static/js/cookbook.js');
+        let scanBackend = 'cuda';
+        await page.route('**/api/**', route => route.fulfill({
+          json: { system: { backend: scanBackend }, models: [] },
+        }));
+        const build = async (scanHost, targetHost, localPlatform, llamaMode) => page.evaluate(
+          async ({ scanHost, targetHost, localPlatform, llamaMode }) => {
+            document.body.innerHTML = '<div id="hwfit-list"></div><input id="hwfit-usecase" value="image_gen">';
+            const { _buildServeCmd, _envState } = await import('/static/js/cookbook.js');
+            const { _hwfitFetch, _hwfitCache: previous } = await import('/static/js/cookbook-hwfit.js');
+            Object.assign(_envState, {
+              remoteHost: scanHost, hostPlatform: localPlatform,
+              servers: [{ host: 'winbox', platform: 'windows' }, { host: 'other', platform: 'windows' }],
+            });
+            await _hwfitFetch(true);
+            const { _hwfitCache: current } = await import('/static/js/cookbook-hwfit.js');
+            if (!current || previous === current || current._scannedHost !== scanHost) {
+              throw new Error('test scan did not populate hardware state');
+            }
+            return _buildServeCmd({
+              host: targetHost, gpus: '0,2', llama_mode: llamaMode, flash_attn: true,
+              _gguf_path: targetHost || localPlatform === 'windows' ? 'C:/Models/m.gguf' : '/models/m.gguf',
+            }, 'example/model', 'llamacpp');
+          }, { scanHost, targetHost, localPlatform, llamaMode }
+        );
+        const commands = {
+          cuda: await build('winbox', 'winbox', '', 'gpu'),
+          unified: await build('winbox', 'winbox', '', 'unified'),
+          cpu: await build('winbox', 'winbox', '', 'cpu'),
+          stale: await build('winbox', 'other', '', 'unified'),
+          linux: await build('', '', '', 'unified'),
+          localWin: await build('', '', 'windows', 'unified'),
+        };
+        scanBackend = 'rocm';
+        commands.rocm = await build('winbox', 'winbox', '', 'unified');
+        scanBackend = 'vulkan';
+        commands.vulkan = await build('winbox', 'winbox', '', 'unified');
+        console.log(JSON.stringify(commands));
+      } finally { await browser.close(); }
+    '''
+    result = subprocess.run(
+        ["node", "--input-type=module", "--eval", script], cwd=ROOT, capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    cmds = json.loads(result.stdout)
+    remote = 'python -m llama_cpp.server --model "C:/Models/m.gguf"'
+    assert cmds["cuda"].startswith(f"CUDA_VISIBLE_DEVICES=0,2 {remote} ")
+    assert cmds["unified"].startswith(f"GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 CUDA_VISIBLE_DEVICES=0,2 {remote} ")
+    assert cmds["rocm"].startswith(f"HIP_VISIBLE_DEVICES=0,2 {remote} ")
+    for mode in ("cpu", "stale", "vulkan"):
+        assert cmds[mode].startswith(f"{remote} ")
+    assert " --n_gpu_layers 0 " in cmds["cpu"]
+    assert " --flash-attn" not in cmds["cpu"] and " --flash_attn" not in cmds["cpu"]
+    for mode in ("linux", "localWin"):
+        assert cmds[mode].startswith("GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 CUDA_VISIBLE_DEVICES=0,2 llama-server ")
+        assert _validate_serve_cmd(cmds[mode])
+    assert _powershell_serve_statement(_validate_serve_cmd(cmds["unified"])).startswith(
+        "$env:GGML_CUDA_ENABLE_UNIFIED_MEMORY = '1'; $env:CUDA_VISIBLE_DEVICES = '0,2'; "
+        "& 'python' '-m' 'llama_cpp.server' '--model' 'C:/Models/m.gguf' "
+    )
 
 
 def test_diffusers_is_not_blocked_on_windows_dependencies_panel():

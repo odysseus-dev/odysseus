@@ -29,7 +29,7 @@ FAMILY_TOOLS = {
     "documents": frozenset({"manage_documents", "create_document", "edit_document", "update_document", "suggest_document"}),
     "email": frozenset({"list_email_accounts", "list_emails", "search_emails", "read_email", "download_attachment", "scan_email_unsubscribes", "scan_spam", "unsubscribe_email", "send_email", "reply_to_email", "draft_email", "draft_email_reply", "ai_draft_email_reply", "bulk_email", "block_sender", "manage_email_state", "archive_email", "delete_email", "mark_email_read", "resolve_contact", "manage_contact"}),
     "search_browser": frozenset({"web_search", "web_fetch", "get_weather", "private_browser", "youtube_tool", "search_hf_models", "pdf_extract"}),
-    "shell_files": frozenset({"bash", "python", "host_shell", "read_file", "write_file", "edit_file", "apply_patch", "grep", "glob", "ls", "get_workspace", "manage_bg_jobs", "inspect_media", "extract_text", "transcribe_media"}),
+    "shell_files": frozenset({"bash", "python", "host_shell", "read_file", "write_file", "edit_file", "apply_patch", "todowrite", "grep", "glob", "ls", "get_workspace", "manage_bg_jobs", "extract_text"}),
     "cookbook_admin": frozenset({"download_model", "serve_model", "serve_preset", "list_serve_presets", "list_served_models", "stop_served_model", "tail_serve_output", "list_downloads", "cancel_download", "list_cached_models", "list_cookbook_servers", "adopt_served_model", "list_models", "manage_settings", "manage_endpoints", "manage_mcp", "manage_webhooks", "manage_tokens", "api_call", "app_api", "list_sessions", "manage_session", "create_session", "send_to_session", "chat_with_model", "ask_teacher"}),
     "ui": frozenset({"ui_control"}),
     "research": frozenset({"trigger_research", "manage_research"}),
@@ -181,7 +181,19 @@ def _normalize_request_lead(value: str) -> str:
         flags=re.I,
     )
     text = _strip_cancelled_request_lead(text)
-    text = re.sub(r"^k(?:ay)?\s*[,!]?\s+(?=\S)", "", text, flags=re.I)
+    km = re.match(r"^k(?:ay)?", text, flags=re.I)
+    if km:
+        tail = text[km.end():]
+        if tail and (tail[0].isspace() or tail[0] in ",!"):
+            after_sep = tail.lstrip()
+            if after_sep and after_sep[0] in ",!":
+                after_sep = after_sep[1:]
+            if after_sep and after_sep[0].isspace():
+                stripped_tail = after_sep.lstrip()
+                if stripped_tail:
+                    text = stripped_tail
+            elif tail[0].isspace() and tail.lstrip():
+                text = tail.lstrip()
     text = re.sub(
         r"^(?:(?:great|nice|cool)\s*[,!.]|thanks?\s*[.!])\s+"
         r"(?=(?:now\s+)?\S)",
@@ -873,13 +885,18 @@ def inline_text_transformation(message: str) -> bool:
     the delimiter. Names of tools or personal objects inside supplied text do
     not grant authority to operate on those objects.
     """
+    raw_msg = str(message or '').strip()
+    head, sep, tail = raw_msg.partition(':')
+    if not sep or not tail.strip():
+        return False
+    norm_head = " ".join(head.split())
     return bool(re.fullmatch(
-        r'\s*(?:please\s+)?(?:'
-        r'(?:fix|correct)\s+(?:only\s+)?(?:the\s+)?(?:spelling|grammar|typos)(?:\s+only)?'
-        r'|proofread(?:\s+(?:this|the following)(?:\s+text)?)?'
-        r'|translate\s+(?:this\s+)?(?:to|into)\s+[A-Za-z]+(?:\s+[A-Za-z]+)?'
-        r')\s*:\s*\S[\s\S]*',
-        str(message or ''), re.I,
+        r'(?:please )?(?:'
+        r'(?:fix|correct) (?:only )?(?:the )?(?:spelling|grammar|typos)(?: only)?'
+        r'|proofread(?: (?:this|the following)(?: text)?)?'
+        r'|translate (?:this )?(?:to|into) [A-Za-z]+(?: [A-Za-z]+)?'
+        r')',
+        norm_head, re.I,
     ))
 
 
@@ -926,7 +943,11 @@ def standalone_code_request(message: str) -> bool:
         return False
     if re.match(r'^' + _REQUEST_PREFIX + r'(?:write|create|make|build|generate|implement|code)\s+', text, re.I):
         body = re.sub(r'^' + _REQUEST_PREFIX + r'(?:write|create|make|build|generate|implement|code)\s+', '', text, flags=re.I)
-        if re.match(r'(?:(?:a|an|the|new|short|brief|simple)\s+)*(?:email|reply|note|task|document|article|explanation|tutorial|example|snippet)\b', body, re.I):
+        _lead_words = body.lower().split()
+        _idx = 0
+        while _idx < len(_lead_words) and _lead_words[_idx] in {'a', 'an', 'the', 'new', 'short', 'brief', 'simple'}:
+            _idx += 1
+        if _idx < len(_lead_words) and re.match(r'^(?:email|reply|note|task|document|article|explanation|tutorial|example|snippet)(?:\b|$)', _lead_words[_idx]):
             return False
         return bool(re.search(r'\b(?:code|script|program|game|app|website|webpage|html|svg)\b|\bin\s+(?:python|javascript|typescript|rust|go|java|c\+\+|ruby|php)\b', body, re.I))
     # A format-only reply can complete an artifact request without shell access.
@@ -1004,13 +1025,22 @@ def _routing_email_scope(message: str) -> str:
     text = str(message or '')
     if not re.search(r'\b(?:emails?|mail|inbox|mailbox)\b', text, re.I):
         return text
-    return re.sub(
-        r'(?P<boundary>^|[.!?;]\s+)use\s+(?:the\s+)?'
-        r'[\w /\-\"\x27()]{1,64}\s+folder\s+(?:on|in)\s+'
-        r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+[.!?]?\s*$',
-        lambda match: match['boundary'] + 'Use the email mailbox.',
-        text, flags=re.I,
-    )
+    stripped = text.rstrip()
+    tail_m = re.search(r'\bfolder\s+(?:on|in)\s+[\w.+-]+@[\w-]+(?:\.[\w-]+)+[.!?]?$', stripped, re.I)
+    if not tail_m:
+        return text
+    prefix = stripped[:tail_m.start()]
+    base_off = max(0, len(prefix) - 96)
+    use_m = re.search(r'(?P<boundary>^|[.!?;]\s+)use\s+(?:the\s+)?', prefix[base_off:], re.I)
+    if not use_m:
+        return text
+    folder_segment = prefix[base_off + use_m.end():]
+    if not folder_segment or not folder_segment[-1:].isspace():
+        return text
+    folder_name = folder_segment.rstrip()
+    if not (1 <= len(folder_name) <= 64) or not re.fullmatch(r'[\w /\-\"\x27()]{1,64}', folder_name):
+        return text
+    return stripped[:base_off + use_m.start()] + use_m.group('boundary') + 'Use the email mailbox.'
 
 
 def selected_tools_for_request(message: str) -> frozenset[str] | None:
@@ -1438,7 +1468,7 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
         and (
             (
                 re.search(r"\bflights?\b", text, re.I)
-                and re.search(r"\b(?:from|for)\s+[^?!.]{1,80}\s+to\s+[^?!.]{1,80}", text, re.I)
+                and re.search(r"\b(?:from|for) [^?!.]{1,80} to [^?!.]{1,80}", " ".join(text.split()), re.I)
             )
             or (
                 re.search(r"\b(?:current|recent|latest)\s+reviews?\b", text, re.I)
@@ -1448,7 +1478,7 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
     ):
         return frozenset({"private_browser"})
     if (
-        re.search(r"\blatest\s+(?:stable\s+)?[^?!.]{1,80}\s+release\b", text, re.I)
+        re.search(r"\blatest (?:stable )?[^?!.]{1,80} release\b", " ".join(text.split()), re.I)
         and re.search(r"\b(?:find|check|what|tell|show|link|change|version)\b", text, re.I)
     ):
         return frozenset({"web_search"})
@@ -2041,14 +2071,15 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
         and re.search(r"\b" + session_noun + r"\b", text, re.I)
     ):
         return frozenset({"list_sessions", "manage_session"})
+    norm_ws_text = " ".join(text.split())
     if (
         re.match(r"^\s*" + _REQUEST_PREFIX + r"(?:read|open|show)\b", text, re.I)
-        and re.search(r"\b(?:email|message)?\s*uid\s*[:#]?\s*[A-Za-z0-9._-]+", text, re.I)
+        and re.search(r"\buid ?[:#]? ?[A-Za-z0-9._-]+", norm_ws_text, re.I)
     ):
         return frozenset({"read_email"})
     if (
         re.match(r"^\s*" + _REQUEST_PREFIX + r"(?:reply|respond)\b", text, re.I)
-        and re.search(r"\b(?:email\s+)?(?:uid|message[- ]?id)\s*[:#]?\s*[A-Za-z0-9._@<>-]+", text, re.I)
+        and re.search(r"\b(?:uid|message[- ]?id) ?[:#]? ?[A-Za-z0-9._@<>-]+", norm_ws_text, re.I)
     ):
         return frozenset({"reply_to_email"})
     if (
@@ -2158,21 +2189,46 @@ _SAFE_READ_ARGS = {
     ("list_sessions", None): {},
     ("manage_contact", "list"): {},
     ("manage_contact", "search"): {"query": str},
-    ("app_api", "call"): {"method": str, "path": str},
+    ("app_api", "call"): {"method": str, "path": str, "query": dict},
 }
 
 _SAFE_APP_API_READ_PATHS = frozenset({
-    "/api/hwfit/models?fit_only=true&limit=10&sort=fit",
+    "/api/hwfit/models",
     "/api/hwfit/system",
     "/api/gallery/library",
 })
+_HWFIT_MODELS_READ_QUERY = MappingProxyType({"fit_only": True, "limit": 10, "sort": "fit"})
+
+
+def is_safe_app_api_read(args: Mapping[str, object]) -> bool:
+    """Match only the previously declared read operations, including query."""
+    path = args.get("path")
+    if (
+        args.get("action") != "call"
+        or args.get("method") != "GET"
+        or not isinstance(path, str)
+        or path not in _SAFE_APP_API_READ_PATHS
+    ):
+        return False
+    if path != "/api/hwfit/models":
+        return set(args) == {"action", "method", "path"}
+    if set(args) != {"action", "method", "path", "query"}:
+        return False
+    query = args["query"]
+    return (
+        isinstance(query, Mapping)
+        and set(query) == set(_HWFIT_MODELS_READ_QUERY)
+        and all(type(query[key]) is type(value) and query[key] == value
+                for key, value in _HWFIT_MODELS_READ_QUERY.items())
+    )
 
 
 @dataclass(frozen=True)
 class RequiredReadOperation:
     """An exact safe read, never a tool-family or mutation authorization.
 
-    args is a copied, immutable mapping of scalar schema arguments. max_items
+    args is a copied, immutable mapping of scalar schema arguments and, only
+    for the declared HW-fit read, an immutable typed query mapping. max_items
     is an optional result-presentation bound, not an invented tool argument.
     """
 
@@ -2190,16 +2246,19 @@ class RequiredReadOperation:
         allowed = _SAFE_READ_ARGS.get((canonical_tool(self.tool), action))
         if allowed is None:
             raise ValueError("Tool/action is not a declared safe read")
+        app_api = canonical_tool(self.tool) == "app_api"
+        if app_api and isinstance(args.get("query"), Mapping):
+            args["query"] = dict(args["query"])
         for key, value in args.items():
             if key == "action":
                 continue
             if key not in allowed or type(value) is not allowed[key]:
                 raise ValueError("Unsupported read argument or type")
-        if canonical_tool(self.tool) == "app_api" and (
-            args.get("method") != "GET"
-            or args.get("path") not in _SAFE_APP_API_READ_PATHS
-        ):
-            raise ValueError("app_api required reads are limited to declared GET endpoints")
+        if app_api:
+            if not is_safe_app_api_read(args):
+                raise ValueError("app_api required reads are limited to declared GET endpoints and queries")
+            if "query" in args:
+                args["query"] = MappingProxyType(args["query"])
         if action in {"view", "read"} and any(
             not isinstance(args.get(key), str) or not args[key].strip() for key in allowed
         ):
@@ -2213,8 +2272,15 @@ class RequiredReadOperation:
             raise ValueError("max_items must be a positive integer")
         object.__setattr__(self, "args", MappingProxyType(args))
 
+    def execution_args(self) -> dict:
+        """Return a detached JSON-ready copy, without exposing sealed state."""
+        args = dict(self.args)
+        if canonical_tool(self.tool) == "app_api" and "query" in args:
+            args["query"] = dict(args["query"])
+        return args
+
     def audit(self) -> dict:
-        return {"tool": self.tool, "args": dict(self.args), "max_items": self.max_items}
+        return {"tool": self.tool, "args": self.execution_args(), "max_items": self.max_items}
 
 
 _READ_LIST_TARGETS = {
@@ -2984,6 +3050,18 @@ def _natural_safe_inventory_operation(message: str, maximum: int | None = None) 
         family = "notes"
     if not family or not read_signal:
         return None
+    if family == "memory":
+        request, _ = _read_request_and_limit(positive)
+        if limit_match and limit_match["plain"]:
+            # The inventory parser already recognized this output limit.
+            # Ignore it as a separate instruction only when it is a whole suffix.
+            limit_tail = _terminal_clause_match(
+                request.rstrip(" ,.;!?"), r"[.!?,;]\s*" + re.escape(limit_match[0]),
+            )
+            if limit_tail:
+                request = request[:limit_tail.start()]
+        if re.search(r"\b(?:and|then)\b|[.!?;]\s+\S", request, re.I):
+            return None
 
     # Do not collapse a genuine cross-family request into one inventory.
     named = {
@@ -3333,7 +3411,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
         re.I,
     ):
         query = re.split(
-            r"\s*,\s*(?:however|whatever|regardless)\b",
+            r",\s*(?:however|whatever|regardless)\b",
             skill_subject["query"],
             maxsplit=1,
             flags=re.I,
@@ -3817,9 +3895,12 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
         re.I,
     )
     if inbox_named_read:
-        query = re.sub(
-            r"\s+(?:note|email|message)\s*$", "", inbox_named_read["query"].strip(), flags=re.I,
-        ).strip()
+        raw_q = inbox_named_read["query"].strip()
+        q_parts = raw_q.rsplit(None, 1)
+        if len(q_parts) == 2 and q_parts[1].lower() in {"note", "email", "message"}:
+            query = q_parts[0].strip()
+        else:
+            query = raw_q
         args = {"query": query, "folder": "INBOX"}
         if inbox_named_read["account"]:
             args["account"] = inbox_named_read["account"].title()
@@ -3850,7 +3931,8 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
         return RequiredReadOperation("app_api", {
             "action": "call",
             "method": "GET",
-            "path": "/api/hwfit/models?fit_only=true&limit=10&sort=fit",
+            "path": "/api/hwfit/models",
+            "query": dict(_HWFIT_MODELS_READ_QUERY),
         })
     bare_personal_inventory = re.fullmatch(
         _REQUEST_PREFIX
@@ -3876,16 +3958,19 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
         return RequiredReadOperation(
             "manage_documents", {"action": "list"}, inline_maximum,
         )
-    if (
-        re.search(r"\b(?:saved\s+)?memor(?:y|ies|es)\b", text, re.I)
-        and re.search(r"\b(?:pull\s+up|peek|list|show|saved)\b", text, re.I)
-        and not re.search(r"\b(?:add|edit|change|delete|forget)\b", text, re.I)
-        and not re.search(
-            r"\b(?:never|without)\s+(?:(?:using|relying\s+on)\s+)?(?:my\s+)?memory\b|"
-            r"\bdo\s+not\s+(?:use|rely\s+on)\s+(?:my\s+)?memory\b",
-            text,
-            re.I,
-        )
+    memory_search = re.fullmatch(
+        _REQUEST_PREFIX
+        + r"search\s+(?:(?:my|our|the)\s+)?(?:saved\s+)?memor(?:y|ies|es)"
+          r"\s+(?:for|about)\s+(?P<query>[^?!.;\n]{2,120})[?!.]*",
+        text, re.I,
+    )
+    if memory_search and not re.search(r"\b(?:and|then)\b", memory_search["query"], re.I):
+        return RequiredReadOperation("manage_memory", {"action": "search", "text": memory_search["query"].strip()}, maximum)
+    if re.fullmatch(
+        _REQUEST_PREFIX
+        + r"(?:pull\s+up|peek(?:\s+at)?|list|show(?:\s+me)?)\s+"
+          r"(?:(?:my|our|the)\s+)?(?:(?:saved|stored)\s+)?memor(?:y|ies|es)[?!.]*",
+        text, re.I,
     ):
         return RequiredReadOperation("manage_memory", {"action": "list"}, maximum)
     if (
@@ -4183,23 +4268,34 @@ def _clause_capabilities(text: str) -> set[str]:
     container_tool = creation_container_tool(text)
     if container_tool:
         return {'tasks' if container_tool == 'manage_tasks' else 'notes'}
-    if re.fullmatch(
-        r"\s*(?:please\s+)?solve\s+(?:the|this)\s+task\s+efficiently\s+"
-        r"before\s+(?:the\s+)?timeout(?:\s*\([^)]*\))?\s*",
-        text,
-        re.I,
-    ):
+    norm_text = " ".join(text.split())
+    low_norm = norm_text.lower()
+    if low_norm.endswith(")"):
+        lparen = low_norm.find("(")
+        if lparen != -1 and ")" not in low_norm[lparen + 1:-1]:
+            low_norm = low_norm[:lparen].rstrip(" ")
+    if low_norm in {
+        "solve the task efficiently before timeout",
+        "solve the task efficiently before the timeout",
+        "solve this task efficiently before timeout",
+        "solve this task efficiently before the timeout",
+        "please solve the task efficiently before timeout",
+        "please solve the task efficiently before the timeout",
+        "please solve this task efficiently before timeout",
+        "please solve this task efficiently before the timeout",
+    }:
         # Execution boilerplate describes the current turn; it is not a
         # request to operate on the user's background-task scheduler.
         return set()
-    if delegated := re.match(
-        r"^\s*(?:your|the)\s+task\s+is\s+to\s+(?P<request>[\s\S]+)$",
+    delegated_m = re.match(
+        r"^\s*(?:your|the)\s+task\s+is\s+to\s+",
         text,
         re.I,
-    ):
+    )
+    if delegated_m and text[delegated_m.end():]:
         # ``task`` labels the current instruction here; route the actual
         # request body instead of granting background-scheduler authority.
-        return _clause_capabilities(delegated["request"])
+        return _clause_capabilities(text[delegated_m.end():])
     if conditional := _CONDITIONAL_ACTION.fullmatch(text):
         # The premise supplies context; the post-condition clause owns the
         # requested side effect and therefore its product family.
@@ -4389,10 +4485,16 @@ def _clause_capabilities(text: str) -> set[str]:
     # returns its first match ("list notes and calendar").
     mentions = sorted((m.start(), m.end(), f) for f in words
                       for m in re.finditer(_FAMILY_WORDS[f], text, re.I))
+    _COMBINED_CONNECTORS = frozenset({
+        ",", ", and", "and", "&",
+        ", my", ", the", ", and my", ", and the",
+        "and my", "and the", "& my", "& the",
+    })
     combined = set()
     for left, right in zip(mentions, mentions[1:]):
-        if re.fullmatch(r"\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)(?:(?:my|the)\s+)?",
-                        text[left[1]:right[0]], re.I):
+        gap = " ".join(text[left[1]:right[0]].replace(",", " , ").split()).lower()
+        gap = gap.replace(" ,", ",")
+        if gap in _COMBINED_CONNECTORS:
             combined.update({left[2], right[2]})
     if combined:
         return combined
@@ -4522,13 +4624,14 @@ def _immediate_prior_user_subject_tokens(history: Iterable) -> frozenset[str]:
 
 def result_reference_followup(message: str) -> bool:
     """Recognize subject-less result references, not new subjects or actions."""
+    norm = " ".join(str(message or '').split())
     return bool(re.fullmatch(
-        r"\s*(?:(?:can|could|would)\s+(?:you|u)\s+)?(?:please\s+)?(?:"
-        r"(?:links?|sources?|urls?)(?:\s+(?:for|to))?(?:\s+more\s+(?:info(?:rmation)?|details?))?"
-        r"|(?:more\s+)?(?:info(?:rmation)?|details?)(?:\s+(?:on|about)\s+(?:that|this|it))?"
-        r"|(?:give|show|send)\s+(?:me\s+)?(?:the\s+)?(?:links?|sources?|urls?)(?:\s+(?:for|to)\s+(?:that|this|it|those|these))?"
-        r"|(?:open|read|expand)\s+(?:that|this|it|the\s+(?:first|second|third|last)\s+(?:one|result|link|source))"
-        r")(?:\s+(?:please|pls))?[.!?]*\s*", str(message or ''), re.I,
+        r"(?:(?:can|could|would) (?:you|u) )?(?:please )?(?:"
+        r"(?:links?|sources?|urls?)(?: (?:for|to))?(?: more (?:info(?:rmation)?|details?))?"
+        r"|(?:more )?(?:info(?:rmation)?|details?)(?: (?:on|about) (?:that|this|it))?"
+        r"|(?:give|show|send) (?:me )?(?:the )?(?:links?|sources?|urls?)(?: (?:for|to) (?:that|this|it|those|these))?"
+        r"|(?:open|read|expand) (?:that|this|it|the (?:first|second|third|last) (?:one|result|link|source))"
+        r")(?: (?:please|pls))?[.!?]*", norm, re.I,
     ))
 
 
@@ -4731,13 +4834,31 @@ def corrected_browser_target(message: str, history: Iterable = ()) -> dict | Non
     from urllib.parse import urlsplit
 
     def target(text):
-        match = re.fullmatch(
-            r"(?:try\s+|use\s+)?((?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/[^\s<>]*)?)",
-            text.strip(), re.I,
-        )
-        if not match:
+        cleaned = text.strip()
+        lead = re.match(r"^(?:try|use)\s+", cleaned, re.I)
+        candidate = cleaned[lead.end():] if lead else cleaned
+        if not candidate or any(ch.isspace() or ch in "<>" for ch in candidate):
             return None
-        url = match[1]
+        rest = candidate
+        if rest.lower().startswith("https://"):
+            rest = rest[8:]
+        elif rest.lower().startswith("http://"):
+            rest = rest[7:]
+        host_port = rest.split("/", 1)[0]
+        if ":" in host_port:
+            host_part, port_part = host_port.rsplit(":", 1)
+            if not port_part.isdigit():
+                return None
+        else:
+            host_part = host_port
+        labels = host_part.split(".")
+        if len(labels) < 2:
+            return None
+        if not all(lbl and all(c.isalnum() or c == "-" for c in lbl) for lbl in labels[:-1]):
+            return None
+        if len(labels[-1]) < 2 or not labels[-1].isalpha():
+            return None
+        url = candidate
         url = url if '://' in url else 'https://' + url
         return url if urlsplit(url).hostname else None
 
@@ -6310,10 +6431,16 @@ class TurnContract:
     active_capabilities: frozenset[str] = frozenset()
     selection_mode: str = "routed"
     routing_experiment: str = "baseline"
+    granted: frozenset[str] = frozenset()
+    approvable: frozenset[str] = frozenset()
+    authority_resolved: bool = False
+    capability_reasons: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self):
         if not self.required <= self.offered <= self.executable:
             raise ValueError("Turn contract violates required <= offered <= executable")
+        if self.authority_resolved and not {canonical_tool(n) for n in self.offered} <= self.granted | self.approvable:
+            raise ValueError("Turn contract offers exceed grants and exact approval eligibility")
         names = {json.loads(s)["function"]["name"] for s in self.schema_json}
         if names != set(self.offered):
             raise ValueError("Turn contract schema inventory differs from offered tools")
@@ -6336,7 +6463,9 @@ class TurnContract:
         result = {"capabilities": sorted(self.capabilities), "required": sorted(self.required),
                 "offered": sorted(self.offered), "executable": sorted(self.executable),
                 "unavailable": sorted(self.unavailable),
-                "active_capabilities": sorted(self.active_capabilities)}
+                "active_capabilities": sorted(self.active_capabilities),
+                "granted": sorted(self.granted), "approvable": sorted(self.approvable),
+                "capability_reasons": dict(self.capability_reasons)}
         if self.required_read_operation is not None:
             result["required_read_operation"] = self.required_read_operation.audit()
         result["selection_mode"] = self.selection_mode
@@ -6344,11 +6473,24 @@ class TurnContract:
         return result
 
 
+def blocks_before_inference(turn_contract) -> bool:
+    """Block unavailable concrete requirements while allowing unknown intent."""
+    from backend.agent.capabilities import partially_unavailable_mail
+
+    return bool(
+        turn_contract is not None
+        and turn_contract.unavailable
+        and "unknown" not in set(turn_contract.capabilities or ())
+        and not partially_unavailable_mail(turn_contract)
+    )
+
+
 def resolve_full_inventory_contract(*, schemas: Iterable[dict], policy: ToolPolicy) -> TurnContract:
     """Experimental trained inventory: permissions filter offers; model chooses actions."""
     families = frozenset({"calendar", "notes", "tasks", "skills", "memory", "documents",
                           "email", "search_browser", "shell_files", "cookbook_admin",
-                          "image_editing", "image_generation", "photo_editor"})
+                          "image_editing", "image_generation", "photo_editor",
+                          "transcription", "media_inspection", "ocr"})
     # ``ui_control`` is the executable bridge for explicit client-interface
     # requests (for example, opening the gallery).  It is not one of the ten
     # persisted-data families, but omitting it here makes the full-inventory
@@ -6380,7 +6522,7 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
                           always_available_tools: Iterable[str] = (),
                           warm_tools: Iterable[str] = (),
                           required_read_operation: RequiredReadOperation | None = None,
-                          message: str | None = None, history: Iterable = ()) -> TurnContract:
+                          message: str | None = None, history: Iterable = (), request_authority=None) -> TurnContract:
     """Resolve selection without substituting tools for missing requirements.
 
     Callers can require action-specific tools (e.g. list_models for a catalog
@@ -6395,7 +6537,25 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
     New callers may supply an exact required_read_operation, or message/history
     to resolve one. Omitting both preserves the existing family-only API.
     """
+    from backend.agent.capabilities import (
+        WORKSPACE_TOOLS, workspace_presentation, email_service_intent, workspace_email_tools)
     families = frozenset(capabilities)
+    workspace_turn = bool(request_authority and request_authority.workspace and message
+                          and workspace_presentation(message))
+    if workspace_turn:
+        families = frozenset({'shell_files'}) | (families & {
+            'documents', 'transcription', 'media_inspection', 'ocr', 'image_generation', 'image_editing', 'photo_editor'})
+        # A compound workspace/Web request can retain its independently
+        # permitted public readers. A negated Web phrase cannot restore them.
+        if 'search_browser' in capabilities and not policy.blocks('web_search'):
+            families |= {'search_browser'}
+        mixed_email = 'email' in capabilities and email_service_intent(message)
+        if mixed_email:
+            # Only the specific operations the request names; coding stays required.
+            families |= {'email'}
+        selected_tools = None
+        required_tools = ()
+        required_capabilities = families - {'email'}
     required_families = families if required_capabilities is None else frozenset(required_capabilities)
     operation = required_read_operation
     if operation is None and message is not None:
@@ -6439,6 +6599,27 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
     # The executable intersection below still enforces disabled tools/accounts.
     if 'search_emails' in selected:
         selected.update({'read_email', 'download_attachment', 'list_email_accounts'})
+    # Document creation in a workspace may need to inspect workspace files
+    # before creating or editing; PDF reads may need pdf_extract.
+    if (message is not None and request_authority is not None
+            and request_authority.workspace
+            and (selected & {'create_document', 'edit_document', 'update_document'})):
+        selected.update({'read_file', 'ls', 'glob'})
+    if ('read_file' in selected and 'pdf_extract' in executable
+            and message is not None and 'pdf' in str(message).lower()):
+        selected.add('pdf_extract')
+    if message is not None and 'email' in families:
+        from backend.agent.capabilities import (
+            HIGH_IMPACT_EMAIL, email_mutation_scope, high_impact, safe_actions)
+        # One verb never opens the family: each sending or destructive email
+        # operation is offered only when the request's own words name it.
+        scope = email_mutation_scope(message)
+        selected = {n for n in selected if n not in HIGH_IMPACT_EMAIL or n in scope}
+        selected = {n for n in selected if not high_impact(n) or safe_actions(n) is not None
+                    or n in scope or n not in FAMILY_TOOLS['email']}
+        if workspace_turn:
+            selected = (selected - FAMILY_TOOLS['email']) | (
+                workspace_email_tools(message) & FAMILY_TOOLS['email'])
     selected.update(canonical_tool(n) for n in always_available_tools)
     # Offer only dynamic MCP operations already sealed by trusted request
     # admission. Tool discovery and model routing never create these grants.
@@ -6450,6 +6631,8 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
     # Controls are neutral; enabling Web is permission, never a requested family.
     if selected:
         selected.update({"ask_user", "update_plan"})
+    if workspace_turn:
+        selected.update(WORKSPACE_TOOLS)
     offered = frozenset(n for n in executable if canonical_tool(n) in selected)
     # Prefer the real MCP email schema over its legacy alias when both exist.
     offered = frozenset(n for n in offered if n.startswith("mcp__") or "mcp__email__" + n not in offered)
@@ -6473,9 +6656,13 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
         operation = replace(operation, tool=next(n for n in offered
                             if canonical_tool(n) == canonical_tool(operation.tool)))
     required = frozenset(n for n in offered if canonical_tool(n) in required_names)
-    return TurnContract(families, required, offered, executable, unavailable,
+    contract = TurnContract(families, required, offered, executable, unavailable,
                         tuple(json.dumps(inventory[n], sort_keys=True) for n in sorted(offered)),
                         operation, required_families)
+    if request_authority is not None:
+        from backend.agent.capabilities import constrain_contract
+        contract = constrain_contract(contract, request_authority)
+    return contract
 
 
 _ACTIVE_CONTRACT: ContextVar[TurnContract | None] = ContextVar("turn_contract", default=None)

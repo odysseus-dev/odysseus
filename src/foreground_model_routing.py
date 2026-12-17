@@ -10,6 +10,7 @@ from src.endpoint_resolver import (
     resolve_route_descriptor,
     resolve_route_descriptor_by_id,
 )
+from src.model_policy import is_model_allowed, normalize_model_id
 
 _DEFAULT_FALLBACK_ENTRY_RESOLVER = resolve_fallback_entries
 
@@ -79,13 +80,17 @@ def resolve_foreground_model_policy(
     if not isinstance(entries, list) or not entries:
         return ForegroundModelPolicy()
     if allowed_models is not None:
-        allowed = frozenset(allowed_models)
+        allowed = frozenset(
+            normalize_model_id(model)
+            for model in allowed_models
+            if isinstance(model, str) and model.strip()
+        )
         entries = [
             entry for entry in entries
             if (
                 isinstance(entry, dict)
                 and isinstance(entry.get("model"), str)
-                and entry.get("model") in allowed
+                and is_model_allowed(entry.get("model"), allowed)
             )
         ]
         if not entries:
