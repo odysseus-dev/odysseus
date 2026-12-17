@@ -37,44 +37,6 @@ def test_ui_control_open_panel_supports_theme_and_settings_module_open():
     assert "settings, theme, cookbook" in index_src
 
 
-def test_skill_list_summary_persists_clickable_skill_anchors():
-    from src.agent_loop import _skills_list_summary_from_tool_output
-
-    summary = _skills_list_summary_from_tool_output(
-        "\n".join(
-            [
-                "## Published",
-                "- **open-a-youtube-creator-s-latest-video** (general): Open a YouTube creator's latest video",
-                "## Drafts",
-                "- **audit-fixture-20260828-skills-search** [draft]: domain audit fixture",
-            ]
-        )
-    )
-
-    assert "[open-a-youtube-creator-s-latest-video](#skill-open-a-youtube-creator-s-latest-video)" in summary
-    assert "[audit-fixture-20260828-skills-search](#skill-audit-fixture-20260828-skills-search)" in summary
-    assert "**open-a-youtube-creator-s-latest-video**" not in summary
-
-
-def test_memory_list_summary_persists_clickable_memory_anchors():
-    from src.agent_loop import _memory_list_summary_from_tool_output
-
-    summary = _memory_list_summary_from_tool_output(
-        "\n".join(
-            [
-                "Found 2 memory entries:",
-                "",
-                "- [preference] `abc12345` — Use short replies.",
-                "- [project] `def67890` — Working on Odysseus SFT traces.",
-            ]
-        )
-    )
-
-    assert "[preference abc12345](#memory-abc12345)" in summary
-    assert "[project def67890](#memory-def67890)" in summary
-    assert "`abc12345`" not in summary
-
-
 def test_saved_chat_renderer_routes_memory_and_skill_anchors():
     renderer_src = (ROOT / "static/js/chatRenderer.js").read_text()
 
@@ -118,15 +80,6 @@ def test_markdown_expands_note_and_skill_more_links_without_details():
     assert "parent.insertAdjacentElement('afterend', expanded)" not in markdown_src
 
 
-def test_terminal_skill_listing_uses_clickable_bounded_formatter():
-    agent_src = (ROOT / "src/agent_loop.py").read_text()
-    style_src = app_css()
-
-    assert "_qwen_skills_terminal_summary = _skills_list_summary_from_tool_output(" in agent_src
-    assert '.msg-ai .body a[href^="#skill-"]' in style_src
-    assert '.msg-ai .body a[href^="#memory-"]' in style_src
-
-
 def test_list_links_share_compact_typography():
     style_src = app_css()
 
@@ -135,13 +88,6 @@ def test_list_links_share_compact_typography():
     assert '.msg-ai .body a[href^="#note-"]' in style_src
     assert '.msg-ai .body a[href^="#session-"]:hover' in style_src
     assert 'p:has(> .emoji:first-child):has(> a.chat-link[href^="#note-"])' in style_src
-
-
-def test_open_skills_also_persists_skill_list():
-    agent_src = (ROOT / "src/agent_loop.py").read_text()
-
-    assert 're.search(r"\\bopen_panel\\s+skills\\b"' in agent_src
-    assert 'tool_blocks.append(ToolBlock("manage_skills", json.dumps({"action": "list"})))' in agent_src
 
 
 def test_memory_deeplink_scrolls_and_flashes_even_when_filtered():

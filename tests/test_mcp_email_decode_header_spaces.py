@@ -22,9 +22,6 @@ def _clear_mcp_email_owner_env(monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     for key in es._OWNER_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
-    es._ACCOUNT_CACHE.clear()
-    yield
-    es._ACCOUNT_CACHE.clear()
 
 
 def _init_accounts_db(path, rows=None):
@@ -111,7 +108,6 @@ async def test_mcp_email_accounts_are_filtered_by_hidden_owner(tmp_path, monkeyp
     db_path = tmp_path / "app.db"
     _init_accounts_db(db_path)
     monkeypatch.setattr(es, "APP_DB", str(db_path))
-    es._ACCOUNT_CACHE.clear()
 
     out = await es.call_tool("list_email_accounts", {"_odysseus_owner": "alice"})
     text = out[0].text
@@ -125,7 +121,6 @@ async def test_mcp_email_requires_owner_when_multiple_account_owners_exist(tmp_p
     db_path = tmp_path / "app.db"
     _init_accounts_db(db_path)
     monkeypatch.setattr(es, "APP_DB", str(db_path))
-    es._ACCOUNT_CACHE.clear()
 
     out = await es.call_tool("list_email_accounts", {})
 
@@ -183,7 +178,6 @@ def test_mcp_email_scoped_owner_without_visible_account_skips_legacy_fallback(tm
     )
     monkeypatch.setattr(es, "APP_DB", str(db_path))
     monkeypatch.setattr(es, "_SETTINGS_FILE", str(settings_path))
-    es._ACCOUNT_CACHE.clear()
 
     token = es._CURRENT_OWNER.set("charlie")
     try:
@@ -191,7 +185,6 @@ def test_mcp_email_scoped_owner_without_visible_account_skips_legacy_fallback(tm
             es._load_config()
     finally:
         es._CURRENT_OWNER.reset(token)
-        es._ACCOUNT_CACHE.clear()
 
 
 @pytest.mark.asyncio
@@ -333,3 +326,34 @@ async def test_mcp_draft_email_document_uses_hidden_owner(monkeypatch):
     docs = [obj for obj in saved if isinstance(obj, FakeDocument)]
     assert len(docs) == 1
     assert docs[0].owner == "alice"
+
+
+def test_selected_account_uses_current_settings_and_owner(tmp_path, monkeypatch):
+    db_path = tmp_path / "accounts.db"
+    _init_accounts_db(db_path)
+    monkeypatch.setattr(es, "APP_DB", str(db_path))
+    monkeypatch.setenv("ODYSSEUS_MCP_EMAIL_OWNER", "alice")
+    assert es._load_config("acct-alice")["imap_host"] == "imap.example.com"
+    with sqlite3.connect(db_path) as db:
+        db.execute("UPDATE email_accounts SET imap_host = 'changed.invalid' WHERE id = 'acct-alice'")
+    assert es._load_config("acct-alice")["imap_host"] == "changed.invalid"
+    with sqlite3.connect(db_path) as db:
+        db.execute("UPDATE email_accounts SET enabled = 0")
+    with pytest.raises(ValueError, match="No email account is configured"):
+        es._load_config("acct-alice")
+    with pytest.raises(ValueError, match="No email account is configured"):
+        es._load_config()
+
+
+def test_single_account_legacy_requires_implicit_selection(tmp_path, monkeypatch):
+    monkeypatch.setattr(es, "APP_DB", str(tmp_path / "missing.db"))
+    monkeypatch.setattr(es, "_SETTINGS_FILE", str(tmp_path / "settings.json"))
+    monkeypatch.setenv("IMAP_HOST", "legacy.invalid")
+    # With auth enabled and no owner, dev's email MCP fails closed before any fallback.
+    with pytest.raises(ValueError, match="requires an authenticated owner"):
+        es._load_config()
+    # The legacy single-account fallback belongs to deployments with auth disabled.
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    assert es._load_config()["imap_host"] == "legacy.invalid"
+    with pytest.raises(ValueError, match="Email account not found"):
+        es._load_config("removed-account")

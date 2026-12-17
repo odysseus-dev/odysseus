@@ -1,4 +1,5 @@
 import io
+import sqlite3
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,30 @@ def _restore_args(path: Path):
 
 def _verify_args(path: Path):
     return SimpleNamespace(path=str(path), pretty=False)
+
+
+def test_restore_rotates_harness_session_incarnation_in_staged_database(tmp_path, monkeypatch):
+    from src.agent_runtime.durability.history_identity import session_incarnation
+    from src.agent_runtime.durability.migrations import migrate
+
+    backup = _load_backup_cli()
+    root = tmp_path / "target"
+    root.mkdir()
+    _patch_repo(backup, monkeypatch, root)
+    source = tmp_path / "source.db"
+    with sqlite3.connect(source) as connection:
+        connection.executescript("""CREATE TABLE sessions(id TEXT PRIMARY KEY,owner TEXT);
+            CREATE TABLE chat_messages(id TEXT PRIMARY KEY,session_id TEXT,role TEXT,content TEXT,metadata TEXT);""")
+        migrate(connection)
+        connection.execute("INSERT INTO sessions VALUES ('restored-session','alice')")
+        original = session_incarnation(connection, "alice", "restored-session")
+    archive = tmp_path / "snapshot.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(source, arcname="data/app.db")
+
+    backup.cmd_restore(_restore_args(archive))
+    with sqlite3.connect(root / "data" / "app.db") as connection:
+        assert session_incarnation(connection, "alice", "restored-session") not in (None, original)
 
 
 def test_backup_entry_skips_files_that_disappear():
@@ -164,3 +189,65 @@ def test_restore_extracts_regular_files_without_extractall(tmp_path, monkeypatch
     assert (repo / "data" / "nested" / "new.txt").read_text(encoding="utf-8") == "new"
     assert not (repo / "data" / "old.txt").exists()
     assert list(repo.glob("data.before-restore-*"))
+
+
+def test_restore_fences_a_live_harness_executor(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from src.agent_runtime.durability.ownership import LocalDomainOwnership
+
+    backup = _load_backup_cli()
+    _patch_repo(backup, monkeypatch, tmp_path)
+    data = tmp_path / "data"
+    effects = data / "effects"
+    effects.mkdir(parents=True)
+    database = data / "app.db"
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("CREATE TABLE available (id)")
+    LocalDomainOwnership.acquire(database, effects, enabled=True)
+    archive = tmp_path / "backup.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(database, arcname="data/app.db")
+    with pytest.raises(SystemExit):
+        backup.cmd_restore(_restore_args(archive))
+    assert database.is_file()
+    assert not list(tmp_path.glob("data.before-restore-*"))
+
+
+def test_restore_rotates_persisted_session_incarnation(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from src.agent_runtime.authority import RequestAuthority
+    from src.agent_runtime.durability.contracts import Conflict
+    from src.agent_runtime.durability.migrations import migrate
+    from src.agent_runtime.durability.sources import read_source_reference, resolve_source
+
+    backup = _load_backup_cli()
+    _patch_repo(backup, monkeypatch, tmp_path)
+    data = tmp_path / "data"
+    data.mkdir()
+    database = data / "app.db"
+    authority = RequestAuthority.empty(owner="alice", session_id="chat")
+    with closing(sqlite3.connect(database)) as connection:
+        connection.executescript("""
+            CREATE TABLE sessions(id TEXT PRIMARY KEY, owner TEXT);
+            CREATE TABLE chat_messages(id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, metadata TEXT);
+            INSERT INTO sessions VALUES ('chat','alice');
+            INSERT INTO chat_messages VALUES ('turn','chat','user','Same text',NULL);
+        """)
+        migrate(connection)
+        original = read_source_reference(connection, authority, "turn")
+
+    archive = tmp_path / "backup.tar.gz"
+    backup.cmd_snapshot(SimpleNamespace(out=str(archive), include_research=True,
+                                        include_attachments=True, pretty=False))
+    backup.cmd_restore(_restore_args(archive))
+    with closing(sqlite3.connect(database)) as connection:
+        restored = resolve_source(connection, authority, "turn")
+        assert restored.body == "Same text"
+        assert restored.reference.message_incarnation == original.message_incarnation
+        assert restored.reference.session_incarnation != original.session_incarnation
+        with pytest.raises(Conflict, match="source reference changed"):
+            resolve_source(connection, authority, "turn", expected=original)

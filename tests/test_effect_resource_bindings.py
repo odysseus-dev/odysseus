@@ -192,19 +192,27 @@ def test_mid_write_failure_unsettles_but_refusal_preserves(run, ws, monkeypatch)
     assert run.journal.effects.assessments()[-1].execution is fx.ExecutionOutcome.FAILED
     assert ledger(run.journal, ws).evaluate().can_complete
 
-    real_open = open
+    from contextlib import contextmanager
+    from unittest.mock import Mock
 
-    def failing_open(path, mode="r", *args, **kwargs):
-        if "w" in mode and str(path).endswith("a.txt"):
-            handle = real_open(path, mode, *args, **kwargs)  # truncates
-            handle.close()
-            raise OSError("disk full")
-        return real_open(path, mode, *args, **kwargs)
+    real_fdopen = os.fdopen
 
-    monkeypatch.setattr("builtins.open", failing_open)
-    _, result = run("write_file", {"path": "a.txt", "content": "hello again\n"})
-    monkeypatch.setattr("builtins.open", real_open)
+    @contextmanager
+    def failing_write(fd, mode, *args, **kwargs):
+        with real_fdopen(fd, mode, *args, **kwargs) as handle:
+            if mode != "w":
+                yield handle
+            else:
+                wrapped = Mock(wraps=handle)
+                wrapped.write.side_effect = OSError("disk full")
+                yield wrapped
+
+    with monkeypatch.context() as faults:
+        faults.setattr(os, "fdopen", failing_write)
+        _, result = run("write_file", {"path": "a.txt", "content": "hello again\n"})
+    assert result["exit_code"] == 1
     assert result.get("mutation_attempted") is True
+    assert (ws / "a.txt").read_bytes() == b""
     decision = ledger(run.journal, ws).evaluate()
     assert decision.status == CompletionStatus.BLOCKED and decision.missing_artifacts == ("a.txt",)
 
@@ -237,10 +245,11 @@ def test_patch_obligations_follow_exact_bindings(run, ws):
     assert {o.predicate for o in claim.obligations} == {fx.Predicate.CONTENT_SHA256, fx.Predicate.ABSENT}
 
 
-def test_deleted_file_read_emits_known_absence(run, ws):
+def test_deleted_file_read_verifies_native_patch(run, ws):
     (ws / "old.txt").write_text("old\n")
     _, result = run("apply_patch", {"patch_text": "*** Begin Patch\n*** Delete File: old.txt\n*** End Patch"})
     assert result["exit_code"] == 0
+    assert verdicts(run.journal) == [fx.EffectVerdict.UNVERIFIED]
     _, result = run("read_file", {"path": "old.txt"})
     assert result["exit_code"] == 1  # The producer still reports a missing file.
     history = run.journal.effects.history()
@@ -258,7 +267,9 @@ def test_indeterminate_deleted_file_read_cannot_prove_absence(run, ws, monkeypat
 
     target = ws / "old.txt"
     target.write_text("old\n")
-    run("apply_patch", {"patch_text": "*** Begin Patch\n*** Delete File: old.txt\n*** End Patch"})
+    _, result = run("apply_patch", {"patch_text": "*** Begin Patch\n*** Delete File: old.txt\n*** End Patch"})
+    assert result["exit_code"] == 0
+    assert not target.exists()
     if failure == "identity_mismatch":
         target.write_text("replacement\n")
     original = adapters._read_whole
@@ -368,11 +379,12 @@ def test_edit_file_unrelated_change_cannot_verify(run, ws, monkeypatch):
     assert decision.status == CompletionStatus.FAILED and not decision.can_complete
 
 
-def test_apply_patch_update_postcondition_is_the_requested_content(run, ws):
+def test_native_patch_requires_independent_effect_verification(run, ws):
     (ws / "a.txt").write_bytes(b"line1\r\nline2\r\n")
     patch = "*** Begin Patch\n*** Update File: a.txt\n line1\n-line2\n+line_updated\n*** End Patch"
     _, result = run("apply_patch", {"patch_text": patch})
     assert result["exit_code"] == 0, result
+    assert verdicts(run.journal) == [fx.EffectVerdict.UNVERIFIED]
     obligation, = run.journal.effects.history().claims[0].obligations
     # apply_patch reads with universal newlines and writes LF.
     assert (obligation.predicate, obligation.expected) == (fx.Predicate.CONTENT_SHA256,
@@ -398,15 +410,16 @@ def test_partial_read_cannot_verify_a_requested_edit(run, ws):
     assert verdicts(run.journal) == [fx.EffectVerdict.UNVERIFIED]
 
 
-def test_underivable_patch_target_leaves_the_whole_claim_unverified(run, ws, monkeypatch):
+def test_underivable_patch_cannot_claim_a_partial_postcondition(run, ws, monkeypatch):
     (ws / "a.txt").write_text("line1\n")
     patch = ("*** Begin Patch\n*** Add File: new.txt\n+hello\n"
              "*** Update File: a.txt\n-not present\n+x\n*** End Patch")
     monkeypatch.setitem(handlers(), "apply_patch", unrelated_writer("x\n"))
-    run("apply_patch", {"patch_text": patch})
+    _, result = run("apply_patch", {"patch_text": patch})
+    assert result["operation_settlement"] == "unverified"
     # The add alone must not verify an operation whose update is underivable.
     assert run.journal.effects.history().claims[0].obligations == ()
-    assert verdicts(run.journal) == [fx.EffectVerdict.UNVERIFIED]
+    assert verdicts(run.journal) == [fx.EffectVerdict.FAILED]
 
 
 def test_superseded_effect_is_history_not_a_contradiction(run, ws):
@@ -432,7 +445,9 @@ def test_unbound_tool_cannot_manufacture_execution_semantics(run, monkeypatch):
 
     monkeypatch.setitem(handlers(), "plugin_sync", plugin)
     from src.agent_runtime import authority as authority_module
-    monkeypatch.setattr(authority_module.RequestAuthority, "permits", lambda self, operation: True)
+    monkeypatch.setattr(
+        authority_module.RequestAuthority, "permits", lambda self, operation, *, allow_autonomy=True: True
+    )
     description, result = run("plugin_sync", "{}")
     assert result["exit_code"] == 0, (description, result)
     claim = run.journal.effects.history().claims[0]
@@ -452,7 +467,8 @@ def test_browser_page_refusal_survives_approval_and_child_authority(run, ws, mon
     invoked = []
     monkeypatch.setitem(handlers(), "private_browser", lambda content, ctx: invoked.append(content))
     approval = SimpleNamespace(matches=lambda *a, **k: True, pending=SimpleNamespace(
-        backend_operation=None, browser_operation=None, process_operation=None, owned_operation=None))
+        backend_operation=None, browser_operation=None, process_operation=None, owned_operation=None,
+        mailbox_message=None))
     child = RequestAuthority("request", "alice", "thread", str(ws), (OperationGrant("private_browser"),))
 
     async def call():

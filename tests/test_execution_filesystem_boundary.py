@@ -261,6 +261,11 @@ def test_probe_and_acquire_agree_on_what_this_host_enforces(workspace, monkeypat
     monkeypatch.setattr(containment, "_store_path", lambda: store)
     spec = containment.agent_spec(workspace=workspace, env={}, wall_clock_s=5)
     probe = containment.probe(spec)
+    if probe.refuses:
+        with pytest.raises(containment.ContainmentUnavailable):
+            containment.acquire(spec, owner="test")
+        assert not store.exists()
+        return
     grant = containment.acquire(spec, owner="test")
     assert probe.mechanism == grant.mechanism
     assert probe.enforced == grant.enforced
