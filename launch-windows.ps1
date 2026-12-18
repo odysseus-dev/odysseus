@@ -133,35 +133,88 @@ $pythonLabel = ("Using Python {0}: {1} {2}" -f $pyVersion, $pyExe, ($pyArgs -joi
 Write-Host $pythonLabel
 
 # 2. Create the virtualenv if missing (and verify existing venv meets 3.11.5+ and has no deprecated orjson/chromadb packages)
-$venvPy = Join-Path $PSScriptRoot "venv\Scripts\python.exe"
+$venvDir = Join-Path $PSScriptRoot "venv"
+$venvPy = Join-Path $venvDir "Scripts\python.exe"
+$venvRebuilt = $false
+
+function Invoke-NoOrjsonGuard($targetPy) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = & $targetPy scripts\check_no_orjson.py --installed 2>&1
+        $rc = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    return @{ ExitCode = $rc; Output = (($out | Out-String).Trim()) }
+}
+
+function Install-AppRequirements($targetPy) {
+    & $targetPy -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
+    if ($LASTEXITCODE -ne 0) { return "TLS dependency bootstrap failed." }
+    & $targetPy -m pip install -r requirements.txt
+    if ($LASTEXITCODE -ne 0) { return "Dependency install failed. Scroll up for the pip error." }
+    return $null
+}
+
 if (Test-Path $venvPy) {
     $venvVer = Get-PythonVersionText $venvPy @()
     if (-not (Test-SupportedPythonVersion $venvVer)) {
         $detected = if ($venvVer) { $venvVer } else { "unknown" }
         Fail ("Existing venv uses Python {0}, which is below the minimum supported 3.11.5 (required for patched soupsieve>=4.0.0). Remove the venv folder and re-run this script with a current maintained Python release." -f $detected)
     }
-    & $venvPy scripts\check_no_orjson.py --installed 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Step "Recreating app-managed virtual environment (removing deprecated chromadb/orjson packages while preserving .env, data, and logs)"
-        Remove-Item -Recurse -Force (Join-Path $PSScriptRoot "venv")
-    } else {
+    $guard = Invoke-NoOrjsonGuard $venvPy
+    if ($guard.ExitCode -eq 0) {
         Write-Host ("venv already exists (Python {0}) - skipping creation." -f $venvVer)
+    } elseif ($guard.ExitCode -eq 3) {
+        $venvBackup = Join-Path $PSScriptRoot ("venv.backup." + $PID)
+        Write-Step "Rebuilding app-managed virtual environment at its final path (removing forbidden chromadb/orjson packages while preserving .env, data, and logs)"
+        Move-Item -Path $venvDir -Destination $venvBackup
+        $rebuildError = $null
+        try {
+            & $pyExe @pyArgs -m venv venv
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPy)) {
+                $rebuildError = "Failed to create replacement virtual environment."
+            } else {
+                $rebuildError = Install-AppRequirements $venvPy
+                if (-not $rebuildError) {
+                    $post = Invoke-NoOrjsonGuard $venvPy
+                    if ($post.ExitCode -ne 0) {
+                        $rebuildError = ("Replacement venv failed dependency guard (exit {0}): {1}" -f $post.ExitCode, $post.Output)
+                    }
+                }
+            }
+        } catch {
+            $rebuildError = $_.Exception.Message
+        }
+        if ($rebuildError) {
+            if (Test-Path $venvDir) { Remove-Item -Recurse -Force $venvDir }
+            Move-Item -Path $venvBackup -Destination $venvDir
+            Fail ("{0} Previous venv was restored and .env, data, and logs were untouched. Odysseus will not launch with a contaminated environment." -f $rebuildError)
+        }
+        Remove-Item -Recurse -Force $venvBackup
+        $venvRebuilt = $true
+    } else {
+        Fail ("Dependency guard failed unexpectedly (exit {0}); leaving venv untouched. Output: {1}" -f $guard.ExitCode, $guard.Output)
     }
 }
-if (-not (Test-Path $venvPy)) {
-    Write-Step "Creating virtual environment (venv)"
-    & $pyExe @pyArgs -m venv venv
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPy)) { Fail "Failed to create the virtual environment." }
-}
 
-# 3. Install / update dependencies
-Write-Step "Installing dependencies (first run can take a few minutes)"
-& $venvPy -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
-if ($LASTEXITCODE -ne 0) { Fail "TLS dependency bootstrap failed." }
-& $venvPy -m pip install -r requirements.txt
-if ($LASTEXITCODE -ne 0) { Fail "Dependency install failed. Scroll up for the pip error." }
-& $venvPy scripts\check_no_orjson.py --installed
-if ($LASTEXITCODE -ne 0) { Fail "Dependency verification failed: forbidden orjson/chromadb package detected in venv." }
+if (-not $venvRebuilt) {
+    if (-not (Test-Path $venvPy)) {
+        Write-Step "Creating virtual environment (venv)"
+        & $pyExe @pyArgs -m venv venv
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPy)) { Fail "Failed to create the virtual environment." }
+    }
+
+    # 3. Install / update dependencies
+    Write-Step "Installing dependencies (first run can take a few minutes)"
+    $installError = Install-AppRequirements $venvPy
+    if ($installError) { Fail $installError }
+    $final = Invoke-NoOrjsonGuard $venvPy
+    if ($final.ExitCode -ne 0) {
+        Fail ("Dependency verification failed (exit {0}): {1}" -f $final.ExitCode, $final.Output)
+    }
+}
 
 # 4. First-time setup (creates data dirs, DB, .env, admin user)
 Write-Step "Running first-time setup"

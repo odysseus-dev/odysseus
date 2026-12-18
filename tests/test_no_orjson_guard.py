@@ -74,6 +74,227 @@ def test_check_resolved_profiles_reports_subprocess_hits(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(guard.subprocess, "run", fake_run)
-    errors = guard.check_resolved_profiles(repo_root=tmp_path, python_versions=("3.14",))
-    assert len(errors) == 4
-    assert all("orjson==3.13.0" in e for e in errors)
+    violations, exec_errors = guard.check_resolved_profiles_detailed(repo_root=tmp_path, python_versions=("3.14",))
+    assert exec_errors == []
+    assert len(violations) == 4
+    assert all("orjson==3.13.0" in h for h in violations)
+
+
+def test_main_distinguishes_contamination_exit_3_from_execution_error_exit_2(monkeypatch):
+    # Clean -> exit 0
+    monkeypatch.setattr(guard, "check_installed", lambda: [])
+    assert guard.main(["--installed"]) == guard.EXIT_OK == 0
+
+    # Confirmed contamination -> exit 3
+    monkeypatch.setattr(guard, "check_installed", lambda: ["Forbidden installed distribution: orjson==3.13.0"])
+    assert guard.main(["--installed"]) == guard.EXIT_CONTAMINATED == 3
+
+    # Unexpected runtime failure -> exit 2 (never 3)
+    def boom():
+        raise OSError("permission denied reading site-packages")
+
+    monkeypatch.setattr(guard, "check_installed", boom)
+    assert guard.main(["--installed"]) == guard.EXIT_ERROR == 2
+
+    # Missing uv during --resolve -> exit 2 (execution error, not contamination)
+    monkeypatch.setattr(guard.shutil, "which", lambda _cmd: None)
+    assert guard.main(["--resolve"]) == guard.EXIT_ERROR == 2
+
+
+def test_clean_venv_ignores_disabled_user_site_with_orjson(tmp_path):
+    """A clean venv (user site disabled) must exit 0 even if ~/.local has orjson."""
+    import os
+    import subprocess
+    import sys
+    import venv
+
+    venv_dir = tmp_path / "clean-venv"
+    venv.create(venv_dir, with_pip=False, symlinks=True)
+    venv_py = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+    user_base = tmp_path / "userbase"
+    # Determine exact user-site path under PYTHONUSERBASE for this interpreter
+    env_enabled = {k: v for k, v in os.environ.items() if k != "PYTHONNOUSERSITE"}
+    env_enabled["PYTHONUSERBASE"] = str(user_base)
+    user_site = Path(
+        subprocess.check_output(
+            [sys.executable, "-c", "import site; print(site.getusersitepackages())"],
+            env=env_enabled,
+            text=True,
+        ).strip()
+    )
+    user_site.mkdir(parents=True, exist_ok=True)
+    (user_site / "orjson").mkdir()
+    (user_site / "orjson" / "__init__.py").write_text("__version__ = '3.13.0'\n", encoding="utf-8")
+    (user_site / "orjson-3.13.0.dist-info").mkdir()
+    (user_site / "orjson-3.13.0.dist-info" / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: orjson\nVersion: 3.13.0\n",
+        encoding="utf-8",
+    )
+
+    guard_script = Path(__file__).resolve().parent.parent / "scripts" / "check_no_orjson.py"
+
+    # 1. Clean venv has ENABLE_USER_SITE=False -> must pass (exit 0)
+    res_clean = subprocess.run(
+        [str(venv_py), str(guard_script), "--installed"],
+        env=env_enabled,
+        capture_output=True,
+        text=True,
+    )
+    assert res_clean.returncode == 0, res_clean.stderr
+
+    # 2. A venv with system_site_packages=True has ENABLE_USER_SITE=True -> must flag (exit 3)
+    user_site_venv = tmp_path / "usersite-venv"
+    venv.create(user_site_venv, system_site_packages=True, with_pip=False, symlinks=True)
+    user_site_py = user_site_venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    res_user_enabled = subprocess.run(
+        [str(user_site_py), str(guard_script), "--installed"],
+        env=env_enabled,
+        capture_output=True,
+        text=True,
+    )
+    assert res_user_enabled.returncode == 3, res_user_enabled.stdout + res_user_enabled.stderr
+
+    # 3. Forbidden artifact directly inside the venv's active site-packages -> must flag (exit 3)
+    venv_site = Path(
+        subprocess.check_output(
+            [str(venv_py), "-c", "import site; print(site.getsitepackages()[0])"],
+            env=env_enabled,
+            text=True,
+        ).strip()
+    )
+    (venv_site / "orjson-3.13.0.dist-info").mkdir(parents=True, exist_ok=True)
+    res_contaminated = subprocess.run(
+        [str(venv_py), str(guard_script), "--installed"],
+        env=env_enabled,
+        capture_output=True,
+        text=True,
+    )
+    assert res_contaminated.returncode == 3, res_contaminated.stdout + res_contaminated.stderr
+
+
+def test_start_macos_venv_recovery_behaviors(tmp_path):
+    """Exercise start-macos.sh venv helper for clean, contaminated, error, and failed-rebuild paths."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    if shutil.which("bash") is None or os.name == "nt":
+        return
+
+    repo_root = Path(__file__).resolve().parent.parent
+    start_macos = (repo_root / "start-macos.sh").read_text(encoding="utf-8")
+    begin_marker = "# --- BEGIN_APP_VENV_HELPERS ---"
+    end_marker = "# --- END_APP_VENV_HELPERS ---"
+    helpers = start_macos[start_macos.index(begin_marker) : start_macos.index(end_marker) + len(end_marker)]
+
+    def make_workspace(name: str, *, pip_should_fail: bool = False):
+        ws = tmp_path / name
+        (ws / "scripts").mkdir(parents=True)
+        (ws / "data").mkdir()
+        (ws / "logs").mkdir()
+        (ws / ".env").write_text("KEEP_ENV=1\n", encoding="utf-8")
+        (ws / "data" / "keep.txt").write_text("user-data", encoding="utf-8")
+        (ws / "logs" / "keep.log").write_text("user-log", encoding="utf-8")
+        (ws / "requirements.txt").write_text("httpx\n", encoding="utf-8")
+        (ws / "requirements-bootstrap.txt").write_text("pip\n", encoding="utf-8")
+        shutil.copy2(repo_root / "scripts" / "check_no_orjson.py", ws / "scripts" / "check_no_orjson.py")
+
+        # Fake base python that builds a lightweight fake venv at its final path
+        fake_base = ws / "fake_base_py.sh"
+        fail_flag = "1" if pip_should_fail else "0"
+        fake_base.write_text(
+            f"""#!/bin/bash
+set -e
+if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+  target="$3"
+  mkdir -p "$target/bin" "$target/lib/site-packages"
+  cat > "$target/bin/python3" <<'VPY'
+#!/bin/bash
+set -e
+if [ "$1" = "-m" ] && [ "$2" = "pip" ] && [ "$3" = "--version" ]; then
+  echo "pip 26.3"
+  exit 0
+fi
+if [ "$1" = "-m" ] && [ "$2" = "pip" ] && [ "$3" = "install" ]; then
+  if [ "{fail_flag}" = "1" ]; then
+    echo "simulated network failure" >&2
+    exit 1
+  fi
+  exit 0
+fi
+exec "{sys.executable}" "$@"
+VPY
+  chmod +x "$target/bin/python3"
+  printf 'rebuilt\\n' > "$target/.marker"
+  exit 0
+fi
+exec "{sys.executable}" "$@"
+""",
+            encoding="utf-8",
+        )
+        fake_base.chmod(0o755)
+        return ws, fake_base
+
+    def seed_existing_venv(ws: Path, *, guard_rc: int):
+        vdir = ws / "venv"
+        (vdir / "bin").mkdir(parents=True)
+        (vdir / ".marker").write_text("original\n", encoding="utf-8")
+        vpy = vdir / "bin" / "python3"
+        vpy.write_text(
+            f"""#!/bin/bash
+if [ "$1" = "-m" ] && [ "$2" = "pip" ] && [ "$3" = "--version" ]; then
+  echo "pip 26.3"
+  exit 0
+fi
+if [ "$1" = "-m" ] && [ "$2" = "pip" ] && [ "$3" = "install" ]; then
+  exit 0
+fi
+if [ "$1" = "scripts/check_no_orjson.py" ]; then
+  echo "guard exit {guard_rc}" >&2
+  exit {guard_rc}
+fi
+exec "{sys.executable}" "$@"
+""",
+            encoding="utf-8",
+        )
+        vpy.chmod(0o755)
+
+    def run_helper(ws: Path, fake_base: Path):
+        script = f"set -euo pipefail\n{helpers}\nensure_app_venv '{fake_base}' './venv/bin/python3'\n"
+        return subprocess.run(["bash", "-c", script], cwd=ws, capture_output=True, text=True)
+
+    def assert_user_state_untouched(ws: Path):
+        assert (ws / ".env").read_text(encoding="utf-8") == "KEEP_ENV=1\n"
+        assert (ws / "data" / "keep.txt").read_text(encoding="utf-8") == "user-data"
+        assert (ws / "logs" / "keep.log").read_text(encoding="utf-8") == "user-log"
+        assert list(ws.glob("venv.backup.*")) == []
+
+    # Case 1: Confirmed contamination (exit 3) + successful rebuild at final ./venv path
+    ws1, base1 = make_workspace("case_contaminated_ok", pip_should_fail=False)
+    seed_existing_venv(ws1, guard_rc=3)
+    r1 = run_helper(ws1, base1)
+    assert r1.returncode == 0, r1.stdout + r1.stderr
+    assert (ws1 / "venv" / ".marker").read_text(encoding="utf-8") == "rebuilt\n"
+    assert (ws1 / "venv" / ".requirements_hash").is_file()
+    assert_user_state_untouched(ws1)
+
+    # Case 2: Guard execution error (exit 2) -> must NOT delete or move ./venv
+    ws2, base2 = make_workspace("case_guard_error", pip_should_fail=False)
+    seed_existing_venv(ws2, guard_rc=2)
+    r2 = run_helper(ws2, base2)
+    assert r2.returncode != 0
+    assert "leaving ./venv untouched" in r2.stderr
+    assert (ws2 / "venv" / ".marker").read_text(encoding="utf-8") == "original\n"
+    assert_user_state_untouched(ws2)
+
+    # Case 3: Confirmed contamination + failed rebuild -> restore original ./venv and refuse to launch
+    ws3, base3 = make_workspace("case_rebuild_fail", pip_should_fail=True)
+    seed_existing_venv(ws3, guard_rc=3)
+    r3 = run_helper(ws3, base3)
+    assert r3.returncode != 0
+    assert "restoring previous ./venv" in r3.stderr
+    assert "will not launch with a contaminated environment" in r3.stderr
+    assert (ws3 / "venv" / ".marker").read_text(encoding="utf-8") == "original\n"
+    assert_user_state_untouched(ws3)

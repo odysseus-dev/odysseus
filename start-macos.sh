@@ -148,30 +148,116 @@ if [ -x "$VENV_PY" ] && ! python_meets_min_version "$VENV_PY"; then
     echo "    rm -rf venv && ./start-macos.sh"
     exit 1
 fi
-if [ -x "$VENV_PY" ] && "$VENV_PY" -m pip --version >/dev/null 2>&1; then
-    if ! "$VENV_PY" scripts/check_no_orjson.py --installed >/dev/null 2>&1; then
-        echo "▶ Existing app-managed venv contains deprecated chromadb/orjson packages."
-        echo "  Recreating ./venv cleanly while preserving .env, data/, and logs/..."
-        rm -rf venv
+# --- BEGIN_APP_VENV_HELPERS ---
+compute_req_hash() {
+    "$1" -c 'import hashlib, pathlib; print(hashlib.sha256(b"".join(pathlib.Path(p).read_bytes() for p in ("requirements.txt", "requirements-bootstrap.txt"))).hexdigest())'
+}
+
+install_app_requirements() {
+    local py_bin="$1"
+    if ! "$py_bin" -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt; then
+        return 1
     fi
-fi
-if [ ! -x "$VENV_PY" ] || ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
-    [ -d venv ] && { echo "▶ Existing venv is incomplete (no working pip) - rebuilding..."; rm -rf venv; }
-    echo "▶ Creating Python environment..."
-    "$PY" -m venv venv
-fi
-REQ_HASH="$("$VENV_PY" -c 'import hashlib, pathlib; print(hashlib.sha256(b"".join(pathlib.Path(p).read_bytes() for p in ("requirements.txt", "requirements-bootstrap.txt"))).hexdigest())')"
-REQ_HASH_FILE="venv/.requirements_hash"
-if [ ! -f "$REQ_HASH_FILE" ] || [ "$REQ_HASH" != "$(cat "$REQ_HASH_FILE" 2>/dev/null)" ]; then
-  echo "▶ Installing Python packages (first run downloads a few - can take a few minutes)..."
-  "$VENV_PY" -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
-  # Not --quiet: this is the slow step, so show progress (and any real errors).
-  "$VENV_PY" -m pip install -r requirements.txt
-  echo "$REQ_HASH" > "$REQ_HASH_FILE"
-else
-  echo "▶ Python packages up to date - skipping install"
-fi
-"$VENV_PY" scripts/check_no_orjson.py --installed
+    if ! "$py_bin" -m pip install -r requirements.txt; then
+        return 1
+    fi
+    local req_hash
+    req_hash="$(compute_req_hash "$py_bin")" || return 1
+    printf '%s\n' "$req_hash" > "venv/.requirements_hash"
+}
+
+recreate_contaminated_venv() {
+    local base_py="$1"
+    local venv_py="$2"
+    local backup_dir="venv.backup.$$"
+    echo "▶ Existing app-managed venv contains forbidden chromadb/orjson packages."
+    echo "  Rebuilding ./venv cleanly at its final path while preserving .env, data/, and logs/..."
+    if ! mv venv "$backup_dir"; then
+        echo "✗ Could not move existing ./venv to $backup_dir; refusing to launch contaminated environment." >&2
+        return 1
+    fi
+
+    local rebuild_ok=0
+    if "$base_py" -m venv venv && install_app_requirements "$venv_py"; then
+        local post_out=""
+        local post_rc=0
+        post_out="$("$venv_py" scripts/check_no_orjson.py --installed 2>&1)" || post_rc=$?
+        if [ "$post_rc" -eq 0 ]; then
+            rebuild_ok=1
+        else
+            echo "✗ Rebuilt ./venv failed dependency guard (exit $post_rc):" >&2
+            printf '%s\n' "$post_out" >&2
+        fi
+    fi
+
+    if [ "$rebuild_ok" -eq 1 ]; then
+        rm -rf "$backup_dir"
+        return 0
+    fi
+
+    echo "✗ Failed to rebuild clean ./venv; restoring previous ./venv from $backup_dir." >&2
+    rm -rf venv
+    if ! mv "$backup_dir" venv; then
+        echo "✗ Also failed to restore $backup_dir back to ./venv; inspect $backup_dir manually." >&2
+    fi
+    echo "  Previous ./venv was restored, and .env, data/, and logs/ were untouched." >&2
+    echo "  Odysseus will not launch with a contaminated environment; fix network/install issues and re-run ./start-macos.sh." >&2
+    return 1
+}
+
+ensure_app_venv() {
+    local base_py="$1"
+    local venv_py="$2"
+    local rebuilt=0
+
+    if [ -x "$venv_py" ] && "$venv_py" -m pip --version >/dev/null 2>&1; then
+        local guard_out=""
+        local guard_rc=0
+        guard_out="$("$venv_py" scripts/check_no_orjson.py --installed 2>&1)" || guard_rc=$?
+        if [ "$guard_rc" -eq 0 ]; then
+            :
+        elif [ "$guard_rc" -eq 3 ]; then
+            recreate_contaminated_venv "$base_py" "$venv_py" || return 1
+            rebuilt=1
+        else
+            echo "✗ Dependency guard failed unexpectedly (exit $guard_rc); leaving ./venv untouched." >&2
+            if [ -n "$guard_out" ]; then
+                printf '%s\n' "$guard_out" >&2
+            fi
+            echo "  Inspect scripts/check_no_orjson.py and ./venv before re-running ./start-macos.sh." >&2
+            return 1
+        fi
+    fi
+
+    if [ "$rebuilt" -eq 0 ]; then
+        if [ ! -x "$venv_py" ] || ! "$venv_py" -m pip --version >/dev/null 2>&1; then
+            [ -d venv ] && { echo "▶ Existing venv is incomplete (no working pip) - rebuilding..."; rm -rf venv; }
+            echo "▶ Creating Python environment..."
+            "$base_py" -m venv venv || return 1
+        fi
+        local req_hash
+        req_hash="$(compute_req_hash "$venv_py")" || return 1
+        local req_hash_file="venv/.requirements_hash"
+        if [ ! -f "$req_hash_file" ] || [ "$req_hash" != "$(cat "$req_hash_file" 2>/dev/null)" ]; then
+            echo "▶ Installing Python packages (first run downloads a few - can take a few minutes)..."
+            install_app_requirements "$venv_py" || return 1
+        else
+            echo "▶ Python packages up to date - skipping install"
+        fi
+        local final_out=""
+        local final_rc=0
+        final_out="$("$venv_py" scripts/check_no_orjson.py --installed 2>&1)" || final_rc=$?
+        if [ "$final_rc" -ne 0 ]; then
+            echo "✗ Dependency guard rejected ./venv after install (exit $final_rc):" >&2
+            printf '%s\n' "$final_out" >&2
+            return 1
+        fi
+    fi
+    return 0
+}
+# --- END_APP_VENV_HELPERS ---
+
+ensure_app_venv "$PY" "$VENV_PY"
 
 # 4. First-run setup: creates data dirs and prints an initial admin password
 #    the first time (idempotent — does nothing if already set up). Suppress its
