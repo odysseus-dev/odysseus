@@ -16,7 +16,7 @@ import struct
 import threading
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import httpx
 import numpy as np
@@ -357,14 +357,48 @@ class ChromaCollection:
         self.metadata: Dict[str, Any] = dict(metadata) if isinstance(metadata, dict) else {}
         self._client = client
 
-    def _path(self, suffix: str) -> str:
-        t = urllib.parse.quote(self._client.tenant, safe="")
-        d = urllib.parse.quote(self._client.database, safe="")
+    def _path(self, suffix: str, client: Optional["ChromaHttpClient"] = None) -> str:
+        c = client or self._client
+        t = urllib.parse.quote(c.tenant, safe="")
+        d = urllib.parse.quote(c.database, safe="")
         cid = urllib.parse.quote(self.id, safe="")
         return f"/tenants/{t}/databases/{d}/collections/{cid}/{suffix}"
 
+    def _resolve_client(self, *, force_refresh: bool = False) -> "ChromaHttpClient":
+        client = self._client
+        if not force_refresh and not client.is_closing:
+            return client
+        resolver = client._client_resolver
+        if resolver is None:
+            return client
+        try:
+            fresh = resolver()
+        except ChromaClientError:
+            raise
+        except Exception as exc:
+            raise ChromaClientError(f"Chroma client unavailable after reset: {exc}") from exc
+        self._client = fresh
+        return fresh
+
+    def _request(
+        self,
+        method: str,
+        suffix: str,
+        *,
+        json_body: Any = None,
+        params: Optional[Mapping[str, Any]] = None,
+    ) -> Any:
+        client = self._resolve_client()
+        try:
+            return client._request(method, self._path(suffix, client), json_body=json_body, params=params)
+        except ChromaClientError as exc:
+            if exc.error_type == "ClientClosedError" and client._client_resolver is not None:
+                fresh = self._resolve_client(force_refresh=True)
+                return fresh._request(method, self._path(suffix, fresh), json_body=json_body, params=params)
+            raise
+
     def count(self) -> int:
-        resp = self._client._request("GET", self._path("count"))
+        resp = self._request("GET", "count")
         return int(resp)
 
     def get(
@@ -386,7 +420,7 @@ class ChromaCollection:
             "where_document": where_document,
             "include": filtered_include,
         }
-        resp = self._client._request("POST", self._path("get"), json_body=body)
+        resp = self._request("POST", "get", json_body=body)
         raw_embeddings = resp.get("embeddings")
         if "embeddings" in inc and raw_embeddings is not None:
             embeddings: Any = np.array(raw_embeddings)
@@ -467,13 +501,14 @@ class ChromaCollection:
         if not id_list:
             raise ValueError("Expected ids to be a non-empty sequence")
 
-        max_batch_size = self._client.get_max_batch_size()
+        client = self._resolve_client()
+        max_batch_size = client.get_max_batch_size()
         if max_batch_size is not None and len(id_list) > max_batch_size:
             raise ValueError(
                 f"Batch size {len(id_list)} exceeds maximum batch size {max_batch_size}"
             )
 
-        use_b64 = self._client.supports_base64_encoding()
+        use_b64 = client.supports_base64_encoding()
         encoded_embeddings = _encode_embeddings(embeddings, as_base64=use_b64)
         if encoded_embeddings is not None and len(encoded_embeddings) != len(id_list):
             raise ValueError(
@@ -503,7 +538,7 @@ class ChromaCollection:
             "documents": doc_list,
             "uris": uri_list,
         }
-        self._client._request("POST", self._path(action), json_body=body)
+        self._request("POST", action, json_body=body)
 
     def delete(
         self,
@@ -518,7 +553,7 @@ class ChromaCollection:
             "where": where,
             "where_document": where_document,
         }
-        resp = self._client._request("POST", self._path("delete"), json_body=body)
+        resp = self._request("POST", "delete", json_body=body)
         deleted = int(resp.get("deleted", 0)) if isinstance(resp, dict) else 0
         return {"deleted": deleted}
 
@@ -546,7 +581,7 @@ class ChromaCollection:
             "where_document": where_document,
             "include": filtered_include,
         }
-        resp = self._client._request("POST", self._path("query"), json_body=body)
+        resp = self._request("POST", "query", json_body=body)
         raw_embeddings = resp.get("embeddings")
         if "embeddings" in inc and raw_embeddings is not None:
             embeddings: Any = [np.array(batch) for batch in raw_embeddings]
@@ -582,6 +617,7 @@ class ChromaHttpClient:
         keepalive_secs: float = DEFAULT_KEEPALIVE_SECS,
         transport: Optional[httpx.BaseTransport] = None,
         use_base64_embeddings: Optional[bool] = None,
+        client_resolver: Optional[Callable[[], "ChromaHttpClient"]] = None,
     ) -> None:
         self.tenant = (tenant or os.getenv("CHROMA_TENANT") or DEFAULT_TENANT).strip() or DEFAULT_TENANT
         self.database = (database or os.getenv("CHROMA_DATABASE") or DEFAULT_DATABASE).strip() or DEFAULT_DATABASE
@@ -589,8 +625,13 @@ class ChromaHttpClient:
             host, port, ssl_enabled=ssl_enabled
         )
         self._forced_base64 = use_base64_embeddings
+        self._client_resolver = client_resolver
         self._preflight_lock = threading.Lock()
         self._preflight: Optional[Dict[str, Any]] = None
+        self._lifecycle_lock = threading.Lock()
+        self._inflight = 0
+        self._closing = False
+        self._closed = False
 
         req_timeout = (
             float(request_timeout)
@@ -632,8 +673,25 @@ class ChromaHttpClient:
     def api_url(self) -> str:
         return self._api_url
 
+    @property
+    def is_closing(self) -> bool:
+        with self._lifecycle_lock:
+            return self._closing or self._closed
+
+    @property
+    def is_closed(self) -> bool:
+        with self._lifecycle_lock:
+            return self._closed
+
     def close(self) -> None:
-        self._http.close()
+        should_close = False
+        with self._lifecycle_lock:
+            self._closing = True
+            if self._inflight == 0 and not self._closed:
+                self._closed = True
+                should_close = True
+        if should_close:
+            self._http.close()
 
     def __enter__(self) -> "ChromaHttpClient":
         return self
@@ -739,13 +797,31 @@ class ChromaHttpClient:
         if json_body is not None:
             kwargs["content"] = self._encode_json_body(json_body)
 
-        try:
-            response = self._http.request(method, url, **kwargs)
-        except httpx.HTTPError as exc:
-            raise ChromaClientError(f"Chroma HTTP request failed ({method} {path}): {exc}") from exc
+        with self._lifecycle_lock:
+            if self._closing or self._closed:
+                raise ChromaClientError(
+                    f"Chroma HTTP client is closed ({method} {path})",
+                    error_type="ClientClosedError",
+                )
+            self._inflight += 1
 
-        self._raise_for_response(response, is_heartbeat=is_heartbeat)
-        return self._decode_json_body(response)
+        try:
+            try:
+                response = self._http.request(method, url, **kwargs)
+            except httpx.HTTPError as exc:
+                raise ChromaClientError(f"Chroma HTTP request failed ({method} {path}): {exc}") from exc
+
+            self._raise_for_response(response, is_heartbeat=is_heartbeat)
+            return self._decode_json_body(response)
+        finally:
+            should_close = False
+            with self._lifecycle_lock:
+                self._inflight -= 1
+                if self._closing and self._inflight == 0 and not self._closed:
+                    self._closed = True
+                    should_close = True
+            if should_close:
+                self._http.close()
 
     def heartbeat(self) -> int:
         resp = self._request("GET", "/heartbeat", is_heartbeat=True)

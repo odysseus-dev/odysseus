@@ -484,3 +484,67 @@ def test_404_preflight_still_caches_empty_capabilities():
         assert calls["count"] == 1
         assert client.supports_base64_encoding() is False
         assert client.get_max_batch_size() is None
+
+
+def test_http_400_not_found_error_types_and_preflight_behavior():
+    """HTTP 400 maps to ChromaNotFoundError only for explicit Chroma not-found error types, and never caches preflight."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/collections/invalid-col"):
+            return httpx.Response(
+                400,
+                json={"error": "InvalidCollectionException", "message": "Collection invalid-col missing"},
+            )
+        if path.endswith("/collections/nf-col"):
+            return httpx.Response(
+                400,
+                json={"error": "NotFoundError", "message": "Collection nf-col missing"},
+            )
+        if path.endswith("/collections/bad-req"):
+            return httpx.Response(
+                400,
+                json={"error": "ValidationError", "message": "Invalid collection name"},
+            )
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(
+                400,
+                json={"error": "NotFoundError", "message": "Bad preflight request"},
+            )
+        return httpx.Response(500, text="unexpected")
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ChromaNotFoundError) as exc1:
+            client.get_collection("invalid-col")
+        assert exc1.value.status_code == 400
+        assert exc1.value.error_type == "InvalidCollectionException"
+
+        with pytest.raises(ChromaNotFoundError) as exc2:
+            client.get_collection("nf-col")
+        assert exc2.value.status_code == 400
+        assert exc2.value.error_type == "NotFoundError"
+
+        with pytest.raises(ChromaClientError) as exc3:
+            client.get_collection("bad-req")
+        assert not isinstance(exc3.value, ChromaNotFoundError)
+        assert exc3.value.status_code == 400
+
+        with pytest.raises(ChromaNotFoundError) as pf_exc:
+            client.get_pre_flight_checks()
+        assert pf_exc.value.status_code == 400
+        assert client._preflight is None
+
+
+def test_closed_standalone_client_raises_chroma_client_error_not_runtime_error():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        return httpx.Response(200, json=0)
+
+    client = ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler))
+    col = client.get_or_create_collection("test")
+    client.close()
+
+    with pytest.raises(ChromaClientError) as exc_info:
+        col.count()
+    assert not isinstance(exc_info.value, ChromaNotFoundError)
+    assert exc_info.value.error_type == "ClientClosedError"

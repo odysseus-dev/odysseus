@@ -71,7 +71,12 @@ def get_chroma_client():
                 f"CHROMADB_PORT to point at a running instance."
             )
 
-        client = ChromaHttpClient(host=host, port=port, connect_timeout=timeout)
+        client = ChromaHttpClient(
+            host=host,
+            port=port,
+            connect_timeout=timeout,
+            client_resolver=get_chroma_client,
+        )
         try:
             # Health check before caching: if the port is open but the service
             # is not healthy yet (e.g. still starting), close the pool and
