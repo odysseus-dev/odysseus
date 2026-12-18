@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import aclosing, contextmanager
+from starlette.requests import Request
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import wraps
@@ -886,6 +887,20 @@ def require_user_approval_request(request):
     if is_internal_tool_request(request):
         from fastapi import HTTPException
         raise HTTPException(403, "Tool requests cannot submit user approval decisions.")
+
+
+def refuse_internal_tool_request(request: Request):
+    """Refuse agent tool loopback on operator-only admin routes.
+
+    ``core.middleware.require_admin`` accepts the internal-tool token so
+    agent tools can reach admin-gated routes without a cookie. The vault,
+    data export/import and API token routes are operator surfaces and are
+    never an agent destination, so they reject that token themselves, the
+    same way the execution-policy and MCP mutation routes do. A browser
+    admin session is unaffected."""
+    if is_internal_tool_request(request):
+        from fastapi import HTTPException
+        raise HTTPException(403, "This endpoint is not available to the agent tool bridge; use an interactive admin session.")
 
 
 def request_authority_for_http(request, request_text, **context):
