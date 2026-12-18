@@ -147,3 +147,135 @@ export function clearTourOverlayDOM() {
   document.getElementById('tour-tooltip')?.remove();
   document.body?.classList.remove('tour-active');
 }
+
+let _activeTourRun = null;
+
+export function cancelActiveTour(reason = 'cancel') {
+  const active = _activeTourRun;
+  if (active) {
+    active.cancel(reason);
+  }
+  clearTourOverlayDOM();
+}
+
+export function beginTourRun() {
+  if (_activeTourRun) {
+    _activeTourRun.cancel('replaced');
+  }
+  // Clear any legacy overlay DOM left by an untouched tour handler before mounting.
+  clearTourOverlayDOM();
+
+  document.body.classList.add('tour-active');
+  const tooltip = createTourTooltip();
+  const halos = [];
+  const timers = new Set();
+  let ended = false;
+  let stepCleanup = null;
+  let stepCancelResolve = null;
+
+  function isActive() {
+    return !ended && _activeTourRun === run;
+  }
+
+  function clearHalos() {
+    while (halos.length) {
+      halos.pop().destroy();
+    }
+    if (isActive()) {
+      document.querySelectorAll('.tour-halo').forEach(e => e.remove());
+    }
+  }
+
+  function addHalo(target, opts) {
+    if (!isActive()) return null;
+    const halo = createTourHalo(target, opts);
+    halos.push(halo);
+    return halo;
+  }
+
+  function clearTimers() {
+    for (const id of timers) clearTimeout(id);
+    timers.clear();
+  }
+
+  function schedule(fn, delayMs) {
+    if (!isActive()) return null;
+    const id = setTimeout(() => {
+      timers.delete(id);
+      if (!isActive()) return;
+      fn();
+    }, delayMs);
+    timers.add(id);
+    return id;
+  }
+
+  function settleStepCleanup() {
+    const cleanup = stepCleanup;
+    stepCleanup = null;
+    if (cleanup) {
+      try { cleanup(); } catch (_) {}
+    }
+  }
+
+  function waitForStep(setup) {
+    return new Promise(resolve => {
+      if (!isActive()) {
+        resolve('skip');
+        return;
+      }
+      let settled = false;
+      const done = (act) => {
+        if (settled) return;
+        settled = true;
+        stepCancelResolve = null;
+        settleStepCleanup();
+        resolve(act);
+      };
+      stepCancelResolve = () => done('skip');
+      const setCleanup = (fn) => {
+        if (settled || !isActive()) {
+          if (fn) { try { fn(); } catch (_) {} }
+          return;
+        }
+        stepCleanup = fn;
+      };
+      setup(done, setCleanup);
+    });
+  }
+
+  function teardown() {
+    if (ended) return;
+    ended = true;
+    const wasCurrent = _activeTourRun === run;
+    if (wasCurrent) _activeTourRun = null;
+
+    clearTimers();
+    const cancelResolve = stepCancelResolve;
+    stepCancelResolve = null;
+    settleStepCleanup();
+    while (halos.length) {
+      halos.pop().destroy();
+    }
+    tooltip.remove();
+    if (wasCurrent) {
+      document.querySelectorAll('.odysseus-highlight').forEach(e => e.classList.remove('odysseus-highlight'));
+      document.querySelectorAll('.tour-halo').forEach(e => e.remove());
+      document.body.classList.remove('tour-active');
+    }
+    if (cancelResolve) cancelResolve();
+  }
+
+  const run = {
+    tooltip,
+    isActive,
+    addHalo,
+    clearHalos,
+    schedule,
+    waitForStep,
+    finish: teardown,
+    cancel: teardown,
+  };
+
+  _activeTourRun = run;
+  return run;
+}

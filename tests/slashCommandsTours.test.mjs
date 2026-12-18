@@ -623,11 +623,24 @@ test('shared overlay helpers inject styles once, clamp position, and clean up ha
   }
 });
 
+let _slashCommandsMod = null;
+let _installedCancelActiveTour = null;
+
+async function loadSlashCommands(dom) {
+  if (!_slashCommandsMod) {
+    _slashCommandsMod = await import('../static/js/slashCommands.js');
+    _installedCancelActiveTour = dom.window.cancelActiveTour;
+  } else if (typeof dom.window.cancelActiveTour !== 'function' && _installedCancelActiveTour) {
+    dom.window.cancelActiveTour = _installedCancelActiveTour;
+  }
+  return _slashCommandsMod;
+}
+
 test('slashCommands.js preserves all tour COMMANDS registrations, aliases, and exports', async () => {
   const dom = createFakeDom();
   const restore = installDom(dom);
   try {
-    const mod = await import('../static/js/slashCommands.js');
+    const mod = await loadSlashCommands(dom);
     assert.equal(typeof globalThis.window.cancelActiveTour, 'function');
     assert.equal(typeof mod.handleSlashCommand, 'function');
     assert.equal(typeof mod.initSlashCommands, 'function');
@@ -665,7 +678,7 @@ test('real handleSlashCommand walks Cookbook tour (with Running tab), Back/Next,
   try {
     const { msg, cookbook } = buildChatAndModals(dom, { includeCookbookRunning: true });
     msg.value = '/tour-cookbook';
-    const mod = await import('../static/js/slashCommands.js');
+    const mod = await loadSlashCommands(dom);
     const runPromise = mod.handleSlashCommand('/tour-cookbook');
 
     // Step 0
@@ -708,7 +721,7 @@ test('real handleSlashCommand exercises Theme interactive + extraSel, Brain, Gal
   const restore = installDom(dom);
   try {
     const { theme, gallery, memory } = buildChatAndModals(dom);
-    const mod = await import('../static/js/slashCommands.js');
+    const mod = await loadSlashCommands(dom);
 
     // Theme via alias: step 0 -> next -> step 1 (2 halos: #themeGrid + extraSel) -> interactive click advances -> skip
     const themeRun = mod.handleSlashCommand('/theme-tour');
@@ -764,6 +777,104 @@ test('real handleSlashCommand exercises Theme interactive + extraSel, Brain, Gal
     assert.equal(dom.document.querySelectorAll('#tour-styles').length, 1);
     clickTooltipAct(ttGal2, 'skip');
     assert.equal(await galRun2, true);
+  } finally {
+    restore();
+  }
+});
+
+test('external window.cancelActiveTour resolves active run, clears pending step timer, and releases halo listeners', async () => {
+  const dom = createFakeDom();
+  const restore = installDom(dom);
+  try {
+    buildChatAndModals(dom);
+    const mod = await loadSlashCommands(dom);
+
+    // Case A: cancel while paused on step 0
+    const brainRun = mod.handleSlashCommand('/tour-brain');
+    await waitForTooltipText(dom, t => t.includes('Memory</b> is where'));
+    assert.equal(dom.window.getWindowListenerCount('resize'), 1);
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 1);
+
+    globalThis.window.cancelActiveTour('external');
+
+    const settledA = await Promise.race([
+      brainRun.then(v => ({ settled: true, value: v })),
+      new Promise(r => setTimeout(() => r({ settled: false }), 250)),
+    ]);
+    assert.equal(settledA.settled, true, 'Active tour Promise must resolve on cancelActiveTour()');
+    assert.equal(settledA.value, true);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0, 'resize listeners must be detached');
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 0, 'scroll listeners must be detached');
+
+    // Case B: cancel while step 1 before-delay timer (180ms) is in flight
+    const brainRun2 = mod.handleSlashCommand('/tour-brain');
+    const tt2 = await waitForTooltipText(dom, t => t.includes('Memory</b> is where'));
+    clickTooltipAct(tt2, 'next');
+    // Cancel immediately before the 180ms step-1 timer fires
+    globalThis.window.cancelActiveTour('mid-timer');
+    await new Promise(r => setTimeout(r, 260));
+    dom.flushRaf(3);
+
+    const settledB = await Promise.race([
+      brainRun2.then(v => ({ settled: true, value: v })),
+      new Promise(r => setTimeout(() => r({ settled: false }), 100)),
+    ]);
+    assert.equal(settledB.settled, true, 'In-flight step timer must resolve on cancelActiveTour()');
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0, 'Cancelled step timer must not recreate halos');
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0);
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 0);
+  } finally {
+    restore();
+  }
+});
+
+test('overlapping tour activation replaces prior run cleanly without duplicate tooltips or cross-run teardown', async () => {
+  const dom = createFakeDom();
+  const restore = installDom(dom);
+  try {
+    buildChatAndModals(dom);
+    const mod = await loadSlashCommands(dom);
+
+    let brainSettled = false;
+    const brainRun = mod.handleSlashCommand('/tour-brain').then(v => { brainSettled = true; return v; });
+    const oldTooltip = await waitForTooltipText(dom, t => t.includes('Memory</b> is where'));
+
+    // Start a second tour while Brain tour is still active
+    const galleryRun = mod.handleSlashCommand('/tour-gallery');
+    const galTooltip = await waitForTooltipText(dom, t => t.includes('Welcome to Gallery'));
+
+    const settledFirst = await Promise.race([
+      brainRun.then(() => true),
+      new Promise(r => setTimeout(() => r(false), 250)),
+    ]);
+    assert.equal(settledFirst, true, 'Replaced tour Promise must resolve immediately');
+    assert.equal(brainSettled, true);
+    assert.equal(dom.document.querySelectorAll('#tour-tooltip').length, 1, 'Only the current tour tooltip may be mounted');
+    assert.equal(oldTooltip.isConnected, false, 'Previous tooltip must be removed');
+    assert.equal(galTooltip.isConnected, true);
+    assert.equal(dom.document.body.classList.contains('tour-active'), true);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 1, 'Only the current tour halo resize listener should be active');
+
+    // Late clicks on the detached old tooltip must not advance or clear the active Gallery tour
+    oldTooltip.querySelector('[data-act="skip"]')?.click();
+    oldTooltip.querySelector('[data-act="next"]')?.click();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(galTooltip.isConnected, true, 'Stale tooltip click must not remove current tour tooltip');
+    assert.equal(dom.document.body.classList.contains('tour-active'), true);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 1);
+
+    // Skipping the current tour tears down cleanly
+    clickTooltipAct(galTooltip, 'skip');
+    assert.equal(await galleryRun, true);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0);
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 0);
   } finally {
     restore();
   }

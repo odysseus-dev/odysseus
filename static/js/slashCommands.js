@@ -1,8 +1,8 @@
 // static/js/slashCommands.js
 // Slash command handlers and dispatcher, extracted from chat.js
 
-window.cancelActiveTour = function cancelActiveTour() {
-  clearTourOverlayDOM();
+window.cancelActiveTour = function cancelActiveTour(reason) {
+  cancelActiveTourRun(reason);
 };
 
 import Storage from './storage.js';
@@ -31,11 +31,10 @@ import {
 import {
   clearTourInput,
   ensureModalTourStyles,
-  createTourTooltip,
-  createTourHalo,
   positionModalTooltip,
   renderModalStepHtml,
-  clearTourOverlayDOM,
+  beginTourRun,
+  cancelActiveTour as cancelActiveTourRun,
 } from './tours/ui/tourOverlay.js';
 
 // ── Module state ──────────────────────────────────────────────────────
@@ -2876,21 +2875,8 @@ async function _cmdTourCookbook(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = createTourTooltip();
-
-  let _halos = [];
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    document.querySelectorAll('.odysseus-highlight').forEach(e => e.classList.remove('odysseus-highlight'));
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
+  const run = beginTourRun();
+  const { tooltip } = run;
 
   function _showStep(sel, text, opts) {
     opts = opts || {};
@@ -2898,29 +2884,32 @@ async function _cmdTourCookbook(args, ctx) {
     const isLast = !!opts.isLast;
     const before = opts.before;
     const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
+    return run.waitForStep((done, setCleanup) => {
+      run.clearHalos();
       if (before) { try { before(); } catch (_) {} }
+      if (!run.isActive()) return done('skip');
       const target = document.querySelector(sel);
-      if (!target) return resolve('skip');
-      _halos.push(createTourHalo(target));
+      if (!target) return done('skip');
+      run.addHalo(target);
       target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
       tooltip.classList.remove('tour-fade-in');
       tooltip.innerHTML = renderModalStepHtml(text, { isFirst, isLast });
       requestAnimationFrame(() => {
+        if (!run.isActive()) return;
         positionModalTooltip(tooltip, target, placement);
         tooltip.classList.add('tour-fade-in');
       });
 
       const onClick = (e) => {
+        if (!run.isActive()) return;
         const hit = e.target.closest && e.target.closest('[data-act]');
         const act = hit && hit.dataset.act;
         if (!act) return;
-        tooltip.removeEventListener('click', onClick);
-        resolve(act);
+        done(act);
       };
       tooltip.addEventListener('click', onClick);
+      setCleanup(() => tooltip.removeEventListener('click', onClick));
     });
   }
 
@@ -2952,13 +2941,13 @@ async function _cmdTourCookbook(args, ctx) {
       before: step.before,
       placement: step.placement,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip' || !run.isActive()) { run.finish(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
   // Leave Cookbook on the Download tab so the user can start downloading immediately.
   _clickTab(COOKBOOK_TOUR.finalTab);
-  _clear();
+  run.finish();
   await typewriterReply(COOKBOOK_TOUR.doneText);
   return true;
 }
@@ -2990,21 +2979,8 @@ async function _cmdTourTheme(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = createTourTooltip();
-
-  let _halos = [];
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    document.querySelectorAll('.odysseus-highlight').forEach(e => e.classList.remove('odysseus-highlight'));
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
+  const run = beginTourRun();
+  const { tooltip } = run;
 
   // Interactive step — show tooltip + halo over one or more targets and
   // resolve 'next' when the user actually clicks one of the highlighted
@@ -3018,48 +2994,49 @@ async function _cmdTourTheme(args, ctx) {
     const placement = opts.placement;
     const extraSel = opts.extraSel;
     const interactive = !!opts.interactive;
-    return new Promise(resolve => {
-      _clearHalos();
+    return run.waitForStep((done, setCleanup) => {
+      run.clearHalos();
       if (before) { try { before(); } catch (_) {} }
-      setTimeout(() => {
+      run.schedule(() => {
         const target = document.querySelector(sel);
-        if (!target) return resolve('skip');
-        _halos.push(createTourHalo(target));
+        if (!target) return done('skip');
+        run.addHalo(target);
         const extra = extraSel ? document.querySelector(extraSel) : null;
-        if (extra) _halos.push(createTourHalo(extra));
+        if (extra) run.addHalo(extra);
         target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
         tooltip.classList.remove('tour-fade-in');
         tooltip.innerHTML = renderModalStepHtml(text, { isFirst, isLast });
         requestAnimationFrame(() => {
+          if (!run.isActive()) return;
           positionModalTooltip(tooltip, target, placement);
           tooltip.classList.add('tour-fade-in');
         });
 
         let _onTarget;
-        const cleanup = () => {
-          tooltip.removeEventListener('click', onClick);
-          if (_onTarget) {
-            target.removeEventListener('click', _onTarget, true);
-            if (extra) extra.removeEventListener('click', _onTarget, true);
-          }
-        };
         const onClick = (e) => {
+          if (!run.isActive()) return;
           const hit = e.target.closest && e.target.closest('[data-act]');
           const act = hit && hit.dataset.act;
           if (!act) return;
-          cleanup();
-          resolve(act);
+          done(act);
         };
         tooltip.addEventListener('click', onClick);
         // Interactive: clicking the highlighted target advances. We let
         // the original click propagate so the user's real action (apply
         // theme, switch tab, etc.) actually happens.
         if (interactive) {
-          _onTarget = () => { cleanup(); resolve('next'); };
+          _onTarget = () => { if (run.isActive()) done('next'); };
           target.addEventListener('click', _onTarget, true);
           if (extra) extra.addEventListener('click', _onTarget, true);
         }
+        setCleanup(() => {
+          tooltip.removeEventListener('click', onClick);
+          if (_onTarget) {
+            target.removeEventListener('click', _onTarget, true);
+            if (extra) extra.removeEventListener('click', _onTarget, true);
+          }
+        });
       }, before ? 160 : 0);
     });
   }
@@ -3088,11 +3065,11 @@ async function _cmdTourTheme(args, ctx) {
       extraSel: step.extraSel,
       interactive: step.interactive,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip' || !run.isActive()) { run.finish(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
-  _clear();
+  run.finish();
   await typewriterReply(THEME_TOUR.doneText);
   return true;
 }
@@ -3122,20 +3099,8 @@ async function _cmdTourSettings(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = createTourTooltip();
-
-  let _halos = [];
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
+  const run = beginTourRun();
+  const { tooltip } = run;
 
   function _showStep(sel, text, opts) {
     opts = opts || {};
@@ -3143,30 +3108,32 @@ async function _cmdTourSettings(args, ctx) {
     const isLast = !!opts.isLast;
     const before = opts.before;
     const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
+    return run.waitForStep((done, setCleanup) => {
+      run.clearHalos();
       if (before) { try { before(); } catch (_) {} }
-      setTimeout(() => {
+      run.schedule(() => {
         const target = document.querySelector(sel);
-        if (!target) return resolve('skip');
-        _halos.push(createTourHalo(target, { trackEntranceMs: 500 }));
+        if (!target) return done('skip');
+        run.addHalo(target, { trackEntranceMs: 500 });
         target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
         tooltip.classList.remove('tour-fade-in');
         tooltip.innerHTML = renderModalStepHtml(text, { isFirst, isLast });
         requestAnimationFrame(() => {
+          if (!run.isActive()) return;
           positionModalTooltip(tooltip, target, placement);
           tooltip.classList.add('tour-fade-in');
         });
 
         const onClick = (e) => {
+          if (!run.isActive()) return;
           const hit = e.target.closest && e.target.closest('[data-act]');
           const act = hit && hit.dataset.act;
           if (!act) return;
-          tooltip.removeEventListener('click', onClick);
-          resolve(act);
+          done(act);
         };
         tooltip.addEventListener('click', onClick);
+        setCleanup(() => tooltip.removeEventListener('click', onClick));
       }, before ? 160 : 0);
     });
   }
@@ -3188,13 +3155,13 @@ async function _cmdTourSettings(args, ctx) {
       before: step.before,
       placement: step.placement,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip' || !run.isActive()) { run.finish(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
   // Land on the first tab so the user has a familiar starting point.
   _clickNav(SETTINGS_TOUR.finalTab);
-  _clear();
+  run.finish();
   await typewriterReply(SETTINGS_TOUR.doneText);
   return true;
 }
@@ -3225,20 +3192,8 @@ async function _cmdTourGallery(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = createTourTooltip();
-
-  let _halos = [];
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
+  const run = beginTourRun();
+  const { tooltip } = run;
 
   function _showStep(sel, text, opts) {
     opts = opts || {};
@@ -3246,30 +3201,32 @@ async function _cmdTourGallery(args, ctx) {
     const isLast = !!opts.isLast;
     const before = opts.before;
     const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
+    return run.waitForStep((done, setCleanup) => {
+      run.clearHalos();
       if (before) { try { before(); } catch (_) {} }
-      setTimeout(() => {
+      run.schedule(() => {
         const target = document.querySelector(sel);
-        if (!target) return resolve('skip');
-        _halos.push(createTourHalo(target, { trackEntranceMs: 500 }));
+        if (!target) return done('skip');
+        run.addHalo(target, { trackEntranceMs: 500 });
         target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
         tooltip.classList.remove('tour-fade-in');
         tooltip.innerHTML = renderModalStepHtml(text, { isFirst, isLast });
         requestAnimationFrame(() => {
+          if (!run.isActive()) return;
           positionModalTooltip(tooltip, target, placement);
           tooltip.classList.add('tour-fade-in');
         });
 
         const onClick = (e) => {
+          if (!run.isActive()) return;
           const hit = e.target.closest && e.target.closest('[data-act]');
           const act = hit && hit.dataset.act;
           if (!act) return;
-          tooltip.removeEventListener('click', onClick);
-          resolve(act);
+          done(act);
         };
         tooltip.addEventListener('click', onClick);
+        setCleanup(() => tooltip.removeEventListener('click', onClick));
       }, before ? 160 : 0);
     });
   }
@@ -3291,13 +3248,13 @@ async function _cmdTourGallery(args, ctx) {
       before: step.before,
       placement: step.placement,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip' || !run.isActive()) { run.finish(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
   // Land on Photos so the user has a familiar starting point.
   _clickTab(GALLERY_TOUR.finalTab);
-  _clear();
+  run.finish();
   await typewriterReply(GALLERY_TOUR.doneText);
   return true;
 }
@@ -3525,20 +3482,8 @@ async function _cmdTourBrain(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = createTourTooltip();
-
-  let _halos = [];
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
+  const run = beginTourRun();
+  const { tooltip } = run;
 
   function _showStep(sel, text, opts) {
     opts = opts || {};
@@ -3546,30 +3491,32 @@ async function _cmdTourBrain(args, ctx) {
     const isLast = !!opts.isLast;
     const before = opts.before;
     const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
+    return run.waitForStep((done, setCleanup) => {
+      run.clearHalos();
       if (before) { try { before(); } catch (_) {} }
-      setTimeout(() => {
+      run.schedule(() => {
         const target = document.querySelector(sel);
-        if (!target) return resolve('skip');
-        _halos.push(createTourHalo(target, { trackEntranceMs: 500 }));
+        if (!target) return done('skip');
+        run.addHalo(target, { trackEntranceMs: 500 });
         target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
         tooltip.classList.remove('tour-fade-in');
         tooltip.innerHTML = renderModalStepHtml(text, { isFirst, isLast });
         requestAnimationFrame(() => {
+          if (!run.isActive()) return;
           positionModalTooltip(tooltip, target, placement);
           tooltip.classList.add('tour-fade-in');
         });
 
         const onClick = (e) => {
+          if (!run.isActive()) return;
           const hit = e.target.closest && e.target.closest('[data-act]');
           const act = hit && hit.dataset.act;
           if (!act) return;
-          tooltip.removeEventListener('click', onClick);
-          resolve(act);
+          done(act);
         };
         tooltip.addEventListener('click', onClick);
+        setCleanup(() => tooltip.removeEventListener('click', onClick));
       }, before ? 180 : 0);
     });
   }
@@ -3587,11 +3534,11 @@ async function _cmdTourBrain(args, ctx) {
       before: step.before,
       placement: step.placement,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip' || !run.isActive()) { run.finish(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
-  _clear();
+  run.finish();
   await typewriterReply(BRAIN_TOUR.doneText);
   return true;
 }
@@ -3625,20 +3572,9 @@ async function _runTaskTour(steps, doneText, opts) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = createTourTooltip();
-  let halos = [];
+  const run = beginTourRun();
+  const { tooltip } = run;
 
-  function clearHalos() {
-    halos.forEach(h => h.destroy());
-    halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  function clear() {
-    clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  }
   function positionTooltip(target) {
     tooltip.style.visibility = 'hidden';
     tooltip.style.display = '';
@@ -3657,48 +3593,59 @@ async function _runTaskTour(steps, doneText, opts) {
     tooltip.style.visibility = '';
   }
   function showStep(step, i) {
-    return new Promise(resolve => {
-      clearHalos();
+    return run.waitForStep((done, setCleanup) => {
+      run.clearHalos();
+      let afterCalled = false;
+      const runAfter = () => {
+        if (afterCalled) return;
+        afterCalled = true;
+        if (step.after) { try { step.after(); } catch (_) {} }
+      };
       if (step.before) { try { step.before(); } catch (_) {} }
-      setTimeout(() => {
+      setCleanup(() => runAfter());
+      run.schedule(() => {
         const target = document.querySelector(step.sel);
-        if (!target) return resolve('skip');
+        if (!target) return done('skip');
         target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        halos.push(createTourHalo(target, { trackEntranceMs: 500 }));
+        run.addHalo(target, { trackEntranceMs: 500 });
         tooltip.classList.remove('tour-fade-in');
         tooltip.innerHTML = renderModalStepHtml(step.text, {
           isFirst: i === 0,
           isLast: i === steps.length - 1,
         });
         requestAnimationFrame(() => {
+          if (!run.isActive()) return;
           positionTooltip(target);
           tooltip.classList.add('tour-fade-in');
         });
         const onClick = (e) => {
+          if (!run.isActive()) return;
           const hit = e.target.closest && e.target.closest('[data-act]');
           if (!hit) return;
-          tooltip.removeEventListener('click', onClick);
           // Always fire step.after when leaving the step, regardless of
           // direction — it's the symmetric pair to `before` (undo the
           // temporary state change), and a user clicking "back" on the
           // chat-input step still needs the tasks modal restored.
-          if (step.after) { try { step.after(); } catch (_) {} }
-          resolve(hit.dataset.act);
+          done(hit.dataset.act);
         };
         tooltip.addEventListener('click', onClick);
+        setCleanup(() => {
+          tooltip.removeEventListener('click', onClick);
+          runAfter();
+        });
       }, step.before ? 160 : 0);
     });
   }
 
   for (let i = 0; i < steps.length; i++) {
     const res = await showStep(steps[i], i);
-    if (res === 'skip') { clear(); return 'skipped'; }
+    if (res === 'skip' || !run.isActive()) { run.finish(); return 'skipped'; }
     if (res === 'back' && i > 0) i -= 2;
   }
   // Optional "Continue to part X?" prompt — show a centered tooltip
   // with two buttons before tearing down the tour overlay.
   if (opts.continueLabel) {
-    clearHalos();
+    run.clearHalos();
     tooltip.classList.remove('tour-fade-in');
     tooltip.innerHTML =
       '<div class="tour-text">' + (opts.continueText || 'Want to keep going?') + '</div>' +
@@ -3709,6 +3656,7 @@ async function _runTaskTour(steps, doneText, opts) {
     // Centered in the upper third of the viewport.
     tooltip.style.visibility = 'hidden';
     requestAnimationFrame(() => {
+      if (!run.isActive()) return;
       const tw = tooltip.offsetWidth || 260;
       const th = tooltip.offsetHeight || 100;
       tooltip.style.top = Math.max(10, window.innerHeight * 0.32 - th / 2) + 'px';
@@ -3716,19 +3664,21 @@ async function _runTaskTour(steps, doneText, opts) {
       tooltip.style.visibility = '';
       tooltip.classList.add('tour-fade-in');
     });
-    const choice = await new Promise(resolve => {
+    const choice = await run.waitForStep((done, setCleanup) => {
       const onClick = (e) => {
+        if (!run.isActive()) return;
         const hit = e.target.closest && e.target.closest('[data-act]');
         if (!hit) return;
-        tooltip.removeEventListener('click', onClick);
-        resolve(hit.dataset.act);
+        done(hit.dataset.act);
       };
       tooltip.addEventListener('click', onClick);
+      setCleanup(() => tooltip.removeEventListener('click', onClick));
     });
-    clear();
+    run.finish();
+    if (choice === 'skip') return 'skipped';
     if (choice === 'continue') return 'continue';
   } else {
-    clear();
+    run.finish();
   }
   if (doneText) await typewriterReply(doneText);
   return 'done';
