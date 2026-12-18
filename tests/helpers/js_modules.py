@@ -28,6 +28,9 @@ EMAIL_LIBRARY_ENTRY = EMAIL_LIBRARY_PACKAGE / "index.js"
 DOCUMENT_LIBRARY_ENTRY = _STATIC_JS / "documentLibrary.js"
 DOCUMENT_LIBRARY_MODULES = _STATIC_JS / "document" / "ui" / "library"
 
+GALLERY_LIBRARY_ENTRY = _STATIC_JS / "gallery.js"
+GALLERY_LIBRARY_MODULES = _STATIC_JS / "gallery"
+
 
 def _package_paths(package: Path, entry: Path) -> list[Path]:
     if not entry.is_file():
@@ -49,6 +52,19 @@ def document_library_source(include_wrapper: bool = True) -> str:
     return "\n".join(
         p.read_text(encoding="utf-8") for p in document_library_paths(include_wrapper)
     )
+
+
+def gallery_library_paths() -> list[Path]:
+    """Every module of the Gallery Library, entry coordinator first."""
+    if not GALLERY_LIBRARY_ENTRY.is_file():
+        raise AssertionError(f"missing Gallery entry module: {GALLERY_LIBRARY_ENTRY}")
+    modules = sorted(GALLERY_LIBRARY_MODULES.rglob("*.js")) if GALLERY_LIBRARY_MODULES.is_dir() else []
+    return [GALLERY_LIBRARY_ENTRY, *modules]
+
+
+def gallery_library_source() -> str:
+    """The whole Gallery Library module set as one string."""
+    return "\n".join(p.read_text(encoding="utf-8") for p in gallery_library_paths())
 
 
 def email_library_paths(include_wrapper: bool = False) -> list[Path]:

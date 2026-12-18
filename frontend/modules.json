@@ -698,6 +698,14 @@
     {
       "source": "features/tours/ui/tourOverlay.js",
       "deployment": "js/tours/ui/tourOverlay.js"
+    },
+    {
+      "source": "features/gallery/domain/library/photoMetadata.js",
+      "deployment": "js/gallery/domain/library/photoMetadata.js"
+    },
+    {
+      "source": "features/gallery/ui/library/photoGrid.js",
+      "deployment": "js/gallery/ui/library/photoGrid.js"
     }
   ]
 }
