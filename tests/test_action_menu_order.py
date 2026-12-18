@@ -304,8 +304,8 @@ def test_auto_unsubscribe_all_is_visibly_taller_than_toolbar_buttons() -> None:
 
 
 def test_email_mutation_tool_events_include_exact_arguments() -> None:
-    source = (ROOT / "src/agent_loop.py").read_text(encoding="utf-8")
-    start = source.index("# Emit tool_output (include ui_event data if present)")
+    source = (ROOT / "backend/agent/tool_results.py").read_text(encoding="utf-8")
+    start = source.index("# Keep exact arguments on email mutation events.")
     end = source.index("if tool_call_id:", start)
     event = source[start:end]
     assert '"mcp__email__bulk_email"' in event
@@ -379,7 +379,6 @@ def test_email_settings_sections_use_static_headers() -> None:
 def test_unsubscribe_scan_defaults_to_bounded_page_in_api_and_tool_prompt() -> None:
     backend = (ROOT / "routes" / "email" / "email_routes.py").read_text()
     schema = (ROOT / "src" / "tool_schemas.py").read_text()
-    agent = (ROOT / "src" / "agent_loop.py").read_text()
     scan_start = backend.index('@router.get("/unsubscribe/scan")')
     scan_end = backend.index('@router.post("/unsubscribe/execute")', scan_start)
     scan_route = backend[scan_start:scan_end]
@@ -387,7 +386,6 @@ def test_unsubscribe_scan_defaults_to_bounded_page_in_api_and_tool_prompt() -> N
     assert 'max_scan = max(limit, min(requested_max_scan or 500, 500))' in backend
     assert 'for start in range(0, len(uids), 100)' in backend
     assert 'capped at 500' in schema
-    assert '"max_scan": 500' in agent[agent.index('def _parse_qwen_explicit_unsubscribe_scan_request'):agent.index('def _parse_qwen_explicit_unsubscribe_email_request')]
     mcp = (ROOT / "mcp_servers" / "email_server.py").read_text()
     mcp_scan = mcp[mcp.index('def _scan_unsubscribe_candidates'):mcp.index('def _unsubscribe_email')]
     assert 'max_scan=500' in mcp_scan

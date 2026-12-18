@@ -1,5 +1,6 @@
 {
   "native-ci": [
+    "tests/approvalCardRendering.test.mjs",
     "tests/backgroundToolJobs.test.mjs",
     "tests/chatEditorProgress.test.mjs",
     "tests/chatImageDeletion.test.mjs",

@@ -245,5 +245,5 @@ def model_choice_private_tools(owner, model, contract):
     if (owner not in {'pewds', 'sft_alex_creator'} or model != MODEL_CHOICE_MODEL
             or contract.routing_experiment != MODEL_CHOICE_MODE):
         return frozenset()
-    from src.clean_agent_preview import SAFE_WRITE_TOOLS
+    from backend.agent.compact_tool_surface import SAFE_WRITE_TOOLS
     return frozenset(canonical_tool(n) for n in contract.offered) & SAFE_WRITE_TOOLS

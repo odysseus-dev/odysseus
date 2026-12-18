@@ -121,8 +121,11 @@ def test_manage_settings_tombstones_legacy_fallback_key(monkeypatch):
     assert store["default_model_fallbacks"] == LEGACY_VALUE
 
 @pytest.mark.asyncio
-async def test_tool_approval_mode_accepts_only_supported_values(monkeypatch):
-    store = dict(settings_mod.DEFAULT_SETTINGS)
+async def test_tool_approval_mode_is_retired_and_preserved(monkeypatch):
+    """The old global "Off (YOLO)" setting is no longer read by a run. It is hidden
+    from the settings API, cannot be written, and an existing value is kept and
+    reported to admins."""
+    store = {**settings_mod.DEFAULT_SETTINGS, "tool_approval_mode": "off"}
 
     monkeypatch.setattr(auth_routes, "migrate_from_settings", lambda: None)
     monkeypatch.setattr(auth_routes, "_load_settings", lambda: dict(store))
@@ -132,31 +135,23 @@ async def test_tool_approval_mode_accepts_only_supported_values(monkeypatch):
         store.update(updated)
 
     monkeypatch.setattr(auth_routes, "_save_settings", save_settings)
-
     router = auth_routes.setup_auth_routes(_AuthManager())
+    get_settings = _route(router, "/api/auth/settings", "GET")
     set_settings = _route(router, "/api/auth/settings", "POST")
 
-    response = await set_settings(
-        _Request({"tool_approval_mode": "off"}, admin=True)
-    )
-    assert response["tool_approval_mode"] == "off"
-    assert store["tool_approval_mode"] == "off"
+    seen = await get_settings(_Request(admin=True))
+    assert "tool_approval_mode" not in seen
+    assert seen["tool_approval_mode_off_retired"] is True
+    store["tool_approval_mode"] = "ask"
+    assert (await get_settings(_Request(admin=True)))["tool_approval_mode_off_retired"] is False
+    store["tool_approval_mode"] = "off"
+    response = await set_settings(_Request({"tool_approval_mode": "ask", "tts_enabled": True}, admin=True))
+    assert "tool_approval_mode" not in response
+    assert store["tool_approval_mode"] == "off" and store["tts_enabled"] is True
 
-    response = await set_settings(
-        _Request({"tool_approval_mode": "ask"}, admin=True)
-    )
-    assert response["tool_approval_mode"] == "ask"
-    assert store["tool_approval_mode"] == "ask"
-
-    with pytest.raises(HTTPException) as exc_info:
-        await set_settings(
-            _Request({"tool_approval_mode": "banana"}, admin=True)
-        )
-
-    assert exc_info.value.status_code == 400
 
 @pytest.mark.asyncio
-async def test_settings_expose_gate_env_kill_switch_to_admins_only(monkeypatch):
+async def test_settings_report_the_retired_gate_variable_to_admins_only(monkeypatch):
     store = dict(settings_mod.DEFAULT_SETTINGS)
 
     monkeypatch.setattr(auth_routes, "migrate_from_settings", lambda: None)
@@ -165,15 +160,14 @@ async def test_settings_expose_gate_env_kill_switch_to_admins_only(monkeypatch):
     router = auth_routes.setup_auth_routes(_AuthManager())
     get_settings = _route(router, "/api/auth/settings", "GET")
 
-    monkeypatch.setattr(auth_routes.tool_capabilities, "TOOL_APPROVAL_GATE_ENABLED", True)
+    monkeypatch.setattr(auth_routes.tool_capabilities, "TOOL_APPROVAL_GATE_ENV_RETIRED", False)
     response = await get_settings(_Request(admin=True))
-    assert response["tool_approval_gate_env_disabled"] is False
+    assert response["tool_approval_gate_env_retired"] is False
+    assert "tool_approval_gate_env_disabled" not in response
 
-    monkeypatch.setattr(auth_routes.tool_capabilities, "TOOL_APPROVAL_GATE_ENABLED", False)
+    monkeypatch.setattr(auth_routes.tool_capabilities, "TOOL_APPROVAL_GATE_ENV_RETIRED", True)
     response = await get_settings(_Request(admin=True))
-    assert response["tool_approval_gate_env_disabled"] is True
-    # The stored setting itself is untouched by the env kill-switch.
-    assert response["tool_approval_mode"] == "ask"
+    assert response["tool_approval_gate_env_retired"] is True
 
     # Unauthenticated callers are rejected with 401 and never learn deployment gate state.
     with pytest.raises(HTTPException) as anon_exc:

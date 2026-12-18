@@ -1,6 +1,6 @@
 import json
 
-from src.clean_agent_preview import preview_tool_result_text
+from backend.agent.compact_responses import preview_tool_result_text
 
 
 def test_legacy_page_text_retains_access_block_evidence():

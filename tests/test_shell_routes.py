@@ -133,6 +133,27 @@ async def _spawn_pty_style_session(script: str):
     return proc
 
 
+@pty_session
+def test_pty_read_with_high_descriptor():
+    import fcntl
+    import resource
+    from routes.shell_routes import _pty_read
+
+    if resource.getrlimit(resource.RLIMIT_NOFILE)[0] in range(1025):
+        pytest.skip("requires a descriptor above select's limit")
+    read_fd, write_fd = os.pipe()
+    try:
+        high_fd = fcntl.fcntl(read_fd, fcntl.F_DUPFD, 1024)
+        try:
+            os.write(write_fd, b"ready")
+            assert _pty_read(high_fd) == b"ready"
+        finally:
+            os.close(high_fd)
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+
+
 def _bound_fake_leader(monkeypatch, pid=4242):
     """A fake PTY leader whose spawn identity verifies and still leads its group."""
     from src import process_lifecycle, process_ownership

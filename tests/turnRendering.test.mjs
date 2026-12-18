@@ -329,3 +329,16 @@ test('terminal cleanup removes transient rounds introduced after a structured sn
   });
   assert.deepEqual(result, { same: true, transient: false, markers: 0 });
 });
+
+test('a card replaces only its standalone question within this turn', async () => {
+  const visible = await run(
+    '<div class="agent-thread">Tool</div><div class="ask-user-card">Allow?</div>' +
+    '<div class="msg-ai"><div class="body"><p>Allow?</p></div></div>' +
+    '<div class="msg-ai"><div class="body">More details. Allow?</div></div>' +
+    '<div class="msg-user">Next</div><div class="msg-ai"><div class="body">Allow?</div></div>',
+    () => {
+      owner.settle('Allow?');
+      return [...document.querySelector('#history').children].map(node => node.textContent);
+    });
+  assert.deepEqual(visible, ['Tool', 'Allow?', 'More details. Allow?', 'Next', 'Allow?']);
+});

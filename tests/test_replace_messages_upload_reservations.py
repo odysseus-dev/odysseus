@@ -259,3 +259,120 @@ def test_cleanup_cannot_delete_attachment_during_concurrent_compaction_replaceme
     durable = _durable_messages(SessionLocal, session_id)
     assert len(durable) == 1
     assert json.loads(durable[0][2])["attachments"][0]["id"] == upload_id
+
+
+def test_replace_messages_commit_failure_preserves_in_memory_and_durable_identities(manager_db, monkeypatch):
+    """Transactional atomicity: commit failure during replace_messages must roll back cleanly.
+
+    Verifies:
+    1. Replacement reports failure (returns False).
+    2. SQLite database retains original committed message rows with original IDs.
+    3. Retained in-memory ChatMessage objects retain their original committed _db_id metadata.
+    4. No uncommitted replacement IDs survive in live message metadata.
+    5. session.history remains unchanged in count, order, and object identity.
+    6. Subsequent successful replacement updates both database and in-memory metadata atomically.
+    """
+    manager, SessionLocal, engine = manager_db
+    session_id = "rollback-" + uuid.uuid4().hex
+    db = SessionLocal()
+    original_db_ids = []
+    try:
+        db.add(cdb.Session(
+            id=session_id,
+            owner="alice",
+            name="Rollback atomicity regression",
+            model="test-model",
+            endpoint_url="http://localhost:11434",
+            archived=False,
+            message_count=4,
+        ))
+        from datetime import datetime, timezone, timedelta
+        now = datetime.now(timezone.utc)
+        for i in range(4):
+            mid = f"orig-msg-{i}-{uuid.uuid4().hex}"
+            original_db_ids.append(mid)
+            db.add(cdb.ChatMessage(
+                id=mid,
+                session_id=session_id,
+                role="user" if i % 2 == 0 else "assistant",
+                content=f"Message {i}",
+                meta_data=json.dumps({"index": i}),
+                timestamp=now + timedelta(microseconds=i),
+            ))
+        db.commit()
+    finally:
+        db.close()
+
+    # Hydrate session into manager RAM
+    session = manager.get_session(session_id)
+    assert len(session.history) == 4
+    for msg, expected_id in zip(session.history, original_db_ids):
+        assert msg.metadata.get("_db_id") == expected_id
+
+    # Construct compaction replacement preserving references to messages 2 and 3
+    retained_messages = list(session.history[2:])
+    summary_message = ChatMessage(
+        role="system",
+        content="[Conversation summary]\nPrior context",
+        metadata={"compacted": True, "summarized_count": 2},
+    )
+    replacement_candidate = [summary_message] + retained_messages
+
+    # Inject failure on db.commit
+    import sqlalchemy.orm
+    orig_commit = sqlalchemy.orm.Session.commit
+
+    def failing_commit(self):
+        raise RuntimeError("Simulated SQLite commit error during replace_messages")
+
+    monkeypatch.setattr(sqlalchemy.orm.Session, "commit", failing_commit)
+
+    # Execute replace_messages under failing commit
+    result = manager.replace_messages(session_id, replacement_candidate)
+    assert result is False, "replace_messages must report failure on commit error"
+
+    # 1. SQLite database retains original committed messages and IDs
+    db_after = SessionLocal()
+    try:
+        rows = (
+            db_after.query(cdb.ChatMessage)
+            .filter(cdb.ChatMessage.session_id == session_id)
+            .order_by(cdb.ChatMessage.timestamp.asc())
+            .all()
+        )
+        assert len(rows) == 4
+        assert [r.id for r in rows] == original_db_ids
+    finally:
+        db_after.close()
+
+    # 2. In-memory history remains unchanged in count, order, and object identity
+    assert len(session.history) == 4
+    for i, msg in enumerate(session.history):
+        assert msg.metadata.get("_db_id") == original_db_ids[i]
+        assert msg.content == f"Message {i}"
+
+    # 3. Retained message objects retain original _db_id without phantom UUID leak
+    for i, msg in enumerate(retained_messages, start=2):
+        assert msg.metadata.get("_db_id") == original_db_ids[i]
+
+    # Now restore normal commit and verify clean replacement succeeds
+    monkeypatch.setattr(sqlalchemy.orm.Session, "commit", orig_commit)
+
+    success = manager.replace_messages(session_id, replacement_candidate)
+    assert success is True, "replace_messages must succeed when commit succeeds"
+    assert len(session.history) == 3
+
+    # All messages now have valid committed _db_id matching SQLite
+    db_final = SessionLocal()
+    try:
+        final_rows = (
+            db_final.query(cdb.ChatMessage)
+            .filter(cdb.ChatMessage.session_id == session_id)
+            .order_by(cdb.ChatMessage.timestamp.asc())
+            .all()
+        )
+        assert len(final_rows) == 3
+        committed_ids = [r.id for r in final_rows]
+        assert [m.metadata.get("_db_id") for m in session.history] == committed_ids
+    finally:
+        db_final.close()

@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from src.clean_agent_preview import conversation
+from backend.agent.compact_history import conversation
 from src.prompt_security import untrusted_context_message
 
 

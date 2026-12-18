@@ -45,6 +45,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from src.constants import DATA_DIR
 from src import shutdown as _shutdown
 from src.path_confinement import confine
+from src.imap_expunge import copy_then_delete_uids, delete_uids, expunge_uids, mark_deleted_uids
 
 from src.llm_core import llm_call_async
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
@@ -597,23 +598,6 @@ def _uid_exists(conn, uid: str, *, strict: bool = False) -> bool:
         if strict:
             raise
         return False
-
-
-def _uid_has_deleted_flag(conn, uid: str) -> bool:
-    r"""Return True if message already carries \Deleted flag."""
-    try:
-        status, data = conn.uid("FETCH", _uid_bytes(uid), "(FLAGS)")
-        if status == "OK" and data:
-            for part in data:
-                if not part:
-                    continue
-                meta = part[0] if isinstance(part, tuple) else part
-                meta_b = meta if isinstance(meta, bytes) else str(meta).encode()
-                if rb"\Deleted" in meta_b:
-                    return True
-    except Exception:
-        pass
-    return False
 
 
 def _resolve_current_email_uid(conn, uid: str, message_id: str | None = None) -> str:
@@ -1512,14 +1496,7 @@ def _move_email_message(conn, uid: str, dest: str, role: str = "") -> bool:
     status, _ = conn.uid("MOVE", _uid_bytes(uid), _q(dest))
     if status == "OK":
         return True
-    status, _ = conn.uid("COPY", _uid_bytes(uid), _q(dest))
-    if status != "OK":
-        return False
-    status, _ = conn.uid("STORE", _uid_bytes(uid), "+FLAGS", "\\Deleted")
-    if status == "OK":
-        conn.expunge()
-        return True
-    return False
+    return copy_then_delete_uids(conn, [uid], _q(dest))
 
 
 def _copy_and_delete_email_message(conn, uid: str, dest: str, role: str = "") -> bool:
@@ -1527,14 +1504,7 @@ def _copy_and_delete_email_message(conn, uid: str, dest: str, role: str = "") ->
     dest = _resolve_mail_folder(conn, dest, role or _folder_role_from_name(dest))
     if not _uid_exists(conn, uid):
         return False
-    status, _ = conn.uid("COPY", _uid_bytes(uid), _q(dest))
-    if status != "OK":
-        return False
-    status, _ = conn.uid("STORE", _uid_bytes(uid), "+FLAGS", "\\Deleted")
-    if status == "OK":
-        conn.expunge()
-        return True
-    return False
+    return copy_then_delete_uids(conn, [uid], _q(dest))
 
 
 def _apply_odysseus_headers(msg, kind: str | None = None, ref_id: str | None = None):
@@ -3386,10 +3356,8 @@ def setup_email_routes():
                     with _imap(account_id, owner=owner) as conn:
                         conn.select(_q(folder))
                         deleted = _move_email_message(conn, uid, "Trash", role="trash")
-                        if not deleted:
-                            deleted = _store_email_flag(conn, uid, "\\Deleted", add=True)
-                            if deleted:
-                                conn.expunge()
+                        if not deleted and _uid_exists(conn, uid):
+                            deleted = delete_uids(conn, [uid])
                     if deleted:
                         _index_delete(owner, account_id, folder, uid)
                         _invalidate_list_cache(account_id)
@@ -5352,9 +5320,10 @@ def setup_email_routes():
         try:
             with _imap(account_id, owner=owner) as conn:
                 conn.select(_q(folder))
-                if not _store_email_flag(conn, uid, "\\Deleted", add=True):
+                if not _uid_exists(conn, uid):
                     return {"success": False, "error": "Email not found"}
-                conn.expunge()
+                if not delete_uids(conn, [uid]):
+                    return {"success": False, "error": "The mail server did not confirm permanent deletion"}
             _index_delete(owner, account_id, folder, uid)
             _invalidate_list_cache(account_id, folder)
             return {"success": True}
@@ -5412,12 +5381,11 @@ def setup_email_routes():
                                 # the original without a recoverable Trash copy.
                                 failed_uids.append(uid)
                                 continue
-                            if _uid_has_deleted_flag(conn, uid):
-                                preexisting_deleted.add(uid)
-                            store_status, _ = conn.uid("STORE", _uid_bytes(uid), "+FLAGS", "\\Deleted")
-                            if store_status != "OK":
+                            prior_flags = mark_deleted_uids(conn, [uid])
+                            if prior_flags is None:
                                 failed_uids.append(uid)
                                 continue
+                            preexisting_deleted.update(prior_flags)
                             # Keep the local index until the server confirms
                             # that the copied originals have been removed.
                             pending_expunge.append(uid)
@@ -5428,34 +5396,14 @@ def setup_email_routes():
                         failed_uids.append(uid)
                         logger.debug("Bulk email delete failed for uid=%s", uid, exc_info=True)
                 if pending_expunge:
-                    expunge_ok = False
-                    # Attempt selective RFC 4315 UID EXPUNGE so unrelated messages
-                    # carrying \Deleted in the selected mailbox are never expunged.
-                    # Mailbox-wide EXPUNGE is strictly avoided to eliminate TOCTOU races
-                    # where concurrent clients mark unrelated messages \Deleted.
-                    try:
-                        uid_set_bytes = _uid_bytes(",".join(pending_expunge))
-                        uid_exp_status, _ = conn.uid("EXPUNGE", uid_set_bytes)
-                        if uid_exp_status == "OK":
-                            expunge_ok = True
-                    except Exception:
-                        logger.debug("Selective UID EXPUNGE failed", exc_info=True)
-                        expunge_ok = False
-
-                    if expunge_ok:
+                    # Selective RFC 4315 UID EXPUNGE only: unrelated messages
+                    # carrying \\Deleted in this mailbox are never removed, and
+                    # a refused expunge withdraws the flags this request added.
+                    if expunge_uids(conn, pending_expunge, preexisting_deleted=preexisting_deleted):
                         for uid in pending_expunge:
                             deleted_uids.append(uid)
                             _index_delete(owner, account_id, folder, uid)
                     else:
-                        # Prioritize preservation over cleanup: unflag \Deleted from our
-                        # copied messages so future EXPUNGE operations do not destroy them.
-                        # Do not remove a pre-existing \Deleted flag present before this operation.
-                        for uid in pending_expunge:
-                            if uid not in preexisting_deleted:
-                                try:
-                                    conn.uid("STORE", _uid_bytes(uid), "-FLAGS", "\\Deleted")
-                                except Exception:
-                                    pass
                         failed_uids.extend(pending_expunge)
             if not deleted_uids:
                 return {"success": False, "error": "Failed to delete requested emails", "deleted_uids": [], "failed_uids": failed_uids}
@@ -5534,17 +5482,15 @@ def setup_email_routes():
                             uids.update(_search_uids(conn, f'(FROM {addr_q} SUBJECT {_search_quote("Reminder:")})'))
                         if not uids:
                             continue
-                        for uid in sorted(uids, key=lambda b: int(b)):
-                            if permanent:
-                                conn.uid("STORE", uid, "+FLAGS", "\\Deleted")
-                            else:
-                                copy_st, _ = conn.uid("COPY", uid, _q("Trash"))
-                                if copy_st == "OK":
-                                    conn.uid("STORE", uid, "+FLAGS", "\\Deleted")
-                                else:
-                                    conn.uid("STORE", uid, "+FLAGS", "\\Deleted")
-                            deleted += 1
-                        conn.expunge()
+                        ordered = sorted(uids, key=lambda b: int(b))
+                        if permanent:
+                            if delete_uids(conn, ordered):
+                                deleted += len(ordered)
+                        else:
+                            # Never destroy a reminder whose Trash copy failed.
+                            for uid in ordered:
+                                if _move_email_message(conn, uid, "Trash", role="trash"):
+                                    deleted += 1
                     except Exception as e:
                         logger.warning(f"Skipped reminder cleanup in {folder_name!r}: {e}")
             _invalidate_list_cache(account_id)
@@ -6371,8 +6317,7 @@ def setup_email_routes():
                         if _draft_uid and _draft_folder and sent_append_ok:
                             try:
                                 st_draft, _ = imap.select(_q(_draft_folder), readonly=False)
-                                if st_draft == "OK" and _store_email_flag(imap, _draft_uid, "\\Deleted", add=True):
-                                    imap.expunge()
+                                if st_draft == "OK" and _uid_exists(imap, _draft_uid) and delete_uids(imap, [_draft_uid]):
                                     logger.info(f"Removed sent draft UID {_draft_uid} from {_draft_folder}")
                                 else:
                                     logger.warning(f"Failed to remove sent draft UID {_draft_uid} from {_draft_folder}")
@@ -6471,9 +6416,7 @@ def setup_email_routes():
                     if old_uid and old_folder and old_uid != (draft_uid or ""):
                         try:
                             st_old, _ = imap.select(_q(old_folder), readonly=False)
-                            if st_old == "OK" and _store_email_flag(imap, old_uid, "\\Deleted", add=True):
-                                imap.expunge()
-                            else:
+                            if not (st_old == "OK" and _uid_exists(imap, old_uid) and delete_uids(imap, [old_uid])):
                                 logger.warning(f"Failed to replace previous draft UID {old_uid} in {old_folder}")
                         except Exception as e:
                             logger.warning(f"Failed to replace previous draft UID {old_uid}: {e}")

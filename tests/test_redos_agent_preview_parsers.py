@@ -12,12 +12,7 @@ import time
 import pytest
 
 from src.browser_observation import compact_browser_observation
-from src.clean_agent_preview import (
-    email_search_result_empty,
-    is_google_sorry_url,
-    skills_terminal_response,
-    tasks_terminal_response,
-)
+from backend.agent.compact_responses import skills_terminal_response, tasks_terminal_response
 
 _BUDGET_S = 4.0
 _DASH = chr(0x2014)  # the separator src/tools/system.py writes into task rows
@@ -98,44 +93,4 @@ def test_skill_row_flood_is_fast():
 
 # Email search: the plain-text "no results" message.
 
-@pytest.mark.parametrize('value,expected', [
-    ('No emails matched from:bob.', True),
-    ('  no emails matched "invoice"\n\n', True),
-    ('No emails matched ', False),
-    ('No emails matched x\nmore', False),
-    ('Found 2 emails', False),
-])
-def test_email_no_results_message(value, expected):
-    assert email_search_result_empty(value) is expected
-
-
-def test_email_no_results_flood_is_fast():
-    (result, dt) = _timed(email_search_result_empty, 'No emails matched x' + '\t' * 60000 + '\n!')
-    assert dt < _BUDGET_S, f'email no-results check took {dt:.2f}s'
-    assert result is False
-
-
 # Google rate-limit interstitial.
-
-@pytest.mark.parametrize('url,expected', [
-    ('https://www.google.com/sorry/index?continue=x', True),
-    ('http://google.co.uk/sorry/', True),
-    ('HTTPS://IPV4.GOOGLE.COM/SORRY/', True),
-    ('https://example.com/sorry/?next=https://www.google.de/sorry/', True),
-    ('https://example.com/sorry/', False),
-    ('https://notgoogle.com/sorry/', False),
-    ('https://www.google.com/search?q=sorry', False),
-    ('', False),
-])
-def test_is_google_sorry_url(url, expected):
-    assert is_google_sorry_url(url) is expected
-
-
-@pytest.mark.parametrize('evil', [
-    'http://google.' + '..google.' * 50000,
-    'http://' + 'x.' * 200000 + 'google./sorry/',  # reaches the host match
-])
-def test_google_sorry_flood_is_fast(evil):
-    (result, dt) = _timed(is_google_sorry_url, evil)
-    assert dt < _BUDGET_S, f'google sorry check took {dt:.2f}s'
-    assert result is False

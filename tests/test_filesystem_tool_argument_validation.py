@@ -141,3 +141,30 @@ async def test_write_file_preserves_literal_fence_for_markdown(tmp_path, monkeyp
 
     assert result["exit_code"] == 0
     assert target.read_text(encoding="utf-8") == content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["settings.txt", "/workspace/settings.txt"])
+async def test_edit_file_uses_virtual_path_in_results_and_errors(tmp_path, target):
+    from src.tool_execution import _active_workspace
+
+    path = tmp_path / "settings.txt"
+    path.write_text("before")
+    tool = EditFileTool()
+    command = json.dumps({"path": target, "old_string": "before", "new_string": "after"})
+    token = _active_workspace.set(str(tmp_path))
+    try:
+        edited = await tool.execute(command, {})
+        stale = await tool.execute(command, {})
+        denied = await tool.execute(
+            json.dumps({"path": "../outside.txt", "old_string": "a", "new_string": "b"}), {},
+        )
+    finally:
+        _active_workspace.reset(token)
+
+    assert path.read_text() == "after"
+    assert edited["output"].startswith("Edited /workspace/settings.txt ")
+    assert "/workspace/settings.txt" in edited["diff"]["text"]
+    assert "/workspace/settings.txt" in stale["error"]
+    assert "outside the workspace" in denied["error"]
+    assert str(tmp_path) not in json.dumps([edited, stale, denied])

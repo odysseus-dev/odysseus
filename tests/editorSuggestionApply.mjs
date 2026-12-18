@@ -1,71 +1,39 @@
+// Exercise the real editor module without source extraction or a browser server.
 import assert from 'node:assert/strict';
-import { documentSource } from './helpers/document_source.mjs';
-import { chromium } from 'playwright';
+import * as review from '../static/js/document/ui/suggestions.js';
 
-const source = documentSource();
-const start = source.indexOf('  function _applySuggestions(');
-const end = source.indexOf('  /** Animate transition to next suggestion */', start);
-assert.ok(start >= 0 && end > start);
-const applySource = source.slice(start, end);
-
-const browser = await chromium.launch({ headless: true });
-try {
-  const page = await browser.newPage();
-  await page.setContent('<textarea id="doc-editor-textarea"></textarea><div id="doc-email-richbody"></div><iframe id="doc-html-preview"></iframe>');
-  const results = await page.evaluate((fn) => {
-    const textarea = document.getElementById('doc-editor-textarea');
-    const rich = document.getElementById('doc-email-richbody');
-    const docs = new Map();
-    const activeDocId = 'test-doc';
-    let saves = 0;
-    const errors = [];
-    const uiModule = { showError: message => errors.push(message) };
-    const saveCurrentToMap = () => {
-      const doc = docs.get(activeDocId);
-      doc.content = doc.language === 'richtext' ? rich.innerHTML :
-        doc.language === 'email' ? `To: person@example.com\n\n${rich.innerHTML}` : textarea.value;
-    };
-    const _isRichTextLang = lang => lang === 'richtext';
-    const _showRichTextEditor = doc => { rich.innerHTML = doc.content; textarea.value = doc.content; };
-    const _showEmailFields = doc => { rich.innerHTML = doc.content.split('\n\n').slice(1).join('\n\n'); };
-    const _refreshMarkdownPreviewIfVisible = () => {};
-    const _htmlPreviewActive = true;
-    const _isRenderLang = lang => lang === 'svg';
-    const _themedRenderSrcdoc = content => content;
-    const syncHighlighting = () => {};
-    const saveDocument = () => { saveCurrentToMap(); saves++; };
-    return eval(fn + `
-      const outcome = {};
-      for (const language of ['richtext', 'email', 'markdown', 'javascript', 'svg']) {
-        const original = language === 'email' ? 'To: person@example.com\\n\\n<p>old phrase</p>' :
-          language === 'richtext' ? '<p>old phrase</p>' : 'old phrase';
-        docs.set(activeDocId, { id: activeDocId, language, content: original });
-        if (language === 'email' || language === 'richtext') rich.innerHTML = '<p>old phrase</p>';
-        else textarea.value = original;
-        const applied = _applySuggestions([{ id: 'one', find: 'old phrase', replace: 'new phrase' }]);
-        outcome[language] = {
-          applied, content: docs.get(activeDocId).content,
-          preview: document.getElementById('doc-html-preview').srcdoc,
-          visible: language === 'email' || language === 'richtext' ? rich.innerHTML : textarea.value,
-        };
-      }
-      const before = saves;
-      const unmatched = _applySuggestions([{ id: 'missing', find: 'absent phrase', replace: 'x' }]);
-      ({ outcome, saves, before, unmatched, errors });
-    `);
-  }, applySource);
-  for (const language of ['richtext', 'email', 'markdown', 'javascript', 'svg']) {
-    assert.deepEqual(results.outcome[language].applied, ['one']);
-    assert.match(results.outcome[language].content, /new phrase/);
-    assert.match(results.outcome[language].visible, /new phrase/);
+const draft = 'alpha beta';
+for (const mode of ['accept', 'refused', 'overlap', 'ambiguous', 'changed', 'switched', 'legacy']) {
+  const doc = {id: mode, content: draft, version: 1};
+  const docs = new Map([[mode, doc]]);
+  let id = mode, writes = 0;
+  review.initSuggestions({getActiveDocId: () => id, getDocs: () => docs, isOpen: () => true,
+    runSerializedWrite: (_, write) => write(), saveReview: async (target, proposed, revision) => {
+      writes++;
+      assert.equal(target, mode);
+      assert.equal(revision.draft, draft);
+      assert.equal(proposed, '$& beta'); // replacement metacharacters must remain literal
+      if (mode === 'refused') throw new Error('409');
+      if (mode === 'changed') doc.content = 'new local draft';
+      if (mode === 'switched') id = 'other';
+      return {id: target, current_content: proposed, version_count: 2,
+        reviewed_revision: {doc_id: target, session_id: 's', version: 2, digest: 'post'}};
+    }});
+  const suggestions = [{id: 'one', find: 'alpha', replace: '$&'},
+    {id: 'two', find: mode === 'overlap' ? 'alp' : 'beta', replace: 'b'}];
+  await review.handleDocSuggestions({doc_id: mode, suggestions, reviewed_revision: mode === 'legacy' ? undefined :
+    {doc_id: mode, session_id: 's', version: 1, digest: 'pre'}});
+  if (mode === 'ambiguous') doc.content += ' alpha';
+  if (mode === 'overlap') assert.deepEqual(await review._applySuggestions(review.getActiveSuggestions()), []);
+  else await review.acceptSuggestion('one');
+  assert.equal(writes, +!['overlap', 'ambiguous', 'legacy'].includes(mode));
+  if (mode === 'accept') {
+    assert.equal(doc.content, '$& beta');
+    assert.equal(review.getActiveSuggestions().length, 1);
+    assert.equal(review.getActiveSuggestions()[0].reviewed_revision.digest, 'post');
+  } else {
+    assert.equal(review.getActiveSuggestions().length, 2);
+    assert.equal(doc.content, mode === 'changed' ? 'new local draft' : mode === 'ambiguous' ? draft + ' alpha' : draft);
   }
-  assert.match(results.outcome.svg.preview, /new phrase/);
-  assert.equal(results.saves, 5);
-  assert.equal(results.before, 5);
-  assert.deepEqual(results.unmatched, []);
-  assert.equal(results.errors.length, 1);
-  console.log('PASS: accepting suggestions updates and saves rich text, email, markdown, and code documents.');
-  console.log('PASS: stale suggestions remain pending and do not save an unchanged document.');
-} finally {
-  await browser.close();
+  review.suspendSuggestions();
 }

@@ -135,7 +135,11 @@ async def run_auto_sort(owner: str, skip_llm: bool = False, delete_throwaway: bo
             db.close()
 
     if deleted_pairs:
-        deleted_images = finalize_deleted_sessions(deleted_pairs, files_to_unlink)
+        from core.models import get_session_manager_instance
+
+        # Evict cached sessions and deliver the session lifecycle notice.
+        deleted_images = finalize_deleted_sessions(
+            deleted_pairs, files_to_unlink, session_manager=get_session_manager_instance())
         logger.info(
             "auto_sort_action_cleanup: owner_scoped=%s deleted_empty=%d deleted_incognito=%d deleted_images=%d",
             clean_owner is not None,

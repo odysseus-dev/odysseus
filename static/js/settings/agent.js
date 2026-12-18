@@ -10,7 +10,6 @@ export async function initAgentSettings() {
   var toolsInput = el('set-agentMaxTools');
   var roundsInput = el('set-agentMaxRounds');
   var supInput = el('set-agentSupervisorLadder');
-  var approvalModeInput = el('set-toolApprovalMode');
   var msg = el('set-agentMsg');
   if (!toolsInput) return;
 
@@ -20,15 +19,15 @@ export async function initAgentSettings() {
     if (settings.agent_max_tool_calls) toolsInput.value = settings.agent_max_tool_calls;
     if (roundsInput && settings.agent_max_rounds) roundsInput.value = settings.agent_max_rounds;
     if (supInput) supInput.checked = !!settings.agent_supervisor_ladder;
-    if (approvalModeInput) {
-      approvalModeInput.value =
-        settings.tool_approval_mode === 'off' ? 'off' : 'ask';
-    }
     var approvalEnvNote = el('set-toolApprovalEnvNote');
     if (approvalEnvNote) {
-      if (settings.tool_approval_gate_env_disabled) {
+      if (settings.tool_approval_gate_env_retired) {
         approvalEnvNote.textContent =
-          'Forced by deployment: ODYSSEUS_TOOL_APPROVAL_GATE is set to a falsy value on this server, so the approval gate is off for every run regardless of this setting.';
+          'ODYSSEUS_TOOL_APPROVAL_GATE is set on this server but is retired: it no longer turns the approval gate off. Use a chat\'s Auto or YOLO policy instead.';
+        approvalEnvNote.style.display = 'block';
+      } else if (settings.tool_approval_mode_off_retired) {
+        approvalEnvNote.textContent =
+          'Tool approval was set to Off on this server. That setting is retired: approval cards are back for every chat. Use a chat\'s Auto or YOLO policy instead.';
         approvalEnvNote.style.display = 'block';
       } else {
         approvalEnvNote.textContent = '';
@@ -53,10 +52,6 @@ export async function initAgentSettings() {
     var payload = { agent_max_tool_calls: tools };
     if (rounds != null) payload.agent_max_rounds = rounds;
     if (supInput) payload.agent_supervisor_ladder = !!supInput.checked;
-    if (approvalModeInput) {
-      payload.tool_approval_mode =
-        approvalModeInput.value === 'off' ? 'off' : 'ask';
-    }
     try {
       await _postSettings(payload);
       msg.textContent = (tools > 0 ? 'Limit: ' + tools + ' tool calls' : 'Unlimited tool calls') +
@@ -69,7 +64,6 @@ export async function initAgentSettings() {
   toolsInput.addEventListener('change', save);
   if (roundsInput) roundsInput.addEventListener('change', save);
   if (supInput) supInput.addEventListener('change', save);
-  if (approvalModeInput) approvalModeInput.addEventListener('change', save);
   var cur = parseInt(toolsInput.value, 10) || 0;
   var curR = roundsInput ? (parseInt(roundsInput.value, 10) || 20) : null;
   msg.textContent = (cur > 0 ? 'Limit: ' + cur + ' tool calls' : 'Unlimited tool calls') +

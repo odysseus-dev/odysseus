@@ -18,7 +18,12 @@ from src.agent_runtime.resources import (
     BrowserSessionResource, BrowserPageResource,
     backend_from_dict, intersect_roots, seal_owned_scopes,
 )
+from src.agent_runtime.execution_policy import AutonomyBinding, AUTONOMOUS_MODES, PolicyMode
 from src.tool_policy import ToolPolicy, build_effective_tool_policy
+from src.tool_security import (
+    PLAN_MODE_UNQUALIFIED_DENY, owner_is_admin_or_single_user,
+    plan_read_allowed,
+)
 from src.turn_contract import (
     FAMILY_TOOLS, canonical_tool, requested_capabilities,
     RequiredReadOperation, required_read_operation_for_request, selected_tools_for_request,
@@ -81,6 +86,10 @@ class ExactOperation:
             raise ValueError("Operation requires a tool name and string input")
         transport_tool = tool.strip()
         tool = canonical_tool(transport_tool)
+        from src.tool_capabilities import qualified_native_capability
+        qualified = qualified_native_capability(transport_tool)
+        if qualified is not None and transport_tool != "create_document":
+            return cls(tool, qualified.canonical_input(content), transport_tool=transport_tool)
         normalized = content
         payload = None
         raw_input = tool in {"bash", "python"} or tool.startswith("scheduled__")
@@ -106,10 +115,13 @@ class OperationGrant:
     tool: str
     actions: frozenset[str] | None = None
     inputs: frozenset[str] | None = None
+    requires_autonomy: bool = False
 
     def __post_init__(self):
         if not isinstance(self.tool, str) or not self.tool or canonical_tool(self.tool) != self.tool:
             raise ValueError("Grant requires a canonical tool identity")
+        if type(self.requires_autonomy) is not bool:
+            raise TypeError("Grant autonomy requirement must be a boolean")
         for values in (self.actions, self.inputs):
             if values is not None and (not isinstance(values, frozenset)
                                       or any(not isinstance(v, str) for v in values)):
@@ -126,7 +138,8 @@ class OperationGrant:
         def limits(left, right):
             return right if left is None else left if right is None else left & right
         return OperationGrant(self.tool, limits(self.actions, other.actions),
-                              limits(self.inputs, other.inputs))
+                              limits(self.inputs, other.inputs),
+                              self.requires_autonomy or other.requires_autonomy)
 
 
 @dataclass(frozen=True)
@@ -150,6 +163,18 @@ class RequestAuthority:
     job_resources: tuple[BackgroundJobResource, ...] | None = None
     browser_sessions: tuple[BrowserSessionResource, ...] | None = None
     browser_pages: tuple[BrowserPageResource, ...] | None = None
+    # Operations the server may ask the authenticated user to approve exactly.
+    # Sealed at ingress from the request's own words; never granted, never
+    # inherited, and never derived from a tool schema or a model proposal.
+    approvable: frozenset[str] = frozenset()
+    project_id: str | None = None
+    # Older snapshots lack evidence of either project-bound or unbound scope.
+    project_scope_known: bool = True
+    # A reference to the chat's Auto/YOLO grant, issued only by the owner's
+    # policy route, checked live for admission and external-context exceptions.
+    autonomy: "AutonomyBinding | None" = None
+    # Action-scoped eligibility for exact approval, separate from execution grants.
+    approval_grants: tuple[OperationGrant, ...] = ()
     # The owner account's creation stamp when the request was admitted.
     owner_created: float | None = None
 
@@ -161,7 +186,17 @@ class RequestAuthority:
                 or len({g.tool for g in self.grants}) != len(self.grants)
                 or not isinstance(self.denied, frozenset)
                 or any(not isinstance(n, str) or canonical_tool(n) != n for n in self.denied)
+                or not isinstance(self.approvable, frozenset)
+                or any(not isinstance(n, str) or canonical_tool(n) != n for n in self.approvable)
+                or not isinstance(self.approval_grants, tuple)
+                or any(not isinstance(g, OperationGrant) or not g.actions or g.inputs is not None
+                       or g.requires_autonomy for g in self.approval_grants)
+                or len({g.tool for g in self.approval_grants}) != len(self.approval_grants)
                 or any(type(v) is not bool for v in (self.block_all, self.disable_mcp, self.inherited))
+                or type(self.project_scope_known) is not bool
+                or (self.project_id is not None and (not self.project_scope_known
+                    or not isinstance(self.project_id, str) or not self.project_id.strip()))
+                or (self.autonomy is not None and not isinstance(self.autonomy, AutonomyBinding))
                 or (self.owner_created is not None and type(self.owner_created) is not float)):
             raise ValueError("Malformed request authority")
         if self.resource_roots is None:
@@ -231,9 +266,10 @@ class RequestAuthority:
                     raise ValueError("Browser owner/thread binding changed")
 
     @classmethod
-    def empty(cls, *, owner=None, session_id=None, workspace=None):
+    def empty(cls, *, owner=None, session_id=None, workspace=None, project_id=None):
         return cls(uuid4().hex, _owner(owner), str(session_id or ""), str(workspace or ""),
-                   resource_roots=(), backend_resources=(), owned_scopes=(), launch_scopes=(), job_resources=(), browser_sessions=(), browser_pages=())
+                   resource_roots=(), backend_resources=(), owned_scopes=(), launch_scopes=(), job_resources=(), browser_sessions=(), browser_pages=(),
+                   project_id=str(project_id).strip() if project_id else None)
 
     @classmethod
     def admitted_empty(cls, *, owner=None, session_id=None, workspace=None):
@@ -257,12 +293,82 @@ class RequestAuthority:
         return account_generation_is_current(self.owner, self.owner_created)
 
     def restricted(self, operation):
-        return (self.block_all or operation.tool in self.denied
+        if (self.block_all or operation.tool in self.denied
                 or (self.disable_mcp and (operation.tool.startswith("mcp__")
-                                         or operation.transport_tool.startswith("mcp__"))))
+                                         or operation.transport_tool.startswith("mcp__")))):
+            return True
+        if PLAN_MODE_UNQUALIFIED_DENY not in self.denied:
+            return False
+        if not plan_read_allowed(operation.transport_tool):
+            return True
+        from src.agent_runtime.remote_resources import mcp_dispatch_name
 
-    def permits(self, operation):
-        return not self.restricted(operation) and any(g.permits(operation) for g in self.grants)
+        names = {operation.transport_tool, mcp_dispatch_name(operation.transport_tool)}
+        return any(
+            resource.tool_id in names and not self.plan_allows_backend(operation, resource)
+            for resource in self.backend_resources
+        )
+
+    def plan_allows_backend(self, operation, backend):
+        return (PLAN_MODE_UNQUALIFIED_DENY not in self.denied
+                or plan_read_allowed(operation.transport_tool, backend_namespace=backend.namespace))
+
+    @property
+    def approvable_tools(self):
+        return self.approvable | {grant.tool for grant in self.approval_grants}
+
+    def permits_approval(self, operation):
+        return (not self.inherited and not self.restricted(operation)
+                and (operation.tool in self.approvable
+                     or any(grant.permits(operation) for grant in self.approval_grants)))
+
+    def permits(self, operation, *, allow_autonomy=True):
+        if self.restricted(operation):
+            return False
+
+        def permits(grant, candidate):
+            if not grant.permits(candidate):
+                return False
+            if not grant.requires_autonomy:
+                return True
+            from src.agent_runtime.execution_policy import active_binding, grant_covers
+
+            active = active_binding(self) if allow_autonomy else None
+            return active is not None and grant_covers(active, candidate.transport_tool, candidate.input).allowed
+
+        if any(permits(grant, operation) for grant in self.grants):
+            return True
+        # A manager can already have an independent read grant. Preserve it
+        # and evaluate only the sealed, proposal-eligible write under YOLO.
+        if (allow_autonomy and self.autonomy is not None and self.autonomy.mode is PolicyMode.YOLO
+                and not self.inherited and operation.transport_tool == operation.tool
+                and any(g.permits(operation) for g in self.approval_grants)
+                and NativeBackendResource(operation.tool) in self.backend_resources):
+            from src.agent_runtime.execution_policy import active_binding, gate_lift
+
+            active = active_binding(self)
+            return active is not None and gate_lift(
+                active, operation.tool, operation.input, external_origin=False).allowed
+        if operation.tool != "read_file" or "odysseus://attachment/" not in operation.input:
+            return False
+        from src.agent_runtime.owned_resources import attachment_selector
+
+        try:
+            identifier = attachment_selector(operation)
+            args = json.loads(operation.input)
+            if set(args) - {"path", "offset", "limit"}:
+                return False
+        except (ValueError, TypeError):
+            return False
+        if not any(scope.namespace == "attachments" and scope.record_ids is not None
+                   and identifier in scope.record_ids for scope in self.owned_scopes):
+            return False
+        target = replace(operation, input=_json({"path": args["path"]}))
+        return any(permits(grant, target) for grant in self.grants)
+
+    def without_autonomy(self):
+        return replace(self, autonomy=None,
+                       grants=tuple(grant for grant in self.grants if not grant.requires_autonomy))
 
     def restrict(self, policy=None, disabled_tools=()):
         policy = policy or ToolPolicy()
@@ -270,6 +376,12 @@ class RequestAuthority:
             canonical_tool(n) for n in set(disabled_tools or ()) | policy.all_disabled_names()),
             block_all=self.block_all or policy.block_all_tool_calls,
             disable_mcp=self.disable_mcp or policy.disable_mcp)
+
+    def is_policy_restriction_of(self, parent):
+        """Same sealed request and provenance, with only sticky policy limits."""
+        return self == replace(parent, denied=parent.denied | self.denied,
+                               block_all=parent.block_all or self.block_all,
+                               disable_mcp=parent.disable_mcp or self.disable_mcp)
 
     def intersect(self, child):
         if not isinstance(child, RequestAuthority):
@@ -280,7 +392,12 @@ class RequestAuthority:
         owned = ()
         launches = processes = jobs = ()
         browser_sessions = browser_pages = ()
-        if (self.owner, self.session_id, self.workspace) == (child.owner, child.session_id, child.workspace):
+        autonomy = None
+        if (self.owner, self.session_id, self.workspace, self.project_id) == (
+                child.owner, child.session_id, child.workspace, child.project_id):
+            # Delegated work in the same chat and workspace stays inside the
+            # parent's grant; its own grants are still the intersection below.
+            autonomy = self.autonomy
             theirs = {g.tool: g for g in child.grants}
             grants = [g.intersect(theirs[g.tool]) for g in self.grants if g.tool in theirs]
             roots = intersect_roots(self.resource_roots, child.resource_roots)
@@ -297,16 +414,22 @@ class RequestAuthority:
         return replace(self, grants=tuple(grants), denied=self.denied | child.denied,
                        block_all=self.block_all or child.block_all,
                        disable_mcp=self.disable_mcp or child.disable_mcp, inherited=True,
+                       approvable=frozenset(), approval_grants=(),
+                       project_scope_known=(self.project_scope_known and (
+                           self.project_id is not None or child.project_scope_known)),
                        resource_roots=roots, backend_resources=backends, owned_scopes=owned,
                        launch_scopes=launches, process_resources=processes, job_resources=jobs,
-                       browser_sessions=browser_sessions, browser_pages=browser_pages)
+                       browser_sessions=browser_sessions, browser_pages=browser_pages,
+                       autonomy=autonomy)
 
     def continuation(self, *, owner=None, session_id=None):
         """A server continuation may rebind a session, never change owner/grants."""
         if self.owner != _owner(owner):
             return RequestAuthority.empty(owner=owner, session_id=session_id)
         rebound = str(session_id or "")
-        return replace(self, session_id=rebound, inherited=True,
+        if self.project_id is not None and self.session_id != rebound:
+            return RequestAuthority.empty(owner=owner, session_id=session_id)
+        return replace(self, session_id=rebound, inherited=True, approval_grants=(),
                        owned_scopes=tuple(replace(s, thread_id=rebound) for s in self.owned_scopes) if rebound else (),
                        process_resources=tuple(r for r in self.process_resources if r.thread_id == rebound),
                        job_resources=tuple(r for r in self.job_resources if r.thread_id == rebound),
@@ -314,12 +437,18 @@ class RequestAuthority:
                        browser_pages=tuple(r for r in self.browser_pages if r.session.thread_id == rebound))
 
     def to_dict(self):
-        return {"version": 5, "request_id": self.request_id, "owner": self.owner,
+        proposal = {"approval_grants": [{"tool": g.tool, "actions": sorted(g.actions)}
+                                        for g in self.approval_grants]} if self.approval_grants else {}
+        return {"version": 10 if proposal else 9, **proposal, "request_id": self.request_id, "owner": self.owner,
+                "autonomy": self.autonomy.to_dict() if self.autonomy is not None else None,
                 "session_id": self.session_id, "workspace": self.workspace,
+                "project_id": self.project_id, "project_scope_known": self.project_scope_known,
                 "grants": [{"tool": g.tool,
                             "actions": None if g.actions is None else sorted(g.actions),
-                            "inputs": None if g.inputs is None else sorted(g.inputs)} for g in self.grants],
-                "denied": sorted(self.denied), "block_all": self.block_all,
+                            "inputs": None if g.inputs is None else sorted(g.inputs),
+                            "requires_autonomy": g.requires_autonomy} for g in self.grants],
+                "denied": sorted(self.denied), "approvable": sorted(self.approvable),
+                "block_all": self.block_all,
                 "disable_mcp": self.disable_mcp, "inherited": self.inherited,
                 "resource_roots": [r.to_dict() for r in self.resource_roots],
                 "backend_resources": [r.to_dict() for r in self.backend_resources],
@@ -334,7 +463,10 @@ class RequestAuthority:
     @classmethod
     def from_dict(cls, value):
         if (not isinstance(value, dict) or type(value.get("version")) is not int
-                or value["version"] not in {1, 2, 3, 4, 5}):
+                or value["version"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+                or (value["version"] >= 7 and not {"project_id", "project_scope_known"} <= value.keys())
+                or (value["version"] >= 8 and "autonomy" not in value)
+                or (value["version"] == 10 and not isinstance(value.get("approval_grants"), list))):
             raise ValueError("Unsupported authority snapshot")
         def limits(value):
             if value is None:
@@ -355,9 +487,15 @@ class RequestAuthority:
             raise ValueError("Malformed request resource scope snapshot")
         if value["version"] >= 5 and any(not isinstance(value.get(name), list) for name in ("browser_sessions", "browser_pages")):
             raise ValueError("Malformed browser resource scope snapshot")
+        binding = AutonomyBinding.from_dict(value["autonomy"]) if value["version"] >= 8 else None
+        # A v8 autonomous snapshot flattened independent and dependent grants.
+        # It cannot establish any independent grants for replay or scheduling.
+        grants = () if value["version"] == 8 and binding is not None else tuple(
+            OperationGrant(g["tool"], limits(g["actions"]), limits(g["inputs"]),
+                           g["requires_autonomy"] if value["version"] >= 9 else False)
+            for g in value["grants"])
         return cls(value["request_id"], value["owner"], value["session_id"], value["workspace"],
-                   tuple(OperationGrant(g["tool"], limits(g["actions"]), limits(g["inputs"]))
-                         for g in value["grants"]), limits(value["denied"]),
+                   grants, limits(value["denied"]),
                    value["block_all"], value["disable_mcp"], value["inherited"],
                    tuple(FilesystemRoot.from_dict(r) for r in roots),
                    tuple(backend_from_dict(r) for r in backends), tuple(OwnedScope.from_dict(s) for s in owned),
@@ -366,8 +504,66 @@ class RequestAuthority:
                    tuple(BackgroundJobResource.from_dict(r) for r in process_fields["job_resources"]),
                    tuple(BrowserSessionResource.from_dict(r) for r in value["browser_sessions"]) if value["version"] >= 5 else (),
                    tuple(BrowserPageResource.from_dict(r) for r in value["browser_pages"]) if value["version"] >= 5 else (),
+                   # Older snapshots predate sealed approvability: fail closed.
+                   limits(value["approvable"]) or frozenset() if value["version"] >= 6 else frozenset(),
+                   project_id=value["project_id"] if value["version"] >= 7 else None,
+                   project_scope_known=value["project_scope_known"] if value["version"] >= 7 else False,
+                   autonomy=binding,
+                   approval_grants=tuple(OperationGrant(g["tool"], limits(g["actions"]))
+                                         for g in value["approval_grants"]) if value["version"] == 10 else (),
                    owner_created=(float(value["owner_created"])
                                   if type(value.get("owner_created")) in (int, float) else None))
+
+
+def current_capability_scope(authority: RequestAuthority) -> dict:
+    """Resolve the qualified native read's live scope in one ordinary SQLite snapshot."""
+    import sqlite3
+    from sqlalchemy.exc import SQLAlchemyError
+    from core.database import engine
+    from src.agent_runtime.project_authority import ProjectAuthorityError, verify_project_membership
+
+    if not authority.owner or not authority.session_id or engine.dialect.name != "sqlite":
+        raise ValueError("Qualified capability requires a current local owner and project scope")
+    try:
+        with engine.connect() as connection:
+            connection.exec_driver_sql("BEGIN")
+            # Read from the same authoritative database as the session. The
+            # ordinary model incarnation does not require waking the held store.
+            row = connection.exec_driver_sql(
+                """SELECT s.incarnation, sp.project_id
+                   FROM main.sessions s LEFT JOIN main.session_projects sp ON sp.session_id = s.id
+                   WHERE s.id = ? AND s.owner = ?""",
+                (authority.session_id, authority.owner),
+            ).one_or_none()
+            if (row is None or not isinstance(row[0], str) or not row[0]
+                    or row[1] != authority.project_id):
+                raise ValueError("Qualified capability owner, session or project is unavailable")
+            incarnation, project_id = row
+            project_revision = None
+            if project_id is not None:
+                if connection.exec_driver_sql(
+                    """SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE
+                       IN ('projects', 'project_members', 'session_projects')"""
+                ).first():
+                    raise ValueError("Qualified capability project scope is unavailable")
+                membership = verify_project_membership(
+                    connection.connection.driver_connection, authority.owner, project_id,
+                    authority.session_id,
+                )
+                project_revision = membership.revision
+                if type(project_revision) is not int or project_revision <= 0:
+                    raise ValueError("Qualified capability project revision is unavailable")
+    except (ProjectAuthorityError, SQLAlchemyError, sqlite3.Error) as error:
+        raise ValueError("Qualified capability scope is unavailable") from error
+    return {
+        "request_id": authority.request_id,
+        "owner": authority.owner,
+        "session_id": authority.session_id,
+        "session_incarnation": incarnation,
+        "project_id": project_id,
+        "project_revision": project_revision,
+        "workspace": authority.workspace,
+    }
 
 
 _BROWSER_READ_ACTIONS = frozenset({"open", "navigate", "snapshot", "text", "read", "find",
@@ -417,7 +613,8 @@ def interpret_request(request_text, *, history=(), workspace=None, active_docume
 
 
 
-def _trusted_local_mcp_request_tools(request_text: str, intent: SemanticIntent) -> set[str]:
+def _trusted_local_mcp_request_tools(request_text: str, intent: SemanticIntent, *,
+                                     include_declared_reads=False) -> set[str]:
     """Seal local MCP operations from operator declarations and trusted request intent.
 
     Discovery validates an operator-declared tool but cannot grant it. For the
@@ -499,7 +696,7 @@ def _trusted_local_mcp_request_tools(request_text: str, intent: SemanticIntent) 
             r"(?<![A-Za-z0-9_])" + re.escape(name.casefold()) + r"(?![A-Za-z0-9_])",
             request,
         ))
-        if not explicitly_named:
+        if not (explicitly_named or (include_declared_reads and read_ok)):
             if not local_notes or not re.search(r"(?:^|_)notes?(?:_|$)", bare, re.I):
                 continue
             if write_ok:
@@ -513,10 +710,32 @@ def _trusted_local_mcp_request_tools(request_text: str, intent: SemanticIntent) 
 
 def create_request_authority(request_text, *, owner=None, session_id=None, workspace=None,
                              history=(), policy=None, active_document=False,
-                             image_attachment=False, capabilities=None, client_runtime_context=None):
-    """Deterministic server policy over semantic facts, never schema inventory."""
+                             image_attachment=False, capabilities=None, client_runtime_context=None,
+                             execution_allowed=False, project_id=None, autonomy=None,
+                             autonomy_enables_execution=False, canonical_catalog=False,
+                             allow_manager_proposals=False):
+    """Deterministic server policy over semantic facts, never schema inventory.
+
+    ``autonomy`` is the chat's Auto/YOLO binding from the owner's policy route.
+    A live grant for this exact owner, chat, workspace and project makes the
+    workspace execution floor independent of how the request is worded, and
+    under YOLO turns approval-only tools inside the chosen permissions into
+    grants. Eligibility (``execution_allowed``), tool policy and denials are
+    unchanged; a stale or mismatched binding is dropped.
+    """
     if not isinstance(request_text, str):
         raise TypeError("Authority requires trusted request text")
+    grant = None
+    if autonomy is not None:
+        if not isinstance(autonomy, AutonomyBinding):
+            raise TypeError("Autonomy must be a server-issued binding")
+        grant = autonomy.current(owner=_owner(owner), session_id=str(session_id or ""),
+                                 workspace=str(workspace or ""),
+                                 project_id=str(project_id).strip() if project_id else None)
+    autonomous_workspace = bool(grant is not None and workspace and "workspace" in grant.permissions)
+    if autonomy_enables_execution and not autonomous_workspace:
+        execution_allowed = False
+    policy = policy or build_effective_tool_policy(last_user_message=request_text)
     intent = interpret_request(request_text, history=history, active_document=active_document,
                                workspace=workspace, image_attachment=image_attachment)
     families = intent.capabilities
@@ -533,28 +752,118 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         tools = {canonical_tool(operation.tool)}
     else:
         operation = None
-    tools.update(_trusted_local_mcp_request_tools(request_text, intent))
-    grants = []
-    for name in sorted(tools | {"ask_user", "update_plan"}):
-        name = canonical_tool(name)
-        actions = inputs = None
-        if name == "private_browser":
-            actions = _BROWSER_READ_ACTIONS
-            # Explicit interaction intent admits its operation class. A
-            # browser offered only as static-Web fallback gets no such grant.
-            if re.search(r"\b(?:browser|browse|private_browser)\b", request_text, re.I):
-                actions |= frozenset(action for action in ("click", "fill", "type", "press", "evaluate", "select")
-                                     if re.search(r"\b" + action + r"\b", request_text, re.I))
-        if operation is not None and name == canonical_tool(operation.tool):
-            inputs = frozenset({ExactOperation.normalize(name, _json(operation.execution_args())).input})
-        grants.append(OperationGrant(name, actions, inputs))
-    authority = RequestAuthority(uuid4().hex, _owner(owner), str(session_id or ""),
-                                 str(workspace or ""), tuple(grants),
-                                 owner_created=_owner_created(_owner(owner)))
-    if client_runtime_context is not None:
-        from src.agent_runtime.remote_resources import seal_backends
-        authority = replace(authority, backend_resources=seal_backends(
-            (g.tool for g in authority.grants), context=client_runtime_context, owner=authority.owner))
+    tools.update(_trusted_local_mcp_request_tools(request_text, intent,
+        include_declared_reads=canonical_catalog))
+    from backend.agent.capabilities import (
+        resolve_capabilities, presentation_text, workspace_presentation, WORKSPACE_TOOLS,
+        email_service_intent, workspace_email_tools, explicit_execution_request, explanatory_request,
+        EXACT_WORKSPACE_WRITERS, canonical_observation_tools, explicit_manager_write, explicitly_read_only_request)
+    explicit_write = explicit_manager_write(request_text) if canonical_catalog and operation is None else None
+    if explicit_write is not None:
+        tools.add(explicit_write[0])
+    # A family mention is presentation input. It never grants a sensitive class.
+    routing_text = presentation_text(request_text)
+    if not workspace_presentation(routing_text) and not explicit_execution_request(request_text):
+        # An explicit local-network lookup is a host operation chosen by interpret_request;
+        # it stays a candidate (approval-only, never granted) rather than being stripped.
+        lan_host_lookup = intent.selected_tools == frozenset({'host_shell'})
+        tools.difference_update(FAMILY_TOOLS['shell_files'] - {
+            'read_file', 'grep', 'glob', 'ls', 'get_workspace', 'extract_text'}
+            - ({'host_shell'} if lan_host_lookup else set()))
+    # A coding target containing a service noun is a workspace request. A
+    # mixed request that explicitly asks to use the mail service keeps only the
+    # specific email operations it names, never the whole family.
+    if workspace and workspace_presentation(request_text):
+        tools.difference_update(FAMILY_TOOLS['email'] | FAMILY_TOOLS['cookbook_admin'])
+        if email_service_intent(request_text):
+            tools |= workspace_email_tools(request_text)
+    if families <= {'unknown'}:
+        tools.update({'read_file', 'web_search', 'web_fetch'})
+    # The coding floor serves requests that name no other service. A request to
+    # explain how something is done is answered in words and executes nothing.
+    workspace_execution = bool(workspace) and (workspace_presentation(request_text) or (
+        families <= {'unknown'} and not explanatory_request(request_text)))
+    autonomy_floor = (WORKSPACE_TOOLS - tools if execution_allowed is True and autonomous_workspace
+                      and not workspace_execution else frozenset())
+    tools.update(autonomy_floor)
+    if execution_allowed is True and workspace_execution:
+        tools.update(WORKSPACE_TOOLS)
+    observation_only = exact_only = frozenset()
+    if canonical_catalog:
+        # Keep the existing consent ceiling for mutations while exposing
+        # eligible observations independently of lexical task families.
+        observation_only = canonical_observation_tools(workspace_bound=bool(workspace)) - tools
+        tools.update(observation_only)
+        if workspace and execution_allowed and not autonomy_enables_execution:
+            exact_only = EXACT_WORKSPACE_WRITERS - tools
+        if (allow_manager_proposals and owner and session_id and intent.required_read is None
+                and 'create_document' not in tools and not explicitly_read_only_request(request_text)):
+            # An unclassified request can propose a new document in the
+            # current owner's collection through Gate08's exact approval.
+            exact_only |= {'create_document'}
+        tools.update(exact_only)
+        from src.tool_security import is_public_blocked_tool
+
+        if owner_is_admin_or_single_user(owner):
+            # Generic API operations still require a separately bound approval.
+            tools.add('app_api')
+            from src.integrations import load_integrations
+
+            if load_integrations():
+                tools.add('api_call')
+            else:
+                tools.discard('api_call')
+        else:
+            tools = {name for name in tools if not is_public_blocked_tool(name)}
+    from src.agent_runtime.remote_resources import seal_backends
+    backends = seal_backends(sorted(tools), context=client_runtime_context, owner=_owner(owner))
+    if canonical_catalog:
+        # Only the generic API selector can bind its backend during exact
+        # approval. Other external capabilities require a seal at ingress.
+        tools.intersection_update({canonical_tool(r.tool_id) for r in backends} | {'api_call'})
+    external_tools = frozenset(canonical_tool(r.tool_id) for r in backends
+        if isinstance(r, ExternalResource) and canonical_tool(r.tool_id) in WORKSPACE_TOOLS)
+    resolution = resolve_capabilities(candidates=tools,
+        policy=policy or build_effective_tool_policy(last_user_message=request_text),
+        execution_allowed=execution_allowed, workspace_bound=workspace_execution,
+        required_read=operation, external_tools=external_tools, request_text=request_text,
+        observation_only=observation_only, exact_only=exact_only, canonical_catalog=canonical_catalog,
+        explicit_write=explicit_write,
+        allow_manager_proposals=allow_manager_proposals and intent.required_read is None and bool(owner and session_id))
+    from src.agent_runtime.execution_policy import AUTONOMOUS_WORKSPACE_TOOLS
+
+    dependent = autonomy_floor | (WORKSPACE_TOOLS if autonomy_enables_execution and execution_allowed
+                                  else frozenset())
+    grants = [replace(candidate, requires_autonomy=True) if candidate.tool in dependent else candidate
+              for candidate in resolution.grants
+              if candidate.tool not in dependent or candidate.tool in AUTONOMOUS_WORKSPACE_TOOLS]
+    # An external workspace producer cannot supply the native sandbox boundary.
+    approvable = set(resolution.approvable) - autonomy_floor
+    if grant is not None and grant.mode is PolicyMode.YOLO:
+        from src.agent_runtime.execution_policy import yolo_grants
+        granted = {g.tool for g in grants}
+        for tool in sorted(approvable):
+            if tool not in granted and tool not in external_tools and yolo_grants(grant, tool):
+                grants.append(OperationGrant(tool, requires_autonomy=True))
+                approvable.discard(tool)
+    # Seal resource scope for eligible native proposals at ingress. An owned
+    # collection scope is required at dispatch in addition to the exact approval.
+    owned_tools = {grant.tool for grant in grants}
+    owned_tools.update(resource.tool_id for resource in backends
+                       if isinstance(resource, NativeBackendResource)
+                       and resource.tool_id in exact_only
+                       and resource.tool_id in approvable)
+    owner_id, thread_id = _owner(owner), str(session_id or "")
+    authority = RequestAuthority(uuid4().hex, owner_id, thread_id,
+        str(workspace or ""), tuple(grants), backend_resources=tuple(
+            r for r in backends if canonical_tool(r.tool_id) in resolution.ceiling),
+        owned_scopes=seal_owned_scopes(owner_id, thread_id, owned_tools),
+        approvable=frozenset(approvable),
+        project_id=str(project_id).strip() if project_id else None,
+        autonomy=grant.binding() if grant is not None else None,
+        approval_grants=tuple(g for g in resolution.approval_grants
+                              if NativeBackendResource(g.tool) in backends),
+        owner_created=_owner_created(owner_id))
     return authority.restrict(policy or build_effective_tool_policy(last_user_message=request_text))
 
 
@@ -595,7 +904,10 @@ def bind_request_authority(authority):
     if not isinstance(authority, RequestAuthority):
         raise TypeError("Authority must be server-owned RequestAuthority")
     parent = _ACTIVE.get()
-    authority = parent.intersect(authority) if parent is not None else authority
+    # Rebinding the same sealed request with sticky policy limits is not child
+    # delegation. Changed grants/resources/provenance still intersect normally.
+    if parent is not None and not authority.is_policy_restriction_of(parent):
+        authority = parent.intersect(authority)
     token = _ACTIVE.set(authority)
     try:
         yield authority
@@ -646,11 +958,12 @@ def with_request_authority(func):
                     workspace=parameters.get("workspace"),
                     history=getattr(parameters.get("history_session"), "history", ()) or (),
                     active_document=bool(parameters.get("active_document")),
-                    client_runtime_context=parameters.get("client_runtime_context"))
+                    client_runtime_context=parameters.get("client_runtime_context"),
+                    # Fail closed: administrator identity alone is not execution
+                    # permission. Callers that need it pass a sealed authority.
+                    execution_allowed=False)
         if not isinstance(authority, RequestAuthority):
             raise TypeError("Missing or malformed server request authority")
-        if parent is None and parameters.get("exact_approval") is not None:
-            authority = replace(authority, inherited=False)
         authority = authority.restrict(parameters.get("tool_policy"), parameters.get("disabled_tools"))
         with bind_request_authority(authority) as effective:
             if "request_authority" in parameters:
@@ -674,7 +987,8 @@ def task_operation(task_type, action, prompt):
 def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY):
     """Only direct ingress grants; a model-created task is capped by its parent."""
     operation = task_operation(task_type, action, prompt)
-    authority = create_request_authority(str(prompt or ""), owner=owner)
+    authority = create_request_authority(str(prompt or ""), owner=owner,
+        execution_allowed=(task_type == 'llm' and owner_is_admin_or_single_user(owner)))
     if operation is not None:
         authority = replace(authority, grants=(OperationGrant(operation.tool,
             inputs=frozenset({operation.input})),))
@@ -689,7 +1003,7 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
     if parent_authority is None:
         parent = RequestAuthority.admitted_empty(owner=owner)
     if parent is not None:
-        authority = parent.intersect(replace(authority, session_id=parent.session_id,
+        authority = parent.without_autonomy().intersect(replace(authority, session_id=parent.session_id,
                                             workspace=parent.workspace,
                                             resource_roots=parent.resource_roots,
                                             backend_resources=parent.backend_resources,
@@ -702,12 +1016,67 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
     return _json({"task_input": [prompt, task_type, action], "authority": authority.to_dict()})
 
 
+# Direct execution tools a version-5 snapshot may grant and current policy would not.
+# High-impact tools are classified separately; these are the ones that are granted
+# rather than approvable, so a stored grant would skip approval.
+_LEGACY_EXECUTION_TOOLS = frozenset({
+    "bash", "python", "host_shell", "write_file", "edit_file", "apply_patch", "manage_bg_jobs",
+})
+
+
+def _current_task_authority(prompt, task_type, action, *, owner, workspace):
+    """The grants a fresh seal of this task would carry, before parent intersection."""
+    operation = task_operation(task_type, action, prompt)
+    authority = create_request_authority(
+        str(prompt or ""), owner=owner, workspace=workspace or None,
+        execution_allowed=(task_type == "llm" and owner_is_admin_or_single_user(owner)))
+    if operation is not None:
+        authority = replace(authority, grants=(OperationGrant(
+            operation.tool, inputs=frozenset({operation.input})),))
+    return authority
+
+
+def _narrow_legacy_task_authority(authority, prompt, task_type, action):
+    """Keep only grants the current policy would still grant for this task.
+
+    A version-5 snapshot has no sealed approvability. Its direct grants can name
+    operations a fresh authority would refuse or leave for exact approval.
+    Narrowing never adds a grant and never copies approvability onto the restore.
+    """
+    current = _current_task_authority(
+        prompt, task_type, action, owner=authority.owner, workspace=authority.workspace)
+    allowed = {grant.tool: grant for grant in current.grants}
+    kept = tuple(grant.intersect(allowed[grant.tool]) for grant in authority.grants if grant.tool in allowed)
+    if kept == authority.grants and not authority.approvable_tools:
+        return authority
+    return replace(authority, grants=kept, approvable=frozenset(), approval_grants=())
+
+
+def _narrow_legacy_background_authority(authority):
+    """A background snapshot has no request text, so intent cannot be revalidated.
+
+    Execution and high-impact grants fail closed. Read grants that current policy
+    still treats as ordinary stay. Nothing is added.
+    """
+    from backend.agent.capabilities import high_impact
+    kept = tuple(grant for grant in authority.grants
+                 if grant.tool not in _LEGACY_EXECUTION_TOOLS and not high_impact(grant.tool))
+    if kept == authority.grants and not authority.approvable_tools:
+        return authority
+    return replace(authority, grants=kept, approvable=frozenset(), approval_grants=())
+
+
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):
     try:
         value = json.loads(snapshot)
         if value["task_input"] != [prompt, task_type, action]:
             raise ValueError("Scheduled request changed")
-        return RequestAuthority.from_dict(value["authority"]).continuation(owner=owner, session_id=session_id)
+        document = value["authority"]
+        authority = RequestAuthority.from_dict(document)
+        version = document.get("version") if isinstance(document, dict) else None
+        if type(version) is int and version < 6:
+            authority = _narrow_legacy_task_authority(authority, prompt, task_type, action)
+        return authority.without_autonomy().continuation(owner=owner, session_id=session_id)
     except (ValueError, TypeError, KeyError, AttributeError):
         return RequestAuthority.empty(owner=owner, session_id=session_id)
 
@@ -732,7 +1101,11 @@ def restore_background_authority(job_id, *, owner=None, session_id=None):
         resource = BackgroundJobResource.from_dict(value["job"])
         from src.agent_runtime.process_resources import validate_job
         validate_job(resource)
-        authority = RequestAuthority.from_dict(value["authority"])
+        document = value["authority"]
+        authority = RequestAuthority.from_dict(document)
+        version = document.get("version") if isinstance(document, dict) else None
+        if type(version) is int and version < 6:
+            authority = _narrow_legacy_background_authority(authority)
         if (resource.job_id, resource.owner, resource.thread_id, resource.request_id) != (
                 job_id, authority.owner, authority.session_id, authority.request_id):
             raise ValueError("Background authority linkage changed")

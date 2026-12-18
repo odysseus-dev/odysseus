@@ -212,7 +212,7 @@ def _reject_compact_during_active_run(session_id: str) -> None:
 
 
 def _verify_session_owner(request: Request, session_id: str, session_manager=None):
-    """Verify the current user owns the session, honoring single-user modes.
+    """Verify ownership and return the persisted row's owner and incarnation.
 
     Authenticated requests must match the stored DB or in-memory owner. When
     auth is disabled and no user is present, treat the app as single-user mode:
@@ -225,13 +225,13 @@ def _verify_session_owner(request: Request, session_id: str, session_manager=Non
         raise HTTPException(401, "Authentication required")
     db = SessionLocal()
     try:
-        row = db.query(DbSession.owner).filter(DbSession.id == session_id).first()
+        row = db.query(DbSession.owner, DbSession.incarnation).filter(DbSession.id == session_id).first()
     finally:
         db.close()
     if row is not None:
         if user and row.owner != user:
             raise HTTPException(404, f"Session {session_id} not found")
-        return
+        return row.owner, row.incarnation
     # No DB row — allow the caller to act on an in-memory ghost they own.
     if session_manager is not None:
         ghost = getattr(session_manager, "sessions", {}).get(session_id)
@@ -933,6 +933,7 @@ def setup_session_routes(
         db = SessionLocal()
         try:
             from core.database import ChatMessage as DbChatMessage
+            from src.cleanup_service import delete_all_session_rows
             session_ids = [row[0] for row in db.query(DbSession.id).all()]
             count = db.query(DbSession).count()
             image_ids: set[str] = set()
@@ -968,9 +969,11 @@ def setup_session_routes(
                 {GalleryImage.session_id: None}, synchronize_session=False
             )
             db.query(DbChatMessage).delete()
-            db.query(DbSession).delete()
+            deleted_sessions = delete_all_session_rows(db, DbSession, session_manager)
             db.commit()
             session_manager.sessions.clear()
+            for deleted_id, deleted_owner in deleted_sessions:
+                session_manager._session_deleted(deleted_owner, deleted_id)
             logger.info(f"Admin deleted all {count} sessions and {removed_images} linked images")
             return {"status": "deleted", "count": count, "images_deleted": removed_images}
         except Exception as e:

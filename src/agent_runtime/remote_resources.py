@@ -103,9 +103,27 @@ def api_arguments(content):
     return args
 
 
-def resolve_backend(tool, *, context=None, admission=False, content="", owner=None):
-    from src.tool_execution import get_active_execution_bridge, get_mcp_manager, _MCP_TOOL_MAP
+def mcp_dispatch_name(tool):
+    """Map a dispatch spelling to its existing MCP route, if applicable."""
+    from src.tool_execution import _MCP_TOOL_MAP
     from src.tool_security import BUILTIN_EMAIL_TOOLS
+
+    if tool.startswith("mcp__"):
+        return tool
+    if tool in BUILTIN_EMAIL_TOOLS:
+        return "mcp__email__" + tool
+    if tool in _MCP_TOOL_MAP and tool not in {"read_file", "write_file", "generate_image"}:
+        server, name = _MCP_TOOL_MAP[tool]
+        return f"mcp__{server}__{name}"
+    return None
+
+
+def resolve_backend(tool, *, context=None, admission=False, content="", owner=None):
+    from src.tool_execution import get_active_execution_bridge, get_mcp_manager
+    from src.tool_security import BUILTIN_EMAIL_TOOLS
+
+    if tool == "read_file" and "odysseus://attachment/" in content:
+        return NativeBackendResource(tool)
     bridge = get_active_execution_bridge()
     if bridge is not None and tool in bridge.supported_tools:
         return bridge.resource_identity(tool)
@@ -123,21 +141,15 @@ def resolve_backend(tool, *, context=None, admission=False, content="", owner=No
         if len(rows) != 1:
             raise ResourceIdentityError("Integration alias is missing or ambiguous")
         return integration_resource(rows[0])
-    qualified = tool
-    required = tool.startswith("mcp__") or tool in BUILTIN_EMAIL_TOOLS
-    if tool in BUILTIN_EMAIL_TOOLS:
-        qualified = "mcp__email__" + tool
-    elif tool in _MCP_TOOL_MAP and tool not in {"read_file", "write_file", "generate_image"}:
-        server, name = _MCP_TOOL_MAP[tool]
-        qualified = f"mcp__{server}__{name}"
-    if qualified.startswith("mcp__"):
+    qualified = mcp_dispatch_name(tool)
+    if qualified is not None:
         manager = get_mcp_manager()
         identity = manager.resource_identity(qualified) if manager is not None else None
         if isinstance(identity, ExternalResource):
             if identity.owner and owner != identity.owner:
                 raise ResourceIdentityError("MCP backend belongs to another owner")
             return identity
-        if required:
+        if tool.startswith("mcp__") or tool in BUILTIN_EMAIL_TOOLS:
             raise ResourceIdentityError("MCP backend/tool identity is unresolved")
     if tool == "host_shell":
         raise ResourceIdentityError("Host-shell backend identity is unresolved")
@@ -211,9 +223,19 @@ def bind_backend_for_operation(authority, operation, *, context=None, approved=N
         selected = current
     else:
         raise ResourceIdentityError("External backend is outside sealed request scope")
-    if isinstance(selected, ExternalResource) and selected not in authority.backend_resources:
+    if isinstance(selected, ExternalResource) and selected.namespace == "mcp":
+        from src.tool_utils import load_mcp_disabled_map
+
+        qualified = mcp_dispatch_name(operation.transport_tool)
+        if qualified is None:
+            raise ResourceIdentityError("MCP tool has no qualified identity")
+        _, server, name = qualified.split("__", 2)
+        if name in load_mcp_disabled_map().get(server, ()):
+            raise ResourceIdentityError("MCP tool is disabled by the current server policy")
+    if ((isinstance(selected, ExternalResource) or authority.inherited)
+            and selected not in authority.backend_resources):
         if not (exact_admission and approved is not None and not authority.inherited):
-            raise ResourceIdentityError("External backend exceeds parent/request scope")
+            raise ResourceIdentityError("Backend exceeds parent/request scope")
     bound = BoundBackendOperation(selected, authority.request_id, authority.owner, authority.session_id,
                                   operation.transport_tool, operation.input)
     bound.validate(context)

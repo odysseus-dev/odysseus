@@ -5,7 +5,7 @@ import os
 import pytest
 
 from src.agent_tools.subprocess_tools import BashTool
-from src.clean_agent_preview import preview_tool_result_text
+from backend.agent.compact_responses import preview_tool_result_text
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX-only: enforcing containment (bubblewrap/process group) needed to run native bash; Windows windows_tree gives wall-clock only")
@@ -37,40 +37,3 @@ def test_failure_status_survives_observation_truncation():
 
 def test_successful_plain_output_keeps_existing_compact_representation():
     assert preview_tool_result_text({'output': 'alpha', 'exit_code': 0}, 'read_file', {}) == 'alpha'
-
-
-@pytest.mark.asyncio
-async def test_unoffered_proposal_is_marked_blocked_not_an_execution_attempt(monkeypatch):
-    import src.clean_agent_preview as preview
-    from src.tool_policy import ToolPolicy
-    from src.turn_contract import resolve_full_inventory_contract
-    responses = iter([
-        {'tool_calls': [{'index': 0, 'id': 'unoffered', 'function': {'name': 'manage_skills',
-            'arguments': json.dumps({'action': 'view', 'name': 'not-executed'})}}]},
-        {'content': 'That tool is unavailable.'},
-    ])
-    class Response:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        def raise_for_status(self): pass
-        async def aiter_lines(self):
-            yield 'data: ' + json.dumps({'choices': [{'delta': next(responses)}]})
-            yield 'data: [DONE]'
-    class Client:
-        def __init__(self, **kwargs): pass
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        def stream(self, *args, **kwargs): return Response()
-    monkeypatch.setattr(preview.httpx, 'AsyncClient', Client)
-    policy = ToolPolicy()
-    contract = resolve_full_inventory_contract(schemas=[], policy=policy)
-    raw = [chunk async for chunk in preview.stream_preview(endpoint_url='http://test', model='test',
-        messages=[{'role': 'user', 'content': 'Show that skill'}], headers={}, turn_contract=contract,
-        session_id='unoffered-test', owner='test', disabled_tools=set(), tool_policy=policy)]
-    events = [json.loads(chunk[6:]) for chunk in raw if '[DONE]' not in chunk]
-    assert not any(e.get('type') == 'tool_start' for e in events)
-    output = next(e for e in events if e.get('type') == 'tool_output')
-    assert output['execution_attempted'] is False
-    assert output['blocked'] is True
-    saved = next(e['data']['tool_events'] for e in events if e.get('type') == 'metrics')
-    assert saved == [output]
