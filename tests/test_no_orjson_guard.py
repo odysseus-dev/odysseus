@@ -587,3 +587,63 @@ def test_launch_windows_ps1_venv_recovery_behaviors():
     )
     assert res.returncode == 0, res.stdout + res.stderr
     assert "ALL_WINDOWS_LAUNCHER_PS_TESTS_PASSED" in res.stdout
+
+
+def test_start_macos_shebang_and_chroma_tmp_cleanup_on_interrupt_and_exit(tmp_path):
+    """B2: start-macos.sh uses bash (supporting RANDOM) and cleans up chroma.tmp.* on interrupt or unexpected exit."""
+    import re
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parent.parent
+    macos_text = (repo_root / "start-macos.sh").read_text(encoding="utf-8")
+    first_line = macos_text.splitlines()[0].strip()
+    assert first_line == "#!/bin/bash", f"Expected bash shebang for RANDOM support, got {first_line!r}"
+
+    m_chroma = re.search(r"ensure_standalone_chroma_bin\(\) \{.*?\n\}", macos_text, re.DOTALL)
+    assert m_chroma is not None, "ensure_standalone_chroma_bin() not found in start-macos.sh"
+
+    # 1. Interrupted by SIGTERM mid-download must leave zero chroma.tmp.* files in data/bin
+    ws_term = tmp_path / "chroma_sigterm"
+    ws_term.mkdir()
+    script_term = f"""set -euo pipefail
+MACHINE_ARCH="arm64"
+CHROMA_CLI_TAG="rust-bindings-1.5.9"
+CHROMA_BIN=""
+curl() {{
+    local out=""
+    while [ "$#" -gt 0 ]; do
+        if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi
+    done
+    printf 'partial-bytes' > "$out"
+    kill -TERM $$
+}}
+{m_chroma.group(0)}
+ensure_standalone_chroma_bin
+"""
+    r_term = subprocess.run(["bash", "-c", script_term], cwd=ws_term, capture_output=True, text=True)
+    assert r_term.returncode != 0
+    leftovers_term = list((ws_term / "data" / "bin").glob("chroma.tmp.*"))
+    assert leftovers_term == [], f"Leftover temp files after SIGTERM: {leftovers_term}"
+
+    # 2. Unexpected exit mid-download must also leave zero chroma.tmp.* files in data/bin
+    ws_exit = tmp_path / "chroma_exit"
+    ws_exit.mkdir()
+    script_exit = f"""set -euo pipefail
+MACHINE_ARCH="arm64"
+CHROMA_CLI_TAG="rust-bindings-1.5.9"
+CHROMA_BIN=""
+curl() {{
+    local out=""
+    while [ "$#" -gt 0 ]; do
+        if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi
+    done
+    printf 'partial-bytes' > "$out"
+    exit 1
+}}
+{m_chroma.group(0)}
+ensure_standalone_chroma_bin
+"""
+    r_exit = subprocess.run(["bash", "-c", script_exit], cwd=ws_exit, capture_output=True, text=True)
+    assert r_exit.returncode != 0
+    leftovers_exit = list((ws_exit / "data" / "bin").glob("chroma.tmp.*"))
+    assert leftovers_exit == [], f"Leftover temp files after unexpected exit: {leftovers_exit}"

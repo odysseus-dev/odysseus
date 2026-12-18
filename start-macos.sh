@@ -351,33 +351,57 @@ ensure_standalone_chroma_bin() {
         echo "  ⚠ Could not create directory $target_dir for standalone ChromaDB binary." >&2
         return 1
     fi
-    local tmp_bin
+    local tmp_bin=""
+    _CHROMA_TMP_BIN=""
+    local prev_int_trap prev_term_trap prev_exit_trap
+    prev_int_trap="$(trap -p INT)"
+    prev_term_trap="$(trap -p TERM)"
+    prev_exit_trap="$(trap -p EXIT)"
+    _cleanup_chroma_tmp() {
+        if [ -n "${_CHROMA_TMP_BIN:-}" ] && [ -e "$_CHROMA_TMP_BIN" ]; then
+            rm -f "$_CHROMA_TMP_BIN"
+        fi
+        _CHROMA_TMP_BIN=""
+    }
+    _restore_chroma_traps() {
+        trap - RETURN
+        if [ -n "$prev_int_trap" ]; then eval "$prev_int_trap"; else trap - INT; fi
+        if [ -n "$prev_term_trap" ]; then eval "$prev_term_trap"; else trap - TERM; fi
+        if [ -n "$prev_exit_trap" ]; then eval "$prev_exit_trap"; else trap - EXIT; fi
+    }
+    trap '_cleanup_chroma_tmp; _restore_chroma_traps' RETURN
+    trap '_cleanup_chroma_tmp; exit 130' INT
+    trap '_cleanup_chroma_tmp; exit 143' TERM
+    trap '_cleanup_chroma_tmp' EXIT
+
     if ! tmp_bin="$(mktemp "${target_dir}/chroma.tmp.XXXXXX")"; then
         echo "  ⚠ Could not create temporary file in $target_dir for standalone ChromaDB binary." >&2
         return 1
     fi
+    _CHROMA_TMP_BIN="$tmp_bin"
     local url="https://github.com/chroma-core/chroma/releases/download/${CHROMA_CLI_TAG}/${asset}"
     echo "▶ Downloading standalone ChromaDB server (${CHROMA_CLI_TAG}, ${asset})..."
     if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 "$url" -o "$tmp_bin"; then
-        rm -f "$tmp_bin"
+        _cleanup_chroma_tmp
         echo "  ⚠ Could not download standalone ChromaDB binary (offline or GitHub unavailable)."
         return 1
     fi
     if ! printf '%s  %s\n' "$expected_sha" "$tmp_bin" | shasum -a 256 -c - >/dev/null 2>&1; then
-        rm -f "$tmp_bin"
+        _cleanup_chroma_tmp
         echo "  ⚠ Checksum verification failed for ${asset}; refusing to run unverified binary."
         return 1
     fi
     if ! chmod 0755 "$tmp_bin"; then
-        rm -f "$tmp_bin"
+        _cleanup_chroma_tmp
         echo "  ⚠ Failed to set executable permissions on ${tmp_bin}; refusing to run unverified binary." >&2
         return 1
     fi
     if ! mv "$tmp_bin" "$target_bin"; then
-        rm -f "$tmp_bin"
+        _cleanup_chroma_tmp
         echo "  ⚠ Failed to install verified standalone ChromaDB binary at ${target_bin}; refusing to run unverified binary." >&2
         return 1
     fi
+    _CHROMA_TMP_BIN=""
     CHROMA_BIN="$target_bin"
     return 0
 }
