@@ -682,6 +682,14 @@
           "reason": "Preserve the existing notes-panel module URL identity while invoking the legacy notes panel from document lifecycle."
         }
       ]
+    },
+    {
+      "source": "features/cookbook/domain/serve/modelMetadata.js",
+      "deployment": "js/cookbook/domain/serve/modelMetadata.js"
+    },
+    {
+      "source": "features/cookbook/domain/serve/ggufFiles.js",
+      "deployment": "js/cookbook/domain/serve/ggufFiles.js"
     }
   ]
 }
