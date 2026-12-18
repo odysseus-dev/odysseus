@@ -1056,3 +1056,155 @@ def test_write_client_closes_between_is_closing_check_and_send(method_name):
         assert standalone_writes == []
     finally:
         standalone_client.close()
+
+
+@pytest.mark.parametrize("bad_batch", ["not-an-int", True, 1.5, {"limit": 10}, [10], 0, -5])
+def test_open_client_malformed_max_batch_size_treated_as_no_limit(bad_batch):
+    """On an open client, malformed or non-positive max_batch_size must be treated as no limit, not raise ValueError/TypeError."""
+    writes = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": bad_batch, "supports_base64_encoding": False})
+        if path.endswith("/add"):
+            writes.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler)) as client:
+        assert client.get_max_batch_size() is None
+        col = client.get_or_create_collection("test")
+        col.add(ids=["1", "2"], embeddings=[[0.1, 0.2], [0.3, 0.4]], documents=["a", "b"])
+        assert len(writes) == 1
+        assert writes[0]["ids"] == ["1", "2"]
+
+
+def test_malformed_2xx_response_shapes_raise_chroma_client_error():
+    """Malformed 2xx bodies (empty, wrong JSON type, missing required keys) must raise ChromaClientError."""
+    responses = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        for suffix, resp in responses.items():
+            if path.endswith(suffix):
+                return resp
+        return httpx.Response(500, text="unexpected")
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler)) as client:
+        # Heartbeat with non-integer value
+        responses["/heartbeat"] = httpx.Response(200, json={"nanosecond heartbeat": "bad-ts"})
+        with pytest.raises(ChromaClientError):
+            client.heartbeat()
+        responses["/heartbeat"] = httpx.Response(200, json={"nanosecond heartbeat": True})
+        with pytest.raises(ChromaClientError):
+            client.heartbeat()
+
+        # get_collection with empty body, list, or missing keys
+        for bad_resp in (
+            httpx.Response(200, content=b""),
+            httpx.Response(200, json=["not-a-dict"]),
+            httpx.Response(200, json={"name": "only-name"}),
+            httpx.Response(200, json={"id": "col-1"}),
+            httpx.Response(200, json={"id": "", "name": "test"}),
+        ):
+            responses["/collections/bad"] = bad_resp
+            with pytest.raises(ChromaClientError):
+                client.get_collection("bad")
+
+        # get_or_create_collection with empty body or missing id
+        responses["/collections"] = httpx.Response(200, content=b"")
+        with pytest.raises(ChromaClientError):
+            client.get_or_create_collection("bad")
+        responses["/collections"] = httpx.Response(200, json={"name": "missing-id"})
+        with pytest.raises(ChromaClientError):
+            client.get_or_create_collection("bad")
+
+        # Valid collection handle for method checks
+        responses["/collections"] = httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        col = client.get_or_create_collection("test")
+
+        # count() with empty body, bool, or non-int
+        for bad_count in (
+            httpx.Response(200, content=b""),
+            httpx.Response(200, json=True),
+            httpx.Response(200, json="not-an-int"),
+            httpx.Response(200, json={"count": 1}),
+        ):
+            responses["/count"] = bad_count
+            with pytest.raises(ChromaClientError):
+                col.count()
+
+        # get() with empty body or non-dict
+        for bad_get in (httpx.Response(200, content=b""), httpx.Response(200, json=["bad"])):
+            responses["/get"] = bad_get
+            with pytest.raises(ChromaClientError):
+                col.get(ids=["1"])
+
+        # query() with empty body, non-dict, or non-list embeddings when embeddings requested
+        for bad_query in (
+            httpx.Response(200, content=b""),
+            httpx.Response(200, json=["bad"]),
+            httpx.Response(200, json={"ids": [["1"]], "embeddings": 42}),
+        ):
+            responses["/query"] = bad_query
+            with pytest.raises(ChromaClientError):
+                col.query(query_embeddings=[[0.1, 0.2]], include=["embeddings"])
+
+        # delete() keeps empty/None returning 0, but wraps malformed deleted field in ChromaClientError
+        responses["/delete"] = httpx.Response(200, content=b"")
+        assert col.delete(ids=["1"]) == {"deleted": 0}
+        for bad_del in (
+            httpx.Response(200, json={"deleted": "bad"}),
+            httpx.Response(200, json={"deleted": True}),
+        ):
+            responses["/delete"] = bad_del
+            with pytest.raises(ChromaClientError):
+                col.delete(ids=["1"])
+
+
+def test_endpoint_rejects_userinfo_and_redacts_secrets_in_errors():
+    """Embedded credentials must be rejected without echoing secrets, and error/redirect secrets must be scrubbed."""
+    for bad_host in (
+        "http://admin:supersecret@chroma.internal:8100",
+        "https://admin:supersecret@chroma.internal:8443",
+        "admin:supersecret@chroma.internal",
+        "https://chroma.internal:8443/api?token=supersecret",
+        "https://chroma.internal:8443/api#supersecret",
+    ):
+        with pytest.raises(ValueError) as exc_info:
+            resolve_chroma_endpoint(bad_host, 8100)
+        assert "supersecret" not in str(exc_info.value)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/collections/redir"):
+            return httpx.Response(
+                307,
+                headers={"Location": "https://user:redirsecret@other.example/api?token=qsecret"},
+                text="",
+            )
+        if path.endswith("/collections/echo"):
+            huge = "X" * 2000
+            return httpx.Response(
+                502,
+                text=f"Upstream rejected Authorization: Bearer tokensecret123 and Basic dXNlcjpwYXNz {huge}",
+            )
+        return httpx.Response(500, text="unexpected")
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ChromaClientError) as redir_exc:
+            client.get_collection("redir")
+        msg = str(redir_exc.value)
+        assert "redirsecret" not in msg
+        assert "qsecret" not in msg
+        assert "other.example" in msg
+
+        with pytest.raises(ChromaClientError) as echo_exc:
+            client.get_collection("echo")
+        echo_msg = str(echo_exc.value)
+        assert "tokensecret123" not in echo_msg
+        assert "dXNlcjpwYXNz" not in echo_msg
+        assert len(echo_msg) < 700

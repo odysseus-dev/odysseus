@@ -169,7 +169,20 @@ install_app_requirements() {
 recreate_contaminated_venv() {
     local base_py="$1"
     local venv_py="$2"
-    local backup_dir="venv.backup.$$"
+    local backup_dir=""
+    local attempt=0
+    while [ "$attempt" -lt 10 ]; do
+        backup_dir="venv.backup.$$.$(date +%s).${RANDOM}"
+        if [ ! -e "$backup_dir" ] && [ ! -L "$backup_dir" ]; then
+            break
+        fi
+        backup_dir=""
+        attempt=$((attempt + 1))
+    done
+    if [ -z "$backup_dir" ]; then
+        echo "✗ Could not allocate a unique backup path for ./venv; refusing to launch contaminated environment." >&2
+        return 1
+    fi
     echo "▶ Existing app-managed venv contains forbidden chromadb/orjson packages."
     echo "  Rebuilding ./venv cleanly at its final path while preserving .env, data/, and logs/..."
     if ! mv venv "$backup_dir"; then
@@ -338,7 +351,11 @@ ensure_standalone_chroma_bin() {
         echo "  ⚠ Could not create directory $target_dir for standalone ChromaDB binary." >&2
         return 1
     fi
-    local tmp_bin="${target_bin}.tmp.$$"
+    local tmp_bin
+    if ! tmp_bin="$(mktemp "${target_dir}/chroma.tmp.XXXXXX")"; then
+        echo "  ⚠ Could not create temporary file in $target_dir for standalone ChromaDB binary." >&2
+        return 1
+    fi
     local url="https://github.com/chroma-core/chroma/releases/download/${CHROMA_CLI_TAG}/${asset}"
     echo "▶ Downloading standalone ChromaDB server (${CHROMA_CLI_TAG}, ${asset})..."
     if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 "$url" -o "$tmp_bin"; then

@@ -475,6 +475,98 @@ fi
     assert list((ws / "data" / "bin").glob("chroma.tmp.*")) == []
 
 
+def test_start_macos_avoids_predictable_temp_and_pid_backup_collisions(tmp_path):
+    """ensure_standalone_chroma_bin must use mktemp (not .tmp.$$) and recreate_contaminated_venv must not nest into a stale venv.backup.$$."""
+    import os
+    import re
+    import shutil
+    import subprocess
+
+    if shutil.which("bash") is None or os.name == "nt":
+        import pytest
+        pytest.skip("POSIX bash required")
+
+    repo_root = Path(__file__).resolve().parent.parent
+    macos_text = (repo_root / "start-macos.sh").read_text(encoding="utf-8")
+
+    # 1. Verify ensure_standalone_chroma_bin creates a unique mktemp file, never chroma.tmp.$$
+    m_chroma = re.search(r"ensure_standalone_chroma_bin\(\) \{.*?\n\}", macos_text, re.DOTALL)
+    assert m_chroma is not None
+    ws = tmp_path / "chroma_mktemp"
+    (ws / "data" / "bin").mkdir(parents=True)
+    script = f"""set -euo pipefail
+MACHINE_ARCH="arm64"
+CHROMA_CLI_TAG="cli-1.4.4"
+CHROMA_BIN=""
+PREDICTABLE="$PWD/data/bin/chroma.tmp.$$"
+ln -s /nonexistent_decoy "$PREDICTABLE"
+
+curl() {{
+    local out=""
+    while [ "$#" -gt 0 ]; do
+        if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi
+    done
+    if [ "$out" = "$PREDICTABLE" ]; then
+        echo "USED_PREDICTABLE_TMP:$out"
+        return 1
+    fi
+    echo "USED_UNIQUE_TMP:$out"
+    printf '#!/usr/bin/env bash\\necho OK\\n' > "$out"
+    return 0
+}}
+shasum() {{
+    local line
+    IFS= read -r line || true
+    case "$line" in
+        *.tmp.*) return 0 ;;
+        *)       return 1 ;;
+    esac
+}}
+
+{m_chroma.group(0)}
+
+ensure_standalone_chroma_bin
+test -L "$PREDICTABLE"
+"""
+    r1 = subprocess.run(["bash", "-c", script], cwd=ws, capture_output=True, text=True)
+    assert r1.returncode == 0, r1.stdout + r1.stderr
+    assert "USED_PREDICTABLE_TMP" not in r1.stdout
+    assert "USED_UNIQUE_TMP:" in r1.stdout
+
+    # 2. Verify recreate_contaminated_venv does not collide with a pre-existing venv.backup.$$ directory
+    m_helpers = re.search(
+        r"# --- BEGIN_APP_VENV_HELPERS ---\n(.*?)# --- END_APP_VENV_HELPERS ---",
+        macos_text,
+        re.DOTALL,
+    )
+    assert m_helpers is not None
+    ws2 = tmp_path / "backup_collision"
+    ws2.mkdir()
+    (ws2 / "venv" / "bin").mkdir(parents=True)
+    (ws2 / "venv" / ".marker").write_text("original-venv\n", encoding="utf-8")
+    (ws2 / "venv" / "bin" / "python3").write_text("#!/usr/bin/env bash\nexit 3\n", encoding="utf-8")
+    (ws2 / "venv" / "bin" / "python3").chmod(0o755)
+    base_py = ws2 / "fake_base_py"
+    base_py.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    base_py.chmod(0o755)
+
+    script2 = f"""set -euo pipefail
+{m_helpers.group(1)}
+mkdir -p "venv.backup.$$"
+printf 'stale-backup\\n' > "venv.backup.$$/STALE"
+if recreate_contaminated_venv '{base_py}' './venv/bin/python3'; then
+    echo "UNEXPECTED_SUCCESS"
+    exit 1
+fi
+test -f "./venv/.marker"
+test ! -d "./venv/venv"
+test -f "venv.backup.$$/STALE"
+"""
+    r2 = subprocess.run(["bash", "-c", script2], cwd=ws2, capture_output=True, text=True)
+    assert r2.returncode == 0, r2.stdout + r2.stderr
+    assert (ws2 / "venv" / ".marker").read_text(encoding="utf-8") == "original-venv\n"
+
+
 def test_launch_windows_ps1_venv_recovery_behaviors():
     """Execute launch-windows.ps1 venv helpers under PowerShell when available."""
     import shutil

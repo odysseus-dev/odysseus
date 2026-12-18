@@ -12,6 +12,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import struct
 import threading
 import urllib.parse
@@ -30,6 +31,34 @@ _API_V2_PREFIX = "/api/v2"
 _DEFAULT_GET_INCLUDE = ("metadatas", "documents")
 _DEFAULT_QUERY_INCLUDE = ("metadatas", "documents", "distances")
 _NOT_FOUND_ERROR_NAMES = frozenset({"NotFoundError", "InvalidCollectionException"})
+_AUTH_SCHEME_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+")
+_URL_USERINFO_RE = re.compile(r"(?i)([a-z][a-z0-9+.-]*://)([^/@\s]+)@")
+
+
+def _redact_url_for_error(raw: str) -> str:
+    """Strip embedded credentials, query strings, and fragments before formatting a URL in an error."""
+    text = str(raw or "")
+    if "://" in text:
+        text = _URL_USERINFO_RE.sub(r"\1***@", text)
+        for sep in ("?", "#"):
+            if sep in text:
+                text = text.split(sep, 1)[0]
+        return text
+    if "@" in text:
+        _, host_part = text.rsplit("@", 1)
+        text = f"***@{host_part}"
+    for sep in ("?", "#"):
+        if sep in text:
+            text = text.split(sep, 1)[0]
+    return text
+
+
+def _scrub_error_detail(text: str, max_len: int = 512) -> str:
+    """Scrub echoed authorization tokens and bound error detail length."""
+    cleaned = _AUTH_SCHEME_RE.sub(r"\1 [REDACTED]", text)
+    if len(cleaned) > max_len:
+        return cleaned[:max_len] + "...(truncated)"
+    return cleaned
 
 
 class ChromaClientError(RuntimeError):
@@ -157,8 +186,17 @@ def resolve_chroma_endpoint(
         parsed = urllib.parse.urlparse(raw_host)
         if parsed.scheme not in ("http", "https"):
             raise ValueError(f"Unsupported Chroma URL scheme: {parsed.scheme!r}")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError(
+                "Embedded credentials in Chroma URL are not supported; "
+                "configure CHROMA_CLIENT_AUTH_PROVIDER and CHROMA_CLIENT_AUTH_CREDENTIALS instead"
+            )
+        if parsed.query or parsed.fragment:
+            raise ValueError(
+                f"Chroma URL must not include query parameters or fragments: {_redact_url_for_error(raw_host)!r}"
+            )
         if not parsed.hostname:
-            raise ValueError(f"Invalid Chroma URL (missing hostname): {raw_host!r}")
+            raise ValueError(f"Invalid Chroma URL (missing hostname): {_redact_url_for_error(raw_host)!r}")
         if parsed.scheme == "http":
             tls_required = (
                 bool(ssl_enabled)
@@ -167,7 +205,7 @@ def resolve_chroma_endpoint(
             )
             if tls_required:
                 raise ValueError(
-                    f"Conflicting Chroma TLS configuration: plaintext URL {raw_host!r} "
+                    f"Conflicting Chroma TLS configuration: plaintext URL {_redact_url_for_error(raw_host)!r} "
                     "cannot be used when TLS is enabled (CHROMA_SERVER_SSL_ENABLED / ssl_enabled=True)"
                 )
             use_ssl = False
@@ -175,13 +213,15 @@ def resolve_chroma_endpoint(
         else:
             if ssl_enabled is False:
                 raise ValueError(
-                    f"Conflicting Chroma TLS configuration: explicit HTTPS URL {raw_host!r} "
+                    f"Conflicting Chroma TLS configuration: explicit HTTPS URL {_redact_url_for_error(raw_host)!r} "
                     "cannot be downgraded with ssl_enabled=False"
                 )
             use_ssl = True
             scheme = "https"
         probe_host = parsed.hostname
         resolved_port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+        if not (1 <= resolved_port <= 65535):
+            raise ValueError(f"Invalid Chroma port: {resolved_port}")
         netloc_host = _format_host_for_url(probe_host)
         if parsed.port is not None:
             netloc = f"{netloc_host}:{parsed.port}"
@@ -195,9 +235,17 @@ def resolve_chroma_endpoint(
         api_url = urllib.parse.urlunparse((scheme, netloc, api_path, "", "", ""))
         return api_url, probe_host, resolved_port, use_ssl
 
+    if "@" in raw_host:
+        raise ValueError(
+            "Embedded credentials in Chroma host are not supported; "
+            "configure CHROMA_CLIENT_AUTH_PROVIDER and CHROMA_CLIENT_AUTH_CREDENTIALS instead"
+        )
+    if "?" in raw_host or "#" in raw_host or any(ord(ch) <= 32 or ord(ch) == 127 for ch in raw_host):
+        raise ValueError(f"Invalid Chroma host: {_redact_url_for_error(raw_host)!r}")
     if "/" in raw_host:
         raise ValueError(
-            f"Invalid Chroma host {raw_host!r}: include an explicit http:// or https:// scheme for URLs"
+            f"Invalid Chroma host {_redact_url_for_error(raw_host)!r}: "
+            "include an explicit http:// or https:// scheme for URLs"
         )
 
     use_ssl = bool(ssl_enabled) if ssl_enabled is not None else _parse_bool_env("CHROMA_SERVER_SSL_ENABLED", False)
@@ -207,19 +255,22 @@ def resolve_chroma_endpoint(
     resolved_port = int(port)
     if raw_host.startswith("["):
         if "]" not in raw_host:
-            raise ValueError(f"Malformed IPv6 host literal: {raw_host!r}")
+            raise ValueError(f"Malformed IPv6 host literal: {_redact_url_for_error(raw_host)!r}")
         bracket_end = raw_host.index("]")
         probe_host = raw_host[1:bracket_end]
         remainder = raw_host[bracket_end + 1 :]
         if remainder.startswith(":") and remainder[1:].isdigit():
             resolved_port = int(remainder[1:])
         elif remainder:
-            raise ValueError(f"Malformed IPv6 host literal: {raw_host!r}")
+            raise ValueError(f"Malformed IPv6 host literal: {_redact_url_for_error(raw_host)!r}")
     elif ":" in raw_host and not _is_ipv6_literal(raw_host):
         host_part, port_part = raw_host.rsplit(":", 1)
         if port_part.isdigit():
             probe_host = host_part
             resolved_port = int(port_part)
+
+    if not (1 <= resolved_port <= 65535):
+        raise ValueError(f"Invalid Chroma port: {resolved_port}")
 
     netloc = f"{_format_host_for_url(probe_host)}:{resolved_port}"
     api_url = f"{scheme}://{netloc}{_API_V2_PREFIX}"
@@ -406,7 +457,9 @@ class ChromaCollection:
 
     def count(self) -> int:
         resp = self._request("GET", "count")
-        return int(resp)
+        if isinstance(resp, bool) or not isinstance(resp, int):
+            raise ChromaClientError(f"Unexpected Chroma count response: {resp!r}")
+        return resp
 
     def get(
         self,
@@ -428,6 +481,8 @@ class ChromaCollection:
             "include": filtered_include,
         }
         resp = self._request("POST", "get", json_body=body)
+        if not isinstance(resp, dict):
+            raise ChromaClientError(f"Unexpected Chroma get response: {resp!r}")
         raw_embeddings = resp.get("embeddings")
         if "embeddings" in inc and raw_embeddings is not None:
             embeddings: Any = np.array(raw_embeddings)
@@ -581,8 +636,16 @@ class ChromaCollection:
             "where_document": where_document,
         }
         resp = self._request("POST", "delete", json_body=body)
-        deleted = int(resp.get("deleted", 0)) if isinstance(resp, dict) else 0
-        return {"deleted": deleted}
+        if resp is None:
+            return {"deleted": 0}
+        if not isinstance(resp, dict):
+            raise ChromaClientError(f"Unexpected Chroma delete response: {resp!r}")
+        raw_deleted = resp.get("deleted", 0)
+        if raw_deleted is None:
+            return {"deleted": 0}
+        if isinstance(raw_deleted, bool) or not isinstance(raw_deleted, int):
+            raise ChromaClientError(f"Unexpected Chroma delete count: {raw_deleted!r}")
+        return {"deleted": raw_deleted}
 
     def query(
         self,
@@ -609,8 +672,14 @@ class ChromaCollection:
             "include": filtered_include,
         }
         resp = self._request("POST", "query", json_body=body)
+        if not isinstance(resp, dict):
+            raise ChromaClientError(f"Unexpected Chroma query response: {resp!r}")
         raw_embeddings = resp.get("embeddings")
         if "embeddings" in inc and raw_embeddings is not None:
+            if not isinstance(raw_embeddings, list):
+                raise ChromaClientError(
+                    f"Unexpected Chroma query embeddings shape: {type(raw_embeddings).__name__}"
+                )
             embeddings: Any = [np.array(batch) for batch in raw_embeddings]
         else:
             embeddings = raw_embeddings
@@ -758,7 +827,7 @@ class ChromaHttpClient:
 
         if 300 <= response.status_code < 400:
             location = response.headers.get("location")
-            loc_detail = f" to {location}" if location else ""
+            loc_detail = f" to {_redact_url_for_error(location)}" if location else ""
             raise ChromaClientError(
                 f"Unexpected HTTP redirect {response.status_code} from Chroma{loc_detail}; "
                 f"redirects are not followed{suffix}",
@@ -780,7 +849,8 @@ class ChromaHttpClient:
         except ValueError:
             pass
 
-        message = f"{detail}{suffix}" if detail else f"Chroma HTTP {response.status_code}{suffix}"
+        scrubbed_detail = _scrub_error_detail(detail) if detail else ""
+        message = f"{scrubbed_detail}{suffix}" if scrubbed_detail else f"Chroma HTTP {response.status_code}{suffix}"
 
         if is_heartbeat and response.status_code in (404, 410):
             raise ChromaVersionError(
@@ -851,7 +921,13 @@ class ChromaHttpClient:
         resp = self._request("GET", "/heartbeat", is_heartbeat=True)
         if not isinstance(resp, dict) or "nanosecond heartbeat" not in resp:
             raise ChromaClientError(f"Unexpected Chroma heartbeat response: {resp!r}")
-        return int(resp["nanosecond heartbeat"])
+        raw_hb = resp["nanosecond heartbeat"]
+        if isinstance(raw_hb, (bool, float)):
+            raise ChromaClientError(f"Unexpected Chroma heartbeat value: {raw_hb!r}")
+        try:
+            return int(raw_hb)
+        except (TypeError, ValueError) as exc:
+            raise ChromaClientError(f"Unexpected Chroma heartbeat value: {raw_hb!r}") from exc
 
     def get_pre_flight_checks(self) -> Dict[str, Any]:
         with self._preflight_lock:
@@ -881,17 +957,29 @@ class ChromaHttpClient:
             raw = self.get_pre_flight_checks().get("max_batch_size")
         except ChromaClientError:
             return None
-        if raw is None:
+        if raw is None or isinstance(raw, (bool, float)):
             return None
-        val = int(raw)
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            return None
         return val if val > 0 else None
+
+    def _collection_from_response(self, resp: Any, op: str) -> ChromaCollection:
+        if not isinstance(resp, dict):
+            raise ChromaClientError(f"Unexpected Chroma {op} response: {resp!r}")
+        col_id = resp.get("id")
+        col_name = resp.get("name")
+        if not isinstance(col_id, str) or not col_id or not isinstance(col_name, str) or not col_name:
+            raise ChromaClientError(f"Malformed Chroma {op} response (missing id or name): {resp!r}")
+        return ChromaCollection(self, col_id, col_name, resp.get("metadata"))
 
     def get_collection(self, name: str) -> ChromaCollection:
         t = urllib.parse.quote(self.tenant, safe="")
         d = urllib.parse.quote(self.database, safe="")
         n = urllib.parse.quote(str(name), safe="")
         resp = self._request("GET", f"/tenants/{t}/databases/{d}/collections/{n}")
-        return ChromaCollection(self, resp["id"], resp["name"], resp.get("metadata"))
+        return self._collection_from_response(resp, "get_collection")
 
     def get_or_create_collection(
         self,
@@ -908,7 +996,7 @@ class ChromaHttpClient:
             "get_or_create": True,
         }
         resp = self._request("POST", f"/tenants/{t}/databases/{d}/collections", json_body=body)
-        return ChromaCollection(self, resp["id"], resp["name"], resp.get("metadata"))
+        return self._collection_from_response(resp, "get_or_create_collection")
 
     def delete_collection(self, name: str) -> None:
         t = urllib.parse.quote(self.tenant, safe="")

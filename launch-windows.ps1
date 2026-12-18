@@ -179,7 +179,7 @@ function Ensure-AppVenv($basePy, $basePyArgs, $venvDir, $venvPy) {
         if ($guard.ExitCode -eq 0) {
             Write-Host ("venv already exists (Python {0}) - skipping creation." -f $venvVer)
         } elseif ($guard.ExitCode -eq 3) {
-            $venvBackup = Join-Path (Split-Path -Parent $venvDir) ("venv.backup." + $PID)
+            $venvBackup = Join-Path (Split-Path -Parent $venvDir) ("venv.backup." + $PID + "." + [guid]::NewGuid().ToString("N").Substring(0, 8))
             Write-Step "Rebuilding app-managed virtual environment at its final path (removing forbidden chromadb/orjson packages while preserving .env, data, and logs)"
             Move-Item -Path $venvDir -Destination $venvBackup
             $rebuildError = $null
@@ -205,7 +205,11 @@ function Ensure-AppVenv($basePy, $basePyArgs, $venvDir, $venvPy) {
             }
             if ($rebuildError) {
                 if (Test-Path $venvDir) { Remove-Item -Recurse -Force $venvDir }
-                Move-Item -Path $venvBackup -Destination $venvDir
+                try {
+                    Move-Item -Path $venvBackup -Destination $venvDir -ErrorAction Stop
+                } catch {
+                    Fail ("{0} Additionally, failed to restore backup from {1} ({2}); backup remains on disk and .env, data, and logs were untouched. Odysseus will not launch with a contaminated environment." -f $rebuildError, $venvBackup, $_.Exception.Message)
+                }
                 Fail ("{0} Previous venv was restored and .env, data, and logs were untouched. Odysseus will not launch with a contaminated environment." -f $rebuildError)
             }
             Remove-Item -Recurse -Force $venvBackup
