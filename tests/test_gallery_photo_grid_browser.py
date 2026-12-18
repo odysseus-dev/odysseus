@@ -55,7 +55,7 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
         }));
       }
 
-      async function openGalleryPage({ items, delayMs = 0, failInitial500 = false, failSearchTerm = null }) {
+      async function openGalleryPage({ items, delayMs = 0, failInitial500 = false, failSearchTerm = null, badItemsTerm = null, holdFirst = false, holdTerm = null }) {
         const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
         const page = await context.newPage();
         page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
@@ -73,7 +73,13 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
           + '<button id="tool-gallery-btn"></button><button id="rail-gallery"></button>'
         );
 
-        await page.evaluate(({ items: seed, delayMs: waitMs, failInitial500: failCold, failSearchTerm: failTerm }) => {
+        await page.evaluate(({ items: seed, delayMs: waitMs, failInitial500: failCold, failSearchTerm: failTerm, badItemsTerm: badTerm, holdFirst: hold, holdTerm: holdSearch }) => {
+          // Mutable per-page controls: failAll toggles a cold outage; releaseFirst frees the held first request.
+          const ctl = window.__lib = { failAll: failCold, releaseFirst: null, releaseHeld: null, calls: 0, urls: [] };
+          const failBody = () => new Response(JSON.stringify({ detail: 'Failed to fetch gallery library' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
           const okJson = (v) => new Response(JSON.stringify(v), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -84,12 +90,19 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
               if (waitMs) await new Promise(r => setTimeout(r, waitMs));
               const q = new URL(url, window.location.origin).searchParams;
               const search = (q.get('search') || '').toLowerCase();
-              if (failCold || (failTerm && search === failTerm)) {
-                return new Response(JSON.stringify({ detail: 'Failed to fetch gallery library' }), {
-                  status: 500,
-                  headers: { 'Content-Type': 'application/json' },
-                });
+              ctl.calls += 1;
+              ctl.urls.push(url);
+              if (hold && ctl.calls === 1) {
+                // Held first request: fails with HTTP 500 only once released.
+                await new Promise(r => { ctl.releaseFirst = r; });
+                return failBody();
               }
+              if (holdSearch && search === holdSearch) {
+                // Held successful request: served normally only once released.
+                await new Promise(r => { ctl.releaseHeld = r; });
+              }
+              if (ctl.failAll || (failTerm && search === failTerm)) return failBody();
+              if (badTerm && search === badTerm) return okJson({ items: 'not-an-array', total: 99 });
               const offset = Number(q.get('offset') || 0);
               const limit = Number(q.get('limit') || 24);
               let list = seed.slice();
@@ -112,7 +125,7 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
             if (url.includes('/api/editor/image-models')) return okJson({ models: [] });
             return okJson({});
           };
-        }, { items, delayMs, failInitial500, failSearchTerm });
+        }, { items, delayMs, failInitial500, failSearchTerm, badItemsTerm, holdFirst, holdTerm });
 
         await page.evaluate(async (url) => {
           const mod = await import(url);
@@ -229,7 +242,25 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
           await context.close();
         }
 
-        // 4. Failed HTTP 500 JSON response while filters are active preserves prior cards and stats.
+        // fetch is mocked in-page, so library requests are observed via the mock's own log.
+        const libraryCallSince = async (page, from, needle = '') => {
+          await page.waitForFunction(({ from, needle }) => window.__lib.urls.slice(from).some(u => u.includes(needle)), { from, needle });
+          const urls = await page.evaluate(() => window.__lib.urls.slice());
+          return new URL(urls.slice(from).find(u => u.includes(needle)), 'http://x');
+        };
+        const libraryCallCount = (page) => page.evaluate(() => window.__lib.urls.length);
+        const isFetchError = (msg) => msg.type() === 'error' && msg.text().startsWith('Gallery fetch error:');
+        const gridSnapshot = (page) => page.evaluate(() => ({
+          cards: document.querySelectorAll('#gallery-grid .gallery-card[data-id]').length,
+          stats: document.getElementById('gallery-stats')?.textContent?.trim() || '',
+          loadMore: document.getElementById('gallery-load-more')?.style.display || '',
+          skeletons: document.querySelectorAll('#gallery-grid .gallery-card-skeleton').length,
+          emptyEls: document.querySelectorAll('#gallery-grid .gallery-empty').length,
+          errorEls: document.querySelectorAll('#gallery-grid .gallery-load-error').length,
+          knownEmpty: localStorage.getItem('gallery-known-empty'),
+        }));
+
+        // 4. HTTP 500 under an active filter preserves prior cards and stats.
         let filteredError;
         {
           const { context, page } = await openGalleryPage({
@@ -237,17 +268,14 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
             failSearchTerm: 'server-500',
           });
           await page.waitForSelector('#gallery-grid .gallery-card[data-id="p0"]');
-          const beforeCount = await page.locator('#gallery-grid .gallery-card[data-id]').count();
-          const beforeStats = await page.locator('#gallery-stats').innerText();
+          const before = await gridSnapshot(page);
+          const seen = await libraryCallCount(page);
+          const handled = page.waitForEvent('console', { predicate: isFetchError });
           await page.fill('#gallery-search', 'server-500');
-          await page.waitForTimeout(450);
-          filteredError = await page.evaluate((prev) => ({
-            beforeCount: prev.beforeCount,
-            beforeStats: prev.beforeStats,
-            afterCount: document.querySelectorAll('#gallery-grid .gallery-card[data-id]').length,
-            afterStats: document.getElementById('gallery-stats')?.textContent?.trim() || '',
-            emptyElCount: document.querySelectorAll('#gallery-grid .gallery-empty').length,
-          }), { beforeCount, beforeStats });
+          await libraryCallSince(page, seen, 'search=server-500');
+          await handled;
+          const after = await gridSnapshot(page);
+          filteredError = { before, after };
 
           // Subsequent HTTP 200 zero-result under active filter still renders the no-match message.
           await page.fill('#gallery-search', 'does-not-exist');
@@ -258,17 +286,102 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
           await context.close();
         }
 
-        // 5. Failed initial load (HTTP 500 JSON with no prior cards) follows the existing failure path:
-        // skeletons remain visible and gallery-known-empty is not set.
+        // 4b. HTTP 200 with a non-array items payload keeps the known-good render.
+        let badItems;
+        {
+          const { context, page } = await openGalleryPage({
+            items: makeItems(3),
+            badItemsTerm: 'bad-items',
+          });
+          await page.waitForSelector('#gallery-grid .gallery-card[data-id="p0"]');
+          const before = await gridSnapshot(page);
+          const seen = await libraryCallCount(page);
+          const handled = page.waitForEvent('console', { predicate: isFetchError });
+          await page.fill('#gallery-search', 'bad-items');
+          await libraryCallSince(page, seen, 'search=bad-items');
+          await handled;
+          badItems = { before, after: await gridSnapshot(page) };
+          await context.close();
+        }
+
+        // 5. Cold-load HTTP 500 (no prior cards): skeletons become a distinct error state
+        // with Retry, no empty copy, no known-empty flag; Retry recovers via page one.
         let initialLoadError;
         {
-          const { context, page } = await openGalleryPage({ items: [], failInitial500: true });
-          await page.waitForTimeout(250);
-          initialLoadError = await page.evaluate(() => ({
-            skeletonCount: document.querySelectorAll('#gallery-grid .gallery-card-skeleton').length,
-            emptyElCount: document.querySelectorAll('#gallery-grid .gallery-empty').length,
-            knownEmptyFlag: localStorage.getItem('gallery-known-empty'),
-          }));
+          const { context, page } = await openGalleryPage({ items: makeItems(3), failInitial500: true });
+          await page.waitForSelector('#gallery-grid .gallery-load-error');
+          const errorState = await gridSnapshot(page);
+          const errorText = await page.locator('#gallery-grid .gallery-load-error').innerText();
+          const retryCount = await page.locator('#gallery-grid .gallery-retry-btn').count();
+          await page.evaluate(() => { window.__lib.failAll = false; });
+          const seen = await libraryCallCount(page);
+          await page.click('#gallery-grid .gallery-retry-btn');
+          const retryUrl = await libraryCallSince(page, seen);
+          await page.waitForSelector('#gallery-grid .gallery-card[data-id="p0"]');
+          initialLoadError = {
+            errorState,
+            errorText,
+            retryCount,
+            retryOffset: retryUrl.searchParams.get('offset'),
+            recovered: await gridSnapshot(page),
+          };
+          await context.close();
+        }
+
+        // 6. Retry uses the current filters: with a search active, the retry requests page one of it.
+        let retryFilters;
+        {
+          const { context, page } = await openGalleryPage({ items: makeItems(3), failInitial500: true });
+          await page.waitForSelector('#gallery-grid .gallery-load-error');
+          const filteredFail = page.waitForEvent('console', { predicate: isFetchError });
+          await page.fill('#gallery-search', 'Photo 1');
+          await filteredFail;
+          await page.waitForSelector('#gallery-grid .gallery-load-error');
+          await page.evaluate(() => { window.__lib.failAll = false; });
+          const seen = await libraryCallCount(page);
+          await page.click('#gallery-grid .gallery-retry-btn');
+          const params = (await libraryCallSince(page, seen)).searchParams;
+          await page.waitForSelector('#gallery-grid .gallery-card[data-id="p1"]');
+          retryFilters = {
+            search: params.get('search'),
+            offset: params.get('offset'),
+            snapshot: await gridSnapshot(page),
+          };
+          await context.close();
+        }
+
+        // 7. A stale failure must not replace a newer successful render. The first (cold)
+        // request is held; a newer search succeeds and renders; then the first fails.
+        let staleFailure;
+        {
+          const { context, page } = await openGalleryPage({ items: makeItems(3), holdFirst: true });
+          await page.waitForSelector('#gallery-grid .gallery-card-skeleton', { state: 'attached' });
+          await page.fill('#gallery-search', 'Photo 1');
+          await page.waitForSelector('#gallery-grid .gallery-card[data-id="p1"]');
+          const newer = await gridSnapshot(page);
+          const handled = page.waitForEvent('console', { predicate: isFetchError });
+          await page.evaluate(() => window.__lib.releaseFirst());
+          await handled;
+          staleFailure = { newer, after: await gridSnapshot(page) };
+          await context.close();
+        }
+
+        // 7b. Same race, but the newer request is still in flight when the stale one fails:
+        // its skeletons must stay and no error state may appear before it settles.
+        let staleWhileNewerPending;
+        {
+          const { context, page } = await openGalleryPage({ items: makeItems(3), holdFirst: true, holdTerm: 'photo 1' });
+          await page.waitForSelector('#gallery-grid .gallery-card-skeleton', { state: 'attached' });
+          const seen = await libraryCallCount(page);
+          await page.fill('#gallery-search', 'Photo 1');
+          await libraryCallSince(page, seen, 'search=Photo+1');
+          const handled = page.waitForEvent('console', { predicate: isFetchError });
+          await page.evaluate(() => window.__lib.releaseFirst());
+          await handled;
+          const whilePending = await gridSnapshot(page);
+          await page.evaluate(() => window.__lib.releaseHeld());
+          await page.waitForSelector('#gallery-grid .gallery-card[data-id="p1"]');
+          staleWhileNewerPending = { whilePending, settled: await gridSnapshot(page) };
           await context.close();
         }
 
@@ -277,7 +390,11 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
           filteredEmpty,
           populated,
           filteredError,
+          badItems,
           initialLoadError,
+          retryFilters,
+          staleFailure,
+          staleWhileNewerPending,
           consoleErrors,
           pageErrors,
         }));
@@ -299,11 +416,11 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
     assert proc.returncode == 0, proc.stdout + proc.stderr
     data = json.loads(proc.stdout)
     assert data["pageErrors"] == []
-    # Intentional HTTP 500 cases log 'Gallery fetch error:' via the existing catch path;
+    # Intentional failure cases log 'Gallery fetch error:' via the existing catch path;
     # no other console errors may occur.
     unexpected_console = [e for e in data["consoleErrors"] if not e.startswith("Gallery fetch error:")]
     assert unexpected_console == [], data["consoleErrors"]
-    assert len(data["consoleErrors"]) == 2, data["consoleErrors"]
+    assert len(data["consoleErrors"]) == 7, data["consoleErrors"]
 
     assert data["freshEmpty"] == {
         "text": "No photos yet. Click Upload or drag-and-drop to get started!",
@@ -334,13 +451,42 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
     assert pop["editBtnPresent"] == 1
 
     err = data["filteredError"]
-    assert err["beforeCount"] == 3
-    assert err["afterCount"] == 3
-    assert err["afterStats"] == err["beforeStats"]
-    assert err["emptyElCount"] == 0
+    assert err["before"]["cards"] == 3
+    assert err["after"] == err["before"]
+    assert err["after"]["emptyEls"] == 0 and err["after"]["errorEls"] == 0
     assert err["subsequent200Text"] == "No photos match the current filters."
 
-    cold_err = data["initialLoadError"]
-    assert 8 <= cold_err["skeletonCount"] <= 20
-    assert cold_err["emptyElCount"] == 0
-    assert cold_err["knownEmptyFlag"] is None
+    bad = data["badItems"]
+    assert bad["before"]["cards"] == 3
+    assert bad["after"] == bad["before"]
+
+    cold = data["initialLoadError"]
+    state = cold["errorState"]
+    assert state["skeletons"] == 0
+    assert state["errorEls"] == 1
+    assert state["emptyEls"] == 0
+    assert state["knownEmpty"] is None
+    assert state["loadMore"] == "none"
+    assert "No photos" not in cold["errorText"]
+    assert cold["retryCount"] == 1
+    assert cold["retryOffset"] == "0"
+    assert cold["recovered"]["cards"] == 3
+    assert cold["recovered"]["errorEls"] == 0
+    assert cold["recovered"]["knownEmpty"] is None
+
+    retry = data["retryFilters"]
+    assert retry["search"] == "Photo 1"
+    assert retry["offset"] == "0"
+    assert retry["snapshot"]["cards"] == 1
+    assert retry["snapshot"]["errorEls"] == 0
+
+    stale = data["staleFailure"]
+    assert stale["newer"]["cards"] == 1
+    assert stale["after"] == stale["newer"]
+    assert stale["after"]["errorEls"] == 0
+
+    pending = data["staleWhileNewerPending"]
+    assert pending["whilePending"]["skeletons"] > 0
+    assert pending["whilePending"]["errorEls"] == 0
+    assert pending["settled"]["cards"] == 1
+    assert pending["settled"]["errorEls"] == 0

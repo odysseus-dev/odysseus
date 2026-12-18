@@ -15,7 +15,7 @@ import sessionModule from './sessions.js';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import { escapeHtml } from './shared/domain/html.js';
 import { derivePhotoFallbackName, isVideoUrl } from './gallery/domain/library/photoMetadata.js';
-import { renderGallerySkeletons, renderGalleryGrid } from './gallery/ui/library/photoGrid.js';
+import { renderGallerySkeletons, renderGalleryGrid, renderGalleryLoadError } from './gallery/ui/library/photoGrid.js';
 
 const API_BASE = window.location.origin;
 const ACTIVE_EDITOR_SESSION_KEY = 'odysseus-gallery-active-editor-v1';
@@ -200,7 +200,10 @@ const _albumSelected = new Set();
 
 // ---- API helpers ----
 
+let _libraryFetchSeq = 0;
+
 async function _fetchLibrary(append) {
+  const seq = ++_libraryFetchSeq;
   // Recompute the page size each fetch so resizing / fullscreening the
   // window between loads pulls the right number of photos.
   const limit = _computeFetchLimit();
@@ -257,6 +260,13 @@ async function _fetchLibrary(append) {
     _renderStats();
   } catch (e) {
     console.error('Gallery fetch error:', e);
+    // Only the latest request may touch the grid, and only while it still
+    // shows this load's skeletons; existing cards, stats and pagination stay.
+    const grid = document.getElementById('gallery-grid');
+    if (seq === _libraryFetchSeq && !append && _items.length === 0
+        && grid && grid.querySelector('.gallery-card-skeleton')) {
+      renderGalleryLoadError(grid, document.getElementById('gallery-load-more'), () => _fetchLibrary(false));
+    }
   }
 }
 

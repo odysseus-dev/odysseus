@@ -31,6 +31,19 @@ export function renderGallerySkeletons(grid, loadMore, n) {
   if (loadMore) loadMore.style.display = 'none';
 }
 
+// Cold-load failure state: replaces the skeletons with an error and a Retry
+// action. Deliberately not a `.gallery-empty` node so it is never mistaken for
+// the "No photos yet" or filtered-empty messages.
+export function renderGalleryLoadError(grid, loadMore, onRetry) {
+  if (!grid) return;
+  grid.innerHTML = '<div class="gallery-load-error" role="alert" style="grid-column:1/-1;text-align:center;padding:32px 16px;font-size:12px;">'
+    + '<div>Couldn\'t load your gallery.</div>'
+    + '<button type="button" class="gallery-load-more gallery-retry-btn">Retry</button>'
+    + '</div>';
+  grid.querySelector('.gallery-retry-btn')?.addEventListener('click', onRetry);
+  if (loadMore) loadMore.style.display = 'none';
+}
+
 export function buildPhotoCardHtml(img) {
   const date = img.taken_at
     ? new Date(img.taken_at).toLocaleDateString()
