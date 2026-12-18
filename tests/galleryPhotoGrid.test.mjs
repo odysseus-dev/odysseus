@@ -115,9 +115,23 @@ test('empty grid renders upload tile and fresh-library message and hides Load mo
   const grid = fakeGrid();
   const loadMore = { style: { display: 'block' } };
   let wired = 0;
-  renderGalleryGrid({ grid, loadMore, items: [], total: 0, onWireUploadTile: () => { wired++; } });
+  renderGalleryGrid({ grid, loadMore, items: [], total: 0, hasActiveFilters: false, onWireUploadTile: () => { wired++; } });
   assert.ok(grid.innerHTML.includes('id="gallery-upload-tile"'));
   assert.ok(grid.innerHTML.includes('No photos yet. Click Upload or drag-and-drop to get started!'));
+  assert.ok(!grid.innerHTML.includes('gallery-empty-filtered'));
+  assert.equal(loadMore.style.display, 'none');
+  assert.equal(wired, 1);
+});
+
+test('filtered empty grid distinguishes no-match filters from a fresh library', () => {
+  const grid = fakeGrid();
+  const loadMore = { style: { display: 'block' } };
+  let wired = 0;
+  renderGalleryGrid({ grid, loadMore, items: [], total: 0, hasActiveFilters: true, onWireUploadTile: () => { wired++; } });
+  assert.ok(grid.innerHTML.includes('id="gallery-upload-tile"'));
+  assert.ok(grid.innerHTML.includes('gallery-empty-filtered'));
+  assert.ok(grid.innerHTML.includes('No photos match the current filters.'));
+  assert.ok(!grid.innerHTML.includes('No photos yet.'));
   assert.equal(loadMore.style.display, 'none');
   assert.equal(wired, 1);
 });

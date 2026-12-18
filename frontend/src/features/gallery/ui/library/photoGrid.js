@@ -18,6 +18,7 @@ const UPLOAD_TILE_HTML = `
     </div>`;
 
 const EMPTY_LIBRARY_HTML = '<div class="gallery-empty">No photos yet. Click Upload or drag-and-drop to get started!</div>';
+const EMPTY_FILTERED_HTML = '<div class="gallery-empty gallery-empty-filtered">No photos match the current filters.</div>';
 
 // Shimmer placeholder tiles shown while the FIRST page loads, so the grid
 // doesn't pop from empty to full.
@@ -85,12 +86,12 @@ export function buildPhotoCardHtml(img) {
  * upload flow to the freshly rendered upload tile.
  */
 export function renderGalleryGrid({
-  grid, loadMore, items, total, onWireUploadTile, onOpenPhoto, onDownload, onToggleFavorite,
+  grid, loadMore, items, total, hasActiveFilters = false, onWireUploadTile, onOpenPhoto, onDownload, onToggleFavorite,
 }) {
   if (!grid) return;
 
   if (items.length === 0) {
-    grid.innerHTML = UPLOAD_TILE_HTML + EMPTY_LIBRARY_HTML;
+    grid.innerHTML = UPLOAD_TILE_HTML + (hasActiveFilters ? EMPTY_FILTERED_HTML : EMPTY_LIBRARY_HTML);
     onWireUploadTile();
     if (loadMore) loadMore.style.display = 'none';
     return;

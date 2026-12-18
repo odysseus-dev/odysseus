@@ -1444,11 +1444,13 @@ async function _toggleGridFavorite(btn) {
 function _renderGrid() {
   const grid = document.getElementById('gallery-grid');
   if (!grid) return;
+  const hasActiveFilters = Boolean(_search || _activeTags.length || _activeModel || _activeAlbum || _favoritesOnly);
   renderGalleryGrid({
     grid,
     loadMore: document.getElementById('gallery-load-more'),
     items: _items,
     total: _total,
+    hasActiveFilters,
     onWireUploadTile: _wireUploadTile,
     onOpenPhoto: _openGridPhoto,
     onDownload: _downloadGridPhoto,
