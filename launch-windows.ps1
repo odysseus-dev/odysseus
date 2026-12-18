@@ -204,7 +204,18 @@ function Ensure-AppVenv($basePy, $basePyArgs, $venvDir, $venvPy) {
                 $rebuildError = $_.Exception.Message
             }
             if ($rebuildError) {
-                if (Test-Path $venvDir) { Remove-Item -Recurse -Force $venvDir }
+                $cleanupError = $null
+                if (Test-Path $venvDir) {
+                    try {
+                        Remove-Item -Recurse -Force $venvDir -ErrorAction Stop
+                    } catch {
+                        $cleanupError = $_.Exception.Message
+                    }
+                }
+                if (Test-Path $venvDir) {
+                    $cleanupNote = if ($cleanupError) { " Partial venv cleanup also failed ($cleanupError)." } else { " Partial venv directory still exists." }
+                    Fail ("{0}{1} Could not restore backup from {2} because {3} is still present; backup remains on disk and .env, data, and logs were untouched. Odysseus will not launch with a contaminated environment." -f $rebuildError, $cleanupNote, $venvBackup, $venvDir)
+                }
                 try {
                     Move-Item -Path $venvBackup -Destination $venvDir -ErrorAction Stop
                 } catch {

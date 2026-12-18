@@ -207,12 +207,14 @@ function New-CaseWorkspace($rootTmp, $name) {
     return $ws
 }
 
-function Assert-UserStateUntouched($ws) {
+function Assert-UserStateUntouched($ws, [switch]$AllowSurvivingBackup) {
     Assert-True ((Get-Content -Raw (Join-Path $ws ".env")) -eq "KEEP_ENV=1") ".env modified in $ws"
     Assert-True ((Get-Content -Raw (Join-Path $ws "data/keep.txt")) -eq "user-data") "data/keep.txt modified in $ws"
     Assert-True ((Get-Content -Raw (Join-Path $ws "logs/keep.log")) -eq "user-log") "logs/keep.log modified in $ws"
-    $backups = @(Get-ChildItem -Path $ws -Filter "venv.backup.*" -ErrorAction SilentlyContinue)
-    Assert-True ($backups.Count -eq 0) "leftover venv.backup.* found in $ws"
+    if (-not $AllowSurvivingBackup) {
+        $backups = @(Get-ChildItem -Path $ws -Filter "venv.backup.*" -ErrorAction SilentlyContinue)
+        Assert-True ($backups.Count -eq 0) "leftover venv.backup.* found in $ws"
+    }
 }
 
 $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("odysseus-win-launcher-test-" + [Guid]::NewGuid().ToString("N"))
@@ -399,6 +401,160 @@ Write-Host ("LAUNCHED=" + `$launched)
     Assert-True ((Get-Content -Raw (Join-Path $venvDirF ".marker")).Trim() -eq "original") "Existing venv was modified on guard execution error"
     Assert-UserStateUntouched $wsF
     Write-Host "PASS: Guard execution error (exit 2) leaves venv untouched and blocks launch"
+
+    # Scenario G: Restore failure (Move-Item fails when restoring backup) reports surviving backup path and leaves user state untouched
+    $wsG = New-CaseWorkspace $tmpRoot "case_restore_failure"
+    $logG = Join-Path $wsG "calls.log"
+    $venvDirG = Join-Path $wsG "venv"
+    New-Item -ItemType Directory -Force -Path (Join-Path $venvDirG "Scripts") | Out-Null
+    Set-Content -Path (Join-Path $venvDirG ".marker") -Value "original"
+    $venvPyG = Join-Path (Join-Path $venvDirG "Scripts") ("python.exe" + $ext)
+    $failTemplateG = Join-Path $wsG ("fail_template" + $ext)
+    $basePyG = Join-Path $wsG ("base_py" + $ext)
+    New-FakePythonStub $venvPyG $logG 3 0 0 $venvPyG
+    New-FakePythonStub $failTemplateG $logG 0 0 1 $failTemplateG
+    New-FakePythonStub $basePyG $logG 0 0 0 $failTemplateG
+
+    $resG = Invoke-IsolatedScenario "RestoreFailure" $wsG @"
+`$script:moveCount = 0
+`$script:capturedBackup = `$null
+function Move-Item {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=`$true)] [string]`$Path,
+        [Parameter(Mandatory=`$true)] [string]`$Destination
+    )
+    `$script:moveCount++
+    if (`$script:moveCount -eq 1) {
+        `$script:capturedBackup = `$Destination
+        Write-Host ("BACKUP_PATH=" + `$Destination)
+        Microsoft.PowerShell.Management\Move-Item -Path `$Path -Destination `$Destination
+        return
+    }
+    throw [System.IO.IOException]::new("Simulated restore failure")
+}
+`$launched = `$false
+try {
+    Ensure-AppVenv '$basePyG' @() '$venvDirG' '$venvPyG'
+    `$launched = `$true
+} catch {
+    Write-Host ("CAUGHT=" + `$_.Exception.Message)
+}
+Write-Host ("LAUNCHED=" + `$launched)
+"@
+    Assert-True ($resG.ExitCode -eq 0) ("Scenario G runner crashed: " + $resG.Output)
+    Assert-True ($resG.Output.Contains("LAUNCHED=False")) ("Odysseus launched on restore failure: " + $resG.Output)
+    Assert-True ($resG.Output.Contains("LAUNCHER_FAIL:")) ("Fail was not called on restore failure: " + $resG.Output)
+    Assert-True (-not $resG.Output.Contains("Previous venv was restored")) ("False restore success printed on restore failure: " + $resG.Output)
+    Assert-True ($resG.Output.Contains("failed to restore backup from")) ("Missing restore-failure diagnostic: " + $resG.Output)
+    $mBackupG = [regex]::Match($resG.Output, 'BACKUP_PATH=([^\r\n]+)')
+    Assert-True ($mBackupG.Success) ("Did not capture backup path in Scenario G: " + $resG.Output)
+    $backupPathG = $mBackupG.Groups[1].Value.Trim()
+    Assert-True ($resG.Output.Contains($backupPathG)) ("Surviving backup path not reported in Fail output: " + $resG.Output)
+    Assert-True (Test-Path (Join-Path $backupPathG ".marker")) ("Surviving backup missing on disk at: " + $backupPathG)
+    Assert-True ((Get-Content -Raw (Join-Path $backupPathG ".marker")).Trim() -eq "original") "Surviving backup marker corrupted in Scenario G"
+    Assert-UserStateUntouched $wsG -AllowSurvivingBackup
+    Write-Host "PASS: Failed restore reports surviving backup path, preserves backup, and leaves user state untouched"
+
+    # Scenario H: Remove-Item on partial replacement venv throws before restore -> must NOT abort unhandled or nest backup inside partial venv; reports cleanup error + surviving backup path
+    $wsH = New-CaseWorkspace $tmpRoot "case_remove_throws_before_restore"
+    $logH = Join-Path $wsH "calls.log"
+    $venvDirH = Join-Path $wsH "venv"
+    New-Item -ItemType Directory -Force -Path (Join-Path $venvDirH "Scripts") | Out-Null
+    Set-Content -Path (Join-Path $venvDirH ".marker") -Value "original"
+    $venvPyH = Join-Path (Join-Path $venvDirH "Scripts") ("python.exe" + $ext)
+    $failTemplateH = Join-Path $wsH ("fail_template" + $ext)
+    $basePyH = Join-Path $wsH ("base_py" + $ext)
+    New-FakePythonStub $venvPyH $logH 3 0 0 $venvPyH
+    New-FakePythonStub $failTemplateH $logH 0 0 1 $failTemplateH
+    New-FakePythonStub $basePyH $logH 0 0 0 $failTemplateH
+
+    $resH = Invoke-IsolatedScenario "RemoveThrowsBeforeRestore" $wsH @"
+`$script:moveCount = 0
+function Move-Item {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=`$true)] [string]`$Path,
+        [Parameter(Mandatory=`$true)] [string]`$Destination
+    )
+    `$script:moveCount++
+    if (`$script:moveCount -eq 1) {
+        Write-Host ("BACKUP_PATH=" + `$Destination)
+    }
+    Microsoft.PowerShell.Management\Move-Item -Path `$Path -Destination `$Destination
+}
+function Remove-Item {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position=0, Mandatory=`$true)] [string]`$Path,
+        [switch]`$Recurse,
+        [switch]`$Force
+    )
+    if (`$Path -eq '$venvDirH') {
+        throw [System.UnauthorizedAccessException]::new("Simulated partial venv lock")
+    }
+    Microsoft.PowerShell.Management\Remove-Item -Path `$Path -Recurse:`$Recurse -Force:`$Force
+}
+`$launched = `$false
+try {
+    Ensure-AppVenv '$basePyH' @() '$venvDirH' '$venvPyH'
+    `$launched = `$true
+} catch {
+    Write-Host ("CAUGHT=" + `$_.Exception.Message)
+}
+Write-Host ("LAUNCHED=" + `$launched)
+"@
+    Assert-True ($resH.ExitCode -eq 0) ("Scenario H runner crashed: " + $resH.Output)
+    Assert-True ($resH.Output.Contains("LAUNCHED=False")) ("Odysseus launched when Remove-Item threw: " + $resH.Output)
+    Assert-True ($resH.Output.Contains("LAUNCHER_FAIL:")) ("Fail was not called when Remove-Item threw: " + $resH.Output)
+    Assert-True (-not $resH.Output.Contains("Previous venv was restored")) ("False restore success printed when Remove-Item threw: " + $resH.Output)
+    Assert-True ($resH.Output.Contains("Simulated partial venv lock")) ("Cleanup error not reported: " + $resH.Output)
+    $mBackupH = [regex]::Match($resH.Output, 'BACKUP_PATH=([^\r\n]+)')
+    Assert-True ($mBackupH.Success) ("Did not capture backup path in Scenario H: " + $resH.Output)
+    $backupPathH = $mBackupH.Groups[1].Value.Trim()
+    Assert-True ($resH.Output.Contains($backupPathH)) ("Surviving backup path not reported when Remove-Item threw: " + $resH.Output)
+    Assert-True (Test-Path (Join-Path $backupPathH ".marker")) ("Surviving backup missing on disk at: " + $backupPathH)
+    Assert-True (-not (Test-Path (Join-Path $venvDirH (Split-Path -Leaf $backupPathH)))) "Backup was erroneously nested inside partial venv"
+    Assert-True ((Get-Content -Raw (Join-Path $backupPathH ".marker")).Trim() -eq "original") "Surviving backup marker corrupted in Scenario H"
+    Assert-UserStateUntouched $wsH -AllowSurvivingBackup
+    Write-Host "PASS: Remove-Item failure reports cleanup error and surviving backup path without nesting backup or launching"
+
+    # Scenario I: Backup name includes unique per-run GUID suffix even within the same PowerShell PID
+    $wsI = New-CaseWorkspace $tmpRoot "case_unique_guid_backup"
+    $logI = Join-Path $wsI "calls.log"
+    $venvDirI = Join-Path $wsI "venv"
+    New-Item -ItemType Directory -Force -Path (Join-Path $venvDirI "Scripts") | Out-Null
+    Set-Content -Path (Join-Path $venvDirI ".marker") -Value "original"
+    $venvPyI = Join-Path (Join-Path $venvDirI "Scripts") ("python.exe" + $ext)
+    $failTemplateI = Join-Path $wsI ("fail_template" + $ext)
+    $basePyI = Join-Path $wsI ("base_py" + $ext)
+    New-FakePythonStub $venvPyI $logI 3 0 0 $venvPyI
+    New-FakePythonStub $failTemplateI $logI 0 0 1 $failTemplateI
+    New-FakePythonStub $basePyI $logI 0 0 0 $failTemplateI
+
+    $resI = Invoke-IsolatedScenario "UniqueGuidBackup" $wsI @"
+function Move-Item {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=`$true)] [string]`$Path,
+        [Parameter(Mandatory=`$true)] [string]`$Destination
+    )
+    if (`$Path -eq '$venvDirI') {
+        Write-Host ("SEEN_BACKUP=" + (Split-Path -Leaf `$Destination))
+    }
+    Microsoft.PowerShell.Management\Move-Item -Path `$Path -Destination `$Destination
+}
+try { Ensure-AppVenv '$basePyI' @() '$venvDirI' '$venvPyI' } catch { }
+try { Ensure-AppVenv '$basePyI' @() '$venvDirI' '$venvPyI' } catch { }
+"@
+    Assert-True ($resI.ExitCode -eq 0) ("Scenario I runner crashed: " + $resI.Output)
+    $seenBackups = @([regex]::Matches($resI.Output, 'SEEN_BACKUP=([^\r\n]+)') | ForEach-Object { $_.Groups[1].Value.Trim() })
+    Assert-True ($seenBackups.Count -eq 2) ("Expected 2 backup names in Scenario I, got $($seenBackups.Count): " + $resI.Output)
+    foreach ($bn in $seenBackups) {
+        Assert-True ($bn -match '^venv\.backup\.\d+\.[0-9a-f]{8}$') ("Backup name did not match expected PID+GUID pattern: " + $bn)
+    }
+    Assert-True ($seenBackups[0] -ne $seenBackups[1]) ("Backup names collided within same PID: $($seenBackups -join ', ')")
+    Write-Host "PASS: Backup directory name uses unique per-run GUID suffix ($($seenBackups[0]) != $($seenBackups[1]))"
 
     Write-Host "ALL_WINDOWS_LAUNCHER_PS_TESTS_PASSED"
 } finally {
