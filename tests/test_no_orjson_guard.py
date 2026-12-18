@@ -298,3 +298,25 @@ exec "{sys.executable}" "$@"
     assert "will not launch with a contaminated environment" in r3.stderr
     assert (ws3 / "venv" / ".marker").read_text(encoding="utf-8") == "original\n"
     assert_user_state_untouched(ws3)
+
+
+def test_launch_windows_ps1_venv_recovery_behaviors():
+    """Execute launch-windows.ps1 venv helpers under PowerShell when available."""
+    import shutil
+    import subprocess
+    import pytest
+
+    pwsh = shutil.which("pwsh") or shutil.which("powershell")
+    if pwsh is None:
+        pytest.skip("PowerShell (pwsh/powershell) is not installed on this host")
+
+    repo_root = Path(__file__).resolve().parent.parent
+    test_script = repo_root / "tests" / "test_launch_windows.ps1"
+    res = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(test_script), "-RepoRoot", str(repo_root)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "ALL_WINDOWS_LAUNCHER_PS_TESTS_PASSED" in res.stdout
