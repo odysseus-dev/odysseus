@@ -218,11 +218,14 @@ async function waitForDraft(page) {
 }
 
 async function reopenDraft(page, draftId) {
-  await page.evaluate(async id => {
-    const editor = await window.__photoEditorImport('/static/js/galleryEditor.js');
+  // Same split as openBlankEditor(): import first, then call synchronously.
+  await page.evaluate(async () => {
+    window.__photoEditorModule = await window.__photoEditorImport('/static/js/galleryEditor.js');
+  });
+  await page.evaluate(id => {
     window.__galleryAllowCloseEditor = true;
-    editor.closeEditor();
-    await editor.openEditor(null, null, null, 'Reopened E2E document', id);
+    window.__photoEditorModule.closeEditor();
+    window.__photoEditorModule.openEditor(null, null, null, 'Reopened E2E document', id);
   }, draftId);
   await page.locator('.ge-main-canvas').waitFor({ state: 'visible', timeout: 20_000 });
   await expect.poll(async () => (await editorState(page)).draftId).toBe(draftId);
