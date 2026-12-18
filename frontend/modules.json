@@ -690,6 +690,30 @@
     {
       "source": "features/cookbook/domain/serve/ggufFiles.js",
       "deployment": "js/cookbook/domain/serve/ggufFiles.js"
+    },
+    {
+      "source": "features/tours/domain/tourDefinitions.js",
+      "deployment": "js/tours/domain/tourDefinitions.js"
+    },
+    {
+      "source": "features/tours/ui/tourOverlay.js",
+      "deployment": "js/tours/ui/tourOverlay.js"
+    },
+    {
+      "source": "features/gallery/domain/library/photoMetadata.js",
+      "deployment": "js/gallery/domain/library/photoMetadata.js"
+    },
+    {
+      "source": "features/gallery/ui/library/photoGrid.js",
+      "deployment": "js/gallery/ui/library/photoGrid.js"
+    },
+    {
+      "source": "features/email/domain/messageList/dateSections.js",
+      "deployment": "js/emailLibrary/domain/messageList/dateSections.js"
+    },
+    {
+      "source": "features/email/domain/messageList/rowMatching.js",
+      "deployment": "js/emailLibrary/domain/messageList/rowMatching.js"
     }
   ]
 }

@@ -102,7 +102,11 @@ def test_email_search_options_menu_has_context_title() -> None:
 
 def test_email_date_headers_mark_unexpected_timeline_gaps() -> None:
     source = email_library_source()
-    assert "function _emailTimelineGapThreshold(items)" in source
+    date_sections = (
+        ROOT / "static/js/emailLibrary/domain/messageList/dateSections.js"
+    ).read_text(encoding="utf-8")
+    assert "export function _emailTimelineGapThreshold(items)" in date_sections
+    assert "const timelineGapThreshold = _emailTimelineGapThreshold(filtered);" in source
     assert "email-date-gap-break" in source
     assert "gapDays > 90 && gapDays > timelineGapThreshold" in source
 
