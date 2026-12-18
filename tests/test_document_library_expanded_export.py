@@ -4,7 +4,7 @@ from pathlib import Path
 
 
 DOC_LIBRARY_JS = (
-    Path(__file__).resolve().parents[1] / "static/js/documentLibrary.js"
+    Path(__file__).resolve().parents[1] / "static/js/document/ui/library/documentsView.js"
 ).read_text(encoding="utf-8")
 
 
