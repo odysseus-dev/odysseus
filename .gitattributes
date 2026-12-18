@@ -56,6 +56,9 @@ static/js/document/** text eol=lf
 # Cookbook deployment modules.
 static/js/cookbook/** text eol=lf
 
+# Guided tour deployment modules.
+static/js/tours/** text eol=lf
+
 # Existing runtime paths of maintained shared infrastructure.
 static/js/modelSort.js text eol=lf
 static/js/appConfig.js text eol=lf

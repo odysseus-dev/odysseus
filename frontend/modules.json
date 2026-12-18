@@ -690,6 +690,14 @@
     {
       "source": "features/cookbook/domain/serve/ggufFiles.js",
       "deployment": "js/cookbook/domain/serve/ggufFiles.js"
+    },
+    {
+      "source": "features/tours/domain/tourDefinitions.js",
+      "deployment": "js/tours/domain/tourDefinitions.js"
+    },
+    {
+      "source": "features/tours/ui/tourOverlay.js",
+      "deployment": "js/tours/ui/tourOverlay.js"
     }
   ]
 }
