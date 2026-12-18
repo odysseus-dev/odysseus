@@ -278,6 +278,9 @@ def _normalize_function_args_for_schema(name: str, tool_type: str, args: dict[st
     return args
 
 
+_NOTES_LIST_DEFAULT_FILTERS = ("archived", "pinned")
+
+
 def normalize_native_function_args(name: str, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Return the canonical tool name and transport-normalized native arguments.
 
@@ -298,6 +301,13 @@ def normalize_native_function_args(name: str, args: dict[str, Any]) -> tuple[str
         return tool_type, fields
     normalized = _repair_function_arg_aliases(tool_type, dict(args))
     normalized = _normalize_function_args_for_schema(name, tool_type, normalized)
+    if tool_type == "manage_notes" and normalized.get("action") == "list":
+        # A list shows active notes, pinned or not, unless told otherwise. A
+        # model that spells the default out sends the same read, and a sealed
+        # read compares the exact input. On update the same false is a change.
+        for default_filter in _NOTES_LIST_DEFAULT_FILTERS:
+            if normalized.get(default_filter) is False:
+                del normalized[default_filter]
     return tool_type, normalized
 
 
