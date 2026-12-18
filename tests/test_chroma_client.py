@@ -39,7 +39,6 @@ def test_port_open_true_for_listening_socket():
 
 
 def test_get_chroma_client_does_not_cache_when_unreachable(monkeypatch, closed_port):
-    pytest.importorskip("chromadb")
     cc.reset_client()
     monkeypatch.setenv("CHROMADB_HOST", "127.0.0.1")
     monkeypatch.setenv("CHROMADB_PORT", str(closed_port))
@@ -48,3 +47,56 @@ def test_get_chroma_client_does_not_cache_when_unreachable(monkeypatch, closed_p
     # A failed connection must leave the singleton unset so a later call
     # (once ChromaDB is up) can succeed.
     assert cc._client is None
+
+
+def test_get_chroma_client_closes_pool_when_heartbeat_fails(monkeypatch):
+    cc.reset_client()
+    closed = {"count": 0}
+
+    class _FailingClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def heartbeat(self):
+            raise RuntimeError("server starting")
+
+        def close(self):
+            closed["count"] += 1
+
+    monkeypatch.setenv("CHROMADB_HOST", "127.0.0.1")
+    monkeypatch.setenv("CHROMADB_PORT", "8100")
+    monkeypatch.setattr(cc, "_port_open", lambda *_a, **_kw: True)
+    monkeypatch.setattr(cc, "ChromaHttpClient", _FailingClient)
+
+    with pytest.raises(RuntimeError, match="server starting"):
+        cc.get_chroma_client()
+
+    assert cc._client is None
+    assert closed["count"] == 1
+
+
+def test_reset_client_closes_cached_pool(monkeypatch):
+    cc.reset_client()
+    closed = {"count": 0}
+
+    class _HealthyClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def heartbeat(self):
+            return 123456
+
+        def close(self):
+            closed["count"] += 1
+
+    monkeypatch.setenv("CHROMADB_HOST", "127.0.0.1")
+    monkeypatch.setenv("CHROMADB_PORT", "8100")
+    monkeypatch.setattr(cc, "_port_open", lambda *_a, **_kw: True)
+    monkeypatch.setattr(cc, "ChromaHttpClient", _HealthyClient)
+
+    first = cc.get_chroma_client()
+    assert cc.get_chroma_client() is first
+
+    cc.reset_client()
+    assert cc._client is None
+    assert closed["count"] == 1

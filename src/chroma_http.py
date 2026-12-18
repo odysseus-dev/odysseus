@@ -1,0 +1,784 @@
+"""Narrow synchronous Chroma v2 HTTP client built on httpx and stdlib json.
+
+Implements only the Chroma REST API v2 operations Odysseus uses for RAG,
+memory vectors, tool retrieval, and legacy migration. Avoids the upstream
+``chromadb-client`` package and its transitive ``orjson`` dependency.
+"""
+
+from __future__ import annotations
+
+import base64
+import ipaddress
+import json
+import math
+import os
+import struct
+import threading
+import urllib.parse
+import urllib.request
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+
+import httpx
+import numpy as np
+
+DEFAULT_TENANT = "default_tenant"
+DEFAULT_DATABASE = "default_database"
+DEFAULT_KEEPALIVE_SECS = 40.0
+DEFAULT_REQUEST_TIMEOUT = 60.0
+
+_API_V2_PREFIX = "/api/v2"
+_DEFAULT_GET_INCLUDE = ("metadatas", "documents")
+_DEFAULT_QUERY_INCLUDE = ("metadatas", "documents", "distances")
+_NOT_FOUND_ERROR_NAMES = frozenset({"NotFoundError", "InvalidCollectionException"})
+
+
+class ChromaClientError(RuntimeError):
+    """Error raised when a Chroma v2 HTTP request fails."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        error_type: Optional[str] = None,
+        trace_id: Optional[str] = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_type = error_type
+        self.trace_id = trace_id
+
+
+class ChromaNotFoundError(ChromaClientError):
+    """Raised when a requested Chroma collection or resource does not exist."""
+
+
+class ChromaVersionError(ChromaClientError):
+    """Raised when the target server does not expose the Chroma v2 HTTP API."""
+
+
+def _parse_bool_env(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    val = raw.strip().lower()
+    if val in ("1", "true", "yes", "on"):
+        return True
+    if val in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"Invalid boolean value for {name}: {raw!r}")
+
+
+def _resolve_ssl_verify_from_env() -> Optional[Union[bool, str]]:
+    raw = os.getenv("CHROMA_SERVER_SSL_VERIFY")
+    if raw is None or not raw.strip():
+        return None
+    val = raw.strip()
+    lowered = val.lower()
+    if lowered in ("1", "true", "yes", "on"):
+        return True
+    if lowered in ("0", "false", "no", "off"):
+        return False
+    return val
+
+
+def _resolve_auth_headers_from_env() -> Dict[str, str]:
+    provider = (os.getenv("CHROMA_CLIENT_AUTH_PROVIDER") or "").strip()
+    if not provider:
+        return {}
+    credentials = os.getenv("CHROMA_CLIENT_AUTH_CREDENTIALS")
+    if not credentials:
+        raise ValueError(
+            "CHROMA_CLIENT_AUTH_PROVIDER is configured but CHROMA_CLIENT_AUTH_CREDENTIALS is empty"
+        )
+    lowered = provider.lower()
+    if lowered in ("token", "chromadb.auth.token_authn.tokenauthclientprovider") or lowered.endswith(
+        ".tokenauthclientprovider"
+    ):
+        header_name = (os.getenv("CHROMA_AUTH_TOKEN_TRANSPORT_HEADER") or "").strip() or "Authorization"
+        if header_name.lower() == "authorization" and not credentials.lower().startswith("bearer "):
+            return {header_name: f"Bearer {credentials}"}
+        return {header_name: credentials}
+    if lowered in ("basic", "chromadb.auth.basic_authn.basicauthclientprovider") or lowered.endswith(
+        ".basicauthclientprovider"
+    ):
+        encoded = base64.b64encode(credentials.encode("utf-8")).decode("ascii")
+        return {"Authorization": f"Basic {encoded}"}
+    raise ValueError(
+        f"Unsupported CHROMA_CLIENT_AUTH_PROVIDER={provider!r}; supported providers are "
+        "TokenAuthClientProvider and BasicAuthClientProvider"
+    )
+
+
+def _is_ipv6_literal(host: str) -> bool:
+    candidate = host.strip()
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    if "%" in candidate:
+        candidate = candidate.split("%", 1)[0]
+    try:
+        return isinstance(ipaddress.ip_address(candidate), ipaddress.IPv6Address)
+    except ValueError:
+        return False
+
+
+def _format_host_for_url(host: str) -> str:
+    bare = host.strip()
+    if bare.startswith("[") and bare.endswith("]"):
+        return bare
+    if _is_ipv6_literal(bare):
+        return f"[{bare}]"
+    return bare
+
+
+def resolve_chroma_endpoint(
+    host: str,
+    port: int,
+    *,
+    ssl_enabled: Optional[bool] = None,
+) -> Tuple[str, str, int, bool]:
+    """Resolve host/port or URL into ``(api_v2_url, probe_host, probe_port, use_ssl)``.
+
+    Supports bare hostnames, IPv4, bare or bracketed IPv6 literals, and full
+    ``http://`` or ``https://`` URLs (with optional path prefix).
+    """
+    raw_host = str(host or "").strip()
+    if not raw_host:
+        raise ValueError("Chroma host must not be empty")
+
+    if "://" in raw_host:
+        parsed = urllib.parse.urlparse(raw_host)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError(f"Unsupported Chroma URL scheme: {parsed.scheme!r}")
+        if not parsed.hostname:
+            raise ValueError(f"Invalid Chroma URL (missing hostname): {raw_host!r}")
+        use_ssl = parsed.scheme == "https" or bool(ssl_enabled)
+        scheme = "https" if use_ssl else parsed.scheme
+        probe_host = parsed.hostname
+        resolved_port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+        netloc_host = _format_host_for_url(probe_host)
+        if parsed.port is not None:
+            netloc = f"{netloc_host}:{parsed.port}"
+        else:
+            netloc = netloc_host
+        base_path = parsed.path.rstrip("/")
+        if base_path.endswith(_API_V2_PREFIX):
+            api_path = base_path
+        else:
+            api_path = f"{base_path}{_API_V2_PREFIX}"
+        api_url = urllib.parse.urlunparse((scheme, netloc, api_path, "", "", ""))
+        return api_url, probe_host, resolved_port, use_ssl
+
+    if "/" in raw_host:
+        raise ValueError(
+            f"Invalid Chroma host {raw_host!r}: include an explicit http:// or https:// scheme for URLs"
+        )
+
+    use_ssl = bool(ssl_enabled) if ssl_enabled is not None else _parse_bool_env("CHROMA_SERVER_SSL_ENABLED", False)
+    scheme = "https" if use_ssl else "http"
+
+    probe_host = raw_host
+    resolved_port = int(port)
+    if raw_host.startswith("["):
+        if "]" not in raw_host:
+            raise ValueError(f"Malformed IPv6 host literal: {raw_host!r}")
+        bracket_end = raw_host.index("]")
+        probe_host = raw_host[1:bracket_end]
+        remainder = raw_host[bracket_end + 1 :]
+        if remainder.startswith(":") and remainder[1:].isdigit():
+            resolved_port = int(remainder[1:])
+        elif remainder:
+            raise ValueError(f"Malformed IPv6 host literal: {raw_host!r}")
+    elif ":" in raw_host and not _is_ipv6_literal(raw_host):
+        host_part, port_part = raw_host.rsplit(":", 1)
+        if port_part.isdigit():
+            probe_host = host_part
+            resolved_port = int(port_part)
+
+    netloc = f"{_format_host_for_url(probe_host)}:{resolved_port}"
+    api_url = f"{scheme}://{netloc}{_API_V2_PREFIX}"
+    return api_url, probe_host, resolved_port, use_ssl
+
+
+def endpoint_uses_env_proxy(api_url: str) -> bool:
+    """Return True if ambient proxy env vars route ``api_url`` through a proxy."""
+    parsed = urllib.parse.urlparse(api_url)
+    host = parsed.hostname or ""
+    if not host:
+        return False
+    proxies = urllib.request.getproxies()
+    if not proxies:
+        return False
+    scheme = parsed.scheme.lower()
+    if not (proxies.get(scheme) or proxies.get("all")):
+        return False
+    host_with_port = f"{host}:{parsed.port}" if parsed.port else host
+    if urllib.request.proxy_bypass(host) or urllib.request.proxy_bypass(host_with_port):
+        return False
+    return True
+
+
+def _normalize_json_value(value: Any) -> Any:
+    """Convert NumPy scalars/arrays to native JSON types and reject non-finite floats."""
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"Non-finite float value is not allowed: {value!r}")
+        return value
+    if isinstance(value, np.bool_):
+        return bool(value)
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, np.floating):
+        fval = float(value)
+        if not math.isfinite(fval):
+            raise ValueError(f"Non-finite float value is not allowed: {fval!r}")
+        return fval
+    if isinstance(value, np.ndarray):
+        return _normalize_json_value(value.tolist())
+    if isinstance(value, Mapping):
+        return {str(k): _normalize_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_json_value(v) for v in value]
+    raise TypeError(f"Unsupported value type for Chroma JSON payload: {type(value).__name__}")
+
+
+def _encode_embeddings(embeddings: Any, *, as_base64: bool) -> Optional[List[Any]]:
+    """Validate finiteness/shape and encode embeddings as base64 f32 or JSON float lists."""
+    if embeddings is None:
+        return None
+
+    if isinstance(embeddings, np.ndarray):
+        if embeddings.ndim == 1:
+            rows: Sequence[Any] = [embeddings]
+        elif embeddings.ndim == 2:
+            rows = embeddings
+        else:
+            raise ValueError(f"Embeddings array must be 1D or 2D, got shape {embeddings.shape}")
+    else:
+        rows = list(embeddings)
+
+    encoded: List[Any] = []
+    expected_dim: Optional[int] = None
+
+    for row in rows:
+        if isinstance(row, np.ndarray):
+            if row.ndim != 1:
+                raise ValueError(f"Each embedding vector must be 1D, got shape {row.shape}")
+            if row.dtype == np.bool_:
+                raise ValueError("Embedding vector must contain numbers, not booleans")
+            arr64 = np.asarray(row, dtype=np.float64)
+            if arr64.size == 0:
+                raise ValueError("Embedding vector must not be empty")
+            if not np.all(np.isfinite(arr64)):
+                raise ValueError("Embedding vector contains non-finite float (NaN or Inf)")
+            dim = int(arr64.shape[0])
+            if expected_dim is None:
+                expected_dim = dim
+            elif dim != expected_dim:
+                raise ValueError(f"Inconsistent embedding dimensions in batch: {expected_dim} vs {dim}")
+            if as_base64:
+                arr32 = arr64.astype("<f4")
+                if not np.all(np.isfinite(arr32)):
+                    raise ValueError("Embedding vector overflows finite float32 range")
+                encoded.append(base64.b64encode(arr32.tobytes()).decode("ascii"))
+            else:
+                encoded.append(arr64.tolist())
+        else:
+            vals: List[float] = []
+            for item in row:
+                if isinstance(item, (bool, np.bool_)):
+                    raise ValueError("Embedding vector must contain numbers, not booleans")
+                fval = float(item)
+                if not math.isfinite(fval):
+                    raise ValueError("Embedding vector contains non-finite float (NaN or Inf)")
+                vals.append(fval)
+            if not vals:
+                raise ValueError("Embedding vector must not be empty")
+            dim = len(vals)
+            if expected_dim is None:
+                expected_dim = dim
+            elif dim != expected_dim:
+                raise ValueError(f"Inconsistent embedding dimensions in batch: {expected_dim} vs {dim}")
+            if as_base64:
+                try:
+                    packed = struct.pack(f"<{dim}f", *vals)
+                except OverflowError as exc:
+                    raise ValueError("Embedding vector overflows finite float32 range") from exc
+                arr32 = np.frombuffer(packed, dtype="<f4")
+                if not np.all(np.isfinite(arr32)):
+                    raise ValueError("Embedding vector overflows finite float32 range")
+                encoded.append(base64.b64encode(packed).decode("ascii"))
+            else:
+                encoded.append(vals)
+
+    return encoded
+
+
+def _to_id_list(ids: Sequence[str]) -> List[str]:
+    if isinstance(ids, str):
+        return [ids]
+    return [str(item) for item in ids]
+
+
+class ChromaCollection:
+    """Narrow collection proxy matching the methods and result shapes Odysseus relies on."""
+
+    def __init__(
+        self,
+        client: "ChromaHttpClient",
+        collection_id: str,
+        name: str,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self.id = str(collection_id)
+        self.name = str(name)
+        self.metadata: Dict[str, Any] = dict(metadata) if isinstance(metadata, dict) else {}
+        self._client = client
+
+    def _path(self, suffix: str) -> str:
+        t = urllib.parse.quote(self._client.tenant, safe="")
+        d = urllib.parse.quote(self._client.database, safe="")
+        cid = urllib.parse.quote(self.id, safe="")
+        return f"/tenants/{t}/databases/{d}/collections/{cid}/{suffix}"
+
+    def count(self) -> int:
+        resp = self._client._request("GET", self._path("count"))
+        return int(resp)
+
+    def get(
+        self,
+        ids: Optional[Sequence[str]] = None,
+        where: Optional[Dict[str, Any]] = None,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+        where_document: Optional[Dict[str, Any]] = None,
+        include: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        inc = list(_DEFAULT_GET_INCLUDE) if include is None else list(include)
+        filtered_include = [item for item in inc if item != "data"]
+        body: Dict[str, Any] = {
+            "ids": _to_id_list(ids) if ids is not None else None,
+            "where": where,
+            "limit": limit,
+            "offset": offset,
+            "where_document": where_document,
+            "include": filtered_include,
+        }
+        resp = self._client._request("POST", self._path("get"), json_body=body)
+        raw_embeddings = resp.get("embeddings")
+        if "embeddings" in inc and raw_embeddings is not None:
+            embeddings: Any = np.array(raw_embeddings)
+        else:
+            embeddings = raw_embeddings
+        return {
+            "ids": resp.get("ids") if resp.get("ids") is not None else [],
+            "embeddings": embeddings,
+            "documents": resp.get("documents"),
+            "uris": resp.get("uris"),
+            "data": None,
+            "metadatas": resp.get("metadatas"),
+            "included": inc,
+        }
+
+    def add(
+        self,
+        ids: Sequence[str],
+        embeddings: Any = None,
+        metadatas: Optional[Sequence[Optional[Dict[str, Any]]]] = None,
+        documents: Optional[Sequence[Optional[str]]] = None,
+        uris: Optional[Sequence[Optional[str]]] = None,
+    ) -> None:
+        self._submit_write(
+            "add",
+            ids=ids,
+            embeddings=embeddings,
+            metadatas=metadatas,
+            documents=documents,
+            uris=uris,
+        )
+
+    def upsert(
+        self,
+        ids: Sequence[str],
+        embeddings: Any = None,
+        metadatas: Optional[Sequence[Optional[Dict[str, Any]]]] = None,
+        documents: Optional[Sequence[Optional[str]]] = None,
+        uris: Optional[Sequence[Optional[str]]] = None,
+    ) -> None:
+        self._submit_write(
+            "upsert",
+            ids=ids,
+            embeddings=embeddings,
+            metadatas=metadatas,
+            documents=documents,
+            uris=uris,
+        )
+
+    def update(
+        self,
+        ids: Sequence[str],
+        embeddings: Any = None,
+        metadatas: Optional[Sequence[Optional[Dict[str, Any]]]] = None,
+        documents: Optional[Sequence[Optional[str]]] = None,
+        uris: Optional[Sequence[Optional[str]]] = None,
+    ) -> None:
+        self._submit_write(
+            "update",
+            ids=ids,
+            embeddings=embeddings,
+            metadatas=metadatas,
+            documents=documents,
+            uris=uris,
+        )
+
+    def _submit_write(
+        self,
+        action: str,
+        *,
+        ids: Sequence[str],
+        embeddings: Any,
+        metadatas: Optional[Sequence[Optional[Dict[str, Any]]]],
+        documents: Optional[Sequence[Optional[str]]],
+        uris: Optional[Sequence[Optional[str]]],
+    ) -> None:
+        id_list = _to_id_list(ids)
+        if not id_list:
+            raise ValueError("Expected ids to be a non-empty sequence")
+
+        max_batch_size = self._client.get_max_batch_size()
+        if max_batch_size is not None and len(id_list) > max_batch_size:
+            raise ValueError(
+                f"Batch size {len(id_list)} exceeds maximum batch size {max_batch_size}"
+            )
+
+        use_b64 = self._client.supports_base64_encoding()
+        encoded_embeddings = _encode_embeddings(embeddings, as_base64=use_b64)
+        if encoded_embeddings is not None and len(encoded_embeddings) != len(id_list):
+            raise ValueError(
+                f"Length mismatch: {len(id_list)} ids vs {len(encoded_embeddings)} embeddings"
+            )
+
+        doc_list = list(documents) if documents is not None else None
+        if doc_list is not None and len(doc_list) != len(id_list):
+            raise ValueError(f"Length mismatch: {len(id_list)} ids vs {len(doc_list)} documents")
+
+        meta_list = (
+            [dict(m) if m is not None else None for m in metadatas]
+            if metadatas is not None
+            else None
+        )
+        if meta_list is not None and len(meta_list) != len(id_list):
+            raise ValueError(f"Length mismatch: {len(id_list)} ids vs {len(meta_list)} metadatas")
+
+        uri_list = list(uris) if uris is not None else None
+        if uri_list is not None and len(uri_list) != len(id_list):
+            raise ValueError(f"Length mismatch: {len(id_list)} ids vs {len(uri_list)} uris")
+
+        body: Dict[str, Any] = {
+            "ids": id_list,
+            "embeddings": encoded_embeddings,
+            "metadatas": meta_list,
+            "documents": doc_list,
+            "uris": uri_list,
+        }
+        self._client._request("POST", self._path(action), json_body=body)
+
+    def delete(
+        self,
+        ids: Optional[Sequence[str]] = None,
+        where: Optional[Dict[str, Any]] = None,
+        where_document: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, int]:
+        if ids is None and where is None and where_document is None:
+            raise ValueError("At least one of ids, where, or where_document must be provided")
+        body: Dict[str, Any] = {
+            "ids": _to_id_list(ids) if ids is not None else None,
+            "where": where,
+            "where_document": where_document,
+        }
+        resp = self._client._request("POST", self._path("delete"), json_body=body)
+        deleted = int(resp.get("deleted", 0)) if isinstance(resp, dict) else 0
+        return {"deleted": deleted}
+
+    def query(
+        self,
+        query_embeddings: Any,
+        n_results: int = 10,
+        where: Optional[Dict[str, Any]] = None,
+        where_document: Optional[Dict[str, Any]] = None,
+        include: Optional[Sequence[str]] = None,
+        ids: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        if query_embeddings is None:
+            raise ValueError("query_embeddings must be provided")
+        inc = list(_DEFAULT_QUERY_INCLUDE) if include is None else list(include)
+        filtered_include = [item for item in inc if item != "data"]
+        encoded_queries = _encode_embeddings(query_embeddings, as_base64=False)
+        if not encoded_queries:
+            raise ValueError("query_embeddings must not be empty")
+        body: Dict[str, Any] = {
+            "ids": _to_id_list(ids) if ids is not None else None,
+            "query_embeddings": encoded_queries,
+            "n_results": int(n_results),
+            "where": where,
+            "where_document": where_document,
+            "include": filtered_include,
+        }
+        resp = self._client._request("POST", self._path("query"), json_body=body)
+        raw_embeddings = resp.get("embeddings")
+        if "embeddings" in inc and raw_embeddings is not None:
+            embeddings: Any = [np.array(batch) for batch in raw_embeddings]
+        else:
+            embeddings = raw_embeddings
+        return {
+            "ids": resp.get("ids") if resp.get("ids") is not None else [[]],
+            "embeddings": embeddings,
+            "documents": resp.get("documents"),
+            "uris": resp.get("uris"),
+            "data": None,
+            "metadatas": resp.get("metadatas"),
+            "distances": resp.get("distances"),
+            "included": inc,
+        }
+
+
+class ChromaHttpClient:
+    """Pooled synchronous HTTP client for the Chroma v2 REST API."""
+
+    def __init__(
+        self,
+        host: str = "localhost",
+        port: int = 8100,
+        *,
+        ssl_enabled: Optional[bool] = None,
+        ssl_verify: Optional[Union[bool, str]] = None,
+        headers: Optional[Mapping[str, str]] = None,
+        tenant: Optional[str] = None,
+        database: Optional[str] = None,
+        connect_timeout: float = 2.0,
+        request_timeout: Optional[float] = None,
+        keepalive_secs: float = DEFAULT_KEEPALIVE_SECS,
+        transport: Optional[httpx.BaseTransport] = None,
+        use_base64_embeddings: Optional[bool] = None,
+    ) -> None:
+        self.tenant = (tenant or os.getenv("CHROMA_TENANT") or DEFAULT_TENANT).strip() or DEFAULT_TENANT
+        self.database = (database or os.getenv("CHROMA_DATABASE") or DEFAULT_DATABASE).strip() or DEFAULT_DATABASE
+        self._api_url, self._probe_host, self._probe_port, self._ssl_enabled = resolve_chroma_endpoint(
+            host, port, ssl_enabled=ssl_enabled
+        )
+        self._forced_base64 = use_base64_embeddings
+        self._preflight_lock = threading.Lock()
+        self._preflight: Optional[Dict[str, Any]] = None
+
+        req_timeout = (
+            float(request_timeout)
+            if request_timeout is not None
+            else float(os.getenv("CHROMADB_REQUEST_TIMEOUT", str(DEFAULT_REQUEST_TIMEOUT)))
+        )
+        timeout = httpx.Timeout(
+            connect=float(connect_timeout),
+            read=req_timeout,
+            write=req_timeout,
+            pool=float(connect_timeout),
+        )
+        limits = httpx.Limits(keepalive_expiry=float(keepalive_secs))
+
+        effective_verify = ssl_verify if ssl_verify is not None else _resolve_ssl_verify_from_env()
+        client_kwargs: Dict[str, Any] = {
+            "timeout": timeout,
+            "limits": limits,
+            "trust_env": True,
+        }
+        if effective_verify is not None:
+            client_kwargs["verify"] = effective_verify
+        if transport is not None:
+            client_kwargs["transport"] = transport
+
+        merged_headers: Dict[str, str] = {
+            "Content-Type": "application/json",
+            "User-Agent": "Odysseus Chroma v2 HTTP Client",
+        }
+        merged_headers.update(_resolve_auth_headers_from_env())
+        if headers:
+            merged_headers.update(headers)
+        client_kwargs["headers"] = merged_headers
+
+        self._http = httpx.Client(**client_kwargs)
+
+    @property
+    def api_url(self) -> str:
+        return self._api_url
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> "ChromaHttpClient":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    @staticmethod
+    def _encode_json_body(payload: Any) -> bytes:
+        normalized = _normalize_json_value(payload)
+        return json.dumps(
+            normalized,
+            allow_nan=False,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+    @staticmethod
+    def _decode_json_body(response: httpx.Response) -> Any:
+        if not response.content:
+            return None
+        try:
+            return json.loads(response.content.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ChromaClientError(
+                f"Invalid JSON response from Chroma ({response.status_code}): {exc}",
+                status_code=response.status_code,
+            ) from exc
+
+    @staticmethod
+    def _raise_for_response(response: httpx.Response, *, is_heartbeat: bool = False) -> None:
+        if response.status_code < 400:
+            return
+
+        trace_id = response.headers.get("chroma-trace-id")
+        error_type: Optional[str] = None
+        detail = response.text
+
+        try:
+            parsed = json.loads(response.text)
+            if isinstance(parsed, dict):
+                if isinstance(parsed.get("error"), str):
+                    error_type = parsed["error"]
+                if isinstance(parsed.get("message"), str) and parsed["message"]:
+                    detail = parsed["message"]
+        except ValueError:
+            pass
+
+        suffix = f" (trace ID: {trace_id})" if trace_id else ""
+        message = f"{detail}{suffix}" if detail else f"Chroma HTTP {response.status_code}{suffix}"
+
+        if is_heartbeat and response.status_code in (404, 410):
+            raise ChromaVersionError(
+                f"Chroma server at {response.request.url} does not support the /api/v2 API "
+                f"(HTTP {response.status_code}); Chroma 1.x is required.{suffix}",
+                status_code=response.status_code,
+                error_type=error_type,
+                trace_id=trace_id,
+            )
+
+        if (
+            response.status_code == 404
+            or error_type in _NOT_FOUND_ERROR_NAMES
+            or "does not exist" in detail.lower()
+        ):
+            raise ChromaNotFoundError(
+                message,
+                status_code=response.status_code,
+                error_type=error_type,
+                trace_id=trace_id,
+            )
+
+        raise ChromaClientError(
+            message,
+            status_code=response.status_code,
+            error_type=error_type,
+            trace_id=trace_id,
+        )
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: Any = None,
+        params: Optional[Mapping[str, Any]] = None,
+        is_heartbeat: bool = False,
+    ) -> Any:
+        url = self._api_url + path
+        kwargs: Dict[str, Any] = {}
+        if params:
+            kwargs["params"] = {k: v for k, v in params.items() if v is not None}
+        if json_body is not None:
+            kwargs["content"] = self._encode_json_body(json_body)
+
+        try:
+            response = self._http.request(method, url, **kwargs)
+        except httpx.HTTPError as exc:
+            raise ChromaClientError(f"Chroma HTTP request failed ({method} {path}): {exc}") from exc
+
+        self._raise_for_response(response, is_heartbeat=is_heartbeat)
+        return self._decode_json_body(response)
+
+    def heartbeat(self) -> int:
+        resp = self._request("GET", "/heartbeat", is_heartbeat=True)
+        if not isinstance(resp, dict) or "nanosecond heartbeat" not in resp:
+            raise ChromaClientError(f"Unexpected Chroma heartbeat response: {resp!r}")
+        return int(resp["nanosecond heartbeat"])
+
+    def get_pre_flight_checks(self) -> Dict[str, Any]:
+        with self._preflight_lock:
+            if self._preflight is not None:
+                return dict(self._preflight)
+        try:
+            resp = self._request("GET", "/pre-flight-checks")
+            data = dict(resp) if isinstance(resp, dict) else {}
+        except ChromaNotFoundError:
+            data = {}
+        with self._preflight_lock:
+            self._preflight = data
+            return dict(self._preflight)
+
+    def supports_base64_encoding(self) -> bool:
+        if self._forced_base64 is not None:
+            return self._forced_base64
+        try:
+            return bool(self.get_pre_flight_checks().get("supports_base64_encoding", False))
+        except ChromaClientError:
+            return False
+
+    def get_max_batch_size(self) -> Optional[int]:
+        try:
+            raw = self.get_pre_flight_checks().get("max_batch_size")
+        except ChromaClientError:
+            return None
+        if raw is None:
+            return None
+        val = int(raw)
+        return val if val > 0 else None
+
+    def get_collection(self, name: str) -> ChromaCollection:
+        t = urllib.parse.quote(self.tenant, safe="")
+        d = urllib.parse.quote(self.database, safe="")
+        n = urllib.parse.quote(str(name), safe="")
+        resp = self._request("GET", f"/tenants/{t}/databases/{d}/collections/{n}")
+        return ChromaCollection(self, resp["id"], resp["name"], resp.get("metadata"))
+
+    def get_or_create_collection(
+        self,
+        name: str,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> ChromaCollection:
+        t = urllib.parse.quote(self.tenant, safe="")
+        d = urllib.parse.quote(self.database, safe="")
+        body: Dict[str, Any] = {
+            "name": str(name),
+            "metadata": dict(metadata) if metadata is not None else None,
+            "configuration": None,
+            "schema": None,
+            "get_or_create": True,
+        }
+        resp = self._request("POST", f"/tenants/{t}/databases/{d}/collections", json_body=body)
+        return ChromaCollection(self, resp["id"], resp["name"], resp.get("metadata"))
+
+    def delete_collection(self, name: str) -> None:
+        t = urllib.parse.quote(self.tenant, safe="")
+        d = urllib.parse.quote(self.database, safe="")
+        n = urllib.parse.quote(str(name), safe="")
+        self._request("DELETE", f"/tenants/{t}/databases/{d}/collections/{n}")
