@@ -57,6 +57,13 @@ class ChromaVersionError(ChromaClientError):
     """Raised when the target server does not expose the Chroma v2 HTTP API."""
 
 
+class _ClientClosedError(ChromaClientError):
+    """Internal pre-send error raised only when a client is already closing or closed."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, status_code=None, error_type="ClientClosedError")
+
+
 def _parse_bool_env(name: str, default: bool = False) -> bool:
     raw = os.getenv(name)
     if raw is None or not raw.strip():
@@ -391,8 +398,8 @@ class ChromaCollection:
         client = self._resolve_client()
         try:
             return client._request(method, self._path(suffix, client), json_body=json_body, params=params)
-        except ChromaClientError as exc:
-            if exc.error_type == "ClientClosedError" and client._client_resolver is not None:
+        except _ClientClosedError:
+            if client._client_resolver is not None:
                 fresh = self._resolve_client(force_refresh=True)
                 return fresh._request(method, self._path(suffix, fresh), json_body=json_body, params=params)
             raise
@@ -524,13 +531,12 @@ class ChromaCollection:
 
         def _attempt_write(client: "ChromaHttpClient") -> None:
             path = self._path(action, client)
+            if client.is_closing:
+                raise _ClientClosedError(f"Chroma HTTP client is closed (POST {path})")
             max_batch_size = client.get_max_batch_size()
             use_b64 = client.supports_base64_encoding()
             if client.is_closing:
-                raise ChromaClientError(
-                    f"Chroma HTTP client is closed (POST {path})",
-                    error_type="ClientClosedError",
-                )
+                raise _ClientClosedError(f"Chroma HTTP client is closed (POST {path})")
             if max_batch_size is not None and len(id_list) > max_batch_size:
                 raise ValueError(
                     f"Batch size {len(id_list)} exceeds maximum batch size {max_batch_size}"
@@ -554,8 +560,8 @@ class ChromaCollection:
         client = self._resolve_client()
         try:
             _attempt_write(client)
-        except ChromaClientError as exc:
-            if exc.error_type == "ClientClosedError" and client._client_resolver is not None:
+        except _ClientClosedError:
+            if client._client_resolver is not None:
                 fresh = self._resolve_client(force_refresh=True)
                 _attempt_write(fresh)
                 return
@@ -820,10 +826,7 @@ class ChromaHttpClient:
 
         with self._lifecycle_lock:
             if self._closing or self._closed:
-                raise ChromaClientError(
-                    f"Chroma HTTP client is closed ({method} {path})",
-                    error_type="ClientClosedError",
-                )
+                raise _ClientClosedError(f"Chroma HTTP client is closed ({method} {path})")
             self._inflight += 1
 
         try:

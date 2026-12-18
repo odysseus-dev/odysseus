@@ -832,3 +832,227 @@ def test_write_closed_standalone_client_without_resolver_raises_chroma_client_er
     assert not isinstance(exc_info.value, ChromaNotFoundError)
     assert exc_info.value.error_type == "ClientClosedError"
     assert write_attempts["count"] == 0
+
+
+@pytest.mark.parametrize("method_name", ["add", "upsert", "delete"])
+def test_server_error_named_client_closed_error_is_never_retried(method_name):
+    """A server HTTP error whose JSON 'error' field is 'ClientClosedError' must never trigger a post-send retry."""
+    old_attempts = {"count": 0}
+    fresh_attempts = {"count": 0}
+    resolver_calls = {"count": 0}
+
+    def old_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": False})
+        if path.endswith(f"/{method_name}"):
+            old_attempts["count"] += 1
+            return httpx.Response(
+                500,
+                json={"error": "ClientClosedError", "message": "upstream closed after receiving request"},
+            )
+        return httpx.Response(500, text="unexpected")
+
+    def fresh_handler(request: httpx.Request) -> httpx.Response:
+        fresh_attempts["count"] += 1
+        return httpx.Response(201, json=True)
+
+    fresh_client = ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(fresh_handler))
+
+    def resolve_fresh() -> ChromaHttpClient:
+        resolver_calls["count"] += 1
+        return fresh_client
+
+    old_client = ChromaHttpClient(
+        "127.0.0.1",
+        8100,
+        transport=httpx.MockTransport(old_handler),
+        client_resolver=resolve_fresh,
+    )
+    try:
+        col = old_client.get_or_create_collection("test")
+        with pytest.raises(ChromaClientError) as exc_info:
+            if method_name == "delete":
+                col.delete(ids=["1"])
+            else:
+                getattr(col, method_name)(ids=["1"], embeddings=[[0.25, 0.5]], documents=["doc"])
+        assert exc_info.value.status_code == 500
+        assert exc_info.value.error_type == "ClientClosedError"
+        assert old_attempts["count"] == 1
+        assert resolver_calls["count"] == 0
+        assert fresh_attempts["count"] == 0
+    finally:
+        old_client.close()
+        fresh_client.close()
+
+
+@pytest.mark.parametrize("method_name", ["add", "upsert"])
+def test_closed_client_preflight_order_does_no_io_and_retries_even_with_malformed_cached_batch_size(method_name):
+    """A real closed client must fail with pre-send ClientClosedError before touching cached preflight or network I/O."""
+    old_requests_after_close = []
+    fresh_writes = []
+    closed_flag = {"closed": False}
+
+    def old_handler(request: httpx.Request) -> httpx.Response:
+        if closed_flag["closed"]:
+            old_requests_after_close.append((request.method, request.url.path))
+        path = request.url.path
+        if path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(
+                200,
+                json={"max_batch_size": "not-an-int", "supports_base64_encoding": False},
+            )
+        return httpx.Response(500, text="unexpected")
+
+    def fresh_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": False})
+        if path.endswith(f"/{method_name}"):
+            fresh_writes.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    fresh_client = ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(fresh_handler))
+    old_client = ChromaHttpClient(
+        "127.0.0.1",
+        8100,
+        transport=httpx.MockTransport(old_handler),
+        client_resolver=lambda: fresh_client,
+    )
+    try:
+        col = old_client.get_or_create_collection("test")
+        # Populate real _preflight cache from the server while open, then close the real client.
+        assert old_client.get_pre_flight_checks() == {
+            "max_batch_size": "not-an-int",
+            "supports_base64_encoding": False,
+        }
+        # Simulate handle holding a client that becomes closed right after _resolve_client() returns it.
+        real_resolve = col._resolve_client
+
+        def resolve_then_close(*, force_refresh: bool = False) -> ChromaHttpClient:
+            resolved = real_resolve(force_refresh=force_refresh)
+            if not force_refresh and resolved is old_client:
+                old_client.close()
+                closed_flag["closed"] = True
+            return resolved
+
+        col._resolve_client = resolve_then_close  # type: ignore[method-assign]
+
+        getattr(col, method_name)(ids=["1"], embeddings=[[0.25, 0.5]], documents=["doc"])
+        assert old_requests_after_close == []
+        assert len(fresh_writes) == 1
+        assert fresh_writes[0]["embeddings"] == [[0.25, 0.5]]
+    finally:
+        old_client.close()
+        fresh_client.close()
+
+
+@pytest.mark.parametrize("method_name", ["add", "upsert"])
+def test_write_client_closes_between_is_closing_check_and_send(method_name):
+    """Closing a real client strictly between is_closing and send must surface ClientClosedError without resolver and retry once with resolver."""
+
+    class _CloseOnFloat:
+        def __init__(self, value: float, target: ChromaHttpClient) -> None:
+            self._value = value
+            self._target = target
+            self._triggered = False
+
+        def __float__(self) -> float:
+            if not self._triggered:
+                self._triggered = True
+                self._target.close()
+            return self._value
+
+    # Case 1: With client_resolver, closing during encoding (after is_closing passed) triggers ClientClosedError
+    # inside ChromaHttpClient._request before _http.request starts, retrying once on the fresh client.
+    old_writes = []
+    fresh_writes = []
+    resolver_calls = {"count": 0}
+
+    def old_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": False})
+        if path.endswith(f"/{method_name}"):
+            old_writes.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    def fresh_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": True})
+        if path.endswith(f"/{method_name}"):
+            fresh_writes.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    fresh_client = ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(fresh_handler))
+
+    def resolve_fresh() -> ChromaHttpClient:
+        resolver_calls["count"] += 1
+        return fresh_client
+
+    old_client = ChromaHttpClient(
+        "127.0.0.1",
+        8100,
+        transport=httpx.MockTransport(old_handler),
+        client_resolver=resolve_fresh,
+    )
+    try:
+        col = old_client.get_or_create_collection("test")
+        getattr(col, method_name)(
+            ids=["1"],
+            embeddings=[[_CloseOnFloat(0.25, old_client), 0.5]],
+            documents=["doc"],
+        )
+        assert old_client.is_closing is True
+        assert old_writes == []
+        assert resolver_calls["count"] == 1
+        assert len(fresh_writes) == 1
+        assert isinstance(fresh_writes[0]["embeddings"][0], str)
+    finally:
+        old_client.close()
+        fresh_client.close()
+
+    # Case 2: Standalone client (no resolver) closing strictly between is_closing and send surfaces
+    # ChromaClientError(error_type="ClientClosedError", status_code=None) with zero retries and zero writes.
+    standalone_writes = []
+
+    def standalone_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": False})
+        if path.endswith(f"/{method_name}"):
+            standalone_writes.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    standalone_client = ChromaHttpClient(
+        "127.0.0.1",
+        8100,
+        transport=httpx.MockTransport(standalone_handler),
+    )
+    try:
+        standalone_col = standalone_client.get_or_create_collection("test")
+        with pytest.raises(ChromaClientError) as exc_info:
+            getattr(standalone_col, method_name)(
+                ids=["1"],
+                embeddings=[[_CloseOnFloat(0.25, standalone_client), 0.5]],
+                documents=["doc"],
+            )
+        assert not isinstance(exc_info.value, ChromaNotFoundError)
+        assert exc_info.value.error_type == "ClientClosedError"
+        assert exc_info.value.status_code is None
+        assert standalone_writes == []
+    finally:
+        standalone_client.close()
