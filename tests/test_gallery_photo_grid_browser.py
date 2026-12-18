@@ -55,7 +55,7 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
         }));
       }
 
-      async function openGalleryPage({ items, delayMs = 0 }) {
+      async function openGalleryPage({ items, delayMs = 0, failInitial500 = false, failSearchTerm = null }) {
         const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
         const page = await context.newPage();
         page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
@@ -73,7 +73,7 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
           + '<button id="tool-gallery-btn"></button><button id="rail-gallery"></button>'
         );
 
-        await page.evaluate(({ items: seed, delayMs: waitMs }) => {
+        await page.evaluate(({ items: seed, delayMs: waitMs, failInitial500: failCold, failSearchTerm: failTerm }) => {
           const okJson = (v) => new Response(JSON.stringify(v), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -83,10 +83,16 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
             if (url.includes('/api/gallery/library')) {
               if (waitMs) await new Promise(r => setTimeout(r, waitMs));
               const q = new URL(url, window.location.origin).searchParams;
+              const search = (q.get('search') || '').toLowerCase();
+              if (failCold || (failTerm && search === failTerm)) {
+                return new Response(JSON.stringify({ detail: 'Failed to fetch gallery library' }), {
+                  status: 500,
+                  headers: { 'Content-Type': 'application/json' },
+                });
+              }
               const offset = Number(q.get('offset') || 0);
               const limit = Number(q.get('limit') || 24);
               let list = seed.slice();
-              const search = (q.get('search') || '').toLowerCase();
               const tag = (q.get('tag') || '').toLowerCase();
               const model = q.get('model') || '';
               const favorites = q.get('favorites') === 'true';
@@ -106,7 +112,7 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
             if (url.includes('/api/editor/image-models')) return okJson({ models: [] });
             return okJson({});
           };
-        }, { items, delayMs });
+        }, { items, delayMs, failInitial500, failSearchTerm });
 
         await page.evaluate(async (url) => {
           const mod = await import(url);
@@ -223,7 +229,58 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
           await context.close();
         }
 
-        console.log(JSON.stringify({ freshEmpty, filteredEmpty, populated, consoleErrors, pageErrors }));
+        // 4. Failed HTTP 500 JSON response while filters are active preserves prior cards and stats.
+        let filteredError;
+        {
+          const { context, page } = await openGalleryPage({
+            items: makeItems(3),
+            failSearchTerm: 'server-500',
+          });
+          await page.waitForSelector('#gallery-grid .gallery-card[data-id="p0"]');
+          const beforeCount = await page.locator('#gallery-grid .gallery-card[data-id]').count();
+          const beforeStats = await page.locator('#gallery-stats').innerText();
+          await page.fill('#gallery-search', 'server-500');
+          await page.waitForTimeout(450);
+          filteredError = await page.evaluate((prev) => ({
+            beforeCount: prev.beforeCount,
+            beforeStats: prev.beforeStats,
+            afterCount: document.querySelectorAll('#gallery-grid .gallery-card[data-id]').length,
+            afterStats: document.getElementById('gallery-stats')?.textContent?.trim() || '',
+            emptyElCount: document.querySelectorAll('#gallery-grid .gallery-empty').length,
+          }), { beforeCount, beforeStats });
+
+          // Subsequent HTTP 200 zero-result under active filter still renders the no-match message.
+          await page.fill('#gallery-search', 'does-not-exist');
+          await page.waitForSelector('#gallery-grid .gallery-empty');
+          filteredError.subsequent200Text = await page.evaluate(
+            () => document.querySelector('#gallery-grid .gallery-empty')?.textContent?.trim() || ''
+          );
+          await context.close();
+        }
+
+        // 5. Failed initial load (HTTP 500 JSON with no prior cards) follows the existing failure path:
+        // skeletons remain visible and gallery-known-empty is not set.
+        let initialLoadError;
+        {
+          const { context, page } = await openGalleryPage({ items: [], failInitial500: true });
+          await page.waitForTimeout(250);
+          initialLoadError = await page.evaluate(() => ({
+            skeletonCount: document.querySelectorAll('#gallery-grid .gallery-card-skeleton').length,
+            emptyElCount: document.querySelectorAll('#gallery-grid .gallery-empty').length,
+            knownEmptyFlag: localStorage.getItem('gallery-known-empty'),
+          }));
+          await context.close();
+        }
+
+        console.log(JSON.stringify({
+          freshEmpty,
+          filteredEmpty,
+          populated,
+          filteredError,
+          initialLoadError,
+          consoleErrors,
+          pageErrors,
+        }));
       } finally {
         await browser.close();
       }
@@ -241,8 +298,12 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     data = json.loads(proc.stdout)
-    assert data["consoleErrors"] == []
     assert data["pageErrors"] == []
+    # Intentional HTTP 500 cases log 'Gallery fetch error:' via the existing catch path;
+    # no other console errors may occur.
+    unexpected_console = [e for e in data["consoleErrors"] if not e.startswith("Gallery fetch error:")]
+    assert unexpected_console == [], data["consoleErrors"]
+    assert len(data["consoleErrors"]) == 2, data["consoleErrors"]
 
     assert data["freshEmpty"] == {
         "text": "No photos yet. Click Upload or drag-and-drop to get started!",
@@ -271,3 +332,15 @@ def test_gallery_photo_grid_empty_states_and_library_flows_in_browser():
     assert pop["bulkHiddenAfterEsc"] == 1
     assert pop["detailAfterClick"] is True
     assert pop["editBtnPresent"] == 1
+
+    err = data["filteredError"]
+    assert err["beforeCount"] == 3
+    assert err["afterCount"] == 3
+    assert err["afterStats"] == err["beforeStats"]
+    assert err["emptyElCount"] == 0
+    assert err["subsequent200Text"] == "No photos match the current filters."
+
+    cold_err = data["initialLoadError"]
+    assert 8 <= cold_err["skeletonCount"] <= 20
+    assert cold_err["emptyElCount"] == 0
+    assert cold_err["knownEmptyFlag"] is None

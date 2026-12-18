@@ -203,25 +203,19 @@ const _albumSelected = new Set();
 async function _fetchLibrary(append) {
   // Recompute the page size each fetch so resizing / fullscreening the
   // window between loads pulls the right number of photos.
-  _limit = _computeFetchLimit();
-  // First load with nothing on screen → show skeleton tiles instead of a blank
+  const limit = _computeFetchLimit();
+  const offset = append ? _offset : 0;
+  // First load with nothing on screen -> show skeleton tiles instead of a blank
   // grid that then snaps to full. BUT: if the last successful load returned
-  // zero items, skip the skeleton entirely — otherwise empty accounts flash
+  // zero items, skip the skeleton entirely - otherwise empty accounts flash
   // 8-20 placeholder tiles for ~200ms before snapping to the "No photos yet"
   // message, which read as glitchy.
   if (!append && _items.length === 0) {
     let _knownEmpty = false;
     try { _knownEmpty = localStorage.getItem('gallery-known-empty') === '1'; } catch (_) {}
-    if (!_knownEmpty) _renderSkeletons(_limit);
+    if (!_knownEmpty) _renderSkeletons(limit);
   }
-  if (!append) {
-    _offset = 0;
-    // Leave _items untouched until the response arrives — that's the
-    // stale-while-revalidate trick that lets the gallery feel instant on
-    // re-open. The new list replaces _items on success below; if the fetch
-    // fails, the previous photos stay visible.
-  }
-  const params = new URLSearchParams({ sort: _sort, offset: _offset, limit: _limit });
+  const params = new URLSearchParams({ sort: _sort, offset, limit });
   if (_sort === 'shuffle') params.set('seed', String(_shuffleSeed));
   if (_search) params.set('search', _search);
   if (_activeTags.length) params.set('tag', _activeTags.join(','));
@@ -230,11 +224,19 @@ async function _fetchLibrary(append) {
   if (_favoritesOnly) params.set('favorites', 'true');
   try {
     const res = await fetch(`${API_BASE}/api/gallery/library?${params}`, { credentials: 'same-origin' });
+    if (!res.ok) {
+      throw new Error(`Gallery fetch failed: HTTP ${res.status}`);
+    }
     const data = await res.json();
+    if (!data || !Array.isArray(data.items)) {
+      throw new Error('Gallery fetch returned invalid items payload');
+    }
+    _limit = limit;
+    _offset = offset;
     if (append) {
-      _items = _items.concat(data.items || []);
+      _items = _items.concat(data.items);
     } else {
-      _items = data.items || [];
+      _items = data.items;
     }
     // Cache an "empty" verdict so the next open of an empty gallery doesn't
     // flash skeleton tiles before the real "No photos yet" message.
