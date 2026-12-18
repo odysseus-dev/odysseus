@@ -12,14 +12,10 @@ import {
   TASK1_TOUR,
 } from '../static/js/tours/domain/tourDefinitions.js';
 import {
-  clearTourInput,
-  ensureModalTourStyles,
-  createTourTooltip,
-  createTourHalo,
-  positionModalTooltip,
-  renderModalStepHtml,
-  clearTourOverlayDOM,
-} from '../static/js/tours/ui/tourOverlay.js';
+  registerEscapeLayer,
+  dismissTopEscapeLayer,
+  _openMenuCount,
+} from '../static/js/escMenuStack.js';
 
 // Register a minimal ESM resolve/load hook so we can import the real
 // static/js/slashCommands.js (and its real tour modules + escMenuStack.js)
@@ -90,6 +86,16 @@ export async function load(url, context, nextLoad) {
 }
 `;
 register(`data:text/javascript;base64,${Buffer.from(hookSource).toString('base64')}`);
+
+const {
+  clearTourInput,
+  ensureModalTourStyles,
+  createTourTooltip,
+  createTourHalo,
+  positionModalTooltip,
+  renderModalStepHtml,
+  clearTourOverlayDOM,
+} = await import('../static/js/tours/ui/tourOverlay.js');
 
 function createFakeDom() {
   const winListeners = new Map();
@@ -876,6 +882,54 @@ test('overlapping tour activation replaces prior run cleanly without duplicate t
     assert.equal(dom.window.getWindowListenerCount('resize'), 0);
     assert.equal(dom.window.getWindowListenerCount('scroll'), 0);
   } finally {
+    restore();
+  }
+});
+
+test('Escape dismisses active guided tour before underlying modal via shared escMenuStack and unregisters cleanly', async () => {
+  const dom = createFakeDom();
+  const restore = installDom(dom);
+  const cleanups = [];
+  try {
+    buildChatAndModals(dom);
+    const mod = await loadSlashCommands(dom);
+    const baseStackDepth = _openMenuCount();
+
+    let modalClosed = 0;
+    cleanups.push(registerEscapeLayer(() => { modalClosed += 1; }));
+
+    const runPromise = mod.handleSlashCommand('/tour-cookbook');
+    await waitForTooltipText(dom, t => t.includes('Welcome to Cookbook'));
+    assert.equal(_openMenuCount(), baseStackDepth + 2, 'Active tour must register above underlying modal');
+
+    // First Escape dismisses only the guided tour, leaving the modal intact
+    assert.equal(dismissTopEscapeLayer(), true);
+    assert.equal(modalClosed, 0, 'First Escape must not dismiss the underlying modal');
+
+    const settled = await Promise.race([
+      runPromise.then(v => ({ settled: true, value: v })),
+      new Promise(r => setTimeout(() => r({ settled: false }), 250)),
+    ]);
+    assert.equal(settled.settled, true, 'Escape dismissal must resolve the tour Promise');
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0);
+
+    // Second Escape reaches the underlying modal layer as usual
+    assert.equal(dismissTopEscapeLayer(), true);
+    assert.equal(modalClosed, 1);
+    assert.equal(_openMenuCount(), baseStackDepth);
+
+    // Skipping normally via button also unregisters the Escape layer cleanly
+    const run2 = mod.handleSlashCommand('/tour-gallery');
+    const tt2 = await waitForTooltipText(dom, t => t.includes('Welcome to Gallery'));
+    assert.equal(_openMenuCount(), baseStackDepth + 1);
+    clickTooltipAct(tt2, 'skip');
+    assert.equal(await run2, true);
+    assert.equal(_openMenuCount(), baseStackDepth);
+  } finally {
+    cleanups.forEach(fn => fn());
     restore();
   }
 });

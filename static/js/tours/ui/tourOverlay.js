@@ -3,6 +3,8 @@
 // the modal tour handlers; handler-specific positioning and orchestration stay
 // in static/js/slashCommands.js.
 
+import { registerEscapeLayer } from '/static/js/escMenuStack.js';
+
 const MODAL_TOUR_STYLES_CSS =
   '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
   'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
@@ -172,6 +174,7 @@ export function beginTourRun() {
   let ended = false;
   let stepCleanup = null;
   let stepCancelResolve = null;
+  let unregisterEscape = () => {};
 
   function isActive() {
     return !ended && _activeTourRun === run;
@@ -249,6 +252,8 @@ export function beginTourRun() {
     const wasCurrent = _activeTourRun === run;
     if (wasCurrent) _activeTourRun = null;
 
+    unregisterEscape();
+    unregisterEscape = () => {};
     clearTimers();
     const cancelResolve = stepCancelResolve;
     stepCancelResolve = null;
@@ -277,5 +282,6 @@ export function beginTourRun() {
   };
 
   _activeTourRun = run;
+  unregisterEscape = registerEscapeLayer(() => teardown(), () => isActive());
   return run;
 }
