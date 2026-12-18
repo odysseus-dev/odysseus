@@ -9,6 +9,7 @@
     "tests/cookbookRunningPresentation.test.mjs",
     "tests/cookbookServeModelMetadata.test.mjs",
     "tests/copyChatHeader.test.mjs",
+    "tests/emailMessageListRules.test.mjs",
     "tests/emailReplyStream.test.mjs",
     "tests/galleryModelPickerSync.test.mjs",
     "tests/galleryPhotoGrid.test.mjs",

@@ -33,10 +33,24 @@ GALLERY_LIBRARY_MODULES = _STATIC_JS / "gallery"
 
 
 def _package_paths(package: Path, entry: Path) -> list[Path]:
+    """Entry module first, then every other module in the package tree.
+
+    Nested responsibility directories (``domain/messageList/`` and the like)
+    are part of the package, so the walk is recursive and the order is by
+    package-relative path.
+    """
     if not entry.is_file():
         raise AssertionError(f"missing package entry module: {entry}")
-    rest = sorted(p for p in package.glob("*.js") if p != entry)
+    rest = sorted(
+        (p for p in package.rglob("*.js") if p != entry),
+        key=lambda p: p.relative_to(package).as_posix(),
+    )
     return [entry, *rest]
+
+
+def static_js_url(path: Path) -> str:
+    """The URL the app serves a file under ``static/js/`` at."""
+    return "/static/js/" + path.relative_to(_STATIC_JS).as_posix()
 
 
 def document_library_paths(include_wrapper: bool = True) -> list[Path]:
@@ -69,6 +83,9 @@ def gallery_library_source() -> str:
 
 def email_library_paths(include_wrapper: bool = False) -> list[Path]:
     """Every module of the email-library package, entry module first.
+
+    Modules in nested directories, such as ``domain/messageList/``, are
+    included.
 
     ``include_wrapper`` adds the compatibility file at the old top-level path.
     Leave it off for assertions about implementation code: the wrapper holds
