@@ -14,6 +14,8 @@ import { topPortalZ } from './toolWindowZOrder.js';
 import sessionModule from './sessions.js';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import { escapeHtml } from './shared/domain/html.js';
+import { derivePhotoFallbackName, isVideoUrl } from './gallery/domain/library/photoMetadata.js';
+import { renderGallerySkeletons, renderGalleryGrid } from './gallery/ui/library/photoGrid.js';
 
 const API_BASE = window.location.origin;
 const ACTIVE_EDITOR_SESSION_KEY = 'odysseus-gallery-active-editor-v1';
@@ -378,12 +380,6 @@ function _isMediaFile(f) {
   // back to the extension.
   const ext = (f?.name || '').toLowerCase().split('.').pop() || '';
   return ['png','jpg','jpeg','webp','gif','mp4','mov','webm','mkv','m4v'].includes(ext);
-}
-
-// True if a URL/filename refers to a video — used to pick <video> vs <img>.
-function _isVideoUrl(url) {
-  const ext = (url || '').toLowerCase().split('?')[0].split('.').pop();
-  return ['mp4','mov','webm','mkv','m4v'].includes(ext);
 }
 
 // Recursively walk a webkit FileSystemEntry, returning all media Files under it.
@@ -1399,164 +1395,73 @@ function _wireUploadTile() {
   });
 }
 
-// Shimmer placeholder tiles shown while the FIRST page loads, so the grid
-// doesn't pop from empty → full (re-opens keep the old photos via
-// stale-while-revalidate, so skeletons only show when there's nothing yet).
 function _renderSkeletons(n) {
-  const grid = document.getElementById('gallery-grid');
-  if (!grid) return;
-  const count = Math.max(8, Math.min(n || 12, 20));
-  let html = '';
-  for (let i = 0; i < count; i++) html += '<div class="gallery-card gallery-card-skeleton" aria-hidden="true"></div>';
-  grid.innerHTML = html;
-  const lm = document.getElementById('gallery-load-more');
-  if (lm) lm.style.display = 'none';
+  renderGallerySkeletons(
+    document.getElementById('gallery-grid'),
+    document.getElementById('gallery-load-more'),
+    n,
+  );
+}
+
+// Card activation opens the detail view, except while bulk selection is on:
+// the grid's delegated click handler toggles the card's selection dot then.
+function _openGridPhoto(img) {
+  const selectBtn = document.getElementById('gallery-select-btn');
+  if (selectBtn && selectBtn.classList.contains('active')) return;
+  _openDetail(img);
+}
+
+async function _downloadGridPhoto(btn) {
+  const url = btn.dataset.url;
+  const filename = btn.dataset.filename || `image-${btn.dataset.id}.png`;
+  try {
+    const res = await fetch(url, { credentials: 'same-origin' });
+    const blob = await res.blob();
+    downloadBlob(blob, filename, 1000);
+  } catch (_) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+}
+
+async function _toggleGridFavorite(btn) {
+  const id = btn.dataset.id;
+  const res = await fetch(`${API_BASE}/api/gallery/${id}/favorite`, {
+    method: 'POST', credentials: 'same-origin',
+  });
+  const data = await res.json();
+  if (data.ok) {
+    btn.classList.toggle('gallery-fav-active', data.favorite);
+    const item = _items.find(i => i.id === id);
+    if (item) item.favorite = data.favorite;
+  }
 }
 
 function _renderGrid() {
   const grid = document.getElementById('gallery-grid');
-  const loadMore = document.getElementById('gallery-load-more');
   if (!grid) return;
-
-  // First tile: always-visible "Upload" affordance. Mirrors the Upload album
-  // tile in the Albums tab so the upload entry point is consistent across
-  // both grids.
-  const uploadTile = `
-    <div class="gallery-card gallery-card-upload" id="gallery-upload-tile" title="Upload photos or videos">
-      <div class="gallery-card-upload-inner">
-        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-        <div class="gallery-card-upload-label">Upload</div>
-      </div>
-    </div>`;
-
-  if (_items.length === 0) {
-    grid.innerHTML = uploadTile + '<div class="gallery-empty">No photos yet. Click Upload or drag-and-drop to get started!</div>';
-    _wireUploadTile();
-    if (loadMore) loadMore.style.display = 'none';
-    return;
-  }
-
-  let html = uploadTile;
-  _items.forEach(img => {
-    const date = img.taken_at
-      ? new Date(img.taken_at).toLocaleDateString()
-      : (img.created_at ? new Date(img.created_at).toLocaleDateString() : '');
-    // Card label: prefer the prompt (which doubles as the user-editable
-    // name for uploaded photos). Fall back to a cleaned filename so
-    // imported photos with empty prompts still show something useful
-    // instead of a blank row.
-    const fallbackName = (img.filename || '')
-      .replace(/^\d{4,}[_-]/, '')   // drop date-prefix on uploads
-      .replace(/\.[^.]+$/, '')       // drop extension
-      .replace(/[_-]+/g, ' ')
-      .trim();
-    const labelText = (img.caption || '').trim() || (img.prompt || '').trim() || fallbackName || 'Photo';
-    const promptPreview = labelText.length > 60 ? labelText.substring(0, 58) + '...' : labelText;
-    const favCls = img.favorite ? ' gallery-fav-active' : '';
-    const sourceLabel = img.model === 'imported' ? 'Imported' : (img.model || 'Image');
-    const badges = [
-      img.favorite ? '<span class="gallery-card-badge gallery-card-badge-fav">&#9829;</span>' : '',
-      img.album_id ? '<span class="gallery-card-badge">Album</span>' : '',
-      img.ai_tags ? '<span class="gallery-card-badge">AI tags</span>' : '',
-      _isVideoUrl(img.url) ? '<span class="gallery-card-badge">Video</span>' : '',
-    ].filter(Boolean).join('');
-    html += `
-      <div class="gallery-card" data-id="${_esc(img.id)}">
-        <span class="gallery-select-dot" style="display:none;"></span>
-        <button class="gallery-fav-btn${favCls}" data-id="${_esc(img.id)}" title="Favorite">&#9829;</button>
-        <button class="gallery-dl-btn" data-id="${_esc(img.id)}" data-url="${_esc(img.url)}" data-filename="${_esc(img.filename || '')}" title="Download">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        </button>
-        ${_isVideoUrl(img.url)
-          ? `<video src="${_esc(img.url)}" preload="metadata" muted playsinline></video>
-             <span class="gallery-card-play" aria-hidden="true">
-               <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-             </span>`
-          : `<img src="${_esc(img.url)}" alt="${_esc(img.prompt)}" loading="lazy" />`}
-        <div class="gallery-card-overlay" aria-hidden="true">
-          ${badges ? `<span class="gallery-card-badges">${badges}</span>` : ''}
-        </div>
-        <div class="gallery-card-info">
-          <div class="gallery-card-prompt">${_esc(promptPreview)}</div>
-          <div class="gallery-card-meta">
-            ${sourceLabel ? `<span class="gallery-card-model">${_esc(sourceLabel)}</span>` : ''}
-            <span class="gallery-card-date">${date}</span>
-          </div>
-        </div>
-      </div>`;
+  renderGalleryGrid({
+    grid,
+    loadMore: document.getElementById('gallery-load-more'),
+    items: _items,
+    total: _total,
+    onWireUploadTile: _wireUploadTile,
+    onOpenPhoto: _openGridPhoto,
+    onDownload: _downloadGridPhoto,
+    onToggleFavorite: _toggleGridFavorite,
   });
-  grid.innerHTML = html;
-  _wireUploadTile();
 
   // Domino-in cascade the first render after opening (not on filter/sort/
   // load-more re-renders) — mirrors the document library.
-  if (!_galleryCascaded) {
+  if (_items.length && !_galleryCascaded) {
     _galleryCascaded = true;
     grid.classList.add('gallery-just-opened');
     setTimeout(() => grid.classList.remove('gallery-just-opened'), 900);
   }
-
-  if (loadMore) {
-    loadMore.style.display = _items.length < _total ? 'block' : 'none';
-  }
-
-  // Card click → detail (skip the upload tile, it has its own handler)
-  grid.querySelectorAll('.gallery-card[data-id]').forEach(card => {
-    card.addEventListener('click', (e) => {
-      if (e.target.closest('.gallery-fav-btn')) return;
-      if (e.target.closest('.gallery-dl-btn')) return;
-      const selectBtn = document.getElementById('gallery-select-btn');
-      if (selectBtn && selectBtn.classList.contains('active')) return;
-      const img = _items.find(i => i.id === card.dataset.id);
-      if (img) _openDetail(img);
-    });
-    card.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
-      e.preventDefault();
-      const selectBtn = document.getElementById('gallery-select-btn');
-      if (selectBtn && selectBtn.classList.contains('active')) return;
-      const img = _items.find(i => i.id === card.dataset.id);
-      if (img) _openDetail(img);
-    });
-  });
-
-  // Download buttons
-  grid.querySelectorAll('.gallery-dl-btn').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const url = btn.dataset.url;
-      const filename = btn.dataset.filename || `image-${btn.dataset.id}.png`;
-      try {
-        const res = await fetch(url, { credentials: 'same-origin' });
-        const blob = await res.blob();
-        downloadBlob(blob, filename, 1000);
-      } catch (_) {
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      }
-    });
-  });
-
-  // Favorite buttons
-  grid.querySelectorAll('.gallery-fav-btn').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.id;
-      const res = await fetch(`${API_BASE}/api/gallery/${id}/favorite`, {
-        method: 'POST', credentials: 'same-origin',
-      });
-      const data = await res.json();
-      if (data.ok) {
-        btn.classList.toggle('gallery-fav-active', data.favorite);
-        const item = _items.find(i => i.id === id);
-        if (item) item.favorite = data.favorite;
-      }
-    });
-  });
 }
 
 // ---- Detail overlay ----
@@ -1589,7 +1494,7 @@ function _openDetail(img) {
   const aiTags = img.ai_tags || '';
   const dims = img.width && img.height ? `${img.width} x ${img.height}` : (img.size || 'Unknown');
   const fileSize = img.file_size ? _humanSize(img.file_size) : '';
-  const fallbackName = (img.filename || '').replace(/^\d{4,}[_-]/, '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  const fallbackName = derivePhotoFallbackName(img.filename);
   const displayTitle = (img.prompt || img.caption || fallbackName || 'Photo').trim();
   const sourceLabel = img.model === 'imported' ? 'Imported' : (img.model || 'Unknown');
   const sessionLabel = img.session_name || (img.session_id ? 'Source chat' : '');
@@ -1662,7 +1567,7 @@ function _openDetail(img) {
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <div class="gallery-detail-img-frame">
-          ${_isVideoUrl(img.url)
+          ${isVideoUrl(img.url)
             ? `<video id="gallery-detail-img" src="${_esc(img.url)}" controls preload="metadata" playsinline></video>`
             : `<img id="gallery-detail-img" src="${_esc(img.url)}" alt="${_esc(img.prompt)}" />`}
           <div id="gallery-detail-face-overlay" style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none"></div>
