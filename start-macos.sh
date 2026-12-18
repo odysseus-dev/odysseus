@@ -197,10 +197,12 @@ recreate_contaminated_venv() {
 
     echo "✗ Failed to rebuild clean ./venv; restoring previous ./venv from $backup_dir." >&2
     rm -rf venv
-    if ! mv "$backup_dir" venv; then
-        echo "✗ Also failed to restore $backup_dir back to ./venv; inspect $backup_dir manually." >&2
+    if mv "$backup_dir" venv; then
+        echo "  Previous ./venv was restored, and .env, data/, and logs/ were untouched." >&2
+    else
+        echo "✗ Failed to restore $backup_dir back to ./venv; backup remains at ./$backup_dir and was not deleted." >&2
+        echo "  .env, data/, and logs/ were untouched; inspect ./$backup_dir manually before re-running ./start-macos.sh." >&2
     fi
-    echo "  Previous ./venv was restored, and .env, data/, and logs/ were untouched." >&2
     echo "  Odysseus will not launch with a contaminated environment; fix network/install issues and re-run ./start-macos.sh." >&2
     return 1
 }

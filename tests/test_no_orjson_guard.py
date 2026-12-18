@@ -295,9 +295,41 @@ exec "{sys.executable}" "$@"
     r3 = run_helper(ws3, base3)
     assert r3.returncode != 0
     assert "restoring previous ./venv" in r3.stderr
+    assert "Previous ./venv was restored" in r3.stderr
     assert "will not launch with a contaminated environment" in r3.stderr
     assert (ws3 / "venv" / ".marker").read_text(encoding="utf-8") == "original\n"
     assert_user_state_untouched(ws3)
+
+    # Case 4: Confirmed contamination + failed rebuild + restore mv failure ->
+    # preserve surviving backup, report its path, do NOT claim restored, and do NOT launch.
+    ws4, base4 = make_workspace("case_restore_fail", pip_should_fail=True)
+    seed_existing_venv(ws4, guard_rc=3)
+    restore_fail_script = f"""set -euo pipefail
+{helpers}
+mv() {{
+    if [[ "$1" == venv.backup.* && "$2" == "venv" ]]; then
+        return 1
+    fi
+    command mv "$@"
+}}
+if ensure_app_venv '{base4}' './venv/bin/python3'; then
+    echo "UNEXPECTED_LAUNCH"
+    exit 0
+fi
+exit 1
+"""
+    r4 = subprocess.run(["bash", "-c", restore_fail_script], cwd=ws4, capture_output=True, text=True)
+    assert r4.returncode != 0
+    assert "UNEXPECTED_LAUNCH" not in r4.stdout
+    assert "Previous ./venv was restored" not in r4.stderr
+    assert "will not launch with a contaminated environment" in r4.stderr
+    backups4 = list(ws4.glob("venv.backup.*"))
+    assert len(backups4) == 1, f"Expected surviving backup directory, got {backups4}"
+    assert backups4[0].name in r4.stderr
+    assert (backups4[0] / ".marker").read_text(encoding="utf-8") == "original\n"
+    assert (ws4 / ".env").read_text(encoding="utf-8") == "KEEP_ENV=1\n"
+    assert (ws4 / "data" / "keep.txt").read_text(encoding="utf-8") == "user-data"
+    assert (ws4 / "logs" / "keep.log").read_text(encoding="utf-8") == "user-log"
 
 
 def test_launch_windows_ps1_venv_recovery_behaviors():

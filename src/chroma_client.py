@@ -7,6 +7,7 @@ importing the third-party ``chromadb`` Python SDK.
 """
 
 import logging
+import math
 import os
 import socket
 import threading
@@ -25,7 +26,7 @@ _client_lock = threading.Lock()
 # A short connect probe so an unreachable ChromaDB fails fast instead of
 # blocking on the OS connection timeout (~30-60s, WinError 10060 on Windows),
 # which otherwise stalls app startup. Tunable via CHROMADB_CONNECT_TIMEOUT.
-_CONNECT_TIMEOUT = float(os.getenv("CHROMADB_CONNECT_TIMEOUT", "2.0"))
+_CONNECT_TIMEOUT = 2.0
 
 
 def _connect_timeout() -> float:
@@ -33,9 +34,12 @@ def _connect_timeout() -> float:
     if raw is None or not raw.strip():
         return _CONNECT_TIMEOUT
     try:
-        return max(0.1, float(raw))
+        value = float(raw)
     except ValueError:
         return _CONNECT_TIMEOUT
+    if not math.isfinite(value):
+        return _CONNECT_TIMEOUT
+    return max(0.1, value)
 
 
 def _port_open(host: str, port: int, timeout: float = None) -> bool:
