@@ -400,3 +400,87 @@ def test_float32_overflow_rejected_for_json_writes_and_queries():
         # Capability preflight may run once; zero /add, /upsert, or /query requests may be sent.
         operation_paths = [p for _, p in calls if p.endswith(("/add", "/upsert", "/update", "/query"))]
         assert operation_paths == []
+
+
+@pytest.mark.parametrize("status_code", [401, 403, 500, 503])
+def test_non_404_does_not_exist_responses_do_not_map_to_not_found(status_code):
+    """401/403/5xx errors containing 'does not exist' must stay ChromaClientError, never ChromaNotFoundError."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/heartbeat"):
+            return httpx.Response(404, text="v1 only")
+        if path.endswith("/collections/missing"):
+            return httpx.Response(
+                404,
+                json={"error": "NotFoundError", "message": "Collection missing does not exist"},
+            )
+        return httpx.Response(
+            status_code,
+            json={"error": "NotFoundError", "message": "Token or backend resource does not exist"},
+        )
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ChromaClientError) as exc_info:
+            client.get_collection("protected")
+        assert not isinstance(exc_info.value, ChromaNotFoundError)
+        assert exc_info.value.status_code == status_code
+
+        # Existing 404 not-found and heartbeat version mapping must remain intact.
+        with pytest.raises(ChromaNotFoundError) as nf_exc:
+            client.get_collection("missing")
+        assert nf_exc.value.status_code == 404
+
+        with pytest.raises(ChromaVersionError) as ver_exc:
+            client.heartbeat()
+        assert ver_exc.value.status_code == 404
+
+
+@pytest.mark.parametrize("status_code", [401, 403, 500, 503])
+def test_failed_preflight_is_not_cached_as_empty_capabilities(status_code):
+    """401/403/5xx preflight failures (even with 'does not exist') must raise and never poison _preflight."""
+    state = {"calls": 0, "fail": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/pre-flight-checks")
+        state["calls"] += 1
+        if state["fail"]:
+            return httpx.Response(
+                status_code,
+                json={"error": "AuthOrServerError", "message": "Requested tenant does not exist"},
+            )
+        return httpx.Response(200, json={"max_batch_size": 250, "supports_base64_encoding": True})
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ChromaClientError) as exc_info:
+            client.get_pre_flight_checks()
+        assert not isinstance(exc_info.value, ChromaNotFoundError)
+        assert exc_info.value.status_code == status_code
+        assert client._preflight is None
+
+        # Transient wrapper calls must also leave _preflight uncached on failure.
+        assert client.supports_base64_encoding() is False
+        assert client.get_max_batch_size() is None
+        assert client._preflight is None
+
+        # Once the server recovers, preflight succeeds and caches real capabilities.
+        state["fail"] = False
+        caps = client.get_pre_flight_checks()
+        assert caps == {"max_batch_size": 250, "supports_base64_encoding": True}
+        assert client.supports_base64_encoding() is True
+        assert client.get_max_batch_size() == 250
+        assert state["calls"] == 4
+
+
+def test_404_preflight_still_caches_empty_capabilities():
+    calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        return httpx.Response(404, text="Not Found")
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler)) as client:
+        assert client.get_pre_flight_checks() == {}
+        assert client.get_pre_flight_checks() == {}
+        assert calls["count"] == 1
+        assert client.supports_base64_encoding() is False
+        assert client.get_max_batch_size() is None

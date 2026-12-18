@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from tests.helpers.cli_loader import load_script
 
 guard = load_script("check_no_orjson.py")
@@ -330,6 +332,147 @@ exit 1
     assert (ws4 / ".env").read_text(encoding="utf-8") == "KEEP_ENV=1\n"
     assert (ws4 / "data" / "keep.txt").read_text(encoding="utf-8") == "user-data"
     assert (ws4 / "logs" / "keep.log").read_text(encoding="utf-8") == "user-log"
+
+
+@pytest.mark.parametrize("fail_op", ["chmod", "mv"])
+def test_start_macos_standalone_chroma_rejects_failed_replacement(tmp_path, fail_op):
+    """Failed chmod or mv during replacement must never fall back to a rejected cached binary."""
+    import os
+    import re
+    import shutil
+    import subprocess
+
+    if shutil.which("bash") is None or os.name == "nt":
+        return
+
+    repo_root = Path(__file__).resolve().parent.parent
+    start_macos = (repo_root / "start-macos.sh").read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^ensure_standalone_chroma_bin\(\) \{.*?^\}\n", start_macos)
+    assert match is not None, "Could not locate ensure_standalone_chroma_bin() in start-macos.sh"
+    fn_code = match.group(0)
+
+    ws = tmp_path / f"fail_{fail_op}"
+    target_dir = ws / "data" / "bin"
+    target_dir.mkdir(parents=True)
+    cached_bin = target_dir / "chroma"
+    cached_bin.write_text("#!/bin/bash\necho 'OLD_REJECTED_BINARY_EXECUTED'\n", encoding="utf-8")
+    cached_bin.chmod(0o755)
+
+    fail_stub = f"{fail_op}() {{ return 1; }}\n"
+    script = f"""set -euo pipefail
+MACHINE_ARCH="arm64"
+CHROMA_CLI_TAG="cli-1.4.4"
+CHROMA_BIN=""
+ODYSSEUS_CHROMA_BIN=""
+
+curl() {{
+    local out=""
+    while [ "$#" -gt 0 ]; do
+        if [ "$1" = "-o" ]; then
+            out="$2"
+            shift 2
+            continue
+        fi
+        shift
+    done
+    printf '#!/bin/bash\\necho "NEW_VERIFIED_BINARY_EXECUTED"\\n' > "$out"
+    return 0
+}}
+
+shasum() {{
+    local line
+    IFS= read -r line || true
+    case "$line" in
+        *.tmp.*) return 0 ;;
+        *)       return 1 ;;
+    esac
+}}
+
+{fail_stub}
+{fn_code}
+
+if ensure_standalone_chroma_bin && [ -x "$CHROMA_BIN" ]; then
+    echo "CHROMA_STARTUP_CONTINUED:$CHROMA_BIN"
+    "$CHROMA_BIN"
+else
+    echo "CHROMA_STARTUP_BLOCKED:CHROMA_BIN=$CHROMA_BIN"
+fi
+"""
+    res = subprocess.run(["bash", "-c", script], cwd=ws, capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "OLD_REJECTED_BINARY_EXECUTED" not in res.stdout, res.stdout + res.stderr
+    assert "CHROMA_STARTUP_CONTINUED" not in res.stdout, res.stdout + res.stderr
+    assert "CHROMA_STARTUP_BLOCKED:CHROMA_BIN=\n" in res.stdout, res.stdout + res.stderr
+    assert list((ws / "data" / "bin").glob("chroma.tmp.*")) == []
+
+
+def test_start_macos_standalone_chroma_replaces_rejected_cached_binary_on_success(tmp_path):
+    """When replacement download, checksum, chmod, and mv succeed, the new binary runs."""
+    import os
+    import re
+    import shutil
+    import subprocess
+
+    if shutil.which("bash") is None or os.name == "nt":
+        return
+
+    repo_root = Path(__file__).resolve().parent.parent
+    start_macos = (repo_root / "start-macos.sh").read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^ensure_standalone_chroma_bin\(\) \{.*?^\}\n", start_macos)
+    assert match is not None, "Could not locate ensure_standalone_chroma_bin() in start-macos.sh"
+    fn_code = match.group(0)
+
+    ws = tmp_path / "replace_ok"
+    target_dir = ws / "data" / "bin"
+    target_dir.mkdir(parents=True)
+    cached_bin = target_dir / "chroma"
+    cached_bin.write_text("#!/bin/bash\necho 'OLD_REJECTED_BINARY_EXECUTED'\n", encoding="utf-8")
+    cached_bin.chmod(0o755)
+
+    script = f"""set -euo pipefail
+MACHINE_ARCH="arm64"
+CHROMA_CLI_TAG="cli-1.4.4"
+CHROMA_BIN=""
+ODYSSEUS_CHROMA_BIN=""
+
+curl() {{
+    local out=""
+    while [ "$#" -gt 0 ]; do
+        if [ "$1" = "-o" ]; then
+            out="$2"
+            shift 2
+            continue
+        fi
+        shift
+    done
+    printf '#!/bin/bash\\necho "NEW_VERIFIED_BINARY_EXECUTED"\\n' > "$out"
+    return 0
+}}
+
+shasum() {{
+    local line
+    IFS= read -r line || true
+    case "$line" in
+        *.tmp.*) return 0 ;;
+        *)       return 1 ;;
+    esac
+}}
+
+{fn_code}
+
+if ensure_standalone_chroma_bin && [ -x "$CHROMA_BIN" ]; then
+    echo "CHROMA_STARTUP_CONTINUED:$CHROMA_BIN"
+    "$CHROMA_BIN"
+else
+    echo "CHROMA_STARTUP_BLOCKED:CHROMA_BIN=$CHROMA_BIN"
+fi
+"""
+    res = subprocess.run(["bash", "-c", script], cwd=ws, capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "OLD_REJECTED_BINARY_EXECUTED" not in res.stdout
+    assert "NEW_VERIFIED_BINARY_EXECUTED" in res.stdout
+    assert "CHROMA_STARTUP_CONTINUED:" in res.stdout
+    assert list((ws / "data" / "bin").glob("chroma.tmp.*")) == []
 
 
 def test_launch_windows_ps1_venv_recovery_behaviors():

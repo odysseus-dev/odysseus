@@ -305,6 +305,7 @@ case "$CHROMA_HOST" in
 esac
 
 ensure_standalone_chroma_bin() {
+    CHROMA_BIN=""
     if [ -n "${ODYSSEUS_CHROMA_BIN:-}" ] && [ -x "$ODYSSEUS_CHROMA_BIN" ]; then
         CHROMA_BIN="$ODYSSEUS_CHROMA_BIN"
         return 0
@@ -333,7 +334,10 @@ ensure_standalone_chroma_bin() {
         return 0
     fi
 
-    mkdir -p "$target_dir"
+    if ! mkdir -p "$target_dir"; then
+        echo "  ⚠ Could not create directory $target_dir for standalone ChromaDB binary." >&2
+        return 1
+    fi
     local tmp_bin="${target_bin}.tmp.$$"
     local url="https://github.com/chroma-core/chroma/releases/download/${CHROMA_CLI_TAG}/${asset}"
     echo "▶ Downloading standalone ChromaDB server (${CHROMA_CLI_TAG}, ${asset})..."
@@ -347,8 +351,16 @@ ensure_standalone_chroma_bin() {
         echo "  ⚠ Checksum verification failed for ${asset}; refusing to run unverified binary."
         return 1
     fi
-    chmod 0755 "$tmp_bin"
-    mv "$tmp_bin" "$target_bin"
+    if ! chmod 0755 "$tmp_bin"; then
+        rm -f "$tmp_bin"
+        echo "  ⚠ Failed to set executable permissions on ${tmp_bin}; refusing to run unverified binary." >&2
+        return 1
+    fi
+    if ! mv "$tmp_bin" "$target_bin"; then
+        rm -f "$tmp_bin"
+        echo "  ⚠ Failed to install verified standalone ChromaDB binary at ${target_bin}; refusing to run unverified binary." >&2
+        return 1
+    fi
     CHROMA_BIN="$target_bin"
     return 0
 }

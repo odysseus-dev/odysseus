@@ -706,10 +706,8 @@ class ChromaHttpClient:
                 trace_id=trace_id,
             )
 
-        if (
-            response.status_code == 404
-            or error_type in _NOT_FOUND_ERROR_NAMES
-            or "does not exist" in detail.lower()
+        if response.status_code == 404 or (
+            response.status_code == 400 and error_type in _NOT_FOUND_ERROR_NAMES
         ):
             raise ChromaNotFoundError(
                 message,
@@ -762,7 +760,9 @@ class ChromaHttpClient:
         try:
             resp = self._request("GET", "/pre-flight-checks")
             data = dict(resp) if isinstance(resp, dict) else {}
-        except ChromaNotFoundError:
+        except ChromaNotFoundError as exc:
+            if exc.status_code != 404:
+                raise
             data = {}
         with self._preflight_lock:
             self._preflight = data
