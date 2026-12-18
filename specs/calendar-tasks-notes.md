@@ -62,6 +62,7 @@ Task webhook paths are auth-exempt at the app middleware layer only for `/api/ta
 Task runtime behavior:
 
 - task runs move through queued/running/success/error/skipped/aborted states;
+- `task_agent_timeout_seconds` in `settings.json` limits each scheduled agent turn, including tool rounds and model fallbacks. The default is 900 seconds. Slow local deployments can raise it up to 86400 seconds. Invalid, zero or negative values use the default to keep the shared slot bounded. Queue and foreground quiet waits precede the timer. On expiry the scheduler closes the stream, records an error and retains any answer text already released by the runtime in the run history. It skips successful delivery and chaining. Cancellation is cooperative. Synchronous blocking code and cleanup that never returns can still hold the slot.
 - scheduler/background execution can wait for `src.interactive_gate` to report a quiet foreground window, and running background work can use browser heartbeat/chat-stream activity as a cancellation/defer signal where implemented;
 - output targets include chat sessions, notifications, email, and MCP delivery paths;
 - LLM and research tasks can carry a built-in `character_id` persona prompt that the scheduler prepends at execution time;
