@@ -11,95 +11,12 @@ import { computeProgressSignal } from './cookbookProgressSignal.js';
 import { portOf, nextFreePort } from './cookbookPorts.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 
-// Human-friendly badge label for a task's internal status. Avoids surfacing
-// the word "error" in the sidebar — a server the user stopped or one that
-// quit cleanly reads as "stopped", not "error".
-function _isFinishedDownload(status, type) {
-  return type === 'download' && (status === 'done' || status === 'completed');
-}
+import {
+  _isFinishedDownload, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
+} from './cookbook/domain/running/taskPresentation.js';
+import { _parseServePhase } from './cookbook/domain/running/servePhase.js';
 
-function _statusLabel(status, type) {
-  if (status === 'running' && type === 'download') return 'downloading';
-  if (_isFinishedDownload(status, type)) return 'finished';
-  if (status === 'error') return 'stopped';
-  return status || '';
-}
-
-function _downloadBadgeText(progress) {
-  const raw = String(progress || '').trim();
-  if (!raw) return 'downloading';
-  const pct = raw.match(/(\d+)%/);
-  if (pct) return pct[0];
-  if (/^(?:Downloading|Fetching|Resuming)\s+'[^']+'\s+to\s+'[^']+/i.test(raw)
-    || /^Downloading\s*\(incomplete\b/i.test(raw)) {
-    return 'downloading';
-  }
-  return raw;
-}
-
-// Single source of truth for what a task's status badge shows + its style class.
-// Crucially, a serve task that's still coming up shows its live phase
-// ("loading 45%", "warming up", …) rather than the generic "running" — they're
-// the same state, so the badge shouldn't flip between two different labels on
-// every re-render. Returns { text, cls } where cls is appended after
-// "cookbook-task-status" ('' = the neutral loading style).
-function _taskBadge(task) {
-  if (task._unreachable && task.status === 'running') return { text: 'unreachable', cls: 'cookbook-task-error' };
-  if (task.type === 'download' && task.status === 'running') {
-    return { text: _downloadBadgeText(task.progress), cls: 'cookbook-task-downloading' };
-  }
-  if (task.type === 'serve' && task.status === 'running' && task.progress) {
-    // Same green "running" pill — just with dynamic phase text, so it doesn't
-    // read as a different status while the server is coming up.
-    return { text: task.progress, cls: 'cookbook-task-running' };
-  }
-  return { text: _statusLabel(task.status, task.type), cls: 'cookbook-task-' + task.status };
-}
-
-function _ggufDisplayPartFromPath(path) {
-  const parts = String(path || '').split('/').filter(Boolean);
-  const file = parts[parts.length - 1] || '';
-  const dir = parts.length > 1 ? parts[parts.length - 2] : '';
-  const text = `${dir} ${file}`;
-  const quant = text.match(/\b(?:UD-)?(?:IQ[1-8]_[A-Z0-9]+|Q[2-8]_K_[MLS]|Q[2-8]_[0-9A-Z]+|Q[2-8])\b/i);
-  if (quant) return quant[0].toUpperCase().replace(/^UD-/, '');
-  return file.replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/i, '');
-}
-
-function _downloadDisplayName(name, task) {
-  const include = task?.payload?.include || '';
-  if (!include || String(name || '').includes(' · ')) return name;
-  const part = _ggufDisplayPartFromPath(include.replace(/\*/g, ''));
-  return part ? `${name} · ${part}` : name;
-}
-
-function _downloadNameFromPayload(name, payload) {
-  const rawName = String(name || '').trim();
-  // Defensive: failed/restarted downloads can inherit the wrapper executable
-  // name if older state was saved from a command preview. The row title should
-  // always be the model/repo, never "bash", "python", or a live HF progress
-  // line like "Downloading 'vae/...' to '/mnt/...".
-  const looksLikeLauncher = /^(?:bash|sh|zsh|python|python3|pwsh|powershell|cmd|tmux)$/i.test(rawName);
-  const looksLikeProgressLine = /^(?:Downloading|Fetching|Resuming)\s+'[^']+'\s+to\s+'[^']+/i.test(rawName)
-    || /^Downloading\s*\(incomplete\b/i.test(rawName);
-  const base = (!rawName || looksLikeLauncher || looksLikeProgressLine)
-    ? String(payload?.repo_id || payload?.repo || '').split('/').pop()
-    : rawName;
-  const include = payload?.include || '';
-  if (!include || String(base || '').includes(' · ')) return base || rawName || 'download';
-  const part = _ggufDisplayPartFromPath(String(include).replace(/\*/g, ''));
-  return part ? `${base} · ${part}` : (base || rawName || 'download');
-}
-
-function _taskDisplayName(task) {
-  const name = String(task?.name || '').trim();
-  if (task?.type === 'download') return _downloadDisplayName(_downloadNameFromPayload(name, task?.payload), task);
-  if (task?.type !== 'serve') return name;
-  const gguf = task?.payload?._fields?.gguf_file || task?.payload?.gguf_file || '';
-  if (!gguf || name.includes(' · ')) return name;
-  const part = _ggufDisplayPartFromPath(gguf);
-  return part ? `${name} · ${part}` : name;
-}
+export { _parseServePhase };
 
 function _canLaunchDownloadedTask(task) {
   return task?.type === 'download' && ['done', 'completed'].includes(task.status || '') && !!(task.payload?.repo_id || task.name);
@@ -436,80 +353,6 @@ const TASK_POLL_INTERVAL_MS = 3000;       // delay between reconnect-loop iterat
 const BG_MONITOR_INTERVAL_MS = 10000;     // background task status poll
 const STALE_PROGRESS_MS = 5 * 60 * 1000;  // download with no progress this long = stale
 const STARTUP_STALE_PROGRESS_MS = 45 * 1000; // 0%-forever startup stall: retry much sooner
-
-// ── Phase detection (mirrors Python _parse_serve_phase in cookbook_routes.py) ──
-// Single source of truth for serve task status. KEEP IN SYNC with the Python version.
-export function _parseServePhase(snapshot) {
-  if (!snapshot) return {};
-  // Strip newlines so tmux line-wrapping doesn't break regex matching
-  const flat = snapshot.replace(/\s+/g, ' ');
-  const loadMatches = [...flat.matchAll(/Loading safetensors.*?(\d+)%/g)];
-  // "Downloading (incomplete total...)" tracks real aggregate bytes; prefer it
-  // over "Fetching N files" which only counts fully-closed files and lags badly
-  // with hf_transfer's parallel-chunk strategy (often sits at 0/N for most of the run).
-  const downloadingMatches = [...flat.matchAll(/Downloading.*?(\d+)%/g)];
-  const fetchingMatches = [...flat.matchAll(/Fetching.*?(\d+)%/g)];
-  const dlMatches = downloadingMatches.length ? downloadingMatches : fetchingMatches;
-  // "Avg generation throughput: X tokens/s, Running: N reqs"
-  const tpsMatches = [...flat.matchAll(/(?:Avg )?generation throughput:\s*([\d.]+)\s*tokens\/s.*?Running:\s*(\d+)\s*reqs/g)];
-
-  // Throughput FIRST — its log line contains "GPU KV cache usage" which would
-  // otherwise false-match the warmup check
-  if (tpsMatches.length) {
-    const m = tpsMatches[tpsMatches.length - 1];
-    const tps = parseFloat(m[1]);
-    const reqs = parseInt(m[2]);
-    return {
-      phase: reqs > 0 ? `${m[1]} tok/s` : 'idle',
-      status: 'ready',
-      tps,
-      reqs,
-    };
-  }
-  if (flat.includes('Application startup complete')) {
-    return { phase: 'ready', status: 'ready' };
-  }
-  if (/Ollama API ready on port\s+\d+/i.test(flat)) {
-    return { phase: 'ready', status: 'ready' };
-  }
-  const llamaBuildMatches = [...flat.matchAll(/\[\s*(\d{1,3})%\]\s*(?:Building|Linking)/gi)];
-  if (llamaBuildMatches.length) {
-    const pct = Math.min(100, parseInt(llamaBuildMatches[llamaBuildMatches.length - 1][1], 10));
-    return { phase: `building llama.cpp ${pct}%`, status: 'running', pct };
-  }
-  if (/Native llama-server not found|building from source/i.test(flat)) {
-    if (/Cloning into ['"]?llama\.cpp/i.test(flat) && !/Receiving objects:\s*100%/i.test(flat)) {
-      return { phase: 'cloning llama.cpp', status: 'running' };
-    }
-    if (/Configuring incomplete|CMake Error/i.test(flat)) {
-      return {};
-    }
-    if (/CMAKE_BUILD_TYPE|Detecting CXX|Found Threads|Including CPU backend|CUDA nvcc found|building llama-server/i.test(flat)) {
-      return { phase: 'configuring llama.cpp', status: 'running' };
-    }
-    return { phase: 'building llama.cpp', status: 'running' };
-  }
-  // HTTP access logs (e.g. GET /v1/models 200 OK) mean the server is up
-  if (/(?:GET|POST)\s+\/[^\s]*\s+HTTP\/[\d.]+"\s*\d{3}/.test(flat)) {
-    return { phase: 'idle', status: 'ready' };
-  }
-  if (flat.includes('Loading weights took')) {
-    return { phase: 'initializing', status: 'running' };
-  }
-  // "GPU KV cache" alone (during allocation) — not "GPU KV cache usage" (runtime log)
-  if (flat.includes('GPU KV cache') && !flat.includes('GPU KV cache usage')) {
-    return { phase: 'warming up', status: 'running' };
-  }
-  if (loadMatches.length) {
-    const pct = parseInt(loadMatches[loadMatches.length - 1][1]);
-    return { phase: `loading ${pct}%`, status: 'running', pct };
-  }
-  if (dlMatches.length) {
-    const pct = parseInt(dlMatches[dlMatches.length - 1][1]);
-    return { phase: `downloading ${pct}%`, status: 'running', pct };
-  }
-  return {};
-}
 
 // ── Port auto-increment ──
 

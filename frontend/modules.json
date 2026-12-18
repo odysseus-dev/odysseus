@@ -666,6 +666,14 @@
       "deployment": "js/document/ui/moduleWiring.js"
     },
     {
+      "source": "features/cookbook/domain/running/taskPresentation.js",
+      "deployment": "js/cookbook/domain/running/taskPresentation.js"
+    },
+    {
+      "source": "features/cookbook/domain/running/servePhase.js",
+      "deployment": "js/cookbook/domain/running/servePhase.js"
+    },
+    {
       "source": "features/documents/ui/panel/panelLifecycle.js",
       "deployment": "js/document/ui/panel/panelLifecycle.js",
       "legacyImports": [
