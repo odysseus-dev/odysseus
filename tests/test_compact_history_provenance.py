@@ -69,6 +69,7 @@ def _turn(index=0, tool='web_fetch', arguments=None, content=PAGE, metadata=None
 class _Run:
     def __init__(self):
         self.requests = []
+        self.offers = []
         self.executed = []
         self.backend_calls = []
         self.events = []
@@ -100,7 +101,8 @@ def _tool_round(name, arguments, call_id):
 
 
 async def _drive(monkeypatch, stored, *, user_text=WRITE_REQUEST, rounds=None, route_messages=None,
-                 tools=('manage_notes',), delegated=False, backend=None, session_grant=False):
+                 tools=('manage_notes',), delegated=False, backend=None, session_grant=False,
+                 authority=None):
     from dataclasses import replace
 
     import src.tool_execution as te
@@ -139,8 +141,11 @@ async def _drive(monkeypatch, stored, *, user_text=WRITE_REQUEST, rounds=None, r
     if session_grant:
         session = signed_chat_session('alice', run.session_id,
                                       history=[ChatMessage(**message) for message in stored])
-    authority = RequestAuthority(run.session_id, 'alice', run.session_id, '',
-                                 grants=tuple(OperationGrant(tool) for tool in tools))
+    if authority is None:
+        authority = RequestAuthority(run.session_id, 'alice', run.session_id, '',
+                                     grants=tuple(OperationGrant(tool) for tool in tools))
+    else:
+        authority = authority(run.session_id)
     with monkeypatch.context() as patch:
         requests = script(patch, frames_by_round)
         patch.setattr(te, '_execute_tool_block_impl', tool_backend)
@@ -154,6 +159,7 @@ async def _drive(monkeypatch, stored, *, user_text=WRITE_REQUEST, rounds=None, r
             'request_authority': authority,
         }, 'wrapped')
         run.requests = [_sanitize_llm_messages(item[0]['messages']) for item in requests]
+        run.offers = [item[0].get('tools') or [] for item in requests]
     run.executed = [(event['tool'], event) for event in run.events if event.get('type') == 'tool_output']
     return run
 
@@ -497,6 +503,78 @@ async def test_a_delegated_credential_run_is_gated_by_replay_like_any_other(monk
 
     assert clean.wrote == ['manage_notes'], 'replay adds no restriction when nothing untrusted is in context'
     assert armed.wrote == [] and armed.blocked, 'a delegated run never gets a bypass from history'
+
+
+@pytest.mark.asyncio
+async def test_a_signed_session_grant_does_not_carry_over_to_an_api_token_run(monkeypatch):
+    import src.tool_capabilities as capabilities
+
+    built = []
+
+    class Recorded(ToolRunSecurityContext):
+        def __post_init__(self):
+            built.append((self.delegated_credential, self.approval_gate_bypassed))
+            super().__post_init__()
+
+    monkeypatch.setattr(capabilities, 'ToolRunSecurityContext', Recorded)
+    interactive = await _drive(monkeypatch, _turn(), session_grant=True)
+    token = await _drive(monkeypatch, _turn(), session_grant=True, delegated=True)
+
+    assert interactive.wrote == ['manage_notes'], 'control: the same grant lifts the gate for its owner'
+    assert token.wrote == [] and token.blocked, 'an API token never inherits "allow remaining actions"'
+    # The engine and the gate each refuse on their own. This pins the engine's half:
+    # it never builds a token run with the bypass for the gate to clear afterwards.
+    assert built == [(False, True), (True, False)]
+
+
+def test_the_gate_clears_a_bypass_handed_to_an_api_token_run():
+    carriers = replayed_history_gate_messages(conversation(
+        SimpleNamespace(history=[*_turn(), {'role': 'user', 'content': 'go'}]),
+        [{'role': 'user', 'content': 'go'}])[0:])
+    write = json.dumps(NOTE_ARGS)
+
+    owner = ToolRunSecurityContext(approval_gate_bypassed=True)
+    token = ToolRunSecurityContext(approval_gate_bypassed=True, delegated_credential=True)
+    owner.observe_messages(carriers)
+    token.observe_messages(carriers)
+
+    assert owner.approval_gate_bypassed and owner.decision_for('manage_notes', write).allowed
+    assert not token.approval_gate_bypassed
+    assert not token.decision_for('manage_notes', write).allowed
+
+
+@pytest.mark.asyncio
+async def test_an_api_token_run_is_not_offered_what_only_an_approval_could_allow(monkeypatch):
+    from src.agent_runtime.authority import create_request_authority
+
+    request = 'Delete my note titled Trip.'
+    delete = [_tool_round('manage_notes', {'action': 'delete', 'id': 'n1'}, 'call-delete')]
+
+    def route_authority(session_id):
+        authority = create_request_authority(request, owner='alice', session_id=session_id,
+                                             execution_allowed=True)
+        assert 'manage_notes' in authority.approvable
+        return authority
+
+    async def drive(delegated):
+        return await _drive(monkeypatch, [], user_text=request, rounds=delete,
+                            delegated=delegated, authority=route_authority)
+
+    def offered_actions(run):
+        notes, = [tool for tool in run.offers[0] if tool['function']['name'] == 'manage_notes']
+        return notes['function']['parameters']['properties']['action']['enum']
+
+    def cards(run):
+        return [e for e in run.events if e.get('type') == 'ask_user'
+                and e['data'].get('kind') == 'tool_approval']
+
+    interactive = await drive(False)
+    token = await drive(True)
+
+    assert 'delete' in offered_actions(interactive), 'control: the owner can be asked'
+    assert 'delete' not in offered_actions(token), 'nobody can answer an approval card on a token run'
+    assert 'add' in offered_actions(token), 'what the request already grants stays offered'
+    assert cards(token) == [] and token.wrote == [], 'proposing it anyway neither asks nor runs'
 
 
 @pytest.mark.asyncio
