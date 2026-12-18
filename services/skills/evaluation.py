@@ -19,6 +19,56 @@ _VERDICT_PROSE_RE = re.compile(
     r'verdict["\'\s:]*["\']?(pass|needs_work|fail|inconclusive)', re.I
 )
 
+_MARKDOWN_URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.I)
+
+
+def _strip_url_trailing_punct(url: str) -> str:
+    while url and url[-1] in ".,;:!?'\"<>]":
+        url = url[:-1]
+    while url.endswith(")") and url.count(")") > url.count("("):
+        url = url[:-1]
+    return url
+
+
+def _url_origin_and_has_tail(url: str) -> tuple[str, bool]:
+    m = re.match(r"^(https?://[^/?#]+)(.*)$", url, re.I)
+    if not m:
+        return "", False
+    origin, tail = m.group(1), m.group(2)
+    return origin, bool(tail and tail != "/")
+
+
+def _restore_truncated_urls(original_md: str, rewritten_md: str) -> str:
+    """Restore full URLs that a model rewrite collapsed down to their origin."""
+    if not original_md or not rewritten_md:
+        return rewritten_md
+    by_origin: dict[str, list[str]] = {}
+    for raw in _MARKDOWN_URL_RE.findall(original_md):
+        url = _strip_url_trailing_punct(raw)
+        origin, has_tail = _url_origin_and_has_tail(url)
+        if not origin or not has_tail:
+            continue
+        key = origin.lower()
+        urls = by_origin.setdefault(key, [])
+        if url not in urls:
+            urls.append(url)
+    result = rewritten_md
+    for urls in by_origin.values():
+        if len(urls) != 1:
+            continue
+        full_url = urls[0]
+        if full_url in result:
+            continue
+        origin, _ = _url_origin_and_has_tail(full_url)
+        if not origin:
+            continue
+        bare_origin_re = re.compile(
+            re.escape(origin) + r"/?(?=$|[\s\"'`<>)\],;!?]|\.(?:$|\s))",
+            re.I,
+        )
+        result = bare_origin_re.sub(lambda _m, u=full_url: u, result)
+    return result
+
 
 def verdict_efficiency(verdict: Optional[dict]) -> dict:
     if not isinstance(verdict, dict):
@@ -426,7 +476,10 @@ async def improve_markdown(skill_md: str, verdict: dict, transcript: str, url, m
         "A QA reviewer found problems after a test run. Rewrite the SKILL.md to fix them: "
         "make vague steps concrete, correct or remove references to tools that don't exist, "
         "ensure the procedure is reproducible. "
-        "Keep the `name` field EXACTLY as-is (it is the skill's identity / filename). You MAY "
+        "Keep the `name` field EXACTLY as-is (it is the skill's identity / filename). "
+        "Preserve every URL verbatim — including its full path, query parameters, "
+        "placeholders, fragment, and Markdown link syntax; never shorten or strip a "
+        "URL down to its domain. You MAY "
         "correct the OTHER frontmatter — tags, category, when_to_use, description — when the "
         "reviewer flagged them (issues prefixed 'metadata:') or they don't match the body; keep "
         "retrieval metadata narrow: remove broad tags that would over-select the skill, and make "
@@ -461,4 +514,6 @@ async def improve_markdown(skill_md: str, verdict: dict, transcript: str, url, m
     starts = list(_re.finditer(r'(?m)^---\s*\n(?=[\s\S]*?^name\s*:)', text))
     if starts:
         text = text[starts[-1].start():].strip()
+    if text:
+        text = _restore_truncated_urls(skill_md, text)
     return text or None
