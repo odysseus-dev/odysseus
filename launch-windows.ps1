@@ -132,19 +132,26 @@ if (-not $pyExe) {
 $pythonLabel = ("Using Python {0}: {1} {2}" -f $pyVersion, $pyExe, ($pyArgs -join ' ')).TrimEnd()
 Write-Host $pythonLabel
 
-# 2. Create the virtualenv if missing (and verify existing venv meets 3.11.5+)
+# 2. Create the virtualenv if missing (and verify existing venv meets 3.11.5+ and has no deprecated orjson/chromadb packages)
 $venvPy = Join-Path $PSScriptRoot "venv\Scripts\python.exe"
-if (-not (Test-Path $venvPy)) {
-    Write-Step "Creating virtual environment (venv)"
-    & $pyExe @pyArgs -m venv venv
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPy)) { Fail "Failed to create the virtual environment." }
-} else {
+if (Test-Path $venvPy) {
     $venvVer = Get-PythonVersionText $venvPy @()
     if (-not (Test-SupportedPythonVersion $venvVer)) {
         $detected = if ($venvVer) { $venvVer } else { "unknown" }
         Fail ("Existing venv uses Python {0}, which is below the minimum supported 3.11.5 (required for patched soupsieve>=4.0.0). Remove the venv folder and re-run this script with a current maintained Python release." -f $detected)
     }
-    Write-Host ("venv already exists (Python {0}) - skipping creation." -f $venvVer)
+    & $venvPy scripts\check_no_orjson.py --installed 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Step "Recreating app-managed virtual environment (removing deprecated chromadb/orjson packages while preserving .env, data, and logs)"
+        Remove-Item -Recurse -Force (Join-Path $PSScriptRoot "venv")
+    } else {
+        Write-Host ("venv already exists (Python {0}) - skipping creation." -f $venvVer)
+    }
+}
+if (-not (Test-Path $venvPy)) {
+    Write-Step "Creating virtual environment (venv)"
+    & $pyExe @pyArgs -m venv venv
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPy)) { Fail "Failed to create the virtual environment." }
 }
 
 # 3. Install / update dependencies
@@ -153,6 +160,8 @@ Write-Step "Installing dependencies (first run can take a few minutes)"
 if ($LASTEXITCODE -ne 0) { Fail "TLS dependency bootstrap failed." }
 & $venvPy -m pip install -r requirements.txt
 if ($LASTEXITCODE -ne 0) { Fail "Dependency install failed. Scroll up for the pip error." }
+& $venvPy scripts\check_no_orjson.py --installed
+if ($LASTEXITCODE -ne 0) { Fail "Dependency verification failed: forbidden orjson/chromadb package detected in venv." }
 
 # 4. First-time setup (creates data dirs, DB, .env, admin user)
 Write-Step "Running first-time setup"

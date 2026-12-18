@@ -1,9 +1,9 @@
 """Documents (RAG): an uploaded file is chunked, indexed and then listed.
 
 This is the one area whose dependency is not satisfiable from a clean
-checkout. `requirements.txt` pins `chromadb-client`, the HTTP client;
-the ChromaDB *server* is a separate install, and without one reachable
-the app returns a deliberate 503 from the upload route rather than
+checkout. Odysseus talks to ChromaDB over HTTP v2 (src/chroma_http.py), so
+the ChromaDB *server* is a separate standalone service; without one
+reachable, the app returns a deliberate 503 from the upload route rather than
 indexing into nothing. So the scenario skips with that reason printed in
 the table instead of being quietly dropped - a row saying SKIP and why
 is the honest report, and it goes green as soon as a vector service is
@@ -34,8 +34,8 @@ def test_an_uploaded_file_is_indexed_and_listed(client):
     if response.status_code == 503 and UNAVAILABLE_MARKER in response.text:
         pytest.skip(
             "no vector service reachable, so indexing is unavailable. "
-            "requirements.txt pins chromadb-client, not the server; install "
-            "chromadb in the venv and re-run to cover this area."
+            "Start a standalone ChromaDB v2 server (e.g. `docker compose up -d chromadb` "
+            "or set ODYSSEUS_CHROMA_BIN to the standalone Rust CLI) and re-run."
         )
     assert response.status_code == 200, response.text
     body = response.json()

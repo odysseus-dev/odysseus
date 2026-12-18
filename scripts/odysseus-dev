@@ -299,18 +299,33 @@ def running_app(state):
 # ChromaDB
 # --------------------------------------------------------------------------
 
+def _find_standalone_chroma_binary(venv_python, chroma_path):
+    """Locate a standalone Rust `chroma` binary without using a Python chromadb install."""
+    override = (os.environ.get("ODYSSEUS_CHROMA_BIN") or "").strip()
+    if override:
+        candidate = Path(override)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    repo_root = Path(venv_python).resolve().parent.parent.parent
+    local_bin = repo_root / "data" / "bin" / "chroma"
+    if local_bin.is_file() and os.access(local_bin, os.X_OK):
+        return local_bin
+    return None
+
+
 def start_chroma(venv_python, port, chroma_path, log_path):
-    """Start our own ChromaDB, or explain why we are going without one.
+    """Start our own standalone ChromaDB, or explain why we are going without one.
 
     Returns (entry_or_None, note). Adopting a foreign server is not one of
     the outcomes: the caller has already established that the port is free.
     """
-    binary = Path(venv_python).parent / "chroma"
-    if not binary.exists():
+    binary = _find_standalone_chroma_binary(venv_python, chroma_path)
+    if binary is None:
         return None, (
-            "keyword-only mode: no `chroma` binary in this venv "
-            "(requirements.txt pins chromadb-client, the HTTP client). "
-            f"Install the server with `{venv_python} -m pip install chromadb` to enable vectors."
+            "keyword-only mode: no standalone `chroma` binary found "
+            "(set ODYSSEUS_CHROMA_BIN, place the standalone Chroma Rust CLI at "
+            "`data/bin/chroma`, or run `docker compose up -d chromadb`). "
+            "Do not install the Python `chromadb` package into the venv."
         )
     chroma_path.mkdir(parents=True, exist_ok=True)
     command = [

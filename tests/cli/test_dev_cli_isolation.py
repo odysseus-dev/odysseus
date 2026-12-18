@@ -130,14 +130,37 @@ def test_every_chroma_outcome_leaves_the_app_off_a_port_we_do_not_own(cli, workt
     assert (entry, port != ports["chroma"], cli.port_bound(port)) == (None, True, False)
     assert "no-chroma" in note
 
-    # 2. No server to start (this venv has no `chroma` binary, which is
-    # the stock requirements.txt): keyword mode, and again not the
+    # 2. No server to start (no standalone `chroma` binary provisioned):
+    # keyword mode, never advises `pip install chromadb`, and again not the
     # derived port.
     entry, port, note = cli.resolve_chroma(
         up_args(), {}, ports, venv_python, data, logs
     )
     assert entry is None and port != ports["chroma"]
     assert "keyword-only" in note
+    assert "pip install chromadb" not in note
+
+
+def test_dev_cli_ignores_venv_chroma_and_uses_standalone_override(cli, worktree, monkeypatch):
+    """A stale Python venv/bin/chroma is ignored; standalone ODYSSEUS_CHROMA_BIN is recognized."""
+    venv_python = worktree / "venv" / "bin" / "python"
+    stale_venv_chroma = worktree / "venv" / "bin" / "chroma"
+    stale_venv_chroma.write_text("#!/bin/sh\nexit 0\n")
+    stale_venv_chroma.chmod(0o755)
+    monkeypatch.delenv("ODYSSEUS_CHROMA_BIN", raising=False)
+    assert cli._find_standalone_chroma_binary(venv_python, worktree / "data" / "chroma") is None
+
+    standalone = worktree / "data" / "bin" / "chroma"
+    standalone.parent.mkdir(parents=True, exist_ok=True)
+    standalone.write_text("#!/bin/sh\nexit 0\n")
+    standalone.chmod(0o755)
+    assert cli._find_standalone_chroma_binary(venv_python, worktree / "data" / "chroma") == standalone
+
+    custom = worktree / "custom-chroma"
+    custom.write_text("#!/bin/sh\nexit 0\n")
+    custom.chmod(0o755)
+    monkeypatch.setenv("ODYSSEUS_CHROMA_BIN", str(custom))
+    assert cli._find_standalone_chroma_binary(venv_python, worktree / "data" / "chroma") == custom
 
 
 def test_a_pid_is_never_trusted_without_its_command_line(cli, worktree, monkeypatch):
