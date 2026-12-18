@@ -7,6 +7,7 @@
     "tests/chatPhotoEditorIntegrity.test.mjs",
     "tests/chatProcessingHandoff.test.mjs",
     "tests/cookbookRunningPresentation.test.mjs",
+    "tests/cookbookServeModelMetadata.test.mjs",
     "tests/copyChatHeader.test.mjs",
     "tests/emailReplyStream.test.mjs",
     "tests/galleryModelPickerSync.test.mjs",
