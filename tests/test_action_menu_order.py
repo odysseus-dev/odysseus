@@ -2,7 +2,7 @@ from pathlib import Path
 import subprocess
 
 from tests.helpers.stylesheets import app_css
-from tests.helpers.js_modules import email_library_source
+from tests.helpers.js_modules import document_library_source, email_library_source
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,7 +10,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_shared_action_menu_order_is_used_by_item_menus() -> None:
     expected_imports = {
-        "static/js/documentLibrary.js": "orderActionMenuItems",
         "static/js/tasks.js": "orderActionMenuItems",
         "static/js/sessions.js": "orderActionMenuItems",
         "static/js/research/panel.js": "orderActionMenuItems",
@@ -20,11 +19,11 @@ def test_shared_action_menu_order_is_used_by_item_menus() -> None:
         source = (ROOT / relative_path).read_text(encoding="utf-8")
         assert "actionMenuOrder.js" in source
         assert helper in source
-    # The email library is a package, so the import and the call can sit in
-    # different modules of it.
-    email = email_library_source()
-    assert "actionMenuOrder.js" in email
-    assert "orderActionMenuItems" in email
+    # Email library and Document library are modular packages, so the import
+    # and the call live inside their extracted modules.
+    for pkg_source in (email_library_source(), document_library_source()):
+        assert "actionMenuOrder.js" in pkg_source
+        assert "orderActionMenuItems" in pkg_source
 
 
 def test_common_action_order_matches_product_convention() -> None:
@@ -68,7 +67,6 @@ def test_dropdown_select_actions_use_the_canonical_icon() -> None:
     source = (ROOT / "static/js/actionMenuOrder.js").read_text(encoding="utf-8")
     assert "export const SELECT_MENU_ICON" in source
     for relative_path in (
-        "static/js/documentLibrary.js",
         "static/js/memory.js",
         "static/js/sessions.js",
         "static/js/skills.js",
@@ -78,6 +76,7 @@ def test_dropdown_select_actions_use_the_canonical_icon() -> None:
         module = (ROOT / relative_path).read_text(encoding="utf-8")
         assert "SELECT_MENU_ICON" in module
     assert "SELECT_MENU_ICON" in email_library_source()
+    assert "SELECT_MENU_ICON" in document_library_source()
 
 
 def test_email_filter_menu_has_context_title() -> None:
@@ -396,7 +395,7 @@ def test_unsubscribe_scan_defaults_to_bounded_page_in_api_and_tool_prompt() -> N
 
 def test_item_menus_share_the_standard_dropdown_classes() -> None:
     expected = {
-        "static/js/documentLibrary.js": "dropdown session-dropdown-menu doclib-card-dropdown",
+        "static/js/document/ui/library/documentsView.js": "dropdown session-dropdown-menu doclib-card-dropdown",
         "static/js/memory.js": "dropdown session-dropdown-menu memory-item-dropdown",
         "static/js/tasks.js": "dropdown session-dropdown-menu task-dropdown",
         "static/js/skills.js": "dropdown session-dropdown-menu skill-kebab-menu",
