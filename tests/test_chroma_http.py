@@ -1724,3 +1724,51 @@ def test_malformed_payload_is_bounded_without_full_repr_and_trace_id_is_scrubbed
         assert "bearer-leak-999" not in tid
         assert "...(truncated)" in tid
         assert len(tid) <= 160
+
+
+def test_unencoded_slash_in_userinfo_does_not_leak_partial_credentials():
+    """Unencoded '/' in userinfo must not leak partial credentials from parsed.port or _redact_url_for_error."""
+    from src.chroma_http import _redact_url_for_error
+
+    # 1. resolve_chroma_endpoint("https://user:pa/ss@host:8443", 8000) must not leak user, pa, or ss
+    with pytest.raises(ValueError) as exc:
+        resolve_chroma_endpoint("https://user:pa/ss@host:8443", 8000)
+    msg = str(exc.value)
+    assert msg == "Invalid Chroma port in URL"
+    assert exc.value.__cause__ is None
+    for leaked in ("user", "pa", "ss"):
+        assert leaked not in msg
+
+    # 2. _redact_url_for_error must redact unencoded '/' in userinfo while preserving host:port and IPv6 URLs
+    assert _redact_url_for_error("https://user:pa/ss@host:8443") == "https://***@host:8443"
+    assert _redact_url_for_error("https://user:pa/ss@evil.example/") == "https://***@evil.example/"
+    assert _redact_url_for_error("user:pa/ss@host:8443") == "***@host:8443"
+    assert _redact_url_for_error("host:8443/users/a@b") == "host:8443/users/a@b"
+    assert _redact_url_for_error("https://host:8443/users/a@b") == "https://host:8443/users/a@b"
+    assert _redact_url_for_error("https://[::1]:8443/users/a@b") == "https://[::1]:8443/users/a@b"
+    assert _redact_url_for_error("https://[::1]/users/a@b") == "https://[::1]/users/a@b"
+    assert _redact_url_for_error("https://host:8443/api") == "https://host:8443/api"
+
+    # 3. 3xx Location header of https://user:pa/ss@evil.example/ must not echo pa or ss
+    def redir_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            307,
+            headers={"Location": "https://user:pa/ss@evil.example/"},
+            text="",
+        )
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(redir_handler)) as client:
+        with pytest.raises(ChromaClientError) as exc_redir:
+            client.get_collection("slash-redir")
+        msg_redir = str(exc_redir.value)
+        for leaked in ("user", "pa", "ss"):
+            assert leaked not in msg_redir
+
+        # Also exercise _raise_for_response directly with the same Location header
+        raw_resp = httpx.Response(307, headers={"Location": "https://user:pa/ss@evil.example/"}, text="")
+        with pytest.raises(ChromaClientError) as exc_direct:
+            client._raise_for_response(raw_resp)
+        msg_direct = str(exc_direct.value)
+        for leaked in ("user", "pa", "ss"):
+            assert leaked not in msg_direct
+        assert "https://***@evil.example/" in msg_direct

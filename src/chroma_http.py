@@ -88,6 +88,15 @@ def _redact_url_for_error(raw: str) -> str:
     if "?" in before_slash or "#" in before_slash:
         return f"{scheme_prefix}{_strip_query_and_fragment(before_slash)}"
 
+    if (
+        ":" in before_slash
+        and "@" in suffix
+        and not (before_slash.startswith("[") and before_slash.endswith("]"))
+        and not before_slash.rsplit(":", 1)[1].isdigit()
+    ):
+        _, host_and_path = rest.rsplit("@", 1)
+        return f"{scheme_prefix}***@{_strip_query_and_fragment(host_and_path)}"
+
     return f"{scheme_prefix}{before_slash}{_strip_query_and_fragment(suffix)}"
 
 
@@ -415,12 +424,16 @@ def resolve_chroma_endpoint(
             use_ssl = True
             scheme = "https"
         probe_host = _decode_ipv6_zone_for_socket(parsed.hostname)
-        resolved_port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+        try:
+            parsed_port = parsed.port
+        except ValueError:
+            raise ValueError("Invalid Chroma port in URL") from None
+        resolved_port = parsed_port if parsed_port is not None else (443 if scheme == "https" else 80)
         if not (1 <= resolved_port <= 65535):
             raise ValueError(f"Invalid Chroma port: {resolved_port}")
         netloc_host = _format_host_for_url(probe_host)
-        if parsed.port is not None:
-            netloc = f"{netloc_host}:{parsed.port}"
+        if parsed_port is not None:
+            netloc = f"{netloc_host}:{parsed_port}"
         else:
             netloc = netloc_host
         base_path = parsed.path.rstrip("/")
