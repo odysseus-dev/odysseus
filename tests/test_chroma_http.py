@@ -1422,3 +1422,305 @@ def test_endpoint_and_redirect_edge_cases():
     ):
         with pytest.raises(ValueError):
             resolve_chroma_endpoint(ctrl_url, 8100)
+
+
+def test_redact_url_for_error_handles_hash_and_question_in_userinfo():
+    """A1: Credentials containing '#' or '?' must be redacted before query/fragment stripping."""
+    from src.chroma_http import _redact_url_for_error
+
+    # Direct helper coverage: '#' and '?' in userinfo, multiple '@', '@' in path, IPv6, no-scheme.
+    cases = [
+        ("https://admin:sup#ersecret@host:8443", "https://***@host:8443"),
+        ("https://admin:sup?ersecret@host:8443/api?tok=qsecret#frag", "https://***@host:8443/api"),
+        ("https://admin:sup#er/secret@host:8443/api?tok=qsecret", "https://***@host:8443/api"),
+        (
+            "https://alice@corp:p#w?x@other.example:8443/@user/path?token=qsecret",
+            "https://***@other.example:8443/@user/path",
+        ),
+        ("https://other.example/@user/path?token=qsecret", "https://other.example/@user/path"),
+        ("https://admin:sup#ersecret@[::1]:8443/v2?k=v", "https://***@[::1]:8443/v2"),
+        (
+            "https://admin:sup?ersecret@[fe80::1%25eth0]:8443?q=1",
+            "https://***@[fe80::1%25eth0]:8443",
+        ),
+        ("admin:sup#ersecret@host:8443", "***@host:8443"),
+        ("admin:sup?ersecret@[::1]:8443", "***@[::1]:8443"),
+        ("other.example/@user/path?q=1", "other.example/@user/path"),
+    ]
+    for raw, expected in cases:
+        redacted = _redact_url_for_error(raw)
+        assert redacted == expected, f"raw={raw!r} got={redacted!r} expected={expected!r}"
+        for leaked in ("admin", "sup", "ersecret", "alice", "corp", "qsecret"):
+            assert leaked not in redacted
+
+    # resolve_chroma_endpoint ValueError must not echo any credential fragment.
+    for bad_url in (
+        "https://admin:sup#ersecret@host:8443",
+        "https://admin:sup?ersecret@host:8443",
+        "https://admin:sup#ersecret@[::1]:8443",
+        "http://admin:sup#ersecret@host:8100/a\r\nb",
+    ):
+        with pytest.raises(ValueError) as exc:
+            resolve_chroma_endpoint(bad_url, 8100)
+        msg = str(exc.value)
+        for leaked in ("admin", "sup", "ersecret"):
+            assert leaked not in msg, f"leaked {leaked!r} in {msg!r}"
+
+    # Redirect Location containing '#' or '?' inside userinfo must also redact cleanly
+    # (both when httpx rejects the Location header before _raise_for_response and when _raise_for_response handles it).
+    def redir_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/collections/hash-pw"):
+            return httpx.Response(
+                307,
+                headers={"Location": "https://admin:sup#ersecret@evil.example/api?tok=qsecret"},
+                text="",
+            )
+        if request.url.path.endswith("/collections/hash-num-pw"):
+            return httpx.Response(
+                307,
+                headers={"Location": "https://admin:9999#ersecret@evil.example/api?tok=qsecret"},
+                text="",
+            )
+        if request.url.path.endswith("/collections/qmark-ipv6"):
+            return httpx.Response(
+                307,
+                headers={"Location": "https://admin:9999?ersecret@[::1]:8443/@user/path?tok=qsecret"},
+                text="",
+            )
+        return httpx.Response(500, text="unexpected")
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(redir_handler)) as client:
+        with pytest.raises(ChromaClientError) as exc1:
+            client.get_collection("hash-pw")
+        msg1 = str(exc1.value)
+        for leaked in ("admin", "sup", "ersecret", "qsecret"):
+            assert leaked not in msg1
+
+        with pytest.raises(ChromaClientError) as exc1b:
+            client.get_collection("hash-num-pw")
+        msg1b = str(exc1b.value)
+        for leaked in ("admin", "9999", "ersecret", "qsecret"):
+            assert leaked not in msg1b
+        assert "https://***@evil.example/api" in msg1b
+
+        with pytest.raises(ChromaClientError) as exc2:
+            client.get_collection("qmark-ipv6")
+        msg2 = str(exc2.value)
+        for leaked in ("admin", "9999", "ersecret", "qsecret"):
+            assert leaked not in msg2
+        assert "https://***@[::1]:8443/@user/path" in msg2
+
+
+def test_exception_chains_do_not_leak_secrets_in_formatted_traceback(monkeypatch):
+    """A2: Chained causes must not expose raw server text or configured secrets in tracebacks."""
+    import traceback
+
+    secret = "tb-secret-998877"
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_PROVIDER", "token")
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_CREDENTIALS", secret)
+    monkeypatch.delenv("CHROMA_AUTH_TOKEN_TRANSPORT_HEADER", raising=False)
+
+    # 1. heartbeat() non-integer value containing secret
+    def hb_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"nanosecond heartbeat": f"bad-hb-{secret}"})
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(hb_handler)) as client:
+        with pytest.raises(ChromaClientError) as exc_hb:
+            client.heartbeat()
+        tb_hb = "".join(traceback.format_exception(type(exc_hb.value), exc_hb.value, exc_hb.value.__traceback__))
+        assert exc_hb.value.__cause__ is None
+        assert secret not in tb_hb
+
+    # 2. _decode_json_body() invalid UTF-8 / malformed JSON echoing secret
+    def bad_json_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=f"not-json-{secret}".encode("utf-8"))
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(bad_json_handler)) as client:
+        with pytest.raises(ChromaClientError) as exc_json:
+            client.heartbeat()
+        tb_json = "".join(
+            traceback.format_exception(type(exc_json.value), exc_json.value, exc_json.value.__traceback__)
+        )
+        assert exc_json.value.__cause__ is None
+        assert secret not in tb_json
+
+    # 3. _request() httpx.HTTPError carrying secret in transport message
+    def err_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"dial failed with {secret}")
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(err_handler)) as client:
+        with pytest.raises(ChromaClientError) as exc_req:
+            client.heartbeat()
+        tb_req = "".join(
+            traceback.format_exception(type(exc_req.value), exc_req.value, exc_req.value.__traceback__)
+        )
+        assert exc_req.value.__cause__ is None
+        assert secret not in tb_req
+
+    # 4. ChromaCollection._resolve_client() failure carrying secret
+    def col_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id": "c1", "name": "test", "metadata": {}})
+
+    def broken_resolver() -> ChromaHttpClient:
+        raise RuntimeError(f"resolver exploded with {secret}")
+
+    client = ChromaHttpClient(
+        "127.0.0.1",
+        8100,
+        transport=httpx.MockTransport(col_handler),
+        client_resolver=broken_resolver,
+    )
+    col = client.get_collection("test")
+    client.close()
+    with pytest.raises(ChromaClientError) as exc_res:
+        col.count()
+    tb_res = "".join(
+        traceback.format_exception(type(exc_res.value), exc_res.value, exc_res.value.__traceback__)
+    )
+    assert exc_res.value.__cause__ is None
+    assert secret not in tb_res
+
+
+def test_scrubbing_handles_repr_escaped_secrets_and_basic_auth_parts(monkeypatch):
+    """A3: Secrets with backslashes/quotes must not bypass repr/JSON scrubbing; Basic user/pass scrubbed individually."""
+    # 1. Secrets containing backslash, single quote, and double quote
+    for raw_secret in (
+        r"tok\backslash-111",
+        "tok'single-222",
+        'tok"double-333',
+        "tok\\mix'and\"444",
+    ):
+        monkeypatch.setenv("CHROMA_CLIENT_AUTH_PROVIDER", "token")
+        monkeypatch.setenv("CHROMA_CLIENT_AUTH_CREDENTIALS", raw_secret)
+        monkeypatch.delenv("CHROMA_AUTH_TOKEN_TRANSPORT_HEADER", raising=False)
+
+        def handler(request: httpx.Request, s: str = raw_secret) -> httpx.Response:
+            if request.url.path.endswith("/collections/malformed"):
+                # Both single and double quotes present in same string to force repr escaping
+                return httpx.Response(200, json=[f"quote ' and \" with {s}"])
+            return httpx.Response(401, text=json.dumps({"echo": s}))
+
+        with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(ChromaClientError) as exc_m:
+                client.get_collection("malformed")
+            msg_m = str(exc_m.value)
+            assert raw_secret not in msg_m
+            assert repr(raw_secret)[1:-1] not in msg_m
+            assert json.dumps(raw_secret)[1:-1] not in msg_m
+            assert "[REDACTED]" in msg_m
+
+            with pytest.raises(ChromaClientError) as exc_e:
+                client.get_collection("err")
+            msg_e = str(exc_e.value)
+            assert raw_secret not in msg_e
+            assert json.dumps(raw_secret)[1:-1] not in msg_e
+            assert "[REDACTED]" in msg_e
+
+    # 2. Basic auth: password and username echoed alone (including quotes/backslash in password)
+    basic_user = "alice99"
+    basic_pass = "p\\ass'wo\"rd88"
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_PROVIDER", "basic")
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_CREDENTIALS", f"{basic_user}:{basic_pass}")
+
+    def basic_parts_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/collections/pass-only"):
+            return httpx.Response(401, text=f"Rejected password {basic_pass}")
+        if request.url.path.endswith("/collections/user-only"):
+            return httpx.Response(200, json=[f"user={basic_user} pw={basic_pass}"])
+        return httpx.Response(500, text="unexpected")
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(basic_parts_handler)) as client:
+        with pytest.raises(ChromaClientError) as exc_p:
+            client.get_collection("pass-only")
+        msg_p = str(exc_p.value)
+        assert basic_pass not in msg_p
+        assert "p\\ass" not in msg_p
+        assert "[REDACTED]" in msg_p
+
+        with pytest.raises(ChromaClientError) as exc_u:
+            client.get_collection("user-only")
+        msg_u = str(exc_u.value)
+        assert basic_user not in msg_u
+        assert basic_pass not in msg_u
+        assert repr(basic_pass)[1:-1] not in msg_u
+        assert "[REDACTED]" in msg_u
+
+    # 3. Direct Authorization: Basic header without env vars must also scrub user/pass parts
+    monkeypatch.delenv("CHROMA_CLIENT_AUTH_PROVIDER", raising=False)
+    monkeypatch.delenv("CHROMA_CLIENT_AUTH_CREDENTIALS", raising=False)
+    raw_hdr_b64 = base64.b64encode(b"hdruser7:hdrpass9").decode("ascii")
+
+    def hdr_basic_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, text="denied hdruser7 and hdrpass9")
+
+    with ChromaHttpClient(
+        "127.0.0.1",
+        8100,
+        headers={"Authorization": f"Basic {raw_hdr_b64}"},
+        transport=httpx.MockTransport(hdr_basic_handler),
+    ) as client:
+        with pytest.raises(ChromaClientError) as exc_h:
+            client.get_collection("hdr")
+        msg_h = str(exc_h.value)
+        assert "hdruser7" not in msg_h
+        assert "hdrpass9" not in msg_h
+
+    # 4. Short (< 3 chars) Basic username must NOT mangle unrelated text
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_PROVIDER", "basic")
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_CREDENTIALS", "ab:longpass777")
+
+    def short_user_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, text="about ab_unrelated longpass777")
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(short_user_handler)) as client:
+        with pytest.raises(ChromaClientError) as exc_s:
+            client.get_collection("short")
+        msg_s = str(exc_s.value)
+        assert "about" in msg_s
+        assert "longpass777" not in msg_s
+
+
+def test_malformed_payload_is_bounded_without_full_repr_and_trace_id_is_scrubbed_and_bounded(monkeypatch):
+    """A4: Large malformed 2xx bodies are bounded without full repr; chroma-trace-id is scrubbed and bounded."""
+    from src.chroma_http import _format_malformed_payload
+
+    class _BoomRepr:
+        def __repr__(self) -> str:
+            raise AssertionError("_BoomRepr.__repr__ must not be called for elements past the bound")
+
+    huge_list = [f"item-{i}" for i in range(10)] + [_BoomRepr()] + [f"tail-{i}" for i in range(1000)]
+    formatted_list = _format_malformed_payload("Unexpected list", huge_list)
+    assert "(type=list)" in formatted_list
+    assert len(formatted_list) <= 350
+
+    huge_dict = {f"k{i}": i for i in range(10)}
+    huge_dict["boom"] = _BoomRepr()
+    formatted_dict = _format_malformed_payload("Unexpected dict", huge_dict)
+    assert "(type=dict)" in formatted_dict
+    assert len(formatted_dict) <= 350
+
+    # chroma-trace-id scrubbing and bounding
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_PROVIDER", "token")
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_CREDENTIALS", "trace-secret-4242")
+    monkeypatch.delenv("CHROMA_AUTH_TOKEN_TRANSPORT_HEADER", raising=False)
+
+    def trace_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            500,
+            headers={
+                "chroma-trace-id": f"Bearer bearer-leak-999 trace-secret-4242 {'z' * 500}",
+            },
+            text="server error",
+        )
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(trace_handler)) as client:
+        with pytest.raises(ChromaClientError) as exc:
+            client.get_collection("trace-test")
+        msg = str(exc.value)
+        tid = exc.value.trace_id or ""
+        assert "trace-secret-4242" not in msg
+        assert "trace-secret-4242" not in tid
+        assert "bearer-leak-999" not in msg
+        assert "bearer-leak-999" not in tid
+        assert "...(truncated)" in tid
+        assert len(tid) <= 160

@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import base64
 import ipaddress
+import itertools
 import json
 import math
 import os
 import re
+import reprlib
 import struct
 import threading
 import urllib.parse
@@ -41,29 +43,71 @@ _BASIC_B64_RE = re.compile(
     r"(?=\s|$|[,;)\"'\]}])"
 )
 _SECRET_HEADER_TOKENS = ("auth", "token", "secret", "key", "pass", "cred")
+_BOUNDED_REPR = reprlib.Repr()
+_BOUNDED_REPR.maxlevel = 2
+_BOUNDED_REPR.maxdict = 4
+_BOUNDED_REPR.maxlist = 4
+_BOUNDED_REPR.maxtuple = 4
+_BOUNDED_REPR.maxset = 4
+_BOUNDED_REPR.maxstring = 160
+_BOUNDED_REPR.maxother = 120
 
 
-def _redact_url_for_error(raw: str) -> str:
-    """Strip embedded credentials (using the last '@' in authority like urllib), query, and fragment."""
-    text = str(raw or "")
+def _strip_query_and_fragment(text: str) -> str:
     for sep in ("?", "#"):
         if sep in text:
             text = text.split(sep, 1)[0]
+    return text
+
+
+def _redact_url_for_error(raw: str) -> str:
+    """Strip embedded credentials before query/fragment stripping, keeping '@' in path visible."""
+    text = str(raw or "")
+    scheme_prefix = ""
+    rest = text
     if "://" in text:
         scheme, rest = text.split("://", 1)
-        if "/" in rest:
-            authority, path_rest = rest.split("/", 1)
-            suffix = "/" + path_rest
-        else:
-            authority, suffix = rest, ""
-        if "@" in authority:
-            _, host_part = authority.rsplit("@", 1)
-            authority = f"***@{host_part}"
-        return f"{scheme}://{authority}{suffix}"
-    if "@" in text:
-        _, host_part = text.rsplit("@", 1)
-        return f"***@{host_part}"
-    return text
+        scheme_prefix = f"{scheme}://"
+
+    if "/" in rest:
+        before_slash, after_slash = rest.split("/", 1)
+        suffix = "/" + after_slash
+    else:
+        before_slash, suffix = rest, ""
+
+    if "@" in before_slash:
+        _, host_part = before_slash.rsplit("@", 1)
+        if "?" in host_part or "#" in host_part:
+            return f"{scheme_prefix}***@{_strip_query_and_fragment(host_part)}"
+        return f"{scheme_prefix}***@{host_part}{_strip_query_and_fragment(suffix)}"
+
+    if ("?" in before_slash or "#" in before_slash) and "@" in rest:
+        _, host_and_path = rest.rsplit("@", 1)
+        return f"{scheme_prefix}***@{_strip_query_and_fragment(host_and_path)}"
+
+    if "?" in before_slash or "#" in before_slash:
+        return f"{scheme_prefix}{_strip_query_and_fragment(before_slash)}"
+
+    return f"{scheme_prefix}{before_slash}{_strip_query_and_fragment(suffix)}"
+
+
+def _expand_secret_forms(secrets: Sequence[str]) -> Tuple[str, ...]:
+    """Include repr-escaped and JSON-escaped variants of configured secrets (min length 3)."""
+    forms: List[str] = []
+    for secret in secrets:
+        if not secret:
+            continue
+        forms.append(secret)
+        if len(secret) >= 3:
+            for variant in (
+                repr(secret)[1:-1],
+                secret.replace("\\", "\\\\").replace("'", "\\'"),
+                secret.replace("\\", "\\\\").replace('"', '\\"'),
+                json.dumps(secret)[1:-1],
+            ):
+                if len(variant) >= 3:
+                    forms.append(variant)
+    return tuple(sorted(set(forms), key=len, reverse=True))
 
 
 def _scrub_error_detail(
@@ -74,7 +118,7 @@ def _scrub_error_detail(
 ) -> str:
     """Scrub configured credentials and auth tokens, then bound error detail length."""
     cleaned = str(text)
-    for secret in secrets:
+    for secret in _expand_secret_forms(secrets):
         if secret and secret in cleaned:
             cleaned = cleaned.replace(secret, "[REDACTED]")
     cleaned = _AUTH_HEADER_RE.sub(r"\1[REDACTED]", cleaned)
@@ -85,6 +129,44 @@ def _scrub_error_detail(
     return cleaned
 
 
+def _summarize_payload(value: Any, *, secrets: Sequence[str] = (), depth: int = 0) -> str:
+    """Build a bounded representation of a malformed payload without full repr() on huge containers."""
+    if isinstance(value, str):
+        max_secret = max((len(s) for s in secrets), default=0)
+        window = max(1024, max_secret + 256)
+        sample = value[:window] + ("...(truncated)" if len(value) > window else "")
+        scrubbed = _scrub_error_detail(sample, secrets=secrets, max_len=160)
+        return repr(scrubbed)
+    if value is None or isinstance(value, (bool, int, float)):
+        return repr(value)
+    if isinstance(value, list):
+        if depth >= 2:
+            return f"[... ({len(value)} items)]"
+        items = [_summarize_payload(item, secrets=secrets, depth=depth + 1) for item in value[:4]]
+        if len(value) > 4:
+            items.append(f"... ({len(value)} items)")
+        return "[" + ", ".join(items) + "]"
+    if isinstance(value, tuple):
+        if depth >= 2:
+            return f"(... ({len(value)} items))"
+        items = [_summarize_payload(item, secrets=secrets, depth=depth + 1) for item in value[:4]]
+        if len(value) > 4:
+            items.append(f"... ({len(value)} items)")
+        return "(" + ", ".join(items) + ("," if len(items) == 1 and len(value) == 1 else "") + ")"
+    if isinstance(value, dict):
+        if depth >= 2:
+            return f"{{... ({len(value)} keys)}}"
+        pairs = [
+            f"{_summarize_payload(k, secrets=secrets, depth=depth + 1)}: "
+            f"{_summarize_payload(v, secrets=secrets, depth=depth + 1)}"
+            for k, v in itertools.islice(value.items(), 4)
+        ]
+        if len(value) > 4:
+            pairs.append(f"... ({len(value)} keys)")
+        return "{" + ", ".join(pairs) + "}"
+    return _scrub_error_detail(_BOUNDED_REPR.repr(value), secrets=secrets, max_len=160)
+
+
 def _format_malformed_payload(
     context: str,
     payload: Any,
@@ -92,8 +174,12 @@ def _format_malformed_payload(
     secrets: Sequence[str] = (),
     max_len: int = 256,
 ) -> str:
-    """Format a 2xx shape-guard error with payload type and scrubbed, bounded repr."""
-    summary = _scrub_error_detail(repr(payload), secrets=secrets, max_len=max_len)
+    """Format a 2xx shape-guard error with payload type and scrubbed, bounded summary."""
+    summary = _scrub_error_detail(
+        _summarize_payload(payload, secrets=secrets),
+        secrets=secrets,
+        max_len=max_len,
+    )
     return f"{context} (type={type(payload).__name__}): {summary}"
 
 
@@ -101,8 +187,16 @@ def _collect_configured_secrets(
     auth_headers: Mapping[str, str],
     extra_headers: Optional[Mapping[str, str]],
 ) -> Tuple[str, ...]:
-    """Collect configured credential values (raw and encoded) for scrubbing server text."""
+    """Collect configured credential values (raw, Basic user/pass parts, and encoded) for scrubbing."""
     candidates: List[str] = []
+
+    def _add_basic_parts(raw_creds: str) -> None:
+        if ":" not in raw_creds:
+            return
+        user, password = raw_creds.split(":", 1)
+        for part in (user.strip(), password.strip()):
+            if len(part) >= 3:
+                candidates.append(part)
 
     def _add_value(val: Any) -> None:
         if not isinstance(val, str):
@@ -116,9 +210,26 @@ def _collect_configured_secrets(
                 token = stripped[len(prefix) :].strip()
                 if len(token) >= 3:
                     candidates.append(token)
+                if prefix == "basic " and token:
+                    try:
+                        decoded = base64.b64decode(token.encode("ascii"), validate=True).decode("utf-8")
+                    except (ValueError, UnicodeDecodeError):
+                        decoded = ""
+                    if decoded:
+                        if len(decoded.strip()) >= 3:
+                            candidates.append(decoded.strip())
+                        _add_basic_parts(decoded)
 
-    if (os.getenv("CHROMA_CLIENT_AUTH_PROVIDER") or "").strip():
-        _add_value(os.getenv("CHROMA_CLIENT_AUTH_CREDENTIALS"))
+    provider = (os.getenv("CHROMA_CLIENT_AUTH_PROVIDER") or "").strip()
+    if provider:
+        env_creds = os.getenv("CHROMA_CLIENT_AUTH_CREDENTIALS")
+        _add_value(env_creds)
+        lowered_provider = provider.lower()
+        if isinstance(env_creds, str) and (
+            lowered_provider in ("basic", "chromadb.auth.basic_authn.basicauthclientprovider")
+            or lowered_provider.endswith(".basicauthclientprovider")
+        ):
+            _add_basic_parts(env_creds)
     for v in auth_headers.values():
         _add_value(v)
     if extra_headers:
@@ -524,7 +635,8 @@ class ChromaCollection:
         except ChromaClientError:
             raise
         except Exception as exc:
-            raise ChromaClientError(f"Chroma client unavailable after reset: {exc}") from exc
+            err_text = _scrub_error_detail(str(exc), secrets=client._configured_secrets)
+            raise ChromaClientError(f"Chroma client unavailable after reset: {err_text}") from None
         self._client = fresh
         return fresh
 
@@ -922,13 +1034,18 @@ class ChromaHttpClient:
             raise ChromaClientError(
                 f"Invalid JSON response from Chroma ({response.status_code}): {err_text}",
                 status_code=response.status_code,
-            ) from exc
+            ) from None
 
     def _raise_for_response(self, response: httpx.Response, *, is_heartbeat: bool = False) -> None:
         if 200 <= response.status_code < 300:
             return
 
-        trace_id = response.headers.get("chroma-trace-id")
+        raw_trace_id = response.headers.get("chroma-trace-id")
+        trace_id = (
+            _scrub_error_detail(raw_trace_id, secrets=self._configured_secrets, max_len=128)
+            if raw_trace_id
+            else None
+        )
         suffix = f" (trace ID: {trace_id})" if trace_id else ""
 
         if 300 <= response.status_code < 400:
@@ -1009,8 +1126,12 @@ class ChromaHttpClient:
             try:
                 response = self._http.request(method, url, **kwargs)
             except httpx.HTTPError as exc:
-                err_text = _scrub_error_detail(str(exc), secrets=self._configured_secrets)
-                raise ChromaClientError(f"Chroma HTTP request failed ({method} {path}): {err_text}") from exc
+                raw_err = str(exc)
+                if "invalid url in location header" in raw_err.lower():
+                    err_text = "Invalid URL in redirect Location header"
+                else:
+                    err_text = _scrub_error_detail(raw_err, secrets=self._configured_secrets)
+                raise ChromaClientError(f"Chroma HTTP request failed ({method} {path}): {err_text}") from None
 
             self._raise_for_response(response, is_heartbeat=is_heartbeat)
             return self._decode_json_body(response)
@@ -1037,10 +1158,10 @@ class ChromaHttpClient:
             )
         try:
             return int(raw_hb)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError):
             raise ChromaClientError(
                 self._format_malformed_payload("Unexpected Chroma heartbeat value", raw_hb)
-            ) from exc
+            ) from None
 
     def get_pre_flight_checks(self) -> Dict[str, Any]:
         with self._preflight_lock:
