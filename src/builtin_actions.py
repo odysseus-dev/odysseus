@@ -3584,14 +3584,18 @@ async def action_cookbook_serve(
                 _settings["utility_model"] = selected_model
             _save_settings(_settings)
             if owner:
-                from routes.prefs_routes import _load_for_user, _save_for_user
-                _prefs = _load_for_user(owner)
-                _prefs["default_endpoint_id"] = endpoint_id
-                _prefs["default_model"] = selected_model
-                if not (_prefs.get("utility_endpoint_id") or "").strip():
-                    _prefs["utility_endpoint_id"] = endpoint_id
-                    _prefs["utility_model"] = selected_model
-                _save_for_user(owner, _prefs)
+                from routes.prefs_routes import _mutate_for_user
+
+                # Check and set inside one store transaction so a Settings
+                # save made while the model was starting is not reverted.
+                def _point_defaults_at_served_model(_prefs: dict) -> None:
+                    _prefs["default_endpoint_id"] = endpoint_id
+                    _prefs["default_model"] = selected_model
+                    if not (_prefs.get("utility_endpoint_id") or "").strip():
+                        _prefs["utility_endpoint_id"] = endpoint_id
+                        _prefs["utility_model"] = selected_model
+
+                _mutate_for_user(owner, _point_defaults_at_served_model)
         except Exception as e:
             logger.warning(f"cookbook_serve: default endpoint update failed: {e}")
     # Register the new task in cookbook_state.json + stamp it with our
