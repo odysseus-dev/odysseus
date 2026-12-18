@@ -1208,3 +1208,217 @@ def test_endpoint_rejects_userinfo_and_redacts_secrets_in_errors():
         assert "tokensecret123" not in echo_msg
         assert "dXNlcjpwYXNz" not in echo_msg
         assert len(echo_msg) < 700
+
+
+def test_2xx_shape_errors_scrub_secrets_and_report_type(monkeypatch):
+    """2xx shape-guard errors must report payload type and scrub/truncate echoed secrets."""
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_PROVIDER", "token")
+    monkeypatch.setenv("CHROMA_AUTH_TOKEN_TRANSPORT_HEADER", "X-Chroma-Token")
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_CREDENTIALS", "custom-tok-secret-999")
+
+    responses = {}
+    pad = "Z" * 800
+    secret_str = f"echoed custom-tok-secret-999 and Bearer bearer-leak-888 {pad}"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        for suffix, resp in responses.items():
+            if path.endswith(suffix):
+                return resp
+        return httpx.Response(500, text="unexpected")
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler)) as client:
+        responses["/heartbeat"] = httpx.Response(200, json=[secret_str])
+        with pytest.raises(ChromaClientError) as exc:
+            client.heartbeat()
+        assert "type=list" in str(exc.value)
+        assert "custom-tok-secret-999" not in str(exc.value)
+        assert "bearer-leak-888" not in str(exc.value)
+        assert len(str(exc.value)) < 450
+
+        responses["/collections/bad"] = httpx.Response(200, json={"id": "", "name": secret_str})
+        with pytest.raises(ChromaClientError) as exc:
+            client.get_collection("bad")
+        assert "type=dict" in str(exc.value)
+        assert "custom-tok-secret-999" not in str(exc.value)
+        assert "bearer-leak-888" not in str(exc.value)
+        assert len(str(exc.value)) < 450
+
+        responses["/collections"] = httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        col = client.get_or_create_collection("test")
+
+        for suffix, bad_payload, call in (
+            ("/count", secret_str, lambda: col.count()),
+            ("/get", [secret_str], lambda: col.get(ids=["1"])),
+            ("/query", [secret_str], lambda: col.query(query_embeddings=[[0.1, 0.2]])),
+            ("/delete", {"deleted": secret_str}, lambda: col.delete(ids=["1"])),
+        ):
+            responses[suffix] = httpx.Response(200, json=bad_payload)
+            with pytest.raises(ChromaClientError) as exc:
+                call()
+            msg = str(exc.value)
+            assert "type=" in msg
+            assert "custom-tok-secret-999" not in msg
+            assert "bearer-leak-888" not in msg
+            assert len(msg) < 450
+
+
+def test_error_scrubbing_preserves_basic_prose_and_redacts_custom_header_credentials(monkeypatch):
+    """Ordinary prose like 'basic information' must not be mangled, while configured custom/Basic/Bearer credentials are scrubbed."""
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_PROVIDER", "token")
+    monkeypatch.setenv("CHROMA_AUTH_TOKEN_TRANSPORT_HEADER", "X-Chroma-Token")
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_CREDENTIALS", "custom-header-secret-777")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/collections/prose"):
+            return httpx.Response(
+                500,
+                text=(
+                    "Please provide basic information and basic auth details; "
+                    "X-Chroma-Token=custom-header-secret-777 "
+                    "X-Extra-Key=direct-header-secret-555 "
+                    "Authorization: Bearer bearer-secret-666 "
+                    "Basic dXNlcjpwYXNz"
+                ),
+            )
+        return httpx.Response(500, text="unexpected")
+
+    with ChromaHttpClient(
+        "127.0.0.1",
+        8100,
+        headers={"X-Extra-Key": "direct-header-secret-555"},
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        with pytest.raises(ChromaClientError) as exc:
+            client.get_collection("prose")
+        msg = str(exc.value)
+        assert "basic information" in msg
+        assert "basic auth" in msg
+        assert "custom-header-secret-777" not in msg
+        assert "direct-header-secret-555" not in msg
+        assert "bearer-secret-666" not in msg
+        assert "dXNlcjpwYXNz" not in msg
+
+    # BasicAuthClientProvider must scrub both raw credentials and base64-encoded form.
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_PROVIDER", "basic")
+    monkeypatch.delenv("CHROMA_AUTH_TOKEN_TRANSPORT_HEADER", raising=False)
+    monkeypatch.setenv("CHROMA_CLIENT_AUTH_CREDENTIALS", "alice:basicpass123")
+
+    def basic_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401,
+            text="Rejected basic credentials alice:basicpass123 (encoded YWxpY2U6YmFzaWNwYXNzMTIz)",
+        )
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(basic_handler)) as client:
+        with pytest.raises(ChromaClientError) as exc:
+            client.get_collection("any")
+        msg = str(exc.value)
+        assert "basic credentials" in msg
+        assert "alice:basicpass123" not in msg
+        assert "YWxpY2U6YmFzaWNwYXNzMTIz" not in msg
+
+
+@pytest.mark.parametrize(
+    "bad_response",
+    [
+        httpx.Response(200, content=b""),
+        httpx.Response(200, json=None),
+        httpx.Response(200, json=[]),
+        httpx.Response(200, json="not-an-object"),
+        httpx.Response(200, json=123),
+    ],
+)
+def test_preflight_non_object_2xx_raises_uncached_while_404_still_caches_empty(bad_response):
+    """A 2xx non-object preflight body must raise ChromaClientError without caching, while 404 still caches {}."""
+    state = {"bad": True, "calls": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state["calls"] += 1
+        if state["bad"]:
+            return bad_response
+        return httpx.Response(200, json={"max_batch_size": 128, "supports_base64_encoding": True})
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ChromaClientError) as exc:
+            client.get_pre_flight_checks()
+        assert "type=" in str(exc.value)
+        assert client._preflight is None
+
+        assert client.supports_base64_encoding() is False
+        assert client.get_max_batch_size() is None
+        assert client._preflight is None
+
+        state["bad"] = False
+        caps = client.get_pre_flight_checks()
+        assert caps == {"max_batch_size": 128, "supports_base64_encoding": True}
+        assert client.supports_base64_encoding() is True
+        assert client.get_max_batch_size() == 128
+        assert state["calls"] == 4
+
+
+def test_endpoint_and_redirect_edge_cases():
+    """Verify last-@ redirect redaction, IPv6 %25 zone-ID decoding for probe_host, bare host:abc rejection, and URL control-char rejection."""
+    # 1. Redirect Location with multiple '@' signs must redact up to the LAST '@' in authority (matching urllib).
+    def redir_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/collections/multi-at"):
+            return httpx.Response(
+                307,
+                headers={"Location": "https://alice@corp:mysecret@other.example/api?token=qsecret"},
+                text="",
+            )
+        if request.url.path.endswith("/collections/path-at"):
+            return httpx.Response(
+                307,
+                headers={"Location": "https://other.example/@user/path?token=qsecret"},
+                text="",
+            )
+        return httpx.Response(500, text="unexpected")
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(redir_handler)) as client:
+        with pytest.raises(ChromaClientError) as exc1:
+            client.get_collection("multi-at")
+        msg1 = str(exc1.value)
+        assert "alice" not in msg1
+        assert "corp" not in msg1
+        assert "mysecret" not in msg1
+        assert "qsecret" not in msg1
+        assert "other.example/api" in msg1
+
+        with pytest.raises(ChromaClientError) as exc2:
+            client.get_collection("path-at")
+        msg2 = str(exc2.value)
+        assert "qsecret" not in msg2
+        assert "https://other.example/@user/path" in msg2
+
+    # 2. Percent-encoded IPv6 zone ID must decode %25 -> % for socket probe_host while keeping RFC 6874 %25 in api_url.
+    api_url, probe_host, probe_port, use_ssl = resolve_chroma_endpoint("http://[fe80::1%25eth0]:8100", 8100)
+    assert api_url == "http://[fe80::1%25eth0]:8100/api/v2"
+    assert probe_host == "fe80::1%eth0"
+    assert probe_port == 8100
+    assert use_ssl is False
+
+    api_url2, probe_host2, probe_port2, _ = resolve_chroma_endpoint("[fe80::1%25eth0]:8200", 8100)
+    assert api_url2 == "http://[fe80::1%25eth0]:8200/api/v2"
+    assert probe_host2 == "fe80::1%eth0"
+    assert probe_port2 == 8200
+
+    api_url3, probe_host3, probe_port3, _ = resolve_chroma_endpoint("fe80::1%eth0", 8100)
+    assert api_url3 == "http://[fe80::1%25eth0]:8100/api/v2"
+    assert probe_host3 == "fe80::1%eth0"
+    assert probe_port3 == 8100
+
+    # 3. Bare host:abc (non-numeric port) and empty host :8100 must be rejected.
+    for bad_port_host in ("chroma:abc", ":8100", "chroma:"):
+        with pytest.raises(ValueError):
+            resolve_chroma_endpoint(bad_port_host, 8100)
+
+    # 4. Control characters and whitespace must be rejected in full URLs as well as bare hosts.
+    for ctrl_url in (
+        "http://chroma:8100/a\r\nb",
+        "http://chroma\x00.local:8100",
+        "https://chroma:8443/path with space",
+        "http://chroma:8100/tab\there",
+    ):
+        with pytest.raises(ValueError):
+            resolve_chroma_endpoint(ctrl_url, 8100)
