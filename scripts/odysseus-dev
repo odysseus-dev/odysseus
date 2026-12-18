@@ -299,27 +299,26 @@ def running_app(state):
 # ChromaDB
 # --------------------------------------------------------------------------
 
-def _find_standalone_chroma_binary(venv_python, chroma_path):
-    """Locate a standalone Rust `chroma` binary without using a Python chromadb install."""
+def _find_standalone_chroma_binary(root):
+    """Locate a standalone Rust `chroma` binary from ODYSSEUS_CHROMA_BIN or the worktree root."""
     override = (os.environ.get("ODYSSEUS_CHROMA_BIN") or "").strip()
     if override:
         candidate = Path(override)
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
-    repo_root = Path(venv_python).resolve().parent.parent.parent
-    local_bin = repo_root / "data" / "bin" / "chroma"
+    local_bin = Path(root) / "data" / "bin" / "chroma"
     if local_bin.is_file() and os.access(local_bin, os.X_OK):
         return local_bin
     return None
 
 
-def start_chroma(venv_python, port, chroma_path, log_path):
+def start_chroma(root, port, chroma_path, log_path):
     """Start our own standalone ChromaDB, or explain why we are going without one.
 
     Returns (entry_or_None, note). Adopting a foreign server is not one of
     the outcomes: the caller has already established that the port is free.
     """
-    binary = _find_standalone_chroma_binary(venv_python, chroma_path)
+    binary = _find_standalone_chroma_binary(root)
     if binary is None:
         return None, (
             "keyword-only mode: no standalone `chroma` binary found "
@@ -575,7 +574,7 @@ def refuse_if_taken(root, args, ports, state):
         )
 
 
-def resolve_chroma(args, state, ports, venv_python, data_dir, log_dir):
+def resolve_chroma(args, state, ports, root, data_dir, log_dir):
     """Decide what this worktree talks to for vectors.
 
     Returns (state_entry, port, note). The one outcome this never
@@ -602,7 +601,7 @@ def resolve_chroma(args, state, ports, venv_python, data_dir, log_dir):
         )
 
     entry, note = start_chroma(
-        venv_python, ports["chroma"], data_dir / "chroma", log_dir / "chroma.log"
+        root, ports["chroma"], data_dir / "chroma", log_dir / "chroma.log"
     )
     # If we could not start one, point the app at a port nothing is on
     # rather than at our derived one: otherwise a ChromaDB that binds
@@ -688,7 +687,7 @@ def cmd_up(args):
     app_log = log_dir / "app.log"
 
     chroma_entry, chroma_port, chroma_note = resolve_chroma(
-        args, state, ports, venv_python, data_dir, log_dir
+        args, state, ports, root, data_dir, log_dir
     )
     account = credentials(root)
     env = boot_environment(account, ports, chroma_port, data_dir)
