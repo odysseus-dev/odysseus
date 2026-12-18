@@ -548,3 +548,287 @@ def test_closed_standalone_client_raises_chroma_client_error_not_runtime_error()
         col.count()
     assert not isinstance(exc_info.value, ChromaNotFoundError)
     assert exc_info.value.error_type == "ClientClosedError"
+
+
+@pytest.mark.parametrize("method_name", ["add", "upsert"])
+def test_write_reset_between_preflight_and_send_recomputes_capabilities_and_batch_limit(method_name):
+    """Resetting the client between capability preflight and send must recompute encoding and batch limit for the fresh client."""
+    # Case A: old advertises base64=True, closes during preflight; fresh advertises base64=False.
+    old_writes = []
+    fresh_writes = []
+    old_client_box = {}
+
+    def old_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        if path.endswith("/pre-flight-checks"):
+            old_client_box["client"].close()
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": True})
+        if path.endswith(f"/{method_name}"):
+            old_writes.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    def fresh_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": False})
+        if path.endswith(f"/{method_name}"):
+            fresh_writes.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    fresh_client = ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(fresh_handler))
+    old_client = ChromaHttpClient(
+        "127.0.0.1",
+        8100,
+        transport=httpx.MockTransport(old_handler),
+        client_resolver=lambda: fresh_client,
+    )
+    old_client_box["client"] = old_client
+    try:
+        col = old_client.get_or_create_collection("test")
+        getattr(col, method_name)(ids=["1"], embeddings=[[0.25, 0.5]], documents=["doc"])
+        assert old_writes == []
+        assert len(fresh_writes) == 1
+        assert fresh_writes[0]["embeddings"] == [[0.25, 0.5]]
+    finally:
+        old_client.close()
+        fresh_client.close()
+
+    # Case B: old advertises max_batch_size=100, closes during preflight; fresh enforces max_batch_size=1.
+    old_writes_b = []
+    fresh_writes_b = []
+    old_client_box_b = {}
+
+    def old_handler_b(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        if path.endswith("/pre-flight-checks"):
+            old_client_box_b["client"].close()
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": True})
+        if path.endswith(f"/{method_name}"):
+            old_writes_b.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    def fresh_handler_b(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 1, "supports_base64_encoding": False})
+        if path.endswith(f"/{method_name}"):
+            fresh_writes_b.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    fresh_client_b = ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(fresh_handler_b))
+    old_client_b = ChromaHttpClient(
+        "127.0.0.1",
+        8100,
+        transport=httpx.MockTransport(old_handler_b),
+        client_resolver=lambda: fresh_client_b,
+    )
+    old_client_box_b["client"] = old_client_b
+    try:
+        col_b = old_client_b.get_or_create_collection("test")
+        with pytest.raises(ValueError, match="exceeds maximum batch size 1"):
+            getattr(col_b, method_name)(
+                ids=["1", "2"],
+                embeddings=[[0.25, 0.5], [0.75, 1.0]],
+                documents=["a", "b"],
+            )
+        assert old_writes_b == []
+        assert fresh_writes_b == []
+    finally:
+        old_client_b.close()
+        fresh_client_b.close()
+
+    # Case C: old advertises max_batch_size=1 & base64=False, closes during preflight; fresh allows 100 & base64=True.
+    old_writes_c = []
+    fresh_writes_c = []
+    old_client_box_c = {}
+
+    def old_handler_c(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        if path.endswith("/pre-flight-checks"):
+            old_client_box_c["client"].close()
+            return httpx.Response(200, json={"max_batch_size": 1, "supports_base64_encoding": False})
+        if path.endswith(f"/{method_name}"):
+            old_writes_c.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    def fresh_handler_c(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": True})
+        if path.endswith(f"/{method_name}"):
+            fresh_writes_c.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    fresh_client_c = ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(fresh_handler_c))
+    old_client_c = ChromaHttpClient(
+        "127.0.0.1",
+        8100,
+        transport=httpx.MockTransport(old_handler_c),
+        client_resolver=lambda: fresh_client_c,
+    )
+    old_client_box_c["client"] = old_client_c
+    try:
+        col_c = old_client_c.get_or_create_collection("test")
+        getattr(col_c, method_name)(
+            ids=["1", "2"],
+            embeddings=[[0.25, 0.5], [0.75, 1.0]],
+            documents=["a", "b"],
+        )
+        assert old_writes_c == []
+        assert len(fresh_writes_c) == 1
+        assert all(isinstance(emb, str) for emb in fresh_writes_c[0]["embeddings"])
+    finally:
+        old_client_c.close()
+        fresh_client_c.close()
+
+
+@pytest.mark.parametrize("method_name", ["add", "upsert"])
+def test_write_client_closed_error_before_send_retries_once_without_duplicate(method_name):
+    """A ClientClosedError raised right before send must retry once on the fresh client with recomputed encoding and no duplicate write."""
+    old_writes = []
+    fresh_writes = []
+    resolver_calls = {"count": 0}
+
+    def old_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": False})
+        if path.endswith(f"/{method_name}"):
+            old_writes.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    def fresh_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": True})
+        if path.endswith(f"/{method_name}"):
+            fresh_writes.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    fresh_client = ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(fresh_handler))
+
+    def resolve_fresh() -> ChromaHttpClient:
+        resolver_calls["count"] += 1
+        return fresh_client
+
+    old_client = ChromaHttpClient(
+        "127.0.0.1",
+        8100,
+        transport=httpx.MockTransport(old_handler),
+        client_resolver=resolve_fresh,
+    )
+    try:
+        col = old_client.get_or_create_collection("test")
+        # Warm old client's preflight cleanly before simulating a concurrent close right before send.
+        assert old_client.supports_base64_encoding() is False
+
+        real_old_request = old_client._request
+
+        def close_right_before_send(method: str, path: str, **kwargs):
+            if path.endswith(f"/{method_name}"):
+                old_client.close()
+            return real_old_request(method, path, **kwargs)
+
+        old_client._request = close_right_before_send  # type: ignore[method-assign]
+
+        getattr(col, method_name)(ids=["1"], embeddings=[[0.25, 0.5]], documents=["doc"])
+
+        assert old_writes == []
+        assert resolver_calls["count"] == 1
+        assert len(fresh_writes) == 1
+        assert isinstance(fresh_writes[0]["embeddings"][0], str)
+    finally:
+        old_client.close()
+        fresh_client.close()
+
+
+@pytest.mark.parametrize("method_name", ["add", "upsert"])
+def test_write_timeout_after_send_start_is_not_retried(method_name):
+    """A failure after bytes may have been sent (e.g. timeout) must never be retried."""
+    old_write_attempts = {"count": 0}
+    fresh_write_attempts = {"count": 0}
+    resolver_calls = {"count": 0}
+
+    def old_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": False})
+        if path.endswith(f"/{method_name}"):
+            old_write_attempts["count"] += 1
+            raise httpx.ReadTimeout("timed out after request was sent", request=request)
+        return httpx.Response(500, text="unexpected")
+
+    def fresh_handler(request: httpx.Request) -> httpx.Response:
+        fresh_write_attempts["count"] += 1
+        return httpx.Response(201, json=True)
+
+    fresh_client = ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(fresh_handler))
+
+    def resolve_fresh() -> ChromaHttpClient:
+        resolver_calls["count"] += 1
+        return fresh_client
+
+    old_client = ChromaHttpClient(
+        "127.0.0.1",
+        8100,
+        transport=httpx.MockTransport(old_handler),
+        client_resolver=resolve_fresh,
+    )
+    try:
+        col = old_client.get_or_create_collection("test")
+        with pytest.raises(ChromaClientError) as exc_info:
+            getattr(col, method_name)(ids=["1"], embeddings=[[0.25, 0.5]], documents=["doc"])
+        assert not isinstance(exc_info.value, ChromaNotFoundError)
+        assert exc_info.value.error_type is None
+        assert old_write_attempts["count"] == 1
+        assert resolver_calls["count"] == 0
+        assert fresh_write_attempts["count"] == 0
+    finally:
+        old_client.close()
+        fresh_client.close()
+
+
+@pytest.mark.parametrize("method_name", ["add", "upsert"])
+def test_write_closed_standalone_client_without_resolver_raises_chroma_client_error(method_name):
+    """A standalone closed client with no resolver must raise ChromaClientError on writes, never RuntimeError."""
+    write_attempts = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        if path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": True})
+        if path.endswith(f"/{method_name}"):
+            write_attempts["count"] += 1
+            return httpx.Response(201, json=True)
+        return httpx.Response(500, text="unexpected")
+
+    client = ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler))
+    col = client.get_or_create_collection("test")
+    assert client.supports_base64_encoding() is True
+    client.close()
+
+    with pytest.raises(ChromaClientError) as exc_info:
+        getattr(col, method_name)(ids=["1"], embeddings=[[0.25, 0.5]], documents=["doc"])
+    assert not isinstance(exc_info.value, ChromaNotFoundError)
+    assert exc_info.value.error_type == "ClientClosedError"
+    assert write_attempts["count"] == 0

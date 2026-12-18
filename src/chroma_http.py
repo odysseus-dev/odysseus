@@ -501,19 +501,10 @@ class ChromaCollection:
         if not id_list:
             raise ValueError("Expected ids to be a non-empty sequence")
 
-        client = self._resolve_client()
-        max_batch_size = client.get_max_batch_size()
-        if max_batch_size is not None and len(id_list) > max_batch_size:
-            raise ValueError(
-                f"Batch size {len(id_list)} exceeds maximum batch size {max_batch_size}"
-            )
-
-        use_b64 = client.supports_base64_encoding()
-        encoded_embeddings = _encode_embeddings(embeddings, as_base64=use_b64)
-        if encoded_embeddings is not None and len(encoded_embeddings) != len(id_list):
-            raise ValueError(
-                f"Length mismatch: {len(id_list)} ids vs {len(encoded_embeddings)} embeddings"
-            )
+        if embeddings is not None and not isinstance(embeddings, (np.ndarray, list, tuple)):
+            embedding_input: Any = list(embeddings)
+        else:
+            embedding_input = embeddings
 
         doc_list = list(documents) if documents is not None else None
         if doc_list is not None and len(doc_list) != len(id_list):
@@ -531,14 +522,44 @@ class ChromaCollection:
         if uri_list is not None and len(uri_list) != len(id_list):
             raise ValueError(f"Length mismatch: {len(id_list)} ids vs {len(uri_list)} uris")
 
-        body: Dict[str, Any] = {
-            "ids": id_list,
-            "embeddings": encoded_embeddings,
-            "metadatas": meta_list,
-            "documents": doc_list,
-            "uris": uri_list,
-        }
-        self._request("POST", action, json_body=body)
+        def _attempt_write(client: "ChromaHttpClient") -> None:
+            path = self._path(action, client)
+            max_batch_size = client.get_max_batch_size()
+            use_b64 = client.supports_base64_encoding()
+            if client.is_closing:
+                raise ChromaClientError(
+                    f"Chroma HTTP client is closed (POST {path})",
+                    error_type="ClientClosedError",
+                )
+            if max_batch_size is not None and len(id_list) > max_batch_size:
+                raise ValueError(
+                    f"Batch size {len(id_list)} exceeds maximum batch size {max_batch_size}"
+                )
+
+            encoded_embeddings = _encode_embeddings(embedding_input, as_base64=use_b64)
+            if encoded_embeddings is not None and len(encoded_embeddings) != len(id_list):
+                raise ValueError(
+                    f"Length mismatch: {len(id_list)} ids vs {len(encoded_embeddings)} embeddings"
+                )
+
+            body: Dict[str, Any] = {
+                "ids": id_list,
+                "embeddings": encoded_embeddings,
+                "metadatas": meta_list,
+                "documents": doc_list,
+                "uris": uri_list,
+            }
+            client._request("POST", path, json_body=body)
+
+        client = self._resolve_client()
+        try:
+            _attempt_write(client)
+        except ChromaClientError as exc:
+            if exc.error_type == "ClientClosedError" and client._client_resolver is not None:
+                fresh = self._resolve_client(force_refresh=True)
+                _attempt_write(fresh)
+                return
+            raise
 
     def delete(
         self,
