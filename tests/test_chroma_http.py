@@ -279,3 +279,124 @@ def test_error_mapping_and_no_write_retries():
         assert "trace-xyz" in str(exc_info.value)
         # Must never retry ambiguous writes automatically.
         assert write_attempts["add"] == 1
+
+
+def test_tls_configuration_rejects_conflicting_http_url_and_preserves_https(monkeypatch):
+    requests_sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests_sent.append(str(request.url))
+        return httpx.Response(200, json={"nanosecond heartbeat": 99})
+
+    # Full http:// URL with CHROMA_SERVER_SSL_ENABLED=true must fail closed before any request.
+    monkeypatch.setenv("CHROMA_SERVER_SSL_ENABLED", "true")
+    with pytest.raises(ValueError, match="Conflicting Chroma TLS configuration"):
+        ChromaHttpClient("http://chroma.internal:8100", 8100, transport=httpx.MockTransport(handler))
+    assert requests_sent == []
+
+    # Explicit ssl_enabled=True with http:// URL must also fail closed.
+    monkeypatch.delenv("CHROMA_SERVER_SSL_ENABLED", raising=False)
+    with pytest.raises(ValueError, match="Conflicting Chroma TLS configuration"):
+        ChromaHttpClient(
+            "http://chroma.internal:8100",
+            8100,
+            ssl_enabled=True,
+            transport=httpx.MockTransport(handler),
+        )
+    assert requests_sent == []
+
+    # Explicit https:// URL must never be silently downgraded.
+    with pytest.raises(ValueError, match="Conflicting Chroma TLS configuration"):
+        ChromaHttpClient(
+            "https://chroma.internal:8443/prefix",
+            8100,
+            ssl_enabled=False,
+            transport=httpx.MockTransport(handler),
+        )
+    assert requests_sent == []
+
+    # Explicit https:// URL with CHROMA_SERVER_SSL_ENABLED=false keeps https://, IPv6, and path prefix.
+    monkeypatch.setenv("CHROMA_SERVER_SSL_ENABLED", "false")
+    with ChromaHttpClient(
+        "https://[::1]:8443/chroma",
+        8100,
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        assert client.heartbeat() == 99
+    assert requests_sent == ["https://[::1]:8443/chroma/api/v2/heartbeat"]
+
+
+def test_redirects_and_non_2xx_responses_raise_without_following_or_retrying():
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url)))
+        path = request.url.path
+        if path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        if path.endswith("/delete"):
+            return httpx.Response(
+                307,
+                headers={"Location": "https://other.example/api/v2/delete", "chroma-trace-id": "redir-1"},
+                text="",
+            )
+        if path.endswith("/count"):
+            return httpx.Response(102, text="")
+        return httpx.Response(200, json={})
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler)) as client:
+        assert client._http.follow_redirects is False
+        col = client.get_or_create_collection("test")
+        calls.clear()
+
+        with pytest.raises(ChromaClientError) as exc_info:
+            col.delete(ids=["doc-1"])
+        assert exc_info.value.status_code == 307
+        assert exc_info.value.error_type == "RedirectError"
+        assert "other.example" in str(exc_info.value)
+        assert "redir-1" in str(exc_info.value)
+        assert len(calls) == 1
+        assert calls[0][0] == "POST"
+        assert calls[0][1].endswith("/delete")
+
+        calls.clear()
+        with pytest.raises(ChromaClientError) as non_2xx_exc:
+            col.count()
+        assert non_2xx_exc.value.status_code == 102
+        assert len(calls) == 1
+
+
+def test_float32_overflow_rejected_for_json_writes_and_queries():
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path.endswith("/pre-flight-checks"):
+            return httpx.Response(200, json={"max_batch_size": 100, "supports_base64_encoding": False})
+        if request.url.path.endswith("/collections") and request.method == "POST":
+            return httpx.Response(200, json={"id": "col-1", "name": "test", "metadata": {}})
+        return httpx.Response(500, text="operation should not be sent")
+
+    overflow_cases = (
+        [[1e39, 0.0]],
+        [[-1e39, 0.0]],
+        [[1e300, 0.0]],
+        np.array([[1e39, 0.0]], dtype=np.float64),
+        np.array([[-1e300, 0.0]], dtype=np.float64),
+    )
+
+    with ChromaHttpClient("127.0.0.1", 8100, transport=httpx.MockTransport(handler)) as client:
+        col = client.get_or_create_collection("test")
+        calls.clear()
+
+        for bad_emb in overflow_cases:
+            with pytest.raises(ValueError, match="float32 range"):
+                col.add(ids=["1"], embeddings=bad_emb, documents=["doc"])
+            with pytest.raises(ValueError, match="float32 range"):
+                col.upsert(ids=["1"], embeddings=bad_emb, documents=["doc"])
+            with pytest.raises(ValueError, match="float32 range"):
+                col.query(query_embeddings=bad_emb, n_results=1)
+
+        # Capability preflight may run once; zero /add, /upsert, or /query requests may be sent.
+        operation_paths = [p for _, p in calls if p.endswith(("/add", "/upsert", "/update", "/query"))]
+        assert operation_paths == []

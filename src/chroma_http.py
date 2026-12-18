@@ -152,8 +152,27 @@ def resolve_chroma_endpoint(
             raise ValueError(f"Unsupported Chroma URL scheme: {parsed.scheme!r}")
         if not parsed.hostname:
             raise ValueError(f"Invalid Chroma URL (missing hostname): {raw_host!r}")
-        use_ssl = parsed.scheme == "https" or bool(ssl_enabled)
-        scheme = "https" if use_ssl else parsed.scheme
+        if parsed.scheme == "http":
+            tls_required = (
+                bool(ssl_enabled)
+                if ssl_enabled is not None
+                else _parse_bool_env("CHROMA_SERVER_SSL_ENABLED", False)
+            )
+            if tls_required:
+                raise ValueError(
+                    f"Conflicting Chroma TLS configuration: plaintext URL {raw_host!r} "
+                    "cannot be used when TLS is enabled (CHROMA_SERVER_SSL_ENABLED / ssl_enabled=True)"
+                )
+            use_ssl = False
+            scheme = "http"
+        else:
+            if ssl_enabled is False:
+                raise ValueError(
+                    f"Conflicting Chroma TLS configuration: explicit HTTPS URL {raw_host!r} "
+                    "cannot be downgraded with ssl_enabled=False"
+                )
+            use_ssl = True
+            scheme = "https"
         probe_host = parsed.hostname
         resolved_port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
         netloc_host = _format_host_for_url(probe_host)
@@ -278,10 +297,11 @@ def _encode_embeddings(embeddings: Any, *, as_base64: bool) -> Optional[List[Any
                 expected_dim = dim
             elif dim != expected_dim:
                 raise ValueError(f"Inconsistent embedding dimensions in batch: {expected_dim} vs {dim}")
-            if as_base64:
+            with np.errstate(over="ignore", invalid="ignore"):
                 arr32 = arr64.astype("<f4")
-                if not np.all(np.isfinite(arr32)):
-                    raise ValueError("Embedding vector overflows finite float32 range")
+            if not np.all(np.isfinite(arr32)):
+                raise ValueError("Embedding vector overflows finite float32 range")
+            if as_base64:
                 encoded.append(base64.b64encode(arr32.tobytes()).decode("ascii"))
             else:
                 encoded.append(arr64.tolist())
@@ -301,14 +321,14 @@ def _encode_embeddings(embeddings: Any, *, as_base64: bool) -> Optional[List[Any
                 expected_dim = dim
             elif dim != expected_dim:
                 raise ValueError(f"Inconsistent embedding dimensions in batch: {expected_dim} vs {dim}")
+            try:
+                packed = struct.pack(f"<{dim}f", *vals)
+            except OverflowError as exc:
+                raise ValueError("Embedding vector overflows finite float32 range") from exc
+            arr32 = np.frombuffer(packed, dtype="<f4")
+            if not np.all(np.isfinite(arr32)):
+                raise ValueError("Embedding vector overflows finite float32 range")
             if as_base64:
-                try:
-                    packed = struct.pack(f"<{dim}f", *vals)
-                except OverflowError as exc:
-                    raise ValueError("Embedding vector overflows finite float32 range") from exc
-                arr32 = np.frombuffer(packed, dtype="<f4")
-                if not np.all(np.isfinite(arr32)):
-                    raise ValueError("Embedding vector overflows finite float32 range")
                 encoded.append(base64.b64encode(packed).decode("ascii"))
             else:
                 encoded.append(vals)
@@ -590,6 +610,7 @@ class ChromaHttpClient:
             "timeout": timeout,
             "limits": limits,
             "trust_env": True,
+            "follow_redirects": False,
         }
         if effective_verify is not None:
             client_kwargs["verify"] = effective_verify
@@ -644,10 +665,23 @@ class ChromaHttpClient:
 
     @staticmethod
     def _raise_for_response(response: httpx.Response, *, is_heartbeat: bool = False) -> None:
-        if response.status_code < 400:
+        if 200 <= response.status_code < 300:
             return
 
         trace_id = response.headers.get("chroma-trace-id")
+        suffix = f" (trace ID: {trace_id})" if trace_id else ""
+
+        if 300 <= response.status_code < 400:
+            location = response.headers.get("location")
+            loc_detail = f" to {location}" if location else ""
+            raise ChromaClientError(
+                f"Unexpected HTTP redirect {response.status_code} from Chroma{loc_detail}; "
+                f"redirects are not followed{suffix}",
+                status_code=response.status_code,
+                error_type="RedirectError",
+                trace_id=trace_id,
+            )
+
         error_type: Optional[str] = None
         detail = response.text
 
@@ -661,7 +695,6 @@ class ChromaHttpClient:
         except ValueError:
             pass
 
-        suffix = f" (trace ID: {trace_id})" if trace_id else ""
         message = f"{detail}{suffix}" if detail else f"Chroma HTTP {response.status_code}{suffix}"
 
         if is_heartbeat and response.status_code in (404, 410):
