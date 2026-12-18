@@ -223,13 +223,13 @@ function createFakeDom() {
     get innerHTML() { return this._innerHTML; }
     set innerHTML(html) {
       this._innerHTML = String(html || '');
+      this._textContent = '';
       this.children = [];
       const textMatch = this._innerHTML.match(/<div class="tour-text">([\s\S]*?)<\/div>/);
       if (textMatch) {
         const div = new FakeElement('div');
         div.className = 'tour-text';
         div._innerHTML = textMatch[1];
-        div._textContent = textMatch[1].replace(/<[^>]+>/g, '');
         this.appendChild(div);
       }
       const btnRe = /<button([^>]*)>([\s\S]*?)<\/button>/g;
@@ -245,8 +245,16 @@ function createFakeDom() {
         this.appendChild(btn);
       }
     }
-    get textContent() { return this._textContent || this._innerHTML.replace(/<[^>]+>/g, ''); }
-    set textContent(v) { this._textContent = String(v ?? ''); this._innerHTML = this._textContent; }
+    get textContent() {
+      if (this._textContent) return this._textContent;
+      if (this.children.length) return this.children.map(ch => ch.textContent).join('');
+      return this._innerHTML;
+    }
+    set textContent(v) {
+      this._textContent = String(v ?? '');
+      this._innerHTML = this._textContent;
+      this.children = [];
+    }
     appendChild(child) {
       if (child.parentNode) child.remove();
       child.parentNode = this;
