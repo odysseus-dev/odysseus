@@ -34,6 +34,7 @@ from tests.helpers.js_modules import (
     EMAIL_LIBRARY_PACKAGE,
     EMAIL_LIBRARY_WRAPPER,
     email_library_paths,
+    static_js_url,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -184,7 +185,7 @@ def test_no_module_uses_a_package_name_it_never_bound():
     never has to model the browser's globals and never produces a false
     positive; it catches exactly the shape a split produces.
     """
-    sources = {p.name: p.read_text(encoding="utf-8") for p in email_library_paths(True)}
+    sources = {static_js_url(p): p.read_text(encoding="utf-8") for p in email_library_paths(True)}
     vocabulary: set[str] = set()
     for source in sources.values():
         vocabulary |= _bound_names(source)
@@ -209,7 +210,7 @@ def test_no_module_uses_a_package_name_it_never_bound():
 def test_every_package_module_is_precached():
     sw = _SW.read_text(encoding="utf-8")
     for path in email_library_paths():
-        url = "/static/js/emailLibrary/" + path.name
+        url = static_js_url(path)
         assert f"'{url}'" in sw, (
             f"{url} is not in the static/sw.js precache, so a panel that works "
             "online will not open offline"
@@ -224,7 +225,7 @@ def test_every_package_module_evaluates_on_its_own_in_a_browser():
     Importing the entry module first would hide exactly that.
     """
     urls = ["/static/js/emailLibrary.js"] + [
-        "/static/js/emailLibrary/" + p.name for p in email_library_paths()
+        static_js_url(p) for p in email_library_paths()
     ]
     script = r'''
       import { chromium } from 'playwright';

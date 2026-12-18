@@ -706,6 +706,14 @@
     {
       "source": "features/gallery/ui/library/photoGrid.js",
       "deployment": "js/gallery/ui/library/photoGrid.js"
+    },
+    {
+      "source": "features/email/domain/messageList/dateSections.js",
+      "deployment": "js/emailLibrary/domain/messageList/dateSections.js"
+    },
+    {
+      "source": "features/email/domain/messageList/rowMatching.js",
+      "deployment": "js/emailLibrary/domain/messageList/rowMatching.js"
     }
   ]
 }
