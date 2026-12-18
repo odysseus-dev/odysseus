@@ -363,6 +363,78 @@ describe('documentActions', () => {
     assert.equal(removed, 0);
     assert.deepEqual(errors, ['Failed to delete document: Forbidden']);
   });
+
+  it('sends deduplicated title in POST /api/document when importing a document', async () => {
+    const requests = [];
+    const tabsAdded = [];
+    const { exports: mod } = await loadLibraryModule('documentActions.js', {
+      globals: {
+        fetch: async (url, init = {}) => {
+          requests.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+          if (url === '/api/document/doc-src-1') {
+            return {
+              ok: true,
+              json: async () => ({
+                id: 'doc-src-1',
+                title: 'Project Plan',
+                language: 'markdown',
+                current_content: '# Plan',
+              }),
+            };
+          }
+          if (url === '/api/document' && init.method === 'POST') {
+            const payload = JSON.parse(init.body);
+            return {
+              ok: true,
+              json: async () => ({
+                id: 'doc-copy-1',
+                title: payload.title,
+                language: payload.language,
+                current_content: payload.content,
+              }),
+            };
+          }
+          throw new Error(`Unexpected fetch: ${url}`);
+        },
+      },
+    });
+
+    const existingDocs = new Map([
+      ['d1', { sessionId: 'sess-a', title: 'Project Plan' }],
+      ['d2', { sessionId: 'sess-a', title: 'Project Plan (2)' }],
+      ['d3', { sessionId: 'sess-other', title: 'Project Plan (3)' }],
+    ]);
+
+    const actions = mod.createDocumentActions({
+      getApiBase: () => '',
+      getDocs: () => existingDocs,
+      isOpen: () => true,
+      loadDocument: async () => {},
+      prepareDocumentOpen: () => {},
+      switchToDoc: () => {},
+      openPanel: () => {},
+      addDocToTabs: (created, sid) => { tabsAdded.push({ created, sid }); },
+      syncDocIndicator: () => {},
+      closeLibrary: () => {},
+      sessionModule: {
+        getCurrentSessionId: () => 'sess-a',
+      },
+      uiModule: { showToast() {}, showError() {} },
+    });
+
+    await actions.importDocument({ id: 'doc-src-1', title: 'Fallback Title', language: 'markdown' });
+
+    const postReq = requests.find(r => r.url === '/api/document' && r.method === 'POST');
+    assert.ok(postReq, 'expected POST /api/document request');
+    assert.deepEqual(postReq.body, {
+      session_id: 'sess-a',
+      title: 'Project Plan (3)',
+      language: 'markdown',
+      content: '# Plan',
+    });
+    assert.equal(tabsAdded.length, 1);
+    assert.equal(tabsAdded[0].created.title, 'Project Plan (3)');
+  });
 });
 
 describe('documentsSelection', () => {

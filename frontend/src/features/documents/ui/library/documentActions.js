@@ -185,6 +185,7 @@ export function createDocumentActions(deps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           session_id: sessionId,
+          title: baseTitle,
           language: src.language || doc.language || 'markdown',
           content: src.current_content || '',
         }),
