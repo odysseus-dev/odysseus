@@ -31,6 +31,7 @@ from email.mime.multipart import MIMEMultipart
 
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 from src.task_endpoint import resolve_task_candidates, task_llm_call_async
+from src.email_recipients import envelope_recipients
 
 from src.email_calendar_settlement import CalendarSettlement, pending_messages
 from .email_helpers import (
@@ -1729,11 +1730,7 @@ def _scheduled_poll_once() -> dict:
                 if has_atts:
                     outer.attach(body_container)
                     _attach_compose_uploads(outer, attachments)
-                recipients = [a.strip() for a in (r[1] or "").split(",") if a.strip()]
-                if r[2]:
-                    recipients.extend([a.strip() for a in r[2].split(",") if a.strip()])
-                if r[3]:
-                    recipients.extend([a.strip() for a in r[3].split(",") if a.strip()])
+                recipients = envelope_recipients(r[1], r[2], r[3])
 
                 message = outer.as_string()
                 if not account_generation_is_current(row_owner, generation):
