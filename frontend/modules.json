@@ -344,6 +344,38 @@
       "deployment": "js/document/ui/fileProcessing.js"
     },
     {
+      "source": "features/documents/ui/library/sortPicker.js",
+      "deployment": "js/document/ui/library/sortPicker.js"
+    },
+    {
+      "source": "features/documents/ui/library/cardMenus.js",
+      "deployment": "js/document/ui/library/cardMenus.js"
+    },
+    {
+      "source": "features/documents/ui/library/documentActions.js",
+      "deployment": "js/document/ui/library/documentActions.js"
+    },
+    {
+      "source": "features/documents/ui/library/documentsSelection.js",
+      "deployment": "js/document/ui/library/documentsSelection.js"
+    },
+    {
+      "source": "features/documents/ui/library/documentsView.js",
+      "deployment": "js/document/ui/library/documentsView.js"
+    },
+    {
+      "source": "features/documents/ui/library/chatsView.js",
+      "deployment": "js/document/ui/library/chatsView.js"
+    },
+    {
+      "source": "features/documents/ui/library/researchView.js",
+      "deployment": "js/document/ui/library/researchView.js"
+    },
+    {
+      "source": "features/documents/ui/library/archiveView.js",
+      "deployment": "js/document/ui/library/archiveView.js"
+    },
+    {
       "source": "features/documents/ui/previewModes.js",
       "deployment": "js/document/ui/previewModes.js"
     },

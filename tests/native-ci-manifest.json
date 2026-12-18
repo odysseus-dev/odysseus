@@ -87,6 +87,9 @@
     "tests/documentFinalRemediation.mjs": [
       "tests/test_document_final_remediation.py"
     ],
+    "tests/documentLibraryModules.test.mjs": [
+      "tests/test_document_library_modules_js.py"
+    ],
     "tests/documentRichEditor.test.mjs": [
       "tests/test_document_rich_editor_contract.py"
     ],
