@@ -2859,24 +2859,35 @@ async function _cmdTourCookbook(args, ctx) {
   // Idempotent tour-styles injection (shared with /tour and /tour-compare).
   ensureModalTourStyles();
 
+  const run = beginTourRun();
+
   // Open the cookbook modal if it's not already up.
   let modal = document.getElementById('cookbook-modal');
   if (!modal || modal.classList.contains('hidden')) {
     const opener = document.getElementById('tool-cookbook-btn') || document.getElementById('rail-cookbook');
     if (opener) opener.click();
-    for (let i = 0; i < 25; i++) {
-      await new Promise(r => setTimeout(r, 80));
+    for (let i = 0; i < 25 && run.isActive(); i++) {
+      const stillActive = await run.delay(80);
+      if (!stillActive || !run.isActive()) break;
       modal = document.getElementById('cookbook-modal');
       if (modal && !modal.classList.contains('hidden')) break;
     }
   }
+  if (!run.isActive()) {
+    run.finish();
+    return true;
+  }
   if (!modal || modal.classList.contains('hidden')) {
+    run.finish();
     slashReply(COOKBOOK_TOUR.openError);
     return true;
   }
 
-  const run = beginTourRun();
-  const { tooltip } = run;
+  const tooltip = run.mount();
+  if (!tooltip) {
+    run.finish();
+    return true;
+  }
 
   function _showStep(sel, text, opts) {
     opts = opts || {};
@@ -2946,6 +2957,7 @@ async function _cmdTourCookbook(args, ctx) {
   }
 
   // Leave Cookbook on the Download tab so the user can start downloading immediately.
+  if (!run.isActive()) { run.finish(); return true; }
   _clickTab(COOKBOOK_TOUR.finalTab);
   run.finish();
   await typewriterReply(COOKBOOK_TOUR.doneText);
@@ -2960,6 +2972,8 @@ async function _cmdTourTheme(args, ctx) {
   // Idempotent tour-styles injection (shared with other tours).
   ensureModalTourStyles();
 
+  const run = beginTourRun();
+
   // Open the theme modal if it isn't already up. Same hamburger / rail
   // opener pattern as the other tours.
   let modal = document.getElementById('theme-modal');
@@ -2968,19 +2982,28 @@ async function _cmdTourTheme(args, ctx) {
       || document.getElementById('rail-theme')
       || document.getElementById('open-theme-btn');
     if (opener) opener.click();
-    for (let i = 0; i < 25; i++) {
-      await new Promise(r => setTimeout(r, 80));
+    for (let i = 0; i < 25 && run.isActive(); i++) {
+      const stillActive = await run.delay(80);
+      if (!stillActive || !run.isActive()) break;
       modal = document.getElementById('theme-modal');
       if (modal && !modal.classList.contains('hidden')) break;
     }
   }
+  if (!run.isActive()) {
+    run.finish();
+    return true;
+  }
   if (!modal || modal.classList.contains('hidden')) {
+    run.finish();
     slashReply(THEME_TOUR.openError);
     return true;
   }
 
-  const run = beginTourRun();
-  const { tooltip } = run;
+  const tooltip = run.mount();
+  if (!tooltip) {
+    run.finish();
+    return true;
+  }
 
   // Interactive step — show tooltip + halo over one or more targets and
   // resolve 'next' when the user actually clicks one of the highlighted
@@ -2997,6 +3020,7 @@ async function _cmdTourTheme(args, ctx) {
     return run.waitForStep((done, setCleanup) => {
       run.clearHalos();
       if (before) { try { before(); } catch (_) {} }
+      if (!run.isActive()) return done('skip');
       run.schedule(() => {
         const target = document.querySelector(sel);
         if (!target) return done('skip');
@@ -3069,6 +3093,7 @@ async function _cmdTourTheme(args, ctx) {
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
+  if (!run.isActive()) { run.finish(); return true; }
   run.finish();
   await typewriterReply(THEME_TOUR.doneText);
   return true;
@@ -3082,25 +3107,36 @@ async function _cmdTourSettings(args, ctx) {
   // Idempotent tour-styles injection.
   ensureModalTourStyles();
 
+  const run = beginTourRun();
+
   // Open the settings modal.
   let modal = document.getElementById('settings-modal');
   if (!modal || modal.classList.contains('hidden')) {
     const opener = document.getElementById('rail-settings')
       || document.getElementById('tool-settings-btn');
     if (opener) opener.click();
-    for (let i = 0; i < 25; i++) {
-      await new Promise(r => setTimeout(r, 80));
+    for (let i = 0; i < 25 && run.isActive(); i++) {
+      const stillActive = await run.delay(80);
+      if (!stillActive || !run.isActive()) break;
       modal = document.getElementById('settings-modal');
       if (modal && !modal.classList.contains('hidden')) break;
     }
   }
+  if (!run.isActive()) {
+    run.finish();
+    return true;
+  }
   if (!modal || modal.classList.contains('hidden')) {
+    run.finish();
     slashReply(SETTINGS_TOUR.openError);
     return true;
   }
 
-  const run = beginTourRun();
-  const { tooltip } = run;
+  const tooltip = run.mount();
+  if (!tooltip) {
+    run.finish();
+    return true;
+  }
 
   function _showStep(sel, text, opts) {
     opts = opts || {};
@@ -3111,6 +3147,7 @@ async function _cmdTourSettings(args, ctx) {
     return run.waitForStep((done, setCleanup) => {
       run.clearHalos();
       if (before) { try { before(); } catch (_) {} }
+      if (!run.isActive()) return done('skip');
       run.schedule(() => {
         const target = document.querySelector(sel);
         if (!target) return done('skip');
@@ -3160,6 +3197,7 @@ async function _cmdTourSettings(args, ctx) {
   }
 
   // Land on the first tab so the user has a familiar starting point.
+  if (!run.isActive()) { run.finish(); return true; }
   _clickNav(SETTINGS_TOUR.finalTab);
   run.finish();
   await typewriterReply(SETTINGS_TOUR.doneText);
@@ -3175,25 +3213,36 @@ async function _cmdTourGallery(args, ctx) {
 
   ensureModalTourStyles();
 
+  const run = beginTourRun();
+
   // Open the gallery modal.
   let modal = document.getElementById('gallery-modal');
   if (!modal || modal.classList.contains('hidden')) {
     const opener = document.getElementById('tool-gallery-btn')
       || document.getElementById('rail-gallery');
     if (opener) opener.click();
-    for (let i = 0; i < 25; i++) {
-      await new Promise(r => setTimeout(r, 80));
+    for (let i = 0; i < 25 && run.isActive(); i++) {
+      const stillActive = await run.delay(80);
+      if (!stillActive || !run.isActive()) break;
       modal = document.getElementById('gallery-modal');
       if (modal && !modal.classList.contains('hidden')) break;
     }
   }
+  if (!run.isActive()) {
+    run.finish();
+    return true;
+  }
   if (!modal || modal.classList.contains('hidden')) {
+    run.finish();
     slashReply(GALLERY_TOUR.openError);
     return true;
   }
 
-  const run = beginTourRun();
-  const { tooltip } = run;
+  const tooltip = run.mount();
+  if (!tooltip) {
+    run.finish();
+    return true;
+  }
 
   function _showStep(sel, text, opts) {
     opts = opts || {};
@@ -3204,6 +3253,7 @@ async function _cmdTourGallery(args, ctx) {
     return run.waitForStep((done, setCleanup) => {
       run.clearHalos();
       if (before) { try { before(); } catch (_) {} }
+      if (!run.isActive()) return done('skip');
       run.schedule(() => {
         const target = document.querySelector(sel);
         if (!target) return done('skip');
@@ -3253,6 +3303,7 @@ async function _cmdTourGallery(args, ctx) {
   }
 
   // Land on Photos so the user has a familiar starting point.
+  if (!run.isActive()) { run.finish(); return true; }
   _clickTab(GALLERY_TOUR.finalTab);
   run.finish();
   await typewriterReply(GALLERY_TOUR.doneText);
@@ -3467,23 +3518,34 @@ async function _cmdTourBrain(args, ctx) {
   clearTourInput();
   ensureModalTourStyles();
 
+  const run = beginTourRun();
+
   let modal = document.getElementById('memory-modal');
   if (!modal || modal.classList.contains('hidden')) {
     const opener = document.getElementById('tool-memory-btn') || document.getElementById('rail-memory');
     if (opener) opener.click();
-    for (let i = 0; i < 25; i++) {
-      await new Promise(r => setTimeout(r, 80));
+    for (let i = 0; i < 25 && run.isActive(); i++) {
+      const stillActive = await run.delay(80);
+      if (!stillActive || !run.isActive()) break;
       modal = document.getElementById('memory-modal');
       if (modal && !modal.classList.contains('hidden')) break;
     }
   }
+  if (!run.isActive()) {
+    run.finish();
+    return true;
+  }
   if (!modal || modal.classList.contains('hidden')) {
+    run.finish();
     slashReply(BRAIN_TOUR.openError);
     return true;
   }
 
-  const run = beginTourRun();
-  const { tooltip } = run;
+  const tooltip = run.mount();
+  if (!tooltip) {
+    run.finish();
+    return true;
+  }
 
   function _showStep(sel, text, opts) {
     opts = opts || {};
@@ -3494,6 +3556,7 @@ async function _cmdTourBrain(args, ctx) {
     return run.waitForStep((done, setCleanup) => {
       run.clearHalos();
       if (before) { try { before(); } catch (_) {} }
+      if (!run.isActive()) return done('skip');
       run.schedule(() => {
         const target = document.querySelector(sel);
         if (!target) return done('skip');
@@ -3538,19 +3601,21 @@ async function _cmdTourBrain(args, ctx) {
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
+  if (!run.isActive()) { run.finish(); return true; }
   run.finish();
   await typewriterReply(BRAIN_TOUR.doneText);
   return true;
 }
 
 // ── Task tours ──
-async function _openTasksForTour() {
+async function _openTasksForTour(run) {
   let modal = document.getElementById('tasks-modal');
   if (!modal) {
     const opener = document.getElementById('tool-tasks-btn') || document.getElementById('rail-tasks');
     if (opener) opener.click();
-    for (let i = 0; i < 25; i++) {
-      await new Promise(r => setTimeout(r, 80));
+    for (let i = 0; i < 25 && (!run || run.isActive()); i++) {
+      const stillActive = run ? await run.delay(80) : await new Promise(r => setTimeout(() => r(true), 80));
+      if (!stillActive || (run && !run.isActive())) return null;
       modal = document.getElementById('tasks-modal');
       if (modal) break;
     }
@@ -3566,14 +3631,24 @@ async function _runTaskTour(steps, doneText, opts) {
   clearTourInput();
   ensureModalTourStyles();
 
-  const modal = await _openTasksForTour();
+  const run = beginTourRun();
+
+  const modal = await _openTasksForTour(run);
+  if (!run.isActive()) {
+    run.finish();
+    return 'skipped';
+  }
   if (!modal) {
+    run.finish();
     slashReply('Could not open Tasks. Try clicking the Tasks tool first.');
     return true;
   }
 
-  const run = beginTourRun();
-  const { tooltip } = run;
+  const tooltip = run.mount();
+  if (!tooltip) {
+    run.finish();
+    return 'skipped';
+  }
 
   function positionTooltip(target) {
     tooltip.style.visibility = 'hidden';
@@ -3603,6 +3678,7 @@ async function _runTaskTour(steps, doneText, opts) {
       };
       if (step.before) { try { step.before(); } catch (_) {} }
       setCleanup(() => runAfter());
+      if (!run.isActive()) return done('skip');
       run.schedule(() => {
         const target = document.querySelector(step.sel);
         if (!target) return done('skip');
@@ -3645,6 +3721,7 @@ async function _runTaskTour(steps, doneText, opts) {
   // Optional "Continue to part X?" prompt — show a centered tooltip
   // with two buttons before tearing down the tour overlay.
   if (opts.continueLabel) {
+    if (!run.isActive()) { run.finish(); return 'skipped'; }
     run.clearHalos();
     tooltip.classList.remove('tour-fade-in');
     tooltip.innerHTML =
@@ -3674,10 +3751,12 @@ async function _runTaskTour(steps, doneText, opts) {
       tooltip.addEventListener('click', onClick);
       setCleanup(() => tooltip.removeEventListener('click', onClick));
     });
+    const stillActive = run.isActive();
     run.finish();
-    if (choice === 'skip') return 'skipped';
+    if (!stillActive || choice === 'skip') return 'skipped';
     if (choice === 'continue') return 'continue';
   } else {
+    if (!run.isActive()) { run.finish(); return 'skipped'; }
     run.finish();
   }
   if (doneText) await typewriterReply(doneText);

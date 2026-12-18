@@ -164,33 +164,44 @@ export function beginTourRun() {
   if (_activeTourRun) {
     _activeTourRun.cancel('replaced');
   }
-  // Clear any legacy overlay DOM left by an untouched tour handler before mounting.
+  // Clear any legacy overlay DOM left by an untouched tour handler before claiming ownership.
   clearTourOverlayDOM();
 
-  document.body.classList.add('tour-active');
-  const tooltip = createTourTooltip();
+  let tooltip = null;
+  let mounted = false;
   const halos = [];
   const timers = new Set();
+  const cancelWaiters = new Set();
   let ended = false;
   let stepCleanup = null;
-  let stepCancelResolve = null;
   let unregisterEscape = () => {};
 
   function isActive() {
     return !ended && _activeTourRun === run;
   }
 
+  function mount() {
+    if (!isActive()) return null;
+    if (mounted) return tooltip;
+    clearTourOverlayDOM();
+    document.body.classList.add('tour-active');
+    tooltip = createTourTooltip();
+    mounted = true;
+    unregisterEscape = registerEscapeLayer(() => teardown(), () => isActive());
+    return tooltip;
+  }
+
   function clearHalos() {
     while (halos.length) {
       halos.pop().destroy();
     }
-    if (isActive()) {
+    if (isActive() && mounted) {
       document.querySelectorAll('.tour-halo').forEach(e => e.remove());
     }
   }
 
   function addHalo(target, opts) {
-    if (!isActive()) return null;
+    if (!isActive() || !mounted) return null;
     const halo = createTourHalo(target, opts);
     halos.push(halo);
     return halo;
@@ -199,6 +210,36 @@ export function beginTourRun() {
   function clearTimers() {
     for (const id of timers) clearTimeout(id);
     timers.clear();
+  }
+
+  function delay(delayMs) {
+    return new Promise(resolve => {
+      if (!isActive()) {
+        resolve(false);
+        return;
+      }
+      let settled = false;
+      let timerId = null;
+      const finishWait = (stillActive) => {
+        if (settled) return;
+        settled = true;
+        cancelWaiters.delete(onCancel);
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timers.delete(timerId);
+          timerId = null;
+        }
+        resolve(stillActive);
+      };
+      const onCancel = () => finishWait(false);
+      cancelWaiters.add(onCancel);
+      timerId = setTimeout(() => {
+        timers.delete(timerId);
+        timerId = null;
+        finishWait(isActive());
+      }, delayMs);
+      timers.add(timerId);
+    });
   }
 
   function schedule(fn, delayMs) {
@@ -230,11 +271,12 @@ export function beginTourRun() {
       const done = (act) => {
         if (settled) return;
         settled = true;
-        stepCancelResolve = null;
+        cancelWaiters.delete(onCancel);
         settleStepCleanup();
         resolve(act);
       };
-      stepCancelResolve = () => done('skip');
+      const onCancel = () => done('skip');
+      cancelWaiters.add(onCancel);
       const setCleanup = (fn) => {
         if (settled || !isActive()) {
           if (fn) { try { fn(); } catch (_) {} }
@@ -255,24 +297,30 @@ export function beginTourRun() {
     unregisterEscape();
     unregisterEscape = () => {};
     clearTimers();
-    const cancelResolve = stepCancelResolve;
-    stepCancelResolve = null;
+    const waiters = [...cancelWaiters];
+    cancelWaiters.clear();
     settleStepCleanup();
     while (halos.length) {
       halos.pop().destroy();
     }
-    tooltip.remove();
-    if (wasCurrent) {
+    if (tooltip) {
+      tooltip.remove();
+      tooltip = null;
+    }
+    if (wasCurrent && mounted) {
       document.querySelectorAll('.odysseus-highlight').forEach(e => e.classList.remove('odysseus-highlight'));
       document.querySelectorAll('.tour-halo').forEach(e => e.remove());
       document.body.classList.remove('tour-active');
     }
-    if (cancelResolve) cancelResolve();
+    mounted = false;
+    for (const wake of waiters) wake();
   }
 
   const run = {
-    tooltip,
+    get tooltip() { return tooltip; },
     isActive,
+    mount,
+    delay,
     addHalo,
     clearHalos,
     schedule,
@@ -282,6 +330,5 @@ export function beginTourRun() {
   };
 
   _activeTourRun = run;
-  unregisterEscape = registerEscapeLayer(() => teardown(), () => isActive());
   return run;
 }

@@ -941,3 +941,312 @@ test('Escape dismisses active guided tour before underlying modal via shared esc
     restore();
   }
 });
+
+function installControlledTimers() {
+  const prevSetTimeout = globalThis.setTimeout;
+  const prevClearTimeout = globalThis.clearTimeout;
+  let nextId = 1;
+  const queue = new Map();
+
+  globalThis.setTimeout = (fn, delay = 0) => {
+    const id = nextId++;
+    queue.set(id, { id, fn, delay });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    queue.delete(id);
+  };
+
+  async function flushMicrotasks(turns = 8) {
+    for (let i = 0; i < turns; i++) {
+      await Promise.resolve();
+    }
+  }
+
+  function fireNextTimer() {
+    const entry = queue.values().next().value;
+    if (!entry) return false;
+    queue.delete(entry.id);
+    entry.fn();
+    return true;
+  }
+
+  async function runNextTimer() {
+    const fired = fireNextTimer();
+    await flushMicrotasks();
+    return fired;
+  }
+
+  async function drainTimers(limit = 64) {
+    let count = 0;
+    while (count < limit && fireNextTimer()) {
+      count += 1;
+      await flushMicrotasks();
+    }
+    return count;
+  }
+
+  return {
+    pendingCount: () => queue.size,
+    flushMicrotasks,
+    runNextTimer,
+    drainTimers,
+    restore() {
+      globalThis.setTimeout = prevSetTimeout;
+      globalThis.clearTimeout = prevClearTimeout;
+    },
+  };
+}
+
+function buildDeferredModalDom(dom) {
+  const refs = buildChatAndModals(dom);
+  // Replace click-to-open synchronously with controlled deferred modal open
+  // so tests can deterministically advance or hold modal readiness.
+  for (const id of ['tool-cookbook-btn', 'tool-theme-btn', 'rail-settings', 'tool-gallery-btn', 'tool-memory-btn']) {
+    const btn = dom.document.getElementById(id);
+    if (btn) btn.listeners.delete('click');
+  }
+  // Remove #tasks-modal so /tour-task-1 enters _openTasksForTour's polling wait
+  refs.tasks.remove();
+  const tasksOpener = addEl(dom.document.body, 'button', { id: 'tool-tasks-btn' });
+  return { ...refs, tasksOpener };
+}
+
+test('cancellation while modal opening is pending settles all six migrated tours without mounting or registering Escape', async () => {
+  const migratedCases = [
+    { command: '/tour-cookbook', modalId: 'cookbook-modal', reveal: (dom) => dom.document.getElementById('cookbook-modal').classList.remove('hidden') },
+    { command: '/tour-theme', modalId: 'theme-modal', reveal: (dom) => dom.document.getElementById('theme-modal').classList.remove('hidden') },
+    { command: '/tour-settings', modalId: 'settings-modal', reveal: (dom) => dom.document.getElementById('settings-modal').classList.remove('hidden') },
+    { command: '/tour-gallery', modalId: 'gallery-modal', reveal: (dom) => dom.document.getElementById('gallery-modal').classList.remove('hidden') },
+    { command: '/tour-brain', modalId: 'memory-modal', reveal: (dom) => dom.document.getElementById('memory-modal').classList.remove('hidden') },
+    {
+      command: '/tour-task-1',
+      modalId: 'tasks-modal',
+      reveal: (dom) => {
+        const tasks = addEl(dom.document.body, 'div', { id: 'tasks-modal', classes: ['modal'] });
+        const content = addEl(tasks, 'div', { classes: ['modal-content'] });
+        addEl(content, 'button', { id: 'tasks-pause-all-btn' });
+        addEl(content, 'div', { classes: ['modal-body'] });
+      },
+    },
+  ];
+
+  for (const tc of migratedCases) {
+    const dom = createFakeDom();
+    const restoreDom = installDom(dom);
+    const timers = installControlledTimers();
+    try {
+      const { chatHistory } = buildDeferredModalDom(dom);
+      const mod = await loadSlashCommands(dom);
+      const baseEscCount = _openMenuCount();
+
+      let settled = false;
+      const runPromise = mod.handleSlashCommand(tc.command).then(v => { settled = true; return v; });
+      await timers.flushMicrotasks();
+
+      // Still opening: ownership claimed, poll timer queued, but tooltip & Escape are NOT mounted yet
+      assert.equal(settled, false, `${tc.command} must wait while modal is unopened`);
+      assert.equal(timers.pendingCount(), 1, `${tc.command} must have a pending poll timer`);
+      assert.equal(dom.document.getElementById('tour-tooltip'), null, `${tc.command} must not mount tooltip before modal is ready`);
+      assert.equal(dom.document.body.classList.contains('tour-active'), false);
+      assert.equal(_openMenuCount(), baseEscCount, `${tc.command} must not register Escape layer before mount`);
+
+      // Cancel during startup wait
+      globalThis.window.cancelActiveTour('cancel-during-open');
+      await timers.flushMicrotasks();
+
+      assert.equal(settled, true, `${tc.command} must settle immediately on cancelActiveTour during open`);
+      assert.equal(timers.pendingCount(), 0, `${tc.command} must clear pending poll timer on cancel`);
+      assert.equal(await runPromise, true);
+
+      // Even if the modal subsequently finishes opening asynchronously, the cancelled run stays dead
+      tc.reveal(dom);
+      await timers.drainTimers();
+      dom.flushRaf(3);
+
+      assert.equal(dom.document.getElementById('tour-tooltip'), null);
+      assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+      assert.equal(dom.document.body.classList.contains('tour-active'), false);
+      assert.equal(_openMenuCount(), baseEscCount);
+      assert.equal(chatHistory.children.length, 0, `${tc.command} must not emit openError after cancellation`);
+    } finally {
+      timers.restore();
+      restoreDom();
+    }
+  }
+});
+
+test('two tour starts becoming ready in reverse order keep only the newer run mounted and isolated', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  const timers = installControlledTimers();
+  try {
+    const { chatHistory, cookbook, gallery } = buildDeferredModalDom(dom);
+    const mod = await loadSlashCommands(dom);
+    const baseEscCount = _openMenuCount();
+
+    // Start Tour A (/tour-cookbook); modal stays hidden while polling
+    let settledA = false;
+    const promiseA = mod.handleSlashCommand('/tour-cookbook').then(v => { settledA = true; return v; });
+    await timers.flushMicrotasks();
+    assert.equal(settledA, false);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(_openMenuCount(), baseEscCount);
+
+    // Start Tour B (/tour-gallery) while Tour A is still waiting to open
+    let settledB = false;
+    const promiseB = mod.handleSlashCommand('/tour-gallery').then(v => { settledB = true; return v; });
+    await timers.flushMicrotasks();
+
+    // Tour A is immediately superseded and settles cleanly without mounting, registering Escape, or replying
+    assert.equal(settledA, true, 'Superseded pending tour must settle immediately');
+    assert.equal(await promiseA, true);
+    assert.equal(chatHistory.children.length, 0, 'Superseded pending tour must not emit openError');
+    assert.equal(_openMenuCount(), baseEscCount, 'Neither tour has mounted yet');
+
+    // Tour B's modal becomes ready FIRST -> advance poll timer + step timer so Tour B mounts
+    gallery.classList.remove('hidden');
+    await timers.runNextTimer();
+    await timers.runNextTimer();
+    dom.flushRaf(2);
+
+    const ttB = dom.document.getElementById('tour-tooltip');
+    assert.ok(ttB, 'Newer tour must mount once its modal becomes ready');
+    assert.ok(ttB.querySelector('.tour-text').innerHTML.includes('Welcome to Gallery'));
+    assert.equal(_openMenuCount(), baseEscCount + 1, 'Only the active mounted tour registers an Escape layer');
+    assert.equal(settledB, false);
+
+    // Now Tour A's modal becomes ready AFTER Tour B is already mounted (reverse-order readiness)
+    cookbook.classList.remove('hidden');
+    await timers.drainTimers();
+    dom.flushRaf(2);
+
+    // Tour B remains completely intact and Tour A did not mount, switch tabs, or tear down Tour B
+    assert.equal(dom.document.querySelectorAll('#tour-tooltip').length, 1);
+    assert.equal(dom.document.getElementById('tour-tooltip'), ttB);
+    assert.ok(ttB.querySelector('.tour-text').innerHTML.includes('Welcome to Gallery'));
+    assert.equal(dom.document.body.classList.contains('tour-active'), true);
+    assert.equal(_openMenuCount(), baseEscCount + 1);
+    assert.equal(cookbook.querySelector('.cookbook-tab[data-backend="Search"]').clickCount, 0);
+
+    // Dismissing Tour B via Escape cleans up Tour B and releases its Escape layer
+    assert.equal(dismissTopEscapeLayer(), true);
+    await timers.flushMicrotasks();
+    assert.equal(settledB, true);
+    assert.equal(await promiseB, true);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(_openMenuCount(), baseEscCount);
+  } finally {
+    timers.restore();
+    restoreDom();
+  }
+});
+
+test('failed modal opener preserves open-error reply for current run, releases ownership, and never disturbs a newer run', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  const timers = installControlledTimers();
+  try {
+    const { chatHistory, gallery } = buildDeferredModalDom(dom);
+    const mod = await loadSlashCommands(dom);
+    const baseEscCount = _openMenuCount();
+
+    // Case 1: current run fails to open after all 25 poll ticks
+    let failedSettled = false;
+    const failedRun = mod.handleSlashCommand('/tour-cookbook').then(v => { failedSettled = true; return v; });
+    await timers.flushMicrotasks();
+    const ticks = await timers.drainTimers(30);
+    assert.equal(ticks, 25, 'Cookbook opener polls 25 times before reporting open error');
+    assert.equal(failedSettled, true);
+    assert.equal(await failedRun, true);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(_openMenuCount(), baseEscCount, 'Failed open must not leave an Escape layer registered');
+    assert.equal(chatHistory.children.length, 1);
+    assert.ok(chatHistory.children[0].textContent.includes(COOKBOOK_TOUR.openError));
+
+    // Ownership was released: a subsequent valid tour mounts and dismisses cleanly
+    gallery.classList.remove('hidden');
+    const validRun = mod.handleSlashCommand('/tour-gallery');
+    await timers.flushMicrotasks();
+    await timers.drainTimers();
+    dom.flushRaf(2);
+    const tt = dom.document.getElementById('tour-tooltip');
+    assert.ok(tt && tt.querySelector('.tour-text').innerHTML.includes('Welcome to Gallery'));
+    assert.equal(_openMenuCount(), baseEscCount + 1);
+    clickTooltipAct(tt, 'skip');
+    await timers.flushMicrotasks();
+    assert.equal(await validRun, true);
+    assert.equal(_openMenuCount(), baseEscCount);
+  } finally {
+    timers.restore();
+    restoreDom();
+  }
+});
+
+test('Task 1 to Task 2 handoff and legacy overlay clearing work deterministically', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  const timers = installControlledTimers();
+  try {
+    const { tasks } = buildChatAndModals(dom);
+    const tasksContent = tasks.querySelector('.modal-content');
+    addEl(tasksContent, 'button', { classes: ['tasks-tab'], attrs: { 'data-tab': 'new' } });
+    addEl(tasksContent, 'input', { id: 'task-ai-input' });
+    addEl(tasksContent, 'div', { classes: ['memory-item'], attrs: { 'data-idx': '0' } });
+    addEl(tasksContent, 'button', { classes: ['tasks-tab'], attrs: { 'data-tab': 'tasks' } });
+
+    // Seed stale untouched legacy tour DOM before starting a migrated tour
+    dom.document.body.classList.add('tour-active');
+    const legacyTooltip = addEl(dom.document.body, 'div', { id: 'tour-tooltip' });
+    const legacyHalo = addEl(dom.document.body, 'div', { classes: ['tour-halo'] });
+
+    const mod = await loadSlashCommands(dom);
+    const baseEscCount = _openMenuCount();
+    const taskRun = mod.handleSlashCommand('/tour-task-1');
+    await timers.flushMicrotasks();
+    await timers.runNextTimer();
+    dom.flushRaf(2);
+
+    assert.equal(legacyTooltip.isConnected, false, 'Starting a managed tour clears stale legacy tooltip');
+    assert.equal(legacyHalo.isConnected, false, 'Starting a managed tour clears stale legacy halo');
+
+    // Step through Task 1 (3 steps) to the centered continue prompt
+    for (let i = 0; i < 3; i++) {
+      const tt = dom.document.getElementById('tour-tooltip');
+      assert.ok(tt);
+      clickTooltipAct(tt, 'next');
+      await timers.flushMicrotasks();
+      if (i < 2) {
+        await timers.runNextTimer();
+        dom.flushRaf(2);
+      }
+    }
+    dom.flushRaf(2);
+    const promptTt = dom.document.getElementById('tour-tooltip');
+    assert.ok(promptTt.querySelector('.tour-text').innerHTML.includes('Part 1 done'));
+
+    // Click continue -> hands off cleanly into _cmdTourTask2
+    clickTooltipAct(promptTt, 'continue');
+    await timers.flushMicrotasks();
+    await timers.runNextTimer();
+    dom.flushRaf(2);
+
+    const task2Tt = dom.document.getElementById('tour-tooltip');
+    assert.ok(task2Tt, 'Task 2 must mount after continue handoff');
+    assert.ok(task2Tt.querySelector('.tour-text').innerHTML.includes('creates scheduled prompts'));
+    assert.equal(_openMenuCount(), baseEscCount + 1);
+
+    // First Escape dismisses Task 2 cleanly
+    assert.equal(dismissTopEscapeLayer(), true);
+    await timers.flushMicrotasks();
+    assert.equal(await taskRun, 'skipped');
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(_openMenuCount(), baseEscCount);
+  } finally {
+    timers.restore();
+    restoreDom();
+  }
+});
