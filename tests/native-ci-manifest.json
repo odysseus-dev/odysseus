@@ -6,6 +6,8 @@
     "tests/chatImageDeletion.test.mjs",
     "tests/chatPhotoEditorIntegrity.test.mjs",
     "tests/chatProcessingHandoff.test.mjs",
+    "tests/cookbookRunningPresentation.test.mjs",
+    "tests/cookbookServeModelMetadata.test.mjs",
     "tests/copyChatHeader.test.mjs",
     "tests/emailReplyStream.test.mjs",
     "tests/galleryModelPickerSync.test.mjs",
@@ -86,6 +88,9 @@
     ],
     "tests/documentFinalRemediation.mjs": [
       "tests/test_document_final_remediation.py"
+    ],
+    "tests/documentLibraryModules.test.mjs": [
+      "tests/test_document_library_modules_js.py"
     ],
     "tests/documentRichEditor.test.mjs": [
       "tests/test_document_rich_editor_contract.py"

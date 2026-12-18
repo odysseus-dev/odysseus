@@ -12,28 +12,28 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="node is required")
 
 
 def run_batch(mutation, stage="request", accepted=True, failure=False, selected=True):
-    source = (ROOT / "static/js/documentLibrary.js").read_text()
-    function = source[source.index("  async function libraryBulkDelete() {"):
-                      source.index("  async function libraryBulkArchive() {")]
+    source = (ROOT / "static/js/document/ui/library/documentsSelection.js").read_text()
+    function = source[source.index("  async function bulkDelete() {"):
+                      source.index("  async function bulkArchive() {")]
     setup = json.dumps(dict(mutation=mutation, stage=stage, accepted=accepted,
                             failure=failure, selected=selected))
     script = """
 const assert = require('node:assert/strict');
 const options = OPTIONS;
-const _librarySelectedIds = new Set(options.selected ? ['first', 'second'] : []);
+const _selectedIds = new Set(options.selected ? ['first', 'second'] : []);
 const calls = [], notices = [];
 let confirmation, exits = 0, refreshes = 0;
-const API_BASE = '';
+const _apiBase = () => '';
 const document = {querySelector: () => null};
 const CSS = {escape: value => value};
 const console = {warn() {}, error() {}};
 const setTimeout = callback => { callback(); };
 function mutate() {
-  if (options.mutation === 'add') _librarySelectedIds.add('outside');
-  if (options.mutation === 'remove') _librarySelectedIds.delete('second');
-  if (options.mutation === 'clear') _librarySelectedIds.clear();
+  if (options.mutation === 'add') _selectedIds.add('outside');
+  if (options.mutation === 'remove') _selectedIds.delete('second');
+  if (options.mutation === 'clear') _selectedIds.clear();
   if (options.mutation === 'replace') {
-    _librarySelectedIds.clear(); _librarySelectedIds.add('outside');
+    _selectedIds.clear(); _selectedIds.add('outside');
   }
 }
 const uiModule = {
@@ -52,11 +52,11 @@ async function fetch(url) {
   await Promise.resolve();
   return {ok: !(options.failure && calls.length === 1), status: 500};
 }
-function libraryExitSelectMode() { exits++; _librarySelectedIds.clear(); }
-async function libraryFetch() { refreshes++; }
+function exitSelectMode() { exits++; _selectedIds.clear(); }
+async function fetchDocuments() { refreshes++; }
 FUNCTION
 (async () => {
-  await libraryBulkDelete();
+  await bulkDelete();
   process.stdout.write(JSON.stringify({calls, notices, confirmation, exits, refreshes}));
 })().catch(error => { process.stderr.write(String(error)); process.exitCode = 1; });
 """.replace("OPTIONS", setup).replace("FUNCTION", function)

@@ -25,12 +25,30 @@ EMAIL_LIBRARY_WRAPPER = _STATIC_JS / "emailLibrary.js"
 EMAIL_LIBRARY_PACKAGE = _STATIC_JS / "emailLibrary"
 EMAIL_LIBRARY_ENTRY = EMAIL_LIBRARY_PACKAGE / "index.js"
 
+DOCUMENT_LIBRARY_ENTRY = _STATIC_JS / "documentLibrary.js"
+DOCUMENT_LIBRARY_MODULES = _STATIC_JS / "document" / "ui" / "library"
+
 
 def _package_paths(package: Path, entry: Path) -> list[Path]:
     if not entry.is_file():
         raise AssertionError(f"missing package entry module: {entry}")
     rest = sorted(p for p in package.glob("*.js") if p != entry)
     return [entry, *rest]
+
+
+def document_library_paths(include_wrapper: bool = True) -> list[Path]:
+    """Every module of the Document Library, entry coordinator first."""
+    if not DOCUMENT_LIBRARY_ENTRY.is_file():
+        raise AssertionError(f"missing Document Library entry module: {DOCUMENT_LIBRARY_ENTRY}")
+    modules = sorted(DOCUMENT_LIBRARY_MODULES.glob("*.js")) if DOCUMENT_LIBRARY_MODULES.is_dir() else []
+    return [DOCUMENT_LIBRARY_ENTRY, *modules] if include_wrapper else modules
+
+
+def document_library_source(include_wrapper: bool = True) -> str:
+    """The whole Document Library module set as one string."""
+    return "\n".join(
+        p.read_text(encoding="utf-8") for p in document_library_paths(include_wrapper)
+    )
 
 
 def email_library_paths(include_wrapper: bool = False) -> list[Path]:
