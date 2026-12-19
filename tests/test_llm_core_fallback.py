@@ -1211,6 +1211,37 @@ def test_degenerate_stream_guard_stops_alphanumeric_repetition_resembling_number
     assert stopped
 
 
+def _fenced(lang, body):
+    return f"Here you go:\n\n```{lang}\n{body}```\n\nDone."
+
+
+def _stopped(guard, text, chunk):
+    return any(guard.check(text[i:i + chunk]) is not None for i in range(0, len(text), chunk))
+
+
+@pytest.mark.parametrize("text", [
+    _fenced("html", '<div class="board">\n' + '  <input type="text" maxlength="1">\n' * 81 + "</div>\n"),
+    _fenced("html", "".join(f'<div class="square {"light" if (i // 8 + i) % 2 == 0 else "dark"}"></div>\n'
+                            for i in range(64))),
+    _fenced("html", "<table>\n" + ("<tr>" + "<td></td>" * 9 + "</tr>\n") * 9 + "</table>\n"),
+    _fenced("html", '<label><input type="checkbox" name="opt"> Option</label>\n' * 12),
+])
+@pytest.mark.parametrize("chunk", [1, 6, 8, 64, 4000])
+def test_degenerate_stream_guard_allows_repeated_markup_in_a_code_block(text, chunk):
+    """A board of identical cells or an empty table repeats on purpose."""
+    assert not _stopped(llm_core._DegenerateStreamGuard("code-model"), text, chunk)
+
+
+@pytest.mark.parametrize("loop_text", [
+    _fenced("python", "print('hello world from the loop')\n" * 400),
+    "```\n" + "Var " * 3000,
+    _fenced("html", "<td></td>" * 9) + " also be a software developer mode" * 40,
+])
+@pytest.mark.parametrize("chunk", [1, 6, 64, 1500])
+def test_degenerate_stream_guard_still_stops_loops_in_and_after_code_blocks(loop_text, chunk):
+    assert _stopped(llm_core._DegenerateStreamGuard("looping-model"), loop_text, chunk)
+
+
 def test_terminal_stream_retries_degenerate_generation_before_emitting(monkeypatch):
     calls = 0
     requests = []
