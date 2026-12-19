@@ -13,8 +13,10 @@ function defineGroup(definition) {
 // - 'model-default': per account for signed-in users, server-wide for admins
 //   (see settings/modelDefaults.js);
 // - 'server': one value for everyone; only an administrator may change it.
+// - 'writing-style': private personal style for members; legacy admin/local
+//   style remains an admin setting and is never inherited by members.
 // Sections without a scope manage their own storage.
-export const SETTINGS_SECTION_SCOPES = Object.freeze(['model-default', 'server']);
+export const SETTINGS_SECTION_SCOPES = Object.freeze(['model-default', 'server', 'writing-style']);
 
 function defineSection(definition) {
   return Object.freeze({
@@ -159,7 +161,7 @@ export const SETTINGS_PANELS = Object.freeze([
       },
       {
         id: 'writing-style',
-        scope: 'server',
+        scope: 'writing-style',
         label: 'Writing style',
         description: 'General voice for documents.',
         keywords: ['writing', 'style', 'tone', 'voice', 'documents'],

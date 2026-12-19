@@ -61,7 +61,7 @@ def test_image_quality_precedence(monkeypatch, tmp_path, caller, requested, conf
             content += "\n" + requested
         operation = ai_interaction.do_generate_image(content, incognito=True)
     elif caller == "mcp":
-        operation = call_tool("generate_image", args)
+        operation = call_tool("generate_image", {**args, "_odysseus_owner": "alice"})
     else:
         source = tmp_path / "fixture.png"
         Image.new("RGB", (2, 2), "white").save(source)

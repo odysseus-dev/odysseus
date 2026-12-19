@@ -4,9 +4,27 @@ import os
 import types
 import importlib.util
 from unittest.mock import MagicMock
+from httpx import AsyncClient as RealHTTPXAsyncClient
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+@pytest.fixture(autouse=True)
+def discard_mock_provider_clients():
+    """Keep a test's global HTTPX substitute out of the next provider run."""
+    yield
+    llm_core = sys.modules.get("src.llm_core")
+    if llm_core is None:
+        return
+    with llm_core._http_client_lock:
+        client = llm_core._http_client
+        if client is not None and not isinstance(client, RealHTTPXAsyncClient):
+            llm_core._http_client = None
+            llm_core._http_client_owner = (None, None)
+        for loop, client in tuple(llm_core._loop_http_clients.items()):
+            if not isinstance(client, RealHTTPXAsyncClient):
+                del llm_core._loop_http_clients[loop]
 
 # Isolate import-time database and filesystem defaults before collection.
 # File-backed databases remain fixture-owned. Cleanup restores the caller.
@@ -309,6 +327,21 @@ def _isolated_effects_store(_effects_store_root):
         yield
     finally:
         effect_log.EFFECTS_DIR = previous
+
+
+@pytest.fixture(autouse=True)
+def _no_leaked_app_key_cache():
+    """Keep tests that replace the app-key path from poisoning later tests."""
+    initial = sys.modules.get("src.secret_storage")
+    if initial is not None and hasattr(initial, "reset_cached_key"):
+        initial.reset_cached_key()
+    try:
+        yield
+    finally:
+        current = sys.modules.get("src.secret_storage")
+        for module in (current, initial):
+            if module is not None and hasattr(module, "reset_cached_key"):
+                module.reset_cached_key()
 
 
 @pytest.fixture(autouse=True)

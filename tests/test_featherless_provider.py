@@ -1,8 +1,8 @@
 """Tests for Featherless provider detection, setup, lazy discovery, and catalog search."""
 
-import asyncio
 import json
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -16,6 +16,13 @@ import pytest
 from fastapi import HTTPException
 
 from tests.helpers.import_state import clear_fake_endpoint_resolver_modules, preserve_import_state
+from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
+
+
+@pytest.fixture(autouse=True)
+def _route_outbound_to_patched_httpx(monkeypatch):
+    # These tests fake the network by patching httpx methods; see the helper.
+    route_safe_requests_to_patched_httpx(monkeypatch)
 
 with preserve_import_state("core.database", "src.database", "core.session_manager", "routes.model_routes"):
     clear_fake_endpoint_resolver_modules()
@@ -33,7 +40,6 @@ with preserve_import_state("core.database", "src.database", "core.session_manage
         sys.modules["core.database"] = _core_db
 
     import routes.model_routes as model_routes
-    import src.llm_core as llm_core
     from routes.model_routes import (
         _effective_endpoint_kind,
         _probe_endpoint,
@@ -259,9 +265,17 @@ def test_create_featherless_endpoint(monkeypatch):
 
     monkeypatch.setattr(model_routes, "SessionLocal", FakeDb)
     monkeypatch.setattr(model_routes, "require_admin", lambda r: None)
+    monkeypatch.setattr(model_routes, "check_outbound_url", lambda *a, **kw: (True, ""))
     monkeypatch.setattr(model_routes, "_ping_endpoint", lambda *a, **kw: {"reachable": True, "error": None})
     monkeypatch.setattr(model_routes, "_load_settings", lambda: {})
     monkeypatch.setattr(model_routes, "_save_settings", lambda s: None)
+    resolve = socket.getaddrinfo
+
+    def resolve_featherless(host, *args, **kwargs):
+        assert host == "api.featherless.ai"
+        return resolve("127.0.0.1", *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve_featherless)
 
     req = MagicMock()
     result = create(

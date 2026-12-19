@@ -2,12 +2,12 @@
 // Strategy:
 //   - HTML (navigation): network-first, cache fallback. Code graph updates
 //     need the current app shell on the reload the user actually performs.
-//   - JS/CSS (/static/*.js|.css): network-first, cache fallback for offline.
+//   - JS/CSS (/static/*.js|.mjs|.css): network-first, cache fallback for offline.
 //     (So code/style edits show up on a normal reload, no manual cache clear.)
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
-// Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1196-pr40-editor-precache';
+// Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
+const CACHE_NAME = 'odysseus-v1207-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -41,28 +41,28 @@ const PRECACHE = [
   '/static/js/modalVisibility.js',
   '/static/js/compare/sse.js',
   '/',
-  '/static/css/00-tokens.css?v=20261117settingssearch1',
-  '/static/css/01-agent-chat.css?v=20261117settingssearch1',
-  '/static/css/02-compare.css?v=20261117settingssearch1',
-  '/static/css/03-agent-chat.css?v=20261117settingssearch1',
-  '/static/css/04-memory.css?v=20261117settingssearch1',
-  '/static/css/05-documents.css?v=20261117settingssearch1',
-  '/static/css/06-admin-settings.css?v=20261117settingssearch1',
-  '/static/css/07-documents.css?v=20261117settingssearch1',
-  '/static/css/08-skills.css?v=20261117settingssearch1',
-  '/static/css/09-gallery.css?v=20261117settingssearch1',
-  '/static/css/10-cookbook.css?v=20261117settingssearch1',
-  '/static/css/11-tasks.css?v=20261117settingssearch1',
-  '/static/css/12-gallery.css?v=20261117settingssearch1',
-  '/static/css/13-image-editor.css?v=20261117settingssearch1',
-  '/static/css/14-email.css?v=20261117settingssearch1',
-  '/static/css/15-notes.css?v=20261117settingssearch1',
-  '/static/css/16-calendar.css?v=20261117settingssearch1',
-  '/static/css/17-research.css?v=20261117settingssearch1',
-  '/static/css/documents-gallery-editor.css?v=20261117settingssearch1',
-  '/static/css/email-calendar-notes-tasks.css?v=20261117settingssearch1',
-  '/static/css/cookbook-research-memory-settings.css?v=20261117settingssearch1',
-  '/static/app.js?v=20261117settingssearch1',
+  '/static/css/00-tokens.css?v=20261214policy',
+  '/static/css/01-agent-chat.css?v=20261214policy',
+  '/static/css/02-compare.css?v=20261214policy',
+  '/static/css/03-agent-chat.css?v=20261214policy',
+  '/static/css/04-memory.css?v=20261214policy',
+  '/static/css/05-documents.css?v=20261214policy',
+  '/static/css/06-admin-settings.css?v=20261214policy',
+  '/static/css/07-documents.css?v=20261214policy',
+  '/static/css/08-skills.css?v=20261214policy',
+  '/static/css/09-gallery.css?v=20261214policy',
+  '/static/css/10-cookbook.css?v=20261214policy',
+  '/static/css/11-tasks.css?v=20261214policy',
+  '/static/css/12-gallery.css?v=20261214policy',
+  '/static/css/13-image-editor.css?v=20261214policy',
+  '/static/css/14-email.css?v=20261214policy',
+  '/static/css/15-notes.css?v=20261214policy',
+  '/static/css/16-calendar.css?v=20261214policy',
+  '/static/css/17-research.css?v=20261214policy',
+  '/static/css/documents-gallery-editor.css?v=20261214policy',
+  '/static/css/email-calendar-notes-tasks.css?v=20261214policy',
+  '/static/css/cookbook-research-memory-settings.css?v=20261214policy',
+  '/static/app.js?v=20261214policy',
   '/static/js/storage.js',
   '/static/js/appConfig.js',
   '/static/js/authStatus.js',
@@ -71,8 +71,12 @@ const PRECACHE = [
   '/static/js/shared/domain/urlSchemes.js',
   '/static/js/shared/domain/relativeTime.js',
   '/static/js/markdown.js',
+  '/static/js/markdown/tableRow.js',
+  '/static/js/emojiShortcodes.js',
   '/static/js/dragSort.js',
   '/static/js/sessions.js',
+  '/static/js/modelPicker.js?v=20260909routeidentity1',
+  '/static/js/model/matchKey.js',
   '/static/js/memory.js',
   '/static/js/skills.js?v=20260909kebabconsistency1',
   '/static/js/skillsMetrics.js?v=20260908autonomousskills1',
@@ -150,17 +154,34 @@ const PRECACHE = [
   '/static/js/document/ui/previewModes.js',
   '/static/js/document/ui/importFromDevice.js',
   '/static/js/document/ui/fileProcessing.js',
+  '/static/js/document/ui/library/sortPicker.js',
+  '/static/js/document/ui/library/cardMenus.js',
+  '/static/js/document/ui/library/documentActions.js',
+  '/static/js/document/ui/library/documentsSelection.js',
+  '/static/js/document/ui/library/documentsView.js',
+  '/static/js/document/ui/library/chatsView.js',
+  '/static/js/document/ui/library/researchView.js',
+  '/static/js/document/ui/library/archiveView.js',
   '/static/js/document/ui/pdf/annotations.js',
   '/static/js/document/ui/pdf/geometry.js',
   '/static/js/document/ui/pdf/persistence.js',
   '/static/js/gallery.js?v=20260910promptcopy1',
+  '/static/js/gallery/domain/library/photoMetadata.js',
+  '/static/js/gallery/ui/library/photoGrid.js',
   '/static/js/chatRenderer.js?v=20260914metricssummary1',
+  '/static/js/generatedImageResult.js',
   '/static/js/codeRunner.js?v=20260831richtexttools91',
   '/static/js/chatStream.js?v=20261026devsync1',
   '/static/js/chat.js?v=20260917toolttft1',
+  '/static/js/executionPolicy.js?v=20261214policy',
+  '/static/js/workspace.js',
   '/static/js/cookbook.js',
+  '/static/js/cookbook/domain/running/taskPresentation.js',
+  '/static/js/cookbook/domain/running/servePhase.js',
   '/static/js/cookbookModelDirectories.js',
   '/static/js/cookbookSchedule.js',
+  '/static/js/cookbook/domain/serve/modelMetadata.js',
+  '/static/js/cookbook/domain/serve/ggufFiles.js',
   '/static/js/search-chat.js',
   '/static/js/compare/index.js?v=20260909mobilepaneaddscroll1',
   '/static/js/compare/vote.js?v=20260828resendcaldrag1',
@@ -225,6 +246,8 @@ const PRECACHE = [
   '/static/js/chatgptSubscriptionUsage.js',
   '/static/js/init.js?v=20260829chatstyle12',
   '/static/js/slashCommands.js?v=20260921chatgptusage1',
+  '/static/js/tours/domain/tourDefinitions.js',
+  '/static/js/tours/ui/tourOverlay.js',
   '/static/js/research/jobs.js?v=20260910researcherrorpersist1',
   '/static/js/emailInbox.js?v=20260914aireply4',
   '/static/js/emailLibrary/index.js',
@@ -240,6 +263,8 @@ const PRECACHE = [
   '/static/js/emailLibrary/state.js',
   // emailInbox.js has always imported this one; it was never precached.
   '/static/js/emailLibrary/replyRecipients.js',
+  '/static/js/emailLibrary/domain/messageList/dateSections.js',
+  '/static/js/emailLibrary/domain/messageList/rowMatching.js',
   '/static/js/notes.js?v=20260911notesselectioncancel1',
   '/static/js/features/notes/domain/recurrence.js',
   // Exact legacy URLs still reached by the Notes graph.
@@ -314,6 +339,7 @@ const PRECACHE = [
   '/static/js/sidebar-layout.js?v=20260910sidebarbounce1',
   '/static/js/tileManager.js?v=20260910responsivebounds1',
   '/static/js/section-management.js',
+  '/static/lib/dompurify/purify.es.mjs',
   '/static/lib/highlight.min.js',
   // Math turns up in ordinary answers and KaTeX is small, so precaching it and
   // its fonts keeps formulas typeset offline. Mermaid is deliberately NOT
@@ -607,9 +633,11 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // JS/CSS: network-first — always try the network so code/style edits show up
-  // on a normal reload; fall back to cache only when offline.
-  if (url.pathname.startsWith('/static/') && /\.(js|css)(\?|$)/.test(url.pathname + url.search)) {
+  // JS/MJS/CSS: network-first - always try the network so code/style edits show up
+  // on a normal reload; fall back to cache only when offline. Including .mjs
+  // ensures ES module libraries such as DOMPurify use cachedStaticFile() and
+  // match precached Vary: Origin responses offline.
+  if (url.pathname.startsWith('/static/') && /\.(m?js|css)(\?|$)/.test(url.pathname + url.search)) {
     e.respondWith(
       fetch(e.request).then(res => {
         if (res && res.ok) {

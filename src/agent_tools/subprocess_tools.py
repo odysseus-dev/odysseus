@@ -288,8 +288,11 @@ def _isolated_tmp_dir(cwd: str) -> str:
     with its own error message.
     """
     path = os.path.join(cwd, AGENT_ISOLATED_TMP_DIRNAME)
+    # In a protected workspace view the command sees ``cwd`` mapped onto a
+    # private copy; create the scratch directory there, never at the logical path.
+    source = containment.workspace_view_source(cwd)
     try:
-        os.makedirs(path, exist_ok=True)
+        os.makedirs(os.path.join(source, AGENT_ISOLATED_TMP_DIRNAME) if source else path, exist_ok=True)
     except OSError:
         pass
     return path
@@ -516,13 +519,52 @@ def _owned_spec(cwd: str, env: Optional[dict], timeout: int, readonly_extra: tup
     )
 
 
+def _adhoc_http_guard_result(tool: str, legacy_message: str) -> dict:
+    """Result for a rejected ad-hoc HTTP call.
+
+    Default (``hv2_guard_advice`` off, or no coordinator request in scope):
+    exactly the legacy result. With the request's effective flag on, the result carries a machine-readable ``failure_kind`` and, on a
+    contract turn, advice naming only the tools that turn offers. The guard
+    itself, its trigger conditions and all authorization are unchanged.
+    """
+    result = {"error": legacy_message, "exit_code": 1}
+    try:
+        from src.agent_runtime.recovery_policy import ADHOC_HTTP_GUARD_KIND, adhoc_http_guard_message
+        from src.agent_runtime.recovery_scope import active_recovery_flags
+        # Request-scoped effective flag, the same value the coordinator records in
+        # the run metrics. Outside a coordinator request it is None: legacy result.
+        flags = active_recovery_flags()
+        if flags is None or not flags.guard_advice:
+            return result
+        from src.turn_contract import active_turn_contract
+        contract = active_turn_contract()
+        advice = adhoc_http_guard_message(
+            tool, None if contract is None else contract.offered)
+    except Exception:
+        return result
+    if advice is not None:
+        result["error"] = advice
+    result["failure_kind"] = ADHOC_HTTP_GUARD_KIND
+    return result
+
+
+
 async def _run_owned_command(command, ctx: dict, *, tool: str, timeout: int, argv: bool = False,
                              readonly_extra: tuple = ()) -> dict:
+    from src.agent_runtime.journal import current_action_receipt, record_dispatch_result
     from src.tool_execution import agent_cwd, _truncate
 
     grant = None
     launch = None
     result = None
+
+    def attest(payload: dict, *, succeeded: bool = False) -> dict:
+        action = current_action_receipt()
+        if (result is not None and type(result.exit_code) is int
+                and action is not None and action.tool == tool and action.execution_attempted):
+            record_dispatch_result(succeeded=succeeded, subprocess_exit_code=result.exit_code)
+        return payload
+
     try:
         from src.agent_runtime.process_resources import require_launch, publish_launch, validate_launch_spec
         from src.agent_runtime.authority import active_request_authority
@@ -558,11 +600,11 @@ async def _run_owned_command(command, ctx: dict, *, tool: str, timeout: int, arg
         boundary["executed"] = result is not None or bool(getattr(exc, "containment_executed", False))
         if result is None and not getattr(exc, "containment_established", False):
             boundary.update(contained=False, enforced=[])
-        return {"error": f"{tool}: execution failed: {exc}", "exit_code": 1,
+        return attest({"error": f"{tool}: execution failed: {exc}", "exit_code": 1,
                 "containment": boundary,
                 **({"failure_kind": "resource_linkage_unavailable",
                     "teardown": result.release.to_dict() if result.release else {"dead": False}}
-                   if result is not None else {})}
+                   if result is not None else {})})
     finally:
         if launch is not None and grant is not None:
             record = containment._load_records().get(grant.id, {})
@@ -584,24 +626,25 @@ async def _run_owned_command(command, ctx: dict, *, tool: str, timeout: int, arg
     capture_note = " Captured output was truncated." if truncated else ""
     common = {"containment": boundary, "teardown": teardown, "output_truncated": truncated}
     if not teardown["dead"]:
-        return {**common, "error": f"{tool}: process teardown could not verify death.{capture_note}",
+        return attest({**common, "error": f"{tool}: process teardown could not verify death.{capture_note}",
                 "failure_kind": "process_teardown_failed", "exit_code": 1,
                 "stdout": _truncate(result.stdout, MAX_OUTPUT_CHARS),
-                "stderr": _truncate(result.stderr, MAX_OUTPUT_CHARS)}
+                "stderr": _truncate(result.stderr, MAX_OUTPUT_CHARS)})
     if result.timed_out:
-        return {**common, "error": f"{tool}: timed out after {timeout}s; process tree terminated.{capture_note}",
+        return attest({**common, "error": f"{tool}: timed out after {timeout}s; process tree terminated.{capture_note}",
                 "exit_code": 124, "timed_out": True, "stdout": _truncate(result.stdout, MAX_OUTPUT_CHARS),
-                "stderr": _truncate(result.stderr, MAX_OUTPUT_CHARS)}
+                "stderr": _truncate(result.stderr, MAX_OUTPUT_CHARS)})
     if tool == "python":
         child_failure = _python_child_runtime_failure(result.stdout, result.stderr, result.exit_code)
         if child_failure:
-            return {**common, "error": _truncate("python: a child operation failed despite a zero Python exit status:\n" + child_failure, MAX_OUTPUT_CHARS),
-                    "exit_code": 1, "stderr": _truncate(result.stderr, MAX_OUTPUT_CHARS)}
+            return attest({**common, "error": _truncate("python: a child operation failed despite a zero Python exit status:\n" + child_failure, MAX_OUTPUT_CHARS),
+                    "exit_code": 1, "stderr": _truncate(result.stderr, MAX_OUTPUT_CHARS)})
     if truncated:
         note = "\n…[output truncated by containment capture limit]…"
         output = output[:MAX_OUTPUT_CHARS - len(note)] + note
-    return {**common, "output": _truncate(output, MAX_OUTPUT_CHARS) or "(no output)",
-            "exit_code": result.exit_code if result.exit_code is not None else 1}
+    return attest({**common, "output": _truncate(output, MAX_OUTPUT_CHARS) or "(no output)",
+                   "exit_code": result.exit_code if result.exit_code is not None else 1},
+                  succeeded=result.exit_code == 0)
 
 
 class BashTool:
@@ -621,17 +664,14 @@ class BashTool:
                 "exit_code": 1,
             }
         if re.search(r"\b(?:curl|wget)\b[^\n]*https?://", content, re.IGNORECASE):
-            return {
-                "error": (
-                    "bash: ad-hoc HTTP downloads are disabled when native web tools are "
-                    "available. Use pdf_extract for online PDFs, web_fetch for a concrete "
-                    "page, or web_search for discovery. For PDF extraction "
-                    "tasks, treat pdf_extract as the download+scan step: extract the "
-                    "requested values, then create the requested output artifacts directly "
-                    "from that evidence instead of trying curl/wget again."
-                ),
-                "exit_code": 1,
-            }
+            return _adhoc_http_guard_result("bash", (
+                "bash: ad-hoc HTTP downloads are disabled when native web tools are "
+                "available. Use pdf_extract for online PDFs, web_fetch for a concrete "
+                "page, or web_search for discovery. For PDF extraction "
+                "tasks, treat pdf_extract as the download+scan step: extract the "
+                "requested values, then create the requested output artifacts directly "
+                "from that evidence instead of trying curl/wget again."
+            ))
         from src.agent_runtime.process_resources import require_launch
         from src.agent_runtime.resources import ResourceIdentityError
         try:
@@ -917,17 +957,14 @@ class PythonTool:
             re.search(r"[\"'](?:curl|wget)[\"']", content, re.IGNORECASE)
             and re.search(r"https?://", content, re.IGNORECASE)
         ):
-            return {
-                "error": (
-                    "python: ad-hoc HTTP access is disabled when native web tools are "
-                    "available. Use pdf_extract for online PDFs, web_fetch for a concrete "
-                    "page, or web_search for discovery. For PDF extraction "
-                    "tasks, treat pdf_extract as the download+scan step: extract the "
-                    "requested values, then create the requested output artifacts directly "
-                    "from that evidence instead of trying requests/urllib again."
-                ),
-                "exit_code": 1,
-            }
+            return _adhoc_http_guard_result("python", (
+                "python: ad-hoc HTTP access is disabled when native web tools are "
+                "available. Use pdf_extract for online PDFs, web_fetch for a concrete "
+                "page, or web_search for discovery. For PDF extraction "
+                "tasks, treat pdf_extract as the download+scan step: extract the "
+                "requested values, then create the requested output artifacts directly "
+                "from that evidence instead of trying requests/urllib again."
+            ))
         from src.agent_runtime.process_resources import require_launch
         from src.agent_runtime.resources import ResourceIdentityError
         try:

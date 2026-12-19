@@ -61,21 +61,33 @@ def _find_bw() -> str:
 
 
 def _load_config() -> dict:
-    if VAULT_FILE.exists():
-        try:
-            data = json.loads(VAULT_FILE.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            pass
-    return {}
+    from core.optional_json import read_optional_json
+    from src.secret_storage import decrypt_strict, is_fernet_shaped
+
+    data = read_optional_json(VAULT_FILE, store="vault")
+    raw_session = data.get("session")
+    if raw_session:
+        if is_fernet_shaped(raw_session):
+            data["session"] = decrypt_strict(raw_session, context="vault session")
+        else:
+            try:
+                _save_config(data)
+            except Exception as exc:
+                logger.warning("Legacy vault session migration deferred: %s", type(exc).__name__)
+    return data
 
 
 def _save_config(cfg: dict):
-    VAULT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    VAULT_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-    # POSIX: restrict the BW_SESSION store to 0o600. Windows: no-op (profile dir
-    # is ACL-restricted already).
-    safe_chmod(str(VAULT_FILE), 0o600)
+    from core.optional_json import read_optional_json, write_optional_json
+    read_optional_json(VAULT_FILE, store="vault")
+    to_store = dict(cfg)
+    if to_store.get("session"):
+        from src.secret_storage import encrypt, is_encrypted
+        encrypted = encrypt(str(to_store["session"]))
+        if not is_encrypted(encrypted):
+            raise RuntimeError("Vault session encryption failed")
+        to_store["session"] = encrypted
+    write_optional_json(VAULT_FILE, to_store, store="vault", indent=2, mode=0o600)
 
 
 def _bind_config_owner(cfg: dict, request: Request):
@@ -93,16 +105,17 @@ def _bind_config_owner(cfg: dict, request: Request):
 
 async def _run_bw(args: list, session: str = None, input_text: str = None,
                   bw_password: str = None) -> tuple:
-    env = {}
-    env.update(os.environ)
+    from core.platform_compat import operator_proxy_env, sanitized_subprocess_env
+    extra_env = operator_proxy_env()
     if session:
-        env["BW_SESSION"] = session
+        extra_env["BW_SESSION"] = session
     # Secrets must never be passed as argv — process arguments are world-readable
     # via `ps` / `/proc/<pid>/cmdline` to any local user. Keep --passwordenv
     # support for bw commands that need it; unlock/login callers should prefer
     # stdin so the master password is not left in the child environment either.
     if bw_password is not None:
-        env["BW_PASSWORD"] = bw_password
+        extra_env["BW_PASSWORD"] = bw_password
+    env = sanitized_subprocess_env(extra_env)
     bw_path = _find_bw()
     try:
         proc = await asyncio.create_subprocess_exec(

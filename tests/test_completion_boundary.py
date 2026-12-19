@@ -8,7 +8,7 @@ import pytest
 from src.agent_runtime.completion import with_completion_gate
 from src.agent_runtime.completion import completion_answer
 from src.agent_evidence import CompletionRequirements, EvidenceLedger, infer_completion_requirements
-from src.agent_runtime.journal import current_journal
+from src.agent_runtime.journal import current_journal, record_dispatch_result
 from src.tool_types import ToolBlock
 from tests.runtime_evidence_helpers import authoritative_executor
 
@@ -110,6 +110,7 @@ def _decision(chunks):
 
 @authoritative_executor
 async def _successful_tool(block):
+    record_dispatch_result(succeeded=True, subprocess_exit_code=0)
     return block.tool_type, {'exit_code': 0, 'output': 'OK'}
 
 
@@ -473,6 +474,8 @@ def _receipts(*calls):
     'I ran the two manage_notes calls: list and toggle_item.',
     'I ran manage_notes list and toggle_item.',
     'I called manage_notes twice.',
+    'I ran `manage_notes` with `action="list"`, which returned 4 notes.',
+    'I ran the `manage_notes` tool with `action=list` (no query or label filter).',
     'I ran manage_notes list and it returned 13 notes.',
 ])
 def test_an_execution_claim_naming_a_successful_receipt_is_kept(claim):
@@ -501,6 +504,8 @@ def test_an_execution_claim_naming_a_successful_receipt_is_kept(claim):
     ('I ran manage_notes list and delete.', (('manage_notes', {'action': 'list'}, 0),)),
     ('I ran manage_notes list, then delete.', (('manage_notes', {'action': 'list'}, 0),)),
     ('I ran manage_notes list and delete on note 4.', (('manage_notes', {'action': 'list'}, 0),)),
+    # A code span names the operation the same way: this one never ran.
+    ('I ran `manage_notes` with `action="delete"`.', (('manage_notes', {'action': 'list'}, 0),)),
     # A generic claim still names no operation.
     ('I executed everything you asked.', (('manage_notes', {'action': 'list'}, 0),)),
     # A remote success is never a receipt's to vouch for.
@@ -540,3 +545,129 @@ def test_the_omission_notice_names_nothing_when_nothing_completed():
     ledger = _receipts(('manage_notes', {'action': 'delete', 'id': 'n2'}, 1))
     answer, _ = completion_answer('I executed everything you asked.', ledger, ledger.evaluate())
     assert answer == 'Unsupported execution claims were omitted: no matching operation supports the execution claim.'
+
+
+@pytest.mark.parametrize('answer', [
+    'The first telegraph message was sent by Samuel Morse on May 24, 1844.',
+    'Once the record is updated, resolvers keep the old answer until the TTL expires.',
+    'The document was created by the United Nations in 1948.',
+    'The memory is stored in the hippocampus before consolidation.',
+    'We added 2 and 3 to get 5.',
+])
+def test_a_factual_sentence_in_a_turn_without_tools_is_not_an_execution_claim(answer):
+    ledger = EvidenceLedger.from_tool_events([])
+    assert completion_answer(answer, ledger, ledger.evaluate()) == (answer, '')
+
+
+@pytest.mark.parametrize('answer', [
+    'I created the note Groceries for you.',
+    "I've saved the document.",
+    'Created the note Groceries.',
+    'Successfully saved your document.',
+])
+def test_a_first_person_report_in_a_turn_without_tools_is_still_removed(answer):
+    ledger = EvidenceLedger.from_tool_events([])
+    final, reason = completion_answer(answer, ledger, ledger.evaluate())
+    assert reason
+    assert answer not in final
+
+
+def test_a_passive_claim_is_still_removed_once_the_turn_attempted_a_tool():
+    ledger = _receipts(('manage_notes', {'action': 'list'}, 0))
+    final, reason = completion_answer('The note was created.', ledger, ledger.evaluate())
+    assert reason == 'no matching committed note supports the execution claim'
+    assert 'The note was created.' not in final
+
+
+def _artifact_turn(actions, *, paths=('one.txt',), verify=False):
+    events = [{'tool': tool, 'command': json.dumps({'path': path, 'content': 'sample'}),
+               'exit_code': code, 'round': index}
+              for index, (tool, path, code) in enumerate(actions, 1)]
+    requirements = CompletionRequirements(required_artifacts=paths, verifier_required=verify)
+    ledger = EvidenceLedger.from_tool_events(events, requirements)
+    decision = ledger.evaluate()
+    return decision, completion_answer('Result.', ledger, decision)[0]
+
+
+_READ = ('read_file', 'one.txt', 0)
+_WRITE = ('write_file', 'one.txt', 0)
+
+
+@pytest.mark.parametrize('before', [[], [_READ], [_READ, _READ]])
+def test_initial_inspection_is_neither_a_requirement_nor_verification(before):
+    decision, answer = _artifact_turn(before + [_WRITE])
+    assert decision.status.value == 'satisfied' and len(decision.evidence_ids) == 1
+    assert 'readback' not in answer and 'validation' not in decision.reason
+    assert not _artifact_turn(before + [_WRITE], verify=True)[0].can_complete
+
+
+def test_readback_summary_requires_current_coverage_of_every_target():
+    paths = ('one.txt', 'two.txt')
+    actions = [_WRITE, ('write_file', 'two.txt', 0), _READ]
+    decision, answer = _artifact_turn(actions, paths=paths)
+    assert decision.can_complete and 'readback' not in answer and 'validation' not in decision.reason
+    assert not _artifact_turn(actions, paths=paths, verify=True)[0].can_complete
+    decision, answer = _artifact_turn(actions + [('read_file', 'two.txt', 0)], paths=paths)
+    assert decision.can_complete and 'readback' in answer
+
+
+@pytest.mark.parametrize('actions', [
+    [_WRITE, _READ, _WRITE], [_WRITE, ('read_file', 'one.txt', 1)],
+    [('read_file', 'one.txt', 1), _WRITE],
+])
+def test_failed_or_superseded_validation_still_blocks(actions):
+    decision, answer = _artifact_turn(actions)
+    assert not decision.can_complete and 'readback verified' not in answer
+
+
+def test_missing_mutation_evidence_does_not_assert_file_absence():
+    decision, answer = _artifact_turn([_READ])
+    assert not decision.can_complete and decision.missing_artifacts == ('one.txt',)
+    assert 'Missing artifacts' not in answer and 'one.txt' in answer
+
+
+@pytest.mark.parametrize('claim', [
+    'I ran `manage_notes` with `action="delete"`.',
+    'I ran manage_notes delete.',
+    'I ran the manage_notes delete action.',
+    'I called manage_notes twice.',
+    'I ran manage_calendar delete on event 99.',
+    'I ran manage_calendar with action=delete and id="99".',
+    'I ran manage_notes list and manage_calendar list.',
+])
+def test_invocation_needs_correlated_success(claim):
+    ledger = _receipts(('manage_notes', {'action': 'list'}, 0),
+                       ('manage_calendar', {'action': 'delete', 'id': '42'}, 0))
+    assert completion_answer(claim, ledger, ledger.evaluate())[1]
+
+
+@pytest.mark.parametrize("claim", ["The note was created.", "We added the note.", "Done."])
+async def test_action_request_cannot_be_downgraded_to_conversation(claim):
+    @with_completion_gate
+    async def stream(messages):
+        yield _event({"type": "metrics", "data": {"completion_requirements": {}}})
+        yield _event({"type": "final_response", "content": claim})
+        yield DONE
+
+    chunks = [c async for c in stream([{"role": "user", "content": "Create a note called Trip."}])]
+    assert claim not in "".join(chunks)
+    assert not _decision(chunks)["can_complete"]
+
+
+def test_manager_success_cannot_cover_another_target_or_attempt():
+    ledger = _receipts(("manage_notes", {"action": "delete", "id": "n1"}, 1),
+                       ("manage_notes", {"action": "delete", "id": "n2"}, 0),
+                       ("manage_calendar", {"action": "delete", "id": "n1"}, 0))
+    for claim in ("I ran manage_notes delete on note n1.", "I ran manage_notes delete twice."):
+        assert completion_answer(claim, ledger, ledger.evaluate())[1]
+    claim = "I ran manage_notes delete on note n2 and manage_calendar delete on event n1."
+    assert completion_answer(claim, ledger, ledger.evaluate()) == (claim, "")
+
+
+def test_explicit_operations_bind_to_their_own_tools():
+    ledger = _receipts(("manage_notes", {"action": "list"}, 0),
+                       ("manage_calendar", {"action": "delete"}, 0))
+    claim = "I ran manage_notes with action=list and manage_calendar with action=delete."
+    assert completion_answer(claim, ledger, ledger.evaluate()) == (claim, "")
+    assert completion_answer("I ran manage_notes with action=delete and manage_calendar with action=list.",
+                             ledger, ledger.evaluate())[1]

@@ -15,7 +15,7 @@ import time
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from services.search import core as search_core
@@ -353,22 +353,11 @@ def _draft_client() -> TestClient:
     return TestClient(app)
 
 
-def test_oversized_declared_body_is_refused_before_it_is_parsed():
-    """An over-ceiling Content-Length is rejected without reading the payload."""
-    client = _draft_client()
-    response = client.post(
-        "/api/editor-drafts",
-        content=b"{}",
-        headers={
-            "content-type": "application/json",
-            "content-length": str(EDITOR_DRAFT_MAX_BYTES + 1),
-        },
-    )
-    assert response.status_code == 413
-    assert "safety limit" in response.text
-
-
-def test_oversized_declared_body_guard_runs_before_body_consumption():
+@pytest.mark.parametrize(("method", "path"), [
+    ("POST", "/api/editor-drafts"),
+    ("PUT", "/api/editor-drafts/some-draft-id"),
+])
+def test_oversized_declared_body_guard_runs_before_body_consumption(method, path):
     """An oversized Content-Length must reject the request without reading or consuming the body."""
     body_consumed = False
 
@@ -378,8 +367,9 @@ def test_oversized_declared_body_guard_runs_before_body_consumption():
         yield b'{"layers": []}'
 
     client = _draft_client()
-    response = client.post(
-        "/api/editor-drafts",
+    response = client.request(
+        method,
+        path,
         content=body_stream(),
         headers={
             "content-type": "application/json",
@@ -389,28 +379,6 @@ def test_oversized_declared_body_guard_runs_before_body_consumption():
     assert response.status_code == 413
     assert "safety limit" in response.text
     # Proves the body stream was never read or consumed before rejection
-    assert body_consumed is False
-
-
-def test_oversized_declared_body_guard_runs_before_body_consumption_on_put():
-    """Update route also rejects oversized Content-Length without consuming body."""
-    body_consumed = False
-
-    def body_stream():
-        nonlocal body_consumed
-        body_consumed = True
-        yield b'{"layers": []}'
-
-    client = _draft_client()
-    response = client.put(
-        "/api/editor-drafts/some-draft-id",
-        content=body_stream(),
-        headers={
-            "content-type": "application/json",
-            "content-length": str(EDITOR_DRAFT_MAX_BYTES + 1),
-        },
-    )
-    assert response.status_code == 413
     assert body_consumed is False
 
 
@@ -428,33 +396,19 @@ def test_oversized_declared_body_rejects_without_json_parsing():
     assert response.status_code == 413
 
 
-def test_update_route_carries_the_same_guard():
-    client = _draft_client()
-    response = client.put(
-        "/api/editor-drafts/whatever",
-        content=b"{}",
-        headers={
-            "content-type": "application/json",
-            "content-length": str(EDITOR_DRAFT_MAX_BYTES + 1),
-        },
-    )
-    assert response.status_code == 413
-
-
-def test_absent_content_length_still_reaches_the_exact_check():
-    """The header guard is an optimisation; it must not become the only check."""
-    from routes.editor_draft_routes import _dump_payload, reject_oversized_draft_body
+def test_absent_content_length_still_reaches_the_exact_check(monkeypatch):
+    from routes import editor_draft_routes
 
     class _NoLengthRequest:
         headers: dict = {}
 
-    # No header: the guard abstains rather than rejecting or accepting outright.
-    assert reject_oversized_draft_body(_NoLengthRequest()) is None
-
-    # The authoritative byte count still refuses an over-ceiling payload.
-    with pytest.raises(Exception) as excinfo:
-        _dump_payload({"blob": "x" * (EDITOR_DRAFT_MAX_BYTES + 1)})
-    assert getattr(excinfo.value, "status_code", None) == 413
+    boundary = r'{"blob":"\u00e9"}'
+    monkeypatch.setattr(editor_draft_routes, "EDITOR_DRAFT_MAX_BYTES", len(boundary.encode("utf-8")))
+    assert editor_draft_routes.reject_oversized_draft_body(_NoLengthRequest()) is None
+    assert editor_draft_routes._dump_payload({"blob": "é"}) == boundary
+    with pytest.raises(HTTPException) as excinfo:
+        editor_draft_routes._dump_payload({"blob": "éa"})
+    assert excinfo.value.status_code == 413
 
 
 def test_malformed_content_length_does_not_crash_the_route():

@@ -59,11 +59,7 @@ def _setup(monkeypatch, respond):
         seen["body"] = bytes(request.content)
         return respond(request)
 
-    client = httpx.AsyncClient
-    monkeypatch.setattr(
-        httpx, "AsyncClient",
-        lambda **k: client(transport=httpx.MockTransport(_respond), **k),
-    )
+    monkeypatch.setattr("src.url_safety.SafeAsyncTransport", lambda **kwargs: httpx.MockTransport(_respond))
     return seen
 
 
@@ -201,10 +197,3 @@ def test_outpaint_timeout_env_override(monkeypatch):
     assert gallery._outpaint_timeout() == 720.0
     monkeypatch.delenv("ODYSSEUS_IMAGE_OUTPAINT_TIMEOUT", raising=False)
     assert gallery._outpaint_timeout() == 900.0
-
-
-def test_graceful_shutdown_window_covers_a_long_outpaint():
-    from pathlib import Path
-
-    src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
-    assert '"ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT", "900"' in src

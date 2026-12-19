@@ -344,6 +344,38 @@
       "deployment": "js/document/ui/fileProcessing.js"
     },
     {
+      "source": "features/documents/ui/library/sortPicker.js",
+      "deployment": "js/document/ui/library/sortPicker.js"
+    },
+    {
+      "source": "features/documents/ui/library/cardMenus.js",
+      "deployment": "js/document/ui/library/cardMenus.js"
+    },
+    {
+      "source": "features/documents/ui/library/documentActions.js",
+      "deployment": "js/document/ui/library/documentActions.js"
+    },
+    {
+      "source": "features/documents/ui/library/documentsSelection.js",
+      "deployment": "js/document/ui/library/documentsSelection.js"
+    },
+    {
+      "source": "features/documents/ui/library/documentsView.js",
+      "deployment": "js/document/ui/library/documentsView.js"
+    },
+    {
+      "source": "features/documents/ui/library/chatsView.js",
+      "deployment": "js/document/ui/library/chatsView.js"
+    },
+    {
+      "source": "features/documents/ui/library/researchView.js",
+      "deployment": "js/document/ui/library/researchView.js"
+    },
+    {
+      "source": "features/documents/ui/library/archiveView.js",
+      "deployment": "js/document/ui/library/archiveView.js"
+    },
+    {
       "source": "features/documents/ui/previewModes.js",
       "deployment": "js/document/ui/previewModes.js"
     },
@@ -634,6 +666,14 @@
       "deployment": "js/document/ui/moduleWiring.js"
     },
     {
+      "source": "features/cookbook/domain/running/taskPresentation.js",
+      "deployment": "js/cookbook/domain/running/taskPresentation.js"
+    },
+    {
+      "source": "features/cookbook/domain/running/servePhase.js",
+      "deployment": "js/cookbook/domain/running/servePhase.js"
+    },
+    {
       "source": "features/documents/ui/panel/panelLifecycle.js",
       "deployment": "js/document/ui/panel/panelLifecycle.js",
       "legacyImports": [
@@ -642,6 +682,38 @@
           "reason": "Preserve the existing notes-panel module URL identity while invoking the legacy notes panel from document lifecycle."
         }
       ]
+    },
+    {
+      "source": "features/cookbook/domain/serve/modelMetadata.js",
+      "deployment": "js/cookbook/domain/serve/modelMetadata.js"
+    },
+    {
+      "source": "features/cookbook/domain/serve/ggufFiles.js",
+      "deployment": "js/cookbook/domain/serve/ggufFiles.js"
+    },
+    {
+      "source": "features/tours/domain/tourDefinitions.js",
+      "deployment": "js/tours/domain/tourDefinitions.js"
+    },
+    {
+      "source": "features/tours/ui/tourOverlay.js",
+      "deployment": "js/tours/ui/tourOverlay.js"
+    },
+    {
+      "source": "features/gallery/domain/library/photoMetadata.js",
+      "deployment": "js/gallery/domain/library/photoMetadata.js"
+    },
+    {
+      "source": "features/gallery/ui/library/photoGrid.js",
+      "deployment": "js/gallery/ui/library/photoGrid.js"
+    },
+    {
+      "source": "features/email/domain/messageList/dateSections.js",
+      "deployment": "js/emailLibrary/domain/messageList/dateSections.js"
+    },
+    {
+      "source": "features/email/domain/messageList/rowMatching.js",
+      "deployment": "js/emailLibrary/domain/messageList/rowMatching.js"
     }
   ]
 }

@@ -35,9 +35,11 @@ try:  # POSIX only; elsewhere exclusion is per process.
 except ImportError:  # pragma: no cover - non-POSIX hosts
     fcntl = None
 
+from src.workspace_broker.recovery import PendingPatch
+from src.workspace_broker.protocol import Settlement, TargetPoststate
 from src.constants import DATA_DIR
 from src.agent_runtime.effects import (
-    EffectAssessment, EffectClaim, EffectHistory, EffectOutcome, ExecutionOutcome, Observation, assess_all,
+    BrokerEffectSettlement, Impact, ProducerFacts, EffectAssessment, EffectClaim, EffectHistory, EffectOutcome, ExecutionOutcome, Observation, assess_all,
     replay_interrupted,
 )
 from src.agent_runtime.resources import ResourceIdentityError
@@ -45,7 +47,7 @@ from src.agent_runtime.resources import ResourceIdentityError
 
 EFFECTS_DIR = os.path.join(DATA_DIR, "effects")
 _RUN_ID = re.compile(r"[a-f0-9]{32}")
-_TYPES = {"claim": EffectClaim, "outcome": EffectOutcome, "observation": Observation}
+_TYPES = {"claim": EffectClaim, "outcome": EffectOutcome, "observation": Observation, "pending_patch": PendingPatch}
 _VERSION = 1
 _O_BINARY = getattr(os, "O_BINARY", 0)  # Windows: raw os.open() is text-mode without it
 
@@ -99,6 +101,7 @@ class _Index:
     """
 
     def __init__(self) -> None:
+        self.pending: dict[str, PendingPatch] = {}
         self.positions: set[int] = set()
         self.claims: dict[str, int] = {}
         self.settled: set[str] = set()
@@ -109,8 +112,20 @@ class _Index:
             return False
         if kind == "claim":
             return record.effect_id not in self.claims
+        if kind == "pending_patch":
+            effect = record.effect_id
+            return (effect in self.claims and record.sequence > self.claims[effect]
+                    and effect not in self.last and effect not in self.pending)
         if kind == "outcome":
             effect = record.effect_id
+            if (pending := self.pending.get(effect)) is not None:
+                proof = record.broker_settlement
+                if proof is None or not pending.accepts(Settlement(
+                        proof.kind, proof.transaction_id, proof.operation_digest, proof.dispatch_id,
+                        proof.mutation_attempted, tuple(TargetPoststate(*t) for t in proof.post_state))):
+                    return False
+                if record.sequence <= pending.sequence:
+                    return False
             return (effect in self.claims and record.sequence > self.claims[effect]
                     and effect not in self.settled and record.sequence > self.last.get(effect, -1))
         return True
@@ -119,6 +134,8 @@ class _Index:
         self.positions.add(record.sequence)
         if kind == "claim":
             self.claims[record.effect_id] = record.sequence
+        elif kind == "pending_patch":
+            self.pending[record.effect_id] = record
         elif kind == "outcome":
             self.last[record.effect_id] = record.sequence
             if record.execution is not ExecutionOutcome.RUNNING:
@@ -126,7 +143,7 @@ class _Index:
 
 
 def _records() -> dict[str, list]:
-    return {"claim": [], "outcome": [], "observation": []}
+    return {kind: [] for kind in _TYPES}
 
 
 class EffectLog:
@@ -349,6 +366,47 @@ class EffectLog:
         """Append an outcome; ``None`` if the effect was already settled."""
         return self._append("outcome", lambda seq, _h: EffectOutcome(sequence=seq, **fields), required=False)
 
+    def reserve_patch(self, claim: EffectClaim, admission):
+        """Persist the non-replayable admission key before releasing the envelope."""
+        if self.path is None or self.degraded:
+            raise EffectPersistenceError("Broker admission requires a durable effect log")
+
+        def build(seq, log):
+            if (claim not in log._durable["claim"] or claim.action_id != admission.action_id
+                    or claim.operation.tool != "apply_patch"
+                    or admission.dispatch_id != claim.action_id + ":execution:1"):
+                raise ValueError("Admission differs from the durable patch claim")
+            return PendingPatch.from_admission(seq, claim.effect_id, admission)
+
+        return self._append("pending_patch", build, required=True)
+
+    def pending_patches(self) -> tuple[PendingPatch, ...]:
+        self.refresh()
+        with self._lock:
+            if self.path is None or self.degraded:
+                raise EffectPersistenceError("Cannot establish pending broker admissions")
+            return tuple(p for key, p in self._durable_index.pending.items()
+                         if key not in self._durable_index.settled)
+
+    def broker_outcome(self, effect_id: str, proof: BrokerEffectSettlement):
+        """Acknowledge only a durable witness matching the original reservation."""
+        if self.path is None:
+            raise EffectPersistenceError("Broker outcome requires a durable effect log")
+        execution = {"refused_before_entry": ExecutionOutcome.NOT_EXECUTED,
+                     "verified_commit": ExecutionOutcome.REPORTED_SUCCESS,
+                     "verified_rollback": ExecutionOutcome.FAILED,
+                     "uncertain_partial": ExecutionOutcome.INTERRUPTED}[proof.kind]
+        refused = execution is ExecutionOutcome.NOT_EXECUTED
+
+        def build(seq, log):
+            if effect_id not in log._durable_index.pending:
+                raise ValueError("Broker outcome requires an admission")
+            return EffectOutcome(effect_id, seq, execution, Impact.NONE if refused else Impact.POSSIBLE,
+                                 facts=ProducerFacts(mutation_attempted=proof.mutation_attempted),
+                                 execution_id="" if refused else proof.dispatch_id, broker_settlement=proof)
+
+        return self._append("outcome", build, required=True)
+
     def observe(self, **fields: Any) -> Observation | None:
         return self._append("observation", lambda seq, _h: Observation(sequence=seq, **fields), required=False)
 
@@ -503,7 +561,8 @@ class EffectLog:
             appended = []
             for pending in replay_interrupted(self.history(), self._max_sequence + 1):
                 def build(seq: int, log: "EffectLog", o: EffectOutcome = pending) -> EffectOutcome | None:
-                    if o.effect_id in log._view_index.last or o.effect_id in log._durable_index.last:
+                    if (o.effect_id in log._view_index.last or o.effect_id in log._durable_index.last
+                            or o.effect_id in log._durable_index.pending):
                         return None
                     return EffectOutcome(o.effect_id, seq, o.execution, o.impact, replayed=True)
                 record = self._append("outcome", build, required=False)

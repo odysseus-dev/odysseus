@@ -1,13 +1,18 @@
 {
   "native-ci": [
+    "tests/approvalCardRendering.test.mjs",
     "tests/backgroundToolJobs.test.mjs",
     "tests/chatEditorProgress.test.mjs",
     "tests/chatImageDeletion.test.mjs",
     "tests/chatPhotoEditorIntegrity.test.mjs",
     "tests/chatProcessingHandoff.test.mjs",
+    "tests/cookbookRunningPresentation.test.mjs",
+    "tests/cookbookServeModelMetadata.test.mjs",
     "tests/copyChatHeader.test.mjs",
+    "tests/emailMessageListRules.test.mjs",
     "tests/emailReplyStream.test.mjs",
     "tests/galleryModelPickerSync.test.mjs",
+    "tests/galleryPhotoGrid.test.mjs",
     "tests/generatedImageResult.test.mjs",
     "tests/markdownPreviewParity.test.mjs",
     "tests/notesAgentActions.test.mjs",
@@ -35,6 +40,7 @@
     "tests/schemaThinkingProbe.test.mjs",
     "tests/sidebarNewChat.test.mjs",
     "tests/skillsApproval.test.mjs",
+    "tests/slashCommandsTours.test.mjs",
     "tests/streamingRendererRaf.test.mjs",
     "tests/toolFollowupOracle.test.mjs",
     "tests/tool_followup_oracle.test.mjs"
@@ -85,6 +91,9 @@
     ],
     "tests/documentFinalRemediation.mjs": [
       "tests/test_document_final_remediation.py"
+    ],
+    "tests/documentLibraryModules.test.mjs": [
+      "tests/test_document_library_modules_js.py"
     ],
     "tests/documentRichEditor.test.mjs": [
       "tests/test_document_rich_editor_contract.py"

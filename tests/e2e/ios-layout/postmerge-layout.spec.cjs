@@ -201,6 +201,7 @@ test('real Notes and Document panes honor safe-area geometry in the live applica
   const isMobile = isMobileViewport(testInfo);
   test.skip(!isMobile, 'Only mobile viewports <=768px');
   await openApp(page);
+  await expect(page.locator('#execution-policy')).toBeHidden();
 
   // Configure simulated safe-area insets (e.g. iPhone notch / Dynamic Island)
   await page.evaluate(() => {

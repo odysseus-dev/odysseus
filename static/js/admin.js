@@ -1954,14 +1954,17 @@ function initEndpointForm() {
     u = u.replace(/\/v1\/v1$/, '/v1');
     // Strip query params and fragments
     u = u.split('?')[0].split('#')[0];
+    let parsedHost = '';
     try {
       const parsed = new URL(u);
-      if (parsed.hostname.endsWith('ollama.com')) {
+      parsedHost = parsed.hostname.toLowerCase();
+      if (parsedHost === 'ollama.com' || parsedHost.endsWith('.ollama.com')) {
         u = 'https://ollama.com/api';
       }
     } catch(e) {}
     // Ensure /v1 suffix for bare host:port URLs (not cloud providers)
-    if (!u.includes('api.') && !u.includes('openrouter') && !u.includes('opencode.ai') && !u.includes('ollama.com') && !u.endsWith('/v1')) {
+    const managedHosts = new Set(['api.openai.com', 'openrouter.ai', 'opencode.ai', 'ollama.com']);
+    if (!parsedHost.startsWith('api.') && !managedHosts.has(parsedHost) && !parsedHost.endsWith('.ollama.com') && !u.endsWith('/v1')) {
       try {
         const parsed = new URL(u);
         if (!parsed.pathname || parsed.pathname === '/') {
