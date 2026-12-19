@@ -17,13 +17,13 @@ class _DownloadResponse:
     content = b""
 
 
-def _patch_generation(monkeypatch, image_url):
+def _patch_generation(monkeypatch, image_url, download):
     async def _post(self, url, json, headers):
         return _GenerationResponse(image_url)
 
     class _AsyncClient:
         def __init__(self, *args, **kwargs):
-            pass
+            self.timeout = kwargs["timeout"]
 
         async def __aenter__(self):
             return self
@@ -32,6 +32,9 @@ def _patch_generation(monkeypatch, image_url):
             return False
 
         post = _post
+
+        async def get(self, url):
+            return download(url, timeout=self.timeout)
 
     import httpx
     import src.settings as settings
@@ -50,12 +53,10 @@ def _patch_generation(monkeypatch, image_url):
 
 
 async def test_generate_image_validates_provider_url_before_download(monkeypatch):
-    import httpx
     import src.url_safety as url_safety
 
     provider_url = "https://images.example.com/generated.png?sig=abc"
     events = []
-    _patch_generation(monkeypatch, provider_url)
 
     def _check_outbound_url(url, *, block_private=False):
         events.append(("check", url, block_private))
@@ -66,7 +67,7 @@ async def test_generate_image_validates_provider_url_before_download(monkeypatch
         return _DownloadResponse()
 
     monkeypatch.setattr(url_safety, "check_outbound_url", _check_outbound_url)
-    monkeypatch.setattr(httpx, "get", _get)
+    _patch_generation(monkeypatch, provider_url, _get)
 
     result = await ai_interaction.do_generate_image("draw a chair\ndall-e-3")
 
@@ -78,12 +79,10 @@ async def test_generate_image_validates_provider_url_before_download(monkeypatch
 
 
 async def test_generate_image_rejects_unsafe_provider_url_without_download(monkeypatch):
-    import httpx
     import src.url_safety as url_safety
 
     unsafe_url = "http://169.254.169.254/latest/meta-data"
     events = []
-    _patch_generation(monkeypatch, unsafe_url)
 
     def _check_outbound_url(url, *, block_private=False):
         events.append(("check", url, block_private))
@@ -93,7 +92,7 @@ async def test_generate_image_rejects_unsafe_provider_url_without_download(monke
         raise AssertionError("unsafe provider image URL must not be downloaded")
 
     monkeypatch.setattr(url_safety, "check_outbound_url", _check_outbound_url)
-    monkeypatch.setattr(httpx, "get", _get)
+    _patch_generation(monkeypatch, unsafe_url, _get)
 
     result = await ai_interaction.do_generate_image("draw a chair\ndall-e-3")
 

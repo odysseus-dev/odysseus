@@ -1,5 +1,6 @@
-import sys
-from unittest.mock import MagicMock
+import pytest
+
+from tests.helpers.import_state import clear_module, import_under_stubs, preserve_module_trees
 
 # This module needs the real agent-tool stack; importing it pulls in heavy
 # DB/auth deps, so we stub those just long enough to import, then restore them.
@@ -8,31 +9,22 @@ from unittest.mock import MagicMock
 # `import src.tool_execution as te` resolves to a different module object than
 # the one its functions live in - which silently breaks tests that monkeypatch
 # it (e.g. test_edit_file's admin gate).
-_ABSENT = object()
 _AGENT_MODULES = ["src.agent_tools", "src.tool_parsing", "src.tool_schemas"]
 _STUBBED = [
     "sqlalchemy", "sqlalchemy.orm", "sqlalchemy.ext", "sqlalchemy.ext.declarative",
     "sqlalchemy.ext.hybrid", "sqlalchemy.sql", "sqlalchemy.sql.expression",
     "src.database", "core.models", "core.database", "core.auth",
 ]
-_saved_stubs = {name: sys.modules.get(name, _ABSENT) for name in _STUBBED}
 
-for _mod in _AGENT_MODULES:
-    sys.modules.pop(_mod, None)
-for _mod in _STUBBED:
-    if _mod not in sys.modules:
-        sys.modules[_mod] = MagicMock()
-
-import pytest  # noqa: E402
-import src.agent_tools  # noqa: E402,F401
-from src.tool_schemas import function_call_to_tool_block  # noqa: E402
-
-# Drop the stubs we installed so they do not leak into later tests.
-for _name, _original in _saved_stubs.items():
-    if _original is _ABSENT:
-        sys.modules.pop(_name, None)
-    else:
-        sys.modules[_name] = _original
+# Import a fresh, real agent-tool stack with the heavy deps stubbed, then put
+# back exactly the modules the rest of the suite already holds. Leaving the
+# fresh copies installed replaced src.agent_tools (and its TOOL_HANDLERS) for
+# every later test, which broke tests that patch the registry they imported.
+with preserve_module_trees(*_AGENT_MODULES), import_under_stubs(_STUBBED):
+    for _mod in _AGENT_MODULES:
+        clear_module(_mod)
+    import src.agent_tools  # noqa: F401
+    from src.tool_schemas import function_call_to_tool_block
 
 
 @pytest.mark.parametrize("arguments", [
@@ -56,6 +48,26 @@ def test_non_object_arguments_do_not_crash(arguments):
 @pytest.mark.parametrize("tool_name", ["list_emails", "mcp__email__list_emails"])
 def test_email_mcp_non_object_arguments_are_rejected(tool_name):
     block = function_call_to_tool_block(tool_name, '["INBOX"]')
+
+    assert block is None
+
+
+def test_write_file_recovers_legacy_command_path_content_shape():
+    block = function_call_to_tool_block(
+        "write_file",
+        '{"command":"/workspace/output.html\\n<html>ok</html>"}',
+    )
+
+    assert block is not None
+    assert block.tool_type == "write_file"
+    assert block.content == "/workspace/output.html\n<html>ok</html>"
+
+
+def test_write_file_rejects_one_line_command_alias():
+    block = function_call_to_tool_block(
+        "write_file",
+        '{"command":"not a path-plus-content payload"}',
+    )
 
     assert block is None
 

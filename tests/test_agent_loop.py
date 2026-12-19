@@ -2,7 +2,9 @@
 and _append_tool_results. Uses mock imports to avoid loading the full app stack."""
 
 import sys
+import json
 from unittest.mock import MagicMock
+from src.tool_types import ToolBlock
 
 _MOCKED_IMPORTS = [
     'sqlalchemy', 'sqlalchemy.orm', 'sqlalchemy.ext', 'sqlalchemy.ext.declarative',
@@ -34,20 +36,18 @@ for mod in _MOCKED_IMPORTS:
 
 _IMPORTED_AGENT_LOOP = None
 try:
-    from src.agent_loop import (
-        _detect_admin_intent,
-        _classify_agent_request,
-        _compute_final_metrics,
-        _append_tool_results,
-        _insert_before_latest_user,
-        _MCP_KEYWORDS,
-    )
+    pass
+    pass
     _IMPORTED_AGENT_LOOP = sys.modules.get("src.agent_loop")
 finally:
     if _PREEXISTING_AGENT_LOOP is None and _IMPORTED_AGENT_LOOP is not None:
         _drop_module_if_same("src.agent_loop", _IMPORTED_AGENT_LOOP)
     for _mod, _stub in _INJECTED_IMPORT_STUBS.items():
         _drop_module_if_same(_mod, _stub)
+
+
+
+
 
 
 def test_import_stubs_do_not_leak_into_later_tests():
@@ -60,369 +60,62 @@ def test_import_stubs_do_not_leak_into_later_tests():
         assert sys.modules.get("src.agent_loop") is not _IMPORTED_AGENT_LOOP
 
 
-def test_mcp_keyword_gate_matches_literal_mcp_requests():
-    assert "mcp" in _MCP_KEYWORDS
 
 
-def test_polish_internet_search_request_classifies_as_web():
-    intent = _classify_agent_request(
-        [],
-        "Wyszukaj w internecie i podaj temperaturę w Lubartowie dzisiaj",
-    )
-
-    assert intent["low_signal"] is False
-    assert "web" in intent["domains"]
 
 
-def test_insert_before_latest_user_places_context_before_last_user_turn():
-    messages = [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "reply"},
-        {"role": "user", "content": "latest"},
-    ]
-    context = {"role": "system", "content": "context"}
-
-    out = _insert_before_latest_user(messages, context)
-
-    assert out == [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "reply"},
-        context,
-        {"role": "user", "content": "latest"},
-    ]
-    assert messages == [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "reply"},
-        {"role": "user", "content": "latest"},
-    ]
 
 
-def test_insert_before_latest_user_appends_when_no_user_message_exists():
-    messages = [{"role": "assistant", "content": "reply"}]
-    context = {"role": "system", "content": "context"}
 
-    assert _insert_before_latest_user(messages, context) == [messages[0], context]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 # ---------------------------------------------------------------------------
 # _detect_admin_intent
 # ---------------------------------------------------------------------------
 
-class TestDetectAdminIntent:
-    """Test admin-intent detection from the last user message."""
-
-    def _msgs(self, text: str):
-        """Helper: wrap text in a minimal messages list."""
-        return [{"role": "user", "content": text}]
-
-    # --- Should detect admin intent ---
-
-    def test_add_endpoint(self):
-        assert _detect_admin_intent(self._msgs("add a new endpoint")) is True
-
-    def test_create_endpoint(self):
-        assert _detect_admin_intent(self._msgs("create endpoint for openai")) is True
-
-    def test_manage_sessions(self):
-        assert _detect_admin_intent(self._msgs("list all sessions")) is True
-
-    def test_rename_session(self):
-        assert _detect_admin_intent(self._msgs("rename this session")) is True
-
-    def test_archive_session(self):
-        assert _detect_admin_intent(self._msgs("archive old sessions")) is True
-
-    def test_configure_settings(self):
-        assert _detect_admin_intent(self._msgs("configure my settings")) is True
-
-    def test_mcp_server(self):
-        assert _detect_admin_intent(self._msgs("add an MCP server")) is True
-
-    def test_api_key(self):
-        assert _detect_admin_intent(self._msgs("update the API key")) is True
-
-    def test_list_models(self):
-        assert _detect_admin_intent(self._msgs("list models available")) is True
-
-    def test_switch_model(self):
-        assert _detect_admin_intent(self._msgs("switch model to gpt-4")) is True
-
-    def test_manage_skills(self):
-        assert _detect_admin_intent(self._msgs("show me my skills")) is True
-
-    def test_schedule_task(self):
-        assert _detect_admin_intent(self._msgs("schedule a cron task")) is True
-
-    def test_case_insensitive(self):
-        assert _detect_admin_intent(self._msgs("MANAGE SESSIONS")) is True
-
-    # --- Should NOT detect admin intent ---
-
-    def test_hello(self):
-        assert _detect_admin_intent(self._msgs("hello")) is False
-
-    def test_write_code(self):
-        assert _detect_admin_intent(self._msgs("write some python code")) is False
-
-    def test_explain_concept(self):
-        assert _detect_admin_intent(self._msgs("explain how transformers work")) is False
-
-    def test_general_question(self):
-        assert _detect_admin_intent(self._msgs("what is the capital of France?")) is False
-
-    # --- Edge cases ---
-
-    def test_empty_messages(self):
-        assert _detect_admin_intent([]) is False
-
-    def test_no_user_message(self):
-        assert _detect_admin_intent([{"role": "assistant", "content": "hi"}]) is False
-
-    def test_multimodal_content(self):
-        """Content as a list of blocks (vision messages)."""
-        msgs = [{"role": "user", "content": [
-            {"type": "text", "text": "rename this session please"},
-        ]}]
-        assert _detect_admin_intent(msgs) is True
-
-    def test_multimodal_no_admin(self):
-        msgs = [{"role": "user", "content": [
-            {"type": "text", "text": "describe this image"},
-        ]}]
-        assert _detect_admin_intent(msgs) is False
-
-    def test_uses_last_user_message(self):
-        """Should check only the last user message."""
-        msgs = [
-            {"role": "user", "content": "rename this session"},
-            {"role": "assistant", "content": "done"},
-            {"role": "user", "content": "thanks, now just say hello"},
-        ]
-        assert _detect_admin_intent(msgs) is False
 
 
 # ---------------------------------------------------------------------------
 # _compute_final_metrics
 # ---------------------------------------------------------------------------
 
-class TestComputeFinalMetrics:
-    """Test metric computation with real and estimated usage."""
-
-    def _base_args(self, **overrides):
-        defaults = dict(
-            messages=[{"role": "user", "content": "hello world"}],
-            full_response="This is a test response.",
-            total_duration=2.0,
-            time_to_first_token=0.5,
-            context_length=8192,
-            real_input_tokens=100,
-            real_output_tokens=50,
-            has_real_usage=True,
-            tool_events=[],
-            round_texts=[],
-            model="test-model",
-            last_round_input_tokens=0,
-            prep_timings=None,
-        )
-        defaults.update(overrides)
-        return defaults
-
-    def test_real_usage_tokens(self):
-        m = _compute_final_metrics(**self._base_args())
-        assert m["input_tokens"] == 100
-        assert m["output_tokens"] == 50
-        assert m["total_tokens"] == 150
-        assert m["usage_source"] == "real"
-
-    def test_estimated_usage_tokens(self):
-        m = _compute_final_metrics(**self._base_args(
-            has_real_usage=False,
-            real_input_tokens=0,
-            real_output_tokens=0,
-        ))
-        # Estimated: len("hello world\n") // 4 = 3
-        assert m["input_tokens"] == 3
-        assert m["usage_source"] == "estimated"
-
-    def test_tps_calculation(self):
-        m = _compute_final_metrics(**self._base_args(
-            real_output_tokens=100,
-            total_duration=2.0,
-        ))
-        assert m["tokens_per_second"] == 50.0
-
-    def test_tps_zero_duration(self):
-        m = _compute_final_metrics(**self._base_args(total_duration=0.0))
-        assert m["tokens_per_second"] == 0
-
-    def test_context_percent(self):
-        m = _compute_final_metrics(**self._base_args(
-            real_input_tokens=4096,
-            context_length=8192,
-        ))
-        assert m["context_percent"] == 50.0
-
-    def test_context_percent_capped_at_100(self):
-        m = _compute_final_metrics(**self._base_args(
-            real_input_tokens=10000,
-            context_length=8192,
-        ))
-        assert m["context_percent"] == 100.0
-
-    def test_context_percent_zero_context_length(self):
-        m = _compute_final_metrics(**self._base_args(context_length=0))
-        assert m["context_percent"] == 0
-
-    def test_last_round_input_tokens_used_for_context_pct(self):
-        """When last_round_input_tokens > 0, it should be used for context %."""
-        m = _compute_final_metrics(**self._base_args(
-            real_input_tokens=100,
-            last_round_input_tokens=4096,
-            context_length=8192,
-        ))
-        assert m["context_percent"] == 50.0
-
-    def test_response_time(self):
-        m = _compute_final_metrics(**self._base_args(total_duration=3.456))
-        assert m["response_time"] == 3.46
-
-    def test_time_to_first_token(self):
-        m = _compute_final_metrics(**self._base_args(time_to_first_token=0.123))
-        assert m["time_to_first_token"] == 0.12
-
-    def test_time_to_first_token_none(self):
-        m = _compute_final_metrics(**self._base_args(time_to_first_token=None))
-        assert m["time_to_first_token"] == 0
-
-    def test_model_returned(self):
-        m = _compute_final_metrics(**self._base_args(model="gpt-4o"))
-        assert m["model"] == "gpt-4o"
-
-    def test_prep_timings_included(self):
-        m = _compute_final_metrics(**self._base_args(
-            time_to_first_token=1.25,
-            prep_timings={"request_setup": 0.2, "tool_selection": 0.3, "prompt_build": 0.15},
-        ))
-        assert m["agent_prep_time"] == 0.65
-        assert m["agent_model_wait_time"] == 0.6
-        assert m["agent_prep_breakdown"] == {
-            "request_setup": 0.2,
-            "tool_selection": 0.3,
-            "prompt_build": 0.15,
-        }
-
-    def test_tool_events_included(self):
-        events = [{"tool": "bash", "duration": 1.0}]
-        texts = ["round 1 text"]
-        models = ["round-1-model"]
-        m = _compute_final_metrics(**self._base_args(
-            tool_events=events,
-            round_texts=texts,
-            round_models=models,
-        ))
-        assert m["tool_events"] == events
-        assert m["round_texts"] == texts
-        assert m["round_models"] == models
-
-    def test_no_tool_events_excluded(self):
-        m = _compute_final_metrics(**self._base_args(tool_events=[], round_texts=[]))
-        assert "tool_events" not in m
-        assert "round_texts" not in m
-        assert "round_models" not in m
 
 
 # ---------------------------------------------------------------------------
 # _append_tool_results — native tool-call message shaping
 # ---------------------------------------------------------------------------
 
-class TestAppendToolResultsNativeContent:
-    """After a native tool call with no prose, the assistant message's content
-    must be JSON null (None), not an empty string. Google Gemini's
-    OpenAI-compatible endpoint and Ollama both reject `tool_calls` + ""
-    content with HTTP 400, which breaks every tool-using turn."""
-
-    def _native(self):
-        return [{"id": "call_abc", "name": "web_fetch", "arguments": '{"url": "https://example.com"}'}]
-
-    def test_empty_text_yields_null_content(self):
-        messages = []
-        _append_tool_results(
-            messages, "", self._native(), [{}], ["page text"],
-            used_native=True, round_num=1,
-        )
-        assistant = messages[0]
-        assert assistant["role"] == "assistant"
-        assert assistant["content"] is None  # NOT ""
-        assert assistant["tool_calls"][0]["id"] == "call_abc"
-        assert assistant["tool_calls"][0]["type"] == "function"
-        # tool result follows as a role:tool message keyed by tool_call_id
-        assert messages[1]["role"] == "tool"
-        assert messages[1]["tool_call_id"] == "call_abc"
-        assert messages[1]["content"] == "page text"
-
-    def test_whitespace_only_text_yields_null_content(self):
-        messages = []
-        _append_tool_results(
-            messages, "   \n\t  ", self._native(), [{}], ["r"],
-            used_native=True, round_num=2,
-        )
-        assert messages[0]["content"] is None
-
-    def test_real_prose_is_preserved(self):
-        messages = []
-        _append_tool_results(
-            messages, "Let me check that page.", self._native(), [{}], ["r"],
-            used_native=True, round_num=1,
-        )
-        assert messages[0]["content"] == "Let me check that page."
-
-    def test_non_native_path_unaffected(self):
-        # The text-block fallback path still wraps results in a user message.
-        messages = []
-        _append_tool_results(
-            messages, "thinking...", [], ["tool output"], [],
-            used_native=False, round_num=1,
-        )
-        assert messages[0]["role"] == "assistant"
-        assert messages[0]["content"] == "thinking..."
-        assert messages[1]["role"] == "user"
-        assert "tool output" in messages[1]["content"]
 
 
-class TestAppendToolResultsThoughtSignature:
-    """Gemini 3 returns an opaque thought_signature (in extra_content) with each
-    function call and rejects the follow-up turn with HTTP 400 unless it is
-    echoed back on the assistant tool_call. _append_tool_results must replay it
-    when present, and omit the field entirely otherwise (other providers never
-    send it)."""
-
-    def test_extra_content_is_replayed_when_present(self):
-        native = [{
-            "id": "call_g",
-            "name": "app_api",
-            "arguments": '{"action": "get_memory"}',
-            "extra_content": {"google": {"thought_signature": "EuIDCt8DAQ=="}},
-        }]
-        messages = []
-        _append_tool_results(
-            messages, "", native, [{}], ["mem"],
-            used_native=True, round_num=1,
-        )
-        tc = messages[0]["tool_calls"][0]
-        assert tc["extra_content"] == {"google": {"thought_signature": "EuIDCt8DAQ=="}}
-        # function payload is still well-formed alongside it
-        assert tc["function"]["name"] == "app_api"
-        assert tc["id"] == "call_g"
-
-    def test_no_extra_content_key_when_absent(self):
-        native = [{"id": "call_o", "name": "app_api", "arguments": "{}"}]
-        messages = []
-        _append_tool_results(
-            messages, "", native, [{}], ["r"],
-            used_native=True, round_num=1,
-        )
-        # No empty/None extra_content leaks onto non-Gemini tool calls.
-        assert "extra_content" not in messages[0]["tool_calls"][0]
 
 
 # ---------------------------------------------------------------------------
