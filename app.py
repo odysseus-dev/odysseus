@@ -1,9 +1,44 @@
 # app.py — slim orchestrator
-import mimetypes
 import os
 import sys
+
+# A directly executed script is replayed by multiprocessing's spawn bootstrap
+# under ``__mp_main__``. Re-enter through a guarded module so that child
+# bootstraps do not execute this application's imports a second time.
+if __name__ == "__main__" and not getattr(sys, "frozen", False):
+    _app_root = os.path.dirname(os.path.abspath(__file__))
+    _interpreter_flags = sys.orig_argv[1:-len(sys.argv)]
+    if _interpreter_flags and _interpreter_flags[-1] in {"-m", "-c"}:
+        _interpreter_flags.pop()
+    os.execv(
+        sys.executable,
+        [sys.executable, *_interpreter_flags, os.path.join(_app_root, "src", "app_cli.py"), *sys.argv[1:]],
+    )
+
+import mimetypes
+from pathlib import Path
 import asyncio
 import time
+import shutil
+import socket
+
+MIN_PYTHON_VERSION = (3, 11, 5)
+
+
+def check_python_version(version_info=None) -> None:
+    """Fail fast on Python < 3.11.5 (required for patched soupsieve>=4.0.0)."""
+    current = tuple((version_info or sys.version_info)[:3])
+    if current < MIN_PYTHON_VERSION:
+        cur_str = ".".join(str(x) for x in current)
+        req_str = ".".join(str(x) for x in MIN_PYTHON_VERSION)
+        raise SystemExit(
+            f"ERROR: Odysseus requires Python {req_str} or newer (found Python {cur_str}). "
+            f"Python >= {req_str} is required for patched dependency constraints (soupsieve>=4.0.0). "
+            "Upgrade Python and rebuild your virtual environment."
+        )
+
+
+check_python_version()
 
 # On Windows, asyncio.create_subprocess_exec/shell require the ProactorEventLoop.
 # When started via `python -m uvicorn` from a terminal, uvicorn sets this
@@ -66,7 +101,7 @@ from core.constants import (
     BASE_DIR, STATIC_DIR, SESSIONS_FILE,
     REQUEST_TIMEOUT, OPENAI_API_KEY, AUTH_FILE,
 )
-from core.database import SessionLocal, ApiToken
+from core.database import SessionLocal, ApiToken, hv2_bootstrap_ownership
 from core.middleware import (
     SecurityHeadersMiddleware,
     get_application_route_path,
@@ -74,7 +109,7 @@ from core.middleware import (
     path_is_route_or_child,
     with_asgi_root_path,
 )
-from core.auth import AuthManager, normalize_known_username
+from core.auth import AuthManager, get_auth_manager, normalize_known_username
 from core.exceptions import (
     SessionNotFoundError, InvalidFileUploadError,
     LLMServiceError, WebSearchError,
@@ -90,10 +125,11 @@ from starlette.responses import RedirectResponse
 # ========= LOGGING =========
 import logging.handlers
 from core.constants import DATA_DIR
+from core.log_safety import SanitizingFormatter
 
 _root_logger = logging.getLogger()
 _root_logger.setLevel(logging.INFO)
-_formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+_formatter = SanitizingFormatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
 # Clear existing handlers to avoid duplicates
 for _h in list(_root_logger.handlers):
@@ -130,6 +166,23 @@ app = FastAPI(
     description="Comprehensive AI chat with memory, research, and multi-modal capabilities",
     version="1.0.0",
 )
+if hv2_bootstrap_ownership is not None:
+    from src.agent_runtime.native_lifecycle import NativeArbitrationConfig
+    from src.agent_runtime.resource_arbitration import ArbitrationLimits
+
+    app.state._native_arbitration_config = NativeArbitrationConfig(
+        hv2_bootstrap_ownership.path.parent,
+        ArbitrationLimits(2, 2, 1, 1),
+        1000,
+    )
+    app.state._hv2_effective_config = {"startup_owned": True, "canonical_ingress": True,
+                                       "canonical_cohort": "agent",
+                                       "native_http": os.getenv("ODYSSEUS_HV2_NATIVE_HTTP", "").lower() in {"1", "true"},
+                                       "workers": 2,
+                                       "database": str(hv2_bootstrap_ownership.database_path)}
+else:
+    app.state._hv2_effective_config = {"startup_owned": False, "canonical_ingress": False,
+                                       "native_http": False}
 
 # ========= CORS =========
 CORS_ALLOW_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
@@ -160,7 +213,8 @@ app.add_middleware(
 # model-probe — all served with media_type="text/event-stream") are never
 # compressed or buffered; only complete bodies over minimum_size are. The
 # security-header middleware composes cleanly on top.
-app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
+if os.getenv("RESPONSE_COMPRESSION_ENABLED", "true").strip().lower() not in {"0", "false", "no", "off"}:
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 
 # ========= SECURITY HEADERS MIDDLEWARE =========
 app.add_middleware(SecurityHeadersMiddleware)
@@ -175,6 +229,14 @@ app.add_middleware(SecurityHeadersMiddleware)
 import asyncio as _asyncio
 from starlette.middleware.base import BaseHTTPMiddleware as _BaseHTTPMiddleware
 from starlette.responses import JSONResponse as _JSONResponse
+import anyio as _anyio
+from starlette.requests import ClientDisconnect as _ClientDisconnect
+
+# SSE endpoints (e.g. /api/editor/bridge/events) end/abort mid-stream when the
+# browser disconnects; Starlette's BaseHTTPMiddleware surfaces that as
+# anyio.EndOfStream (and sometimes ClientDisconnect). Those are client-side
+# events, not server errors, so we map them to a 499 instead of a 500 traceback.
+_STREAM_CLIENT_EXC = (_anyio.EndOfStream, _ClientDisconnect)
 
 REQUEST_HARD_TIMEOUT = float(os.getenv("REQUEST_HARD_TIMEOUT", "45"))
 _TIMEOUT_EXEMPT_PREFIXES = (
@@ -187,6 +249,7 @@ _TIMEOUT_EXEMPT_PREFIXES = (
     "/api/cookbook/setup",  # remote pacman/apt installs
     "/api/upload",          # large files
     "/api/image",           # diffusion proxies (inpaint/harmonize/upscale/etc.) — own 120s httpx timeout
+    "/api/editor",          # editor agent/bridge: generative steps can take 30-110s (SAM + local diffusion)
     "/api/memory/audit",    # retains own 120s LLM inactivity timeout
 )
 
@@ -222,15 +285,43 @@ class _InteractiveActivityMiddleware(_BaseHTTPMiddleware):
             return await call_next(request)
 
 
+# Heavy image ops that can run 30-150 s; a deploy restart must not cut these off.
+_HEAVY_IMAGE_OP_PREFIXES = (
+    "/api/image/inpaint",
+    "/api/image/replace-background",
+    "/api/image/outpaint",
+    "/api/image/extend",
+    "/api/image/remove-bg",
+    "/api/image/mask",
+    "/api/image/upscale-local",
+    "/api/image/denoise",
+    "/api/image/enhance-face",
+    "/api/gallery/ai-upscale",
+    "/api/gallery/style-transfer",
+    "/api/editor/agent",
+)
+
+
 class _SlowRequestLogMiddleware(_BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
+        from src import activity
+        path = request.url.path or ""
+        heavy = any(path.startswith(p) for p in _HEAVY_IMAGE_OP_PREFIXES)
+        if heavy:
+            activity.begin_image_op(path)
         start = time.perf_counter()
         status = 500
         try:
             response = await call_next(request)
             status = getattr(response, "status_code", 0) or 0
             return response
+        except _STREAM_CLIENT_EXC:
+            # Client disconnected / SSE stream ended — not a server error.
+            status = 499
+            return _JSONResponse({"detail": "client disconnected"}, status_code=499)
         finally:
+            if heavy:
+                activity.end_image_op(path)
             elapsed = time.perf_counter() - start
             try:
                 threshold = float(os.getenv("ODYSSEUS_SLOW_REQUEST_LOG_SECONDS", "0.75") or "0.75")
@@ -253,7 +344,7 @@ app.add_middleware(_SlowRequestLogMiddleware)
 # ========= AUTH =========
 from routes.auth_routes import setup_auth_routes, SESSION_COOKIE
 
-auth_manager = AuthManager()
+auth_manager = get_auth_manager()
 app.state.auth_manager = auth_manager
 AUTH_ENABLED = not auth_disabled()
 LOCALHOST_BYPASS = os.getenv("LOCALHOST_BYPASS", "false").lower() == "true"
@@ -268,7 +359,6 @@ if AUTH_ENABLED:
         "/api/auth/logout",
         "/api/auth/status",
         "/api/auth/features",
-        "/api/auth/settings",
         "/api/auth/integrations/presets",
         "/api/health",
         "/api/version",
@@ -295,7 +385,7 @@ if AUTH_ENABLED:
             return True
         return any(p.match(path) for p in AUTH_EXEMPT_PATTERNS)
 
-    # In-memory token cache: prefix → list[(token_id, token_hash, owner, scopes)]. The DB
+    # In-memory token cache: prefix → [(token_id, token_hash, owner, scopes, generation)]. The DB
     # query was running on every API-bearer request and scanning bcrypt
     # checks linearly. With this cache, we hit the DB only when the cache
     # version bumps (token created/revoked) — see _token_cache_invalidate
@@ -310,6 +400,8 @@ if AUTH_ENABLED:
     app.state.invalidate_token_cache = _token_cache_invalidate
     app.state._token_cache = _token_cache
     app.state._token_cache_dirty = True
+    from core.auth import register_token_cache_invalidator
+    register_token_cache_invalidator(_token_cache_invalidate)
 
     def _refresh_token_cache():
         """Rebuild the prefix→[(id,hash)] map from the DB."""
@@ -318,10 +410,15 @@ if AUTH_ENABLED:
         new_map = defaultdict(list)
         db = SessionLocal()
         try:
+            generations = {
+                name: auth_manager.get_user_created_stamp(name)
+                for name in auth_manager.users
+            }
             rows = db.query(ApiToken).filter(ApiToken.is_active == True).all()
             for r in rows:
                 owner_key = normalize_known_username(auth_manager.users, getattr(r, "owner", None))
-                if not owner_key:
+                generation = generations.get(owner_key)
+                if generation is None:
                     logger.warning(
                         "Ignoring active API token '%s' for unknown auth user '%s'",
                         getattr(r, "id", ""),
@@ -329,7 +426,7 @@ if AUTH_ENABLED:
                     )
                     continue
                 scopes = [s.strip() for s in (getattr(r, "scopes", "") or "chat").split(",") if s.strip()]
-                new_map[r.token_prefix].append((r.id, r.token_hash, owner_key, scopes))
+                new_map[r.token_prefix].append((r.id, r.token_hash, owner_key, scopes, generation))
         finally:
             db.close()
         _token_cache = dict(new_map)
@@ -422,21 +519,40 @@ if AUTH_ENABLED:
                     return JSONResponse(status_code=401, content={"error": "Invalid API token"})
                 prefix = raw_token[:8]
                 try:
+                    dirty_marker = Path(DATA_DIR) / "tokens.dirty"
+                    if dirty_marker.exists():
+                        try:
+                            if dirty_marker.stat().st_mtime > getattr(app.state, "_token_cache_mtime", 0.0):
+                                app.state._token_cache_dirty = True
+                        except Exception:
+                            pass
+                    auth_mgr = getattr(app.state, "auth_manager", None)
+                    if auth_mgr and hasattr(auth_mgr, "_last_loaded_mtime"):
+                        if getattr(app.state, "_token_cache_auth_mtime", 0.0) != auth_mgr._last_loaded_mtime:
+                            app.state._token_cache_dirty = True
+
                     if app.state._token_cache_dirty:
                         async with _token_cache_lock:
                             if app.state._token_cache_dirty:
                                 await _asyncio.to_thread(_refresh_token_cache)
+                                app.state._token_cache_mtime = time.time()
+                                if auth_mgr and hasattr(auth_mgr, "_last_loaded_mtime"):
+                                    app.state._token_cache_auth_mtime = auth_mgr._last_loaded_mtime
                     candidates = list(_token_cache.get(prefix, ()))
                     matched_id = None
                     matched_owner = None
                     matched_scopes = []
-                    for tid, thash, owner, scopes in candidates:
+                    for tid, thash, owner, scopes, generation in candidates:
                         if _bcrypt.checkpw(raw_token.encode(), thash.encode()):
                             matched_id = tid
                             matched_owner = owner
                             matched_scopes = scopes or []
                             break
                     if matched_id:
+                        auth_mgr = getattr(app.state, "auth_manager", None) or auth_manager
+                        if auth_mgr.get_user_created_stamp(matched_owner) != generation:
+                            app.state._token_cache_dirty = True
+                            return JSONResponse(status_code=401, content={"error": "API token owner account is inactive or pending deletion"})
                         # Update last_used_at off the hot path. Doing it
                         # inline used to keep the request open across an
                         # extra commit; do it fire-and-forget instead.
@@ -460,6 +576,7 @@ if AUTH_ENABLED:
                         request.state.api_token = True
                         request.state.api_token_id = matched_id
                         request.state.api_token_owner = matched_owner
+                        request.state.owner_created = generation
                         request.state.api_token_scopes = matched_scopes
                         return await call_next(request)
                 except Exception:
@@ -469,7 +586,8 @@ if AUTH_ENABLED:
 
             # --- Cookie-based session auth ---
             token = request.cookies.get(SESSION_COOKIE)
-            if not auth_manager.validate_token(token):
+            identity = auth_manager.get_session_identity(token)
+            if identity is None:
                 if path.startswith("/api/"):
                     return JSONResponse(status_code=401, content={"error": "Not authenticated"})
                 return RedirectResponse(
@@ -478,7 +596,7 @@ if AUTH_ENABLED:
                 )
 
             # Attach current username to request state for downstream routes
-            request.state.current_user = auth_manager.get_username_for_token(token)
+            request.state.current_user, request.state.owner_created = identity
             request.state.api_token = False
             return await call_next(request)
 
@@ -493,7 +611,7 @@ os.makedirs(STATIC_DIR, exist_ok=True)
 
 class _RevalidatingStatic(StaticFiles):
     """Serve static assets normally, but force the browser to REVALIDATE
-    source files (.js/.css/.html) on every load instead of serving a stale
+    source files (.js/.mjs/.css/.html) on every load instead of serving a stale
     copy from disk cache. The app ships raw ES modules with no build step or
     versioned URLs, so browsers were caching modules across deploys — a code
     change wouldn't appear without a manual hard-refresh. `no-cache` keeps the
@@ -502,7 +620,7 @@ class _RevalidatingStatic(StaticFiles):
 
     async def get_response(self, path, scope):
         resp = await super().get_response(path, scope)
-        if path.endswith((".js", ".css", ".html")):
+        if path.endswith((".js", ".mjs", ".css", ".html")):
             resp.headers["Cache-Control"] = "no-cache"
         return resp
 
@@ -513,28 +631,78 @@ app.mount("/static", _RevalidatingStatic(directory=STATIC_DIR), name="static")
 @app.get("/api/generated-image/{filename}")
 async def serve_generated_image(filename: str, request: Request):
     """Serve generated images from the data directory."""
-    img_path = resolve_generated_image_path(filename)
-    # SECURITY: filename is the only key, so anyone who knows / guesses a
-    # 12-hex content hash could pull another user's image bytes. Require
-    # auth and verify ownership via the gallery row (when one exists).
-    try:
-        from src.auth_helpers import get_current_user
-        from core.database import SessionLocal as _SL, GalleryImage as _GI
-        _user = get_current_user(request)
-        if _user:
-            _db = _SL()
+    # 1. Validate filename syntax upfront, rejecting malformed requests (400)
+    # without probing the filesystem or database.
+    from src.generated_images import GENERATED_IMAGE_RE
+    if not isinstance(filename, str) or not GENERATED_IMAGE_RE.fullmatch(filename):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+
+    # 2. Ownership verification:
+    # If auth is enabled, verify caller identity, delegated token scope, and
+    # ownership BEFORE probing disk, preventing existence oracles during
+    # outages or unauthorized requests.
+    from src.auth_helpers import (
+        auth_disabled,
+        effective_user,
+        is_delegated_credential,
+        require_api_token_scope,
+    )
+    if not auth_disabled():
+        if is_delegated_credential(request):
+            _user = require_api_token_scope(request, "chat")
+        else:
+            _user = effective_user(request)
+        if not _user:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+
+        from src.generated_images import get_registered_image_owner
+        _reg_owner = get_registered_image_owner(filename)
+        if _reg_owner is not None:
+            if _reg_owner != _user:
+                raise HTTPException(status_code=404, detail="Image not found")
+        else:
             try:
-                _row = _db.query(_GI).filter(_GI.filename == filename).first()
-                # Generated-but-not-yet-imported images have no row → allow.
-                # Row exists with a different owner → 404 (don't confirm existence).
-                if _row is not None and _row.owner and _row.owner != _user:
-                    raise HTTPException(status_code=404, detail="Image not found")
-            finally:
-                _db.close()
-    except HTTPException:
-        raise
-    except Exception as _e:
-        logger.warning("Image ownership verification failed for %r", filename, exc_info=_e)
+                from core.database import (
+                    SessionLocal as _SL,
+                    GalleryImage as _GI,
+                    Session as _DbSession,
+                    ChatMessage as _CM,
+                )
+                _db = _SL()
+                try:
+                    _row = _db.query(_GI).filter(_GI.filename == filename).first()
+                    if _row is not None:
+                        if _row.owner:
+                            if _row.owner != _user:
+                                raise HTTPException(status_code=404, detail="Image not found")
+                        elif _row.session_id:
+                            _sess = _db.query(_DbSession).filter(_DbSession.id == _row.session_id).first()
+                            if not _sess or not _sess.owner or _sess.owner != _user:
+                                raise HTTPException(status_code=404, detail="Image not found")
+                        else:
+                            # Gallery record has no owner or session link -> fail closed
+                            raise HTTPException(status_code=404, detail="Image not found")
+                    else:
+                        # Rowless image: check if referenced in a chat session owned by this user
+                        _chat_ref = (
+                            _db.query(_CM.id)
+                            .join(_DbSession, _CM.session_id == _DbSession.id)
+                            .filter(_DbSession.owner == _user, _CM.meta_data.like(f"%{filename}%"))
+                            .first()
+                        )
+                        if not _chat_ref:
+                            raise HTTPException(status_code=404, detail="Image not found")
+                finally:
+                    _db.close()
+            except HTTPException:
+                raise
+            except Exception as _e:
+                logger.warning("Image ownership verification failed for %r", filename, exc_info=_e)
+                raise HTTPException(status_code=503, detail="Ownership verification unavailable")
+
+    # 3. Resolve confined path and verify existence on disk
+    img_path = resolve_generated_image_path(filename)
+
     ext = filename.rsplit('.', 1)[-1].lower()
     mime = {
         "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
@@ -542,10 +710,6 @@ async def serve_generated_image(filename: str, request: Request):
         "mp4": "video/mp4", "mov": "video/quicktime", "webm": "video/webm",
         "mkv": "video/x-matroska", "m4v": "video/mp4",
     }.get(ext, "application/octet-stream")
-    # Generated-image filenames are content hashes → the bytes for a given
-    # filename never change. Cache them hard so the gallery doesn't
-    # re-download every full-size image each time it's opened. `immutable`
-    # tells the browser it never needs to revalidate within the max-age.
     return FileResponse(
         str(img_path),
         media_type=mime,
@@ -685,7 +849,12 @@ app.include_router(setup_session_routes(
     session_config,
     webhook_manager=webhook_manager,
     upload_handler=upload_handler,
+    skills_manager=skills_manager,
 ))
+
+# Per-chat execution policy (Plan / Ask / Auto / YOLO), owner-only.
+from routes.execution_policy_routes import router as execution_policy_router
+app.include_router(execution_policy_router)
 
 # Admin Danger Zone wipes (Settings → System → Danger Zone)
 from routes.admin_wipe.admin_wipe_routes import setup_admin_wipe_routes
@@ -714,7 +883,8 @@ app.include_router(setup_research_routes(research_handler, session_manager=sessi
 
 # History
 from routes.history.history_routes import setup_history_routes
-app.include_router(setup_history_routes(session_manager, upload_handler=upload_handler))
+history_router = setup_history_routes(session_manager, upload_handler=upload_handler)
+app.include_router(history_router)
 
 # Search
 from routes.search.search_routes import setup_search_routes
@@ -780,6 +950,10 @@ app.include_router(setup_gallery_routes())
 from routes.editor_draft_routes import setup_editor_draft_routes
 app.include_router(setup_editor_draft_routes())
 
+# Natural-language editor planning (planner wired to the configured chat model)
+from routes.editor_agent_routes import setup_editor_agent_routes
+app.include_router(setup_editor_agent_routes())
+
 # Scheduled tasks + event bus
 from src.task_scheduler import TaskScheduler
 task_scheduler = TaskScheduler(session_manager)
@@ -825,6 +999,10 @@ app.include_router(setup_backup_routes(memory_manager, preset_manager, skills_ma
 
 from routes.font_routes import setup_font_routes
 app.include_router(setup_font_routes())
+
+# Per-model generation settings (Settings → Added Models)
+from routes.model_customization import setup_model_customization_routes
+app.include_router(setup_model_customization_routes())
 
 
 # MCP (Model Context Protocol)
@@ -874,6 +1052,7 @@ app.include_router(setup_codex_routes(
     memory_router=memory_router,
     calendar_router=calendar_router,
     document_router=document_router,
+    history_router=history_router,
 ))
 app.include_router(setup_claude_routes())
 
@@ -950,8 +1129,22 @@ async def serve_login(request: Request):
 
 @app.get("/api/version")
 async def get_version():
-    from core.constants import APP_VERSION
-    return {"version": APP_VERSION}
+    from core.constants import APP_BUILD_VERSION, APP_SOURCE_COMMIT, APP_VERSION
+    return {
+        "version": APP_VERSION,
+        "build": APP_BUILD_VERSION,
+        "source_commit": APP_SOURCE_COMMIT,
+    }
+
+
+@app.get("/api/busy")
+async def get_busy():
+    """Report in-flight heavy work so a deploy can wait instead of dropping it."""
+    from src import activity
+    return {
+        "busy_image_ops": activity.heavy_image_ops_active(),
+        **activity.activity(),
+    }
 
 @app.get("/api/health")
 async def health_check() -> Dict[str, str]:
@@ -1011,50 +1204,171 @@ async def runtime_info() -> Dict[str, object]:
         or os.getenv("OLLAMA_URL")
         or ("http://host.docker.internal:11434/v1" if in_docker else "http://127.0.0.1:11434/v1")
     )
+    network_mode = os.getenv("ODYSSEUS_CONTAINER_NETWORK_MODE", "").strip()
+    host_gateway_reachable = False
+    host_gateway_address = ""
+    if in_docker and network_mode != "host":
+        try:
+            resolved = socket.getaddrinfo("host.docker.internal", None)
+            for item in resolved:
+                sockaddr = item[4] if len(item) >= 5 else ()
+                candidate = sockaddr[0] if sockaddr else ""
+                if candidate:
+                    host_gateway_address = str(candidate)
+                    break
+            host_gateway_reachable = True
+        except OSError:
+            host_gateway_reachable = False
+        if not host_gateway_address:
+            host_gateway_address = _docker_default_gateway_ip()
+    container: Dict[str, object] = {
+        "engine": "docker" if in_docker else "",
+        "networkMode": network_mode,
+        "hostAccess": bool(in_docker and network_mode == "host"),
+        "hostGatewayReachable": host_gateway_reachable,
+    }
+    if host_gateway_address:
+        container["hostGatewayAddress"] = host_gateway_address
+    command_names = (
+        "ip",
+        "ss",
+        "arp",
+        "nmap",
+        "ping",
+        "dig",
+        "ssh",
+        "git",
+        "docker",
+    )
+    commands = {name: bool(shutil.which(name)) for name in command_names}
+    capabilities = {
+        "networkInspection": bool(commands["ip"] and (commands["ss"] or commands["arp"])),
+        "lanScan": bool(commands["nmap"]),
+        "dnsLookup": bool(commands["dig"]),
+        "sshClient": bool(commands["ssh"]),
+        "git": bool(commands["git"]),
+        "dockerClient": bool(commands["docker"]),
+    }
     return {
         "in_docker": in_docker,
         "ollama_base_url": ollama_url,
+        "container": container,
+        "commands": commands,
+        "capabilities": capabilities,
     }
+
+
+def _docker_default_gateway_ip() -> str:
+    try:
+        with open("/proc/net/route", "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh.readlines()[1:]:
+                parts = line.split()
+                if len(parts) < 3 or parts[1] != "00000000":
+                    continue
+                raw = parts[2]
+                if len(raw) != 8:
+                    continue
+                octets = [str(int(raw[i:i + 2], 16)) for i in range(6, -1, -2)]
+                return ".".join(octets)
+    except Exception:
+        return ""
+    return ""
 
 # ========= LIFECYCLE =========
 
 @asynccontextmanager
-async def _lifespan(app):
-    """Modern lifespan context manager replacing deprecated @app.on_event."""
-    # ── STARTUP ──
-    await _startup_event()
-    yield
-    # ── SHUTDOWN ──
-    await _shutdown_event()
+async def _lifespan(application):
+    """Own application services for one ASGI lifespan."""
+    from src import shutdown
+
+    config = getattr(application.state, "_native_arbitration_config", None)
+    if config is not None:
+        if (application is not app or shutdown.is_shutting_down()
+                or getattr(application.state, "_native_arbitration_started", False)):
+            raise RuntimeError("Native arbitration requires a fresh application process")
+        application.state._native_arbitration_started = True
+    native = None
+    from src.workspace_broker import runtime as protected_runtime
+    try:
+        # SEC-01: a launcher-configured protected workspace is authenticated
+        # and status-reconciled before any run can start, or startup fails.
+        await protected_runtime.open_configured_workspace(hv2_bootstrap_ownership)
+        if config is not None:
+            from src.agent_runtime.native_lifecycle import NativeArbitrationLifecycle
+
+            native = NativeArbitrationLifecycle.start(config)
+        await _startup_event()
+        if native is not None:
+            if shutdown.is_shutting_down():
+                raise RuntimeError("Shutdown interrupted native arbitration startup")
+            application.state._native_arbitration = native
+            native = None  # Shutdown now owns the published binding.
+        yield
+    finally:
+        if native is not None:
+            native.close()
+            unfinished = await native.drain(10)
+            if unfinished:
+                logger.warning("Native startup cleanup left %s operation(s) unfinished", unfinished)
+        await _shutdown_event(application)
+        protected_runtime.close_protected_workspace()
 
 app.router.lifespan_context = _lifespan
 
 
 async def _startup_event():
     global upload_cleanup_task
+    from src import shutdown
+    if shutdown.is_shutting_down():
+        return
     logger.info("Application starting up...")
-    webhook_manager.set_loop(asyncio.get_running_loop())
-    # Wipe any leftover incognito sessions from previous process — they're
-    # ephemeral by design and must not survive a restart.
-    try:
-        from core.database import SessionLocal as _SL, Session as _DbSess, ChatMessage as _DbMsg
-        _db = _SL()
+
+    # Enforce single-writer deployment contract across processes
+    _writer_lock_path = os.path.join(DATA_DIR, "odysseus.lock")
+    os.makedirs(DATA_DIR, exist_ok=True)
+    _lock_f = open(_writer_lock_path, "a+b")
+    if os.name != "nt":
+        import fcntl
         try:
-            _ghosts = _db.query(_DbSess).filter(_DbSess.name.in_(("Nobody", "Incognito"))).all()
-            for _g in _ghosts:
-                _db.query(_DbMsg).filter(_DbMsg.session_id == _g.id).delete()
-                _db.delete(_g)
-            if _ghosts:
-                _db.commit()
-                logger.info(f"Purged {len(_ghosts)} leftover incognito session(s)")
-        finally:
-            _db.close()
+            fcntl.flock(_lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            app.state._writer_lock_file = _lock_f
+            logger.info("Acquired single-writer deployment lock (%s)", _writer_lock_path)
+        except (BlockingIOError, OSError) as e:
+            _lock_f.close()
+            logger.error(
+                "Another Odysseus process holds the writer lock (%s). "
+                "Odysseus enforces a single-writer deployment: %s",
+                _writer_lock_path, e
+            )
+            raise RuntimeError(
+                f"Concurrent writer deployment detected on {_writer_lock_path}; another process is running. Aborting startup."
+            ) from e
+
+    webhook_manager.set_loop(asyncio.get_running_loop())
+    # Wipe any leftover explicitly-marked incognito sessions from previous process
+    # (never infers incognito state from display names like Nobody or Incognito).
+    try:
+        from src.incognito_cleanup import purge_incognito_sessions
+        purge_incognito_sessions(
+            startup_mode=True,
+            session_manager=session_manager,
+            limit=500,
+        )
     except Exception as e:
-        logger.debug(f"Incognito purge skipped: {e}")
+        logger.debug("Incognito purge skipped (%s)", type(e).__name__)
     # Strong refs to fire-and-forget startup tasks. Without this, Python may
     # GC tasks created with `asyncio.create_task(...)` before they finish.
     _startup_tasks: list[asyncio.Task] = getattr(app.state, "_startup_tasks", [])
     app.state._startup_tasks = _startup_tasks
+    from src.background_tool_jobs import BackgroundToolJobs
+    from routes.chat_routes import _active_streams
+    from src import agent_runs
+    app.state.background_tool_jobs = BackgroundToolJobs(
+        is_busy=lambda sid: sid in _active_streams or agent_runs.is_active(sid),
+        session_manager=session_manager, research_handler=research_handler,
+    )
+    app.state.background_tool_delivery_task = asyncio.create_task(app.state.background_tool_jobs.run())
+    _startup_tasks.append(app.state.background_tool_delivery_task)
     if upload_cleanup_func:
         upload_cleanup_task = asyncio.create_task(upload_cleanup_func())
     # Always-on monitor that auto-continues the agent when a background bash
@@ -1070,34 +1384,47 @@ async def _startup_event():
         try:
             from src.builtin_mcp import register_builtin_servers
             await register_builtin_servers(mcp_manager)
-        except BaseException as e:
+        except Exception as e:
             logger.warning(f"Built-in MCP registration failed (non-critical): {type(e).__name__}: {e}")
+        if shutdown.is_shutting_down():
+            return
         try:
             await mcp_manager.connect_all_enabled()
         except asyncio.TimeoutError:
             logger.warning("User MCP startup timed out (non-critical)")
-        except BaseException as e:
+        except Exception as e:
             logger.warning(f"MCP startup failed (non-critical): {type(e).__name__}: {e}")
 
     _startup_tasks.append(asyncio.create_task(_startup_mcp_connections()))
 
-    # Startup warmups are opt-in. They make later requests a little warmer, but
-    # they also compete with the first seconds of real UI use on slow or busy
-    # machines. Default to clear/idle startup and let requests warm what they use.
-    _startup_warmups_enabled = str(os.getenv("ODYSSEUS_STARTUP_WARMUPS", "")).lower() in {"1", "true", "yes", "on"}
-    if _startup_warmups_enabled:
+    # Semantic tool selection is part of the agent serving contract. Initialize
+    # it in a background thread by default so startup remains nonblocking while
+    # harness deployments can wait for the explicit readiness state.
+    from src.tool_index import prewarm_tool_index, tool_index_prewarm_enabled
+    if tool_index_prewarm_enabled():
         async def _warmup_tool_index():
-            try:
-                from src.tool_index import get_tool_index
-                idx = await asyncio.to_thread(get_tool_index)
-                if idx:
-                    await asyncio.to_thread(idx.get_tools_for_query, "warmup", 8)
-                    logger.info("[startup] Tool index pre-warmed")
-            except Exception as e:
-                logger.warning(f"Tool index warmup failed (non-critical): {type(e).__name__}: {e}")
+            status = await asyncio.to_thread(prewarm_tool_index)
+            if status.get("ready"):
+                logger.info(
+                    "[startup] Tool index pre-warmed lanes=%s tools=%s duration_ms=%s",
+                    [lane.get("name") for lane in status.get("lanes", [])],
+                    status.get("builtin_tools"),
+                    status.get("duration_ms"),
+                )
+            else:
+                logger.warning(
+                    "Tool index warmup degraded (non-critical): %s",
+                    status.get("error_type") or status.get("state"),
+                )
 
         _startup_tasks.append(asyncio.create_task(_warmup_tool_index()))
+    else:
+        logger.info("Tool index prewarm disabled (ODYSSEUS_TOOL_INDEX_PREWARM=0)")
 
+    # Model endpoint pings remain opt-in. They can compete with the first seconds
+    # of UI use on slow or busy machines and are not required for local startup.
+    _startup_warmups_enabled = str(os.getenv("ODYSSEUS_STARTUP_WARMUPS", "")).lower() in {"1", "true", "yes", "on"}
+    if _startup_warmups_enabled:
         async def _warmup_endpoints():
             try:
                 import httpx
@@ -1117,7 +1444,7 @@ async def _startup_event():
 
         _startup_tasks.append(asyncio.create_task(_warmup_endpoints()))
     else:
-        logger.info("Startup warmups disabled (set ODYSSEUS_STARTUP_WARMUPS=1 to enable)")
+        logger.info("Model endpoint warmups disabled (set ODYSSEUS_STARTUP_WARMUPS=1 to enable)")
 
     # Keep-alive is opt-in. The ping path performs model discovery, and when
     # stale LAN endpoints are configured it can add periodic backend pressure
@@ -1181,10 +1508,20 @@ async def _startup_event():
     # Reconcile built-in tasks before the runner starts. Otherwise legacy
     # scheduled built-ins can fire once before being converted to event tasks.
     await _ensure_default_tasks()
+    if shutdown.is_shutting_down():
+        return
 
     # Disk-backed skills are not covered by the DB legacy-owner sweep. Repair
     # ownerless or deleted/test-owner SKILL.md files so strict owner filtering
     # does not make an existing library look empty after auth/account changes.
+    try:
+        from services.memory.builtin_skills import install_builtin_skills
+        installed = install_builtin_skills(skills_manager, ())
+        if installed:
+            logger.info("Installed %s built-in skill file(s)", installed)
+    except Exception as e:
+        logger.debug(f"Built-in skill installation skipped: {e}")
+
     try:
         import json as _json
         auth_path = AUTH_FILE
@@ -1215,6 +1552,8 @@ async def _startup_event():
             "In-process task scheduler disabled (ODYSSEUS_INPROCESS_TASKS=0); "
             "drive task firing externally (e.g. cron)."
         )
+    if shutdown.is_shutting_down():
+        return
     # Periodic null-owner sweep — re-runs the legacy-owner assignment hourly
     # so any data created while auth was disabled / localhost-bypassed gets
     # claimed by the admin instead of staying world-visible (M19).
@@ -1230,35 +1569,10 @@ async def _startup_event():
 
     _startup_tasks.append(asyncio.create_task(_null_owner_sweep_loop()))
 
-    # Nightly skill audit — at ~02:00 local, test + judge a batch of the
-    # least-recently-checked skills, auto-fixing/escalating weak ones (never
-    # deletes). Rotates through the library so each night covers different
-    # skills. Gated by the `skill_audit_nightly` setting (default on); hour via
-    # `skill_audit_hour` (default 2), batch size via `skill_audit_batch` (8).
-    async def _skill_audit_nightly_loop():
-        from datetime import timedelta
-        while True:
-            try:
-                from src.settings import get_setting
-                hour = int(get_setting("skill_audit_hour", 2) or 2)
-            except Exception:
-                hour = 2
-            now = datetime.now()
-            nxt = now.replace(hour=hour % 24, minute=0, second=0, microsecond=0)
-            if nxt <= now:
-                nxt += timedelta(days=1)
-            await asyncio.sleep(max(60, (nxt - now).total_seconds()))
-            try:
-                from src.settings import get_setting
-                if not get_setting("skill_audit_nightly", True):
-                    continue
-                batch = int(get_setting("skill_audit_batch", 8) or 8)
-                from routes.skills_routes import run_scheduled_skill_audit
-                await run_scheduled_skill_audit(skills_manager, owner=None, max_skills=batch)
-            except Exception as e:
-                logger.warning(f"Nightly skill audit failed: {e}")
-
-    _startup_tasks.append(asyncio.create_task(_skill_audit_nightly_loop()))
+    # Skills Audit is scheduled per owner by TaskScheduler. Do not also start
+    # an ownerless audit here: its sidecar results cannot be read back through
+    # an authenticated owner's skill namespace, and its model activity can
+    # defer the real per-owner task at the same time of night.
 
     # Cookbook serve lifecycle — kills scheduler-launched serves whose
     # window-end has passed. Paired with the cookbook_serve builtin
@@ -1269,38 +1583,117 @@ async def _startup_event():
     from src.cookbook_serve_lifecycle import cookbook_serve_lifecycle_loop
     _startup_tasks.append(asyncio.create_task(cookbook_serve_lifecycle_loop()))
 
+    # Reconcile the processes a previous run left behind: tear down orphaned
+    # containment grants, and stop trusting background-job records whose pid the
+    # kernel has since reassigned. Runs once, and deliberately runs *here* —
+    # every record it sees predates this run, which is what makes "I cannot
+    # identify this process" a safe thing to act on. See src/process_reaper.py.
+    from src.process_reaper import reap_orphans_at_startup
+    _startup_tasks.append(asyncio.create_task(reap_orphans_at_startup()))
+
     logger.info("Application startup complete")
 
-async def _shutdown_event():
+def _begin_runtime_shutdown(application=None):
+    """Start shutdown once, including from the pre-uvicorn-wait signal path."""
+    from src import shutdown as _shutdown
+
+    if application is None:
+        application = app
+    task = getattr(application.state, '_runtime_shutdown_task', None)
+    if task is None:
+        native = getattr(application.state, "_native_arbitration", None)
+        if native is not None:
+            native.close()
+        _shutdown.request_shutdown()
+        startup_tasks = list(getattr(application.state, '_startup_tasks', ()))
+        if upload_cleanup_task is not None:
+            startup_tasks.append(upload_cleanup_task)
+        from routes.chat_helpers import chat_tasks_for_shutdown
+        from routes.skills_routes import cancel_skill_jobs_for_shutdown
+        startup_tasks.extend(chat_tasks_for_shutdown())
+        startup_tasks.extend(cancel_skill_jobs_for_shutdown())
+        task = asyncio.create_task(_shutdown.stop_runtime(
+            scheduler=task_scheduler, research_handler=research_handler,
+            startup_tasks=startup_tasks,
+            drain_native=native.drain if native is not None else None,
+        ))
+        application.state._runtime_shutdown_task = task
+    return task
+
+
+async def _shutdown_event(application=None):
+    if application is None:
+        application = app
+    task = getattr(application.state, '_application_shutdown_task', None)
+    if task is None:
+        task = asyncio.create_task(_shutdown_application(application))
+        application.state._application_shutdown_task = task
+    done, _ = await asyncio.wait({task}, timeout=27)
+    if done:
+        task.result()
+    else:
+        logger.warning('Application shutdown deadline reached')
+
+
+async def _shutdown_application(application):
     logger.info("Application shutting down...")
-    if upload_cleanup_task:
-        upload_cleanup_task.cancel()
-        try:
-            await upload_cleanup_task
-        except asyncio.CancelledError:
-            pass
-    # Stop task scheduler (no-op if it never started under the gate)
+    from src import shutdown
+    # asyncio.wait does not forward a lifespan cancellation into the owner.
+    runtime_task = _begin_runtime_shutdown(application)
+    done, _ = await asyncio.wait({runtime_task}, timeout=11)
+    if not done or runtime_task.result():
+        # Cleanup still owns these transports. Do not sever them underneath a
+        # pending save/tool or report a complete shutdown after its deadline.
+        logger.warning('Application shutdown deadline reached with unfinished runtime cleanup')
+        return
+    if getattr(application.state, "_native_arbitration", None) is not None:
+        application.state._native_arbitration = None
+    completed = True
     try:
-        await task_scheduler.stop()
-    except Exception:
-        pass
+        from src.agent_tools.web_tools import shutdown_private_browser_sessions
+        completed = await shutdown.close_resource(shutdown_private_browser_sessions()) and completed
+    except Exception as e:
+        completed = False
+        logger.warning(f"Private browser shutdown error: {e}")
     # Close webhook manager
     try:
-        await webhook_manager.close()
+        completed = await shutdown.close_resource(webhook_manager.close()) and completed
     except Exception as e:
+        completed = False
         logger.warning(f"Webhook manager shutdown error: {e}")
     # Disconnect all MCP servers
     try:
-        await mcp_manager.disconnect_all()
+        completed = await shutdown.close_resource(mcp_manager.disconnect_all()) and completed
     except Exception as e:
+        completed = False
         logger.warning(f"MCP shutdown error: {e}")
-    logger.info("Application shutdown complete")
+    # The ASGI loop owns the primary provider client. Close it only after
+    # runtime producers have drained, on this same loop.
+    try:
+        llm_core = sys.modules.get("src.llm_core")
+        if llm_core is not None:
+            completed = await shutdown.close_resource(llm_core.aclose_loop_http_client()) and completed
+    except Exception as e:
+        completed = False
+        logger.warning("Provider client shutdown error: %s", e)
+    _lock_f = getattr(app.state, "_writer_lock_file", None)
+    if _lock_f:
+        try:
+            if os.name != "nt":
+                import fcntl
+                fcntl.flock(_lock_f, fcntl.LOCK_UN)
+            _lock_f.close()
+        except Exception:
+            pass
+    if completed:
+        logger.info("Application shutdown complete")
+    else:
+        logger.warning("Application shutdown incomplete: supporting resource cleanup failed")
 
 
 if __name__ == "__main__":
-    import uvicorn
+    # Frozen launchers retain their existing direct server path. Source
+    # execution has already re-entered through the guarded CLI shim.
+    from src.app_cli import start_server
 
-    bind_host = os.getenv("APP_BIND", "127.0.0.1")
-    bind_port = int(os.getenv("APP_PORT", "7000"))
-
-    uvicorn.run(app, host=bind_host, port=bind_port, log_level="info")
+    start_server(app, _begin_runtime_shutdown)

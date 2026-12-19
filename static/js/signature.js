@@ -12,16 +12,9 @@
 // derived from pointer velocity (slower → thicker), which gives signatures
 // their characteristic ink-bleed feel.
 
-const API_BASE = window.location.origin;
+import { escapeHtml as _esc } from './shared/domain/html.js';
 
-function _esc(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+const API_BASE = window.location.origin;
 
 function _safeSignatureDataUrl(raw) {
   const value = String(raw || '').trim();
@@ -316,7 +309,7 @@ class SmoothPad {
 }
 
 function _modal(innerHtml) {
-  // Match the app's standard .modal pattern (defined in static/style.css).
+  // Match the app's standard .modal pattern from the main stylesheet cascade.
   const overlay = document.createElement('div');
   overlay.className = 'modal sig-modal-overlay';
   overlay.style.cssText = 'pointer-events:auto;background:rgba(0,0,0,0.45);z-index:10100;';
@@ -389,7 +382,7 @@ export function capture(opts = {}) {
           <canvas class="sig-canvas" width="900" height="280" data-no-swipe-dismiss></canvas>
           <div style="margin-top:10px;display:flex;align-items:center;gap:10px;font-size:0.78rem;">
             <label for="sig-smoothness" style="white-space:nowrap;opacity:0.8;">Smoothness</label>
-            <input id="sig-smoothness" class="sig-smoothness" type="range" min="0" max="10" step="1" value="${initialSmooth}" style="flex:1;">
+            <input id="sig-smoothness" class="sig-smoothness preset-range" type="range" min="0" max="10" step="1" value="${initialSmooth}" style="flex:1;">
             <span class="sig-smoothness-val" style="width:18px;text-align:right;font-variant-numeric:tabular-nums;opacity:0.7;">${initialSmooth}</span>
           </div>
           <input class="sig-name" type="text" placeholder="Name (optional, e.g. 'Full' or 'Initials')" style="margin-top:10px;">

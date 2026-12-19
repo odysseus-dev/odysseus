@@ -1,15 +1,22 @@
 import json
 
+import pytest
+
 import routes.prefs_routes as prefs_routes
+from core.optional_json import OptionalJSONError
 
 
-def test_load_ignores_non_object_prefs_file(tmp_path, monkeypatch):
+def test_load_refuses_non_object_prefs_file_without_replacing_it(tmp_path, monkeypatch):
     prefs_file = tmp_path / "user_prefs.json"
     prefs_file.write_text(json.dumps(["not", "a", "prefs", "object"]), encoding="utf-8")
     monkeypatch.setattr(prefs_routes, "PREFS_FILE", str(prefs_file))
 
-    assert prefs_routes._load() == {}
-    assert prefs_routes._load_for_user("alice") == {}
+    before = prefs_file.read_bytes()
+    with pytest.raises(OptionalJSONError):
+        prefs_routes._load()
+    with pytest.raises(OptionalJSONError):
+        prefs_routes._load_for_user("alice")
+    assert prefs_file.read_bytes() == before
 
 
 def test_load_keeps_object_prefs_file(tmp_path, monkeypatch):

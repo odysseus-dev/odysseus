@@ -28,6 +28,7 @@ import asyncio
 import pytest
 
 from src import agent_runs
+from routes import chat_routes
 
 
 # --------------------------------------------------------------------------- #
@@ -454,10 +455,68 @@ def test_compare_mode_branch_skips_agent_runs_in_source():
     src = (Path(__file__).resolve().parents[1] / "routes" / "chat_routes.py").read_text(encoding="utf-8")
 
     branch_idx = src.index("if compare_mode:")
-    direct_return_idx = src.index("return StreamingResponse(_safe_stream(), media_type=", branch_idx)
-    detach_idx = src.index("agent_runs.start(session, _safe_stream())", branch_idx)
+    direct_return_idx = src.index("return _RequestOwnedStreamingResponse(_safe_stream(), media_type=", branch_idx)
+    detach_idx = src.index("_detached_run = agent_runs.start(", branch_idx)
 
     assert branch_idx < direct_return_idx < detach_idx, (
         "compare_mode must short-circuit to a direct (non-detached) "
         "StreamingResponse before normal streams are wrapped in agent_runs"
     )
+
+
+@pytest.mark.parametrize(
+    ("compare_mode", "runtime_context", "expected"),
+    [
+        (False, {}, True),
+        (False, {"surface": "odysseus-tui"}, True),
+        (True, {}, False),
+        (
+            False,
+            {"surface": "odysseus-native", "unattended_mode": True},
+            False,
+        ),
+    ],
+)
+def test_only_resumable_interactive_streams_are_detached(
+    compare_mode,
+    runtime_context,
+    expected,
+):
+    assert chat_routes._should_detach_chat_stream(
+        compare_mode=compare_mode,
+        client_runtime_context=runtime_context,
+    ) is expected
+
+
+@pytest.mark.parametrize(
+    ("tools_blocked", "approval_continuation", "runtime_context", "expected"),
+    [
+        (False, False, {}, True),
+        (True, False, {}, False),
+        (False, True, {}, False),
+        (False, False, {"surface": "odysseus-native"}, True),
+        (
+            False,
+            False,
+            {"surface": "odysseus-native", "unattended_mode": True},
+            False,
+        ),
+        (
+            False,
+            False,
+            {"surface": "odysseus-tui", "unattended_mode": True},
+            False,
+        ),
+    ],
+)
+def test_unattended_streams_do_not_launch_post_response_llm_jobs(
+    tools_blocked,
+    approval_continuation,
+    runtime_context,
+    expected,
+):
+    assert chat_routes._post_response_extraction_allowed(
+        tools_blocked=tools_blocked,
+        tool_approval_continuation=approval_continuation,
+        client_runtime_context=runtime_context,
+    ) is expected

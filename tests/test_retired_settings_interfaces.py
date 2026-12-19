@@ -3,6 +3,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from fastapi import HTTPException
 
 import pytest
 
@@ -66,10 +67,11 @@ async def test_generic_settings_hide_and_preserve_retired_fallbacks(monkeypatch)
     get_settings = _route(router, "/api/auth/settings", "GET")
     set_settings = _route(router, "/api/auth/settings", "POST")
 
-    anonymous = await get_settings(_Request())
+    with pytest.raises(HTTPException) as anon_exc:
+        await get_settings(_Request())
+    assert anon_exc.value.status_code == 401
     admin = await get_settings(_Request(admin=True))
 
-    assert "default_model_fallbacks" not in anonymous
     assert "default_model_fallbacks" not in admin
     assert store["default_model_fallbacks"] == LEGACY_VALUE
 
@@ -117,3 +119,57 @@ def test_manage_settings_tombstones_legacy_fallback_key(monkeypatch):
 
     assert save_calls == []
     assert store["default_model_fallbacks"] == LEGACY_VALUE
+
+@pytest.mark.asyncio
+async def test_tool_approval_mode_is_retired_and_preserved(monkeypatch):
+    """The old global "Off (YOLO)" setting is no longer read by a run. It is hidden
+    from the settings API, cannot be written, and an existing value is kept and
+    reported to admins."""
+    store = {**settings_mod.DEFAULT_SETTINGS, "tool_approval_mode": "off"}
+
+    monkeypatch.setattr(auth_routes, "migrate_from_settings", lambda: None)
+    monkeypatch.setattr(auth_routes, "_load_settings", lambda: dict(store))
+
+    def save_settings(updated):
+        store.clear()
+        store.update(updated)
+
+    monkeypatch.setattr(auth_routes, "_save_settings", save_settings)
+    router = auth_routes.setup_auth_routes(_AuthManager())
+    get_settings = _route(router, "/api/auth/settings", "GET")
+    set_settings = _route(router, "/api/auth/settings", "POST")
+
+    seen = await get_settings(_Request(admin=True))
+    assert "tool_approval_mode" not in seen
+    assert seen["tool_approval_mode_off_retired"] is True
+    store["tool_approval_mode"] = "ask"
+    assert (await get_settings(_Request(admin=True)))["tool_approval_mode_off_retired"] is False
+    store["tool_approval_mode"] = "off"
+    response = await set_settings(_Request({"tool_approval_mode": "ask", "tts_enabled": True}, admin=True))
+    assert "tool_approval_mode" not in response
+    assert store["tool_approval_mode"] == "off" and store["tts_enabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_settings_report_the_retired_gate_variable_to_admins_only(monkeypatch):
+    store = dict(settings_mod.DEFAULT_SETTINGS)
+
+    monkeypatch.setattr(auth_routes, "migrate_from_settings", lambda: None)
+    monkeypatch.setattr(auth_routes, "_load_settings", lambda: dict(store))
+
+    router = auth_routes.setup_auth_routes(_AuthManager())
+    get_settings = _route(router, "/api/auth/settings", "GET")
+
+    monkeypatch.setattr(auth_routes.tool_capabilities, "TOOL_APPROVAL_GATE_ENV_RETIRED", False)
+    response = await get_settings(_Request(admin=True))
+    assert response["tool_approval_gate_env_retired"] is False
+    assert "tool_approval_gate_env_disabled" not in response
+
+    monkeypatch.setattr(auth_routes.tool_capabilities, "TOOL_APPROVAL_GATE_ENV_RETIRED", True)
+    response = await get_settings(_Request(admin=True))
+    assert response["tool_approval_gate_env_retired"] is True
+
+    # Unauthenticated callers are rejected with 401 and never learn deployment gate state.
+    with pytest.raises(HTTPException) as anon_exc:
+        await get_settings(_Request())
+    assert anon_exc.value.status_code == 401

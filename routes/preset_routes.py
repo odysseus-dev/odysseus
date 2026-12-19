@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from src.request_models import PresetUpdateRequest
 from core.middleware import require_admin
-from src.auth_helpers import effective_user
+from src.auth_helpers import effective_user, is_delegated_credential, require_chat_api_token_scope
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +21,8 @@ class UserTemplateRequest(BaseModel):
     system_prompt: str = Field("", max_length=10000)
     temperature: float = Field(1.0, ge=0.0, le=2.0)
     max_tokens: int = Field(0, ge=0, le=65536)
+    persona_memory: str = Field("", max_length=6000)
+    persona_memory_schema: str = Field("general", pattern="^(general|health)$")
 
 
 def setup_preset_routes(preset_manager) -> APIRouter:
@@ -41,6 +43,10 @@ def setup_preset_routes(preset_manager) -> APIRouter:
                 preset_update.enabled,
                 preset_update.inject_prefix,
                 preset_update.inject_suffix,
+                preset_update.persona_memory,
+                preset_update.persona_memory_schema,
+                preset_update.thinking_mode,
+                preset_update.show_persona_name,
             )
             if success:
                 return {"success": True, "message": "Custom preset updated"}
@@ -73,6 +79,8 @@ def setup_preset_routes(preset_manager) -> APIRouter:
     @router.post("/api/presets/expand")
     async def expand_character_prompt(request: Request) -> Dict[str, Any]:
         """Use AI to expand a rough character description into a full system prompt."""
+        if is_delegated_credential(request):
+            require_chat_api_token_scope(request)
         from src.ai_interaction import _resolve_model
         from src.llm_core import llm_call_async
 
@@ -107,8 +115,8 @@ def setup_preset_routes(preset_manager) -> APIRouter:
             result = await llm_call_async(url, model, messages, temperature=0.8, max_tokens=500, headers=headers)
             return {"success": True, "prompt": result.strip()}
         except Exception as e:
-            logger.error(f"Expand prompt failed: {e}")
-            return {"success": False, "message": str(e)}
+            from core.log_safety import safe_error_message
+            return {"success": False, "message": safe_error_message("Expand prompt failed", e, logger=logger)}
 
     # ── Group presets ──
     @router.get("/api/presets/groups")

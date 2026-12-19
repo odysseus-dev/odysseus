@@ -244,3 +244,45 @@ def test_cleanup_error_swallows_and_preserves_original_exception(tmp_path, monke
     # the original replace error should surface, completely swallowing the unlink error.
     with pytest.raises(PermissionError, match="replace failed"):
         atomic_write_text(str(target), "new content")
+
+# ---------------------------------------------------------------------------
+# Windows byte lock: waits like flock(LOCK_EX) instead of giving up.
+# ---------------------------------------------------------------------------
+
+
+def test_windows_lock_polls_until_the_holder_releases(monkeypatch):
+    import errno
+    import sys
+    import types
+
+    calls = []
+    busy_errors = [errno.EACCES, errno.EDEADLK, errno.EACCES]
+
+    def locking(fd, mode, nbytes):
+        calls.append((fd, mode, nbytes))
+        if len(calls) <= len(busy_errors):
+            raise OSError(busy_errors[len(calls) - 1], "Lock is busy")
+
+    fake = types.SimpleNamespace(LK_NBLCK=2, locking=locking)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    sleeps = []
+    monkeypatch.setattr(atomic_io.time, "sleep", sleeps.append)
+
+    atomic_io.lock_windows_first_byte(7)
+
+    assert calls == [(7, 2, 1)] * 4
+    assert sleeps == [atomic_io.WINDOWS_LOCK_POLL_SECONDS] * 3
+
+
+def test_windows_lock_raises_unrelated_errors(monkeypatch):
+    import errno
+    import sys
+    import types
+
+    def locking(fd, mode, nbytes):
+        raise OSError(errno.EBADF, "Bad file descriptor")
+
+    monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(LK_NBLCK=2, locking=locking))
+    with pytest.raises(OSError) as exc:
+        atomic_io.lock_windows_first_byte(7)
+    assert exc.value.errno == errno.EBADF

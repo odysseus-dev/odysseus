@@ -7,6 +7,7 @@ import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 from starlette.requests import Request
+from fastapi import FastAPI
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -122,6 +123,10 @@ def test_paginated_history_reads_only_count_and_requested_page(monkeypatch):
     assert [message["content"] for message in payload["history"]] == [
         "content-4",
         "content-5",
+    ]
+    assert [message["metadata"]["_db_id"] for message in payload["history"]] == [
+        "message-4",
+        "message-5",
     ]
     assert payload["total"] == 6
     assert payload["offset"] == 4
@@ -415,6 +420,7 @@ def _json_request(path, payload):
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
+        "app": FastAPI(),
         "http_version": "1.1",
         "method": "POST",
         "scheme": "http",
