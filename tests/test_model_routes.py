@@ -20,6 +20,11 @@ from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
 def _route_outbound_to_patched_httpx(monkeypatch):
     # These tests fake the network by patching httpx methods; see the helper.
     route_safe_requests_to_patched_httpx(monkeypatch)
+    # The fake DB has no SQLAlchemy column expressions; type_coerce is a
+    # pass-through so `_identity_query` selects the entity and its credential.
+    import routes.model_routes as _model_routes
+
+    monkeypatch.setattr(_model_routes, "type_coerce", lambda column, _type: column)
 
 with preserve_import_state("core.database", "src.database", "core.session_manager", "routes.model_routes"):
     # Other tests stub this module during collection. These helper tests need
@@ -978,11 +983,15 @@ class _RouteModelEndpoint:
     lookup; instance attributes (set in __init__) shadow them per-row.
     """
 
+    __tablename__ = "model_endpoints"
+
     id = _RouteColumn("id")
     base_url = _RouteColumn("base_url")
+    api_key = _RouteColumn("api_key")
     is_enabled = _RouteColumn("is_enabled")
     owner = _RouteColumn("owner")
     created_at = _RouteColumn("created_at")
+    provider_auth_id = _RouteColumn("provider_auth_id")
 
     def __init__(self, **kwargs):
         for key, value in kwargs.items():
@@ -1602,8 +1611,13 @@ def test_post_same_base_url_same_api_key_still_dedupes(monkeypatch):
 
 
 class _RouteQuery:
-    def __init__(self, rows):
+    def __init__(self, rows, multi=False):
         self.rows = list(rows)
+        self.multi = multi
+
+    def _project(self, row):
+        # `_identity_query` selects the entity plus the stored credential.
+        return (row, getattr(row, "api_key", None)) if self.multi else row
 
     def filter(self, *conditions):
         for condition in conditions:
@@ -1624,11 +1638,21 @@ class _RouteQuery:
     def order_by(self, *args, **kwargs):
         return self
 
+    def populate_existing(self):
+        return self
+
     def all(self):
-        return list(self.rows)
+        return [self._project(row) for row in self.rows]
 
     def first(self):
-        return self.rows[0] if self.rows else None
+        return self._project(self.rows[0]) if self.rows else None
+
+    def update(self, values, synchronize_session=False):
+        """Apply a bulk UPDATE to the rows left after filtering."""
+        for row in self.rows:
+            for key, value in values.items():
+                setattr(row, key, value)
+        return len(self.rows)
 
 
 class _RouteDb:
@@ -1639,8 +1663,8 @@ class _RouteDb:
         self.commits = 0
         self.closed = False
 
-    def query(self, model):
-        return _RouteQuery(self.rows)
+    def query(self, *entities):
+        return _RouteQuery(self.rows, multi=len(entities) > 1)
 
     def commit(self):
         self.committed += 1

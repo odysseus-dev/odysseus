@@ -19,6 +19,8 @@ from urllib.parse import urlparse, urlunparse
 from fastapi import APIRouter, HTTPException, Form, Query, Body, Request, Response
 from pydantic import BaseModel
 from fastapi.responses import StreamingResponse
+from sqlalchemy import Text, text, type_coerce
+from sqlalchemy.orm.attributes import flag_modified
 from core.database import SessionLocal, ModelEndpoint, Session as DbSession
 
 _featherless_search_cache: Dict[tuple, tuple[float, Dict[str, Any]]] = {}
@@ -1645,6 +1647,78 @@ def setup_model_routes(model_discovery):
         flip)."""
         _models_cache.clear()
 
+    # ---- Discovery identity ----
+    # A discovery result is only valid for the endpoint configuration that
+    # produced it. `_refresh_key` is the identity a probe is scheduled under
+    # (base URL + credential + provider auth session); a result may only be
+    # persisted while that same identity is still the row's current identity.
+    def _identity_query(db):
+        """Query yielding (endpoint, stored credential) from one row image.
+
+        The ORM entity and the raw EncryptedText value must come from the same
+        statement. Reading them separately lets a credential rotation between
+        the two reads pair the old plaintext (used for the probe) with the new
+        ciphertext (used for the guard), which would validate a stale result
+        against the credential that replaced it.
+        """
+        return (
+            db.query(ModelEndpoint, type_coerce(ModelEndpoint.api_key, Text))
+            .populate_existing()
+        )
+
+    def _discovery_identity(endpoint: Any, api_key_raw: Optional[str]) -> Dict[str, Any]:
+        """Immutable snapshot of the configuration a probe runs under.
+
+        `api_key_raw` is the *stored* column value, not the plaintext: the
+        EncryptedText column re-encrypts on every bind, so a plaintext
+        comparison can never match what is in the table.
+        """
+        return {
+            "id": endpoint.id,
+            "base_url": endpoint.base_url or "",
+            "api_key_raw": api_key_raw,
+            "provider_auth_id": getattr(endpoint, "provider_auth_id", None),
+        }
+
+    def _persist_discovery(db, identity: Dict[str, Any], values: Dict[str, Any]) -> int:
+        """Atomically store discovery output for an unchanged configuration.
+
+        A single conditional UPDATE replaces read-compare-write, so a
+        concurrent PATCH/DELETE cannot land between validation and
+        persistence. Rows whose base URL, credential, or provider auth session
+        changed since the probe started match nothing and are left untouched;
+        deleted rows match nothing either. Returns the number of rows written.
+        """
+        query = db.query(ModelEndpoint).filter(
+            ModelEndpoint.id == identity["id"],
+            ModelEndpoint.base_url == identity["base_url"],
+        )
+        auth_id = identity["provider_auth_id"]
+        query = query.filter(
+            ModelEndpoint.provider_auth_id.is_(None)
+            if auth_id is None
+            else ModelEndpoint.provider_auth_id == auth_id
+        )
+        raw_key = identity["api_key_raw"]
+        # api_key is encrypted at rest and re-encrypted on every bind, so the
+        # stored ciphertext is compared verbatim instead of the plaintext.
+        query = query.filter(
+            text("api_key IS NULL")
+            if raw_key is None
+            else text("api_key = :api_key_raw").bindparams(api_key_raw=raw_key)
+        )
+        return int(query.update(values, synchronize_session=False) or 0)
+
+    def _invalidate_discovery_inventory(endpoint: Any) -> None:
+        """Drop an inventory that belongs to a configuration being replaced.
+
+        `flag_modified` is required: assigning None over an already-None
+        attribute is not dirty, so SQLAlchemy would omit the column from the
+        UPDATE and a concurrent discovery could publish into the gap.
+        """
+        endpoint.cached_models = None
+        flag_modified(endpoint, "cached_models")
+
     # Track model-list refreshes by URL+key. This prevents repeated picker/API
     # opens from starting duplicate /models probes, and gives slow/offline
     # providers a cooldown after failures.
@@ -1745,20 +1819,28 @@ def setup_model_routes(model_discovery):
                 try:
                     if _disable_stale_cookbook_local_endpoints(db):
                         changed = True
-                    endpoints = db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True).all()
+                    # One read: entity and stored credential from the same row
+                    # image, so a rotation cannot split the identity.
+                    endpoint_rows = _identity_query(db).filter(
+                        ModelEndpoint.is_enabled == True  # noqa: E712
+                    ).all()
                     now = _time.time()
                     groups: Dict[str, Dict[str, Any]] = {}
-                    for ep in endpoints:
+                    for ep, api_key_raw in endpoint_rows:
                         ok, info = _should_refresh_endpoint(ep, now, force=force)
                         if not ok:
                             continue
                         credential = _resolve_probe_key(ep)
+                        # Snapshot taken before the probe is submitted; the
+                        # result is only written back while the row still
+                        # carries this identity.
+                        identity = _discovery_identity(ep, api_key_raw)
                         groups.setdefault(info["key"], {
                             "base": info["base"],
                             "api_key": credential,
                             "timeout": info["timeout"],
-                            "endpoint_ids": [],
-                        })["endpoint_ids"].append(info["id"])
+                            "identities": [],
+                        })["identities"].append(identity)
 
                     for key in groups:
                         st = _refresh_state.setdefault(key, {})
@@ -1768,21 +1850,20 @@ def setup_model_routes(model_discovery):
                     def _probe_one(key: str, data: Dict[str, Any]):
                         try:
                             ids = _probe_endpoint(data["base"], data.get("api_key"), timeout=data.get("timeout") or 2)
-                            return key, data["endpoint_ids"], ids, None
+                            return key, data["identities"], ids, None
                         except Exception as e:
-                            return key, data["endpoint_ids"], None, e
+                            return key, data["identities"], None, e
 
                     if groups:
                         with ThreadPoolExecutor(max_workers=min(4, len(groups))) as pool:
                             futures = [pool.submit(_probe_one, key, data) for key, data in groups.items()]
                             for fut in as_completed(futures):
-                                key, endpoint_ids, ids, err = fut.result()
+                                key, identities, ids, err = fut.result()
                                 st = _refresh_state.setdefault(key, {})
                                 if ids:
-                                    for ep_id in endpoint_ids:
-                                        ep_obj = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
-                                        if ep_obj:
-                                            ep_obj.cached_models = json.dumps(ids)
+                                    values = {"cached_models": json.dumps(ids)}
+                                    for identity in identities:
+                                        if _persist_discovery(db, identity, values):
                                             changed = True
                                     st["last_success"] = _time.time()
                                     st["fail_count"] = 0
@@ -2299,19 +2380,18 @@ def setup_model_routes(model_discovery):
         require_admin(request)
         db = SessionLocal()
         try:
-            q = db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True)
+            q = _identity_query(db).filter(ModelEndpoint.is_enabled == True)  # noqa: E712
             if endpoint_id:
                 q = q.filter(ModelEndpoint.id == endpoint_id)
-            endpoints = q.all()
-            # Detach from session
+            # Detach from session, carrying the identity captured before any
+            # network I/O so a later rotation cannot validate a stale result.
             ep_data = []
-            for ep in endpoints:
+            for ep, api_key_raw in q.all():
                 if not _chatgpt_endpoint_visible(ep, request):
                     continue
                 ep_data.append({
-                    "id": ep.id,
                     "name": ep.name,
-                    "base_url": ep.base_url,
+                    "identity": _discovery_identity(ep, api_key_raw),
                     "api_key": _resolve_probe_key(ep),
                 })
         finally:
@@ -2326,16 +2406,18 @@ def setup_model_routes(model_discovery):
             total = 0
             ok_count = 0
             for ep in ep_data:
-                base = _normalize_base(ep["base_url"])
+                base = _normalize_base(ep["identity"]["base_url"])
                 all_models = _probe_endpoint(base, ep.get("api_key"))
                 # Update cached_models in DB
                 if all_models:
                     db2 = SessionLocal()
                     try:
-                        ep_obj = db2.query(ModelEndpoint).filter(ModelEndpoint.id == ep["id"]).first()
-                        if ep_obj:
-                            ep_obj.cached_models = json.dumps(all_models)
-                            db2.commit()
+                        _persist_discovery(
+                            db2,
+                            ep["identity"],
+                            {"cached_models": json.dumps(all_models)},
+                        )
+                        db2.commit()
                     finally:
                         db2.close()
                 if not all_models:
@@ -2526,27 +2608,41 @@ def setup_model_routes(model_discovery):
         _db_dedup = SessionLocal()
         try:
             _same_url_rows = (
-                _db_dedup.query(ModelEndpoint)
+                _identity_query(_db_dedup)
                 .filter(ModelEndpoint.base_url == base_url)
                 .filter((ModelEndpoint.owner.is_(None)) | (ModelEndpoint.owner == _caller))
                 .order_by(ModelEndpoint.owner.desc())  # prefer owned over shared
                 .all()
             )
             existing = None
+            existing_key_raw = None
             _empty_key_existing = None
-            for _candidate in _same_url_rows:
+            _empty_key_raw = None
+            for _candidate, _candidate_raw in _same_url_rows:
                 if getattr(_candidate, "provider_auth_id", None):
                     continue  # OAuth account mutations require its explicit identity.
                 _candidate_key = (getattr(_candidate, "api_key", None) or "").strip()
                 if _candidate_key == _incoming_api_key:
                     existing = _candidate
+                    existing_key_raw = _candidate_raw
                     break
                 if _incoming_api_key and not _candidate_key and _empty_key_existing is None:
                     _empty_key_existing = _candidate
+                    _empty_key_raw = _candidate_raw
             if existing is None and _incoming_api_key and _empty_key_existing is not None:
                 existing = _empty_key_existing
+                existing_key_raw = _empty_key_raw
             if existing:
-                changed = False
+                # Identity of the configuration the probe runs under, taken
+                # from the same read that selected this row. Deriving it from a
+                # second lookup would let a concurrent PATCH change the row in
+                # between, pairing the old network arguments with the new guard.
+                identity = _discovery_identity(existing, existing_key_raw)
+                # Intended registration changes, applied in one short guarded
+                # transaction after the probe. Nothing is flushed before the
+                # network call, so no write lock is held during provider I/O.
+                changes: Dict[str, Any] = {}
+
                 # Persist any incoming pinned IDs onto the existing row. An
                 # empty/omitted form field must not wipe previously pinned IDs.
                 _incoming_pinned = _normalize_model_ids(pinned_models)
@@ -2555,28 +2651,21 @@ def setup_model_routes(model_discovery):
                         _normalize_model_ids(getattr(existing, "pinned_models", None)),
                         _incoming_pinned,
                     )
-                    existing.pinned_models = json.dumps(_merged_pinned) if _merged_pinned else None
-                    changed = True
+                    changes["pinned_models"] = json.dumps(_merged_pinned) if _merged_pinned else None
+
                 existing_kind_for_probe = requested_kind if requested_kind != "auto" else _effective_endpoint_kind(existing, base_url)
                 if requested_kind != "auto" and _endpoint_kind(existing) == "auto":
-                    existing.endpoint_kind = requested_kind
-                    changed = True
+                    changes["endpoint_kind"] = requested_kind
                 if model_refresh_mode or (requested_kind == "proxy" and _endpoint_refresh_mode(existing, requested_kind) != refresh_mode):
-                    existing.model_refresh_mode = refresh_mode
-                    changed = True
+                    changes["model_refresh_mode"] = refresh_mode
                 if refresh_interval is not None:
-                    existing.model_refresh_interval = refresh_interval
-                    changed = True
+                    changes["model_refresh_interval"] = refresh_interval
                 if refresh_timeout is not None:
-                    existing.model_refresh_timeout = refresh_timeout
-                    changed = True
+                    changes["model_refresh_timeout"] = refresh_timeout
                 incoming_model_type = (model_type or "").strip() or "llm"
-                if incoming_model_type and (getattr(existing, "model_type", None) or "llm") != incoming_model_type:
-                    existing.model_type = incoming_model_type
-                    changed = True
-                if api_key.strip() and not existing.api_key:
-                    existing.api_key = api_key.strip()
-                    changed = True
+                if (getattr(existing, "model_type", None) or "llm") != incoming_model_type:
+                    changes["model_type"] = incoming_model_type
+
                 # Keep duplicate endpoint registration cheap. This path is hit
                 # by Cookbook/browser auto-register flows and can run while the
                 # user is sending a chat message. Probing a stale LAN endpoint
@@ -2586,17 +2675,39 @@ def setup_model_routes(model_discovery):
                 # belongs to /model-endpoints/{id}/models or /probe.
                 if require_model_list:
                     probed_models = _probe_endpoint(
-                        base_url,
-                        (api_key.strip() or existing.api_key or None),
-                        timeout=_explicit_model_list_timeout(base_url, existing_kind_for_probe, refresh_timeout),
+                        existing.base_url,
+                        (_incoming_api_key or existing.api_key or None),
+                        timeout=_explicit_model_list_timeout(existing.base_url, existing_kind_for_probe, refresh_timeout),
                     )
                     if probed_models:
-                        existing.cached_models = json.dumps(probed_models)
-                        changed = True
-                if changed:
-                    _db_dedup.commit()
-                    _invalidate_models_cache()
-                    _local_probe_cache["data"] = None
+                        # The inventory belongs to the configuration just probed.
+                        changes["cached_models"] = json.dumps(probed_models)
+
+                if _incoming_api_key and not existing.api_key:
+                    # A credential is part of the discovery identity: inventory
+                    # discovered without one must not survive, and the new key
+                    # must land in the same guarded write as the result.
+                    changes["api_key"] = _incoming_api_key
+                    changes.setdefault("cached_models", None)
+
+                if changes:
+                    # One short transaction. The guard re-checks the row's
+                    # configuration, so a concurrent PATCH/DELETE rejects both
+                    # the registration change and the discovery result.
+                    if _persist_discovery(_db_dedup, identity, changes):
+                        _db_dedup.commit()
+                        _invalidate_models_cache()
+                        _local_probe_cache["data"] = None
+
+                # Re-read so the response reflects the row as committed (or as
+                # changed by whoever won the race).
+                _row_now = (
+                    _identity_query(_db_dedup)
+                    .filter(ModelEndpoint.id == existing.id)
+                    .first()
+                )
+                if _row_now is not None:
+                    existing = _row_now[0]
                 existing_models = _cached_model_ids(existing)
                 _existing_pinned = _normalize_model_ids(getattr(existing, "pinned_models", None))
                 existing_kind = _effective_endpoint_kind(existing, existing.base_url)
@@ -2769,14 +2880,21 @@ def setup_model_routes(model_discovery):
         require_admin(request)
         db = SessionLocal()
         try:
-            ep = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
+            row = _identity_query(db).filter(ModelEndpoint.id == ep_id).first()
+            ep = row[0] if row else None
             if not ep or not _chatgpt_endpoint_visible(ep, request):
                 raise HTTPException(404, "Endpoint not found")
-            ep_data = {"id": ep.id, "name": ep.name, "base_url": ep.base_url, "api_key": _resolve_probe_key(ep)}
+            # Identity captured before the probe; the credential is resolved
+            # from the same row image.
+            ep_data = {
+                "name": ep.name,
+                "identity": _discovery_identity(ep, row[1]),
+                "api_key": _resolve_probe_key(ep),
+            }
         finally:
             db.close()
 
-        base = _normalize_base(ep_data["base_url"])
+        base = _normalize_base(ep_data["identity"]["base_url"])
         all_models = _probe_endpoint(base, ep_data["api_key"])
         chat_models = [m for m in all_models if _is_chat_model(m)]
         skipped = len(all_models) - len(chat_models)
@@ -2799,12 +2917,15 @@ def setup_model_routes(model_discovery):
             # Update hidden_models and cached_models in DB
             db2 = SessionLocal()
             try:
-                ep_obj = db2.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
-                if ep_obj:
-                    ep_obj.hidden_models = json.dumps(failed) if failed else None
-                    if all_models:
-                        ep_obj.cached_models = json.dumps(all_models)
-                    db2.commit()
+                values: Dict[str, Any] = {"hidden_models": json.dumps(failed) if failed else None}
+                if all_models:
+                    values["cached_models"] = json.dumps(all_models)
+                _persist_discovery(
+                    db2,
+                    ep_data["identity"],
+                    values,
+                )
+                db2.commit()
             finally:
                 db2.close()
             _invalidate_models_cache()
@@ -2824,10 +2945,19 @@ def setup_model_routes(model_discovery):
         """List all discovered models for an endpoint with hidden/visible state."""
         require_admin(request)
         db = SessionLocal()
+
+        def _load_current():
+            """Re-read the row and its stored credential from one statement."""
+            row = _identity_query(db).filter(ModelEndpoint.id == ep_id).first()
+            return (row[0], row[1]) if row else (None, None)
+
         try:
-            ep = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
+            ep, api_key_raw = _load_current()
             if not ep or not _chatgpt_endpoint_visible(ep, request):
                 raise HTTPException(404, "Endpoint not found")
+            # Snapshot before the network call: the result may only be
+            # published while this exact configuration is still current.
+            identity = _discovery_identity(ep, api_key_raw)
             hidden = _hidden_model_ids(ep)
             all_models = _cached_model_ids(ep)
             base = _normalize_base(ep.base_url)
@@ -2842,15 +2972,45 @@ def setup_model_routes(model_discovery):
                     logger.warning("Manual model refresh failed for endpoint %s at %s: %s", ep_id, base, exc)
                     probed = []
                 if probed:
-                    all_models = probed
-                    ep.cached_models = json.dumps(all_models)
-                    db.commit()
-                    _invalidate_models_cache()
+                    published = bool(
+                        _persist_discovery(
+                            db,
+                            identity,
+                            {"cached_models": json.dumps(probed)},
+                        )
+                    )
+                    if published:
+                        db.commit()
+                        all_models = probed
+                        _invalidate_models_cache()
+                else:
+                    published = False
+                if published:
                     response.headers["X-Model-Refresh-Status"] = "refreshed"
                     response.headers["X-Model-Refresh-Count"] = str(len(probed))
                 else:
-                    response.headers["X-Model-Refresh-Status"] = "failed"
-                    response.headers["X-Model-Refresh-Warning"] = "Model refresh failed or returned no models; kept cached models."
+                    # Either the probe failed or the configuration changed while
+                    # it ran. In both cases the snapshot may be stale, so answer
+                    # from the current row rather than the state the probe saw.
+                    current = _load_current()
+                    if current[0] is None:
+                        raise HTTPException(404, "Endpoint not found")
+                    if _discovery_identity(current[0], current[1]) != identity:
+                        ep = current[0]
+                        hidden = _hidden_model_ids(ep)
+                        all_models = _cached_model_ids(ep)
+                        base = _normalize_base(ep.base_url)
+                        kind = _effective_endpoint_kind(ep, base)
+                        picker_requires_pinning = _picker_requires_pinning(base, kind)
+                    if probed:
+                        response.headers["X-Model-Refresh-Status"] = "stale-config"
+                        response.headers["X-Model-Refresh-Warning"] = (
+                            "Endpoint configuration changed during refresh; "
+                            "kept the current inventory."
+                        )
+                    else:
+                        response.headers["X-Model-Refresh-Status"] = "failed"
+                        response.headers["X-Model-Refresh-Warning"] = "Model refresh failed or returned no models; kept cached models."
             _, pinned = _picker_models_for_endpoint(ep, base, kind)
             pinned_set = set(pinned)
             tool_modes = _model_tool_modes(ep)
@@ -3201,6 +3361,13 @@ def setup_model_routes(model_discovery):
             ep = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
             if not ep or not _chatgpt_endpoint_visible(ep, request):
                 raise HTTPException(404, "Endpoint not found")
+            # Identity under which the current inventory was discovered. A
+            # change to any part of it makes that inventory obsolete.
+            _discovery_identity_before = (
+                ep.base_url,
+                ep.api_key,
+                getattr(ep, "provider_auth_id", None),
+            )
             if body:
                 if "supports_tools" in body:
                     try:
@@ -3265,6 +3432,16 @@ def setup_model_routes(model_discovery):
                         ep.base_url = _new_base
             else:
                 ep.is_enabled = not ep.is_enabled
+            # A replaced configuration invalidates the inventory discovered
+            # under the old one. Keeping it would show the previous provider's
+            # models, and because a non-empty cache suppresses the refresh
+            # interval check the new configuration would never be discovered.
+            if _discovery_identity_before != (
+                ep.base_url,
+                ep.api_key,
+                getattr(ep, "provider_auth_id", None),
+            ):
+                _invalidate_discovery_inventory(ep)
             from src.chatgpt_subscription import is_chatgpt_subscription_base
             if is_chatgpt_subscription_base(ep.base_url or ""):
                 ep.supports_tools = False
