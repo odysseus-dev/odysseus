@@ -1613,7 +1613,7 @@ from src.agent_runtime.authority import (
     bind_request_authority,
 )
 from src.agent_runtime.process_resources import (
-    active_process_operation, bind_process_operation, needs_process_binding, resolve_process_operation,
+    LAUNCH_TOOLS, active_process_operation, bind_process_operation, needs_process_binding, resolve_process_operation,
 )
 from src.browser_identity import (
     native_browser, parse_operation as parse_browser_operation, SESSION_ACTIONS, PAGE_FAILURE,
@@ -1752,6 +1752,20 @@ async def execute_tool_block(
             await revalidate_browser_operation(browser_operation)
         if needs_process_binding(operation, backend_operation.resource):
             if pending is not None and pending.process_operation is None:
+                # The most common cause by far: this chat had no workspace
+                # bound when the approval was proposed, so bash/python had
+                # nowhere to seal a launch scope and the proposal silently
+                # carried no process identity (ToolApprovalStore.create()
+                # swallows that resolution failure, since an unresolved
+                # proposal is valid for other operation kinds). Name the
+                # likely fix instead of leaving only the generic message,
+                # which gave no hint that a workspace was the issue.
+                if operation.tool in LAUNCH_TOOLS and not getattr(authority, "workspace", ""):
+                    raise ResourceIdentityError(
+                        "Approved action has no sealed process/job identity: "
+                        "this chat has no workspace bound. Pick or create one "
+                        "(e.g. /workspace pick) and retry the command."
+                    )
                 raise ResourceIdentityError("Approved action has no sealed process/job identity")
             process_operation = resolve_process_operation(authority, operation, backend_operation.resource,
                 approved=pending.process_operation if pending is not None else None, exact_admission=exact_admission)

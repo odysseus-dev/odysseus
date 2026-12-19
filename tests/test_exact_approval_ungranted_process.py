@@ -79,3 +79,19 @@ async def test_inherited_authority_still_cannot_widen_to_ungranted_bash(tmp_path
     assert pending.process_operation is None
     _, result = await _dispatch(child, "bash", "printf approved-run", exact)
     assert result.get("blocked") is True
+
+
+async def test_no_workspace_bound_names_the_cause_instead_of_the_opaque_error(tmp_path):
+    # Same unresolved process_operation as the inherited-widening case above,
+    # but from the far more common cause: this chat never had a workspace
+    # bound at all, so there was nothing to seal a launch scope from. The
+    # error here should say so instead of only the generic message, since
+    # that case repeats identically on every retry until a workspace exists.
+    authority = _authority("", "get_workspace")
+    assert authority.workspace == ""
+    pending, exact = _approve(authority, "bash", "printf approved-run")
+
+    assert pending.process_operation is None
+    _, result = await _dispatch(authority, "bash", "printf approved-run", exact)
+    assert result.get("blocked") is True
+    assert "workspace" in str(result.get("error", "")).lower()
