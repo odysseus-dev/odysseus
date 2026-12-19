@@ -10,6 +10,7 @@ from src.endpoint_resolver import (
     resolve_route_descriptor,
     resolve_route_descriptor_by_id,
 )
+from src.model_policy import is_model_allowed, normalize_model_id
 
 _DEFAULT_FALLBACK_ENTRY_RESOLVER = resolve_fallback_entries
 
@@ -79,13 +80,17 @@ def resolve_foreground_model_policy(
     if not isinstance(entries, list) or not entries:
         return ForegroundModelPolicy()
     if allowed_models is not None:
-        allowed = frozenset(allowed_models)
+        allowed = frozenset(
+            normalize_model_id(model)
+            for model in allowed_models
+            if isinstance(model, str) and model.strip()
+        )
         entries = [
             entry for entry in entries
             if (
                 isinstance(entry, dict)
                 and isinstance(entry.get("model"), str)
-                and entry.get("model") in allowed
+                and is_model_allowed(entry.get("model"), allowed)
             )
         ]
         if not entries:
@@ -132,6 +137,7 @@ def resolve_foreground_model_policy(
             entries,
             owner=owner,
             require_exact_model=True,
+            required_model_type="llm",
         )
     candidates = [candidate for candidate, _descriptor in resolved_routes]
     if not candidates:
@@ -191,7 +197,16 @@ def build_foreground_route_descriptors(
             owner=owner,
         )
     if selected is None:
-        selected = resolve_route_descriptor(endpoint_url, model, headers or {}, owner=owner)
+        if selected_endpoint_id:
+            # An explicit identity must never be relabelled as another account
+            # with the same URL/model (or even the same current bearer).
+            selected = {
+                "endpoint_id": None,
+                "endpoint_label": "Selected route",
+                "endpoint_cost_tracked": endpoint_cost_tracked(endpoint_url),
+            }
+        else:
+            selected = resolve_route_descriptor(endpoint_url, model, headers or {}, owner=owner)
     primary = (endpoint_url, model, headers or {})
     candidates = [primary]
     descriptors = [selected]
