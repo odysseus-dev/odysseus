@@ -257,6 +257,13 @@ function _optimisticEvent(data, uid) {
 // resolved the promise and the optimistic state got promoted to truth.
 // All three flows now inspect `r.ok` and roll back the optimistic
 // state + surface a toast on the failure path.
+// The server only sees an offset; recurrences need the zone name to keep
+// their weekday and wall-clock time across UTC midnight and DST.
+function _withBrowserTzid(data) {
+  if (!data.dtstart || data.all_day) return data;
+  return { ...data, tzid: Intl.DateTimeFormat().resolvedOptions().timeZone };
+}
+
 async function _createEvent(data) {
   const randomPart = globalThis.crypto?.randomUUID
     ? globalThis.crypto.randomUUID()
@@ -266,7 +273,7 @@ async function _createEvent(data) {
   try {
     const r = await fetch(`${API_BASE}/api/calendar/events`, {
       method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(_withBrowserTzid(data)),
     });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json();
@@ -298,7 +305,7 @@ async function _updateEvent(uid, data) {
   try {
     const r = await fetch(`${API_BASE}/api/calendar/events/${encodeURIComponent(uid)}`, {
       method: 'PUT', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(_withBrowserTzid(data)),
     });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json().catch(() => ({}));
