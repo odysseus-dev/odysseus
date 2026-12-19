@@ -20,6 +20,25 @@ def set_mcp_manager(manager):
     global _mcp_manager
     _mcp_manager = manager
 
+def load_mcp_disabled_map() -> dict[str, set]:
+    """Load per-server disabled tool sets from the database."""
+    from core.database import McpServer, SessionLocal
+    disabled_map: dict[str, set] = {}
+    db = SessionLocal()
+    try:
+        for srv in db.query(McpServer).all():
+            if srv.disabled_tools:
+                try:
+                    names = json.loads(srv.disabled_tools)
+                    if names:
+                        disabled_map[srv.id] = set(names)
+                except (json.JSONDecodeError, TypeError):
+                    pass
+    finally:
+        db.close()
+    return disabled_map
+
+
 def get_mcp_manager():
     """Get the global MCP manager instance."""
     return _mcp_manager

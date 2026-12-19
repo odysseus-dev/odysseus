@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests.helpers.stylesheets import app_css
 
 
 _REPO = Path(__file__).resolve().parent.parent
@@ -22,11 +23,9 @@ _COORDINATOR_HELPER = (
     _REPO / "tests" / "helpers" / "test_settings_shell_coordinator.mjs"
 )
 _HAS_NODE = shutil.which("node") is not None
-_STYLE = _REPO / "static" / "style.css"
-
-
+_STYLE_TEXT = app_css()
 def test_settings_desktop_width_targets_settings_not_cookbook():
-    source = _STYLE.read_text(encoding="utf-8")
+    source = _STYLE_TEXT
 
     settings_rule = re.search(
         r"(?ms)^\.settings-modal-content\s*\{[^}]*"
@@ -114,4 +113,26 @@ def test_settings_shell_real_esm_coordinator():
         "navigationCallback": True,
         "directOpen": True,
         "directClose": True,
+        "peekChrome": True,
+        "adminVisibility": True,
+        "adminTabHandoff": True,
     }
+
+
+@pytest.mark.skipif(not _HAS_NODE, reason="node binary not on PATH")
+def test_settings_shared_clipboard_contract():
+    proc = _run_node("--test", str(_REPO / "tests/helpers/test_shared_settings_clipboard.mjs"))
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.skipif(not _HAS_NODE, reason="node binary not on PATH")
+def test_shared_download_and_debounce_contracts():
+    proc = _run_node("--test", str(_REPO / "tests/helpers/test_shared_download_timing.mjs"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.skipif(not _HAS_NODE, reason="node binary not on PATH")
+def test_shared_option_navigation_boundaries():
+    proc = _run_node("--test", str(_REPO / "tests/helpers/test_shared_ui_options.mjs"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr

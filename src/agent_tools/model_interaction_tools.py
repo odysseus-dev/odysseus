@@ -51,6 +51,11 @@ async def chat_with_model(content: str, session_id: Optional[str] = None, owner:
     except ValueError as e:
         return {"error": str(e)}
 
+    from src.model_policy import allowed_models_for_owner, is_model_allowed
+    allowed = allowed_models_for_owner(owner)
+    if allowed is not None and not is_model_allowed(model, allowed):
+        return {"error": f"Your account is not allowed to use model '{model}'.", "exit_code": 1}
+
     try:
         response = await llm_call_async(
             url, model,
@@ -98,6 +103,11 @@ async def ask_teacher(content: str, session_id: Optional[str] = None, owner: Opt
     except ValueError as e:
         return {"error": str(e)}
 
+    from src.model_policy import allowed_models_for_owner, is_model_allowed
+    allowed = allowed_models_for_owner(owner)
+    if allowed is not None and not is_model_allowed(model, allowed):
+        return {"error": f"Your account is not allowed to use model '{model}'.", "exit_code": 1}
+
     try:
         response = await llm_call_async(
             url, model,
@@ -132,6 +142,68 @@ async def list_models(content: str, session_id: Optional[str] = None, owner: Opt
     from src.endpoint_resolver import resolve_endpoint_runtime, build_headers, build_models_url
 
     keyword = content.strip().lower() if content.strip() else None
+
+    # ``list_models`` historically treated every filter as a literal model-ID
+    # substring. For recommendation terms that produced an empty catalog even
+    # though Odysseus already has a hardware detector and fit ranker. Preserve
+    # the catalog behavior for real model/provider filters, but give these
+    # semantic filters their expected read-only meaning.
+    if keyword in {
+        "recommended", "recommendation", "recommendations",
+        "compatible", "hardware", "hardware fit", "best fit",
+    }:
+        from src.tool_security import owner_is_admin_or_single_user
+        if not owner_is_admin_or_single_user(owner):
+            return {
+                "error": "Hardware fit recommendations require admin privileges.",
+                "exit_code": 1,
+            }
+        from src.tools.system import do_app_api
+        fit_result = await do_app_api(json.dumps({
+            "action": "call",
+            "method": "GET",
+            "path": "/api/hwfit/models",
+            "query": {"fit_only": "true", "limit": 5, "sort": "fit"},
+        }), owner=owner)
+        payload = fit_result.get("json") if isinstance(fit_result, dict) else None
+        system = payload.get("system") if isinstance(payload, dict) else None
+        models = payload.get("models") if isinstance(payload, dict) else None
+        if isinstance(system, dict) and isinstance(models, list):
+            gpu = system.get("gpu_name") or "No GPU detected"
+            vram = system.get("gpu_vram_gb")
+            count = system.get("gpu_count")
+            backend = system.get("backend") or "unknown"
+            lines = [
+                "Detected hardware:",
+                f"- GPU: {gpu}; count={count}; total VRAM={vram} GB; backend={backend}",
+                f"- CPU: {system.get('cpu_name') or 'unknown'}; RAM={system.get('total_ram_gb')} GB",
+                "Ranked compatible models:",
+            ]
+            compact_models = []
+            for model_row in models[:5]:
+                if not isinstance(model_row, dict):
+                    continue
+                compact = {
+                    key: model_row.get(key)
+                    for key in (
+                        "name", "parameter_count", "quant", "required_gb",
+                        "fit_level", "run_mode", "speed_tps", "score", "context",
+                    )
+                }
+                compact_models.append(compact)
+                lines.append(
+                    "- {name}: params={parameter_count}, quant={quant}, required={required_gb} GB, "
+                    "fit={fit_level}, mode={run_mode}, speed={speed_tps} tok/s, score={score}, context={context}".format(
+                        **compact
+                    )
+                )
+            return {
+                "output": "\n".join(lines),
+                "system": system,
+                "models": compact_models,
+                "exit_code": 0,
+            }
+        return fit_result
 
     db = SessionLocal()
     try:
@@ -177,6 +249,11 @@ async def list_models(content: str, session_id: Optional[str] = None, owner: Opt
 
             if keyword:
                 model_ids = [m for m in model_ids if keyword in m.lower() or keyword in (ep.name or "").lower()]
+
+            from src.model_policy import allowed_models_for_owner, is_model_allowed
+            allowed = allowed_models_for_owner(owner)
+            if allowed is not None:
+                model_ids = [m for m in model_ids if is_model_allowed(m, allowed)]
 
             if model_ids:
                 result_lines.append(f"\n**{ep.name or base}** ({provider}):")

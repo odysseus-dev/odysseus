@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import os
 import ntpath
+import re
 import shutil
 import subprocess
 from pathlib import Path
 import sys
-from typing import List, Optional
+from typing import Dict, List, Optional, Sequence
 import platform
 
 IS_WINDOWS = os.name == "nt"
@@ -34,6 +35,19 @@ IS_APPLE_SILICON = (
         "aarch64",
     }
 )
+
+
+# ── procfs ──────────────────────────────────────────────────────────────────
+# Linux exposes one directory per pid under /proc; macOS and Windows have no
+# procfs at all. Any code that walks it must skip the walk rather than raise.
+# Kept as a module attribute so both branches stay testable on either kind of
+# host.
+PROC_ROOT = Path("/proc")
+
+
+def has_procfs() -> bool:
+    """True when the host exposes a procfs pid tree that can be scanned."""
+    return PROC_ROOT.is_dir()
 
 
 # ── File permissions ────────────────────────────────────────────────────────
@@ -52,6 +66,26 @@ def safe_chmod(path, mode: int) -> bool:
         return True
     except OSError:
         return False
+
+
+# ── Account home ────────────────────────────────────────────────────────────
+def service_home() -> Path:
+    """Return the account home even when a task overrides ``HOME``.
+
+    POSIX reads the passwd entry for the real uid, so a tool that rewrites
+    ``HOME`` for a sandboxed child still resolves the service account's own
+    home. Windows has no passwd database and no ``os.getuid``; ``Path.home()``
+    resolves through the user profile there and is already correct, so it is
+    both the Windows answer and the POSIX fallback.
+    """
+    if IS_WINDOWS:
+        return Path.home()
+    import pwd  # POSIX-only; imported lazily so this module loads on Windows
+
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (KeyError, OSError):
+        return Path.home()
 
 
 # ── Process detach / liveness / teardown ────────────────────────────────────
@@ -81,7 +115,13 @@ def pid_alive(pid: Optional[int]) -> bool:
     the process it is checking. We instead open the process and read its exit
     code via the Win32 API.
     """
-    if not pid:
+    if pid is None:
+        return False
+    try:
+        pid_int = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid_int <= 0:
         return False
     if IS_WINDOWS:
         import ctypes
@@ -91,54 +131,37 @@ def pid_alive(pid: Optional[int]) -> bool:
         STILL_ACTIVE = 259
         kernel32 = ctypes.windll.kernel32
         handle = kernel32.OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid)
+            PROCESS_QUERY_LIMITED_INFORMATION, False, pid_int
         )
         if not handle:
-            return False
+            return kernel32.GetLastError() != 87  # ERROR_INVALID_PARAMETER: PID absent
         try:
             code = wintypes.DWORD()
             if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                 return code.value == STILL_ACTIVE
-            return False
+            return True  # A failed probe does not establish death.
         finally:
             kernel32.CloseHandle(handle)
     try:
-        os.kill(pid, 0)
+        os.kill(pid_int, 0)
         return True
-    except (OSError, ProcessLookupError):
+    except ProcessLookupError:
         return False
+    except OSError:
+        return True  # EPERM and other inspection failures are not ESRCH.
 
 
-def kill_process_tree(pid: Optional[int]) -> None:
-    """Terminate ``pid`` and all of its descendants.
+def kill_process_tree(pid: Optional[int], *, start_token=None, pgid=None, require_identity=False):
+    """Use the runtime's shared escalating teardown and return verified death.
 
-    POSIX: signal the whole process group (``killpg``), falling back to a plain
-    ``kill`` if the pid isn't a group leader.
-    Windows: ``taskkill /T /F`` walks and kills the child tree (there is no
-    process-group signalling).
+    Callers retaining durable PIDs must pass their recorded ``start_token``
+    with ``require_identity=True``. Native grants retain identity at spawn and
+    use containment.release directly; this entry point owns no grant record.
     """
-    if not pid:
-        return
-    if IS_WINDOWS:
-        try:
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except Exception:
-            pass
-        return
-    import signal
-
-    try:
-        os.killpg(os.getpgid(pid), signal.SIGTERM)
-    except Exception:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except Exception:
-            pass
+    from src import process_lifecycle
+    return process_lifecycle.terminate_tree(
+        pid, pgid=pgid, start_token=start_token, require_identity=require_identity,
+    )
 
 
 # ── Shell / executable resolution ───────────────────────────────────────────
@@ -359,6 +382,114 @@ def get_wsl_windows_user_profile() -> Optional[str]:
     return None
 
 
+_SSH_TARGET_RE = re.compile(
+    r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*@)?(?:[A-Za-z0-9][A-Za-z0-9._-]*|\[[0-9A-Fa-f:.]+\])$"
+)
+_SCP_REMOTE_PATH_RE = re.compile(r"^[A-Za-z0-9._/\\~-]+$")
+_WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+_SAFE_SUBPROCESS_ENV_KEYS = frozenset({
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LANGUAGE",
+    "TERM",
+    "COLORTERM",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "TZ",
+    "PWD",
+    "SHLVL",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "VIRTUAL_ENV",
+    "PYTHONPATH",
+    "PYTHONUTF8",
+    "PYTHONIOENCODING",
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_OPTIONS",
+    "NPM_CONFIG_CACHE",
+    "NPM_CONFIG_PREFIX",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XAUTHORITY",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PATHEXT",
+    "WINDIR",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "BITWARDENCLI_APPDATA_DIR",
+})
+_SAFE_SUBPROCESS_ENV_PREFIXES = ("LC_", "XDG_")
+_PROXY_ENV_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"})
+
+
+def operator_proxy_env() -> Dict[str, str]:
+    """Select operator proxy settings for an explicitly trusted network consumer.
+
+    Proxy URLs can contain credentials. Do not add these to the generic child
+    allowlist or use them to bypass destination validation for untrusted URLs.
+    Preserve case and NO_PROXY so each client retains its normal precedence.
+    """
+    return {key: value for key, value in os.environ.items()
+            if key.upper() in _PROXY_ENV_KEYS}
+
+
+def sanitized_subprocess_env(
+    extra: Optional[Dict[str, str]] = None,
+    *,
+    extra_allow: Sequence[str] = (),
+) -> Dict[str, str]:
+    """Return a minimal environment for child processes without app secrets.
+
+    Preserves standard OS, locale, TLS CA bundle, display, and runtime-path
+    variables while stripping application credentials (API keys, passwords,
+    tokens, database URLs) unless explicitly passed in ``extra``.
+    """
+    allowed_exact = _SAFE_SUBPROCESS_ENV_KEYS | {k.upper() for k in extra_allow}
+    out: Dict[str, str] = {}
+    for k, v in os.environ.items():
+        ku = k.upper()
+        if ku in allowed_exact or ku.startswith(_SAFE_SUBPROCESS_ENV_PREFIXES):
+            out[k] = v
+    if extra:
+        for k, v in extra.items():
+            if v is not None:
+                out[str(k)] = str(v)
+    return out
+
+
+def _validate_ssh_target(remote: str, ssh_port: str | None) -> tuple[str, str | None]:
+    """Validate and normalize an SSH destination and optional TCP port."""
+    remote_value = str(remote or "").strip()
+    if not remote_value or not _SSH_TARGET_RE.fullmatch(remote_value):
+        raise ValueError("Invalid SSH remote host")
+    port_value: str | None = None
+    if ssh_port is not None and str(ssh_port).strip() != "":
+        raw_port = str(ssh_port).strip()
+        if not raw_port.isdigit() or not (1 <= int(raw_port) <= 65535):
+            raise ValueError("Invalid SSH port")
+        port_value = raw_port
+    return remote_value, port_value
+
+
 def _ssh_exec_argv(
     remote: str,
     ssh_port: str | None,
@@ -368,10 +499,7 @@ def _ssh_exec_argv(
     strict_host_key_checking: bool | None = None,
 ) -> list[str]:
     """Build a consistent ssh argv for remote command execution."""
-    remote_value = str(remote or "").strip()
-    remote_host = remote_value.rsplit("@", 1)[-1]
-    if not remote_value or remote_value.startswith("-") or not remote_host or remote_host.startswith("-"):
-        raise ValueError("Invalid SSH remote host")
+    remote_value, port_value = _validate_ssh_target(remote, ssh_port)
     argv = ["ssh"]
     if connect_timeout is not None:
         argv.extend(["-o", f"ConnectTimeout={int(connect_timeout)}"])
@@ -384,11 +512,66 @@ def _ssh_exec_argv(
                 else "StrictHostKeyChecking=no",
             ]
         )
-    if ssh_port and ssh_port != "22":
-        argv.extend(["-p", str(ssh_port)])
-    argv.append(remote)
+    if port_value and port_value != "22":
+        argv.extend(["-p", port_value])
+    argv.append(remote_value)
     if remote_cmd is not None:
         argv.append(remote_cmd)
+    return argv
+
+
+def _scp_exec_argv(
+    local_path: str | os.PathLike,
+    remote: str,
+    remote_path: str,
+    ssh_port: str | None = None,
+    *,
+    connect_timeout: int | None = None,
+    strict_host_key_checking: bool | None = None,
+) -> list[str]:
+    """Build a consistent scp argv for uploading a local file to a remote host."""
+    remote_value, port_value = _validate_ssh_target(remote, ssh_port)
+    src = os.fspath(local_path)
+    dst = str(remote_path or "").strip()
+    if (
+        not src
+        or "\x00" in src
+        or "\n" in src
+        or "\r" in src
+        or src.startswith("-")
+    ):
+        raise ValueError("Invalid SCP local path")
+    # Prevent scp from misinterpreting a relative local path containing ':' as a remote spec.
+    if (
+        ":" in src
+        and not src.startswith("/")
+        and not src.startswith("./")
+        and not _WINDOWS_DRIVE_PREFIX_RE.match(src)
+    ):
+        src = "./" + src
+    # Legacy scp -O invokes remote `scp -t <dst>` through the remote login shell;
+    # enforce a strict shell-safe path allowlist and reject leading '-'.
+    if (
+        not dst
+        or dst.startswith("-")
+        or not _SCP_REMOTE_PATH_RE.fullmatch(dst)
+    ):
+        raise ValueError("Invalid SCP remote path")
+    argv = ["scp", "-O"]
+    if connect_timeout is not None:
+        argv.extend(["-o", f"ConnectTimeout={int(connect_timeout)}"])
+    if strict_host_key_checking is not None:
+        argv.extend(
+            [
+                "-o",
+                "StrictHostKeyChecking=yes"
+                if strict_host_key_checking
+                else "StrictHostKeyChecking=no",
+            ]
+        )
+    if port_value and port_value != "22":
+        argv.extend(["-P", port_value])
+    argv.extend(["-q", "--", src, f"{remote_value}:{dst}"])
     return argv
 
 

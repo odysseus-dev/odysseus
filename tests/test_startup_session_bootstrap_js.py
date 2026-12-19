@@ -6,6 +6,7 @@ and the real startup-shell coordinator then run together under Node.
 """
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -18,23 +19,7 @@ _SESSIONS = _REPO / "static" / "js" / "sessions.js"
 _SHELL_URL = (_REPO / "static" / "js" / "startupShell.js").as_uri()
 _HAS_NODE = shutil.which("node") is not None
 
-_IMPORT_REWRITES = {
-    "import Storage from './storage.js';": "import Storage from './storage.mjs';",
-    "import uiModule, { autoResize, styledPrompt } from './ui.js';": (
-        "import uiModule, { autoResize, styledPrompt } from './ui.mjs';"
-    ),
-    "import chatRenderer from './chatRenderer.js?v=20260815toolapproval4';": (
-        "import chatRenderer from './chatRenderer.mjs';"
-    ),
-    "import { providerLogo } from './providers.js';": (
-        "import { providerLogo } from './providers.mjs';"
-    ),
-    "import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20260722ctxheader1';": (
-        "import { initModelPicker, updateModelPicker } from './modelPicker.mjs';"
-    ),
-    "import themeModule from './theme.js';": "import themeModule from './theme.mjs';",
-    "import spinnerModule from './spinner.js';": "import spinnerModule from './spinner.mjs';",
-}
+_IMPORT_REWRITES = {}
 
 _STUBS = {
     "storage.mjs": r"""
@@ -71,6 +56,15 @@ export default ui;
     ),
     "theme.mjs": "export default {};\n",
     "spinner.mjs": "export default {};\n",
+    "actionMenuOrder.mjs": (
+        "export const SELECT_MENU_ICON = '';\n"
+        "export const actionMenuRank = () => 0;\n"
+        "export const orderActionMenuItems = (items) => items;\n"
+    ),
+    "escMenuStack.mjs": (
+        "export const registerEscapeLayer = () => () => {};\n"
+        "export const bindMenuDismiss = () => {};\n"
+    ),
 }
 
 _HARNESS = r"""
@@ -99,6 +93,8 @@ function makeClassList() {
     },
   };
 }
+
+const dispatched = [];
 
 function makeWorld() {
   const byId = new Map();
@@ -173,6 +169,7 @@ function makeWorld() {
     location: { origin: 'http://odysseus.test', hash: '', pathname: '/', href: '/' },
     addEventListener() {},
     removeEventListener() {},
+    dispatchEvent(event) { dispatched.push(event.type); return true; },
     chatModule: {
       detachCurrentStream() {},
       showWelcomeScreen() {},
@@ -251,6 +248,7 @@ const sessions = await import(SESSIONS_URL + '?bootstrap');
 const shell = await import(SHELL_URL + '?bootstrap');
 
 const seeded = await sessions.loadSessions();
+const eventsAfterSeed = [...dispatched];
 world.paint(1);
 localStorage.setItem('lastSessionId', 'existing');
 message.value = 'draft must survive';
@@ -266,6 +264,7 @@ const beforePaint = row.status.textContent;
 world.paint(2);
 world.runTimers();
 const staleRouteRan = shell.runDeferredRouteOpener({ sessionsSettled: true });
+const eventsAfter503 = [...dispatched];
 
 const errorsBeforeAuth = __sessionErrors.length;
 globalThis.fetch = async () => {
@@ -295,6 +294,9 @@ console.log(JSON.stringify({
   authResult,
   authRedirect: window.location.href,
   authAddedError: __sessionErrors.length !== errorsBeforeAuth,
+  eventsAfterSeed,
+  eventsAfter503,
+  eventsAfterAuth: [...dispatched],
 }));
 """
 
@@ -305,7 +307,49 @@ def results(tmp_path_factory):
         pytest.skip("node is not installed")
 
     module_dir = tmp_path_factory.mktemp("session-bootstrap-js")
+    shutil.copytree(_REPO / "static" / "js" / "shared", module_dir / "shared")
     source = _SESSIONS.read_text(encoding="utf-8")
+    versioned_rewrites = (
+        (
+            r"import Storage from './storage\.js(?:[?#][^']*)?';",
+            "import Storage from './storage.mjs';",
+        ),
+        (
+            r"import uiModule, \{ autoResize, styledPrompt \} from './ui\.js(?:[?#][^']*)?';",
+            "import uiModule, { autoResize, styledPrompt } from './ui.mjs';",
+        ),
+        (
+            r"import chatRenderer from './chatRenderer\.js(?:[?#][^']*)?';",
+            "import chatRenderer from './chatRenderer.mjs';",
+        ),
+        (
+            r"import \{ providerLogo \} from './providers\.js(?:[?#][^']*)?';",
+            "import { providerLogo } from './providers.mjs';",
+        ),
+        (
+            r"import \{ initModelPicker, updateModelPicker \} from './modelPicker\.js(?:[?#][^']*)?';",
+            "import { initModelPicker, updateModelPicker } from './modelPicker.mjs';",
+        ),
+        (
+            r"import themeModule from './theme\.js(?:[?#][^']*)?';",
+            "import themeModule from './theme.mjs';",
+        ),
+        (
+            r"import spinnerModule from './spinner\.js(?:[?#][^']*)?';",
+            "import spinnerModule from './spinner.mjs';",
+        ),
+        (
+            r"import \{ actionMenuRank, orderActionMenuItems, SELECT_MENU_ICON \} from './actionMenuOrder\.js(?:[?#][^']*)?';",
+            "import { actionMenuRank, orderActionMenuItems, SELECT_MENU_ICON } from './actionMenuOrder.mjs';",
+        ),
+        (
+            r"import \{ registerEscapeLayer, bindMenuDismiss \} from './escMenuStack\.js(?:[?#][^']*)?';",
+            "import { registerEscapeLayer, bindMenuDismiss } from './escMenuStack.mjs';",
+        ),
+    )
+    for pattern, replacement in versioned_rewrites:
+        source, count = re.subn(pattern, replacement, source, count=1)
+        assert count == 1, f"sessions import changed: {pattern}"
     for original, replacement in _IMPORT_REWRITES.items():
         assert original in source, f"sessions import changed: {original}"
         source = source.replace(original, replacement, 1)
@@ -354,3 +398,11 @@ def test_401_keeps_global_auth_redirect_contract(results):
     assert results["authRedirect"] == "/login"
     assert results["authAddedError"] is False
     assert results["sessionIds"] == ["existing"]
+
+
+def test_sessions_loaded_fires_only_once_a_list_is_applied(results):
+    # The Notes context strip re-reads each chat's note on this event, so it
+    # must follow the seeded list and never a 503 or a 401 that kept the old one.
+    assert results["eventsAfterSeed"] == ["odysseus:sessions-loaded"]
+    assert results["eventsAfter503"] == ["odysseus:sessions-loaded"]
+    assert results["eventsAfterAuth"] == ["odysseus:sessions-loaded"]

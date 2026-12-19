@@ -3,7 +3,13 @@ import json
 from types import SimpleNamespace
 import pytest
 
+import src.tool_capabilities as tool_capabilities
 import src.teacher_escalation as teacher_escalation
+
+
+@pytest.fixture(autouse=True)
+def _enable_approval_gate_for_legacy_gate_tests(monkeypatch):
+    monkeypatch.setattr(tool_capabilities, "TOOL_APPROVAL_GATE_ENABLED", True)
 
 
 @pytest.mark.asyncio
@@ -239,7 +245,7 @@ async def test_run_teacher_inline_triggers_tier2_escalation(monkeypatch):
             },
         }) + "\n\n"
         yield "data: [DONE]\n\n"
-    monkeypatch.setattr("src.agent_loop.stream_agent_loop", fake_stream_agent_loop)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", fake_stream_agent_loop)
 
     # Mock _call_teacher returning a skill definition
     async def fake_call_teacher(spec, prompt, owner=None):
@@ -343,7 +349,7 @@ async def test_teacher_approval_keeps_parent_authority_and_skips_skill_save(
         raise AssertionError("paused teacher trace was distilled into a skill")
 
     monkeypatch.setattr(
-        "src.agent_loop.stream_agent_loop",
+        "src.agent_runtime.canonical_adapter.stream_application_turn",
         fake_stream_agent_loop,
     )
     monkeypatch.setattr(
