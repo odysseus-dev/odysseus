@@ -251,8 +251,10 @@ def _calendar_list_summary_from_tool_output(
         except (TypeError, ValueError):
             return raw_when
 
+        from src.user_time import _clock_label
+
         def time_label(dt: datetime) -> str:
-            return dt.strftime("%-I:%M %p")
+            return _clock_label(dt)
 
         start_date = f"{start.strftime('%b')} {start.day}"
         if start.date() == end.date():
