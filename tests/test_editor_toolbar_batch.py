@@ -2,18 +2,18 @@
 intensity, gradient strip de-duplication, the tall text strip and the pen
 overlay that no longer re-composites the whole document."""
 from pathlib import Path
-import re
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTROLS = (ROOT / "static/js/editor/build/controls.js").read_text(encoding="utf-8")
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+WIRE_TOOLBAR = (ROOT / "static/js/editor/wire-toolbar.js").read_text(encoding="utf-8")
+HISTORY = (ROOT / "static/js/editor/history.js").read_text(encoding="utf-8")
 CSS = (ROOT / "static/css/13-image-editor.css").read_text(encoding="utf-8")
 STATE = (ROOT / "static/js/editor/state.js").read_text(encoding="utf-8")
 PIPE = (ROOT / "static/js/editor/stroke-pipeline.js").read_text(encoding="utf-8")
 SLIDERS = (ROOT / "static/js/editor/stroke-tool-sliders.js").read_text(encoding="utf-8")
 PEN = (ROOT / "static/js/editor/tools/pen-selection.js").read_text(encoding="utf-8")
 OB = (ROOT / "static/js/editor/build/options-bar.js").read_text(encoding="utf-8")
-SW = (ROOT / "static/sw.js").read_text(encoding="utf-8")
 
 
 def test_custom_crop_ratio_field():
@@ -36,7 +36,7 @@ def test_dodge_and_burn_intensity_slider():
     assert "intensity: '#ge-dodgeburn-intensity'" in OB
     assert "makeRange('Intensity', src.intensity)" in OB
     # The row is a real strip row next to Size, shown for Dodge/Burn only.
-    assert "if (dodgeBurnRow) dodgeBurnRow.style.display = (toolId === 'dodge' || toolId === 'burn') ? '' : 'none';" in EDITOR
+    assert "if (dodgeBurnRow) dodgeBurnRow.style.display = (toolId === 'dodge' || toolId === 'burn') ? '' : 'none';" in WIRE_TOOLBAR
     menu = CONTROLS[CONTROLS.index('id="ge-brush-more-menu"'):]
     assert 'id="ge-dodgeburn-intensity-row"' not in menu.split('ge-brush-pressure-row')[0]
     # Its label is abbreviated (Int) and its column shrinks to the word so the
@@ -71,7 +71,7 @@ def test_gradient_strip_is_not_duplicated():
 
 def test_text_strip_can_wrap_tall():
     assert "ge-options-tall" in CSS
-    assert "classList.toggle('ge-options-tall', toolId === 'text')" in EDITOR
+    assert "classList.toggle('ge-options-tall', toolId === 'text')" in WIRE_TOOLBAR
     assert CSS.count("flex-wrap: wrap !important;") >= 2
 
 
@@ -97,7 +97,7 @@ def test_pen_tool_paints_its_overlay_without_recompositing():
     # A pen close only changes the selection, so it must not re-read every
     # layer's pixels for the undo snapshot.
     assert "saveState('Pen selection', { selectionOnly: true });" in PEN
-    assert "const reuse = options.selectionOnly ? state.undoStack.at(-1) : null;" in EDITOR
+    assert "const reuse = options.selectionOnly ? state.undoStack.at(-1) : null;" in HISTORY
     # The preview shows handles only for the anchor being shaped.
     assert "const shaped = dragging ? points.length - 1 : -1;" in PEN
 
@@ -106,7 +106,3 @@ def test_brush_size_readout_hugs_its_slider():
     # The px value IS the whole label on the size row; letting the shared 36px
     # label column force it open leaves a dead gap before its own slider.
     assert ".ge-brush-size-row label { min-width: 0; }" in CSS
-
-
-def test_sw_cache_name_bumped():
-    assert re.search(r"CACHE_NAME = 'odysseus-v\d+-pr40-editor-precache'", SW)

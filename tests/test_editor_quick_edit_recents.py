@@ -3,10 +3,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = ROOT / "static/js/galleryEditor.js"
+QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 
 
 def test_recent_prompt_helpers_exist():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     assert "_AI_RECENT_KEY = 'ge-ai-command-recent'" in src
     assert "const _getRecentPrompts = () => {" in src
     assert "const _pushRecentPrompt = (prompt) => {" in src
@@ -18,7 +19,7 @@ def test_recent_prompt_helpers_exist():
 
 
 def test_recent_prompts_surface_as_suggestions_when_input_empty():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     assert "if (!input.value.trim()) {" in src
     assert "const recents = _getRecentPrompts();" in src
     assert "recents.length" in src
@@ -26,7 +27,7 @@ def test_recent_prompts_surface_as_suggestions_when_input_empty():
 
 
 def test_example_prompts_offer_starters_when_no_recents():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     assert "const _AI_EXAMPLE_PROMPTS = [" in src
     # A handful of concrete starters that map to real routes.
     assert src.count("hint: '") >= 6
@@ -37,7 +38,7 @@ def test_example_prompts_offer_starters_when_no_recents():
 
 
 def test_submitting_a_prompt_records_it_as_recent():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     assert "_pushRecentPrompt(input.value);" in src
     # It must be recorded right before the job is enqueued.
     idx = src.index("form.addEventListener('submit'")

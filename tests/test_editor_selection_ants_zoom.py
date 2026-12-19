@@ -10,8 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MASK = (ROOT / "static/js/editor/selection-mask.js").read_text(encoding="utf-8")
-EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
-SW = (ROOT / "static/sw.js").read_text(encoding="utf-8")
+SELECTION_CORE = (ROOT / "static/js/editor/selection-core.js").read_text(encoding="utf-8")
+COMPOSITE = (ROOT / "static/js/editor/composite.js").read_text(encoding="utf-8")
 
 
 def test_selection_boundary_helper_returns_flags():
@@ -27,8 +27,8 @@ def test_selection_boundary_helper_returns_flags():
 def test_overlay_renders_at_screen_resolution():
     # The overlay bitmap must match its CSS box (image size × zoom) so the
     # strokes are never up-scaled (which is what made opacity drift).
-    assert "const dispW = Math.max(1, Math.round(state.imgWidth * state.zoom));" in EDITOR
-    assert "overlay.style.width = `${dispW}px`;" in EDITOR
+    assert "const dispW = Math.max(1, Math.round(state.imgWidth * state.zoom));" in SELECTION_CORE
+    assert "overlay.style.width = `${dispW}px`;" in SELECTION_CORE
 
 
 def test_painter_draws_flat_screen_pixels():
@@ -39,19 +39,14 @@ def test_painter_draws_flat_screen_pixels():
 
 
 def test_overlay_passes_zoom_and_flags():
-    assert "selectionBoundary as _selectionBoundary," in EDITOR
+    assert "selectionBoundary as _selectionBoundary," in SELECTION_CORE
     assert (
         "_paintSelectionBoundary(ctx, cache.pixels, cache.width, cache.height, "
-        "_selectionAnimationPhase, state.zoom, cache.flags);" in EDITOR
+        "_selectionAnimationPhase, state.zoom, cache.flags);" in SELECTION_CORE
     )
-    assert "..._selectionBoundary(mask)," in EDITOR
+    assert "..._selectionBoundary(mask)," in SELECTION_CORE
 
 
 def test_crop_overlay_is_zoom_compensated():
-    assert "state.mainCtx.lineWidth = 1 / state.zoom;" in EDITOR
-    assert "state.mainCtx.setLineDash([4 / state.zoom, 4 / state.zoom]);" in EDITOR
-
-
-def test_sw_cache_name_bumped():
-    import re
-    assert re.search(r"odysseus-v\d+-pr40-editor-precache", SW)
+    assert "state.mainCtx.lineWidth = 1 / state.zoom;" in COMPOSITE
+    assert "state.mainCtx.setLineDash([4 / state.zoom, 4 / state.zoom]);" in COMPOSITE

@@ -14,6 +14,7 @@ import {
 } from './chatgptSubscriptionUsage.js';
 import { getSettings, getTools, invalidateSettings, invalidateTools } from './appConfig.js';
 import { initModelCustomization } from './settings/modelCustomization.js';
+import { withClipboardTextarea } from './shared/platform/clipboard.js';
 
 let initialized = false;
 let modalEl = null;
@@ -30,6 +31,19 @@ function esc(s) { return uiModule.esc(s); }
 
 // Clipboard API is unavailable on the HTTP LAN URL; keep copy actions usable
 // there with the browser's synchronous fallback.
+function _copyWithFocusedTextarea(text, readOnly) {
+  return withClipboardTextarea(text,
+    'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px;',
+    field => {
+      field.focus();
+      field.select();
+      try { field.setSelectionRange(0, text.length); } catch (_) {}
+      try { return document.execCommand('copy'); } catch (_) { return false; }
+    },
+    { readOnly },
+  );
+}
+
 async function copyNotificationText(value) {
   const text = String(value ?? '');
   try {
@@ -39,18 +53,7 @@ async function copyNotificationText(value) {
     }
   } catch (_) {}
 
-  const textarea = document.createElement('textarea');
-  textarea.value = text;
-  textarea.setAttribute('readonly', '');
-  textarea.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px;';
-  document.body.appendChild(textarea);
-  textarea.focus();
-  textarea.select();
-  try { textarea.setSelectionRange(0, text.length); } catch (_) {}
-  let copied = false;
-  try { copied = document.execCommand('copy'); } catch (_) {}
-  textarea.remove();
-  return copied;
+  return _copyWithFocusedTextarea(text, true);
 }
 
 /* ═══════════════════════════════════════════
@@ -64,6 +67,7 @@ const PRIV_LABELS = {
   can_use_research: 'Deep research',
   can_generate_images: 'Image generation',
   can_manage_memory: 'Memory & skills',
+  can_share_notes: 'Share notes',
 };
 
 async function loadUsers() {
@@ -253,10 +257,16 @@ async function loadUsers() {
         delBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
           const username = delBtn.dataset.admDelUser;
-          if (!await uiModule.styledConfirm(`Remove user "${username}"?`, { confirmText: 'Remove', danger: true })) return;
+          const confirmMsg = `Remove user "${username}"? Their notes are deleted too, including notes they shared: collaborators lose them.`;
+          if (!await uiModule.styledConfirm(confirmMsg, { confirmText: 'Remove', danger: true })) return;
           const res = await fetch('/api/auth/users', { method: 'DELETE', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) });
           if (res.ok) loadUsers();
-          else uiModule.showError('Failed to delete user');
+          else {
+            // The server keeps the account when its notes cannot be removed
+            // first, and says so in `detail`.
+            const data = await res.json().catch(() => ({}));
+            uiModule.showError(typeof data.detail === 'string' && data.detail ? data.detail : 'Failed to delete user');
+          }
         });
       }
 
@@ -1652,15 +1662,7 @@ function _renderDeviceAuthWaitPanel(status, providerKey, start, authUrl) {
     if (!ok) {
       // navigator.clipboard is unavailable in non-secure contexts (HTTP
       // self-host over a LAN IP), so fall back to execCommand('copy').
-      const ta = document.createElement('textarea');
-      ta.value = code;
-      ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px;';
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      try { ta.setSelectionRange(0, code.length); } catch (e) {}
-      try { ok = document.execCommand('copy'); } catch (e) {}
-      ta.remove();
+      ok = _copyWithFocusedTextarea(code, false);
     }
     copyBtn.textContent = ok ? 'Copied' : 'Failed';
     setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
@@ -1952,14 +1954,17 @@ function initEndpointForm() {
     u = u.replace(/\/v1\/v1$/, '/v1');
     // Strip query params and fragments
     u = u.split('?')[0].split('#')[0];
+    let parsedHost = '';
     try {
       const parsed = new URL(u);
-      if (parsed.hostname.endsWith('ollama.com')) {
+      parsedHost = parsed.hostname.toLowerCase();
+      if (parsedHost === 'ollama.com' || parsedHost.endsWith('.ollama.com')) {
         u = 'https://ollama.com/api';
       }
     } catch(e) {}
     // Ensure /v1 suffix for bare host:port URLs (not cloud providers)
-    if (!u.includes('api.') && !u.includes('openrouter') && !u.includes('opencode.ai') && !u.includes('ollama.com') && !u.endsWith('/v1')) {
+    const managedHosts = new Set(['api.openai.com', 'openrouter.ai', 'opencode.ai', 'ollama.com']);
+    if (!parsedHost.startsWith('api.') && !managedHosts.has(parsedHost) && !parsedHost.endsWith('.ollama.com') && !u.endsWith('/v1')) {
       try {
         const parsed = new URL(u);
         if (!parsed.pathname || parsed.pathname === '/') {

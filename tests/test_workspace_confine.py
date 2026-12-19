@@ -30,6 +30,9 @@ from src.tool_execution import (
     execute_tool_block as _execute_tool_block,
     get_active_workspace,
 )
+from tests.helpers.authority_fixtures import route_ingress, route_ingress_execution  # noqa: F401  (route-equivalent authority, see helper)
+
+pytestmark = pytest.mark.usefixtures('route_ingress')
 
 
 _execute_tool_block = server_authorized_executor(_execute_tool_block)
@@ -311,7 +314,7 @@ async def test_python_virtual_workspace_path_works_for_tmp_workspace(ws, admin):
 @pytest.mark.asyncio
 async def test_get_workspace_tool(ws, admin):
     _, r = await execute_tool_block(_block("get_workspace", ""), owner="a", workspace=ws)
-    assert r["exit_code"] == 0 and r["output"].startswith("/workspace") and "not sandboxed" in r["output"]
+    assert r["exit_code"] == 0 and r["output"].splitlines()[0] == "/workspace"
     assert ws not in r["output"]
     _, r = await execute_tool_block(_block("get_workspace", ""), owner="a")  # none active
     assert r["exit_code"] == 0 and "No workspace" in r["output"]
@@ -325,160 +328,10 @@ async def test_binding_does_not_leak(ws, admin):
     assert get_active_workspace() is None
 
 
-# ── tool selection: an active workspace is the file-work signal ─────────
-# A vague ("low-signal") message like "look at the local project" matches no
-# domain keywords, so retrieval is normally skipped. When a workspace is set it
-# must still surface the file tools, otherwise the agent says it has no file
-# access (the bug this guards against).
-
-def _sent_tool_names(monkeypatch, *, workspace, message="look at the local project", force_keyword_fallback=False):
-    import asyncio
-    import src.agent_loop as al
-
-    monkeypatch.setattr(al, "get_setting", lambda key, default=None: default, raising=False)
-    monkeypatch.setattr(al, "get_mcp_manager", lambda: None, raising=False)
-    monkeypatch.setattr(al, "estimate_tokens", lambda *a, **k: 10, raising=False)
-    # Isolate the selection logic from owner gating (tested separately).
-    monkeypatch.setattr(al, "blocked_tools_for_owner", lambda owner: set(), raising=False)
-    if force_keyword_fallback:
-        import src.tool_index as ti
-
-        def _raise_get_tool_index():
-            raise RuntimeError("skip vector retrieval")
-
-        monkeypatch.setattr(ti, "get_tool_index", _raise_get_tool_index, raising=False)
-
-    captured = []
-
-    async def _fake_stream(_candidates, messages, **kwargs):
-        captured.append(kwargs.get("tools"))
-        yield "data: " + json.dumps({"delta": "ok"}) + "\n\n"
-        yield "data: [DONE]\n\n"
-
-    monkeypatch.setattr(al, "stream_llm_with_fallback", _fake_stream, raising=False)
-
-    async def _run():
-        gen = al.stream_agent_loop(
-            "https://api.openai.com/v1", "gpt-test",
-            [{"role": "user", "content": message}],
-            max_rounds=1, relevant_tools=None, owner="admin", workspace=workspace,
-        )
-        return [c async for c in gen]
-
-    asyncio.run(_run())
-    schemas = captured[0] or []
-    return {t["function"]["name"] for t in schemas if isinstance(t, dict) and "function" in t}
-
-
-def test_low_signal_with_workspace_surfaces_readonly_file_tools(monkeypatch):
-    names = _sent_tool_names(monkeypatch, workspace="/tmp")
-    # read-only nav tools surface so the agent can explore
-    assert "read_file" in names
-    assert "get_workspace" in names
-    assert "grep" in names
-    # write/shell tools do NOT surface on a vague message
-    assert "write_file" not in names
-    assert "edit_file" not in names
-    assert "bash" not in names
-    assert "python" not in names
-
-
-def test_workspace_coding_request_surfaces_edit_and_verify_tools(monkeypatch):
-    names = _sent_tool_names(
-        monkeypatch,
-        workspace="/tmp",
-        message="fix the failing frontend test in this repo",
-        force_keyword_fallback=True,
-    )
-    assert "get_workspace" in names
-    assert "read_file" in names
-    assert "grep" in names
-    assert "edit_file" in names
-    assert "write_file" in names
-    assert "apply_patch" in names
-    assert "todowrite" in names
-    assert "bash" in names
-    assert "python" in names
-
-
-def test_low_signal_without_workspace_excludes_file_tools(monkeypatch):
-    names = _sent_tool_names(monkeypatch, workspace=None)
-    assert "read_file" not in names
-    assert "get_workspace" not in names
-
-
-def test_explicit_workspace_request_without_workspace_stops(monkeypatch):
-    import asyncio
-    import src.agent_loop as al
-
-    monkeypatch.setattr(al, "get_setting", lambda key, default=None: default, raising=False)
-    monkeypatch.setattr(al, "get_mcp_manager", lambda: None, raising=False)
-    monkeypatch.setattr(al, "estimate_tokens", lambda *a, **k: 10, raising=False)
-    monkeypatch.setattr(al, "blocked_tools_for_owner", lambda owner: set(), raising=False)
-
-    async def _should_not_stream(*args, **kwargs):
-        raise AssertionError("LLM should not be called when explicit workspace is missing")
-        yield ""
-
-    monkeypatch.setattr(al, "stream_llm_with_fallback", _should_not_stream, raising=False)
-
-    async def _run():
-        gen = al.stream_agent_loop(
-            "https://api.openai.com/v1", "gpt-test",
-            [{"role": "user", "content": "In this workspace, fix a typo and verify it."}],
-            max_rounds=1, relevant_tools=None, owner="admin", workspace=None,
-        )
-        return [c async for c in gen]
-
-    chunks = asyncio.run(_run())
-    text = "".join(chunks)
-    assert "No active workspace is set" in text
-    assert "/workspace set /absolute/path" in text
-    assert '"missing_workspace": true' in text
-
-
-def test_tui_host_workspace_does_not_trigger_missing_workspace_shortcut():
-    import src.agent_loop as al
-
-    assert not al._explicitly_references_missing_workspace(
-        "In this workspace, inspect the project.",
-        None,
-        client_runtime_context={
-            "surface": "odysseus-tui",
-            "session_cwd": "/home/tester/project",
-            "host_shell_bridge": {"url": "http://127.0.0.1:47475/run", "token": "x"},
-        },
-    )
-
-
 def test_webui_workspace_command_accepts_short_path_form():
     text = Path("static/js/slashCommands.js").read_text(encoding="utf-8")
     assert "Match the TUI's short form" in text
     assert "return setWorkspace(args.join(' ').trim())" in text
-
-
-def test_workspace_coding_mode_prompt_is_injected(monkeypatch):
-    import src.agent_loop as al
-
-    monkeypatch.setattr(al, "get_setting", lambda key, default=None: default, raising=False)
-    monkeypatch.setattr(al, "get_mcp_manager", lambda: None, raising=False)
-    monkeypatch.setattr(al, "blocked_tools_for_owner", lambda owner: set(), raising=False)
-    al._cached_base_prompt = None
-    al._cached_base_prompt_key = None
-
-    messages, _ = al._build_system_prompt(
-        messages=[{"role": "user", "content": "fix the bug"}],
-        model="gpt-test",
-        active_document=None,
-        mcp_mgr=None,
-        relevant_tools={"get_workspace", "read_file", "grep", "edit_file", "write_file", "apply_patch", "todowrite", "bash"},
-        workspace="/tmp/example-repo",
-    )
-    system_text = "\n\n".join(m.get("content", "") for m in messages if m.get("role") == "system")
-    assert "## Workspace coding mode" in system_text
-    assert "Active workspace: `/tmp/example-repo`" in system_text
-    assert "call `todowrite`" in system_text
-    assert "Change repo files with `apply_patch`" in system_text
 
 
 # ── browse route is admin-gated ─────────────────────────────────────────

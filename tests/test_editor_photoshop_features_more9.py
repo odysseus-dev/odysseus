@@ -19,14 +19,14 @@ name in the ``_FILTER_ALIAS`` map.
 """
 
 from pathlib import Path
-import re
 
 ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text()
 WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text()
+FILTER_COMMANDS = (ROOT / "static/js/editor/filters/filter-commands.js").read_text()
 EFFECTS = (ROOT / "static/js/editor/filters/effects.js").read_text()
-SW = (ROOT / "static/sw.js").read_text()
 
 IDS = (
     "texture-grain",
@@ -104,7 +104,7 @@ def test_more9_filter_apply_deps_are_threaded():
 
 def test_more9_gallery_defines_new_apply_wrappers():
     for name in ("Grain", "Texturizer", "Patchwork", "Craquelure", "Crosshatch"):
-        assert f"function _apply{name}(" in EDITOR, name
+        assert f"function _apply{name}(" in FILTER_COMMANDS, name
 
 
 def test_more9_effects_module_exports_new_renderers():
@@ -114,7 +114,7 @@ def test_more9_effects_module_exports_new_renderers():
 
 def test_more9_gallery_imports_new_renderers():
     for alias in ("_grain", "_texturizer", "_patchwork", "_craquelure", "_crosshatch"):
-        assert alias in EDITOR, alias
+        assert alias in FILTER_COMMANDS, alias
 
 
 def test_more9_filter_aliases_registered():
@@ -130,12 +130,12 @@ def test_more9_filter_aliases_registered():
         "'brush-crosshatch': 'brush-crosshatch'",
         "crosshatch: 'brush-crosshatch'",
     ):
-        assert line in EDITOR, line
+        assert line in CONTROL_COMMANDS, line
 
 
 def test_more9_renderers_reuse_live_filter_dialog():
     for renderer in ("_grain", "_texturizer", "_patchwork", "_craquelure", "_crosshatch"):
-        assert f"renderer: {renderer}," in EDITOR, renderer
+        assert f"renderer: {renderer}," in FILTER_COMMANDS, renderer
 
 
 def test_more9_grain_is_seeded_monochrome_lcg():
@@ -178,9 +178,3 @@ def test_more9_renderers_preserve_alpha():
     # only, so alpha is untouched.
     grain_block = EFFECTS.split("export function grain(snap, v, dst)")[1].split("\nexport function ")[0]
     assert "p[i + 3] =" not in grain_block
-
-
-def test_more9_sw_version_is_current():
-    m = re.search(r"const CACHE_NAME = '([^']+)'", SW)
-    assert m, "CACHE_NAME not found"
-    assert re.fullmatch(r"odysseus-v\d+-pr40-editor-precache", m.group(1)), m.group(1)

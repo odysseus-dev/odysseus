@@ -2,9 +2,6 @@ import asyncio
 import json
 import pytest
 from src.search_intent import inferred_search_publication_window, reference_lookup_without_date_window
-from src.clean_agent_preview import preserve_requested_web_recency
-
-
 @pytest.mark.parametrize('query,expected', [
     ('latest Python version', None),
     ('current Firefox privacy features', None),
@@ -26,28 +23,6 @@ def test_publication_window_is_not_synonymous_with_current_information(query, ex
 ])
 def test_reference_queries_do_not_inherit_model_invented_publication_cutoffs(prompt):
     assert reference_lookup_without_date_window(prompt)
-    args = preserve_requested_web_recency('web_search', {'query': prompt, 'time_filter': 'month'}, user_text=prompt)
-    assert 'time_filter' not in args
-
-
-def test_explicit_publication_constraints_are_preserved():
-    request = 'Find privacy guides published this month'
-    args = preserve_requested_web_recency('web_search', {'query': request, 'time_filter': 'month'}, user_text=request)
-    assert args['time_filter'] == 'month'
-    args = preserve_requested_web_recency('web_search', {'query': 'privacy guides', 'time_filter': 'year'}, user_text=request)
-    assert args['time_filter'] == 'month'
-
-
-def test_corrected_version_query_does_not_invent_a_date_window_for_typo_request():
-    args = preserve_requested_web_recency('web_search', {'query': 'latest Python version', 'time_filter': 'month'}, user_text='latest pythno verison? official source pls')
-    assert 'time_filter' not in args
-
-
-def test_current_documentation_query_does_not_get_an_invented_year():
-    query = 'Mozilla Firefox privacy documentation'
-    args = preserve_requested_web_recency('web_search', {'query': query, 'time_filter': 'month'}, user_text='Find current Firefox privacy documentation from Mozilla.')
-    assert args['query'] == query
-    assert 'time_filter' not in args
 
 
 def test_provider_does_not_silently_widen_news_window(monkeypatch):

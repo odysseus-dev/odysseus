@@ -3,15 +3,26 @@ import pytest
 from src.email_task_intent import parse_email_task_intent, scope_email_tools
 
 
-def test_account_style_precedes_global_and_remains_untrusted_context():
+def test_account_style_precedes_global_and_remains_untrusted_context(monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    from routes.email import email_helpers
+    from src import tool_security
+    from fastapi import HTTPException
+    def owns(account, owner):
+        if account != "work" or owner != "admin":
+            raise HTTPException(404)
+    monkeypatch.setattr(email_helpers, "_assert_owns_account", owns)
+    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: owner == "admin")
     from src.email_task_intent import email_style_context
     settings = {'email_writing_style': 'Global style',
                 'email_writing_styles_by_account': {'work': 'Work style'}}
-    work = email_style_context(settings, account='work')
+    work = email_style_context(settings, account='work', owner='admin')
     assert work['role'] != 'system'
     assert 'Work style' in work['content']
     assert 'Global style' not in work['content']
-    assert 'Global style' in email_style_context(settings, account='missing')['content']
+    assert email_style_context(settings, account='missing', owner='admin') is None
+    assert 'Global style' in email_style_context(settings, owner='admin')['content']
+    assert email_style_context(settings, owner='member') is None
     assert email_style_context({}) is None
 
 

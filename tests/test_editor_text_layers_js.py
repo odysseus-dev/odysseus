@@ -126,32 +126,36 @@ def test_text_tool_is_retained_across_editor_subsystems():
     transform = (ROOT / "static/js/editor/tools/transform-session.js").read_text(encoding="utf-8")
     panel = (ROOT / "static/js/editor/layer-panel.js").read_text(encoding="utf-8")
     merge = (ROOT / "static/js/editor/wire-merge-buttons.js").read_text(encoding="utf-8")
+    text_controls = (ROOT / "static/js/editor/text-controls.js").read_text(encoding="utf-8")
+    draw_dispatch = (ROOT / "static/js/editor/draw-dispatch.js").read_text(encoding="utf-8")
+    history = (ROOT / "static/js/editor/history.js").read_text(encoding="utf-8")
+    rasterize = (ROOT / "static/js/editor/rasterize-prompts.js").read_text(encoding="utf-8")
 
     assert "text: { label: 'Text'" in toolbar
     assert "const key = TOOL_SHORTCUTS[id]" in toolbar
     assert "toolKeyMap[key.toLowerCase()] = id" in toolbar
     assert "text: 'T'" in shortcuts
     assert 'id="ge-text-section"' in controls
-    assert "if (state.tool === 'text') return _placeText(e);" in editor
-    assert "kind: l.kind || 'raster'" in editor
-    assert "text: _cloneDocumentValue(l.text, null)" in editor
+    assert "if (state.tool === 'text') return _placeText(e);" in draw_dispatch
+    assert "kind: l.kind || 'raster'" in history
+    assert "text: _cloneDocumentValue(l.text, null)" in history
     assert "kind: layer.kind || 'raster'" in codec
     assert "text: cloneDocumentValue(layer.text, null)" in codec
     assert "scaleTextLayer(layer, scaleX, scaleY)" in geometry
     assert "rotateTextLayer(layer, normalized)" in geometry
     assert "renderTextLayer(layer)" in transform
     assert 'id="ge-text-rasterize"' in controls
-    assert "layer.kind = 'raster'" in editor
-    assert "layer.text = null" in editor
+    assert "layer.kind = 'raster'" in text_controls
+    assert "layer.text = null" in text_controls
     assert "rasterizeTextLayer(layer);" in panel
     assert "rasterizeTextLayer(layer);" in merge
-    assert "_rasterizeTextLayer(layer)" in editor
+    assert "_rasterizeTextLayer(layer)" in rasterize
     assert 'id="ge-text-letter-spacing"' in controls
     assert 'id="ge-text-frame-width"' in controls
     assert 'id="ge-text-frame-height"' in controls
     assert 'id="ge-text-vertical-align"' in controls
     assert 'id="ge-text-auto-width"' in controls
-    assert 'autoWidth: !!document.getElementById(\'ge-text-auto-width\')?.checked' in editor
+    assert 'autoWidth: !!document.getElementById(\'ge-text-auto-width\')?.checked' in text_controls
     assert "createTextEditOverlay" in editor
 
 

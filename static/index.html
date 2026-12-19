@@ -71,7 +71,7 @@
         // Apply advanced overrides if present
         if (c.advanced) {
           var a = c.advanced;
-          var advMap = {userBubbleBg:'--user-bubble-bg',aiBubbleBg:'--ai-bubble-bg',bubbleBorder:'--bubble-border',sidebarBg:'--sidebar-bg',sectionAccent:'--section-accent',brandColor:'--brand-color',inputBg:'--input-bg',inputBorder:'--input-border',sendBtnBg:'--send-btn-bg',sendBtnHover:'--send-btn-hover',codeBg:'--code-bg',codeFg:'--code-fg',toggleBg:'--toggle-bg',toggleActive:'--toggle-active',accentPrimary:'--accent-primary',accentError:'--accent-error'};
+          var advMap = {userBubbleBg:'--user-bubble-bg',aiBubbleBg:'--ai-bubble-bg',bubbleBorder:'--bubble-border',modelNameColor:'--model-name-color',sidebarBg:'--sidebar-bg',sectionAccent:'--section-accent',brandColor:'--brand-color',inputBg:'--input-bg',inputBorder:'--input-border',sendBtnBg:'--send-btn-bg',sendBtnHover:'--send-btn-hover',codeBg:'--code-bg',codeFg:'--code-fg',toggleBg:'--toggle-bg',toggleActive:'--toggle-active',accentPrimary:'--accent-primary',accentError:'--accent-error'};
           for (var k in advMap) { if (a[k]) s.setProperty(advMap[k], a[k]); }
         }
       }
@@ -247,32 +247,32 @@
        real request is discarded and the font fetched a second time. -->
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/static/fonts/FiraCode-Regular.woff2">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/static/fonts/FiraCode-SemiBold.woff2">
-  <link rel="stylesheet" href="/static/css/00-tokens.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/02-compare.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/04-memory.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/05-documents.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/07-documents.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/08-skills.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/09-gallery.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/10-cookbook.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/11-tasks.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/12-gallery.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/13-image-editor.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/14-email.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/15-notes.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/16-calendar.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/17-research.css?v=20261117settingssearch1">
+  <link rel="stylesheet" href="/static/css/00-tokens.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/02-compare.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/04-memory.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/05-documents.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/07-documents.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/08-skills.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/09-gallery.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/10-cookbook.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/11-tasks.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/12-gallery.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/13-image-editor.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/14-email.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/15-notes.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/16-calendar.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/17-research.css?v=20261214policy">
   <!-- Panel stylesheets split out of style.css for maintainability. They are
        eager and their order is load-bearing: the cascade is the concatenation of
        these files in this order, so they must stay in this order here and in the
        PRECACHE list in sw.js. None of them is lazy-loaded. -->
-  <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261117settingssearch1">
-  <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20261117settingssearch1">
-  <link rel="modulepreload" href="/static/app.js?v=20261117settingssearch1">
+  <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261214policy">
+  <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20261214policy">
+  <link rel="modulepreload" href="/static/app.js?v=20261214policy">
 <link rel="modulepreload" href="/static/js/chat.js?v=20260917toolttft1">
   <link rel="modulepreload" href="/static/js/ui.js?v=20260916largetoolscroll1">
   <link rel="modulepreload" href="/static/js/sessions.js">
@@ -579,6 +579,7 @@
             <div class="color-row"><label>User Chat Bubble</label><input type="color" id="adv-userBubbleBg"><button class="color-reset-btn" data-reset-adv="userBubbleBg" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
             <div class="color-row"><label>AI Chat Bubble</label><input type="color" id="adv-aiBubbleBg"><button class="color-reset-btn" data-reset-adv="aiBubbleBg" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
             <div class="color-row"><label>Border Chat Bubble</label><input type="color" id="adv-bubbleBorder"><button class="color-reset-btn" data-reset-adv="bubbleBorder" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Model Name</label><input type="color" id="adv-modelNameColor"><button class="color-reset-btn" data-reset-adv="modelNameColor" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
           </div>
         </div>
         <div class="theme-adv-group">
@@ -602,6 +603,29 @@
           <div class="theme-custom">
             <div class="color-row"><label>Code Bg</label><input type="color" id="adv-codeBg"><button class="color-reset-btn" data-reset-adv="codeBg" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
             <div class="color-row"><label>Code Text</label><input type="color" id="adv-codeFg"><button class="color-reset-btn" data-reset-adv="codeFg" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+          </div>
+        </div>
+        <div class="theme-adv-group">
+          <div class="theme-adv-group-label">Markdown</div>
+          <div class="theme-custom">
+            <div class="color-row"><label>Heading 1</label><input type="color" id="adv-markdownHeading1"><button class="color-reset-btn" data-reset-adv="markdownHeading1" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Heading 2</label><input type="color" id="adv-markdownHeading2"><button class="color-reset-btn" data-reset-adv="markdownHeading2" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Heading 3</label><input type="color" id="adv-markdownHeading3"><button class="color-reset-btn" data-reset-adv="markdownHeading3" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Heading 4</label><input type="color" id="adv-markdownHeading4"><button class="color-reset-btn" data-reset-adv="markdownHeading4" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Heading 5</label><input type="color" id="adv-markdownHeading5"><button class="color-reset-btn" data-reset-adv="markdownHeading5" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Heading 6</label><input type="color" id="adv-markdownHeading6"><button class="color-reset-btn" data-reset-adv="markdownHeading6" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Bold</label><input type="color" id="adv-markdownBold"><button class="color-reset-btn" data-reset-adv="markdownBold" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Italic</label><input type="color" id="adv-markdownItalic"><button class="color-reset-btn" data-reset-adv="markdownItalic" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Bold + Italic</label><input type="color" id="adv-markdownBoldItalic"><button class="color-reset-btn" data-reset-adv="markdownBoldItalic" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Strikethrough</label><input type="color" id="adv-markdownStrikethrough"><button class="color-reset-btn" data-reset-adv="markdownStrikethrough" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Inline Code</label><input type="color" id="adv-markdownInlineCode"><button class="color-reset-btn" data-reset-adv="markdownInlineCode" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Blockquote Text</label><input type="color" id="adv-markdownQuoteText"><button class="color-reset-btn" data-reset-adv="markdownQuoteText" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Blockquote Border</label><input type="color" id="adv-markdownQuoteBorder"><button class="color-reset-btn" data-reset-adv="markdownQuoteBorder" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Horizontal Rule</label><input type="color" id="adv-markdownRule"><button class="color-reset-btn" data-reset-adv="markdownRule" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>List Marker</label><input type="color" id="adv-markdownListMarker"><button class="color-reset-btn" data-reset-adv="markdownListMarker" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Link</label><input type="color" id="adv-markdownLink"><button class="color-reset-btn" data-reset-adv="markdownLink" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Link Underline</label><input type="color" id="adv-markdownLinkUnderline"><button class="color-reset-btn" data-reset-adv="markdownLinkUnderline" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
+            <div class="color-row"><label>Table Header</label><input type="color" id="adv-markdownTableHeader"><button class="color-reset-btn" data-reset-adv="markdownTableHeader" title="Reset this color" aria-label="Reset color">&#x21BA;</button></div>
           </div>
         </div>
         <div class="theme-adv-group">
@@ -1052,6 +1076,9 @@
     <!-- Attachments strip -->
     <div id="attach-strip" class="attach-strip"></div>
 
+    <!-- Notes in this chat's context (features/notes/ui/contextStrip.js) -->
+    <div id="notes-context-strip" class="notes-context-strip" role="region" aria-label="Notes in this chat's context" hidden></div>
+
     <!-- Hidden elements for form logic -->
     <input type="checkbox" id="research-toggle" style="display:none;">
     <input type="checkbox" id="rag-toggle" style="display:none;">
@@ -1068,6 +1095,46 @@
           <button type="button" id="plan-mode-status-toggle" class="plan-mode-status-toggle" aria-label="Turn off plan mode" aria-pressed="true">
             <span></span>
           </button>
+        </div>
+        <div id="execution-policy" class="execution-policy" data-mode="ask" hidden>
+          <button type="button" class="model-picker-btn" id="execution-policy-toggle" disabled
+                  popovertarget="execution-policy-panel" aria-controls="execution-policy-panel"
+                  aria-expanded="false" aria-haspopup="dialog" aria-label="Execution policy">
+            <span id="execution-policy-label">Ask</span>
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 15 12 9 18 15"/></svg>
+          </button>
+          <div id="execution-policy-panel" popover="auto" role="dialog" aria-label="Execution policy">
+            <label for="execution-policy-select">Execution policy</label>
+            <select class="settings-select" id="execution-policy-select" disabled aria-label="Execution policy for this chat">
+              <option value="plan">Plan</option>
+              <option value="ask" selected>Ask</option>
+              <option value="auto">Auto</option>
+              <option value="yolo">YOLO</option>
+            </select>
+            <div id="execution-policy-status" aria-live="polite"></div>
+            <div id="execution-policy-actions" hidden>
+              <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-change">Change grant</button>
+              <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-complete" title="Mark the authorized task complete and return to Ask">Done</button>
+              <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-revoke" title="Revoke autonomy now and return to Ask">Revoke</button>
+            </div>
+            <div id="execution-policy-form" hidden role="group" aria-labelledby="execution-policy-form-title">
+              <div id="execution-policy-form-title"></div>
+              <div>Workspace: <code id="execution-policy-workspace"></code></div>
+              <div id="execution-policy-yolo-perms" hidden>
+                <label><input type="checkbox" name="ep-perm" value="workspace"> Workspace files</label>
+                <label><input type="checkbox" name="ep-perm" value="network"> Network reads and approved commands</label>
+                <label><input type="checkbox" name="ep-perm" value="personal" checked> Personal data (notes, documents, tasks)</label>
+                <label><input type="checkbox" name="ep-perm" value="external"> Reversible mail flags (read or unread)</label>
+              </div>
+              <label>Duration <select class="settings-select" id="execution-policy-lifetime">
+                <option value="30">30 minutes</option><option value="60" selected>1 hour</option>
+                <option value="120">2 hours</option><option value="240">4 hours</option>
+              </select></label>
+              <input class="settings-select" aria-label="Task (optional)" id="execution-policy-objective" type="text" maxlength="500" placeholder="Task (optional, shown with the grant)">
+              <button type="button" class="confirm-btn confirm-btn-primary" id="execution-policy-confirm">Grant</button>
+              <button type="button" class="confirm-btn confirm-btn-secondary" id="execution-policy-cancel">Cancel</button>
+            </div>
+          </div>
         </div>
         <!-- Model picker (inside chatbox, top-right) -->
         <div class="model-picker-wrap" id="model-picker-wrap">
@@ -1776,7 +1843,7 @@
                again once the core experience is faster. -->
           <div data-settings-section="writing-style" class="admin-card">
             <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>Writing Style</h2>
-            <div class="admin-toggle-sub" style="margin-bottom:8px">General voice for normal documents. Email greetings and sign-offs remain under Email → Writing Style.</div>
+            <div class="admin-toggle-sub" style="margin-bottom:8px">Your general voice for normal documents. Email greetings and sign-offs remain under Email → Writing Style.</div>
             <div class="settings-col">
               <textarea id="set-document-style" rows="6" class="settings-select" style="font-family:inherit;resize:none" placeholder="e.g. Concise and conversational. Prefer short paragraphs, plain language, and concrete examples."></textarea>
               <div class="settings-row" style="margin-top:4px;align-items:center">
@@ -2093,6 +2160,10 @@
                 <input type="checkbox" checked data-ui-key="preset-mini-btn"><span class="vis-switch"></span>
               </label>
             </div>
+          </div>
+          <div class="admin-card">
+            <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>Show external images in notes<span style="flex:1"></span><label class="admin-switch" title="Show images from other sites in notes"><input type="checkbox" id="set-notes-external-images" aria-label="Show external images in notes"><span class="admin-slider"></span></label></h2>
+            <div class="admin-toggle-sub">Off: an image from another site shows as a link and is never loaded. On: it shows as an image in your notes and in notes shared with you. Loading it tells that site your IP address and when you opened the note. No cookies or referrer are sent. This only changes what you see; the note is saved the same either way.</div>
           </div>
         </div>
 
@@ -2571,20 +2642,12 @@
                 <label class="settings-label">Max steps per message</label>
                 <input id="set-agentMaxRounds" type="text" inputmode="numeric" placeholder="20" class="settings-select">
               </div>
-              <div class="settings-row">
-                <label class="settings-label">Tool approval</label>
-                <select id="set-toolApprovalMode" class="settings-select">
-                  <option value="ask">Always ask</option>
-                  <option value="off">Off (YOLO)</option>
-                </select>
-              </div>
-
               <div class="admin-toggle-sub" style="margin-top:4px;">
-                Off (YOLO) turns off the tool approval gate (same control as the
-                ODYSSEUS_TOOL_APPROVAL_GATE env var). Bash, host_shell, send_email and
-                delete_email then run without a confirmation even after the agent has
-                seen untrusted external content (email, web pages, documents), so a
-                prompt-injected instruction can reach them directly.
+                Approval and autonomy are chosen per chat in the composer: Plan (investigate
+                only), Ask (approve gated actions), Auto (autonomous in the chosen workspace;
+                approval again after web, mail or other outside content) and YOLO (autonomous
+                within the permissions you grant). Auto and YOLO are time-limited grants you
+                can revoke at any time.
               </div>
               <div id="set-toolApprovalEnvNote" class="admin-toggle-sub" style="margin-top:4px;display:none;color:var(--red);"></div>
               <div id="set-agentMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
@@ -2810,14 +2873,15 @@
 <script type="module" src="/static/js/codeRunner.js?v=20260831richtexttools91"></script>
 <script type="module" src="/static/js/chatStream.js?v=20261026devsync1"></script>
 <script type="module" src="/static/js/chat.js?v=20260917toolttft1"></script>
+<script type="module" src="/static/js/executionPolicy.js?v=20261214policy"></script>
 <script type="module" src="/static/js/cookbook.js"></script>
-<script src="/static/js/cookbookSchedule.js"></script>
+<script type="module" src="/static/js/cookbookSchedule.js"></script>
 <script type="module" src="/static/js/search-chat.js"></script>
 <script type="module" src="/static/js/theme.js?v=20260911organsrain1"></script>
 <script type="module" src="/static/js/censor.js"></script>
 <script type="module" src="/static/js/settings.js?v=20260912writingstyle3"></script>
 <script type="module" src="/static/js/assistant.js?v=20260912firefoxjscleanup1"></script>
-<script type="module" src="/static/app.js?v=20261117settingssearch1"></script>  <!-- app.js must be LAST -->
+<script type="module" src="/static/app.js?v=20261214policy"></script>  <!-- app.js must be LAST -->
   <script type="module" src="/static/js/init.js?v=20260829chatstyle12"></script>
 <script type="module" src="/static/js/a11y.js"></script>
 <script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20260916autoscroll1').catch(()=>{});}</script>

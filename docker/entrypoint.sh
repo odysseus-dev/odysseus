@@ -1,14 +1,6 @@
 #!/bin/sh
-# Entrypoint that fixes the #1 self-host footgun: a Docker container
-# that runs as root writes root-owned files into bind-mounted host
-# volumes, and the host user (or a non-root service user) then can't
-# update them — silently breaking skill extraction, prefs saves, mail
-# attachments, etc.
-#
-# Standard PUID/PGID pattern: pick the UID/GID we should drop to,
-# chown the writable bind-mounts so existing root-owned content gets
-# repaired on every start (idempotent), then exec the real command
-# as that user via gosu.
+# Align the service identity and dedicated directory roots before dropping
+# privileges. Contents of mounted volumes are managed by the operator.
 set -e
 
 PUID="${PUID:-1000}"
@@ -16,98 +8,85 @@ PGID="${PGID:-1000}"
 GOSU_BIN="$(command -v gosu)"
 PYTHON_BIN="$(command -v python)"
 
-# Reuse an existing matching group/user if the host's UID/GID already
-# corresponds to one in /etc/passwd (e.g. when the image is rebuilt
-# and "odysseus" already exists at the same id). Otherwise create.
-if ! getent group "$PGID" >/dev/null 2>&1; then
-    groupadd -g "$PGID" odysseus
-fi
-if ! getent passwd "$PUID" >/dev/null 2>&1; then
-    useradd -u "$PUID" -g "$PGID" -M -s /bin/sh -d /app odysseus
-fi
-
-ODY_USER="$(getent passwd "$PUID" | cut -d: -f1)"
-[ -z "$ODY_USER" ] && ODY_USER=odysseus
-
-# Docker-socket group plumbing for the explicit host-Docker overlay. When
-# opted in, the socket is owned by root:<host docker gid>. Add the app user
-# to that group and later call gosu by username so supplementary groups are
-# retained.
-DOCKER_SOCK="${DOCKER_SOCK:-/var/run/docker.sock}"
-if [ "${ODYSSEUS_ENABLE_HOST_DOCKER:-}" = "true" ] && [ -S "$DOCKER_SOCK" ]; then
-    SOCK_GID="$(stat -c '%g' "$DOCKER_SOCK" 2>/dev/null || echo '')"
-    if [ -n "$SOCK_GID" ] && [ "$SOCK_GID" != "0" ]; then
-        if ! getent group "$SOCK_GID" >/dev/null 2>&1; then
-            groupadd -g "$SOCK_GID" docker_host || true
-        fi
-        SOCK_GROUP="$(getent group "$SOCK_GID" | cut -d: -f1)"
-        if [ -n "$SOCK_GROUP" ]; then
-            usermod -aG "$SOCK_GROUP" "$ODY_USER" 2>/dev/null || true
-        fi
-    fi
-fi
-
-mount_root_for() {
-    awk -v target="$1" '$5 == target { print $4; exit }' /proc/self/mountinfo 2>/dev/null || true
-}
-
-is_broad_mount_root() {
-    case "$1" in
-        /|/home|/srv|/var|/usr|/opt|/tmp|/mnt|/media)
-            return 0
+validate_non_root_id() {
+    name="$1"
+    val="$2"
+    case "$val" in
+        ""|0*|*[!0-9]*)
+            echo "Invalid $name='$val': must be a positive base-10 integer (1..2147483647)." >&2
+            exit 1
             ;;
     esac
-    return 1
-}
-
-repair_tree_ownership() {
-    dir="$1"
-    if [ -d "$dir" ]; then
-        find "$dir" -xdev -not -uid "$PUID" -print0 2>/dev/null \
-            | xargs -0 -r chown "$PUID:$PGID" 2>/dev/null || true
+    if [ "${#val}" -gt 10 ] || [ "$val" -gt 2147483647 ]; then
+        echo "Invalid $name='$val': root (0) and out-of-range IDs are not permitted; steady-state execution must be non-root." >&2
+        exit 1
     fi
 }
 
-repair_app_tree_ownership() {
-    if [ -d /app ]; then
-        find /app -xdev \
-            \( -path /app/data -o -path /app/logs -o -path /app/.ssh -o -path /app/.cache -o -path /app/.local \) -prune \
-            -o -not -uid "$PUID" -print0 2>/dev/null \
-            | xargs -0 -r chown "$PUID:$PGID" 2>/dev/null || true
-    fi
+# Update a user's UID and/or primary GID via shadow-utils without letting
+# usermod recursively chown its HOME directory (/app or mounted volumes).
+usermod_no_home_walk() {
+    target_user="$1"
+    shift
+    orig_home="$(getent passwd "$target_user" | cut -d: -f6)"
+    nohome="/.odysseus-nohome-$$"
+    usermod -d "$nohome" "$target_user"
+    usermod "$@" "$target_user"
+    usermod -d "${orig_home:-/app}" "$target_user"
 }
 
-repair_bind_mount_ownership() {
-    dir="$1"
-    if [ ! -d "$dir" ]; then
-        return
+# Reuse an existing matching group/user if the host's UID/GID already
+# corresponds to one in /etc/passwd (e.g. when the image is rebuilt
+# and "odysseus" already exists at the same id). Otherwise update or create.
+if [ "$(id -u)" -eq 0 ]; then
+    validate_non_root_id PUID "$PUID"
+    validate_non_root_id PGID "$PGID"
+
+    if ! getent group "$PGID" >/dev/null 2>&1; then
+        if getent group odysseus >/dev/null 2>&1; then
+            groupmod -g "$PGID" odysseus
+        else
+            groupadd -g "$PGID" odysseus
+        fi
+    fi
+    if ! getent passwd "$PUID" >/dev/null 2>&1; then
+        if getent passwd odysseus >/dev/null 2>&1; then
+            usermod_no_home_walk odysseus -u "$PUID" -g "$PGID"
+        else
+            useradd -u "$PUID" -g "$PGID" -M -s /bin/sh -d /app odysseus
+        fi
     fi
 
-    mount_root="$(mount_root_for "$dir")"
-    if is_broad_mount_root "$mount_root"; then
-        echo "Skipping recursive ownership repair for $dir because it maps to broad host path $mount_root" >&2
-        chown "$PUID:$PGID" "$dir" 2>/dev/null || true
-        return
+    ODY_USER="$(getent passwd "$PUID" | cut -d: -f1)"
+    [ -z "$ODY_USER" ] && ODY_USER=odysseus
+
+    # Ensure primary GID matches PGID even when PUID already existed in
+    # /etc/passwd (for example pre-created odysseus 1000:1000 paired with
+    # existing group PGID=100 users).
+    if [ "$(id -g "$ODY_USER")" != "$PGID" ]; then
+        usermod_no_home_walk "$ODY_USER" -g "$PGID"
     fi
 
-    repair_tree_ownership "$dir"
-}
+    # Docker-socket group plumbing for the explicit host-Docker overlay. When
+    # opted in, the socket is owned by root:<host docker gid>. Add the app user
+    # to that group and later call gosu by username so supplementary groups are
+    # retained.
+    DOCKER_SOCK="${DOCKER_SOCK:-/var/run/docker.sock}"
+    if [ "${ODYSSEUS_ENABLE_HOST_DOCKER:-}" = "true" ] && [ -S "$DOCKER_SOCK" ]; then
+        SOCK_GID="$(stat -c '%g' "$DOCKER_SOCK" 2>/dev/null || echo '')"
+        if [ -n "$SOCK_GID" ] && [ "$SOCK_GID" != "0" ]; then
+            if ! getent group "$SOCK_GID" >/dev/null 2>&1; then
+                groupadd -g "$SOCK_GID" docker_host || true
+            fi
+            SOCK_GROUP="$(getent group "$SOCK_GID" | cut -d: -f1)"
+            if [ -n "$SOCK_GROUP" ]; then
+                usermod -aG "$SOCK_GROUP" "$ODY_USER" 2>/dev/null || true
+            fi
+        fi
+    fi
 
-# Repair image-owned writable paths without walking into bind-mounted host
-# trees, then repair the app-owned mount roots separately.
-repair_app_tree_ownership
-# Docker creates the parent of the HuggingFace bind mount as root before this
-# entrypoint runs. Repair only the parent directory itself so app-user caches
-# such as /app/.cache/vllm and /app/.cache/flashinfer can be created without
-# recursively walking the mounted model cache.
-chown "$PUID:$PGID" /app/.cache 2>/dev/null || true
-# The Hugging Face cache can contain hundreds of gigabytes and is a nested
-# mount with its own ownership contract. Repair its mount root so new cache
-# entries are writable, but never traverse or rewrite existing model files.
-chown "$PUID:$PGID" /app/.cache/huggingface 2>/dev/null || true
-for dir in /app/data /app/logs /app/.ssh /app/.local; do
-    repair_bind_mount_ownership "$dir"
-done
+    "$PYTHON_BIN" -I /usr/local/bin/repair-ownership.py --uid "$PUID" --gid "$PGID"
+fi
 
 # Cookbook installs vllm/etc. via `pip install --user`, which pulls
 # nvidia-cuda-* wheels into /app/.local but does not set CUDA_HOME or
@@ -144,12 +123,15 @@ export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 # vLLM and helper scripts land here because /app is the non-root user's HOME.
 export PATH="/app/.local/bin:$PATH"
 
-# Run first-time setup as the app user so data/ files get the right ownership.
-# setup.py is idempotent — skips auth.json / .env if they already exist.
-# || true so a setup failure never prevents the container from starting.
-"$GOSU_BIN" "$ODY_USER" "$PYTHON_BIN" /app/setup.py || true
+# Setup must succeed as the service user before starting the server.
+if [ "$(id -u)" -eq 0 ]; then
+    "$GOSU_BIN" "$ODY_USER" "$PYTHON_BIN" -I /usr/local/bin/container-setup.py </dev/null
 
-# Drop root and run the actual app. `gosu` is preferred over `su` /
-# `sudo` because it cleans up the process tree (no extra shell layer)
-# so signals (SIGTERM from `docker stop`) reach uvicorn directly.
-exec "$GOSU_BIN" "$ODY_USER" "$@"
+    # Drop root and run the actual app. `gosu` is preferred over `su` /
+    # `sudo` because it cleans up the process tree (no extra shell layer)
+    # so signals (SIGTERM from `docker stop`) reach uvicorn directly.
+    exec "$GOSU_BIN" "$ODY_USER" "$@"
+fi
+
+"$PYTHON_BIN" -I /usr/local/bin/container-setup.py </dev/null
+exec "$@"

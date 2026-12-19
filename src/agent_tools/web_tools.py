@@ -1235,34 +1235,34 @@ class PdfExtractTool:
         """Return compact PDF rows with x coordinates for column-safe reading."""
         try:
             import pdfplumber
-            import httpx
-            from services.search.content import _PinnedTransport, _resolve_public_ips
+            from services.search.content import _get_public_url
             from src.constants import WEB_FETCH_HARD_MAX_BYTES, WEB_FETCH_USER_AGENT
         except ImportError:
             return ""
         local_path = PdfExtractTool._local_pdf_path(url)
         if local_path is not None:
-            if not local_path.is_file():
-                return ""
-            pdf_bytes = local_path.read_bytes()
+            with PdfExtractTool._open_local_pdf(local_path) as source:
+                pdf_bytes = source.read(PDF_EXTRACT_MAX_BYTES + 1)
             declared_size = len(pdf_bytes)
         else:
-            ips = _resolve_public_ips(url)
             headers = {
                 "User-Agent": WEB_FETCH_USER_AGENT,
                 "Accept": "application/pdf,*/*",
             }
-            with httpx.Client(
+            response = _get_public_url(
+                url,
                 headers=headers,
                 timeout=30,
-                follow_redirects=True,
-                transport=_PinnedTransport(ips[0]),
-            ) as client:
-                response = client.get(url)
+                max_bytes=WEB_FETCH_HARD_MAX_BYTES,
+            )
             response.raise_for_status()
             pdf_bytes = response.content
-            declared = response.headers.get("content-length")
-            declared_size = int(declared) if declared and declared.isdigit() else 0
+            declared_size = response.declared_bytes or 0
+            if response.truncated:
+                return (
+                    f"[PDF too large for pdf_extract positioned table reader: "
+                    f"over {WEB_FETCH_HARD_MAX_BYTES:,} bytes]"
+                )
         if declared_size and declared_size > PDF_EXTRACT_MAX_BYTES:
             return (
                 f"[PDF too large for pdf_extract positioned table reader: "
@@ -1689,6 +1689,20 @@ class PdfExtractTool:
         )
 
     @staticmethod
+    @contextlib.contextmanager
+    def _open_local_pdf(path):
+        from src.agent_runtime.resource_binding import active_resource_operation
+
+        bound = active_resource_operation()
+        if bound is None:
+            with path.open("rb") as source:
+                yield source
+        else:
+            with bound.open_file(str(path), read_only=True) as fd:
+                with os.fdopen(fd, "rb", closefd=False) as source:
+                    yield source
+
+    @staticmethod
     def _local_text_evidence(path: Path, query: str) -> str:
         """Return focused text pages when a local PDF has no positioned rows."""
         try:
@@ -1706,7 +1720,7 @@ class PdfExtractTool:
         pages: list[tuple[int, int, str]] = []
         page_columns: list[tuple[int, str, str]] = []
         try:
-            with pdfplumber.open(path) as pdf:
+            with PdfExtractTool._open_local_pdf(path) as source, pdfplumber.open(source) as pdf:
                 for page_number, page in enumerate(pdf.pages, 1):
                     text = str(page.extract_text(layout=True) or "").strip()
                     if not text:
@@ -1815,17 +1829,18 @@ class PdfExtractTool:
                 ),
                 "exit_code": 1,
             }
-        loop = asyncio.get_running_loop()
         local_path = self._local_pdf_path(url)
+        source = url
         if local_path is not None:
             from src.tool_execution import _display_tool_path
 
-            url = _display_tool_path(str(local_path))
+            source = str(local_path)
+            url = _display_tool_path(source)
 
         async def _positioned_evidence() -> str:
             try:
                 return await asyncio.wait_for(
-                    loop.run_in_executor(None, self._positioned_table_evidence, url, query),
+                    asyncio.to_thread(self._positioned_table_evidence, source, query),
                     timeout=30,
                 )
             except Exception:
@@ -1906,9 +1921,7 @@ class PdfExtractTool:
                 return {"output": f"Source: {url}\n\n{positioned}", "exit_code": 0}
             if local_path is not None:
                 text_evidence = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        None, self._local_text_evidence, local_path, query
-                    ),
+                    asyncio.to_thread(self._local_text_evidence, local_path, query),
                     timeout=30,
                 )
                 if text_evidence:

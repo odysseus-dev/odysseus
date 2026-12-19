@@ -9,6 +9,7 @@ import { topPortalZ } from './toolWindowZOrder.js';
 import { makeWindowDraggable } from './windowDrag.js';
 import { attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
 import { bindMenuDismiss } from './escMenuStack.js';
+import { escapeHtml } from './shared/domain/html.js';
 import {
   WEEKDAYS, WEEKDAYS_SUN, MONTHS, MON_SHORT,
   CAL_PALETTE, CAL_COLORS, _CAL_CUSTOM_GRADIENT, _TYPE_PALETTE,
@@ -257,7 +258,10 @@ function _optimisticEvent(data, uid) {
 // All three flows now inspect `r.ok` and roll back the optimistic
 // state + surface a toast on the failure path.
 async function _createEvent(data) {
-  const tempUid = 'temp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const randomPart = globalThis.crypto?.randomUUID
+    ? globalThis.crypto.randomUUID()
+    : Array.from(globalThis.crypto.getRandomValues(new Uint32Array(2)), n => n.toString(36)).join('');
+  const tempUid = 'temp-' + Date.now() + '-' + randomPart;
   _allEvents[tempUid] = _optimisticEvent(data, tempUid);
   try {
     const r = await fetch(`${API_BASE}/api/calendar/events`, {
@@ -3354,11 +3358,13 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
       }
     }).catch(() => {});
   }
-  const ds = existing ? _localDateOf(existing.dtstart) : (defaultDate || _today());
-  const de = existing && existing.dtend ? _localDateOf(existing.dtend) : (defaultEndDate || ds);
+  const _safeDateVal = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
+  const _safeTimeVal = (v) => (/^\d{2}:\d{2}$/.test(String(v || '')) ? String(v) : '');
+  const ds = _safeDateVal(existing ? _localDateOf(existing.dtstart) : (defaultDate || _today()));
+  const de = _safeDateVal(existing && existing.dtend ? _localDateOf(existing.dtend) : (defaultEndDate || ds));
   const isMultiDay = ds !== de;
-  const st = existing && !existing.all_day ? _fmtTime(existing.dtstart) : '09:00';
-  const et = existing && !existing.all_day && existing.dtend ? _fmtTime(existing.dtend) : '10:00';
+  const st = _safeTimeVal(existing && !existing.all_day ? _fmtTime(existing.dtstart) : '09:00') || '09:00';
+  const et = _safeTimeVal(existing && !existing.all_day && existing.dtend ? _fmtTime(existing.dtend) : '10:00') || '10:00';
   // Default to all-day when dragging across multiple days
   const ad = existing ? existing.all_day : (defaultEndDate && defaultEndDate !== defaultDate);
 
@@ -3412,18 +3418,18 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
 
     <div class="cal-form-details" id="cal-form-details" aria-hidden="${_expandedAtStart ? 'false' : 'true'}">
       <div class="cal-form-row">
-        <input type="date" id="cal-f-date" value="${ds}" class="cal-input" />
+        <input type="date" id="cal-f-date" value="${_e(ds)}" class="cal-input" />
         <span style="opacity:0.3">to</span>
-        <input type="date" id="cal-f-date-end" value="${de}" class="cal-input" />
+        <input type="date" id="cal-f-date-end" value="${_e(de)}" class="cal-input" />
         <div class="cal-allday-ctrl">
           <span class="cal-allday-label">All day</span>
           <label class="admin-switch cal-allday-switch"><input type="checkbox" id="cal-f-allday" ${ad ? 'checked' : ''} /><span class="admin-slider"></span></label>
         </div>
       </div>
       <div class="cal-form-row" id="cal-time-row" style="${ad ? 'display:none' : ''}">
-        <input type="time" id="cal-f-start" value="${st}" class="cal-input cal-input-time" />
+        <input type="time" id="cal-f-start" value="${_e(st)}" class="cal-input cal-input-time" />
         <span style="opacity:0.3">–</span>
-        <input type="time" id="cal-f-end" value="${et}" class="cal-input cal-input-time" />
+        <input type="time" id="cal-f-end" value="${_e(et)}" class="cal-input cal-input-time" />
       </div>
       <div class="cal-loc-row">
         <div class="cal-loc-input-wrap">
@@ -3922,7 +3928,7 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
     const clockEl = document.getElementById('cal-hero-clock');
     const ampmEl = document.getElementById('cal-hero-ampm');
     const dateEl = document.getElementById('cal-hero-date');
-    if (clockEl) clockEl.innerHTML = allday ? '<span class="cal-hero-clock-allday">All day</span>' : _clockFace(startVal);
+    if (clockEl) _renderHeroClock(clockEl, allday, startVal);
     if (ampmEl) ampmEl.textContent = allday ? '' : _clockAmpm(startVal);
     if (dateEl) dateEl.textContent = _clockDate(dateVal);
   };
@@ -3957,19 +3963,47 @@ function _fmtDate(s) { return new Date(s + 'T00:00:00').toLocaleDateString(undef
 // _clockFace returns the colon-separated digits ("HH : MM"), _clockAmpm
 // returns "AM"/"PM"/"" (empty for all-day), _clockDate is a long form
 // "Sat · May 10, 2026". 24-h time stays without an AM/PM marker.
+function _clockFaceParts(hhmm) {
+  if (!hhmm) return { hhStr: '—', mmStr: '—' };
+  const [h, m] = String(hhmm).split(':');
+  const rawH = parseInt(h, 10);
+  const rawM = parseInt(m, 10);
+  if (!Number.isFinite(rawH) || !Number.isFinite(rawM)) return { hhStr: '—', mmStr: '—' };
+  const use12 = (new Date()).toLocaleString().toLowerCase().match(/am|pm/);
+  let hh = rawH;
+  if (use12) { hh = ((hh + 11) % 12) + 1; }
+  return {
+    hhStr: String(hh).padStart(2, '0'),
+    mmStr: String(rawM).padStart(2, '0'),
+  };
+}
 function _clockFace(hhmm) {
   // Return the clock split into hh / separator / mm sub-spans so each
-  // segment is individually clickable. The wrapping #cal-hero-clock has
-  // its innerHTML re-set by _syncHero, so the spans round-trip cleanly.
-  if (!hhmm) {
-    return '<span class="cal-hero-clock-hh" data-seg="hh">—</span><span class="cal-hero-sep"> : </span><span class="cal-hero-clock-mm" data-seg="mm">—</span>';
+  // segment is individually clickable.
+  const { hhStr, mmStr } = _clockFaceParts(hhmm);
+  return `<span class="cal-hero-clock-hh" data-seg="hh">${hhStr}</span><span class="cal-hero-sep"> : </span><span class="cal-hero-clock-mm" data-seg="mm">${mmStr}</span>`;
+}
+function _renderHeroClock(clockEl, allday, startVal) {
+  if (allday) {
+    const span = document.createElement('span');
+    span.className = 'cal-hero-clock-allday';
+    span.textContent = 'All day';
+    clockEl.replaceChildren(span);
+    return;
   }
-  const [h, m] = hhmm.split(':');
-  const use12 = (new Date()).toLocaleString().toLowerCase().match(/am|pm/);
-  let hh = parseInt(h, 10);
-  if (use12) { hh = ((hh + 11) % 12) + 1; }
-  const hhStr = String(hh).padStart(2, '0');
-  return `<span class="cal-hero-clock-hh" data-seg="hh">${hhStr}</span><span class="cal-hero-sep"> : </span><span class="cal-hero-clock-mm" data-seg="mm">${m}</span>`;
+  const { hhStr, mmStr } = _clockFaceParts(startVal);
+  const hhEl = document.createElement('span');
+  hhEl.className = 'cal-hero-clock-hh';
+  hhEl.dataset.seg = 'hh';
+  hhEl.textContent = hhStr;
+  const sepEl = document.createElement('span');
+  sepEl.className = 'cal-hero-sep';
+  sepEl.textContent = ' : ';
+  const mmEl = document.createElement('span');
+  mmEl.className = 'cal-hero-clock-mm';
+  mmEl.dataset.seg = 'mm';
+  mmEl.textContent = mmStr;
+  clockEl.replaceChildren(hhEl, sepEl, mmEl);
 }
 function _clockAmpm(hhmm) {
   if (!hhmm) return '';
@@ -4087,7 +4121,7 @@ function _eventDurationMinutes(ev) {
   return Math.max(15, durationMin);
 }
 
-function _e(s) { return uiModule.esc ? uiModule.esc(s || '') : (s || '').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function _e(s) { return uiModule.esc ? uiModule.esc(s || '') : escapeHtml(s || ''); }
 
 // Linkify a location string: URLs become clickable, plain addresses get a Maps link.
 function _locHTML(loc, description = '') {

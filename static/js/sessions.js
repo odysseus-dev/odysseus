@@ -1,6 +1,8 @@
 // Session Management Functions
 // This module handles all session-related operations
 
+import { formatArchiveAge } from './shared/domain/relativeTime.js';
+import { withClipboardTextarea } from './shared/platform/clipboard.js';
 import Storage from './storage.js';
 import uiModule, { autoResize, styledPrompt } from './ui.js?v=20260916largetoolscroll1';
 import chatRenderer from './chatRenderer.js?v=20260914metricssummary1';
@@ -437,6 +439,7 @@ function _markIncognito(sid) {
   if (!ids.includes(sid)) { ids.push(sid); sessionStorage.setItem(_INCOGNITO_SESSIONS_KEY, JSON.stringify(ids)); }
 }
 function _isIncognitoSession(sid) { return _getIncognitoIds().includes(sid); }
+function _isIncognitoEntry(s) { return !!s && (!!s.is_incognito || _isIncognitoSession(s.id)); }
 async function _cleanupIncognitoSessions() {
   const ids = _getIncognitoIds();
   if (ids.length === 0) return;
@@ -469,6 +472,28 @@ function _persistCompletedSessions() {
 // Session list keyboard navigation state
 let _sessionListFocused = false;
 
+// An open note window owns the `#note-<id>` hash (features/notes/ui/windowRoute.js).
+// The chat under it goes in that entry's history.state, under the same key as
+// there: a reload keeps it and comes back to that chat, a new tab has none.
+const NOTE_ENTRY_CHAT_KEY = 'odysseusChatId';
+const _NOTE_HASH_RE = /^#note-/;
+
+/** Show chat `id` in the URL (null: no chat), without touching an open note's hash. */
+function _writeChatHash(id, emptyUrl = window.location.pathname) {
+  if (_NOTE_HASH_RE.test(window.location.hash)) {
+    history.replaceState({ ...(history.state || {}), [NOTE_ENTRY_CHAT_KEY]: id || null }, '', window.location.href);
+    return;
+  }
+  history.replaceState(null, '', id ? '#' + id : emptyUrl);
+}
+
+/** The chat a `#note-<id>` entry was over, when this tab put it there before a reload. */
+function _noteEntryChatId() {
+  if (!_NOTE_HASH_RE.test(window.location.hash)) return '';
+  const id = history.state?.[NOTE_ENTRY_CHAT_KEY];
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : '';
+}
+
 /** Clear current session from UI (after delete/archive). */
 function _deselectCurrentSession(sid) {
   if (currentSessionId !== sid) return;
@@ -479,7 +504,7 @@ function _deselectCurrentSession(sid) {
   uiModule.el('chat-history').innerHTML = '';
   uiModule.el('current-meta').textContent = 'Odysseus Chat';
   Storage.remove('lastSessionId');
-  history.replaceState(null, '', window.location.pathname);
+  _writeChatHash(null);
   if (window.chatModule && window.chatModule.showWelcomeScreen) {
     window.chatModule.showWelcomeScreen();
   }
@@ -1066,13 +1091,10 @@ function createSessionItem(s) {
         await navigator.clipboard.writeText(text);
       } catch (_clipErr) {
         // Fallback for non-secure contexts
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.cssText = 'position:fixed;left:-9999px';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
+        withClipboardTextarea(text, 'position:fixed;left:-9999px', field => {
+          field.select();
+          document.execCommand('copy');
+        });
       }
       uiModule.showToast('Chat copied to clipboard');
     } catch (e) {
@@ -1432,7 +1454,7 @@ function _renderSessionListImpl() {
 
   // Get saved order from localStorage
   const savedOrder = Storage.get('session-order');
-  let orderedSessions = sessions.filter(s => !s.archived && s.folder !== 'Assistant' && !_isUnsavedCompareSession(s) && !_isIncognitoSession(s.id) && (s.name || '').trim() !== 'Nobody' && (s.name || '').trim() !== 'Incognito');
+  let orderedSessions = sessions.filter(s => !s.archived && s.folder !== 'Assistant' && !_isUnsavedCompareSession(s) && !_isIncognitoEntry(s));
 
   if (savedOrder) {
     try {
@@ -2019,7 +2041,8 @@ export async function loadSessions() {
       fetched = JSON.parse(prefetched);
     } else {
       let url = `${API_BASE}/api/sessions`;
-      if (currentSessionId && _isIncognitoSession(currentSessionId)) {
+      const _curIsIncognito = !!(currentSessionId && (_isIncognitoSession(currentSessionId) || sessions.some(s => s.id === currentSessionId && s.is_incognito)));
+      if (_curIsIncognito) {
         url += `?active_incognito_id=${encodeURIComponent(currentSessionId)}`;
       }
       const res = await fetch(url);
@@ -2040,25 +2063,28 @@ export async function loadSessions() {
     }
     sessions = _normalizeSessionsList(fetched);
     renderSessionList();
+    // The Notes context strip reads each chat's note from this list.
+    window.dispatchEvent(new CustomEvent('odysseus:sessions-loaded'));
 
     const sessionsSection = uiModule.el('sessions-section');
-    const visibleSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s));
+    const visibleSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s) && !_isIncognitoEntry(s));
     if (visibleSessions.length === 0) {
       sessionsSection.classList.add('hidden');
     } else {
       sessionsSection.classList.remove('hidden');
     }
 
-    const activeSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s));
+    const activeSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s) && !_isIncognitoEntry(s));
     // "Transient" sessions = the singleton Assistant chat + any task-output
-    // session. Treat them as not-restorable so coming back to the app lands
-    // on the user's last actual conversation, not whichever check-in task
-    // most recently appended a message.
-    const _isTransient = (s) => !!s && (s.folder === 'Assistant' || s.folder === 'Tasks' || _isUnsavedCompareSession(s));
+    // session + explicit incognito sessions. Treat them as not-restorable so
+    // coming back to the app lands on the user's last actual conversation, not
+    // an ephemeral incognito or check-in task session.
+    const _isTransient = (s) => !!s && (s.folder === 'Assistant' || s.folder === 'Tasks' || _isUnsavedCompareSession(s) || _isIncognitoEntry(s));
     const _realSessions = activeSessions.filter(s => !_isTransient(s));
     let hashId = window.location.hash.replace('#', '');
     if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) {
-      hashId = '';
+      // A reload with a note open: the chat it was open over, not a fresh root load.
+      hashId = _noteEntryChatId();
     }
     const _isFirstLoad = !sessionStorage.getItem('ody-session-active');
     const _freshRootLoad = !_rootFreshChatApplied && !hashId && !currentSessionId && !_pendingChat;
@@ -2070,13 +2096,14 @@ export async function loadSessions() {
     // If the persisted lastSessionId points to a transient session (legacy
     // state from before the persistence-guard was added), drop it.
     if (savedId) {
-      const _saved = activeSessions.find(s => s.id === savedId);
+      const _saved = sessions.find(s => s.id === savedId);
       if (_saved && _isTransient(_saved)) {
         Storage.remove('lastSessionId');
         savedId = null;
       }
     }
     const hasPendingChat = !!_pendingChat;
+    const hashSession = hashId ? activeSessions.find(s => s.id === hashId) : null;
     let targetId = null;
     if (hasPendingChat) {
       // A model was picked and the UI is showing a fresh New Chat, but the
@@ -2084,8 +2111,8 @@ export async function loadSessions() {
       // completions call loadSessions() later; without this guard that reload
       // sees no current session and auto-selects the previous chat.
       targetId = null;
-    } else if (hashId && activeSessions.some(s => s.id === hashId)) {
-      targetId = hashId;
+    } else if (hashSession) {
+      targetId = hashSession.id;
     } else if (currentSessionId && activeSessions.some(s => s.id === currentSessionId)) {
       targetId = currentSessionId;
     } else if (currentSessionId) {
@@ -2209,15 +2236,16 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     // landing them on the auto-firing task-log chat instead of their last
     // real conversation.
     const _meta = sessions.find(s => s.id === id);
-    const _isTransientChat = !!_meta && (_meta.folder === 'Assistant' || _meta.folder === 'Tasks');
+    const _isIncognitoTarget = _isIncognitoEntry(_meta) || _isIncognitoSession(id);
+    const _isTransientChat = _isIncognitoTarget || (!!_meta && (_meta.folder === 'Assistant' || _meta.folder === 'Tasks'));
     if (!_isTransientChat) {
       Storage.set('lastSessionId', id);
       // Update URL hash without triggering hashchange handler
-      if (window.location.hash !== '#' + id) {
-        history.replaceState(null, '', '#' + id);
-      }
+      if (window.location.hash !== '#' + id) _writeChatHash(id);
     }
-    _forceExitIncognitoUi();
+    if (!_isIncognitoTarget) {
+      _forceExitIncognitoUi();
+    }
     // Restore character preset for persistent chats
     try {
       const presetsModule = window.presetsModule || (await import('./presets.js?v=20260908personaname1')).default;
@@ -2587,7 +2615,7 @@ export function createDirectChat(url, modelId, endpointId, opts = {}) {
   }));
   try { window.__odysseusLastSelectedSessionId = ''; } catch (_) {}
   Storage.remove('lastSessionId');
-  history.replaceState(null, '', window.location.pathname);
+  _writeChatHash(null);
   document.querySelectorAll('.list-item.active-session, .session-item.active').forEach(el => {
     el.classList.remove('active-session', 'active');
   });
@@ -2648,6 +2676,9 @@ export async function materializePendingSession() {
     fd.append('name', name);
     fd.append('endpoint_url', pending.url || '');
     fd.append('model', pending.modelId || '');
+    if (isIncognito) {
+      fd.append('incognito', 'true');
+    }
     if (pending.url && pending.modelId) {
       fd.append('skip_validation', 'true');
     }
@@ -2700,7 +2731,7 @@ export async function materializePendingSession() {
     }));
     if (!isIncognito) {
       Storage.set('lastSessionId', payload.id);
-      history.replaceState(null, '', '#' + payload.id);
+      _writeChatHash(payload.id);
     }
 
     // Reload the sidebar in the background. Awaiting this used to block the first
@@ -2743,7 +2774,7 @@ export function getCurrentSessionId() {
 }
 
 export function isCurrentSessionIncognito() {
-  return !!(currentSessionId && _isIncognitoSession(currentSessionId));
+  return !!(currentSessionId && (_isIncognitoSession(currentSessionId) || sessions.some(s => s.id === currentSessionId && s.is_incognito)));
 }
 
 export function getSessions() {
@@ -2776,7 +2807,7 @@ export function setCurrentSessionId(id) {
   if (!id) {
     _suppressNextSessionLoading = true;
     Storage.remove('lastSessionId');
-    history.replaceState(null, '', window.location.pathname);
+    _writeChatHash(null);
     document.querySelectorAll('.list-item.active-session, .session-item.active').forEach(el => {
       el.classList.remove('active-session', 'active');
     });
@@ -2947,8 +2978,8 @@ window.addEventListener('hashchange', () => {
   const hashId = window.location.hash.replace('#', '');
   if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) return;
   if (hashId && hashId !== currentSessionId) {
-    const target = sessions.find(s => s.id === hashId && !s.archived);
-    if (target) selectSession(hashId);
+    const target = sessions.find(s => s.id === hashId && !s.archived && !_isIncognitoEntry(s));
+    if (target) selectSession(target.id);
   }
 });
 
@@ -3312,15 +3343,7 @@ function _showDropdown(anchorEl, items) {
 const _arc = { data: [], total: 0, search: '', offset: 0, sort: 'recent', model: '', debounce: null, selectMode: false, selected: new Set(), allModelCounts: null };
 
 function _arcRelativeTime(iso) {
-  if (!iso) return '';
-  const diff = Date.now() - new Date(iso).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  const days = Math.floor(hrs / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(iso).toLocaleDateString();
+  return formatArchiveAge(iso, Date.now());
 }
 
 // ── Actions (pure side-effects, no DOM creation) ──

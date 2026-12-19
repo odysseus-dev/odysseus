@@ -34,6 +34,7 @@ from tests.helpers.js_modules import (
     EMAIL_LIBRARY_PACKAGE,
     EMAIL_LIBRARY_WRAPPER,
     email_library_paths,
+    static_js_url,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -184,7 +185,7 @@ def test_no_module_uses_a_package_name_it_never_bound():
     never has to model the browser's globals and never produces a false
     positive; it catches exactly the shape a split produces.
     """
-    sources = {p.name: p.read_text(encoding="utf-8") for p in email_library_paths(True)}
+    sources = {static_js_url(p): p.read_text(encoding="utf-8") for p in email_library_paths(True)}
     vocabulary: set[str] = set()
     for source in sources.values():
         vocabulary |= _bound_names(source)
@@ -209,7 +210,7 @@ def test_no_module_uses_a_package_name_it_never_bound():
 def test_every_package_module_is_precached():
     sw = _SW.read_text(encoding="utf-8")
     for path in email_library_paths():
-        url = "/static/js/emailLibrary/" + path.name
+        url = static_js_url(path)
         assert f"'{url}'" in sw, (
             f"{url} is not in the static/sw.js precache, so a panel that works "
             "online will not open offline"
@@ -224,7 +225,7 @@ def test_every_package_module_evaluates_on_its_own_in_a_browser():
     Importing the entry module first would hide exactly that.
     """
     urls = ["/static/js/emailLibrary.js"] + [
-        "/static/js/emailLibrary/" + p.name for p in email_library_paths()
+        static_js_url(p) for p in email_library_paths()
     ]
     script = r'''
       import { chromium } from 'playwright';
@@ -314,3 +315,48 @@ def test_wrapper_and_entry_module_hand_out_the_same_functions():
         "not every export is callable: "
         f"{sorted(set(data['names']) - set(data['callable']))}"
     )
+
+
+def test_email_list_renders_sync_age_from_a_successful_response():
+    script = r'''
+      import assert from 'node:assert/strict';
+      import { chromium } from 'playwright';
+      const origin = process.env.ODYSSEUS_TEST_STATIC_ORIGIN;
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const page = await browser.newPage();
+        await page.goto(`${origin}/static/js/documentStats.js`);
+        await page.setContent(`
+          <div id="toast"></div><div id="chat-container"></div><div id="sidebar"></div>
+          <div id="email-lib-grid"></div><div id="email-lib-stats"></div>
+          <div id="email-lib-sync-status"></div>
+        `);
+        await page.route('**/api/email/**', route => {
+          const url = new URL(route.request().url());
+          if (url.pathname === '/api/email/list') {
+            return route.fulfill({ json: {
+              emails: [], total: 0,
+              sync: { updated_at: new Date(Date.now() - 90000).toISOString() },
+            } });
+          }
+          return route.fulfill({ json: {} });
+        });
+        await page.evaluate(async () => {
+          const { _loadEmails } = await import('/static/js/emailLibrary/index.js');
+          await _loadEmails({ force: true, useCache: false });
+        });
+        assert.equal(await page.textContent('#email-lib-sync-status'), 'Last: 1m ago');
+        assert.equal(await page.textContent('#email-lib-stats'), '0 emails');
+        assert.doesNotMatch(await page.textContent('#email-lib-grid'), /Failed to load/);
+      } finally {
+        await browser.close();
+      }
+    '''
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=40,
+    )
+    assert result.returncode == 0, result.stderr

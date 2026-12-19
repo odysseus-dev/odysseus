@@ -198,3 +198,68 @@ def bare_module_stubs():
             continue
         found.add(name)
     return found
+
+
+def _drop_if_same(dotted_name, expected):
+    if sys.modules.get(dotted_name) is expected:
+        sys.modules.pop(dotted_name, None)
+    pkg_name, _, attr = dotted_name.rpartition(".")
+    pkg = sys.modules.get(pkg_name)
+    if pkg is not None and getattr(pkg, "__dict__", {}).get(attr) is expected:
+        delattr(pkg, attr)
+
+
+@contextmanager
+def import_under_stubs(stub_names, *targets):
+    """Import ``targets`` with ``MagicMock`` stubs for heavy modules, then undo exactly that.
+
+    Only modules absent from ``sys.modules`` are stubbed. On exit every stub
+    this call installed is removed (with its parent-package attribute), and
+    each target that was first imported inside the block is dropped, because
+    it captured references to the stubs. Names already imported for real are
+    never touched, so the surrounding suite's import state is unchanged.
+    Objects imported inside the block keep working for the calling module.
+    """
+    from unittest.mock import MagicMock
+
+    preexisting = {target: sys.modules.get(target) for target in targets}
+    injected = {}
+    for name in stub_names:
+        if name not in sys.modules:
+            injected[name] = sys.modules[name] = MagicMock()
+    try:
+        yield
+    finally:
+        for target, before in preexisting.items():
+            imported = sys.modules.get(target)
+            if before is None and imported is not None:
+                _drop_if_same(target, imported)
+        for name, stub in injected.items():
+            _drop_if_same(name, stub)
+
+
+def _in_tree(name, prefixes):
+    return any(name == prefix or name.startswith(prefix + ".") for prefix in prefixes)
+
+
+@contextmanager
+def preserve_module_trees(*prefixes):
+    """Restore every module under ``prefixes`` (package and submodules) on exit.
+
+    Use around a block that re-imports a package fresh, for example to get a
+    real copy while heavy dependencies are stubbed. Modules first imported in
+    the block are dropped, replaced modules are reinstated, and parent-package
+    attributes are restored, so the rest of the suite keeps the module objects
+    it already holds. Objects imported in the block keep working for the caller.
+    """
+    saved = {name: module for name, module in sys.modules.items() if _in_tree(name, prefixes)}
+    saved_attrs = {name: _save_one(name)[1] for name in saved}
+    try:
+        yield
+    finally:
+        for name in [name for name in sys.modules if _in_tree(name, prefixes) and name not in saved]:
+            clear_module(name)
+        for name, module in saved.items():
+            sys.modules[name] = module
+        for name, attr in saved_attrs.items():
+            _restore_parent_attr(name, attr)

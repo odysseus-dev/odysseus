@@ -421,7 +421,7 @@ async def test_cancelled_audit_closes_stream_in_originating_context(monkeypatch)
         finally:
             bound.reset(token)
             closed.append(asyncio.current_task())
-    monkeypatch.setattr('src.agent_loop.stream_agent_loop', stream)
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', stream)
     task = asyncio.create_task(routes._run_skill_audit_arm([], 'url', 'm', {}, 'alice'))
     await opened.wait()
     task.cancel()

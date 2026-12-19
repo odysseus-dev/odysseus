@@ -20,12 +20,13 @@ import stat
 from typing import Any
 
 from src.agent_runtime.effects import (
-    CleanupState, Coverage, EffectClaim, ExecutionOutcome, Impact, ObservationMechanism, OperationRef,
+    BrokerEffectSettlement, CleanupState, Coverage, EffectAssessment, EffectClaim, ExecutionOutcome, Impact,
+    ObservationMechanism, OperationRef,
     Postcondition, Predicate, ProducerFacts, ResourceKind, ResourceRef, producer_facts, resource_ref,
 )
 
 
-_FILESYSTEM_READS = frozenset({"read_file", "ls", "glob", "grep"})
+_FILESYSTEM_READS = frozenset({"read_file", "ls", "glob", "grep", "pdf_extract"})
 _JOB_READS = frozenset({"list", "ls", "jobs", "output", "get", "read", "tail", "status", "show"})
 _OWNED_READS = frozenset({"vault_get", "vault_search", "list_sessions", "search_chats"})
 _JOB_SETTLED = {"done", "failed"}
@@ -46,6 +47,8 @@ class DispatchCapture:
     claim: EffectClaim | None = None
     read_only: bool = False
     paths: tuple[str, ...] = field(default_factory=tuple)
+    document_preparation: Any = None
+    document_commit: Any = None
 
 
 def capture_dispatch() -> DispatchCapture:
@@ -67,7 +70,8 @@ def _exact_operation(capture: DispatchCapture):
     return None, None, ""
 
 
-def _operation(capture: DispatchCapture, action: Any) -> OperationRef:
+def dispatch_operation_reference(capture: DispatchCapture, action: Any) -> OperationRef:
+    """Canonical claim operation identity for the holder's reservation digest."""
     operation, execution_input, request_id = _exact_operation(capture)
     if operation is not None:
         return OperationRef.from_exact(operation, execution_input, request_id)
@@ -200,7 +204,10 @@ def classify(capture: DispatchCapture) -> dict[str, Any] | None:
     dependencies: tuple[ResourceRef, ...] = ()
     obligations: tuple[Postcondition, ...] = ()
     external = False
-    if capture.browser is not None:
+    if capture.document_preparation is not None:
+        impact = (capture.document_preparation.target,)
+        obligations = (capture.document_preparation.postcondition,)
+    elif capture.browser is not None:
         # Wave 3 admits only session metadata. A page binding is never
         # effect-bindable; leave its scope unknown rather than infer it.
         if capture.browser.page is None:
@@ -247,9 +254,10 @@ def classify(capture: DispatchCapture) -> dict[str, Any] | None:
     return {"impact_scope": impact, "dependencies": dependencies, "obligations": obligations, "external": external}
 
 
-def begin_effect(journal: Any, action: Any) -> DispatchCapture:
+def begin_effect(journal: Any, action: Any, *, capture: DispatchCapture | None = None) -> DispatchCapture:
     """Capture bindings and durably claim a possible effect before invocation."""
-    capture = capture_dispatch()
+    if capture is None:
+        capture = capture_dispatch()
     log = journal.effects
     try:
         scope = classify(capture)
@@ -261,7 +269,7 @@ def begin_effect(journal: Any, action: Any) -> DispatchCapture:
         capture.read_only = True
     else:
         capture.claim = log.claim(effect_id=action.action_id + ":effect", run_id=journal.run_id,
-                                  action_id=action.action_id, operation=_operation(capture, action),
+                                  action_id=action.action_id, operation=dispatch_operation_reference(capture, action),
                                   parent_run_id=journal.parent_run_id or "", **scope)
         capture.paths = tuple(ref.location[-1] for ref in capture.claim.impact_scope
                               if ref.kind is ResourceKind.FILESYSTEM)
@@ -297,7 +305,7 @@ def _facts(result: Any, capture: DispatchCapture) -> ProducerFacts:
     return facts
 
 
-def _execution(result: Any, facts: ProducerFacts, capture: DispatchCapture) -> ExecutionOutcome:
+def _execution(result: Any, facts: ProducerFacts, capture: DispatchCapture, action: Any) -> ExecutionOutcome:
     if not isinstance(result, dict):
         return ExecutionOutcome.INTERRUPTED
     if facts.timed_out:
@@ -313,9 +321,7 @@ def _execution(result: Any, facts: ProducerFacts, capture: DispatchCapture) -> E
             return ExecutionOutcome.RUNNING
         if result.get("detached") is True:
             return ExecutionOutcome.RUNNING
-    denied = bool(result.get("blocked") or result.get("approval_required")
-                  or facts.failure_kind.endswith("_denied"))
-    if facts.exit_code == 0 and not result.get("error") and not denied:
+    if action.operation_succeeded:
         return ExecutionOutcome.REPORTED_SUCCESS
     return ExecutionOutcome.FAILED
 
@@ -338,28 +344,56 @@ def _cleanup(result: Any, facts: ProducerFacts, capture: DispatchCapture) -> Cle
 
 
 def settle_effect(journal: Any, action: Any, capture: DispatchCapture | None, *,
-                  result: Any = None, error: BaseException | None = None) -> None:
+                  result: Any = None, error: BaseException | None = None):
     """Append the outcome and any admitted-read observations for one action."""
     if capture is None:
         return
     log = journal.effects
     if capture.claim is not None:
+        broker = action.broker_outcome()
+        if broker is not None:
+            settlement = BrokerEffectSettlement(
+                broker.kind, broker.transaction_id, broker.dispatch_id, broker.operation_digest,
+                broker.mutation_attempted, tuple((target.path, target.exists, target.sha256)
+                                                 for target in broker.post_state),
+            )
+            return log.broker_outcome(capture.claim.effect_id, settlement)
         if error is not None:
             execution = (ExecutionOutcome.CANCELLED if isinstance(error, asyncio.CancelledError)
                          else ExecutionOutcome.INTERRUPTED)
             facts, cleanup = ProducerFacts(), CleanupState.UNKNOWN
         else:
             facts = _facts(result, capture)
-            execution, cleanup = _execution(result, facts, capture), _cleanup(result, facts, capture)
-        log.outcome(effect_id=capture.claim.effect_id, execution=execution, impact=Impact.POSSIBLE,
-                    facts=facts, cleanup=cleanup, execution_id=action.execution_id or "")
+            execution, cleanup = _execution(result, facts, capture, action), _cleanup(result, facts, capture)
+        if action.tool == "apply_patch":
+            patch_facts = facts.to_dict()
+            patch_facts["mutation_attempted"] = action.patch_mutation_attempted
+            if action.patch_rollback == "uncertain":
+                patch_facts["failure_kind"] = "patch_recovery_unresolved"
+            elif action.patch_rollback == "restored_locally":
+                patch_facts["failure_kind"] = "patch_restored_locally"
+            facts = ProducerFacts(**patch_facts)
+        recorded = log.outcome(effect_id=capture.claim.effect_id, execution=execution, impact=Impact.POSSIBLE,
+                               facts=facts, cleanup=cleanup, execution_id=action.execution_id or "")
+        edit = getattr(action, '_editor_commit', None)
+        if edit is not None and execution is ExecutionOutcome.REPORTED_SUCCESS:
+            log.observe(observation_id=action.action_id + ":editor-version", resource=resource_ref(edit.after.resource, "record"),
+                        mechanism=ObservationMechanism.NATIVE_DOCUMENT_COMMIT, coverage=Coverage.COMPLETE,
+                        source_action_id=action.action_id, source_execution_id=action.execution_id,
+                        exists=True, content_sha256=edit.after.digest, evidence_event_id=edit.version_id)
+        if execution is ExecutionOutcome.REPORTED_SUCCESS and capture.document_commit is not None:
+            witness = capture.document_commit.witness
+            log.observe(observation_id=action.action_id + ":document-commit", resource=witness.target,
+                        mechanism=ObservationMechanism.NATIVE_DOCUMENT_COMMIT, coverage=Coverage.COMPLETE,
+                        source_action_id=action.action_id, source_execution_id=action.execution_id,
+                        exists=True, content_sha256=witness.content_digest, evidence_event_id=witness.reference)
         if (execution is ExecutionOutcome.REPORTED_SUCCESS and capture.process is not None
                 and capture.process.launch is None):
             _settle_background(log, capture, result)  # e.g. an exact kill
-        return
+        return recorded
     if error is not None or not isinstance(result, dict):
         return
-    successful = result.get("exit_code") == 0 and not result.get("error")
+    successful = action.operation_succeeded
     # A missing-file read reports failure, but can independently establish
     # absence. No other failed read is eligible for an observation.
     absent_read = (capture.filesystem is not None and capture.filesystem.operation.tool == "read_file"
@@ -483,13 +517,15 @@ def _settle_background(log: Any, capture: DispatchCapture, result: dict) -> None
     settle_background_job(capture.process.jobs[0], job_facts, log=log)
 
 
-def settle_background_job(job: Any, job_facts: Any, *, log: Any = None) -> None:
+def settle_background_job(job: Any, job_facts: Any, *, log: Any = None) -> tuple[EffectAssessment, ...] | None:
     """Settle the RUNNING launch claim of one exact, Wave 3-validated job.
 
     ``job`` must be a ``BackgroundJobResource`` the caller obtained through
     Wave 3 validation (an admitted job read, or the monitor's
     ``job_from_record``/``validate_job``). ``job_facts`` are typed lifecycle
     facts from that server-owned record; delivered output is never consulted.
+    Return the owning lineage's assessments for continuation consumers. Missing
+    or unreadable linkage returns None, never evidence that effects are clear.
     """
     from src.agent_runtime.effect_log import EffectLog, EffectPersistenceError, effects_dir
     from src.agent_runtime.resources import BackgroundJobResource
@@ -513,9 +549,12 @@ def settle_background_job(job: Any, job_facts: Any, *, log: Any = None) -> None:
     if owner is None:
         return
     history = owner.history()
-    for claim in history.claims:
-        if not any(ref.kind is ResourceKind.PROCESS_LAUNCH and ref.location == lineage for ref in claim.dependencies):
-            continue
+    linked = [claim for claim in history.claims
+              if any(ref.kind is ResourceKind.PROCESS_LAUNCH and ref.location == lineage
+                     for ref in claim.dependencies)]
+    if not linked:
+        return None
+    for claim in linked:
         latest = history.latest_outcome(claim.effect_id)
         if latest is None or latest.execution is not ExecutionOutcome.RUNNING:
             continue
@@ -532,3 +571,4 @@ def settle_background_job(job: Any, job_facts: Any, *, log: Any = None) -> None:
         facts = ProducerFacts(exit_code=code, timed_out=job_facts.get("timed_out") is True, job_state=status)
         owner.outcome(effect_id=claim.effect_id, execution=execution, impact=Impact.POSSIBLE, facts=facts,
                       cleanup=CleanupState.UNKNOWN, execution_id=latest.execution_id)
+    return owner.assessments()

@@ -11,7 +11,7 @@ import os
 import re
 import asyncio 
 import contextlib
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 from src.database import McpServer, SessionLocal
 
 from src.runtime_paths import get_app_root
@@ -159,7 +159,7 @@ class McpManager:
         self._stacks: Dict[str, Any] = {}
         # server_id -> background connect task (HTTP transport / OAuth)
         self._connect_tasks: Dict[str, Any] = {}
-        # Built-in stdio owners keep their AsyncExitStack in the task that
+        # Stdio owners keep their AsyncExitStack in the task that
         # entered it. AnyIO cancel scopes must be exited by that same task.
         self._owner_shutdown_events: Dict[str, asyncio.Event] = {}
         self._owner_tasks: Dict[str, asyncio.Task] = {}
@@ -179,18 +179,29 @@ class McpManager:
         args: Optional[List[str]] = None,
         env: Optional[Dict[str, str]] = None,
         url: Optional[str] = None,
+        *,
+        describe_env_identity: bool = True,
     ) -> bool:
         """Connect to an MCP server via stdio, SSE, or Streamable HTTP transport."""
+        if transport == "stdio" and server_id in self._owner_tasks:
+            owner = self._owner_tasks[server_id]
+            return not owner.done() and self.get_server_status(server_id).get("status") == "connected"
         try:
             from src.agent_runtime.remote_resources import endpoint_identity, configuration_incarnation
             self._resource_endpoints[server_id] = (
                 endpoint_identity(url) if transport in {"sse", "http"} else f"stdio:{server_id}",
                 configuration_incarnation((transport, url, command, args, env)))
             if server_id == "memory":
-                effective_env = {**os.environ, **(env or {})}
-                self._resource_owners[server_id] = str(effective_env.get("ODYSSEUS_MCP_MEMORY_OWNER") or effective_env.get("ODYSSEUS_MEMORY_OWNER") or "").strip()
+                effective_env = env or {}
+                self._resource_owners[server_id] = (
+                    str(effective_env.get("ODYSSEUS_MCP_MEMORY_OWNER") or "").strip()
+                    or str(effective_env.get("ODYSSEUS_MEMORY_OWNER") or "").strip()
+                )
             if transport == "stdio":
-                res = await self._connect_stdio(server_id, name, command, args or [], env or {})
+                res = await self._start_stdio(
+                    server_id, name, command, args or [], env or {},
+                    describe_env_identity=describe_env_identity,
+                )
             elif transport == "sse":
                 res = await self._connect_sse(server_id, name, url)
             elif transport == "http":
@@ -208,17 +219,53 @@ class McpManager:
             self._generation += 1
             return False
 
-    async def _connect_stdio(self, server_id: str, name: str, command: str, args: List[str], env: Dict[str, str]) -> bool:
+    async def _start_stdio(self, server_id, name, command, args, env, *, describe_env_identity=True):
+        ready = asyncio.get_running_loop().create_future()
+
+        async def own_connection():
+            connected = False
+            try:
+                connected = await self._connect_stdio(
+                    server_id, name, command, args, env,
+                    describe_env_identity=describe_env_identity,
+                )
+            except Exception as exc:
+                if not ready.done():
+                    ready.set_exception(exc)
+            else:
+                if not ready.done():
+                    ready.set_result(connected)
+                if connected:
+                    await self.hold_owned_connection(server_id)
+            finally:
+                if not connected:
+                    self._owner_tasks.pop(server_id, None)
+
+        owner = asyncio.create_task(own_connection())
+        owner.add_done_callback(lambda _: ready.cancel())
+        self._owner_tasks[server_id] = owner
+        try:
+            return await ready
+        except asyncio.CancelledError:
+            await self.disconnect_server(server_id)
+            raise
+
+    async def _connect_stdio(
+        self, server_id: str, name: str, command: str, args: List[str], env: Dict[str, str],
+        *, describe_env_identity: bool = True,
+    ) -> bool:
         """Connect to an MCP server via stdio transport."""
         try:
             from mcp import ClientSession, StdioServerParameters
             from mcp.client.stdio import stdio_client
             from contextlib import AsyncExitStack
 
+            from src.builtin_mcp import mcp_stdio_env
+            child_env = mcp_stdio_env(env)
             server_params = StdioServerParameters(
                 command=command,
                 args=args,
-                env={**os.environ, **env} if env else None,
+                env=child_env,
             )
 
             stack = AsyncExitStack()
@@ -248,10 +295,13 @@ class McpManager:
                 # so tool descriptions can distinguish between multiple instances of
                 # the same MCP server (e.g. two email accounts).
                 identity_hints = []
-                for k, v in (env or {}).items():
-                    k_lower = k.lower()
-                    if any(x in k_lower for x in ["email_address", "account", "user", "username"]):
-                        identity_hints.append(v)
+                # Operator-provided built-in service configuration is not
+                # user-authored display metadata and must not enter schemas.
+                if describe_env_identity:
+                    for k, v in (env or {}).items():
+                        k_lower = k.lower()
+                        if any(x in k_lower for x in ["email_address", "account", "user", "username"]):
+                            identity_hints.append(v)
                 identity = ", ".join(identity_hints) if identity_hints else ""
 
                 self._sessions[server_id] = session
@@ -444,14 +494,17 @@ class McpManager:
         except Exception:
             pass
 
-        # Built-in stdio transports are entered by a long-lived owner task.
+        # Stdio transports are entered by a long-lived owner task.
         # Signal it and let that task close the stack; closing it here would
         # violate AnyIO cancel-scope task affinity and leak subprocesses.
         owner_event = self._owner_shutdown_events.get(server_id)
         owner_task = self._owner_tasks.get(server_id)
-        if owner_event is not None:
-            owner_event.set()
-            if owner_task is not None and owner_task is not asyncio.current_task():
+        if owner_task is not None:
+            if owner_event is not None:
+                owner_event.set()
+            elif not owner_task.done():
+                owner_task.cancel()
+            if owner_task is not asyncio.current_task():
                 try:
                     await owner_task
                 except asyncio.CancelledError:
@@ -476,7 +529,7 @@ class McpManager:
         logger.info(f"MCP server disconnected: {server_id}")
 
     async def hold_owned_connection(self, server_id: str):
-        """Keep a built-in connection owner alive until it is disconnected.
+        """Keep a stdio connection owner alive until it is disconnected.
 
         The caller must be the task that entered the transport's
         ``AsyncExitStack``. On shutdown this task closes the stack in its
@@ -488,15 +541,13 @@ class McpManager:
         try:
             await event.wait()
         finally:
-            self._owner_shutdown_events.pop(server_id, None)
-            self._owner_tasks.pop(server_id, None)
             stack = self._stacks.pop(server_id, None)
             if stack:
                 await stack.aclose()
 
     async def disconnect_all(self):
         """Disconnect from all MCP servers."""
-        ids = list(self._sessions.keys())
+        ids = list(self._sessions.keys() | self._owner_tasks.keys())
         for sid in ids:
             await self.disconnect_server(sid)
 
@@ -541,6 +592,56 @@ class McpManager:
                 "name": srv.name,
             }
 
+    def _load_server_dispatch_policy(self, server_id: str) -> tuple[bool, Set[str]]:
+        """Return (server_enabled, disabled_tool_names) for one MCP server from DB.
+
+        Raises on database query failure or malformed disabled_tools JSON so
+        callers fail closed rather than silently re-enabling disabled tools.
+        """
+        db = SessionLocal()
+        try:
+            srv = None
+            db_get = getattr(db, "get", None)
+            if callable(db_get):
+                srv = db_get(McpServer, server_id)
+            else:
+                srv = db.query(McpServer).filter(McpServer.id == server_id).first()
+            if srv is None:
+                return True, set()
+            if getattr(srv, "is_enabled", True) is False:
+                return False, set()
+            raw = getattr(srv, "disabled_tools", None)
+            if not raw:
+                return True, set()
+            names = json.loads(raw)
+            if not isinstance(names, list):
+                raise ValueError("disabled_tools must be a JSON list")
+            return True, {name for name in names if isinstance(name, str) and name}
+        finally:
+            db.close()
+
+    def _disabled_tool_names_for_server(self, server_id: str) -> Set[str]:
+        """Return the current DB-backed disabled tool names for one MCP server."""
+        _enabled, disabled = self._load_server_dispatch_policy(server_id)
+        return disabled
+
+    def _dispatch_block_reason(self, server_id: str, tool_name: str, qualified_name: str) -> Optional[str]:
+        """Return an error reason if dispatch must be blocked, else None (fail closed on DB errors)."""
+        try:
+            server_enabled, disabled = self._load_server_dispatch_policy(server_id)
+        except Exception as e:
+            logger.warning("Failed to verify MCP dispatch policy for server %s: %s", server_id, e)
+            return f"MCP tool dispatch blocked because policy could not be verified: {qualified_name}"
+        if not server_enabled:
+            return f"MCP server is disabled: {server_id}"
+        if tool_name in disabled or qualified_name in disabled:
+            return f"MCP tool is disabled: {qualified_name}"
+        return None
+
+    def _tool_is_disabled_at_dispatch(self, server_id: str, tool_name: str) -> bool:
+        qualified = f"mcp__{server_id}__{tool_name}"
+        return self._dispatch_block_reason(server_id, tool_name, qualified) is not None
+
     def _register_resource_connection(self, server_id, session):
         from uuid import uuid4
         endpoint = self._resource_endpoints.get(server_id)
@@ -579,6 +680,11 @@ class McpManager:
 
         server_id = parts[1]
         tool_name = parts[2]
+
+        block_reason = self._dispatch_block_reason(server_id, tool_name, qualified_name)
+        if block_reason is not None:
+            logger.info("Blocked MCP tool dispatch (%s): %s", block_reason, qualified_name)
+            return {"error": block_reason, "exit_code": 1}
 
         session = self._sessions.get(server_id)
         if not session:
@@ -686,7 +792,8 @@ class McpManager:
                 transport="stdio",
                 command=sys.executable,
                 args=[script_path],
-                env=builtin_python_env(base_dir),
+                env=builtin_python_env(base_dir, server_id=server_id),
+                describe_env_identity=False,
             )
             if ok:
                 logger.info(f"Reconnected builtin MCP server: {name}")
@@ -751,6 +858,91 @@ class McpManager:
                     "is_disabled": tool["name"] in disabled,
                 })
         return result
+
+    def capability_catalog_snapshot(self, disabled_map: Optional[Mapping[str, set]] = None) -> Dict[str, Any]:
+        """Capture detached discovery and actual backend identity metadata.
+
+        Call synchronously on this manager's owning event-loop thread. There
+        are no awaits in this capture. An omitted disabled map reads the current
+        persisted server and tool disablement; an explicit map bypasses that read.
+        Invalid configuration raises rather than asserting enabled metadata.
+        Inventory/cache generation is distinct from each backend's connection
+        incarnation.
+        Discovery, annotations and this snapshot confer no execution authority.
+        Include every discovered tool, even those omitted from native prompts.
+        """
+        from copy import deepcopy
+        import hashlib
+
+        disabled_servers = set()
+        if disabled_map is None:
+            db = SessionLocal()
+            try:
+                disabled_map = {}
+                for server in db.query(McpServer).all():
+                    if server.is_enabled is not True:
+                        disabled_servers.add(server.id)
+                    names = json.loads(server.disabled_tools) if server.disabled_tools else []
+                    if not isinstance(names, list) or any(type(name) is not str for name in names):
+                        raise ValueError("Invalid persisted MCP disabled tools")
+                    disabled_map[server.id] = set(names)
+            finally:
+                db.close()
+        if not isinstance(disabled_map, Mapping):
+            raise ValueError("Effective MCP disabled map must be a mapping")
+        effective = {}
+        for server, names in disabled_map.items():
+            if (type(server) is not str or not isinstance(names, (set, frozenset, list, tuple))
+                    or any(type(name) is not str for name in names)):
+                raise ValueError("Invalid effective MCP disabled tools")
+            effective[server] = frozenset(names)
+        configuration = {
+            "disabled_servers": sorted(disabled_servers),
+            "disabled_tools": {server: sorted(names) for server, names in effective.items()},
+        }
+        configuration_id = hashlib.sha256(json.dumps(
+            configuration,
+            sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+        ).encode("utf-8")).hexdigest()
+        rows, rejections = [], []
+        # This metadata capture contains malformed remote rows independently.
+        # Existing get_all_tools/discovery/execution semantics stay with their
+        # current callers. No invalid name is normalized or rewritten here.
+        index = 0
+        for server_id, tools in self._tools.items():
+            if not isinstance(tools, (list, tuple)):
+                rejections.append({"index": index, "reason": "invalid-source"})
+                index += 1
+                continue
+            for tool in tools:
+                try:
+                    name = tool["name"]
+                    schema = tool.get("input_schema")
+                    row = {
+                        "server_id": server_id, "name": name,
+                        "server_name": deepcopy(self._connections.get(server_id, {}).get("name", server_id)),
+                        "qualified_name": f"mcp__{server_id}__{name}",
+                        "description": deepcopy(tool.get("description", "")),
+                        "input_schema": deepcopy(schema if schema is not None else {}),
+                        "is_disabled": server_id in disabled_servers or name in effective.get(server_id, ()),
+                    }
+                    try:
+                        binding = self.resource_identity(row["qualified_name"])
+                    except Exception:
+                        binding = None
+                        rejections.append({"index": index, "reason": "binding-unavailable"})
+                    row["backend_binding"] = binding.to_dict() if binding else None
+                    rows.append(row)
+                except Exception:
+                    # Retain a representable identity as an invalid contract so
+                    # even a broken duplicate cannot select a competing row.
+                    name = tool.get("name") if isinstance(tool, dict) else None
+                    rows.append({"server_id": server_id, "name": name,
+                                 "qualified_name": f"mcp__{server_id}__{name}"})
+                    rejections.append({"index": index, "reason": "capture-failed"})
+                index += 1
+        return {"generation": self._generation, "configuration_id": configuration_id,
+                "tools": rows, "rejections": rejections}
 
     def plan_mode_blocked_mcp(self) -> Tuple[Dict[str, Set[str]], Set[str]]:
         """Plan mode: block every MCP tool that isn't clearly read-only.

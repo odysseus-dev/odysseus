@@ -7,7 +7,7 @@ prose for that round, which is the only path that produced such a turn.
 """
 
 import src.llm_core as llm_core
-from src.agent_loop import _append_tool_results
+from backend.agent.tool_history import append_tool_results
 
 _RESULT = "bash: ok\nhello"
 _RECORD = {
@@ -24,7 +24,7 @@ def _replay_messages(round_response="", round_reasoning=""):
         {"role": "system", "content": "system preface"},
         {"role": "user", "content": "run the command and summarise it"},
     ]
-    _append_tool_results(
+    append_tool_results(
         messages,
         round_response,
         [],

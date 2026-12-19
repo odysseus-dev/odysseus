@@ -366,8 +366,15 @@ def email_health(accounts: List[Dict[str, Any]],
         return _svc("email", DISABLED, "No email accounts configured.")
     if connect is None:
         from routes.email_helpers import _imap_connect
-        # Impose the service-health budget on the IMAP connect itself.
-        connect = lambda aid: _imap_connect(aid, timeout=_PROBE_TIMEOUT)  # noqa: E731
+
+        def _open(acc: Dict[str, Any]):
+            # Impose the service-health budget on the IMAP connect itself.
+            # The owner is required once auth is on (see _get_email_config).
+            return _imap_connect(acc.get("account_id"), owner=acc.get("owner") or "",
+                                 timeout=_PROBE_TIMEOUT)
+    else:
+        def _open(acc: Dict[str, Any]):
+            return connect(acc.get("account_id"))
 
     def _label(acc: Dict[str, Any]) -> str:
         return acc.get("account_name") or acc.get("account_id") or "account"
@@ -378,7 +385,7 @@ def email_health(accounts: List[Dict[str, Any]],
             return {"name": name, "ok": False, "error": "no_host",
                     "next_step": _next_step_for("no_host")}
         try:
-            conn = connect(acc.get("account_id"))
+            conn = _open(acc)
             try:
                 conn.logout()
             except Exception:
