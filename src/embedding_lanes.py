@@ -88,27 +88,10 @@ def _metadata(lane_name: str, url: str, model: str, dimension: int, fingerprint:
 
 
 def _load_custom_endpoint() -> Dict[str, str]:
-    try:
-        from src.embeddings import _load_persisted_endpoint
-        persisted = _load_persisted_endpoint()
-    except Exception:
-        persisted = {}
+    from src.embeddings import configured_embedding_endpoint
 
-    url = persisted.get("url") or os.environ.get("EMBEDDING_URL", "")
-    if not url:
-        return {}
-
-    model = persisted.get("model") or os.environ.get("EMBEDDING_MODEL", "")
-    api_key = persisted.get("api_key") or os.environ.get("EMBEDDING_API_KEY", "")
-    if persisted.get("api_key"):
-        try:
-            from src.secret_storage import decrypt
-            api_key = decrypt(api_key)
-        except Exception:
-            logger.warning("Could not decrypt saved embedding endpoint API key")
-            api_key = ""
-
-    return {"url": url, "model": model, "api_key": api_key}
+    endpoint = configured_embedding_endpoint()
+    return endpoint if endpoint["url"] else {}
 
 
 def _build_fastembed_client():

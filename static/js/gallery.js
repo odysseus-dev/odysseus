@@ -2,16 +2,23 @@
  * Gallery Module — photo backup + AI-generated image library.
  */
 
-import uiModule from './ui.js';
-import { loadPanel } from './panels.js';
+import { formatRecentAge } from './shared/domain/relativeTime.js';
+import uiModule from './ui.js?v=20260916largetoolscroll1';
+import { debounceTrailing } from './shared/platform/debounce.js';
+import { downloadBlob } from './shared/platform/downloads.js';
+import { loadPanel } from './panels.js?v=20260909movepicklayer1';
 import spinnerModule from './spinner.js';
 import { makeWindowDraggable } from './windowDrag.js';
 import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import sessionModule from './sessions.js';
-import fileHandlerModule from './fileHandler.js';
+import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
+import { escapeHtml } from './shared/domain/html.js';
+import { derivePhotoFallbackName, isVideoUrl } from './gallery/domain/library/photoMetadata.js';
+import { renderGallerySkeletons, renderGalleryGrid, renderGalleryLoadError } from './gallery/ui/library/photoGrid.js';
 
 const API_BASE = window.location.origin;
+const ACTIVE_EDITOR_SESSION_KEY = 'odysseus-gallery-active-editor-v1';
 let _open = false;
 let _galleryResizeHandler = null;
 
@@ -25,6 +32,28 @@ let _galleryResizeHandler = null;
 // was never loaded there is no edit session to close, and none can be open.
 let _editorMod = null;
 let _editorLoading = false;
+
+// True while the editor DOM is built in the Edit tab. _buildEditor() puts the
+// `gallery-editor` class on the container itself and closeEditor() leaves it
+// there, so neither that class nor a `.gallery-editor` descendant can tell the
+// editor from the landing. The editor body only exists while it is mounted.
+function _editorMounted() {
+  return !!document.querySelector('#gallery-editor-container > .ge-editor-body');
+}
+
+// The editor shell is mounted before the size prompt resolves. A cancellation
+// can therefore finish while the Gallery loader's transient flag is stale;
+// restore the visible landing from the DOM after the editor tears down.
+if (!window.__galleryEditorSetupCancelHandler) {
+  window.__galleryEditorSetupCancelHandler = () => {
+    const container = document.getElementById('gallery-editor-container');
+    const tab = document.querySelector('#gallery-editor-tab.active');
+    if (container && tab && !_editorMounted()) {
+      _renderEditorLanding();
+    }
+  };
+  window.addEventListener('gallery-editor-setup-cancelled', window.__galleryEditorSetupCancelHandler);
+}
 
 async function _loadEditor() {
   _editorLoading = true;
@@ -61,6 +90,54 @@ function closeEditor(...args) {
 // use this to refuse to tear the container down under an edit that is opening.
 function isEditorOpen() {
   return _editorLoading || (_editorMod ? _editorMod.isEditorOpen() : false);
+}
+
+function _readActiveEditorSession() {
+  try {
+    const raw = sessionStorage.getItem(ACTIVE_EDITOR_SESSION_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw);
+    if (!value || (!value.draftId && !value.imageUrl && !value.imageId
+      && !(Number(value.width) > 0 && Number(value.height) > 0))) return null;
+    return value;
+  } catch (_) {
+    return null;
+  }
+}
+
+// Gallery is normally lazy and transient. If an edit was active in this tab
+// before refresh, restore that edit after the gallery shell has been mounted.
+async function _restoreActiveEditorAfterRefresh() {
+  const saved = _readActiveEditorSession();
+  if (!saved) return;
+  try {
+    openGallery();
+    let editorTab = null;
+    // The gallery module is lazy-loaded during startup. Give its synchronous
+    // mount a few frames to complete before treating the restore as failed.
+    for (let attempt = 0; attempt < 12 && !editorTab; attempt += 1) {
+      editorTab = document.querySelector('#gallery-modal .gallery-tab[data-tab="editor"]');
+      if (!editorTab) await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+    if (!editorTab) return;
+    editorTab.click();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await openEditor(
+      saved.draftId ? null : (saved.imageUrl || null),
+      saved.imageId || null,
+      saved.width > 0 && saved.height > 0 ? { w: saved.width, h: saved.height } : null,
+      saved.draftName || null,
+      saved.draftId || null,
+    );
+  } catch (error) {
+    console.warn('[gallery] active editor restore failed', error);
+  }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => setTimeout(_restoreActiveEditorAfterRefresh, 0), { once: true });
+} else {
+  setTimeout(_restoreActiveEditorAfterRefresh, 0);
 }
 
 // Auto-refresh gallery when new image is generated
@@ -109,7 +186,10 @@ function _computeFetchLimit() {
   const rows = Math.ceil(gridH / ROW_H) + 2; // +2 buffer rows for scroll
   return Math.min(100, Math.max(24, cols * rows));
 }
-let _searchDebounce = null;
+const _searchDebounce = debounceTrailing((input) => {
+  _search = input.value.trim();
+  _fetchLibrary(false);
+}, 300);
 let _escHandler = null;
 let _albums = [];
 // Albums tab — search filter + multi-select state. Mirrors what the
@@ -120,28 +200,25 @@ const _albumSelected = new Set();
 
 // ---- API helpers ----
 
+let _libraryFetchSeq = 0;
+
 async function _fetchLibrary(append) {
+  const seq = ++_libraryFetchSeq;
   // Recompute the page size each fetch so resizing / fullscreening the
   // window between loads pulls the right number of photos.
-  _limit = _computeFetchLimit();
-  // First load with nothing on screen → show skeleton tiles instead of a blank
+  const limit = _computeFetchLimit();
+  const offset = append ? _offset : 0;
+  // First load with nothing on screen -> show skeleton tiles instead of a blank
   // grid that then snaps to full. BUT: if the last successful load returned
-  // zero items, skip the skeleton entirely — otherwise empty accounts flash
+  // zero items, skip the skeleton entirely - otherwise empty accounts flash
   // 8-20 placeholder tiles for ~200ms before snapping to the "No photos yet"
   // message, which read as glitchy.
   if (!append && _items.length === 0) {
     let _knownEmpty = false;
     try { _knownEmpty = localStorage.getItem('gallery-known-empty') === '1'; } catch (_) {}
-    if (!_knownEmpty) _renderSkeletons(_limit);
+    if (!_knownEmpty) _renderSkeletons(limit);
   }
-  if (!append) {
-    _offset = 0;
-    // Leave _items untouched until the response arrives — that's the
-    // stale-while-revalidate trick that lets the gallery feel instant on
-    // re-open. The new list replaces _items on success below; if the fetch
-    // fails, the previous photos stay visible.
-  }
-  const params = new URLSearchParams({ sort: _sort, offset: _offset, limit: _limit });
+  const params = new URLSearchParams({ sort: _sort, offset, limit });
   if (_sort === 'shuffle') params.set('seed', String(_shuffleSeed));
   if (_search) params.set('search', _search);
   if (_activeTags.length) params.set('tag', _activeTags.join(','));
@@ -150,11 +227,19 @@ async function _fetchLibrary(append) {
   if (_favoritesOnly) params.set('favorites', 'true');
   try {
     const res = await fetch(`${API_BASE}/api/gallery/library?${params}`, { credentials: 'same-origin' });
+    if (!res.ok) {
+      throw new Error(`Gallery fetch failed: HTTP ${res.status}`);
+    }
     const data = await res.json();
+    if (!data || !Array.isArray(data.items)) {
+      throw new Error('Gallery fetch returned invalid items payload');
+    }
+    _limit = limit;
+    _offset = offset;
     if (append) {
-      _items = _items.concat(data.items || []);
+      _items = _items.concat(data.items);
     } else {
-      _items = data.items || [];
+      _items = data.items;
     }
     // Cache an "empty" verdict so the next open of an empty gallery doesn't
     // flash skeleton tiles before the real "No photos yet" message.
@@ -171,9 +256,17 @@ async function _fetchLibrary(append) {
     _renderGrid();
     _renderTags(data.tags || []);
     _renderModels(data.models || []);
+    _renderAlbums();
     _renderStats();
   } catch (e) {
     console.error('Gallery fetch error:', e);
+    // Only the latest request may touch the grid, and only while it still
+    // shows this load's skeletons; existing cards, stats and pagination stay.
+    const grid = document.getElementById('gallery-grid');
+    if (seq === _libraryFetchSeq && !append && _items.length === 0
+        && grid && grid.querySelector('.gallery-card-skeleton')) {
+      renderGalleryLoadError(grid, document.getElementById('gallery-load-more'), () => _fetchLibrary(false));
+    }
   }
 }
 
@@ -301,12 +394,6 @@ function _isMediaFile(f) {
   return ['png','jpg','jpeg','webp','gif','mp4','mov','webm','mkv','m4v'].includes(ext);
 }
 
-// True if a URL/filename refers to a video — used to pick <video> vs <img>.
-function _isVideoUrl(url) {
-  const ext = (url || '').toLowerCase().split('?')[0].split('.').pop();
-  return ['mp4','mov','webm','mkv','m4v'].includes(ext);
-}
-
 // Recursively walk a webkit FileSystemEntry, returning all media Files under it.
 async function _walkEntryForImages(entry) {
   if (entry.isFile) {
@@ -403,6 +490,10 @@ function _renderStats() {
   if (el) el.textContent = `${_total} photo${_total !== 1 ? 's' : ''}`;
 }
 
+function _filterPill(label, value, attr) {
+  return `<span class="gallery-chip gallery-active-filter-pill" title="${_esc(label)}"><span>${_esc(value)}</span><button class="gallery-chip-clear" ${attr} aria-label="Clear ${_esc(label)} filter">&times;</button></span>`;
+}
+
 function _renderTags(tags) {
   // The global "every tag in the gallery" chip row under the search is gone —
   // it just piled up every user-added tag with no way to remove it. Filter by
@@ -438,14 +529,19 @@ function _renderAlbums() {
     if (!_activeAlbum) {
       fhtml += `<button class="gallery-chip gallery-chip-fav${_favoritesOnly ? ' active' : ''}" data-fav="true" title="Favorites">&#9829;</button>`;
     }
+    if (_search) fhtml += _filterPill('Search', `Search: ${_search}`, 'data-clear="search"');
+    if (_activeModel) fhtml += _filterPill('Source', _activeModel, 'data-clear="model"');
     _activeTags.forEach(t => {
-      fhtml += `<span class="gallery-chip gallery-chip-active-album" title="Filtered to tag — click × to remove"><span>#${_esc(t)}</span><button class="gallery-chip-clear" data-clear-tag="${_esc(t)}" aria-label="Remove tag filter">&times;</button></span>`;
+      fhtml += _filterPill('Tag', `#${t}`, `data-clear-tag="${_esc(t)}"`);
     });
     if (_activeAlbum) {
       const a = _albums.find(x => x.id === _activeAlbum);
       if (a) {
-        fhtml += `<span class="gallery-chip gallery-chip-active-album" title="Currently showing this album — click X to clear"><span>${_esc(a.name)}</span><button class="gallery-chip-clear" data-clear="album" aria-label="Clear album filter">&times;</button></span>`;
+        fhtml += _filterPill('Album', a.name, 'data-clear="album"');
       }
+    }
+    if (_search || _activeTags.length || _activeModel || _activeAlbum || _favoritesOnly) {
+      fhtml += `<button class="gallery-chip gallery-clear-all-filters" data-clear="all" title="Clear every gallery filter">Clear all</button>`;
     }
     filterC.innerHTML = fhtml;
     filterC.querySelector('.gallery-chip[data-album=""]')?.addEventListener('click', () => {
@@ -464,6 +560,36 @@ function _renderAlbums() {
     filterC.querySelector('.gallery-chip-clear[data-clear="album"]')?.addEventListener('click', (e) => {
       e.stopPropagation();
       _activeAlbum = null;
+      _fetchLibrary(false);
+      _renderAlbums();
+    });
+    filterC.querySelector('.gallery-chip-clear[data-clear="search"]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      _search = '';
+      const searchInput = document.getElementById('gallery-search');
+      if (searchInput) searchInput.value = '';
+      _fetchLibrary(false);
+      _renderAlbums();
+    });
+    filterC.querySelector('.gallery-chip-clear[data-clear="model"]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      _activeModel = null;
+      const modelSel = document.getElementById('gallery-model-filter');
+      if (modelSel) modelSel.value = '';
+      _fetchLibrary(false);
+      _renderAlbums();
+    });
+    filterC.querySelector('.gallery-clear-all-filters')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      _search = '';
+      _activeTags = [];
+      _activeModel = null;
+      _activeAlbum = null;
+      _favoritesOnly = false;
+      const searchInput = document.getElementById('gallery-search');
+      const modelSel = document.getElementById('gallery-model-filter');
+      if (searchInput) searchInput.value = '';
+      if (modelSel) modelSel.value = '';
       _fetchLibrary(false);
       _renderAlbums();
     });
@@ -509,7 +635,7 @@ function _ensureAlbumsToolbar(container) {
       </div>
       <button class="gallery-select-btn gallery-toolbar-action" id="gallery-albums-select-btn" title="Select for bulk actions" style="position:relative;top:2px;"><span style="position:relative;top:1px;">Select</span></button>
     </div>
-    <div class="memory-bulk-bar hidden" id="gallery-albums-bulk-bar">
+    <div class="memory-bulk-bar gallery-selection-bar hidden" id="gallery-albums-bulk-bar">
       <label class="memory-bulk-check-all" style="position:relative;top:-1px;"><input type="checkbox" id="gallery-albums-bulk-all"> All</label>
       <span id="gallery-albums-bulk-count" style="position:relative;top:-1px;">0 selected</span>
       <button class="memory-toolbar-btn" id="gallery-albums-bulk-delete" title="Delete selected" style="margin-left:auto;color:var(--color-error, #f44);position:relative;top:-3px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>Delete</button>
@@ -520,13 +646,12 @@ function _ensureAlbumsToolbar(container) {
 
   // Wire search — debounced re-render, same pattern as Photos.
   const searchInput = container.querySelector('#gallery-albums-search');
-  let _albumSearchDebounce = null;
+  const albumSearchDebounce = debounceTrailing(() => {
+    _albumSearch = searchInput.value;
+    _renderAlbumsGrid();
+  }, 150);
   searchInput.addEventListener('input', () => {
-    clearTimeout(_albumSearchDebounce);
-    _albumSearchDebounce = setTimeout(() => {
-      _albumSearch = searchInput.value;
-      _renderAlbumsGrid();
-    }, 150);
+    albumSearchDebounce();
   });
 
   // Wire Select + bulk bar — Cancel restores the normal click-to-open
@@ -574,6 +699,22 @@ function _updateAlbumBulkCount() {
   if (del) del.style.opacity = sel > 0 ? '1' : '0.5';
 }
 
+function _albumActionTiles() {
+  return `
+    <div class="gallery-card gallery-card-upload gallery-album-action-tile" id="gallery-albums-new">
+      <div class="gallery-card-upload-inner">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2 2h10v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><line x1="12" y1="12" x2="12" y2="18"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+        <div class="gallery-card-upload-label">New album</div>
+      </div>
+    </div>
+    <div class="gallery-card gallery-card-upload gallery-album-action-tile" id="gallery-albums-upload">
+      <div class="gallery-card-upload-inner">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <div class="gallery-card-upload-label">Upload</div>
+      </div>
+    </div>`;
+}
+
 function _renderAlbumsGrid() {
   const container = document.getElementById('gallery-albums-container');
   if (!container) return;
@@ -582,11 +723,7 @@ function _renderAlbumsGrid() {
 
   const albums = _filteredAlbums();
   if (!_albums.length) {
-    wrap.innerHTML = `
-      <div class="gallery-albums-empty">
-        <p>No albums yet.</p>
-        <button class="gallery-select-btn" id="gallery-albums-new">+ New album</button>
-      </div>`;
+    wrap.innerHTML = `<div class="gallery-albums-grid">${_albumActionTiles()}</div>`;
     _wireAlbumsEvents(wrap);
     return;
   }
@@ -600,26 +737,7 @@ function _renderAlbumsGrid() {
   // visually compete with the selection dots and can't be accidentally
   // toggled like real albums.
   if (!_albumSelectMode) {
-    html += `
-      <div class="gallery-album-card gallery-album-card-add" id="gallery-albums-new">
-        <div class="gallery-album-cover">
-          <div class="gallery-album-placeholder">+</div>
-        </div>
-        <div class="gallery-album-info">
-          <div class="gallery-album-name">New album</div>
-        </div>
-      </div>
-      <div class="gallery-album-card gallery-album-card-add" id="gallery-albums-upload">
-        <div class="gallery-album-cover">
-          <div class="gallery-album-placeholder">
-            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-          </div>
-        </div>
-        <div class="gallery-album-info">
-          <div class="gallery-album-name">Upload album</div>
-          <div class="gallery-album-count">Pick a folder</div>
-        </div>
-      </div>`;
+    html += _albumActionTiles();
   }
   albums.forEach(a => {
     // Empty albums get the placeholder icon even if cover_url is set —
@@ -650,6 +768,7 @@ function _renderAlbumsGrid() {
             <span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></span>
             <span>Rename</span>
           </div>
+          <div class="dropdown-divider"></div>
           <div class="dropdown-item-compact dropdown-item-danger" data-action="delete">
             <span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg></span>
             <span>Delete</span>
@@ -917,6 +1036,11 @@ let _draftsCache = [];
 let _draftsSearch = '';
 let _draftsSelectMode = false;
 let _draftsSelected = new Set();
+let _draftsCascaded = false;
+let _draftsView = (() => {
+  try { return localStorage.getItem('gallery-drafts-view') === 'list' ? 'list' : 'grid'; }
+  catch (_) { return 'grid'; }
+})();
 
 async function _renderEditorDrafts() {
   const section = document.getElementById('gallery-editor-drafts');
@@ -950,6 +1074,11 @@ async function _renderEditorDrafts() {
   const present = new Set(_draftsCache.map(d => d.id));
   for (const id of [..._draftsSelected]) if (!present.has(id)) _draftsSelected.delete(id);
   _draftsPaint();
+  if (!_draftsCascaded) {
+    _draftsCascaded = true;
+    grid.classList.add('gallery-drafts-just-opened');
+    setTimeout(() => grid.classList.remove('gallery-drafts-just-opened'), 900);
+  }
   _draftsWireOnce();
 }
 
@@ -958,6 +1087,12 @@ async function _renderEditorDrafts() {
 function _draftsPaint() {
   const grid = document.getElementById('gallery-editor-drafts-grid');
   if (!grid) return;
+  grid.classList.toggle('list-view', _draftsView === 'list');
+  document.querySelectorAll('#gallery-editor-drafts-view [data-view]').forEach(btn => {
+    const active = btn.dataset.view === _draftsView;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
   const q = _draftsSearch.trim().toLowerCase();
   const filtered = _draftsCache.filter(d => {
     if (!q) return true;
@@ -982,7 +1117,7 @@ function _draftsPaint() {
           <div class="gallery-editor-draft-name">${_esc(d.name || 'Untitled')}</div>
           <div class="gallery-editor-draft-meta">${_esc([dims, updated].filter(Boolean).join(' · '))}</div>
         </div>
-        <button class="gallery-editor-draft-delete" data-draft-id="${_esc(d.id)}" title="Delete project" aria-label="Delete project">×</button>
+        <button class="gallery-editor-draft-delete" data-draft-id="${_esc(d.id)}" title="Delete project" aria-label="Delete project"><span class="gallery-editor-draft-delete-x">×</span><svg class="gallery-editor-draft-delete-trash" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></button>
       </div>`;
   }).join('');
   grid.querySelectorAll('.gallery-editor-draft-card').forEach(card => {
@@ -1051,6 +1186,8 @@ function _draftsSyncBulkBar() {
     all.checked = visible.length > 0 && selVis === visible.length;
     all.indeterminate = selVis > 0 && selVis < visible.length;
   }
+  const deleteBtn = document.getElementById('gallery-editor-drafts-bulk-delete');
+  if (deleteBtn) deleteBtn.disabled = _draftsSelected.size === 0;
 }
 
 let _draftsWired = false;
@@ -1060,6 +1197,13 @@ function _draftsWireOnce() {
   document.getElementById('gallery-editor-drafts-search')?.addEventListener('input', (e) => {
     _draftsSearch = e.target.value || '';
     _draftsPaint();
+  });
+  document.querySelectorAll('#gallery-editor-drafts-view [data-view]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      _draftsView = btn.dataset.view === 'list' ? 'list' : 'grid';
+      try { localStorage.setItem('gallery-drafts-view', _draftsView); } catch (_) {}
+      _draftsPaint();
+    });
   });
   document.getElementById('gallery-editor-drafts-select')?.addEventListener('click', () => {
     _draftsSelectMode = !_draftsSelectMode;
@@ -1106,9 +1250,8 @@ function _draftsWireOnce() {
 // Human-readable "x minutes ago" / "y days ago" for the drafts list.
 function _humanRelativeDate(when) {
   const diff = (Date.now() - when.getTime()) / 1000;
-  if (diff < 60) return 'just now';
-  if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
-  if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+  const recent = formatRecentAge(diff);
+  if (recent !== null) return recent;
   if (diff < 86400 * 30) return Math.floor(diff / 86400) + 'd ago';
   return when.toLocaleDateString();
 }
@@ -1121,9 +1264,6 @@ function _renderEditorLanding() {
   // openEditor()/closeEditor() may have left the container hidden; the Edit
   // tab is still active so make sure the landing is actually visible.
   container.style.display = 'flex';
-  // Templates rendered as a native <select>. Browsers handle all the layout
-  // and styling natively — no custom flex grid, no clipping, no empty boxes.
-  // Picking an option fires `change` and goes straight into the editor.
   const presets = [
     { w: 1024, h: 1024, label: 'Square HD — 1024 × 1024' },
     { w: 1920, h: 1080, label: 'Widescreen — 1920 × 1080' },
@@ -1134,36 +1274,53 @@ function _renderEditorLanding() {
     { w: 2550, h: 3300, label: 'Letter (300dpi) — 2550 × 3300' },
     { w: 3840, h: 2160, label: '4K — 3840 × 2160' },
   ];
-  const optionsHtml = presets
-    .map((p, i) => `<option value="${i}">${p.label}</option>`)
+  const templateButtonsHtml = presets
+    .map((p, i) => {
+      const ratio = p.w / p.h;
+      const maxW = 30;
+      const maxH = 18;
+      const shapeW = ratio >= maxW / maxH ? maxW : Math.max(9, Math.round(maxH * ratio));
+      const shapeH = ratio >= maxW / maxH ? Math.max(9, Math.round(maxW / ratio)) : maxH;
+      const x = Math.round((40 - shapeW) / 2);
+      const y = Math.round((28 - shapeH) / 2);
+      const [name, dimensions = `${p.w} × ${p.h}`] = p.label.split(' — ');
+      return `<button type="button" class="gallery-editor-template-option" data-template-index="${i}" title="${_esc(p.label)}">
+        <svg width="40" height="28" viewBox="0 0 40 28" fill="none" aria-hidden="true"><rect x="${x}" y="${y}" width="${shapeW}" height="${shapeH}" rx="1" stroke="currentColor" stroke-width="1.5"/></svg>
+        <span>${_esc(name)}</span><small>${_esc(dimensions)}</small>
+      </button>`;
+    })
     .join('');
   container.innerHTML = `
     <div class="gallery-editor-landing">
-      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.6"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
-      <h3>Image Editor <span class="ge-alpha-tag">Alpha</span></h3>
+      <div class="gallery-editor-heading">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
+        <h3>Image Editor <span class="ge-alpha-tag">Alpha</span></h3>
+      </div>
       <p>Start a blank canvas, or open a photo from your gallery to edit it.</p>
       <div class="gallery-editor-landing-actions">
         <button class="gallery-select-btn" id="gallery-editor-new">New canvas...</button>
-        <button class="gallery-select-btn" id="gallery-editor-pick">Browse photos</button>
+        <button class="gallery-select-btn" id="gallery-editor-import"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-1px;margin-right:4px;"><path d="M12 3v12"/><path d="M7 8l5-5 5 5"/><path d="M5 21h14a2 2 0 0 0 2-2v-4"/><path d="M3 15v4a2 2 0 0 0 2 2"/></svg>Import</button>
+        <button class="gallery-select-btn" id="gallery-editor-pick"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-1px;margin-right:4px;"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>Browse gallery</button>
       </div>
-      <label class="gallery-editor-template-label">
-        Or pick a template
-        <select class="gallery-editor-template-select" id="gallery-editor-template">
-          <option value="">Select a size…</option>
-          ${optionsHtml}
-        </select>
-      </label>
+      <section class="gallery-editor-template-picker" aria-labelledby="gallery-editor-template-title">
+        <h4 id="gallery-editor-template-title">Pick template</h4>
+        <div class="gallery-editor-template-options">${templateButtonsHtml}</div>
+      </section>
       <div class="gallery-editor-drafts" id="gallery-editor-drafts" hidden>
         <div class="gallery-editor-drafts-header">
           <h4 class="gallery-editor-drafts-title">Saved projects</h4>
           <input type="search" class="gallery-editor-drafts-search" id="gallery-editor-drafts-search" placeholder="Search projects…" autocomplete="off" />
-          <button class="gallery-select-btn" id="gallery-editor-drafts-select" title="Toggle multi-select">Select</button>
+          <div class="gallery-drafts-view-toggle" id="gallery-editor-drafts-view" role="group" aria-label="Project view">
+            <button type="button" data-view="grid" class="active" title="Grid view" aria-label="Grid view" aria-pressed="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg></button>
+            <button type="button" data-view="list" title="List view" aria-label="List view" aria-pressed="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></button>
+          </div>
+          <button class="gallery-select-btn gallery-toolbar-action" id="gallery-editor-drafts-select" title="Toggle multi-select" style="position:relative;top:0;"><span>Select</span></button>
         </div>
-        <div class="gallery-bulk-bar hidden" id="gallery-editor-drafts-bulk">
-          <label class="memory-bulk-check-all"><input type="checkbox" id="gallery-editor-drafts-select-all"> All</label>
-          <span class="gallery-bulk-count" id="gallery-editor-drafts-bulk-count">0 selected</span>
-          <button class="gallery-bulk-delete" id="gallery-editor-drafts-bulk-delete"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>Delete selected</button>
-          <button class="memory-toolbar-btn" id="gallery-editor-drafts-bulk-cancel" title="Cancel (Esc)" style="margin-left:4px;padding:3px 6px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+        <div class="memory-bulk-bar gallery-selection-bar hidden" id="gallery-editor-drafts-bulk">
+          <label class="memory-bulk-check-all" style="position:relative;top:-1px;"><input type="checkbox" id="gallery-editor-drafts-select-all"> All</label>
+          <span id="gallery-editor-drafts-bulk-count" style="position:relative;top:0;">0 selected</span>
+          <button class="memory-toolbar-btn" id="gallery-editor-drafts-bulk-delete" style="color:var(--red);position:relative;top:-3px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>Delete</button>
+          <button class="memory-toolbar-btn" id="gallery-editor-drafts-bulk-cancel" title="Cancel (Esc)" style="margin-left:4px;padding:3px 6px;position:relative;top:-3px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
         </div>
         <div class="gallery-editor-drafts-grid" id="gallery-editor-drafts-grid"></div>
       </div>
@@ -1171,22 +1328,54 @@ function _renderEditorLanding() {
   // Each remount of the editor landing rebuilds the drafts header
   // markup, so the cached event listener references are stale. Reset.
   _draftsWired = false;
+  _draftsCascaded = false;
   _renderEditorDrafts();
-  document.getElementById('gallery-editor-template')?.addEventListener('change', (e) => {
-    const idx = parseInt(e.target.value, 10);
-    if (Number.isNaN(idx)) return;
-    const p = presets[idx];
-    if (p) openEditor(null, null, { w: p.w, h: p.h }, `${p.w}×${p.h}`);
+  document.querySelectorAll('.gallery-editor-template-option').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.dataset.templateIndex, 10);
+      if (Number.isNaN(idx)) return;
+      const p = presets[idx];
+      if (p) openEditor(null, null, { w: p.w, h: p.h }, `${p.w}×${p.h}`);
+    });
   });
   document.getElementById('gallery-editor-new')?.addEventListener('click', async () => {
     // openEditor() now returns a Promise — it's async because the size
     // prompt is a styled modal. Await it before checking whether the
     // editor actually opened (the user may have cancelled).
-    await openEditor(null, null, null, 'New canvas');
-    if (!isEditorOpen()) _renderEditorLanding();
+    try {
+      await openEditor(null, null, null, 'New canvas');
+    } catch (error) {
+      // openEditor reports the initialization error and tears down its shell.
+      console.error('[gallery] New canvas failed', error);
+    }
+    if (!document.querySelector('#gallery-editor-container .gallery-editor')) {
+      _renderEditorLanding();
+    }
   });
   document.getElementById('gallery-editor-pick')?.addEventListener('click', () => {
     document.querySelector('#gallery-modal .gallery-tab[data-tab="images"]')?.click();
+  });
+  document.getElementById('gallery-editor-import')?.addEventListener('click', () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const name = (file.name || 'Imported image').replace(/\.[^.]+$/, '') || 'Imported image';
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          await openEditor(reader.result, null, null, name);
+        } catch (e) {
+          console.error('[gallery] image import failed', e);
+          uiModule?.showError?.('Could not import that image');
+        }
+      };
+      reader.onerror = () => uiModule?.showError?.('Could not read that file');
+      reader.readAsDataURL(file);
+    });
+    input.click();
   });
 }
 
@@ -1211,155 +1400,82 @@ function _wireUploadTile() {
     });
     input.click();
   });
+  tile.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+    e.preventDefault();
+    tile.click();
+  });
 }
 
-// Shimmer placeholder tiles shown while the FIRST page loads, so the grid
-// doesn't pop from empty → full (re-opens keep the old photos via
-// stale-while-revalidate, so skeletons only show when there's nothing yet).
 function _renderSkeletons(n) {
-  const grid = document.getElementById('gallery-grid');
-  if (!grid) return;
-  const count = Math.max(8, Math.min(n || 12, 20));
-  let html = '';
-  for (let i = 0; i < count; i++) html += '<div class="gallery-card gallery-card-skeleton" aria-hidden="true"></div>';
-  grid.innerHTML = html;
-  const lm = document.getElementById('gallery-load-more');
-  if (lm) lm.style.display = 'none';
+  renderGallerySkeletons(
+    document.getElementById('gallery-grid'),
+    document.getElementById('gallery-load-more'),
+    n,
+  );
+}
+
+// Card activation opens the detail view, except while bulk selection is on:
+// the grid's delegated click handler toggles the card's selection dot then.
+function _openGridPhoto(img) {
+  const selectBtn = document.getElementById('gallery-select-btn');
+  if (selectBtn && selectBtn.classList.contains('active')) return;
+  _openDetail(img);
+}
+
+async function _downloadGridPhoto(btn) {
+  const url = btn.dataset.url;
+  const filename = btn.dataset.filename || `image-${btn.dataset.id}.png`;
+  try {
+    const res = await fetch(url, { credentials: 'same-origin' });
+    const blob = await res.blob();
+    downloadBlob(blob, filename, 1000);
+  } catch (_) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+}
+
+async function _toggleGridFavorite(btn) {
+  const id = btn.dataset.id;
+  const res = await fetch(`${API_BASE}/api/gallery/${id}/favorite`, {
+    method: 'POST', credentials: 'same-origin',
+  });
+  const data = await res.json();
+  if (data.ok) {
+    btn.classList.toggle('gallery-fav-active', data.favorite);
+    const item = _items.find(i => i.id === id);
+    if (item) item.favorite = data.favorite;
+  }
 }
 
 function _renderGrid() {
   const grid = document.getElementById('gallery-grid');
-  const loadMore = document.getElementById('gallery-load-more');
   if (!grid) return;
-
-  // First tile: always-visible "Upload" affordance. Mirrors the Upload album
-  // tile in the Albums tab so the upload entry point is consistent across
-  // both grids.
-  const uploadTile = `
-    <div class="gallery-card gallery-card-upload" id="gallery-upload-tile" title="Upload photos or videos">
-      <div class="gallery-card-upload-inner">
-        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-        <div class="gallery-card-upload-label">Upload</div>
-      </div>
-    </div>`;
-
-  if (_items.length === 0) {
-    grid.innerHTML = uploadTile + '<div class="gallery-empty">No photos yet. Click Upload or drag-and-drop to get started!</div>';
-    _wireUploadTile();
-    if (loadMore) loadMore.style.display = 'none';
-    return;
-  }
-
-  let html = uploadTile;
-  _items.forEach(img => {
-    const date = img.taken_at
-      ? new Date(img.taken_at).toLocaleDateString()
-      : (img.created_at ? new Date(img.created_at).toLocaleDateString() : '');
-    // Card label: prefer the prompt (which doubles as the user-editable
-    // name for uploaded photos). Fall back to a cleaned filename so
-    // imported photos with empty prompts still show something useful
-    // instead of a blank row.
-    const fallbackName = (img.filename || '')
-      .replace(/^\d{4,}[_-]/, '')   // drop date-prefix on uploads
-      .replace(/\.[^.]+$/, '')       // drop extension
-      .replace(/[_-]+/g, ' ')
-      .trim();
-    const labelText = (img.caption || '').trim() || (img.prompt || '').trim() || fallbackName || 'Photo';
-    const promptPreview = labelText.length > 60 ? labelText.substring(0, 58) + '...' : labelText;
-    const favCls = img.favorite ? ' gallery-fav-active' : '';
-    html += `
-      <div class="gallery-card" data-id="${_esc(img.id)}">
-        <span class="gallery-select-dot" style="display:none;"></span>
-        <button class="gallery-fav-btn${favCls}" data-id="${_esc(img.id)}" title="Favorite">&#9829;</button>
-        <button class="gallery-dl-btn" data-id="${_esc(img.id)}" data-url="${_esc(img.url)}" data-filename="${_esc(img.filename || '')}" title="Download">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        </button>
-        ${_isVideoUrl(img.url)
-          ? `<video src="${_esc(img.url)}" preload="metadata" muted playsinline></video>
-             <span class="gallery-card-play" aria-hidden="true">
-               <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-             </span>`
-          : `<img src="${_esc(img.url)}" alt="${_esc(img.prompt)}" loading="lazy" />`}
-        <div class="gallery-card-info">
-          <div class="gallery-card-prompt">${_esc(promptPreview)}</div>
-          <div class="gallery-card-meta">
-            ${img.model ? `<span class="gallery-card-model">${_esc(img.model)}</span>` : ''}
-            <span class="gallery-card-date">${date}</span>
-          </div>
-        </div>
-      </div>`;
+  const hasActiveFilters = Boolean(_search || _activeTags.length || _activeModel || _activeAlbum || _favoritesOnly);
+  renderGalleryGrid({
+    grid,
+    loadMore: document.getElementById('gallery-load-more'),
+    items: _items,
+    total: _total,
+    hasActiveFilters,
+    onWireUploadTile: _wireUploadTile,
+    onOpenPhoto: _openGridPhoto,
+    onDownload: _downloadGridPhoto,
+    onToggleFavorite: _toggleGridFavorite,
   });
-  grid.innerHTML = html;
-  _wireUploadTile();
 
   // Domino-in cascade the first render after opening (not on filter/sort/
   // load-more re-renders) — mirrors the document library.
-  if (!_galleryCascaded) {
+  if (_items.length && !_galleryCascaded) {
     _galleryCascaded = true;
     grid.classList.add('gallery-just-opened');
     setTimeout(() => grid.classList.remove('gallery-just-opened'), 900);
   }
-
-  if (loadMore) {
-    loadMore.style.display = _items.length < _total ? 'block' : 'none';
-  }
-
-  // Card click → detail (skip the upload tile, it has its own handler)
-  grid.querySelectorAll('.gallery-card[data-id]').forEach(card => {
-    card.addEventListener('click', (e) => {
-      if (e.target.closest('.gallery-fav-btn')) return;
-      if (e.target.closest('.gallery-dl-btn')) return;
-      const selectBtn = document.getElementById('gallery-select-btn');
-      if (selectBtn && selectBtn.classList.contains('active')) return;
-      const img = _items.find(i => i.id === card.dataset.id);
-      if (img) _openDetail(img);
-    });
-  });
-
-  // Download buttons
-  grid.querySelectorAll('.gallery-dl-btn').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const url = btn.dataset.url;
-      const filename = btn.dataset.filename || `image-${btn.dataset.id}.png`;
-      try {
-        const res = await fetch(url, { credentials: 'same-origin' });
-        const blob = await res.blob();
-        const objUrl = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = objUrl;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
-      } catch (_) {
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      }
-    });
-  });
-
-  // Favorite buttons
-  grid.querySelectorAll('.gallery-fav-btn').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.id;
-      const res = await fetch(`${API_BASE}/api/gallery/${id}/favorite`, {
-        method: 'POST', credentials: 'same-origin',
-      });
-      const data = await res.json();
-      if (data.ok) {
-        btn.classList.toggle('gallery-fav-active', data.favorite);
-        const item = _items.find(i => i.id === id);
-        if (item) item.favorite = data.favorite;
-      }
-    });
-  });
 }
 
 // ---- Detail overlay ----
@@ -1386,12 +1502,16 @@ function _openDetail(img) {
     return `${y} year${y !== 1 ? 's' : ''} ago`;
   };
   const date = _dateObj
-    ? `${_dateObj.toLocaleString()}<span class="gallery-date-rel"> (${_relAgo(_dateObj)})</span>`
+    ? `${_esc(_dateObj.toLocaleString())}<span class="gallery-date-rel"> (${_esc(_relAgo(_dateObj))})</span>`
     : 'Unknown';
   const userTags = img.user_tags || img.tags || '';
   const aiTags = img.ai_tags || '';
   const dims = img.width && img.height ? `${img.width} x ${img.height}` : (img.size || 'Unknown');
   const fileSize = img.file_size ? _humanSize(img.file_size) : '';
+  const fallbackName = derivePhotoFallbackName(img.filename);
+  const displayTitle = (img.prompt || img.caption || fallbackName || 'Photo').trim();
+  const sourceLabel = img.model === 'imported' ? 'Imported' : (img.model || 'Unknown');
+  const sessionLabel = img.session_name || (img.session_id ? 'Source chat' : '');
   // "Edited" row: only show when updated_at is meaningfully later than
   // created_at (>10s). Every photo bumps updated_at on insert via the
   // ORM timestamp mixin, so the gap filters out the trivial case.
@@ -1400,21 +1520,22 @@ function _openDetail(img) {
     const u = new Date(img.updated_at);
     const c = new Date(img.created_at);
     if (!isNaN(u) && !isNaN(c) && (u.getTime() - c.getTime() > 10000)) {
-      editedHtml = `<div class="gallery-detail-section"><label>Edited</label><div>${u.toLocaleString()}<span class="gallery-date-rel"> (${_relAgo(u)})</span></div></div>`;
+      editedHtml = `<div class="gallery-detail-section"><label>Edited</label><div>${_esc(u.toLocaleString())}<span class="gallery-date-rel"> (${_esc(_relAgo(u))})</span></div></div>`;
     }
   }
 
   detail.innerHTML = `
     <div class="gallery-detail-header">
       <button class="gallery-detail-back" id="gallery-detail-back">&larr; Back</button>
+      <div class="gallery-detail-title" title="${_esc(displayTitle)}">${_esc(displayTitle)}</div>
       <div style="flex:1"></div>
       <button class="gallery-detail-back" id="gallery-edit-direct-btn" title="Edit (E)" aria-label="Edit photo" style="display:inline-flex;align-items:center;gap:4px;">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
         Edit
       </button>
-      <button class="gallery-detail-back" id="gallery-chat-photo-btn" title="${img.session_id ? 'Open source chat' : 'Start a new chat with this photo'}" aria-label="${img.session_id ? 'Open source chat' : 'Discuss photo'}" style="display:inline-flex;align-items:center;gap:4px;">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>
-        ${img.session_id ? 'Open chat' : 'Discuss'}
+      <button class="gallery-detail-back" id="gallery-download-btn" title="Download" aria-label="Download photo" style="display:inline-flex;align-items:center;gap:4px;">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        Download
       </button>
       <button class="gallery-detail-back gallery-detail-fav-header${img.favorite ? ' active' : ''}" id="gallery-detail-fav-header" title="${img.favorite ? 'Unfavorite' : 'Favorite'}" aria-label="Favorite" aria-pressed="${img.favorite ? 'true' : 'false'}" style="display:inline-flex;align-items:center;justify-content:center;padding:4px 8px;">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="${img.favorite ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
@@ -1424,6 +1545,10 @@ function _openDetail(img) {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
         </button>
         <div class="gallery-detail-menu dropdown" id="gallery-detail-menu" hidden>
+          <button class="dropdown-item-compact" id="gallery-chat-photo-btn">
+            <span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg></span>
+            ${img.session_id ? 'Open chat' : 'Discuss in chat'}
+          </button>
           <button class="dropdown-item-compact" id="gallery-fav-detail">
             <span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="${img.favorite ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></span>
             ${img.favorite ? 'Favorited' : 'Favorite'}
@@ -1432,14 +1557,11 @@ function _openDetail(img) {
             <span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg></span>
             ${aiTags ? 'Clear AI tags' : 'AI Tag'}
           </button>
-          <button class="dropdown-item-compact" id="gallery-download-btn">
-            <span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
-            Download
-          </button>
           ${img.album_id ? `<button class="dropdown-item-compact" id="gallery-set-cover-btn">
             <span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></span>
             Set as album cover
           </button>` : ''}
+          <div class="dropdown-divider"></div>
           <button class="dropdown-item-compact dropdown-item-danger" id="gallery-delete-btn">
             <span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg></span>
             Delete
@@ -1459,7 +1581,7 @@ function _openDetail(img) {
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <div class="gallery-detail-img-frame">
-          ${_isVideoUrl(img.url)
+          ${isVideoUrl(img.url)
             ? `<video id="gallery-detail-img" src="${_esc(img.url)}" controls preload="metadata" playsinline></video>`
             : `<img id="gallery-detail-img" src="${_esc(img.url)}" alt="${_esc(img.prompt)}" />`}
           <div id="gallery-detail-face-overlay" style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none"></div>
@@ -1469,6 +1591,10 @@ function _openDetail(img) {
         </button>
       </div>
       <div class="gallery-detail-sidebar">
+        <div class="gallery-detail-inspector-head">
+          <div class="gallery-detail-eyebrow">Inspector</div>
+          <div class="gallery-detail-inspector-title">${_esc(displayTitle)}</div>
+        </div>
         <div class="gallery-detail-section">
           <label>Name</label>
           <div class="gallery-name-wrap">
@@ -1478,20 +1604,16 @@ function _openDetail(img) {
           </div>
         </div>
         ${img.caption ? `<div class="gallery-detail-section"><label>OCR Caption</label><div class="gallery-detail-prompt">${_esc(img.caption)}</div></div>` : ''}
-        ${img.prompt && img.model !== 'imported' ? `<div class="gallery-detail-section"><label>Prompt</label><div class="gallery-detail-prompt">${_esc(img.prompt)}</div></div>` : ''}
-        <div class="gallery-detail-section gallery-detail-section-date">
-          <label>Date</label>
-          <div>${date}</div>
+        ${img.prompt && img.model !== 'imported' ? `<div class="gallery-detail-section gallery-detail-prompt-section"><label>Prompt</label><div class="gallery-detail-prompt">${_esc(img.prompt)}</div><div class="gallery-detail-mini-actions"><button class="gallery-detail-mini-btn" id="gallery-detail-copy-prompt"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button><button class="gallery-detail-mini-btn" id="gallery-detail-reuse-prompt"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>Reuse in chat</button></div></div>` : ''}
+        <div class="gallery-detail-meta-grid">
+          <div class="gallery-detail-meta-card"><span>Date</span><strong>${date}</strong></div>
+          <div class="gallery-detail-meta-card"><span>Size</span><strong>${_esc(dims)}${fileSize ? ` · ${_esc(fileSize)}` : ''}</strong></div>
+          <div class="gallery-detail-meta-card"><span>Source</span><strong>${_esc(sourceLabel)}</strong></div>
+          ${sessionLabel ? `<div class="gallery-detail-meta-card"><span>Session</span><strong>${img.session_id ? `<button class="gallery-detail-inline-link" id="gallery-detail-source-link">${_esc(sessionLabel)}</button>` : _esc(sessionLabel)}</strong></div>` : ''}
         </div>
         ${editedHtml}
-        <div class="gallery-detail-section">
-          <label>Dimensions</label>
-          <div>${dims}${fileSize ? ` (${fileSize})` : ''}</div>
-        </div>
         ${img.camera ? `<div class="gallery-detail-section"><label>Camera</label><div>${_esc(img.camera)}</div></div>` : ''}
-        ${img.gps ? `<div class="gallery-detail-section"><label>Location</label><div>${img.gps.lat}, ${img.gps.lng}</div></div>` : ''}
-        ${img.model ? `<div class="gallery-detail-section"><label>Source</label><div>${_esc(img.model)}</div></div>` : ''}
-        ${img.session_name ? `<div class="gallery-detail-section"><label>Session</label><div>${_esc(img.session_name)}</div></div>` : ''}
+        ${img.gps ? `<div class="gallery-detail-section"><label>Location</label><div>${_esc(img.gps.lat)}, ${_esc(img.gps.lng)}</div></div>` : ''}
         ${aiTags ? `<div class="gallery-detail-section"><label>AI Tags</label><div class="gallery-ai-tags">${aiTags.split(',').map(t => t.trim()).filter(Boolean).map(t => `<button class="gallery-ai-chip gallery-aitag-chip" data-tag-filter="${_esc(t)}" title="AI-generated tag — click to filter to photos tagged “${_esc(t)}”"><span class="gallery-aitag-mark" aria-hidden="true">✦</span>${_esc(t)}</button>`).join('')}</div></div>` : ''}
         <div class="gallery-detail-section">
           <label>Tags</label>
@@ -1506,7 +1628,7 @@ function _openDetail(img) {
           <label>Album</label>
           <select id="gallery-detail-album" class="gallery-tag-input" style="padding:4px 6px;">
             <option value="">None</option>
-            ${_albums.map(a => `<option value="${a.id}" ${img.album_id === a.id ? 'selected' : ''}>${_esc(a.name)}</option>`).join('')}
+            ${_albums.map(a => `<option value="${_esc(a.id)}" ${img.album_id === a.id ? 'selected' : ''}>${_esc(a.name)}</option>`).join('')}
           </select>
         </div>
         <div class="gallery-detail-section" id="gallery-detail-people-section" style="display:none">
@@ -1522,15 +1644,22 @@ function _openDetail(img) {
     detail.style.display = 'none';
   });
 
+  const _openSourceChat = async () => {
+    if (!img.session_id) return false;
+    closeGallery();
+    try {
+      await sessionModule.selectSession(img.session_id);
+      return true;
+    } catch (e) {
+      console.error('Open source chat failed:', e);
+      uiModule.showError && uiModule.showError('Could not open source chat');
+      return false;
+    }
+  };
+
   document.getElementById('gallery-chat-photo-btn')?.addEventListener('click', async () => {
     if (img.session_id) {
-      closeGallery();
-      try {
-        await sessionModule.selectSession(img.session_id);
-      } catch (e) {
-        console.error('Open source chat failed:', e);
-        uiModule.showError && uiModule.showError('Could not open source chat');
-      }
+      await _openSourceChat();
       return;
     }
 
@@ -1558,6 +1687,47 @@ function _openDetail(img) {
     } catch (e) {
       console.error('Discuss photo failed:', e);
       uiModule.showError && uiModule.showError('Could not start photo chat');
+    }
+  });
+
+  document.getElementById('gallery-detail-source-link')?.addEventListener('click', _openSourceChat);
+  document.getElementById('gallery-detail-copy-prompt')?.addEventListener('click', async (event) => {
+    const text = img.prompt || '';
+    if (!text) return;
+    const button = event.currentTarget;
+    try {
+      // navigator.clipboard is unavailable on many HTTP/IP deployments.
+      // ui.copyToClipboard falls back to a transient textarea + execCommand.
+      await uiModule.copyToClipboard(text);
+      const original = button.innerHTML;
+      button.textContent = 'Copied';
+      button.disabled = true;
+      setTimeout(() => {
+        button.innerHTML = original;
+        button.disabled = false;
+      }, 1200);
+    } catch (_) {
+      uiModule.showError && uiModule.showError('Could not copy prompt');
+    }
+  });
+  document.getElementById('gallery-detail-reuse-prompt')?.addEventListener('click', async () => {
+    const input = document.getElementById('message');
+    if (!input || !img.prompt) return;
+    try {
+      const res = await fetch(img.url, { credentials: 'same-origin' });
+      if (!res.ok) throw new Error(`image fetch ${res.status}`);
+      const blob = await res.blob();
+      const file = new File([blob], img.filename || 'gallery-image.png', {
+        type: blob.type || 'image/png',
+      });
+      fileHandlerModule.addFiles([file]);
+      closeGallery();
+      input.value = img.prompt;
+      input.dispatchEvent(new Event('input'));
+      input.focus();
+    } catch (error) {
+      console.error('Reuse gallery image failed:', error);
+      uiModule.showError && uiModule.showError('Could not attach gallery image');
     }
   });
 
@@ -1680,14 +1850,7 @@ function _openDetail(img) {
     try {
       const res = await fetch(img.url, { credentials: 'same-origin' });
       const blob = await res.blob();
-      const objUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = objUrl;
-      a.download = img.filename || `image-${img.id}.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+      downloadBlob(blob, img.filename || `image-${img.id}.png`, 1000);
     } catch (e) {
       // Fallback: direct link
       const a = document.createElement('a');
@@ -1989,13 +2152,58 @@ function _makeGalleryDraggable(content) {
 // Re-export the manager for the rail click handler
 import * as Modals from './modalManager.js';
 
+// Module-owned listeners resolve the current picker; closed modals are never retained.
+window.addEventListener('ge-ai-command-model-change', (e) => {
+  let val = (e && e.detail && typeof e.detail.value === 'string') ? e.detail.value : '';
+  const imageModelSelect = document.getElementById('gallery-image-model');
+  if (imageModelSelect && imageModelSelect._modelsReady) {
+    if (val && ![...imageModelSelect.options].some(o => o.value === val)) {
+      if (localStorage.getItem('ge-ai-command-model') === val) localStorage.removeItem('ge-ai-command-model');
+      val = '';
+    }
+    if (imageModelSelect.value !== val) {
+      imageModelSelect.value = val;
+      if (imageModelSelect.value !== val) imageModelSelect.value = '';
+    }
+  }
+  try {
+    if (val) localStorage.setItem('ge-ai-command-model', val);
+    else localStorage.removeItem('ge-ai-command-model');
+  } catch (_) {}
+});
+window.addEventListener('storage', (e) => {
+  const imageModelSelect = document.getElementById('gallery-image-model');
+  if (e && e.key === 'ge-ai-command-model' && imageModelSelect?._modelsReady) {
+    let val = e.newValue || '';
+    if (val && ![...imageModelSelect.options].some(o => o.value === val)) {
+      if (localStorage.getItem('ge-ai-command-model') === val) localStorage.removeItem('ge-ai-command-model');
+      val = '';
+    }
+    if (imageModelSelect.value !== val) {
+      imageModelSelect.value = val;
+      if (imageModelSelect.value !== val) imageModelSelect.value = '';
+    }
+  }
+});
+
+
 export function openGallery() {
   // If already minimized — restore in place, preserve all state
   if (Modals.isRegistered('gallery-modal') && Modals.isMinimized('gallery-modal')) {
     Modals.restore('gallery-modal');
     return;
   }
-  if (_open) return;
+  if (_open) {
+    // A cancelled lazy-open or an external modal teardown can leave the
+    // module flag set after the DOM node has gone away. Do not let that stale
+    // flag permanently block opening or refresh restoration.
+    const existing = document.getElementById('gallery-modal');
+    if (existing) {
+      if (_isHiddenWithLiveEdit(existing)) _reshowGallery(existing);
+      return;
+    }
+    _open = false;
+  }
   _open = true;
   _galleryCascaded = false;   // replay the domino-in cascade on each open
   let _freshChatUpload = false;
@@ -2037,10 +2245,11 @@ export function openGallery() {
           <span class="gallery-tab-label">Albums</span>
         </button>
         <button class="gallery-tab" data-tab="editor" id="gallery-editor-tab">
-          <span class="gallery-tab-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></span>
+          <span class="gallery-tab-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg></span>
           <span class="gallery-tab-label">Edit</span>
           <span class="gallery-tab-close" id="gallery-editor-tab-close" title="Close edit" aria-label="Close edit">×</span>
         </button>
+        <span class="gallery-editor-tabs-extra" id="gallery-editor-tabs-extra"></span>
         <button class="gallery-tab" data-tab="settings">
           <span class="gallery-tab-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
           <span class="gallery-tab-label">Settings</span>
@@ -2070,13 +2279,14 @@ export function openGallery() {
             <option value="recent"${_sort === 'recent' ? ' selected' : ''}>↓ Newest first</option>
             <option value="oldest"${_sort === 'oldest' ? ' selected' : ''}>↑ Oldest first</option>
           </select>
-          <button class="gallery-select-btn gallery-toolbar-action" id="gallery-select-btn" title="Select for bulk actions"><span style="position:relative;top:1px;">Select</span></button>
+          <button class="gallery-select-btn gallery-toolbar-action" id="gallery-select-btn" title="Select for bulk actions" style="position:relative;top:0;"><span>Select</span></button>
         </div>
         <div class="gallery-album-chips" id="gallery-filter-chips" style="margin-top:0;"></div>
-        <div class="memory-bulk-bar hidden" id="gallery-bulk-bar" style="margin-bottom:4px;">
+        <div class="memory-bulk-bar gallery-selection-bar hidden" id="gallery-bulk-bar">
           <label class="memory-bulk-check-all" style="position:relative;top:-1px;"><input type="checkbox" id="gallery-bulk-select-all"> All</label>
           <span id="gallery-bulk-count" style="position:relative;top:-1px;">0 selected</span>
           <button class="memory-toolbar-btn" id="gallery-bulk-actions" style="position:relative;top:-3px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>Actions <span style="opacity:0.55;font-size:9px;">▼</span></button>
+          <button class="memory-toolbar-btn" id="gallery-bulk-delete" style="color:var(--red);position:relative;top:-3px;" disabled><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>Delete</button>
           <button class="memory-toolbar-btn" id="gallery-bulk-cancel" title="Cancel (Esc)" style="margin-left:4px;padding:3px 6px;position:relative;top:-3px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
         </div>
         <div class="gallery-tag-chips" id="gallery-tag-chips"></div>
@@ -2107,17 +2317,19 @@ export function openGallery() {
               </button>
             </div>
           </div>
+          <div class="admin-card">
+            <h2>Image model</h2>
+            <p class="memory-desc doclib-desc">Model used for AI edits and generated content in the editor (Quick Edit). Shared with the Quick Edit model picker.</p>
+            <select id="gallery-image-model" style="margin-top:8px;width:100%;">
+              <option value="">Loading…</option>
+            </select>
+          </div>
         </div>
       </div>
     </div>
   `;
   document.body.appendChild(modal);
-  Modals.register('gallery-modal', {
-    railBtnId: 'rail-gallery',
-    sidebarBtnId: 'tool-gallery-btn',
-    closeFn: () => _doCloseGallery(),
-    restoreFn: () => {},
-  });
+  _registerGalleryModal();
 
   // Allow dragging the modal by its header — same pattern as Email Library,
   // Sessions, etc. The tileManager (corner/edge snap-tiling) listens on
@@ -2147,6 +2359,9 @@ export function openGallery() {
   if (editorTabClose) {
     editorTabClose.addEventListener('click', async (e) => {
       e.stopPropagation();
+      // With several document tabs open the × closes only the active one and
+      // switches to its neighbour; the editor itself stays open.
+      if (window.geEditorCloseActiveDocument?.()) return;
       if (isEditorOpen()) {
         const ok = await uiModule.styledConfirm(
           'Close the edit? Any unsaved changes will be lost.',
@@ -2229,11 +2444,7 @@ export function openGallery() {
 
   const searchInput = document.getElementById('gallery-search');
   searchInput.addEventListener('input', () => {
-    clearTimeout(_searchDebounce);
-    _searchDebounce = setTimeout(() => {
-      _search = searchInput.value.trim();
-      _fetchLibrary(false);
-    }, 300);
+    _searchDebounce(searchInput);
   });
   // Pressing Enter in the search box converts the current query into a
   // stacked tag-filter pill (strips a leading "#"), clears the box, and
@@ -2257,7 +2468,7 @@ export function openGallery() {
     }
     searchInput.value = '';
     _search = '';
-    clearTimeout(_searchDebounce);
+    _searchDebounce.cancel();
     _fetchLibrary(false);
     _renderAlbums();
   });
@@ -2333,7 +2544,7 @@ export function openGallery() {
   if (visionLink) {
     visionLink.addEventListener('click', (e) => {
       e.preventDefault();
-      import('./settings.js').then(m => {
+      import('./settings.js?v=20260912writingstyle3').then(m => {
         m.open('ai');
         // The gallery modal gets a bumped z-index from modalManager; settings
         // opens with its lower static z-index and lands BEHIND it. Raise it above.
@@ -2346,6 +2557,71 @@ export function openGallery() {
       }).catch(() => {});
     });
   }
+
+  // ── Image model (Settings tab) ──
+  // Mirror of the Quick Edit picker: same source (GET /api/editor/image-models)
+  // and the SAME localStorage key `ge-ai-command-model` (value `<endpoint_id>::<id>`)
+  // so the two stay in sync.
+  const _GE_MODEL_KEY = 'ge-ai-command-model';
+  const imageModelSelect = document.getElementById('gallery-image-model');
+  if (imageModelSelect) {
+    const _fillImageModels = async () => {
+      try {
+        const r = await fetch(`${API_BASE}/api/editor/image-models`, { credentials: 'same-origin' });
+        const data = r.ok ? await r.json() : null;
+        const models = (data && Array.isArray(data.models)) ? data.models : [];
+        const rawSaved = localStorage.getItem(_GE_MODEL_KEY) || '';
+        let saved = rawSaved;
+        imageModelSelect.innerHTML = '';
+        const def = document.createElement('option');
+        def.value = '';
+        def.textContent = 'Default (configured provider)';
+        imageModelSelect.appendChild(def);
+        for (const m of models) {
+          const opt = document.createElement('option');
+          const endpointKey = m.endpoint_id ? String(m.endpoint_id) : (m.source === 'local' ? 'local' : '');
+          opt.value = endpointKey ? `${endpointKey}::${m.id}` : m.id;
+          opt.textContent = `${m.id} · ${m.provider || ''} (${m.kind || 'edit'})`.trim();
+          imageModelSelect.appendChild(opt);
+        }
+        imageModelSelect._modelsReady = true;
+        // Invalidate or migrate legacy localStorage values containing URLs or leading ::
+        if (saved.startsWith('http://') || saved.startsWith('https://') || saved.includes('://') || saved.startsWith('::')) {
+          const modelPart = saved.includes('::') ? saved.split('::').pop() : '';
+          const matching = models.filter(m => m.id === modelPart);
+          if (matching.length === 1) {
+            const epKey = matching[0].endpoint_id ? String(matching[0].endpoint_id) : (matching[0].source === 'local' ? 'local' : '');
+            saved = epKey ? `${epKey}::${matching[0].id}` : matching[0].id;
+          } else {
+            saved = '';
+          }
+          try {
+            if (saved) localStorage.setItem(_GE_MODEL_KEY, saved);
+            else localStorage.removeItem(_GE_MODEL_KEY);
+          } catch (_) {}
+        }
+        imageModelSelect.value = saved;
+        if (imageModelSelect.value !== saved) imageModelSelect.value = '';
+        if (imageModelSelect.value !== rawSaved) {
+          if (imageModelSelect.value) localStorage.setItem(_GE_MODEL_KEY, imageModelSelect.value);
+          else localStorage.removeItem(_GE_MODEL_KEY);
+          window.dispatchEvent(new CustomEvent('ge-ai-command-model-change', { detail: { value: imageModelSelect.value } }));
+        }
+      } catch (e) {
+        imageModelSelect.innerHTML = '<option value="">Default (configured provider)</option>';
+      }
+    };
+    imageModelSelect.addEventListener('change', () => {
+      const val = imageModelSelect.value || '';
+      try {
+        if (val) localStorage.setItem(_GE_MODEL_KEY, val);
+        else localStorage.removeItem(_GE_MODEL_KEY);
+      } catch (e) {}
+      window.dispatchEvent(new CustomEvent('ge-ai-command-model-change', { detail: { value: val } }));
+    });
+    _fillImageModels();
+  }
+
 
   // ── Tag All Untagged ──
   let _tagCancelRequested = false;
@@ -2496,6 +2772,8 @@ export function openGallery() {
     // the "N selected" count (the button is a dimmer 60% --fg by default).
     const actions = document.getElementById('gallery-bulk-actions');
     if (actions) actions.style.color = sel > 0 ? 'var(--fg)' : '';
+    const deleteBtn = document.getElementById('gallery-bulk-delete');
+    if (deleteBtn) deleteBtn.disabled = sel === 0;
   }
 
   function _setSelectMode(on) {
@@ -2518,6 +2796,26 @@ export function openGallery() {
   }
 
   function _exitSelectMode() { _setSelectMode(false); }
+
+  // Gallery has three bulk-select surfaces. Escape leaves whichever one is
+  // active before the app-level modal handler can close the Gallery itself.
+  window.__galleryCancelSelection = () => {
+    if (_selectMode) {
+      _exitSelectMode();
+      return true;
+    }
+    if (_albumSelectMode) {
+      _setAlbumSelectMode(false);
+      return true;
+    }
+    if (_draftsSelectMode) {
+      _draftsSelectMode = false;
+      _draftsSelected.clear();
+      _draftsPaint();
+      return true;
+    }
+    return false;
+  };
 
   selectBtn.addEventListener('click', () => _setSelectMode(!_selectMode));
   document.getElementById('gallery-bulk-cancel')?.addEventListener('click', () => _exitSelectMode());
@@ -2647,8 +2945,8 @@ export function openGallery() {
       { label: 'Favorite', icon: _favIco, action: () => _bulkFavorite(_selectedIds()) },
       { label: 'Add tag…', icon: _tagIco, action: () => _bulkTag(_selectedIds()) },
       { label: 'Download', icon: _dlIco, action: () => _bulkDownload(_selectedIds()) },
-      { label: 'Delete', icon: _delIco, danger: true, action: () => _bulkDelete(_selectedIds()) },
       { separator: true },
+      { label: 'Delete', icon: _delIco, danger: true, action: () => _bulkDelete(_selectedIds()) },
       { label: 'Cancel', icon: _cancelIco, action: () => _exitSelectMode() },
     ];
     for (const a of items) {
@@ -2678,6 +2976,9 @@ export function openGallery() {
     if (existing) { dismissOrRemove(existing); return; }
     if (!_selectedIds().length) { uiModule.showToast('Select photos first'); return; }
     _showGalleryBulkMenu(e.currentTarget);
+  });
+  document.getElementById('gallery-bulk-delete')?.addEventListener('click', () => {
+    _bulkDelete(_selectedIds());
   });
 
   async function _bulkDelete(ids) {
@@ -2718,14 +3019,7 @@ export function openGallery() {
         });
         if (!res.ok) throw new Error('zip failed');
         const blob = await res.blob();
-        const objUrl = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = objUrl;
-        a.download = 'gallery-photos.zip';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+        downloadBlob(blob, 'gallery-photos.zip', 2000);
         _exitSelectMode();
         if (uiModule) uiModule.showToast(`Downloaded ${ids.length} photos (zip)`);
       } catch (e) {
@@ -2741,14 +3035,7 @@ export function openGallery() {
       try {
         const res = await fetch(it.url, { credentials: 'same-origin' });
         const blob = await res.blob();
-        const objUrl = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = objUrl;
-        a.download = it.filename || `image-${it.id}.png`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+        downloadBlob(blob, it.filename || `image-${it.id}.png`, 1000);
         n++;
         // Stagger so the browser doesn't drop simultaneous downloads.
         await new Promise(r => setTimeout(r, 250));
@@ -2795,6 +3082,11 @@ export function openGallery() {
 
   _escHandler = (e) => {
     if (e.key === 'Escape') {
+      if (window.__galleryCancelSelection?.()) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
       // While the image editor is visible, Escape is reserved for the
       // editor (cancel transform/lasso/crop, dismiss size prompt, etc.).
       // Don't close the gallery — users would lose their in-progress edit.
@@ -2804,9 +3096,13 @@ export function openGallery() {
       const editorVisible = !!(
         editorContainer &&
         getComputedStyle(editorContainer).display !== 'none' &&
-        editorContainer.querySelector('.gallery-editor')
+        _editorMounted()
       );
       if (editorVisible || isEditorOpen()) {
+        // The Gallery owns the earliest capture listener, so delegate to the
+        // editor before swallowing Escape. This lets an active transform
+        // cancel without allowing the surrounding Gallery modal to close.
+        try { window.__galleryEditorHandleEscape?.(); } catch {}
         e.preventDefault();
         e.stopImmediatePropagation();
         return;
@@ -2861,7 +3157,10 @@ export function openGallery() {
   //    fetch fails or takes a moment, the cached view sticks around.
   _fetchAlbums();
   _fetchLibrary(false);
-  searchInput.focus();
+  // Desktop keeps the convenient type-to-search behavior. On mobile this
+  // immediately opened the keyboard and dropped the user into Search before
+  // they could browse the drawer.
+  if (window.innerWidth > 768) searchInput.focus();
 }
 
 function _showImagesTab() {
@@ -2926,14 +3225,49 @@ export async function openGalleryImage(imageId) {
   }
 }
 
+function _isEditLive() {
+  return !!(window.__galleryEditLive || isEditorOpen() || _editorMounted());
+}
+
+function _registerGalleryModal() {
+  Modals.register('gallery-modal', {
+    railBtnId: 'rail-gallery',
+    sidebarBtnId: 'tool-gallery-btn',
+    closeFn: () => _doCloseGallery(),
+    restoreFn: () => {},
+  });
+}
+
+// A swipe-dismiss (ui.js) hides the sheet without asking the gallery, and a
+// close refused because an edit is live still leaves Modals.close() hiding
+// the node. Either way the edit is alive behind a hidden sheet.
+function _isHiddenWithLiveEdit(modal) {
+  return !!modal && modal.classList.contains('hidden')
+    && !modal.classList.contains('modal-minimized') && _isEditLive();
+}
+
+function _reshowGallery(modal) {
+  const content = modal.querySelector('.modal-content');
+  if (content) {
+    content.classList.remove('modal-closing');
+    content.style.transform = '';
+    content.style.transition = '';
+  }
+  modal.style.display = '';
+  modal.classList.remove('hidden');
+  if (!Modals.isRegistered('gallery-modal')) _registerGalleryModal();
+  const btn = document.getElementById('tool-gallery-btn');
+  if (btn) btn.classList.add('active');
+}
+
 function _doCloseGallery() {
-  const editorMounted = !!document.querySelector('#gallery-editor-container .gallery-editor');
+  const editorMounted = _editorMounted();
   if ((window.__galleryEditLive || isEditorOpen() || editorMounted) && !window.__galleryAllowCloseEditor) {
     if (uiModule) uiModule.showToast('Close the edit tab first');
     return;
   }
   _open = false;
-  clearTimeout(_searchDebounce);
+  _searchDebounce.cancel();
   if (_galleryResizeHandler) {
     window.removeEventListener('resize', _galleryResizeHandler);
     _galleryResizeHandler = null;
@@ -2959,6 +3293,7 @@ function _doCloseGallery() {
     document.removeEventListener('keydown', _escHandler, true);
     _escHandler = null;
   }
+  delete window.__galleryCancelSelection;
 
   const btn = document.getElementById('tool-gallery-btn');
   if (btn) btn.classList.remove('active');
@@ -2966,7 +3301,10 @@ function _doCloseGallery() {
 
 export function closeGallery() {
   if (!_open && !Modals.isMinimized('gallery-modal')) return;
-  if (Modals.isRegistered('gallery-modal')) {
+  // Modals.close() hides and unregisters the node even when closeFn refuses,
+  // which would strand a live edit. Let _doCloseGallery() refuse on its own.
+  const refused = _isEditLive() && !window.__galleryAllowCloseEditor;
+  if (!refused && Modals.isRegistered('gallery-modal')) {
     Modals.close('gallery-modal');
   } else {
     _doCloseGallery();
@@ -2975,16 +3313,15 @@ export function closeGallery() {
 
 export function isGalleryOpen() {
   if (Modals.isMinimized('gallery-modal')) return false;
+  if (_open && _isHiddenWithLiveEdit(document.getElementById('gallery-modal'))) return false;
   return _open;
 }
 
 // ---- Utilities ----
 
 function _esc(str) {
-  if (!str) return '';
-  const d = document.createElement('div');
-  d.textContent = str;
-  return d.innerHTML;
+  if (str == null || str === '') return '';
+  return escapeHtml(str);
 }
 
 function _humanSize(bytes) {

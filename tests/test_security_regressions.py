@@ -18,6 +18,7 @@ import importlib
 from pathlib import Path
 
 import pytest
+from tests.helpers.js_modules import email_library_source
 
 
 # ── prompt-injection context wrapper ────────────────────────────
@@ -46,11 +47,13 @@ def test_untrusted_context_policy_marks_sources_as_data():
 
 def _import_secret_storage(tmp_path, monkeypatch):
     """Import src.secret_storage with the key file redirected to tmp."""
-    # Make sure a previous test's cached module doesn't reuse its key.
-    sys.modules.pop("src.secret_storage", None)
+    # Reset the shared module's cached key instead of evicting the module: a
+    # second module instance would leave later tests patching a copy that
+    # production code no longer uses.
     from src import secret_storage  # noqa: WPS433
     monkeypatch.setattr(secret_storage, "_KEY_PATH", tmp_path / ".app_key")
     monkeypatch.setattr(secret_storage, "_fernet", None)
+    monkeypatch.setattr(secret_storage, "_key_bytes", None)
     return secret_storage
 
 
@@ -118,7 +121,7 @@ def test_secret_storage_key_created_with_safe_mode(tmp_path, monkeypatch):
 
 def test_docker_compose_binds_web_ui_to_loopback_by_default():
     compose = Path("docker-compose.yml").read_text(encoding="utf-8")
-    assert "${APP_BIND:-127.0.0.1}:${APP_PORT:-7000}:7000" in compose
+    assert "${APP_BIND:-127.0.0.1}:${APP_PORT:-7011}:7000" in compose
     assert '"${APP_PORT:-7000}:7000"' not in compose
 
 
@@ -152,7 +155,7 @@ def test_ollama_cookbook_runner_does_not_force_public_bind():
 def _import_integrations(tmp_path, monkeypatch):
     """Import src.integrations with data + encryption key redirected to tmp."""
     _import_secret_storage(tmp_path, monkeypatch)
-    sys.modules.pop("src.integrations", None)
+    # Keep one module identity for scheduler imports and monkeypatch targets.
     from src import integrations  # noqa: WPS433
     monkeypatch.setattr(integrations, "DATA_FILE", str(tmp_path / "integrations.json"))
     return integrations
@@ -983,7 +986,7 @@ def test_attachment_extract_dir_stays_contained(folder, uid):
     """User-controlled folder/uid must never escape ATTACHMENTS_DIR — pins the
     fix for the attachment-extraction path traversal."""
     aed, base = _import_attachment_extract_dir()
-    target = aed(folder, uid)
+    target = aed(folder, uid, owner="../../owner", account_id="../acct")
     base_r = base.resolve()
     assert target == base_r or base_r in target.parents
     # exactly one extra path segment, and no `..` component survived
@@ -991,9 +994,11 @@ def test_attachment_extract_dir_stays_contained(folder, uid):
     assert ".." not in rel.parts
 
 
-def test_attachment_extract_dir_normal_inputs_unchanged():
+def test_attachment_extract_dir_is_stable_single_segment_per_scope():
     aed, base = _import_attachment_extract_dir()
-    assert aed("INBOX", "123") == base.resolve() / "INBOX_123"
+    target = aed("INBOX", "123", owner="alice", account_id="acct-1")
+    assert target == aed("INBOX", "123", owner="alice", account_id="acct-1")
+    assert target.parent == base.resolve()
 
 
 def test_diagnostics_routes_are_admin_gated():
@@ -1009,8 +1014,7 @@ def test_diagnostics_routes_are_admin_gated():
 def test_email_thread_rendering_sanitizes_body_html():
     """Both threaded render paths must run server-parsed body_html through the
     allowlist sanitizer (the flat path already did)."""
-    src = Path(__file__).resolve().parents[1] / "static" / "js" / "emailLibrary.js"
-    text = src.read_text()
+    text = email_library_source()
     # every `t.body_html` reference is wrapped by _sanitizeHtml(...)
     assert text.count("t.body_html") == text.count("_sanitizeHtml(t.body_html")
     assert "t.body_html" in text  # guard against the file being refactored away

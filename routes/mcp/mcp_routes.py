@@ -5,6 +5,7 @@ import os
 import uuid
 import urllib.parse
 import html
+import secrets
 from pathlib import Path
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, HTMLResponse
@@ -12,9 +13,11 @@ import logging
 import httpx
 
 from core.database import McpServer, SessionLocal
-from core.middleware import require_admin
+from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN, require_admin
+from core.platform_compat import safe_chmod
 from src.constants import DATA_DIR, MCP_OAUTH_DIR
 from src.mcp_manager import McpManager
+from src.path_confinement import confine
 
 logger = logging.getLogger(__name__)
 
@@ -33,19 +36,13 @@ def _resolve_mcp_oauth_path(raw_path, field_name: str) -> str:
         return ""
 
     base = _mcp_oauth_base_dir()
-    path = Path(os.path.expanduser(raw))
-    if not path.is_absolute():
-        path = base / path
-    resolved = path.resolve(strict=False)
-
     try:
-        resolved.relative_to(base)
-    except ValueError as exc:
+        return confine(base, raw, allow_root=True)
+    except (ValueError, OSError) as exc:
         raise HTTPException(
             400,
             f"Invalid OAuth {field_name}: path must stay under {base}",
         ) from exc
-    return str(resolved)
 
 
 def _sanitize_mcp_oauth_config(oauth_cfg):
@@ -114,6 +111,31 @@ def _mcp_oauth_redirect_uri() -> str:
     return REDIRECT_URI
 
 
+def _is_legacy_google_flow(identifier: str) -> bool:
+    """Determine whether an identifier is the server_id of a configured Google OAuth MCP server."""
+    if not identifier:
+        return False
+    db = SessionLocal()
+    try:
+        srv = db.query(McpServer).filter(McpServer.id == identifier).first()
+        return bool(srv and srv.oauth_config)
+    finally:
+        db.close()
+
+
+def _reject_internal_tool_mutation(request: Request) -> None:
+    """Reject MCP server/policy/OAuth mutations initiated via the internal tool bridge."""
+    headers = getattr(request, "headers", None)
+    if not headers:
+        return
+    internal_token = headers.get(INTERNAL_TOOL_HEADER)
+    if internal_token and secrets.compare_digest(internal_token, INTERNAL_TOOL_TOKEN):
+        raise HTTPException(
+            403,
+            "Change MCP servers and tool policy in Settings > Integrations, not from chat",
+        )
+
+
 def setup_mcp_routes(mcp_manager: McpManager):
     """Setup MCP routes with the provided manager."""
 
@@ -171,6 +193,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
         registering a stdio server is equivalent to executing arbitrary
         binaries on the host."""
         require_admin(request)
+        _reject_internal_tool_mutation(request)
         server_id = str(uuid.uuid4())[:8]
 
         # Validate
@@ -210,17 +233,19 @@ def setup_mcp_routes(mcp_manager: McpManager):
         _apply_mcp_oauth_env(parsed_env, parsed_oauth_config)
 
         # Write OAuth credentials file if provided (for Google MCP servers)
-        logger.info(f"MCP add_server: oauth_file={oauth_file!r}")
+        logger.info("MCP add_server: oauth_file_provided=%s", bool(oauth_file))
         if oauth_file:
             try:
                 oauth_data = json.loads(oauth_file)
                 oauth_dir = _resolve_mcp_oauth_path(oauth_data.get("dir", ""), "dir")
-                oauth_filename = oauth_data.get("filename", "")
+                oauth_filename = str(oauth_data.get("filename", "") or "").strip()
                 client_id = oauth_data.get("client_id", "")
                 client_secret = oauth_data.get("client_secret", "")
                 if oauth_dir and oauth_filename and client_id and client_secret:
+                    if oauth_filename in (".", "..") or "/" in oauth_filename or "\\" in oauth_filename:
+                        raise HTTPException(400, "Invalid OAuth filename")
                     filepath = _resolve_mcp_oauth_path(
-                        Path(oauth_dir) / str(oauth_filename),
+                        Path(oauth_dir) / oauth_filename,
                         "filename",
                     )
                     os.makedirs(os.path.dirname(filepath), exist_ok=True)
@@ -233,13 +258,13 @@ def setup_mcp_routes(mcp_manager: McpManager):
                             "token_uri": "https://accounts.google.com/o/oauth2/token",
                         }
                     }
-                    with open(filepath, "w", encoding="utf-8") as f:
-                        json.dump(creds, f, indent=2)
-                    logger.info(f"Wrote OAuth credentials to {filepath}")
+                    from core.atomic_io import atomic_write_json
+                    atomic_write_json(filepath, creds, indent=2, mode=0o600, reject_symlink=True)
+                    logger.info("Wrote OAuth credentials file for MCP server %s", server_id)
                     parsed_env.pop("GOOGLE_CLIENT_ID", None)
                     parsed_env.pop("GOOGLE_CLIENT_SECRET", None)
             except (json.JSONDecodeError, OSError) as e:
-                logger.warning(f"Failed to write OAuth file: {e}")
+                logger.warning("Failed to write OAuth file for MCP server %s: %s", server_id, type(e).__name__)
 
         # Save to DB
         db = SessionLocal()
@@ -295,6 +320,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
     async def reconnect_server(server_id: str, request: Request):
         """Reconnect to an MCP server."""
         require_admin(request)
+        _reject_internal_tool_mutation(request)
         db = SessionLocal()
         try:
             srv = db.query(McpServer).filter(McpServer.id == server_id).first()
@@ -331,6 +357,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
     async def toggle_server(server_id: str, request: Request, is_enabled: str = Form(...)):
         """Enable or disable an MCP server."""
         require_admin(request)
+        _reject_internal_tool_mutation(request)
         db = SessionLocal()
         try:
             srv = db.query(McpServer).filter(McpServer.id == server_id).first()
@@ -364,6 +391,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
     async def delete_server(server_id: str, request: Request):
         """Remove an MCP server."""
         require_admin(request)
+        _reject_internal_tool_mutation(request)
         db = SessionLocal()
         try:
             srv = db.query(McpServer).filter(McpServer.id == server_id).first()
@@ -412,6 +440,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
         Expects JSON body: {"disabled": ["tool_name_1", "tool_name_2"]}
         """
         require_admin(request)
+        _reject_internal_tool_mutation(request)
         db = SessionLocal()
         try:
             srv = db.query(McpServer).filter(McpServer.id == server_id).first()
@@ -487,10 +516,15 @@ def setup_mcp_routes(mcp_manager: McpManager):
             db.close()
 
     @router.get("/oauth/callback")
-    async def oauth_callback(code: str, state: str, request: Request):
+    async def oauth_callback(code: str = "", state: str = "", request: Request = None):
         """Handle OAuth callback. Generic MCP OAuth flows resolve via the
         pending-state registry; Google flows fall through to the legacy path."""
-        require_admin(request)
+        _reject_internal_tool_mutation(request)
+        if not state:
+            return HTMLResponse(_oauth_result_page("Error", "No OAuth state parameter found in the callback URL."), status_code=400)
+        if not code:
+            return HTMLResponse(_oauth_result_page("Error", "No authorization code found in the URL. Make sure you copied the full URL from your browser."), status_code=400)
+
         from src.mcp_oauth import resolve_pending
         if resolve_pending(state, code):
             return HTMLResponse(_oauth_result_page(
@@ -498,13 +532,22 @@ def setup_mcp_routes(mcp_manager: McpManager):
                 "The MCP server is connecting. You can close this window and return to Odysseus.",
                 success=True,
             ))
-        # Legacy Google path: state is the server_id
-        return await _exchange_and_connect(state, code, request)
+
+        # Check if this callback belongs to a legacy Google flow vs expired generic flow
+        if _is_legacy_google_flow(state):
+            require_admin(request)
+            return await _exchange_and_connect(state, code, request)
+
+        return HTMLResponse(_oauth_result_page(
+            "Authorization Expired",
+            "This authorization round has expired. Press Reconnect in Odysseus and try again.",
+        ), status_code=400)
 
     @router.post("/oauth/exchange/{server_id}")
     async def oauth_exchange(server_id: str, request: Request, callback_url: str = Form(...)):
         """Manual code exchange — user pastes the callback URL from their browser."""
         require_admin(request)
+        _reject_internal_tool_mutation(request)
         try:
             parsed = urllib.parse.urlparse(callback_url)
             params = urllib.parse.parse_qs(parsed.query)
@@ -514,18 +557,28 @@ def setup_mcp_routes(mcp_manager: McpManager):
         except Exception:
             return HTMLResponse(_oauth_result_page("Error", "Invalid URL format."), status_code=400)
 
+        state = params.get("state", [None])[0]
+        if not state:
+            return HTMLResponse(_oauth_result_page("Error", "No OAuth state parameter found in the callback URL."), status_code=400)
+
         # Generic MCP OAuth: if the pasted URL carries a state we are waiting on,
         # resolve it directly (the background connect finishes the handshake).
-        state = params.get("state", [None])[0]
         from src.mcp_oauth import resolve_pending
-        if state and resolve_pending(state, code):
+        if resolve_pending(state, code):
             return HTMLResponse(_oauth_result_page(
                 "Authorization Successful",
                 "The MCP server is connecting. You can close this window and return to Odysseus.",
                 success=True,
             ))
 
-        return await _exchange_and_connect(server_id, code, request)
+        # Check if this exchange belongs to a legacy Google flow vs expired generic flow
+        if _is_legacy_google_flow(server_id):
+            return await _exchange_and_connect(server_id, code, request)
+
+        return HTMLResponse(_oauth_result_page(
+            "Authorization Expired",
+            "This authorization round has expired. Press Reconnect in Odysseus and try again.",
+        ), status_code=400)
 
     async def _exchange_and_connect(server_id: str, code: str, request: Request):
         """Exchange auth code for tokens and connect the MCP server."""
@@ -564,18 +617,26 @@ def setup_mcp_routes(mcp_manager: McpManager):
                 )
 
             if resp.status_code != 200:
-                err = resp.text
-                logger.error(f"OAuth token exchange failed: {err}")
-                return HTMLResponse(_oauth_result_page("Authorization Failed", f"Google returned an error: {err}"), status_code=400)
+                from core.log_safety import sanitize_log_text
+                logger.error(
+                    "OAuth token exchange failed for server %s with HTTP %s",
+                    sanitize_log_text(server_id),
+                    resp.status_code,
+                )
+                return HTMLResponse(
+                    _oauth_result_page("Authorization Failed", f"OAuth provider returned HTTP {resp.status_code}."),
+                    status_code=400,
+                )
 
             tokens = resp.json()
-            logger.info(f"OAuth tokens received for server {server_id}")
+            from core.log_safety import sanitize_log_text
+            safe_sid = sanitize_log_text(server_id)
+            logger.info("OAuth tokens received for server %s", safe_sid)
 
-            # Save tokens to the file the MCP package expects
-            os.makedirs(os.path.dirname(token_file), exist_ok=True)
-            with open(token_file, "w", encoding="utf-8") as f:
-                json.dump(tokens, f, indent=2)
-            logger.info(f"Saved OAuth tokens to {token_file}")
+            # Save tokens to the file the MCP package expects (atomic 0o600 from first write)
+            from core.atomic_io import atomic_write_json
+            atomic_write_json(token_file, tokens, indent=2, mode=0o600, reject_symlink=True)
+            logger.info("Saved OAuth tokens for server %s", safe_sid)
 
             # Attempt to connect the MCP server now
             args = json.loads(srv.args) if srv.args else []
@@ -608,8 +669,14 @@ def setup_mcp_routes(mcp_manager: McpManager):
             logger.warning(f"OAuth callback rejected: {e.detail}")
             return HTMLResponse(_oauth_result_page("Error", str(e.detail)), status_code=e.status_code)
         except Exception as e:
-            logger.exception(f"OAuth callback error: {e}")
-            return HTMLResponse(_oauth_result_page("Error", str(e)), status_code=500)
+            from core.log_safety import sanitize_log_text
+            logger.error(
+                "OAuth callback error for server %s (%s): %s",
+                sanitize_log_text(server_id),
+                type(e).__name__,
+                sanitize_log_text(e),
+            )
+            return HTMLResponse(_oauth_result_page("Error", "OAuth authorization failed. Check server logs."), status_code=500)
         finally:
             db.close()
 

@@ -25,6 +25,9 @@ _PYMUPDF_MISSING = (
     "`pip install -r requirements-optional.txt` (note: PyMuPDF is AGPL-3.0)."
 )
 
+# Reserved PDF appearance-state name for an unchecked checkbox.
+_PDF_OFF_STATE = "Off"
+
 
 def _require_fitz():
     """Raise a clear error if the optional PyMuPDF dependency is absent."""
@@ -171,6 +174,8 @@ def extract_fields(path: str) -> list[dict[str, Any]]:
                     label = _infer_label(page, w.rect, words)
                 value = w.field_value if w.field_value is not None else ""
                 on_state = _widget_on_state(w) if wtype == "checkbox" else ""
+                if wtype == "checkbox" and value == _PDF_OFF_STATE:
+                    value = ""
 
                 if name not in grouped:
                     # AdobeSign-style signature placeholders are stored as
@@ -300,7 +305,7 @@ def stamp_annotations(
                     # baseline of a line box sits at fontsize × (lh + 0.6) / 2
                     # from the line-box top (half the leading above the glyph,
                     # half below, ascent ≈ 0.8 × fontsize).
-                    fontsize = 11.0
+                    fontsize = max(6.0, min(72.0, float(ann.get("font_size") or 11.0)))
                     # Stride between lines is tuned to match what the editor
                     # shows: the editor's textarea renders text larger than
                     # 11pt (cqh-based ≈ 1.5% of page-image height ≈ 17pt for
@@ -385,12 +390,12 @@ def fill_fields(source_path: str, output_path: str, values: dict[str, Any]) -> i
                     on_state = _widget_on_state(w)
                     if isinstance(new_value, bool):
                         # Single checkbox: bool semantics
-                        w.field_value = (on_state or "Yes") if new_value else "Off"
+                        w.field_value = (on_state or "Yes") if new_value else _PDF_OFF_STATE
                     else:
                         # Choice/radio group: only the widget whose on_state matches
                         # gets that on_state; the rest go Off.
                         chosen = "" if new_value is None else str(new_value).strip()
-                        w.field_value = on_state if on_state and on_state == chosen else "Off"
+                        w.field_value = on_state if on_state and on_state == chosen else _PDF_OFF_STATE
                 else:
                     w.field_value = "" if new_value is None else str(new_value)
                 w.update()
