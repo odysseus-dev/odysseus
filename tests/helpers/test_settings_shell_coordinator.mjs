@@ -20,6 +20,53 @@ const REAL_MODULES = new Set([
   path.join(JS, 'settings/sidebar.js'),
   path.join(JS, 'settings/navigation.js'),
   path.join(JS, 'settings/lifecycle.js'),
+  path.join(JS, 'modalVisibility.js'),
+  path.join(JS, 'settings/api.js'),
+  path.join(JS, 'settings/speech.js'),
+  path.join(JS, 'settings/writingStyle.js'),
+  path.join(JS, 'settings/imageModels.js'),
+  path.join(JS, 'settings/imagePreferences.js'),
+  path.join(JS, 'settings/agent.js'),
+  path.join(JS, 'settings/shell.js'),
+  path.join(JS, 'settings/peek.js'),
+  path.join(JS, 'settings/oauthReturn.js'),
+  path.join(JS, 'searchProviderIcons.js'),
+  path.join(JS, 'foregroundFallbackSettings.js'),
+  path.join(JS, 'authStatus.js'),
+  path.join(JS, 'settings/scope.js'),
+  path.join(JS, 'settings/modelDefaults.js'),
+  path.join(JS, 'settings/html.js'),
+  path.join(JS, 'shared/platform/clipboard.js'),
+  path.join(JS, 'shared/platform/downloads.js'),
+  path.join(JS, 'shared/domain/html.js'),
+  path.join(JS, 'shared/ui/optionNavigation.js'),
+  path.join(JS, 'settings/shortcuts.js'),
+  path.join(JS, 'settings/searchProviders.js'),
+  path.join(JS, 'settings/appearance.js'),
+  path.join(JS, 'settings/account.js'),
+  path.join(JS, 'settings/apiTokens.js'),
+  path.join(JS, 'settings/email.js'),
+  path.join(JS, 'settings/reminders.js'),
+  path.join(JS, 'settings/integrations/events.js'),
+  path.join(JS, 'settings/integrations/legacy.js'),
+  path.join(JS, 'settings/integrations/unified.js'),
+  path.join(JS, 'settings/integrations/forms/agent.js'),
+  path.join(JS, 'settings/integrations/forms/api.js'),
+  path.join(JS, 'settings/integrations/forms/caldav.js'),
+  path.join(JS, 'settings/integrations/forms/carddav.js'),
+  path.join(JS, 'settings/integrations/forms/email.js'),
+  path.join(JS, 'settings/integrations/forms/mcp.js'),
+  path.join(JS, 'settings/integrations/forms/vault.js'),
+  path.join(JS, 'settings/access.js'),
+  path.join(JS, 'settings/defaultChat.js'),
+  path.join(JS, 'settings/endpointCatalog.js'),
+  path.join(JS, 'settings/fallbackWidget.js'),
+  path.join(JS, 'settings/modelDefaultCards.js'),
+  path.join(JS, 'settings/modelSelects.js'),
+  path.join(JS, 'settings/researchModel.js'),
+  path.join(JS, 'settings/teacherModel.js'),
+  path.join(JS, 'settings/utilityModel.js'),
+  path.join(JS, 'settings/visionModel.js'),
 ]);
 
 const realModulesLoaded = new Set();
@@ -496,6 +543,11 @@ function buildFixture(document) {
   header.className = 'modal-header';
   modal.appendChild(header);
 
+  const peekToggle = document.createElement('button');
+  peekToggle.id = 'settings-opacity-wrap';
+  peekToggle.className = 'theme-opacity-wrap theme-opacity-toggle hidden';
+  header.appendChild(peekToggle);
+
   const close = document.createElement('button');
   close.className = 'close-btn';
   header.appendChild(close);
@@ -537,6 +589,14 @@ function buildFixture(document) {
   const panels = document.createElement('div');
   panels.className = 'settings-panels';
   content.appendChild(panels);
+
+  const adminCard = document.createElement('div');
+  adminCard.className = 'admin-card';
+  panels.appendChild(adminCard);
+
+  const adminOnly = document.createElement('div');
+  adminOnly.className = 'admin-only';
+  adminCard.appendChild(adminOnly);
 
   const panelIds = [
     'services',
@@ -589,6 +649,9 @@ function buildFixture(document) {
     sidebarHandle,
     searchInput,
     searchResults,
+    peekToggle,
+    adminCard,
+    adminOnly,
     services: settingsPanels.services,
     appearance: settingsPanels.appearance,
     ai: settingsPanels.ai,
@@ -796,6 +859,14 @@ const STUBS = new Map([
     },
   ],
   [
+    path.join(JS, 'editor/ai-models.js'),
+    {
+      modelCaps() {
+        return {};
+      },
+    },
+  ],
+  [
     path.join(JS, 'providers.js'),
     {
       providerLogo() {
@@ -835,6 +906,7 @@ const STUBS = new Map([
       clearDockSide() {},
     },
   ],
+  [path.join(JS, 'modalManager.js'), { toggle() { return false; } }],
 ]);
 
 
@@ -846,9 +918,10 @@ function resolveImport(specifier, parent) {
     throw new Error(`Unexpected non-relative import: ${specifier}`);
   }
 
+  const cleanSpecifier = specifier.split('?')[0].split('#')[0];
   return path.resolve(
     path.dirname(parent),
-    specifier,
+    cleanSpecifier,
   );
 }
 
@@ -978,7 +1051,9 @@ for (const required of REAL_MODULES) {
 }
 
 
-// First open drives initAll() and therefore the real shell bindings.
+// First open drives initAll() and therefore the real shell bindings. The
+// stubbed /api/auth/status never answers, so this caller's access is unknown:
+// the admin-only Services panel is not activated for them.
 settings.open('services');
 
 assert(
@@ -987,8 +1062,17 @@ assert(
 );
 
 assert(
-  fixture.services.button.classList.contains('active'),
-  'first open("services") did not activate Services',
+  !fixture.services.button.classList.contains('active')
+    && fixture.services.panel.classList.contains('hidden'),
+  'open("services") activated an admin-only panel while access was unknown',
+);
+
+
+// shell.js owns admin-only visibility. A non-admin must not merely see an
+// unpopulated admin control — the element has to be hidden on every open().
+assert(
+  fixture.adminOnly.style.display === 'none',
+  'open() did not hide .admin-only for a non-admin',
 );
 
 
@@ -1048,6 +1132,28 @@ assert(
   'navigation callback did not apply Appearance coordinator state',
 );
 
+assert(
+  !fixture.peekToggle.classList.contains('hidden'),
+  'Appearance activation did not reveal the Peek toggle',
+);
+
+
+// peek.js fades the window background via color-mix, never element opacity, so
+// the controls stay readable while the user previews the page behind Settings.
+fixture.peekToggle.click();
+
+assert(
+  fixture.content.style.values.background
+    === 'color-mix(in srgb, var(--bg) 55%, transparent)',
+  'Peek toggle did not fade the Settings window background',
+);
+
+assert(
+  fixture.adminCard.style.values.background
+    === 'color-mix(in srgb, var(--panel) 55%, transparent)',
+  'Peek toggle did not fade the Settings cards',
+);
+
 
 // Direct public open() after initialization must still coordinate activation.
 settings.open('ai');
@@ -1067,6 +1173,19 @@ assert(
   'direct open("ai") did not clear Appearance coordinator state',
 );
 
+// Leaving Appearance with Peek still toggled on must not leave the rest of
+// Settings faded — this is the bug the sync exists to prevent.
+assert(
+  fixture.content.style.values.background === undefined
+    && fixture.adminCard.style.values.background === undefined,
+  'leaving Appearance left the Peek fade applied',
+);
+
+assert(
+  fixture.peekToggle.classList.contains('hidden'),
+  'leaving Appearance left the Peek toggle visible',
+);
+
 
 // Public close() must route through the real lifecycle module.
 settings.close();
@@ -1079,6 +1198,50 @@ assert(
 assert(
   !document.body.classList.contains('settings-appearance-open'),
   'close() left Appearance coordinator state behind',
+);
+
+
+// shell.js hands an admin-managed tab to admin.js and must not then perform a
+// second local activation. Nothing before this point installs an admin module,
+// so the earlier assertions covered the no-admin-module fallback.
+const adminCalls = [];
+
+sandbox.adminModule = {
+  open(tab) {
+    adminCalls.push(tab);
+    return true;
+  },
+  _initData() {
+    adminCalls.push('_initData');
+  },
+};
+
+fixture.settingsPanels.users.button.click();
+
+assert(
+  adminCalls.length === 1 && adminCalls[0] === 'users',
+  `admin tab click did not hand "users" to the admin module: ${adminCalls}`,
+);
+
+assert(
+  !fixture.settingsPanels.users.button.classList.contains('active'),
+  'shell activated an admin tab locally after the admin module claimed it',
+);
+
+
+// Admin status is read per open(), not cached at initialization.
+sandbox._isAdmin = true;
+settings.open('services');
+
+assert(
+  fixture.adminOnly.style.display === '',
+  'open() did not reveal .admin-only for an admin',
+);
+
+assert(
+  fixture.services.button.classList.contains('active')
+    && !fixture.services.panel.classList.contains('hidden'),
+  'open("services") did not activate Services for an admin',
 );
 
 
@@ -1096,4 +1259,7 @@ console.log(JSON.stringify({
   navigationCallback: true,
   directOpen: true,
   directClose: true,
+  peekChrome: true,
+  adminVisibility: true,
+  adminTabHandoff: true,
 }));

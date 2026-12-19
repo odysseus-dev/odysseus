@@ -14,6 +14,50 @@ def test_live_tool_screenshot_does_not_template_raw_sse_value():
     assert 'details.innerHTML = `<summary>Screenshot</summary><img src="${json.screenshot}"' not in chat
 
 
+def test_private_browser_preview_uses_sanitized_screenshot_src():
+    chat = (_REPO / "static" / "js" / "chat.js").read_text(encoding="utf-8")
+
+    assert "function _updatePrivateBrowserPreview(json" in chat
+    assert "_isPrivateBrowserTool(json.tool)" in chat
+    assert "private-browser-preview-img" in chat
+    assert "const screenshotSrc = chatRenderer.safeToolScreenshotSrc(json.screenshot)" in chat
+    assert "preview.img.src = screenshotSrc" in chat
+    assert "preview.root.innerHTML = json.screenshot" not in chat
+
+
+def test_browser_screenshot_is_persisted_for_history_reload():
+    from src.agent_runtime.canonical_engine import _build_tool_event
+    from src.agent_runtime.canonical_results import result_projection
+    from src.tool_types import ToolBlock
+
+    block = ToolBlock("private_browser", '{"action":"screenshot"}')
+    output = {"output": "Fixture screenshot", "exit_code": 0,
+              "images": [{"mimeType": "image/png", "data": "aW1hZ2U="}]}
+    text, fields = result_projection(block, output, "shot-1")
+    saved = _build_tool_event(block, "Screenshot", output, text, round_num=1,
+                              screenshot=fields.get("screenshot"))
+    assert saved["screenshot"] == fields["screenshot"] == "data:image/png;base64,aW1hZ2U="
+
+    output["images"][0]["mimeType"] = "image/svg+xml"
+    assert "screenshot" not in result_projection(block, output, "shot-2")[1]
+
+
+def test_restored_private_browser_preview_uses_module_escape():
+    renderer = (_REPO / "static" / "js" / "chatRenderer.js").read_text(encoding="utf-8")
+
+    assert "private-browser-preview-img" in renderer
+    assert "uiModule.esc(screenshotSrc)" in renderer
+    assert "uiModule.esc(_privateBrowserActionLabel(command))" in renderer
+    assert "${esc(screenshotSrc)}" not in renderer
+
+
+def test_restored_generic_tool_screenshot_uses_module_escape():
+    renderer = (_REPO / "static" / "js" / "chatRenderer.js").read_text(encoding="utf-8")
+
+    assert '${uiModule.esc(screenshotSrc)}' in renderer
+    assert '${esc(screenshotSrc)}' not in renderer
+
+
 def test_restored_tool_screenshot_uses_raster_data_url_whitelist():
     renderer = (_REPO / "static" / "js" / "chatRenderer.js").read_text(encoding="utf-8")
 

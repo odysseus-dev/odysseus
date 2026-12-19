@@ -110,6 +110,8 @@ def test_anthropic_no_space_data_is_parsed(monkeypatch):
     lines = [
         'data:' + json.dumps({"type": "content_block_delta",
                               "delta": {"type": "text_delta", "text": "Hi"}}),
+        'data:' + json.dumps({"type": "message_delta",
+                              "delta": {"stop_reason": "end_turn"}}),
         'data:' + json.dumps({"type": "message_stop"}),
     ]
     blob = _drive(

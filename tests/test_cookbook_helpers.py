@@ -2,10 +2,13 @@ import json
 import os
 import subprocess
 import sys
+import re
 from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
+
+from tests.helpers.shell_argv import bash_argv
 
 from routes.cookbook_helpers import (
     _cached_model_scan_script,
@@ -32,6 +35,14 @@ from routes.cookbook_helpers import (
     _shell_path,
     run_ssh_command_async,
 )
+
+
+def _posix_bash() -> str:
+    """bash for the POSIX install snippets; skip on Windows, where a bare
+    `bash` is usually the WSL launcher and the snippets do not run natively."""
+    if os.name == "nt":
+        pytest.skip("POSIX install snippet")
+    return "bash"
 
 
 def test_safe_env_prefix_accepts_quoted_venv_path():
@@ -349,7 +360,7 @@ def test_pip_install_fallback_chain_propagates_failure_in_venv():
         "&& echo user_attempt; }"
     )
     result = subprocess.run(
-        ["bash", "-c", script],
+        [_posix_bash(), "-c", script],
         capture_output=True, text=True, timeout=10,
     )
     assert "user_attempt" not in result.stdout
@@ -367,7 +378,7 @@ def test_pip_install_fallback_chain_tries_user_outside_venv():
         "'"
     )
     result = subprocess.run(
-        ["bash", "-c", script],
+        [_posix_bash(), "-c", script],
         capture_output=True, text=True, timeout=10,
     )
     assert "user_attempt" in result.stdout, "Chain should try --user when not in venv and base fails"
@@ -485,7 +496,7 @@ def test_pip_install_attempt_failure_propagates_real_exit_code():
     to confirm the subshell exits with pip's non-zero status."""
     snippet = _pip_install_attempt("python3 -m pip install __nonexistent_package_12345__")
     result = subprocess.run(
-        ["bash", "-c", snippet],
+        [_posix_bash(), "-c", snippet],
         capture_output=True,
         text=True,
         timeout=60,
@@ -497,7 +508,7 @@ def test_pip_install_attempt_success_exits_zero():
     """When pip succeeds, the subshell should exit 0."""
     snippet = _pip_install_attempt("python3 -c 'pass'")
     result = subprocess.run(
-        ["bash", "-c", snippet],
+        [_posix_bash(), "-c", snippet],
         capture_output=True,
         text=True,
         timeout=15,
@@ -509,7 +520,7 @@ def test_pip_install_attempt_surfaces_stderr_on_failure():
     """On failure, the last 5 lines of pip output should appear in stdout."""
     snippet = _pip_install_attempt("python3 -m pip install __nonexistent_package_12345__")
     result = subprocess.run(
-        ["bash", "-c", snippet],
+        [_posix_bash(), "-c", snippet],
         capture_output=True,
         text=True,
         timeout=60,
@@ -604,7 +615,14 @@ def test_validate_serve_cmd_accepts_llama_advanced_controls():
         '|| python3 -m llama_cpp.server --model "$MODEL_FILE" --host 0.0.0.0 --port 8000'
     )
 
-    assert _validate_serve_cmd(cmd) == cmd
+    validated = _validate_serve_cmd(cmd)
+    prelude_end = cmd.index("exit 1; } && ") + len("exit 1; } && ")
+    assert validated[:prelude_end] == cmd[:prelude_end]
+    original_parts = cmd[prelude_end:].split(" || ")
+    validated_parts = validated[prelude_end:].split(" || ")
+    assert len(validated_parts) == len(original_parts) == 2
+    for got, want in zip(validated_parts, original_parts):
+        assert bash_argv(got) == bash_argv(want)
 
 
 def test_validate_serve_cmd_accepts_windows_printf_format():
@@ -653,9 +671,9 @@ def test_normalize_llama_cpp_python_cache_types_preserves_native_cache_flags():
 def test_model_serve_normalizes_llama_cpp_python_cache_types_after_validation():
     src = (Path(__file__).resolve().parents[1] / "routes" / "cookbook_routes.py").read_text(encoding="utf-8")
 
-    assert "req.cmd = _validate_serve_cmd(req.cmd) or \"\"" in src
+    assert "req.cmd = _validate_serve_cmd(" in src
     assert "req.cmd = _normalize_llama_cpp_python_cache_types(req.cmd) or \"\"" in src
-    assert src.index("_validate_serve_cmd(req.cmd)") < src.index("_normalize_llama_cpp_python_cache_types(req.cmd)")
+    assert src.index("req.cmd = _validate_serve_cmd(") < src.index("_normalize_llama_cpp_python_cache_types(req.cmd)")
 
 
 def test_ollama_serve_defaults_to_loopback_bind():
@@ -1026,3 +1044,36 @@ def test_validate_serve_cmd_rejects_unrelated_subshell_pipelines():
     ]:
         with pytest.raises(HTTPException):
             _validate_serve_cmd(cmd)
+
+
+def _dependency_recipe_pip_commands():
+    src = (Path(__file__).resolve().parents[1] / "static" / "js" / "cookbook-deps-recipes.js").read_text(encoding="utf-8")
+    return re.findall(r"pip:\s*\{\s*commands:\s*\['((?:[^'\\]|\\.)*)'\]\s*\}", src)
+
+
+def test_validate_serve_cmd_accepts_single_line_dependency_recipes():
+    # The Dependencies recipe "Run" button posts these to /api/model/serve.
+    cmds = _dependency_recipe_pip_commands()
+    assert 'uv pip install -U vllm --torch-backend auto' in cmds
+    assert 'uv pip install -U "sglang[all]" --torch-backend auto' in cmds
+    for cmd in cmds:
+        assert bash_argv(_validate_serve_cmd(cmd)) == bash_argv(cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "uv run python -c 'print(1)'",
+    "uv tool install ruff",
+    "uv pip uninstall vllm",
+    "uv",
+])
+def test_validate_serve_cmd_allows_uv_only_for_pip_install(cmd):
+    with pytest.raises(HTTPException):
+        _validate_serve_cmd(cmd)
+
+
+def test_dependency_recipe_run_sends_a_valid_pip_repo_id():
+    # A pip-install repo_id must match the server's package-spec regex; the old
+    # "<backend> setup" value had a space and every Run got "Invalid pip package name".
+    src = (Path(__file__).resolve().parents[1] / "static" / "js" / "cookbook.js").read_text(encoding="utf-8")
+    assert "repo_id: `${backend}-setup`," in src
+    assert "repo_id: `${backend} setup`" not in src

@@ -85,6 +85,9 @@ class TestKimiCodeUserAgents:
                 return _Resp(403, '{"error":{"type":"access_terminated_error"}}')
             return _Resp(200, "{}")
 
+        from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
+
+        route_safe_requests_to_patched_httpx(monkeypatch)
         monkeypatch.setattr(llm_core.httpx, "get", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
         monkeypatch.setattr("src.llm_core.httpx.post", fake_post)
         r = httpx_post_kimi_aware(KIMI_CHAT_URL, {"Authorization": "Bearer x"}, json={})

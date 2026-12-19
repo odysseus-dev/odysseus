@@ -217,3 +217,33 @@ def test_null_tool_call_in_delta_is_skipped(monkeypatch):
     result = _drive(monkeypatch, lines)
     # The stream completes without error; the valid tool call was accumulated.
     assert result is not None
+
+
+@pytest.mark.parametrize(
+    "cost", ["Infinity", "1e999", "-1", "-Infinity", "NaN", "1" + "0" * 400],
+)
+def test_unusable_provider_cost_is_never_forwarded(monkeypatch, cost):
+    # json.loads accepts Infinity, NaN and out-of-range literals. A non-finite or
+    # negative cost must not reach consumers: an infinite value serializes as
+    # the non-standard token Infinity, which browsers cannot parse.
+    body = (
+        '{"choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 2, '
+        f'"cost": {cost}' "}}"
+    )
+    lines = ['data: {"choices": [{"delta": {"content": "Hi"}}]}', "data: " + body, "data: [DONE]"]
+    blob = _drive(monkeypatch, lines)
+
+    usage = _usage_events(blob)
+    assert usage and usage[-1] == {"input_tokens": 4, "output_tokens": 2}
+    assert "Infinity" not in blob and "NaN" not in blob
+
+
+def test_a_finite_positive_provider_cost_is_still_forwarded(monkeypatch):
+    lines = [
+        'data: {"choices": [{"delta": {"content": "Hi"}}]}',
+        'data: {"choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 2, "cost": 0.25}}',
+        "data: [DONE]",
+    ]
+    usage = _usage_events(_drive(monkeypatch, lines))
+
+    assert usage[-1]["cost_usd"] == 0.25

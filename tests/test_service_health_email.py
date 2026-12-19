@@ -78,3 +78,19 @@ def test_email_bounded_marks_slow_as_timeout(monkeypatch):
     assert elapsed < 4, f"email_health not bounded: took {elapsed:.1f}s"
     by = {a["name"]: a for a in out["meta"]["accounts"]}
     assert by["slow"]["error"] == "timeout"
+
+
+def test_default_probe_connects_as_the_account_owner(monkeypatch):
+    from routes import email_helpers
+
+    seen = []
+
+    def connect(account_id=None, owner="", timeout=None):
+        seen.append((account_id, owner))
+        return _Conn()
+
+    monkeypatch.setattr(email_helpers, "_imap_connect", connect)
+    acct = {**_acct("a"), "owner": "alice"}
+    s = sh.email_health([acct])
+    assert s["status"] == sh.OK
+    assert seen == [("a", "alice")]
