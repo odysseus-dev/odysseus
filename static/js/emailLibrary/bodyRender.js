@@ -262,7 +262,7 @@ function _prepareEmailInlineImages(html) {
   root.querySelectorAll('img').forEach((img, idx) => {
     const src = (img.getAttribute('src') || '').trim();
     const alt = (img.getAttribute('alt') || img.getAttribute('title') || '').trim();
-    const isHttp = /^https?:\/\//i.test(src);
+    const isHttp = /^(?:https?:)?\/\//i.test(src);
     const isCid = /^cid:/i.test(src);
     const cid = isCid ? src.replace(/^cid:/i, '').replace(/^<|>$/g, '').trim() : '';
     const label = alt || (isCid ? 'Inline image' : 'Remote image');
@@ -321,9 +321,10 @@ export function _wireEmailInlineImages(reader) {
       if (account) params.set('account_id', account);
       return `${API_BASE}/api/email/inline-image/${encodeURIComponent(uid)}?${params.toString()}`;
     };
-    const isRemoteImage = /^https?:\/\//i.test(src);
+    const isRemoteImage = /^(?:https?:)?\/\//i.test(src);
     const isCidImage = !!cid && !isRemoteImage;
-    const loadSrc = isRemoteImage ? src : inlineUrl();
+    const remoteSrc = isRemoteImage ? (src.startsWith('//') ? `https:${src}` : src) : '';
+    const loadSrc = isRemoteImage ? remoteSrc : inlineUrl();
     if (!loadSrc || ph.classList.contains('is-loading')) return;
     ph.classList.remove('is-error');
     ph.classList.add('is-loading');
@@ -360,6 +361,7 @@ export function _wireEmailInlineImages(reader) {
       if (frame?.isConnected) frame.replaceWith(ph);
       ph.classList.remove('is-loading');
       ph.classList.add('is-error');
+      ph.dataset.emailImgAutoRequested = '0';
       if (sub) sub.textContent = err?.message ? `Image failed: ${err.message}` : 'Image failed to load';
       if (actions) actions.style.display = '';
       if (objectUrl) {
@@ -483,8 +485,10 @@ export function _wireEmailInlineImages(reader) {
     }
     const cid = (ph.dataset.emailImgCid || '').trim();
     const src = (ph.dataset.emailImgSrc || '').trim();
-    if (autoLoadInlineImages && (cid || src) && ph.isConnected && ph.dataset.emailImgAutoRequested !== '1') {
+    const canRetry = ph.dataset.emailImgAutoRequested !== '1' || ph.classList.contains('is-error');
+    if (autoLoadInlineImages && (cid || src) && ph.isConnected && canRetry) {
       ph.dataset.emailImgAutoRequested = '1';
+      ph.classList.remove('is-error');
       loadPlaceholder(ph);
     }
   });

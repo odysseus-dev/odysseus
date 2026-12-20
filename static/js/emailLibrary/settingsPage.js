@@ -813,7 +813,12 @@ export function _bindEmailSettingsPageControls(page) {
         body: JSON.stringify({ email_view_inline_images: enabled }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      document.querySelectorAll('.email-card-reader').forEach(reader => _wireEmailInlineImages(reader));
+      document.querySelectorAll('.email-card-reader').forEach(reader => {
+        reader.querySelectorAll('.email-inline-image-placeholder').forEach(ph => {
+          if (enabled) { ph.dataset.emailImgAutoRequested = '0'; ph.classList.remove('is-error'); }
+        });
+        _wireEmailInlineImages(reader);
+      });
     } catch (err) {
       state._libViewInlineImages = previous;
       _writeEmailInlineImagesPreference(previous);
