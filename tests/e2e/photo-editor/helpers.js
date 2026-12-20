@@ -5,16 +5,22 @@ async function openBlankEditor(page, size = { width: 640, height: 480 }, name = 
   // Workflow tests exercise the canvas, not the optional setup overlay.
   await page.evaluate(() => localStorage.setItem('ge-preflight-dismissed', '1'));
   await page.locator('#tool-gallery-btn').waitFor({ state: 'attached', timeout: 20_000 });
+  // Import in one evaluate, call in a second, synchronous one. Opening the editor
+  // or gallery queues heavy microtasks. After an async evaluate settles, a GC
+  // two microtasks later, before the browser has reported the result, fails it
+  // with "Resulting promise was garbage collected".
   await page.evaluate(async () => {
     window.__photoEditorImport = path => import(path);
-    const gallery = await window.__photoEditorImport('/static/js/gallery.js?v=20260830editor4');
-    gallery.openGallery();
+    window.__photoEditorGallery = await window.__photoEditorImport('/static/js/gallery.js?v=20260830editor4');
   });
+  await page.evaluate(() => { window.__photoEditorGallery.openGallery(); });
   await page.locator('#gallery-editor-tab').waitFor({ state: 'visible', timeout: 20_000 });
   await page.locator('#gallery-editor-tab').click();
-  await page.evaluate(async ({ size: nextSize, name: nextName }) => {
-    const editor = await window.__photoEditorImport('/static/js/galleryEditor.js');
-    editor.openEditor(null, null, { w: nextSize.width, h: nextSize.height }, nextName);
+  await page.evaluate(async () => {
+    window.__photoEditorModule = await window.__photoEditorImport('/static/js/galleryEditor.js');
+  });
+  await page.evaluate(({ size: nextSize, name: nextName }) => {
+    window.__photoEditorModule.openEditor(null, null, { w: nextSize.width, h: nextSize.height }, nextName);
   }, { size, name });
   await page.locator('.ge-main-canvas').waitFor({ state: 'visible', timeout: 20_000 });
   await expect.poll(async () => page.evaluate(async () => {

@@ -14,6 +14,7 @@ import { loadPanel } from './panels.js?v=20260909movepicklayer1';
 import { matchModelKey } from './model/matchKey.js';
 import { getTools } from './appConfig.js';
 import { getShowPersonaName } from './presets.js?v=20260908personaname1';
+import { HIDE_NOTE_RUN_NOTICES, noteRunDisplayText } from './features/notes/domain/noteRules.js';
 
 const SEARCH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>';
 const REPORT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>';
@@ -325,6 +326,21 @@ export function getToolActionTarget(tool, command, data = null) {
   return null;
 }
 
+/** A note edit's tool row: "See what changed" (the note's History on this chat's edit) above the call. '' for any other call. */
+export function noteEditCommandHtml(tool, command, data = null) {
+  const lower = String(tool || '').toLowerCase();
+  if (!(lower === 'manage_notes' || lower.endsWith('__manage_notes'))) return '';
+  let args = null;
+  try { args = JSON.parse(command || '{}'); } catch (_) {}
+  const action = args && args.action ? String(args.action).toLowerCase() : '';
+  if (action !== 'update' && action !== 'toggle_item') return '';
+  const id = _safeToolTargetId((data && (data.note_id || data.id)) || (args && (args.note_id || args.id)));
+  if (!id) return '';
+  const esc = uiModule.esc;
+  return `<a class="agent-thread-summary agent-thread-summary-link" href="#note-${esc(id)}" data-note-history="1" title="Open this note's history on this edit">See what changed</a>`
+    + (command ? `<pre class="agent-thread-cmd">${esc(command)}</pre>` : '');
+}
+
 export function renderToolIcon(tool, command, data = null) {
   const icon = getToolIcon(tool);
   if (!icon) return '';
@@ -432,7 +448,7 @@ function _toolDisplayInfo(tool, command, data = null) {
       commandHtml: q ? `<div class="agent-thread-summary">${uiModule.esc(q)}</div>` : '',
     };
   }
-  return { label: '', commandHtml: '' };
+  return { label: '', commandHtml: noteEditCommandHtml(tool, command, data) };
 }
 
 function _suppressRawToolOutput(tool, ok) {
@@ -457,6 +473,7 @@ function _makeActionBtn(className, title, text, handler) {
   btn.className = className;
   btn.type = 'button';
   btn.title = title;
+  btn.setAttribute('aria-label', title);
   btn.textContent = text;
   btn.addEventListener('click', handler);
   return btn;
@@ -483,6 +500,31 @@ function _formatSize(bytes) {
 // Build the `.attach-cards` element for a message's attachment list. Shared by
 // addMessage and updateMessageAttachments so a live (optimistic) user bubble
 // can be re-rendered with real upload ids once the upload resolves.
+const CONTEXT_NOTE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>';
+
+/** A sent message's context notes, as attachment cards. A click opens the note in the note window. */
+export function buildContextNoteCards(notes) {
+  const wrap = document.createElement('div');
+  wrap.className = 'attach-cards context-note-cards';
+  for (const note of notes) {
+    if (!note || !note.id) continue;
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'attach-card context-note-card';
+    card.dataset.contextNoteId = String(note.id);
+    const title = String(note.title || '').trim() || 'Untitled note';
+    card.title = 'Open note: ' + title;
+    card.innerHTML = CONTEXT_NOTE_ICON;
+    const name = document.createElement('span');
+    name.className = 'attach-card-name';
+    name.textContent = title;
+    card.appendChild(name);
+    card.addEventListener('click', () => { window.notesModule?.openNoteWindow?.(String(note.id)); });
+    wrap.appendChild(card);
+  }
+  return wrap;
+}
+
 export function buildAttachCards(attachments) {
   const attachWrap = document.createElement('div');
   attachWrap.className = 'attach-cards';
@@ -1115,8 +1157,8 @@ export function applyModelColor(roleEl, modelName) {
   if (!modelName) return;
   const color = modelColor(modelName);
   if (color) {
-    roleEl.style.color = color;
-    roleEl.style.setProperty('--model-dot', color);
+    roleEl.style.color = `var(--model-name-color, ${color})`;
+    roleEl.style.setProperty('--model-dot', 'var(--model-name-color, ' + color + ')');
   }
   // Replace generic dot with provider logo if available
   const logo = providerLogo(modelName);
@@ -1897,10 +1939,16 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
     }).catch(() => {});
   } else if (kind === 'note') {
       import('./notes.js?v=20260911notesselectioncancel1').then(mod => {
+      // "See what changed" on a note edit: the note's History, on this chat's latest edit.
+      const showHistory = a.dataset && a.dataset.noteHistory && mod.default && mod.default.openNoteHistory;
       const open = mod.openNote || (mod.default && mod.default.openNote);
-      if (open) open(id);
+      if (showHistory) {
+        const sessionId = window.sessionModule?.getCurrentSessionId?.() || null;
+        Promise.resolve(showHistory(id, { sessionId })).then(ok => { if (!ok && open) open(id); }).catch(() => { if (open) open(id); });
+      } else if (open) open(id);
+      // `#note-<id>` is the open window's history entry (notes windowRoute.js): it stays.
       try {
-        if (/^#(?:note-|open=notes&note=)/.test(window.location.hash || '')) {
+        if (/^#open=notes&note=/.test(window.location.hash || '')) {
           history.replaceState(null, '', window.location.pathname + window.location.search);
         }
       } catch (_) {}
@@ -2375,6 +2423,7 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
     moreBtn.className = 'msg-action-btn msg-more-btn';
     moreBtn.type = 'button';
     moreBtn.title = 'More actions';
+    moreBtn.setAttribute('aria-label', 'More actions');
     moreBtn.textContent = '\u00B7\u00B7\u00B7';
     moreBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2571,6 +2620,7 @@ export function createUserMsgFooter(msgElement) {
     moreBtn.className = 'msg-action-btn msg-more-btn';
     moreBtn.type = 'button';
     moreBtn.title = 'More actions';
+    moreBtn.setAttribute('aria-label', 'More actions');
     moreBtn.textContent = '\u00B7\u00B7\u00B7';
     moreBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2877,7 +2927,10 @@ export function displayMetrics(messageElement, metrics) {
           } catch (err) {
             clearInterval(waveInterval);
             console.warn('compact failed:', err);
-            compactBody.innerHTML = '<span style="color:var(--red);">Compaction failed: ' + err.message + '</span>';
+            const failure = document.createElement('span');
+            failure.style.color = 'var(--red)';
+            failure.textContent = `Compaction failed: ${err instanceof Error ? err.message : 'Unexpected error'}`;
+            compactBody.replaceChildren(failure);
           }
         });
       }
@@ -2952,7 +3005,25 @@ export function removeAskUserCards(root) {
   });
 }
 
-function _markAskUserAnswered(card, text) {
+// A decision ends a pause. Only a separate operation result can report success.
+export function toolPresentation(event) {
+  const card = event.ask_user;
+  if (card?.kind === 'tool_approval' || event.approval_required) {
+    return { className: ' approval', icon: '?', label: 'approval requested', ok: false };
+  }
+  if (event.deferred) {
+    return { className: ' approval', icon: '…', label: 'deferred', ok: false };
+  }
+  const uncertain = event.operation_settlement === 'unverified' || event.effect_uncertain;
+  const ok = !uncertain && !event.blocked && !event.error
+    && event.execution_attempted !== false && event.operation_settlement !== 'refused_before_entry'
+    && (event.operation_succeeded === true
+      || (event.operation_succeeded == null && (event.exit_code === 0 || event.exit_code == null)));
+  if (ok) return { className: '', icon: '✓', label: 'done', ok: true };
+  return { className: ' error', icon: '✗', label: uncertain ? 'unverified' : 'failed', ok: false };
+}
+
+function _markAskUserAnswered(card, text, caption = 'Answered') {
   if (!card || card.classList.contains('ask-user-answered')) return;
   const answer = String(text || '').trim();
   card.classList.add('ask-user-answered');
@@ -2965,7 +3036,7 @@ function _markAskUserAnswered(card, text) {
   row.className = 'ask-user-answer';
   const label = document.createElement('span');
   label.className = 'ask-user-answer-label';
-  label.textContent = 'Answered';
+  label.textContent = caption;
   const value = document.createElement('span');
   value.className = 'ask-user-answer-value';
   value.innerHTML = svgifyEmoji(uiModule.esc(answer || 'Sent'));
@@ -2977,7 +3048,11 @@ function _markAskUserAnswered(card, text) {
 function _answerAskUserCards(root, text) {
   const scope = root || document.getElementById('chat-history') || document;
   scope.querySelectorAll('.ask-user-card:not(.ask-user-answered)').forEach((node) => {
-    _markAskUserAnswered(node, text);
+    if (node.dataset.askUserKind === 'tool_approval') {
+      _markAskUserAnswered(node, 'No longer available', 'Approval');
+    } else {
+      _markAskUserAnswered(node, text);
+    }
   });
 }
 
@@ -3003,7 +3078,7 @@ function _handleAskUserShortcut(event) {
   if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
 
   const focusedCard = document.activeElement?.closest?.('.ask-user-card') || null;
-  const mainCard = document.querySelector('#chat-history .ask-user-card');
+  const mainCard = document.querySelector('#chat-history .ask-user-card:not(.ask-user-answered)');
   const compareCards = document.querySelectorAll('.compare-pane .ask-user-card');
   const card = focusedCard || mainCard || (compareCards.length === 1 ? compareCards[0] : null);
   if (!card) return;
@@ -3026,7 +3101,9 @@ document.addEventListener('keydown', _handleAskUserShortcut);
  */
 export function renderAskUserCard(payload, options) {
   const aq = payload || {};
-  if (aq.resolved) return null;
+  const isToolApproval = aq.kind === 'tool_approval' && !!aq.approval_id;
+  const historical = isToolApproval && options?.history;
+  if (aq.resolved && !historical) return null;
   const opts = Array.isArray(aq.options) ? aq.options : [];
   const renderOptions = options || {};
   const chatBox = renderOptions.root || document.getElementById('chat-history');
@@ -3042,7 +3119,6 @@ export function renderAskUserCard(payload, options) {
   card.setAttribute('role', 'group');
   card.tabIndex = -1;
   const multi = !!aq.multi;
-  const isToolApproval = aq.kind === 'tool_approval' && !!aq.approval_id;
   card.dataset.askUserKind = isToolApproval ? 'tool_approval' : 'question';
   const emojiText = (value) => svgifyEmoji(uiModule.esc(String(value)));
 
@@ -3068,6 +3144,14 @@ export function renderAskUserCard(payload, options) {
     ].filter(Boolean).join('\n');
     action.style.whiteSpace = 'pre-wrap';
     card.appendChild(action);
+  }
+
+  if (historical && (aq.resolved || aq.available !== true)) {
+    const choice = opts.find(option => option?.value === aq.resolved);
+    if (aq.resolved && choice) _markAskUserAnswered(card, choice.label);
+    else _markAskUserAnswered(card, 'No longer available', 'Approval');
+    chatBox.appendChild(card);
+    return card;
   }
 
   const list = document.createElement('div');
@@ -3233,8 +3317,12 @@ export function addMessage(role, content, modelName, metadata) {
     ) {
       let roundTexts = metadata.round_texts || [];
       const toolEvents = metadata.tool_events || [];
-      const replacesTurn = metadata.replacement_scope === 'turn'
-        && ['structured', 'streamed'].includes(metadata.render_owner);
+      const approval = toolEvents.find(ev => ev.ask_user?.kind === 'tool_approval')?.ask_user;
+      const isQuestion = approval?.approval_id && approval.options?.length >= 2
+        && typeof textRaw === 'string' && textRaw.trim() === approval.question;
+      const replacesTurn = (metadata.replacement_scope === 'turn'
+        && ['structured', 'streamed'].includes(metadata.render_owner))
+        || (metadata.canonical_engine_candidate && roundTexts.length <= 1);
       if (replacesTurn) {
         // Persisted content owns the answer. Round metadata still owns the
         // reasoning/tool chronology, but its drafts must not become answers.
@@ -3266,6 +3354,9 @@ export function addMessage(role, content, modelName, metadata) {
         && textRaw !== roundTexts[0]
       ) {
         roundTexts = [textRaw];
+      }
+      if (isQuestion) {
+        roundTexts = roundTexts.map(text => text?.trim() === approval.question ? '' : text);
       }
       const roundModels = metadata.round_models || [];
       const roundEndpointIds = metadata.round_endpoint_ids || [];
@@ -3386,8 +3477,11 @@ export function addMessage(role, content, modelName, metadata) {
             box.appendChild(threadWrap);
           }
           for (const ev of roundTools) {
-            if (ev.ask_user && !ev.ask_user.resolved) pendingAskUser = ev.ask_user;
-            const ok = (ev.exit_code === 0 || ev.exit_code == null);
+            if (ev.ask_user && (!ev.ask_user.resolved || ev.ask_user.kind === 'tool_approval')) {
+              pendingAskUser = ev.ask_user;
+            }
+            const status = toolPresentation(ev);
+            const ok = status.ok;
             let outHtml = '';
             if (!_suppressRawToolOutput(ev.tool, ok) && ev.output && ev.output.trim()) {
               outHtml = `<details class="agent-tool-output"><summary>Output</summary><pre>${esc(ev.output)}</pre></details>`;
@@ -3424,14 +3518,14 @@ export function addMessage(role, content, modelName, metadata) {
             }
             const node = document.createElement('div');
             const browserTool = _isPrivateBrowserTool(ev.tool);
-            node.className = 'agent-thread-node' + (ok ? '' : ' error') + (browserTool ? ' open browser-preview-node' : '');
+            node.className = 'agent-thread-node' + status.className + (browserTool ? ' open browser-preview-node' : '');
             // Hide raw JSON for high-level app tools and diffs; show the same
             // compact command summary that live streaming uses.
             const evToolInfo = _toolDisplayInfo(ev.tool, ev.command, ev);
             const evHeaderAction = evToolInfo.headerActionHtml || '';
             const evToolIcon = renderToolIcon(ev.tool, ev.command, ev);
             const evCmdHtml = browserTool ? '' : (evToolInfo.commandHtml || ((ev.command && !(ev.diff && ev.diff.text)) ? `<pre class="agent-thread-cmd">${esc(ev.command)}</pre>` : ''));
-            node.innerHTML = `<div class="agent-thread-dot"></div><div class="agent-thread-header"><span class="agent-thread-icon">${ok ? '\u2713' : '\u2717'}</span>${evToolIcon}<span class="agent-thread-tool">${esc(evToolInfo.label || ev.tool)}</span>${evHeaderAction}<span class="agent-thread-status">${ok ? 'done' : 'failed'}</span><span class="agent-thread-chevron" aria-hidden="true"></span></div><div class="agent-thread-content">${evCmdHtml}${outHtml}${evDiffHtml}</div>`;
+            node.innerHTML = `<div class="agent-thread-dot"></div><div class="agent-thread-header"><span class="agent-thread-icon">${status.icon}</span>${evToolIcon}<span class="agent-thread-tool">${esc(evToolInfo.label || ev.tool)}</span>${evHeaderAction}<span class="agent-thread-status">${status.label}</span><span class="agent-thread-chevron" aria-hidden="true"></span></div><div class="agent-thread-content">${evCmdHtml}${outHtml}${evDiffHtml}</div>`;
             // Click handling is delegated globally \u2014 see chat.js init.
             threadWrap.appendChild(node);
           }
@@ -3443,7 +3537,8 @@ export function addMessage(role, content, modelName, metadata) {
           for (const ev of roundTools) {
             const image = generatedImageResult(ev);
             if (image) {
-              box.appendChild(buildImageBubble(image.image_url, image.image_prompt, image.image_model, image.image_size, image.image_quality, image.image_id));
+              const imgBubble = buildImageBubble(image.image_url, image.image_prompt, image.image_model, image.image_size, image.image_quality, image.image_id);
+              box.appendChild(imgBubble);
             }
           }
         }
@@ -3464,7 +3559,7 @@ export function addMessage(role, content, modelName, metadata) {
         // Session history is rendered oldest-to-newest.  A later user message
         // removes this card; if there is none, the pending choice survives a
         // refresh.  Avoid stealing focus while the history is loading.
-        renderAskUserCard(pendingAskUser, { focus: false, scroll: false });
+        renderAskUserCard(pendingAskUser, { history: true, focus: false, scroll: false });
       }
       return lastWrap;
     }
@@ -3590,7 +3685,14 @@ export function addMessage(role, content, modelName, metadata) {
         .trim();
     }
 
-	    wrap.dataset.raw = text;
+    // A note run's message carries notices meant for the model; the chat
+    // shows the request and, below it, the note and its todo. Display only:
+    // the raw text (copy, edit and resend) keeps them.
+    const rawText = text;
+    const contextNotes = role === 'user' && Array.isArray(metadata?.context_notes) ? metadata.context_notes : [];
+    if (contextNotes.length && HIDE_NOTE_RUN_NOTICES) text = noteRunDisplayText(text);
+
+	    wrap.dataset.raw = rawText;
 	    if (metadata?._db_id) wrap.dataset.dbId = metadata._db_id;
     // Prepend sources box if saved in metadata
     var sourcesPrefix = '';
@@ -3619,7 +3721,7 @@ export function addMessage(role, content, modelName, metadata) {
 		    } else {
 		      b.innerHTML = sourcesPrefix + _renderAssistantBody(text, role === 'assistant' ? metadata : null) + findingsSuffix;
 		    }
-	    b.dataset.raw = text;
+	    b.dataset.raw = rawText;
 
     // The vision/OCR caption is stripped from the displayed text above (so the
     // bubble doesn't show the raw model output) but no longer rendered as an
@@ -3651,7 +3753,15 @@ export function addMessage(role, content, modelName, metadata) {
         // Extract instruction text (after "Instruction: ")
         const instrMatch = b.textContent.match(/Instruction:\s*([\s\S]*)$/);
         const instrText = instrMatch ? instrMatch[1].trim() : '';
-        b.innerHTML = '<button type="button" class="doc-edit-tag" data-doc-edit-ref="' + lineRef + '" title="Select this text again">Doc edit: ' + lineRef + '</button> ' + markdownModule.processWithThinking(instrText);
+        const tag = document.createElement('button');
+        tag.type = 'button';
+        tag.className = 'doc-edit-tag';
+        tag.dataset.docEditRef = lineRef;
+        tag.title = 'Select this text again';
+        tag.textContent = `Doc edit: ${lineRef}`;
+        const instruction = document.createElement('span');
+        markdownModule.replaceWithSanitizedHtml(instruction, markdownModule.processWithThinking(instrText));
+        b.replaceChildren(tag, document.createTextNode(' '), instruction);
       }
 
       b.querySelectorAll('[data-doc-edit-ref]').forEach(button => {
@@ -3670,6 +3780,20 @@ export function addMessage(role, content, modelName, metadata) {
       // Render attachment cards
       if (attachments?.length) {
         b.appendChild(buildAttachCards(attachments));
+      }
+      // The notes this turn carried (Notes selected for the chat, or the note
+      // the chat was started from), with their titles as sent.
+      if (contextNotes.length) {
+        // The todo a run started from a note is about, on the chat's first
+        // message: the prompt does not name it. Later turns carry it too.
+        const focusTask = String(contextNotes[0]?.focus_task || '').trim();
+        if (focusTask && !box.querySelector('.msg-user')) {
+          const quote = document.createElement('blockquote');
+          quote.className = 'context-note-focus';
+          quote.textContent = focusTask;
+          b.appendChild(quote);
+        }
+        b.appendChild(buildContextNoteCards(contextNotes));
       }
     }
 
@@ -3858,6 +3982,7 @@ const chatRenderer = {
   safeToolScreenshotSrc,
   safeDisplayImageSrc,
   removeAskUserCards,
+  toolPresentation,
   renderAskUserCard,
   buildSourcesBox,
   buildFindingsBox,

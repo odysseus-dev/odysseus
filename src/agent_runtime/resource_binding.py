@@ -10,15 +10,56 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import os
+from pathlib import Path
+import stat
+from urllib.parse import unquote, urlsplit
 
 from src.agent_runtime.authority import ExactOperation
-from src.agent_runtime.resources import FilesystemResource, FilesystemRoot
+from src.agent_runtime.resources import FileObjectIdentity, FilesystemResource, FilesystemRoot, ResourceIdentityError
 from src.path_confinement import canonical_root, confine
 
 
 NATIVE_FILESYSTEM_TOOLS = frozenset({
     "read_file", "write_file", "edit_file", "apply_patch", "ls", "glob", "grep",
 })
+_DIRFD_LINK_SUPPORTED = os.link in os.supports_dir_fd and os.unlink in os.supports_dir_fd
+
+
+def local_pdf_selector(content):
+    """Recognize local PDF input without resolving a path or doing I/O."""
+    raw = content.strip() if isinstance(content, str) else ""
+    args = json.loads(raw) if raw.startswith("{") else content if isinstance(content, dict) else {}
+    if not isinstance(args, dict):
+        return None
+    local = args.get("path")
+    url = args.get("url")
+    if local and url and local != url:
+        raise ValueError("pdf_extract requires one PDF source")
+    source = local or url or raw.partition("\n")[0]
+    if not isinstance(source, str):
+        raise ValueError("PDF source must be a string")
+    source = source.strip()
+    if source.lower().startswith("file://"):
+        parsed = urlsplit(source)
+        if parsed.netloc not in {"", "localhost"} or parsed.query or parsed.fragment:
+            raise ValueError("Invalid local PDF URL")
+        return unquote(parsed.path)
+    if os.path.isabs(source) or (local and "://" not in source):
+        return source
+    return None
+
+
+def requires_filesystem_binding(operation):
+    return operation.tool in NATIVE_FILESYSTEM_TOOLS or (
+        operation.tool == "pdf_extract" and local_pdf_selector(operation.input) is not None)
+
+
+def _require_access(path, mode):
+    # This is an early refusal. The producer's descriptor and permission
+    # checks still govern the eventual open, publication or replacement.
+    if not os.access(path, mode, effective_ids=os.access in os.supports_effective_ids,
+                     follow_symlinks=os.access not in os.supports_follow_symlinks):
+        raise PermissionError("The sealed filesystem target or parent is not accessible for this write")
 
 
 @dataclass(frozen=True)
@@ -92,6 +133,127 @@ class BoundFilesystemOperation:
                         continue
         raise ValueError("Path is not declared by the resource-bound operation")
 
+    @contextmanager
+    def _open_parent(self, selector, *, create_parents=False, read_only=False, created_parents=None):
+        """Pin the sealed parent directory and yield its descriptor and leaf."""
+        # A patch can add multiple files under the same directories that it
+        # creates during this dispatch. Only those newly observed inodes may
+        # extend the original sealed ancestor chains.
+        path = self.resolve_path(selector) if created_parents is None else selector
+        binding = next((b for b in self.bindings if b.resource.path == path), None)
+        allowed_roles = {"source", "target", "destination"} if read_only else {"target", "destination"}
+        if binding is None or binding.role not in allowed_roles:
+            raise ResourceIdentityError("Sealed file has no matching operation role")
+        if read_only and (create_parents or binding.resource.identity is None):
+            raise ResourceIdentityError("Sealed read requires an existing file")
+        resource = binding.resource
+        relative = Path(path).relative_to(resource.root.path).parts
+        if not relative:
+            raise ResourceIdentityError("Filesystem root is not a file target")
+        if (not all(hasattr(os, name) for name in ("O_DIRECTORY", "O_NOFOLLOW", "O_CLOEXEC"))
+                or os.open not in os.supports_dir_fd or os.mkdir not in os.supports_dir_fd):
+            raise ResourceIdentityError("Descriptor-bound filesystem operations are unavailable")
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        root_fd = os.open(resource.root.path, directory_flags)
+        current_fd = root_fd
+        try:
+            self._require_identity(current_fd, resource.root.identity)
+            observed = {ancestor.path: ancestor.identity for ancestor in resource.ancestors}
+            current_path = resource.root.path
+            for part in relative[:-1]:
+                next_path = os.path.join(current_path, part)
+                expected = observed.get(next_path)
+                if expected is None and created_parents is not None:
+                    expected = created_parents.get(next_path)
+                if expected is None:
+                    if not create_parents:
+                        raise ResourceIdentityError("Sealed parent directory is missing")
+                    try:
+                        os.mkdir(part, dir_fd=current_fd)
+                        os.fsync(current_fd)
+                    except FileExistsError as error:
+                        raise ResourceIdentityError("Missing parent changed before creation") from error
+                next_fd = os.open(part, directory_flags, dir_fd=current_fd)
+                try:
+                    if expected is not None:
+                        self._require_identity(next_fd, expected)
+                    elif created_parents is not None:
+                        info = os.fstat(next_fd)
+                        created_parents[next_path] = FileObjectIdentity(info.st_dev, info.st_ino, "directory")
+                except BaseException:
+                    os.close(next_fd)
+                    raise
+                if current_fd != root_fd:
+                    os.close(current_fd)
+                current_fd = next_fd
+                current_path = next_path
+            yield current_fd, relative[-1], resource
+        finally:
+            if current_fd != root_fd:
+                os.close(current_fd)
+            os.close(root_fd)
+
+    @contextmanager
+    def open_file(self, selector, *, create_parents=False, mode=0o666, read_only=False, write_only=False):
+        """Open an existing sealed regular file through no-follow descriptors."""
+        if read_only and write_only:
+            raise ValueError("File descriptor cannot be both read-only and write-only")
+        if create_parents:
+            raise ValueError("Existing sealed file cannot create parents")
+        path = self.resolve_path(selector)
+        binding = next((b for b in self.bindings if b.resource.path == path), None)
+        if binding is not None and binding.resource.identity is None:
+            raise ResourceIdentityError("Sealed missing target requires atomic publication")
+        with self._open_parent(selector, create_parents=create_parents, read_only=read_only) as (parent_fd, name, resource):
+            access = os.O_RDONLY if read_only else os.O_WRONLY if write_only else os.O_RDWR
+            flags = access | os.O_NOFOLLOW | os.O_CLOEXEC
+            target_fd = os.open(name, flags, mode, dir_fd=parent_fd)
+            try:
+                self._require_identity(target_fd, resource.identity)
+                if not read_only and os.fstat(target_fd).st_nlink != 1:
+                    raise ResourceIdentityError("Sealed write target has another link")
+                yield target_fd
+            finally:
+                os.close(target_fd)
+
+    def publish_new_file(self, selector, content: bytes, *, create_parents=False, mode=0o666):
+        """Publish complete bytes for a sealed missing target without replacement."""
+        if not isinstance(content, bytes):
+            raise TypeError("Published file content must be bytes")
+        if not _DIRFD_LINK_SUPPORTED or not hasattr(os, "O_TMPFILE"):
+            raise ResourceIdentityError("Descriptor-bound atomic publication is unavailable")
+        with self._open_parent(selector, create_parents=create_parents) as (parent_fd, name, resource):
+            if resource.identity is not None:
+                raise ResourceIdentityError("Atomic publication requires a sealed missing target")
+            flags = os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC
+            stage_fd = os.open(".", flags, mode, dir_fd=parent_fd)
+            try:
+                remaining = memoryview(content)
+                while remaining:
+                    written = os.write(stage_fd, remaining)
+                    if written <= 0:
+                        raise OSError("Staged file write made no progress")
+                    remaining = remaining[written:]
+                os.fsync(stage_fd)
+                os.link(f"/proc/self/fd/{stage_fd}", name,
+                        dst_dir_fd=parent_fd, follow_symlinks=True)
+                os.fsync(parent_fd)
+                published = FilesystemResource.resolve(resource.root, resource.path)
+                info = os.fstat(stage_fd)
+                if (published.path != resource.path or published.identity !=
+                        FileObjectIdentity(info.st_dev, info.st_ino, "file")):
+                    raise ResourceIdentityError("Published file is not visible at the sealed target")
+                return published.identity
+            finally:
+                os.close(stage_fd)
+
+    @staticmethod
+    def _require_identity(fd, expected):
+        info = os.fstat(fd)
+        kind = "file" if stat.S_ISREG(info.st_mode) else "directory" if stat.S_ISDIR(info.st_mode) else None
+        if kind is None or FileObjectIdentity(info.st_dev, info.st_ino, kind) != expected:
+            raise ResourceIdentityError("Sealed filesystem identity changed")
+
 
 def _resolve(roots, selector, *, workspace, allow_missing):
     if not isinstance(selector, str) or not selector.strip():
@@ -122,7 +284,7 @@ def _resolve(roots, selector, *, workspace, allow_missing):
 
 def resolve_filesystem_operation(operation, *, roots, workspace="", request_id=""):
     """Server adapter. This does not grant the operation or authorize its roots."""
-    if not isinstance(operation, ExactOperation) or operation.tool not in NATIVE_FILESYSTEM_TOOLS:
+    if not isinstance(operation, ExactOperation) or not requires_filesystem_binding(operation):
         raise ValueError("Operation has no native filesystem adapter")
     if (not isinstance(roots, tuple) or not roots
             or any(not isinstance(r, FilesystemRoot) for r in roots)):
@@ -146,7 +308,13 @@ def resolve_filesystem_operation(operation, *, roots, workspace="", request_id="
         return resource.path
 
     tool = operation.tool
-    if tool == "apply_patch":
+    if tool == "pdf_extract":
+        path = bind(local_pdf_selector(content), "source")
+        if Path(path).suffix.casefold() != ".pdf":
+            raise ValueError("Local PDF source must be a .pdf file")
+        query = args.get("query") if args is not None else ", ".join(content.splitlines()[1:])
+        execution_input = json.dumps({"path": path, "query": query}, allow_nan=False)
+    elif tool == "apply_patch":
         from src.agent_tools.filesystem_tools import _parse_agent_patch
         if args is None:
             patch = content
@@ -195,6 +363,15 @@ def resolve_filesystem_operation(operation, *, roots, workspace="", request_id="
         execution_input = json.dumps(args, sort_keys=True, allow_nan=False)
     bound = BoundFilesystemOperation(operation, execution_input, tuple(bindings), request_id)
     bound.validate()
+    if tool in {"write_file", "edit_file", "apply_patch"}:
+        for binding in bindings:
+            resource = binding.resource
+            if tool == "apply_patch" or resource.identity is None:
+                _require_access(resource.ancestors[-1].path, os.W_OK | os.X_OK)
+                if tool == "apply_patch" and resource.identity is not None:
+                    _require_access(resource.path, os.R_OK)
+            else:
+                _require_access(resource.path, os.W_OK | (os.R_OK if tool == "edit_file" else 0))
     return bound
 
 

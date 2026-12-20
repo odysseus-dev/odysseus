@@ -238,6 +238,6 @@ def test_unsaved_compare_helper_sessions_do_not_render_in_sidebar():
     assert "function _isUnsavedCompareSession(s)" in sessions
     assert "name.startsWith('[CMP] ') && !folder.startsWith('Compare:')" in sessions
     assert "!_isUnsavedCompareSession(s)" in sessions
-    assert "const visibleSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s));" in sessions
-    assert "const activeSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s));" in sessions
-    assert "s.folder === 'Assistant' || s.folder === 'Tasks' || _isUnsavedCompareSession(s)" in sessions
+    assert "const visibleSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s) && !_isIncognitoEntry(s));" in sessions
+    assert "const activeSessions = sessions.filter(s => !s.archived && !_isUnsavedCompareSession(s) && !_isIncognitoEntry(s));" in sessions
+    assert "s.folder === 'Assistant' || s.folder === 'Tasks' || _isUnsavedCompareSession(s) || _isIncognitoEntry(s)" in sessions

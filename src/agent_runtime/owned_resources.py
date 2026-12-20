@@ -25,11 +25,27 @@ def _args(content):
     return dict(value)
 
 
+# C0, DEL and C1, except tab, LF and CR. SQLite's LIKE stops at a NUL, so
+# `<id>\x00junk` would resolve to `<id>` while every check made on the raw
+# string sees a different value. A title may hold a tab or a line break, and
+# none of the three changes what a lookup matches.
+_SELECTOR_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+# What is stripped around a selector before that check: ASCII whitespace
+# only. str.strip() would also take NEL and the C0 separators.
+_SELECTOR_PADDING = " \t\n\r\x0b\x0c"
+
+
 def _selector(args, keys):
     values = [args[k] for k in keys if k in args and args[k] not in (None, "")]
     if any(not isinstance(v, str) or not v.strip() for v in values):
         raise ResourceIdentityError("Record selectors must be strings")
-    values = [v.strip() for v in values]
+    # Surrounding whitespace (a trailing newline, CRLF, a tab) is stripped
+    # first, as the tools strip it; a control character left after that is
+    # refused.
+    values = [v.strip(_SELECTOR_PADDING) for v in values]
+    if any(_SELECTOR_CONTROL_CHARS.search(v) for v in values):
+        raise ResourceIdentityError("Record selectors must not contain control characters")
     if len(set(values)) > 1:
         raise ResourceIdentityError("Conflicting record aliases")
     return values[0] if values else ""
@@ -46,9 +62,24 @@ def _revision(row, namespace):
     return f"{created.isoformat()}:{updated.isoformat()}:{version}"
 
 
+def _note_shared_with(owner, row):
+    """Whether `row` is a note shared with `owner`. The notes tool still checks
+    the share's permission (view or edit) and the owner-only fields itself."""
+    from core.database import SessionLocal
+    from core import notes_sharing
+    if not owner or not isinstance(getattr(row, "id", None), str):
+        return False
+    db = SessionLocal()
+    try:
+        return "read" in notes_sharing.note_access(owner, row, db)
+    finally:
+        db.close()
+
+
 def _record(namespace, owner, thread, row):
-    if (getattr(row, "owner", None) != owner or not isinstance(getattr(row, "id", None), str)
-            or row.id in {"", "*"}):
+    if (not isinstance(getattr(row, "id", None), str) or row.id in {"", "*"}
+            or (getattr(row, "owner", None) != owner
+                and not (namespace == "notes" and _note_shared_with(owner, row)))):
         raise ResourceIdentityError("Record ownership is unresolved")
     linked = str(getattr(row, "session_id", "") or "") if namespace == "documents" else row.id if namespace == "threads" else ""
     return OwnedResource(namespace, owner, thread, namespace, row.id, _revision(row, namespace), linked)
@@ -59,13 +90,52 @@ def _row(namespace, identifier, owner):
     model = {"documents": Document, "threads": Session, "notes": Note}[namespace]
     db = SessionLocal()
     try:
-        row = db.query(model).filter(model.id == identifier, model.owner == owner).first()
+        if namespace == "notes":
+            # A note shared with the caller resolves too; see _note_shared_with.
+            from core import notes_sharing
+            query = notes_sharing.readable_notes_query(db, owner).filter(Note.id == identifier)
+        else:
+            query = db.query(model).filter(model.id == identifier, model.owner == owner)
+        row = query.first()
         if row is None or (namespace == "documents" and not row.is_active):
             raise ResourceIdentityError("Owned record is missing or inaccessible")
         db.expunge(row)
         return row
     finally:
         db.close()
+
+
+EDITOR_REVISION_TOOLS = frozenset({"edit_document", "update_document", "suggest_document"})
+
+
+@dataclass(frozen=True)
+class EditorRevision:
+    resource: OwnedResource
+    version: int
+    digest: str
+
+    @classmethod
+    def from_document(cls, document, *, owner, session_id):
+        from src.tool_approvals import document_content_digest
+
+        resource = _record("documents", owner, session_id, document)
+        if resource.record_thread_id != session_id or document.version_count < 1:
+            raise ResourceIdentityError("Active document has no bound editor revision")
+        return cls(resource, document.version_count, document_content_digest(document.current_content))
+
+    def require(self, bound):
+        if (bound is None or bound.resources != (self.resource,)
+                or bound.document_id != self.resource.record_id
+                or bound.document_version != self.version or bound.document_digest != self.digest):
+            raise ResourceIdentityError("The active document revision changed. Review the current editor and try again.")
+
+
+@dataclass(frozen=True)
+class EditorCommit:
+    """Version saved with the document row by the native transaction owner."""
+    before: EditorRevision
+    after: EditorRevision
+    version_id: str
 
 
 @dataclass(frozen=True)
@@ -194,7 +264,8 @@ class BoundOwnedOperation:
                 or any(not isinstance(r, OwnedResource) or (r.owner, r.thread_id) != (self.owner, self.thread_id) for r in self.resources)
                 or not isinstance(self.attachments, tuple) or any(not isinstance(a, AttachmentResource) for a in self.attachments)):
             raise ValueError("Malformed owned resource operation")
-        namespace = OWNED_TOOL_NAMESPACES.get(self.operation.tool)
+        namespace = ("attachments" if attachment_selector(self.operation) is not None
+                     else OWNED_TOOL_NAMESPACES.get(self.operation.tool))
         if (any(r.namespace != namespace or r.collection != namespace or (r.record_id != "*" and not r.revision) for r in self.resources)
                 or tuple(a.record for a in self.attachments) != tuple(r for r in self.resources if r.namespace == "attachments")):
             raise ValueError("Malformed owned resource identity")
@@ -238,6 +309,19 @@ class BoundOwnedOperation:
                 raise ResourceIdentityError("Owned record identity changed")
 
 
+def attachment_selector(operation):
+    if operation.tool not in {"read_file", "extract_text", "inspect_media", "transcribe_media"}:
+        return None
+    if "odysseus://attachment/" not in operation.input:
+        return None
+    args = _args(operation.input)
+    selector = args.get("path")
+    match = re.fullmatch(r"odysseus://attachment/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9]+)?)", selector or "") if isinstance(selector, str) else None
+    if match is None:
+        raise ResourceIdentityError("Malformed attachment selector")
+    return match[1]
+
+
 def needs_owned_binding(operation):
     if operation.tool == "app_api":
         # The generic internal-token bridge must not bypass migrated owner
@@ -265,10 +349,10 @@ def needs_owned_binding(operation):
         if len(segments) >= 2 and segments[0] == "api" and segments[1].casefold() in private:
             raise ResourceIdentityError("Owned records require a dedicated resource-bound tool")
         return False
+    if operation.tool in {"read_file", "extract_text", "inspect_media", "transcribe_media"}:
+        return attachment_selector(operation) is not None
     if operation.tool not in OWNED_TOOL_NAMESPACES:
         return False
-    if operation.tool in {"extract_text", "inspect_media", "transcribe_media"}:
-        return "odysseus://attachment/" in operation.input
     return True
 
 
@@ -277,7 +361,8 @@ def resolve_owned_operation(operation, *, owner, thread_id, request_id="", docum
         raise ResourceIdentityError("Owned operations require an owner and invocation thread")
     if document_id is not None and (not isinstance(document_id, str) or not document_id.strip()):
         raise ResourceIdentityError("Malformed server document selector")
-    namespace = OWNED_TOOL_NAMESPACES[operation.tool]
+    identifier = attachment_selector(operation)
+    namespace = "attachments" if identifier is not None else OWNED_TOOL_NAMESPACES[operation.tool]
     args = _args(operation.input) if operation.tool not in {"create_document", "edit_document", "update_document", "suggest_document", "send_to_session", "create_session", "list_sessions", "search_chats", "manage_session", "manage_memory"} else {}
     execution_input = operation.input
     resources = []
@@ -354,14 +439,22 @@ def resolve_owned_operation(operation, *, owner, thread_id, request_id="", docum
         else:
             identifier = _selector(args, ("id", "note_id", "noteId"))
             from core.database import SessionLocal, Note
+            from core import notes_sharing
             db = SessionLocal()
             try:
-                q = db.query(Note).filter(Note.owner == owner)
-                if identifier:
-                    rows = q.filter(Note.id.startswith(identifier, autoescape=True)).limit(2).all()
-                else:
-                    title = _selector(args, ("title", "query", "text"))
-                    rows = q.filter(Note.title == title).limit(2).all() if title else []
+                # Notes shared with the caller resolve as well. An exact id
+                # wins, then the caller's own notes, so a shared note never
+                # shadows one of theirs (same order as the notes tool).
+                readable = notes_sharing.readable_notes_query(db, owner)
+                rows = readable.filter(Note.id == identifier).all() if identifier else []
+                if not rows:
+                    title = "" if identifier else _selector(args, ("title", "query", "text"))
+                    match = (Note.id.startswith(identifier, autoescape=True) if identifier
+                             else Note.title == title if title else None)
+                    if match is not None:
+                        rows = readable.filter(match, Note.owner == owner).limit(2).all()
+                        if not rows:
+                            rows = readable.filter(match).limit(2).all()
                 if len(rows) != 1:
                     raise ResourceIdentityError("Note selector is missing or ambiguous")
                 identifier = rows[0].id
@@ -374,11 +467,7 @@ def resolve_owned_operation(operation, *, owner, thread_id, request_id="", docum
             args["id"] = identifier
             execution_input = json.dumps(args, sort_keys=True)
     elif namespace == "attachments":
-        selector = args.get("path")
-        match = re.fullmatch(r"odysseus://attachment/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9]+)?)", selector or "")
-        if match is None:
-            raise ResourceIdentityError("Malformed attachment selector")
-        attachment = _attachment(match[1], owner, thread_id)
+        attachment = _attachment(identifier, owner, thread_id)
         resources.append(attachment.record)
         attachments.append(attachment)
     elif namespace == "memory":
@@ -416,6 +505,11 @@ def admit_owned_operation(authority, operation, *, document_id=None, approved=No
             or (bound.owner, bound.thread_id) != (authority.owner, authority.session_id)
             or (bound.request_id and bound.request_id != authority.request_id)):
         raise ResourceIdentityError("Owned operation approval binding changed")
+    if operation.tool == "read_file" and bound.attachments and not all(
+        any(scope.record_ids is not None and scope.permits(resource) for scope in authority.owned_scopes)
+        for resource in bound.resources
+    ):
+        raise ResourceIdentityError("Attachment is outside the current request scope")
     if not all(any(scope.permits(r) for scope in authority.owned_scopes) for r in bound.resources):
         if not (approved is not None and exact_admission and not authority.inherited and not authority.owned_scopes):
             raise ResourceIdentityError("Owned resource exceeds parent/request scope")

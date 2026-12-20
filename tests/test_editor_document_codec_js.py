@@ -361,7 +361,9 @@ def test_document_validation_rejects_future_oversized_and_empty_projects():
 
 def test_gallery_loader_uses_validated_document_boundary_and_file_cap():
     editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
-    assert "_prepareEditorDocument(rawData)" in editor
-    assert "file.size > _EDITOR_PROJECT_MAX_BYTES" in editor
-    assert "No recoverable layers could be decoded" in editor
+    restore = (ROOT / "static/js/editor/draft-restore.js").read_text(encoding="utf-8")
+    assert "_prepareEditorDocument(rawData)" in restore
+    export_commands = (ROOT / "static/js/editor/export-commands.js").read_text(encoding="utf-8")
+    assert "file.size > _EDITOR_PROJECT_MAX_BYTES" in export_commands
+    assert "No recoverable layers could be decoded" in restore
     assert "_showDocumentRestoreReport(report)" in editor

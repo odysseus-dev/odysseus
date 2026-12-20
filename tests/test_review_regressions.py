@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import os
 import sys
 import types
 from types import SimpleNamespace
@@ -13,11 +14,14 @@ from src.preset_manager import PresetManager
 
 
 async def _execute_without_run_context(execute_tool_block, *args, **kwargs):
+    from core.auth import get_auth_manager
     from src.tool_execution import NO_TOOL_SECURITY_CONTEXT
     from tests.runtime_evidence_helpers import server_authorized_executor
 
+    owner_created = get_auth_manager().get_user_created_stamp(kwargs["owner"]) if kwargs.get("owner") else None
     kwargs.setdefault("security_context", NO_TOOL_SECURITY_CONTEXT)
-    return await server_authorized_executor(execute_tool_block)(*args, **kwargs)
+    executor = server_authorized_executor(execute_tool_block, owner_created=owner_created)
+    return await executor(*args, **kwargs)
 
 
 class _FakeColumn:
@@ -113,26 +117,25 @@ def _install_model_route_import_stubs(monkeypatch):
 
 def _install_core_auth_stub(monkeypatch):
     """Install the narrow auth surface needed by tool-policy tests."""
-    core_mod = types.ModuleType("core")
-    core_mod.__path__ = []
-    auth_mod = types.ModuleType("core.auth")
-    auth_mod.AuthManager = MagicMock()
-    core_mod.auth = auth_mod
-    monkeypatch.setitem(sys.modules, "core", core_mod)
-    monkeypatch.setitem(sys.modules, "core.auth", auth_mod)
+    from core import auth as auth_mod
+
+    def fixture_auth_manager():
+        return SimpleNamespace(
+            is_configured=auth_mod.AuthManager().is_configured,
+            get_user_created_stamp=lambda owner: 100.0 if owner else None,
+        )
+
+    monkeypatch.setattr(auth_mod, "AuthManager", MagicMock())
+    monkeypatch.setattr(auth_mod, "get_auth_manager", fixture_auth_manager)
     return auth_mod
 
 
 def _install_core_middleware_stub(monkeypatch):
     """Install the narrow middleware surface needed by loopback tool tests."""
-    core_mod = types.ModuleType("core")
-    core_mod.__path__ = []
-    middleware_mod = types.ModuleType("core.middleware")
-    middleware_mod.INTERNAL_TOOL_HEADER = "X-Internal-Tool"
-    middleware_mod.INTERNAL_TOOL_TOKEN = "test-token"
-    core_mod.middleware = middleware_mod
-    monkeypatch.setitem(sys.modules, "core", core_mod)
-    monkeypatch.setitem(sys.modules, "core.middleware", middleware_mod)
+    from core import middleware as middleware_mod
+
+    monkeypatch.setattr(middleware_mod, "INTERNAL_TOOL_HEADER", "X-Internal-Tool")
+    monkeypatch.setattr(middleware_mod, "INTERNAL_TOOL_TOKEN", "test-token")
     return middleware_mod
 
 
@@ -1202,7 +1205,7 @@ async def test_write_file_inline_json_args(monkeypatch):
     for b in blocks:
         await _execute_without_run_context(execute_tool_block, b, owner="admin", workspace="/tmp")
 
-    assert captured.get("path") == "/tmp/wf.txt", (
+    assert captured.get("path") in ("/tmp/wf.txt", os.path.abspath("/tmp/wf.txt")), (
         f"write_file did not decode inline JSON args; got path {captured.get('path')!r}"
     )
 
@@ -1244,10 +1247,7 @@ async def test_write_file_rejects_missing_content_in_legacy_native_shape(monkeyp
 
 @pytest.mark.asyncio
 async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(monkeypatch):
-    """Plan-mode safety for bare email aliases must hold from the STATIC
-    partition alone — no MCP read-only inventory involved: mutators (the
-    draft/download tools included) are blocked before dispatch, while the
-    explicitly read-only search_emails goes through."""
+    """Unqualified remote email aliases cannot dispatch in plan mode."""
     _install_admin_auth_stub(monkeypatch)
     import src.tool_execution as tool_execution
     from src.tool_execution import execute_tool_block
@@ -1258,7 +1258,8 @@ async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(mon
     denied = plan_mode_disabled_tools()
 
     for tool_name in ("draft_email", "draft_email_reply", "ai_draft_email_reply",
-                      "download_attachment", "send_email", "delete_email", "unsubscribe_email"):
+                      "download_attachment", "send_email", "delete_email", "unsubscribe_email",
+                      "search_emails", "scan_email_unsubscribes"):
         desc, result = await _execute_without_run_context(
             execute_tool_block,
             SimpleNamespace(tool_type=tool_name, content="{}"),
@@ -1267,30 +1268,6 @@ async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(mon
         )
         assert result["exit_code"] == 1, tool_name
         assert mcp.calls == [], f"{tool_name} reached the MCP server in plan mode"
-
-    desc, result = await _execute_without_run_context(
-        execute_tool_block,
-        SimpleNamespace(tool_type="search_emails", content='{"query": "x"}'),
-        owner="admin-user",
-        disabled_tools=denied,
-    )
-    assert result["exit_code"] == 0
-    assert mcp.calls == [
-        ("mcp__email__search_emails", {"query": "x", "_odysseus_owner": "admin-user"}),
-    ]
-
-    mcp.calls.clear()
-    desc, result = await _execute_without_run_context(
-        execute_tool_block,
-        SimpleNamespace(tool_type="scan_email_unsubscribes", content='{"limit": 1}'),
-        owner="admin-user",
-        disabled_tools=denied,
-    )
-    assert result["exit_code"] == 0
-    assert mcp.calls == [
-        ("mcp__email__scan_email_unsubscribes", {"limit": 1, "_odysseus_owner": "admin-user"}),
-    ]
-
 
 @pytest.mark.asyncio
 async def test_bare_email_dispatch_empty_content_calls_with_empty_args(monkeypatch):

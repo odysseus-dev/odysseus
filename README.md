@@ -31,10 +31,11 @@
 git clone https://github.com/odysseus-dev/odysseus.git
 cd odysseus
 cp .env.example .env
+# Set ODYSSEUS_ADMIN_PASSWORD in .env before first boot.
 docker compose up -d --build
 ```
 
-Open `http://localhost:7011` when the containers are healthy. The first admin password is printed in `docker compose logs odysseus`.
+Open `http://localhost:7011` when the containers are healthy. Set `ODYSSEUS_ADMIN_PASSWORD` before first boot when using the standalone dependency image. See the [container startup guide](docs/container-startup.md) for credential retrieval, upgrade preparation and failure recovery.
 
 The compose files pull the official multi-arch image `ghcr.io/odysseus-dev/odysseus` (published by CI on every push to `main` and `dev`) and only build locally if the pull fails — so this also works on hosts without a build toolchain, e.g. as a [Portainer](https://www.portainer.io/) stack.
 

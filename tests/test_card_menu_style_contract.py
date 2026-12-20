@@ -1,11 +1,11 @@
 from pathlib import Path
 from tests.helpers.stylesheets import app_css
-from tests.helpers.js_modules import email_library_paths
+from tests.helpers.js_modules import document_library_paths, document_library_source, email_library_paths
 
 
 ROOT = Path(__file__).resolve().parents[1]
 STYLE = app_css()
-LIBRARY = (ROOT / "static/js/documentLibrary.js").read_text(encoding="utf-8")
+LIBRARY = document_library_source()
 
 
 def test_card_kebab_menus_share_font_rows_and_hover_behavior():
@@ -37,12 +37,11 @@ def test_card_menus_use_the_same_anchor_gap():
         ROOT / relative_path
         for relative_path in (
             "static/js/sessions.js",
-            "static/js/documentLibrary.js",
             "static/js/memory.js",
             "static/js/tasks.js",
             "static/js/skills.js",
         )
-    ] + email_library_paths(include_wrapper=True)
+    ] + document_library_paths(include_wrapper=True) + email_library_paths(include_wrapper=True)
     for module in modules:
         source = module.read_text(encoding="utf-8")
         assert "rect.bottom + 2" not in source, module

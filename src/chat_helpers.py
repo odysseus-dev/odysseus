@@ -37,9 +37,9 @@ def extract_urls(text: str) -> List[str]:
         # ".../Python_(programming_language)". A ')' is only dropped when it is
         # unbalanced (more ')' than '('), which is the prose-glued case such as
         # "(see https://example.com)".
-        url = re.sub(r'[.,;:!?]+$', '', url)
+        url = url.rstrip('.,;:!?')
         while url.endswith(')') and url.count(')') > url.count('('):
-            url = re.sub(r'[.,;:!?]+$', '', url[:-1])
+            url = url[:-1].rstrip('.,;:!?')
         cleaned_urls.append(url)
     return cleaned_urls
 
@@ -109,11 +109,12 @@ _PROVIDER_FINGERPRINT_TTL = 60.0
 _lmstudio_models_cache: dict = {}
 
 
-_BLOCKED_METADATA_IPS = {
+_BLOCKED_METADATA_IPS = frozenset({
     ipaddress.ip_address("169.254.169.254"),
     ipaddress.ip_address("169.254.169.253"),
     ipaddress.ip_address("100.100.100.200"),
-}
+    ipaddress.ip_address("fd00:ec2::254"),
+})
 
 _CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 _NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")

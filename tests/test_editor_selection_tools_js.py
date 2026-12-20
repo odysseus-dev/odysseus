@@ -21,7 +21,11 @@ OBJECT_SELECT = read("static/js/editor/tools/object-select.js")
 TOOLBAR = read("static/js/editor/build/toolbar.js")
 CONTROLS = read("static/js/editor/build/controls.js")
 STATE = read("static/js/editor/state.js")
+SELECTION_COMMANDS = (ROOT / "static/js/editor/selection-commands.js").read_text(encoding="utf-8")
+TOOL_CLEAR_INDICATORS = (ROOT / "static/js/editor/tool-clear-indicators.js").read_text(encoding="utf-8")
+DRAW_DISPATCH = (ROOT / "static/js/editor/draw-dispatch.js").read_text(encoding="utf-8")
 GALLERY = read("static/js/galleryEditor.js")
+WIRE_TOOLBAR = read("static/js/editor/wire-toolbar.js")
 OPTIONS_BAR = read("static/js/editor/build/options-bar.js")
 TOPBAR = read("static/js/editor/build/topbar.js")
 WIRE_MENUS = read("static/js/editor/wire-topbar-menus.js")
@@ -61,8 +65,8 @@ def test_eyedropper_icon_is_a_pipette_not_the_brush():
 def test_eyedropper_tool_uses_a_live_pipette_cursor():
     # Picking the Eyedropper swaps the canvas cursor for the pipette (tip at the
     # hotspot) instead of leaving the default crosshair.
-    assert "const eyedropperCursorSvg = `data:image/svg+xml;utf8,${encodeURIComponent(" in GALLERY
-    assert "else if (state.tool === 'eyedropper') cursor = `url(\"${eyedropperCursorSvg}\") 2 22, crosshair`;" in GALLERY
+    assert "const eyedropperCursorSvg = `data:image/svg+xml;utf8,${encodeURIComponent(" in WIRE_TOOLBAR
+    assert "else if (state.tool === 'eyedropper') cursor = `url(\"${eyedropperCursorSvg}\") 2 22, crosshair`;" in WIRE_TOOLBAR
 
 
 def test_all_toolbar_tool_icons_are_uniform_svgs():
@@ -111,21 +115,21 @@ def test_control_sections_and_state_fields():
 def test_editor_wires_tools_and_color_range():
     assert "import { createQuickSelectTool } from './editor/tools/quick-select.js';" in GALLERY
     assert "import { createObjectSelectTool } from './editor/tools/object-select.js';" in GALLERY
-    assert "colorRangeMask as _colorRangeMask" in GALLERY
+    assert "colorRangeMask as _colorRangeMask" in SELECTION_COMMANDS
     assert "const _quickSelectTool = createQuickSelectTool({" in GALLERY
     assert "const _objectSelectTool = createObjectSelectTool({" in GALLERY
-    assert "if (state.tool === 'quickselect') return _quickSelectTool.begin(e);" in GALLERY
-    assert "if (state.tool === 'objectselect') return _objectSelectTool.begin(e);" in GALLERY
-    assert "if (state.tool === 'quickselect') return _quickSelectTool.drag(e);" in GALLERY
-    assert "if (state.tool === 'objectselect') return _objectSelectTool.drag(e);" in GALLERY
-    assert "if (state.tool === 'quickselect') return _quickSelectTool.end(e);" in GALLERY
-    assert "if (state.tool === 'objectselect') return _objectSelectTool.end(e);" in GALLERY
-    assert "async function _colorRangeSelection()" in GALLERY
+    assert "if (state.tool === 'quickselect') return _quickSelectTool.begin(e);" in DRAW_DISPATCH
+    assert "if (state.tool === 'objectselect') return _objectSelectTool.begin(e);" in DRAW_DISPATCH
+    assert "if (state.tool === 'quickselect') return _quickSelectTool.drag(e);" in DRAW_DISPATCH
+    assert "if (state.tool === 'objectselect') return _objectSelectTool.drag(e);" in DRAW_DISPATCH
+    assert "if (state.tool === 'quickselect') return _quickSelectTool.end(e);" in DRAW_DISPATCH
+    assert "if (state.tool === 'objectselect') return _objectSelectTool.end(e);" in DRAW_DISPATCH
+    assert "async function _colorRangeSelection()" in SELECTION_COMMANDS
     assert "colorRange: _colorRangeSelection," in GALLERY
-    assert "const toolBtn = (id) => state.container.querySelector(" in GALLERY
-    assert '.ge-tool-btn[data-tool="${id}"], .ge-tool-btn[data-tool-option="${id}"]' in GALLERY
-    assert "const quickSelectBtn = toolBtn('quickselect');" in GALLERY
-    assert "const objectSelectBtn = toolBtn('objectselect');" in GALLERY
+    assert "const toolBtn = (id) => state.container.querySelector(" in TOOL_CLEAR_INDICATORS
+    assert '.ge-tool-btn[data-tool="${id}"], .ge-tool-btn[data-tool-option="${id}"]' in TOOL_CLEAR_INDICATORS
+    assert "const quickSelectBtn = toolBtn('quickselect');" in TOOL_CLEAR_INDICATORS
+    assert "const objectSelectBtn = toolBtn('objectselect');" in TOOL_CLEAR_INDICATORS
 
 
 def test_options_bar_and_select_menu_entries():
@@ -163,8 +167,8 @@ def test_select_and_mask_workspace():
     assert "export function openSelectAndMask(" in SELECT_MASK
     for token in ("ge-sam-overlay", "ge-sam-preview", "ge-sam-output", "ge-sam-apply", "destination-out"):
         assert token in SELECT_MASK, token
-    assert "import { openSelectAndMask } from './editor/select-and-mask.js';" in GALLERY
-    assert "function _selectAndMask()" in GALLERY
+    assert "import { openSelectAndMask } from './select-and-mask.js';" in SELECTION_COMMANDS
+    assert "function _selectAndMask()" in SELECTION_COMMANDS
     assert "selectAndMask: _selectAndMask," in GALLERY
     assert 'data-selection-action="selectAndMask"' in TOPBAR
     assert "action === 'selectAndMask'" in WIRE_MENUS

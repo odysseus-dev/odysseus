@@ -82,7 +82,7 @@ def test_png_preserves_transparency_and_webp_uses_quality():
 
 
 def test_export_dialog_is_wired_to_save_menu_and_offline_graph():
-    editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+    editor = (ROOT / "static/js/editor/export-commands.js").read_text(encoding="utf-8")
     topbar = (ROOT / "static/js/editor/build/topbar.js").read_text(encoding="utf-8")
     service_worker = (ROOT / "static/sw.js").read_text(encoding="utf-8")
 
