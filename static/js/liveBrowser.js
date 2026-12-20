@@ -141,6 +141,11 @@ function ensureStyles() {
   .lb-agent-send{flex:none;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:10px;background:linear-gradient(180deg,color-mix(in srgb,var(--red,#e06c5a) 92%,#fff 8%),var(--red,#e06c5a));color:#fff;cursor:pointer;padding:0;box-shadow:0 2px 7px color-mix(in srgb,var(--red,#e06c5a) 32%,transparent);transition:transform .15s,filter .15s,box-shadow .15s;}
   .lb-agent-send:hover{filter:brightness(1.07);transform:translateY(-1px);box-shadow:0 4px 11px color-mix(in srgb,var(--red,#e06c5a) 38%,transparent);}
   .lb-agent-send:active{transform:translateY(0);filter:brightness(.97);}
+  .lb-agent-send:disabled{opacity:.55;cursor:default;filter:none;transform:none;box-shadow:none;}
+  .lb-agent-working{border-color:color-mix(in srgb,var(--red,#e06c5a) 60%,var(--border,#2a2a2c));}
+  .lb-agent-working .lb-agent-spark{animation:lb-agent-spin 1s linear infinite;opacity:1;}
+  .lb-agent-working .lb-agent-input{opacity:.65;}
+  @keyframes lb-agent-spin{to{transform:rotate(360deg);}}
   .lb-blocked{position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:10001;max-width:calc(100% - 24px);background:color-mix(in srgb,var(--panel,#141415) 92%,var(--red,#e06c5a));border:1px solid color-mix(in srgb,var(--red,#e06c5a) 45%,var(--border,#2a2a2c));border-radius:8px;padding:9px 12px;font-size:12px;line-height:1.45;color:var(--text,#e6e6e6);box-shadow:0 8px 24px rgba(0,0,0,.35);text-align:center;pointer-events:none;}
   .lb-blocked[hidden]{display:none;}
   .lb-loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#0b0b0c;z-index:1;}
@@ -804,8 +809,24 @@ function build() {
   overlay.querySelector('.lb-tab-new').addEventListener('click', () => tabAction('new'));
   const agentForm = overlay.querySelector('.lb-agent');
   const agentInput = overlay.querySelector('.lb-agent-input');
-  agentForm?.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  const agentSendBtn = overlay.querySelector('.lb-agent-send');
+  let agentWorking = false;
+  const setAgentWorking = (on) => {
+    agentWorking = !!on;
+    agentForm?.classList.toggle('lb-agent-working', agentWorking);
+    if (agentSendBtn) agentSendBtn.disabled = agentWorking;
+    if (agentInput) {
+      agentInput.disabled = agentWorking;
+      agentInput.placeholder = agentWorking ? 'Agent is working…' : 'Ask the agent to use this browser';
+    }
+    setStatus(agentWorking ? 'Agent is working…' : 'Ready', true);
+  };
+  window.addEventListener('odysseus:chat-busy-change', (e) => {
+    if (!agentWorking) return;
+    if (!e.detail?.active) setAgentWorking(false);
+  });
+  const submitAgentForm = async () => {
+    if (agentWorking) return;
     const text = String(agentInput?.value || '').trim();
     if (!text) return;
     const sendPrompt = window.chatModule?.sendAgentPrompt;
@@ -813,11 +834,18 @@ function build() {
     const result = await sendPrompt(`Use private_browser: ${text}`);
     if (result?.ok) {
       agentInput.value = '';
-      setStatus('Sent to agent', true);
-      Modals.minimize(MODAL_ID);
+      setAgentWorking(true);
     } else {
       setStatus(String(result?.error || 'Could not send to agent'), false);
     }
+  };
+  agentForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitAgentForm();
+  });
+  agentSendBtn?.addEventListener('click', (e) => {
+    e.preventDefault();
+    submitAgentForm();
   });
 
   const agentModelBtn = overlay.querySelector('.lb-agent-model');

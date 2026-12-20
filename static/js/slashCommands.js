@@ -2493,7 +2493,7 @@ function _wireQuickLookupSummarize(reply) {
     event.stopPropagation();
     const url = _safeHttpUrl(btn.dataset.summarizeUrl);
     if (!url) return;
-    import('./liveBrowser.js?v=20261205livededupe1')
+    import('./liveBrowser.js?v=20261220liveagent1')
       .then((m) => m.openPrivateBrowser(url))
       .catch(() => {
         if (uiModule.showToast) uiModule.showToast('Could not open the Browser', 1800);

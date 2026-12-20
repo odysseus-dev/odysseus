@@ -1516,6 +1516,7 @@ function _renderGrid() {
         </div>
       </div>`;
   });
+  if (_galleryCascaded) grid.classList.remove('gallery-just-opened');
   grid.innerHTML = html;
   _wireUploadTile();
 

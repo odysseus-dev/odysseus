@@ -144,7 +144,7 @@ def test_tts_settings_assets_use_ttsclean_cache_bust():
         "static/js/modelPicker.js": "20261206gallerydefaults1",
         "static/js/slashCommands.js": "20261206gallerydefaults1",
         "static/js/gallery.js": "20261206gallerydefaults1",
-        "static/js/chatStream.js": "20261212galleryreadonly1",
+        "static/js/chatStream.js": "20261220gallerycascade1",
         "static/js/settings.js": "20261205fullaccess1",
     }
     for relative, version in refs.items():
