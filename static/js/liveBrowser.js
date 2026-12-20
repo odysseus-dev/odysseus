@@ -836,14 +836,16 @@ function build() {
   const agentLastBtn = overlay.querySelector('.lb-agent-last-btn');
   const agentLastPop = overlay.querySelector('.lb-agent-last-pop');
   let agentReplySeen = null;
+  let agentWorking = false;
   const readLastAgentReply = () => {
+    if (agentWorking) return 'Agent is still working…';
     const msgs = [...document.querySelectorAll('#chat-history .msg-ai')];
     for (let i = msgs.length - 1; i >= 0; i--) {
       const body = msgs[i].querySelector('.body') || msgs[i];
       const clone = body.cloneNode(true);
       clone.querySelectorAll('.thinking-section,.msg-footer,.msg-actions,.followup-suggestions,.msg-sources,button,script,style,.typing-indicator').forEach(n => n.remove());
       const text = String(clone.innerText || clone.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
-      if (text) return text;
+      if (text && !/^Generating response\b/i.test(text)) return text;
     }
     return 'No agent reply yet.';
   };
@@ -875,7 +877,6 @@ function build() {
     agentLastPop.hidden = true;
     agentLastBtn?.setAttribute('aria-expanded', 'false');
   });
-  let agentWorking = false;
   const AGENT_SEND_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
   const AGENT_STOP_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
   const setAgentWorking = (on) => {
