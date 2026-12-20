@@ -65,7 +65,8 @@ catch (error) { if (error.code === 'MODULE_NOT_FOUND') process.exit(77); throw e
     } else {
       await page.waitForLoadState('networkidle');
       assert.equal(requests.some(u => u.includes('/static/lib/katex/')), false);
-      assert.equal(requests.some(u => u.includes('/static/js/markdown.js')), false);
+      assert.equal(await page.locator('.katex').count(), 0);
+      assert.equal(await page.locator('.ody-math-pending').count(), 0);
     }
     assert.deepEqual(errors, []);
     assert(requests.every(u => u.startsWith(origin + '/')), JSON.stringify(requests));

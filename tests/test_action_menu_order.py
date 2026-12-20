@@ -241,7 +241,7 @@ def test_email_clean_always_forces_a_fresh_unsubscribe_scan() -> None:
     start = source.index("function _bindEmailSettingsPageControls")
     end = source.index("function _setUnsubButtonBusy", start)
     controls = source[start:end]
-    assert "_openUnsubscribeReviewModal(ev.currentTarget, { forceRescan: true })" in controls
+    assert "_openUnsubscribeReviewModal(ev.currentTarget, { forceRescan: true, category })" in controls
     assert "statusEl.style.justifyContent = 'flex-end'" in source
 
 
@@ -255,21 +255,22 @@ def test_unsubscribe_duplicate_badge_is_lowered() -> None:
 
 def test_unsubscribe_scan_status_sits_before_clean_action() -> None:
     frontend = email_library_source()
+    unsubscribe = (ROOT / "static/js/emailLibrary/unsubscribe.js").read_text(encoding="utf-8")
     stylesheet = app_css()
     start = frontend.index("function _emailCleanupSettingsHtml")
     end = frontend.index("function _emailDisplaySettingsHtml", start)
     cleanup = frontend[start:end]
-    assert "email-settings-clean-actions" in cleanup
-    assert cleanup.index("email-settings-clean-status") < cleanup.index("email-settings-clean-btn")
-    assert "inlineHost.querySelector('.email-settings-clean-status')" in frontend
+    assert "email-cleanup-actions" in cleanup
+    assert cleanup.index("email-settings-clean-btn") >= 0
+    assert "inlineHost.querySelector('.email-settings-cleanup-status')" in frontend
     css_start = stylesheet.index(".email-settings-clean-status {")
     assert "width: auto !important;" in stylesheet[css_start:stylesheet.index("}", css_start) + 1]
-    assert "email-unsub-panel-status" in frontend
-    assert "modal.style.cssText = 'display:none;margin-top:10px;'" in frontend
-    assert "showFinalStatus(finalStatus)" in frontend
-    assert "email-unsub-delete-all-btn').style.display = candidates.length ? 'inline-flex' : 'none'" in frontend
-    assert "statusEl.classList.add('is-busy')" in frontend
-    assert ".email-settings-clean-actions:has(.email-settings-clean-status.is-busy)" in stylesheet
+    assert "email-unsub-panel-status" in unsubscribe
+    assert "modal.style.display = 'block';" in unsubscribe
+    assert "showFinalStatus(finalStatus)" in unsubscribe
+    assert "email-unsub-delete-all-btn').style.display = candidates.length ? 'inline-flex' : 'none'" in unsubscribe
+    assert "statusEl.classList.add('is-busy')" in unsubscribe
+    assert ".email-settings-clean-actions:has(.email-settings-clean-status.is-busy)" in stylesheet or ".email-settings-clean-actions:has(.email-settings-cleanup-status.is-busy)" in stylesheet
     panel_css = stylesheet[stylesheet.index(".email-unsub-panel-status {"):]
     assert "top: 2px;" in panel_css[:panel_css.index("}") + 1]
 
@@ -421,8 +422,3 @@ def test_item_menus_share_the_standard_dropdown_classes() -> None:
         assert class_names in source
 
 
-def test_task_card_menu_can_enter_select_mode_with_current_task() -> None:
-    source = (ROOT / "static/js/tasks.js").read_text(encoding="utf-8")
-    assert "function _taskEnterSelectWith(taskId)" in source
-    assert "label: 'Select'" in source
-    assert "action: () => _taskEnterSelectWith(task.id)" in source

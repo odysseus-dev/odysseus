@@ -21,5 +21,5 @@ def test_editor_landing_has_an_import_button_next_to_new_canvas():
     assert new_at < import_at < pick_at, "Import must sit next to New canvas"
     # Wiring opens the editor on the selected file's data URL.
     assert "getElementById('gallery-editor-import')?.addEventListener('click'" in src
-    assert "readAsDataURL(file)" in src
-    assert "await openEditor(reader.result, null, null, name)" in src
+    assert "readImageFileAsDataUrl(file)" in src
+    assert "await openEditor(dataUrl, null, null, name)" in src

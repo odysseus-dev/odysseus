@@ -462,7 +462,7 @@ be uninstalled from Windows Settings. It launches Odysseus in a Chromium/Edge
 app window when available, so it behaves like a desktop app while the local
 server runs in the tray.
 
-Requires Python 3.11+ and
+Requires Python 3.11.5+ and
 [Inno Setup 6](https://jrsoftware.org/isinfo.php). If Inno Setup is missing, the
 script can install it through winget:
 
@@ -524,8 +524,6 @@ Install the optional set only when you need these features:
 ```bash
 pip install -r requirements-optional.txt
 ```
-
-The default Docker image currently uses Python 3.14, while Kokoro 0.9.4 declares Python `>=3.10,<3.13`. Odysseus itself continues to support Python 3.11.5+, but this pinned optional local-TTS feature requires a native Python 3.11 or 3.12 environment. Kokoro declares `torch`, but the local provider only activates when that torch build has CUDA and a GPU is visible; install the CUDA build appropriate for your host. Browser and configured endpoint TTS remain available on Python 3.13+ and in the container image.
 
 ### Faster, reproducible installs with uv (optional)
 [uv](https://docs.astral.sh/uv/) works as a drop-in replacement for the

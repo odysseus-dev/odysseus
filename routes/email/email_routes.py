@@ -1991,6 +1991,27 @@ def _email_preview_cache_get(owner: str, account_id: str | None, folder: str, ui
     return None
 
 
+_ACTIVE_EMAIL_CACHE_LOOKUP = None
+
+
+def lookup_cached_email_for_context(account_id: str | None, folder: str, uid: str, owner: str) -> dict | None:
+    """Return a cached message for an open reader without touching IMAP.
+
+    The read caches live inside ``setup_email_routes``. Chat uses this wrapper
+    so it can enrich the active-email system-prompt block after a reader has
+    already fetched the message.
+    """
+    lookup = _ACTIVE_EMAIL_CACHE_LOOKUP
+    if not callable(lookup):
+        return None
+    try:
+        cached = lookup(account_id, folder, uid, owner)
+        return cached if isinstance(cached, dict) else None
+    except Exception:
+        logger.debug("active email cache lookup skipped", exc_info=True)
+        return None
+
+
 def _email_preview_cache_put(owner: str, account_id: str | None, folder: str, uid: str, payload: dict):
     if not payload:
         return
@@ -2722,6 +2743,18 @@ def setup_email_routes():
         "read_cache_put": _read_cache_put,
         "read_cache_key": _read_cache_key,
     }
+
+    def _lookup_active_email_context(account_id, folder, uid, owner):
+        base = _read_cache_key(account_id or None, folder, uid, owner=owner)
+        for is_full in (1, 0):
+            cached = _read_cache_get(base + (is_full,))
+            if isinstance(cached, dict):
+                return cached
+        return _email_preview_cache_get(owner, account_id or None, folder, uid)
+
+    global _ACTIVE_EMAIL_CACHE_LOOKUP
+    _ACTIVE_EMAIL_CACHE_LOOKUP = _lookup_active_email_context
+
     # Wire the module-level _imap() context manager into the pool so every
     # `with _imap(account_id, owner=owner) as conn:` reuses an existing connection
     # instead of paying TCP+TLS+LOGIN per request.
@@ -3826,6 +3859,9 @@ def setup_email_routes():
         owner: str = Depends(require_email_browser_session),
     ):
         try:
+            match, match_params = _email_tag_match_clause(folder, uid, message_id)
+            if not match:
+                return {"ok": False, "error": "No email identifier provided"}
             owner_clause, owner_params = _email_tag_owner_clause(account_id, owner)
             account_clause, account_params = _email_tag_account_clause(account_id)
             _c = _sql3.connect(SCHEDULED_DB)
@@ -4718,6 +4754,71 @@ def setup_email_routes():
         except Exception as e:
             logger.error(f"Failed to read email {uid}: {e}")
             return {"error": "Mail operation failed"}
+
+    @router.get("/reply-draft")
+    async def find_reply_draft(
+        uid: str = Query(""),
+        folder: str = Query(""),
+        message_id: str = Query(""),
+        owner: str = Depends(require_email_read),
+    ):
+        """Return the newest active local compose document that replies to this email."""
+        uid = str(uid or "").strip()
+        folder = str(folder or "").strip()
+        message_id = str(message_id or "").strip()
+        if not uid and not message_id:
+            return {"doc_id": None}
+        from sqlalchemy import or_
+        from core.database import Document, SessionLocal as _SL
+
+        db = _SL()
+        try:
+            clauses = []
+            if uid:
+                clauses.append(
+                    Document.current_content.contains(f"X-Source-UID: {uid}", autoescape=True)
+                )
+            if message_id:
+                clauses.append(
+                    Document.current_content.contains(f"In-Reply-To: {message_id}", autoescape=True)
+                )
+            rows = (
+                db.query(Document)
+                .filter(
+                    Document.owner == owner,
+                    Document.language == "email",
+                    Document.is_active == True,
+                    or_(*clauses),
+                )
+                .order_by(Document.updated_at.desc())
+                .limit(50)
+                .all()
+            )
+            for doc in rows:
+                content = str(doc.current_content or "").replace("\r\n", "\n")
+                head = content.split("\n---\n", 1)[0]
+                fields = {}
+                for line in head.splitlines():
+                    m = re.match(
+                        r"^(X-Source-UID|X-Source-Folder|In-Reply-To):\s*(.*)$",
+                        line,
+                        re.I,
+                    )
+                    if m:
+                        fields[m.group(1).lower()] = m.group(2).strip()
+                src_uid = fields.get("x-source-uid", "")
+                src_folder = fields.get("x-source-folder", "")
+                if uid and src_uid == uid:
+                    if not folder or not src_folder or src_folder.lower() == folder.lower():
+                        return {"doc_id": doc.id}
+                if message_id and fields.get("in-reply-to", "") == message_id and not src_uid:
+                    return {"doc_id": doc.id}
+            return {"doc_id": None}
+        except Exception as e:
+            logger.warning(f"reply-draft lookup failed: {e}")
+            return {"doc_id": None}
+        finally:
+            db.close()
 
     def _mark_email_seen_sync(uid, folder, account_id, owner):
         """Synchronously mark a cached email seen and report success."""

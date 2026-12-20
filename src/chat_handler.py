@@ -29,8 +29,12 @@ from src.youtube_handler import (
 logger = logging.getLogger(__name__)
 
 
-async def _local_ocr_text(path: str) -> str:
-    """Best-effort local OCR for images when no VL description is usable."""
+async def _local_ocr_text(path: str) -> str | None:
+    """Best-effort local OCR for images when no VL description is usable.
+
+    Returns empty text when OCR ran but found nothing, and None when OCR could
+    not run at all, so callers do not report a failed read as an empty image.
+    """
     try:
         from src.agent_tools.ocr_engine import extract_image_text
 
@@ -41,7 +45,7 @@ async def _local_ocr_text(path: str) -> str:
         return str((result or {}).get("text") or "").strip()
     except Exception as exc:
         logger.warning("local OCR fallback failed: %s", exc)
-        return ""
+        return None
 
 
 def _write_vision_cache(att_id: str, text: str) -> None:
@@ -344,10 +348,13 @@ class ChatHandler:
                                     "[Local OCR text — the chat model cannot see this image. "
                                     "Text extracted from the image:]\n" + _ocr_text
                                 )
-                            else:
+                            elif _ocr_text is not None:
                                 vl_desc = "[Local OCR found no readable text in this image.]"
-                            vl_model = "local-ocr"
-                            _write_vision_cache(att_id, vl_desc)
+                            else:
+                                vl_desc = ""
+                            if vl_desc:
+                                vl_model = "local-ocr"
+                                _write_vision_cache(att_id, vl_desc)
                         enhanced_message = f"{enhanced_message}\n\n[Image: {file_info['name']}]\n"
                         if vl_desc:
                             if vl_desc.startswith("["):

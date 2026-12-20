@@ -2,6 +2,7 @@
 import ast
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, Dict, List, Sequence, Set
 
 import pytest
 
@@ -136,6 +137,7 @@ def test_open_document_edit_tools_respect_explicit_disable():
             "edit_document", "update_document", "suggest_document",
         },
         "_schema_tool_name": lambda schema: schema["function"]["name"],
+        "Sequence": Sequence, "Dict": Dict, "Any": Any, "Set": Set, "List": List,
     }
     helper = load_function("_missing_active_document_edit_schemas", namespace)
     helper.__globals__.update(namespace)

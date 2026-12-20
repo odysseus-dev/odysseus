@@ -22,6 +22,7 @@ _HAS_NODE = shutil.which("node") is not None
 _IMPORT_REWRITES = {}
 
 _STUBS = {
+    "chatDebugInfo.mjs": "export const buildChatDebugInfo = () => null;\n",
     "storage.mjs": r"""
 const Storage = {
   get: (key, fallback = null) => localStorage.getItem(key) ?? fallback,
@@ -310,6 +311,10 @@ def results(tmp_path_factory):
     shutil.copytree(_REPO / "static" / "js" / "shared", module_dir / "shared")
     source = _SESSIONS.read_text(encoding="utf-8")
     versioned_rewrites = (
+        (
+            r"import \{ buildChatDebugInfo as _buildChatDebugInfo \} from './chatDebugInfo\.js(?:[?#][^']*)?';",
+            "import { buildChatDebugInfo as _buildChatDebugInfo } from './chatDebugInfo.mjs';",
+        ),
         (
             r"import Storage from './storage\.js(?:[?#][^']*)?';",
             "import Storage from './storage.mjs';",

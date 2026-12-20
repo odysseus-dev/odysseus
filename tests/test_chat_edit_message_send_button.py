@@ -19,5 +19,5 @@ def test_send_button_submits_an_open_message_edit():
 
 
 def test_chat_modules_bumped_for_the_edit_send_fix():
-    assert "/static/app.js?v=20261118editmsgsubmit1" in INDEX
-    assert "/static/js/chat.js?v=20261118editmsgsubmit1" in INDEX
+    assert "/static/app.js?v=20261207userbubble1" in INDEX
+    assert "/static/js/chat.js?v=20261212minimizedctx2" in INDEX

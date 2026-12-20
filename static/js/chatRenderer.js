@@ -1799,18 +1799,21 @@ export function buildFollowups(suggestions) {
   var browserIcon = '<svg class="followup-enter" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
     + '<circle cx="12" cy="12" r="9"/>'
     + '<path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+  var searchIcon = '<svg class="followup-enter" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<circle cx="11" cy="11" r="7"/>'
+    + '<path d="M20 20l-4.2-4.2"/></svg>';
   for (var i = 0; i < suggestions.length; i++) {
     var s = suggestions[i];
     var text = typeof s === 'string' ? s : (s && s.text) || '';
     text = String(text || '').trim();
     if (!text) continue;
-    // The browser chip shows a short label, but sends a full instruction so the
-    // assistant knows what to verify with the browser.
-    var prompt = (s && s.action === 'browser')
-      ? 'Can you use the browser to verify this?'
-      : text;
-    items += '<button type="button" class="followup-chip" data-followup="' + esc(prompt) + '">'
-      + ((s && s.action === 'browser') ? browserIcon : enterIcon) + esc(text) + '</button>';
+    // Browser/search chips show a short label but send a full instruction so
+    // the assistant knows to verify the answer instead of repeating the label.
+    var prompt = text;
+    if (s && s.action === 'browser') prompt = 'Can you use the browser to verify this?';
+    else if (s && s.action === 'search') prompt = 'Search the web for more information about this.';
+    items += '<button type="button" class="followup-chip" style="--i:' + i + '" data-followup="' + esc(prompt) + '">'
+      + ((s && s.action === 'browser') ? browserIcon : ((s && s.action === 'search') ? searchIcon : enterIcon)) + esc(text) + '</button>';
   }
   if (!items) return '';
   return '<div class="followup-suggestions" aria-label="Suggested follow-up questions">' + items + '</div>';

@@ -135,6 +135,10 @@ DEFAULT_SETTINGS = {
     # Prompt-injection guard: when on, tools that read private data are
     # blocked after the run has seen untrusted external content.
     "external_untrusted_context_gate": False,
+    # Suggested follow-up chips under assistant answers (search, browse and
+    # model-generated questions). Env ODYSSEUS_SPEC_FOLLOWUPS can still force
+    # them off for a deployment.
+    "followup_suggestions": True,
     # Trusted-owner escape hatch: admin/single-user installs get full tool
     # access by default. Turn it off in Settings to restore the preview action
     # subset (callers remain limited to tools offered for the turn).

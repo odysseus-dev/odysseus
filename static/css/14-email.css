@@ -5796,9 +5796,15 @@ body.email-lib-sidebar-resizing * {
 }
 
 
-/* Fixed-width Outlook tables and non-breaking spacer runs must not widen a bubble. */
+/* Keep Outlook/newsletter tables inside the bubble without collapsing every
+   cell to equal width: auto layout preserves the sender's column sizing and
+   lets the bubble scroll horizontally instead of wrapping one letter per line. */
+.email-bubble-body {
+  overflow-x: auto;
+  overflow-wrap: break-word;
+}
 .email-bubble-body table {
-  table-layout: fixed !important;
+  table-layout: auto !important;
   width: 100% !important;
   max-width: 100% !important;
   margin-left: 0 !important;
@@ -5808,8 +5814,8 @@ body.email-lib-sidebar-resizing * {
 .email-bubble-body th {
   width: auto !important;
   max-width: 100% !important;
-  overflow-wrap: anywhere !important;
-  word-break: break-word !important;
+  overflow-wrap: break-word !important;
+  word-break: normal !important;
 }
 .email-bubble-body * {
   white-space: normal !important;
@@ -5960,6 +5966,9 @@ body.email-lib-sidebar-resizing * {
   mix-blend-mode: screen;
 }
 .email-reader-skeleton.ascii-ready .email-skeleton-line {
+  opacity: 0.22;
+}
+.email-list-skeleton.ascii-ready .email-skeleton-line {
   opacity: 0.22;
 }
 @keyframes email-ascii-sheen {

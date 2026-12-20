@@ -1209,13 +1209,22 @@ body.fullwidth-chat .chat-history {
   flex-wrap: wrap;
   gap: 6px;
   margin: 10px 0 4px;
-  animation: followup-fade-in 240ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
 }
 @media (prefers-reduced-motion: reduce) {
   .followup-suggestions,
   .chat-images,
   .chat-image-skeleton {
     animation: none;
+  }
+}
+@keyframes followup-chip-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 .followup-chip {
@@ -1232,6 +1241,9 @@ body.fullwidth-chat .chat-history {
   line-height: 1.25;
   text-align: left;
   cursor: pointer;
+  opacity: 0;
+  animation: followup-chip-in 260ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  animation-delay: calc(var(--i, 0) * 70ms);
   transition: background 0.15s ease, border-color 0.15s ease;
 }
 .followup-chip:hover {
@@ -1241,6 +1253,12 @@ body.fullwidth-chat .chat-history {
 .followup-chip:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--fg) 45%, transparent);
   outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .followup-chip {
+    animation: none;
+    opacity: 1;
+  }
 }
 .followup-enter {
   flex: 0 0 auto;

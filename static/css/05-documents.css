@@ -1481,6 +1481,7 @@
    edge mask cannot cut it off in the mobile full-screen editor. */
 .doc-outline-menu {
   position: fixed;
+  z-index: 10060;
   box-sizing: border-box;
   max-height: min(420px, calc(100vh - 24px));
   overflow: hidden;

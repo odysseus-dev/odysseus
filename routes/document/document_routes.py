@@ -17,7 +17,7 @@ from core.database import Session as DbSession
 from src.auth_helpers import get_current_user, _auth_disabled
 from src.constants import MAIL_ATTACHMENTS_DIR
 from src.session_search import _escape_like
-from src.upload_handler import reserve_upload_references
+from src.upload_handler import extract_internal_upload_ids, reserve_upload_ids, reserve_upload_references
 
 logger = logging.getLogger(__name__)
 
@@ -85,13 +85,39 @@ from routes.document_helpers import (
 def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
     router = APIRouter(tags=["documents"])
 
-    def _reserve_document_uploads(db, user: Optional[str], content: str) -> None:
-        missing_id = reserve_upload_references(upload_handler, user, content, db=db)
+    def _reserve_document_uploads(db, user: Optional[str], content: str, allow_unindexed_pdf_id: Optional[str] = None) -> None:
+        if allow_unindexed_pdf_id:
+            upload_ids = extract_internal_upload_ids(content)
+            upload_ids.discard(allow_unindexed_pdf_id)
+            missing_id = reserve_upload_ids(upload_handler, user, upload_ids, db=db)
+        else:
+            missing_id = reserve_upload_references(upload_handler, user, content, db=db)
         if missing_id:
             raise HTTPException(
                 409,
                 f"Referenced upload is no longer available: {missing_id}",
             )
+
+    def _unchanged_unindexed_pdf_id(existing_content: str, incoming_content: str) -> Optional[str]:
+        if upload_handler is None:
+            return None
+        from src.pdf_form_doc import find_source_upload_id
+
+        previous_id = find_source_upload_id(existing_content or "")
+        incoming_id = find_source_upload_id(incoming_content or "")
+        if not incoming_id or incoming_id != previous_id:
+            return None
+        get_info = getattr(upload_handler, "get_upload_info", None)
+        find_path = getattr(upload_handler, "_find_upload_path", None)
+        if not callable(get_info) or not callable(find_path):
+            return None
+        if get_info(incoming_id) is not None:
+            return None
+        candidate = find_path(incoming_id)
+        upload_dir = getattr(upload_handler, "upload_dir", None)
+        if candidate and upload_dir and _upload_path_inside(upload_dir, candidate):
+            return incoming_id
+        return None
 
     def _locate_current_user_upload(request: Request, upload_id: str, user: Optional[str]):
         if upload_handler is None:
@@ -895,8 +921,10 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             if doc.current_content == incoming_content and not req.force_version:
                 return _doc_to_dict(doc)
 
-            _reserve_document_uploads(db, user, incoming_content)
-            _assert_pdf_marker_upload_owned(request, incoming_content, user, upload_handler)
+            allow_unindexed_pdf_id = _unchanged_unindexed_pdf_id(doc.current_content, incoming_content)
+            _reserve_document_uploads(db, user, incoming_content, allow_unindexed_pdf_id=allow_unindexed_pdf_id)
+            if not allow_unindexed_pdf_id:
+                _assert_pdf_marker_upload_owned(request, incoming_content, user, upload_handler)
 
             # Check if we can coalesce with the latest version
             latest_ver = db.query(DocumentVersion).filter(

@@ -561,8 +561,9 @@ def test_ai_reply_uses_email_reply_writing_style_setting():
     root = Path(__file__).resolve().parents[1]
     routes = (root / "routes/email/email_routes.py").read_text(encoding="utf-8")
     helpers = (root / "routes/email/email_helpers.py").read_text(encoding="utf-8")
-    assert "_get_email_writing_style_for_account(settings, account_id)" in routes
-    assert "EMAIL CONVENTIONS:" in routes
+    assert "_get_email_writing_style_for_account(settings, account_id, owner)" in routes
+    assert "email_style_heading" in routes
+    assert "EMAIL CONVENTIONS" in routes
     assert "_fetch_recipient_sent_context" not in helpers
     assert "_fetch_recipient_sent_context" not in routes
 
@@ -894,6 +895,7 @@ def test_email_skeleton_has_ascii_overlay():
     root = Path(__file__).resolve().parents[1]
     css = (root / "static/css/14-email.css").read_text(encoding="utf-8")
     assert ".email-reader-ascii" in css
+    assert ".email-list-skeleton.ascii-ready .email-skeleton-line" in css
     assert "email-ascii-sheen" in css
 
 
@@ -906,6 +908,8 @@ def test_email_skeleton_uses_private_browser_style_ascii_field():
     assert "function _emailAsciiLum(cols, rows)" in js
     assert "export function _mountEmailReaderAscii(pre)" in js
     assert 'class="email-reader-ascii"' in js
+    assert 'class="email-reader-ascii email-list-ascii"' in js
+    assert "_mountEmailReaderAscii(wrap.querySelector('.email-list-ascii'))" in js
     assert ".email-reader-ascii.ready" in css
 
 

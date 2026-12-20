@@ -809,6 +809,11 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Testing, capture and development tooling", INTERNAL,
         "PostgreSQL connection URL for running concurrent database tests against a live PostgreSQL instance.",
     ),
+    "ODYSSEUS_TEST_PYTHON": (
+        "Testing, capture and development tooling", INTERNAL,
+        "Python interpreter the browser end-to-end harness starts the app with. "
+        "Unset uses the active interpreter, which is correct for normal test runs.",
+    ),
     "ODYSSEUS_SKIP_RUN_HINT": (
         "Testing, capture and development tooling", INTERNAL,
         "Any non-empty value suppresses the `start the server with` hint at the end "
@@ -984,6 +989,17 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     "ODYSSEUS_SPEC_ROUTER_SECOND": ("Agent loop and tool execution", INTERNAL, "Minimum confidence for adding a secondary tool candidate."),
     "ODYSSEUS_SPEC_ROUTER_TIMEOUT": ("Agent loop and tool execution", INTERNAL, "Time budget in seconds for a router decision."),
     "ODYSSEUS_SPEC_ROUTER_URL": ("Agent loop and tool execution", INTERNAL, "Base URL of the optional Spec router; an empty URL disables requests."),
+    "ODYSSEUS_SPEC_ROUTER_MAX_OPTIONS": ("Agent loop and tool execution", INTERNAL, "Maximum tool options sent to the Spec router; larger menus are shortlisted."),
+    "ODYSSEUS_AJAX_REQUIRED_SEARCH": ("Agent loop and tool execution", INTERNAL, "Set to 0, false, no or off to stop binding a sole Ajax web_search tool to required."),
+    "ODYSSEUS_SPEC_FORCE_SEARCH": ("Agent loop and tool execution", INTERNAL, "Default on; force the first call when the router confidently picks web_search alone."),
+    "ODYSSEUS_SPEC_FORCE_SEARCH_MIN_P": ("Agent loop and tool execution", INTERNAL, "Minimum router confidence for forcing the first web_search call."),
+    "ODYSSEUS_THINK_AFTER_WEB": ("Agent loop and tool execution", INTERNAL, "Default on; enable reasoning on rounds after a web tool has run."),
+    "ODYSSEUS_THINK_MIN_TEMP": ("Agent loop and tool execution", INTERNAL, "Minimum temperature for reasoning rounds; zero disables the floor."),
+    "ODYSSEUS_THINK_TOOLS": ("Agent loop and tool execution", INTERNAL, "Comma-separated tools whose router pick enables reasoning; empty disables the rule."),
+    "ODYSSEUS_SPEC_FOLLOWUPS": ("Search", INTERNAL, "Set to 0, false, no or off to disable post-search follow-up question chips."),
+    "ODYSSEUS_SPEC_FOLLOWUP_TIMEOUT": ("Search", INTERNAL, "Seconds allowed for follow-up generation before it fails open."),
+    "ODYSSEUS_FOLLOWUP_MODEL": ("Search", INTERNAL, "Model override for post-search follow-up generation; defaults to the session model."),
+    "ODYSSEUS_OCR_TIMEOUT": ("Speech and vision models", INTERNAL, "Seconds allowed for local OCR fallback before it returns no text."),
     "ODYSSEUS_SPEC_THINK_MIN_P": ("Agent loop and tool execution", INTERNAL, "Minimum router confidence for enabling thinking."),
     "ODYSSEUS_SPEC_THINK_MODEL": ("Agent loop and tool execution", INTERNAL, "Optional thinking decision adapter model, falling back to the tool router model."),
     "ODYSSEUS_SPEC_THINK_QUESTION": ("Agent loop and tool execution", INTERNAL, "Thinking classifier question format: binary or kind5."),

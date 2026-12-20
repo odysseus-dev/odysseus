@@ -73,7 +73,9 @@ from routes.chat_helpers import (
     build_chat_context,
     save_assistant_response,
     generate_followups,
+    generate_answer_followups,
     add_browser_followup,
+    add_search_followup,
     run_post_response_tasks,
     accumulate_token_usage,
     clean_thinking_for_save,
@@ -2951,9 +2953,13 @@ def setup_chat_routes(
             # block can quote them. Best-effort: a stale cache is fine, a
             # missing email just means we pass uid/folder/account only.
             try:
-                from routes.email_routes import _read_cache_get, _read_cache_key
-                _ck = _read_cache_key(active_email_account or None, active_email_folder, active_email_uid, owner=get_current_user(request))
-                _cached_email = _read_cache_get(_ck)
+                from routes.email_routes import lookup_cached_email_for_context
+                _cached_email = lookup_cached_email_for_context(
+                    active_email_account or None,
+                    active_email_folder,
+                    active_email_uid,
+                    get_current_user(request),
+                )
                 if _cached_email and isinstance(_cached_email, dict):
                     active_email_ctx["subject"] = str(_cached_email.get("subject") or "")
                     active_email_ctx["from"] = str(
@@ -5382,11 +5388,22 @@ def setup_chat_routes(
                                         if thinking_response.strip() and not _metrics_to_save.get("thinking"):
                                             _metrics_to_save["thinking"] = thinking_response.strip()
                                         _followups = []
-                                        if web_sources and not incognito:
-                                            _followups = add_browser_followup(
-                                                await generate_followups(sess, message, web_sources),
-                                                _metrics_to_save,
-                                            )
+                                        if not incognito:
+                                            if web_sources:
+                                                _followups = add_browser_followup(
+                                                    await generate_followups(sess, message, web_sources),
+                                                    _metrics_to_save,
+                                                )
+                                            else:
+                                                _followups = add_browser_followup(
+                                                    add_search_followup(
+                                                        await generate_answer_followups(
+                                                            sess, message, _saveable_no_tool_response
+                                                        ),
+                                                        _metrics_to_save,
+                                                    ),
+                                                    _metrics_to_save,
+                                                )
                                         _saved_id = save_assistant_response(
                                             sess,
                                             session_manager,
@@ -5468,11 +5485,22 @@ def setup_chat_routes(
                                 if thinking_response.strip() and not _metrics_to_save.get("thinking"):
                                     _metrics_to_save["thinking"] = thinking_response.strip()
                                 _followups = []
-                                if web_sources and not incognito:
-                                    _followups = add_browser_followup(
-                                        await generate_followups(sess, message, web_sources),
-                                        _metrics_to_save,
-                                    )
+                                if not incognito:
+                                    if web_sources:
+                                        _followups = add_browser_followup(
+                                            await generate_followups(sess, message, web_sources),
+                                            _metrics_to_save,
+                                        )
+                                    else:
+                                        _followups = add_browser_followup(
+                                            add_search_followup(
+                                                await generate_answer_followups(
+                                                    sess, message, _response_to_save
+                                                ),
+                                                _metrics_to_save,
+                                            ),
+                                            _metrics_to_save,
+                                        )
                                 _saved_id = save_assistant_response(
                                     sess, session_manager, session, _response_to_save, _metrics_to_save,
                                     character_name=ctx.preset.character_name,

@@ -12,7 +12,7 @@ import { withClipboardTextarea } from '../shared/platform/clipboard.js';
 import { escapeHtmlText } from '../shared/domain/html.js';
 import { formatRecentAge } from '../shared/domain/relativeTime.js';
 import { styledConfirm, showToast, emptyStateIcon } from '../ui.js?v=20261121spacefix1';
-import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261211emailsource1';
+import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261214replydraft1';
 import settingsModule from '../settings.js?v=20261206gallerydefaults1';
 import * as Modals from '../modalManager.js';
 import { makeWindowDraggable } from '../windowDrag.js';
@@ -23,8 +23,8 @@ import {
   _formatRecipients,
   _senderColor,
   _sanitizeHtml,
-} from './utils.js?v=20261205bubbleactions2';
-import { state } from './state.js?v=20261205bubbleactions2';
+} from './utils.js';
+import { state } from './state.js';
 import { getSettings } from '../appConfig.js';
 import { clampWindowLeft, collapseSidebarToRail, leftNavRight, safeInsetPx } from '../modalSnap.js';
 import { emailApiUrl } from '../emailShared.js';
@@ -34,21 +34,21 @@ import {
   bindExpandedCardDismiss,
   unbindExpandedCardDismiss,
 } from '../escMenuStack.js';
-import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js?v=20261205bubbleactions2';
+import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js';
 import {
   _buildAttsHtmlFor,
   _loadDeferredAttachmentsIntoReader,
   _wireEmailAttachmentWrap,
-} from './attachments.js?v=20261205bubbleactions2';
-import { _emailScrollBottomButtonHtml, _safeRenderEmailBody, _wireEmailInlineImages, _wireEmailScrollBottom } from './bodyRender.js?v=20261206emaillinkify2';
+} from './attachments.js';
+import { _emailScrollBottomButtonHtml, _safeRenderEmailBody, _wireEmailInlineImages, _wireEmailScrollBottom } from './bodyRender.js';
 import {
   _bulkAction,
   _showBulkActionsMenu,
   _showCardMenu,
   _showReaderMoreMenu,
   _updateBulkBar,
-} from './menus.js?v=20261205bubbleactions2';
-import { _emailBodyTextForTranslate, _openEmailAsTab, _summarizeEmail } from './reader.js?v=20261205bubbleactions2';
+} from './menus.js';
+import { _emailBodyTextForTranslate, _openEmailAsTab, _summarizeEmail } from './reader.js';
 import {
   _EMAIL_SETTINGS_ICON,
   _bindEmailSettingsPageControls,
@@ -68,7 +68,7 @@ import {
   _syncAutoReplyCalendarEvent,
   _syncEmailAutoReplyTitle,
   _syncEmailSettingsAccountPicker,
-} from './settingsPage.js?v=20261129emailbackright1';
+} from './settingsPage.js';
 
 const API_BASE = window.location.origin;
 let _emailUnreadChipClickWired = false;
@@ -1794,7 +1794,7 @@ function _renderEmailSyncStatus() {
   if (!el) return;
   const parts = [];
   const rel = _libRelativeTime(_libSyncStatus.updatedAt);
-  if (rel) parts.push(`Last update: ${rel}`);
+  if (rel) parts.push(`Last: ${rel}`);
   if (_libSyncStatus.loading) {
     if (state._libEmails.length) parts.push('Updating...');
     el.textContent = parts.join(' · ');
@@ -2851,12 +2851,12 @@ export function initEmailLibrary(config) {
 
 export function isOpen() { return state._libOpen; }
 
-export async function openEmailFromTool(target, isCurrent = () => true) {
-  const key = `${target?.account || ''}|${target?.folder || 'INBOX'}|${target?.uid || ''}`;
+export async function openEmailFromTool(target, isCurrent = () => true, options = {}) {
+  const key = `${target?.account || ''}|${target?.folder || 'INBOX'}|${target?.uid || ''}|${options?.openTab ? 'tab' : 'inline'}`;
   if (_emailToolOpenInFlight && _emailToolOpenInFlight.key === key) {
     return _emailToolOpenInFlight.promise;
   }
-  const promise = _openEmailFromToolImpl(target, isCurrent);
+  const promise = _openEmailFromToolImpl(target, isCurrent, options);
   _emailToolOpenInFlight = { key, promise };
   try {
     return await promise;
@@ -2867,7 +2867,8 @@ export async function openEmailFromTool(target, isCurrent = () => true) {
   }
 }
 
-async function _openEmailFromToolImpl(target, isCurrent = () => true) {
+async function _openEmailFromToolImpl(target, isCurrent = () => true, options = {}) {
+  const openTab = options?.openTab === true;
   try {
     showToast('Opening email…', { duration: 2200 });
   } catch (_) {}
@@ -2895,7 +2896,7 @@ async function _openEmailFromToolImpl(target, isCurrent = () => true) {
   const uid = String(target.uid);
   const folder = target.folder || 'INBOX';
   const accountId = chosenAccount.id;
-  openEmailLibrary({ uid, folder, account_id: accountId });
+  if (!openTab) openEmailLibrary({ uid, folder, account_id: accountId });
 
   // The list is newest-first and paged, so the requested UID is not always in
   // the first page. Give the normal pending-expand flow a short window, then
@@ -2913,10 +2914,12 @@ async function _openEmailFromToolImpl(target, isCurrent = () => true) {
     }
   };
   const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    await sleep(150);
-    if (!isCurrent()) return;
-    if (isTargetExpanded()) return;
+  if (!openTab) {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await sleep(150);
+      if (!isCurrent()) return;
+      if (isTargetExpanded()) return;
+    }
   }
   try {
     const params = new URLSearchParams({ folder });
@@ -2943,6 +2946,10 @@ async function _openEmailFromToolImpl(target, isCurrent = () => true) {
       is_read: readData.is_read !== false,
       flags: readData.flags || '',
     };
+    if (openTab) {
+      await _openEmailAsTab(em, folder);
+      return true;
+    }
     // Open inside the existing library instead of spawning another reader
     // window. Inject the exact message, then let _renderGrid's pending-expand
     // path open its card.
@@ -2963,8 +2970,10 @@ async function _openEmailFromToolImpl(target, isCurrent = () => true) {
       const escaped = (window.CSS && CSS.escape) ? CSS.escape(uid) : uid;
       document.querySelector(`#email-lib-grid .doclib-card[data-uid="${escaped}"]`)?.scrollIntoView({ block: 'nearest' });
     } catch (_) {}
+    return true;
   } catch (err) {
     console.debug('email target fallback open skipped', err);
+    return false;
   }
 }
 
@@ -6099,7 +6108,9 @@ function _renderEmailLoading(grid) {
   const wrap = document.createElement('div');
   wrap.className = 'email-list-skeleton';
   wrap.setAttribute('aria-label', 'Loading emails');
-  wrap.innerHTML = Array.from({ length: 8 }, (_, idx) => `
+  wrap.innerHTML = `
+    <pre class="email-reader-ascii email-list-ascii" aria-hidden="true"></pre>
+  ` + Array.from({ length: 8 }, (_, idx) => `
     <div class="email-skeleton-row${idx % 3 === 2 ? ' compact' : ''}">
       <span class="email-skeleton-dot"></span>
       <div class="email-skeleton-lines">
@@ -6110,6 +6121,7 @@ function _renderEmailLoading(grid) {
     </div>
   `).join('');
   grid.appendChild(wrap);
+  _mountEmailReaderAscii(wrap.querySelector('.email-list-ascii'));
   return null;
 }
 
@@ -6206,7 +6218,7 @@ export function _mountEmailReaderAscii(pre) {
   _emailAsciiStates.set(pre, st);
   const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const updateClip = () => {
-    const skeleton = pre.closest('.email-reader-skeleton');
+    const skeleton = pre.closest('.email-reader-skeleton, .email-list-skeleton');
     if (!skeleton) return;
     const base = pre.getBoundingClientRect();
     const fields = skeleton.querySelectorAll('.email-skeleton-line');
@@ -6275,7 +6287,7 @@ export function _mountEmailReaderAscii(pre) {
     }
     pre.textContent = lines.join('\n');
     pre.classList.add('ready');
-    pre.closest('.email-reader-skeleton')?.classList.add('ascii-ready');
+    pre.closest('.email-reader-skeleton, .email-list-skeleton')?.classList.add('ascii-ready');
     if (reduce) return;
     st.raf = requestAnimationFrame(draw);
   };

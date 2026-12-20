@@ -331,8 +331,12 @@ async function _maybeOpenFromHash() {
   // Clear the hash so reloads don't reopen
   try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch (_) {}
   try {
-    await openEmailFromTool({ folder, uid, account });
-    if (!isLibOpen()) openEmailLibrary({ folder, uid, ...(account ? { account_id: account } : {}) });
+    const openedAsTab = await openEmailFromTool(
+      { folder, uid, account },
+      () => true,
+      { openTab: true },
+    );
+    if (!openedAsTab && !isLibOpen()) openEmailLibrary({ folder, uid, ...(account ? { account_id: account } : {}) });
   } catch (e) {
     console.error(e);
     try { openEmailLibrary({ folder, uid, ...(account ? { account_id: account } : {}) }); } catch (_) {}
@@ -795,6 +799,24 @@ function _createEmailItem(em) {
   return item;
 }
 
+async function _findServerReplyDraftDocId(em, folder, data) {
+  try {
+    const params = new URLSearchParams({
+      uid: String(em?.uid ?? ''),
+      folder: String(folder || 'INBOX'),
+    });
+    if (data?.message_id) params.set('message_id', String(data.message_id));
+    const res = await fetch(`${API_BASE}/api/email/reply-draft?${params.toString()}`, {
+      credentials: 'same-origin',
+    });
+    if (!res.ok) return null;
+    const body = await res.json().catch(() => ({}));
+    return body && body.doc_id ? String(body.doc_id) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', noteHint = '', prefilledBody = '', mailboxContext = null) {
   const openRequestSeq = ++_openEmailRequestSeq;
   const folderAtStart = mailboxContext?.messageFolder || _currentFolder;
@@ -1059,14 +1081,16 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
 
     let replyDraftOpened = false;
     if (_docModule) {
-      // Agent-provided reply text should land in the email draft the user
-      // already has open. Plain Reply clicks must create a fresh draft: reusing
-      // old source-UID drafts can reopen stale quote-only/malformed compose docs
-      // and block Send on long threads.
-      const reuseExisting = mode !== 'forward' && !!aiSuggestedBody;
-      const existingDocId = (reuseExisting && _docModule.findEmailDocId)
-        ? _docModule.findEmailDocId(em.uid, folderAtStart)
-        : null;
+      let existingDocId = null;
+      if (mode !== 'forward') {
+        existingDocId = _docModule.findEmailDocId
+          ? _docModule.findEmailDocId(em.uid, folderAtStart)
+          : null;
+        if (!existingDocId) {
+          existingDocId = await _findServerReplyDraftDocId(em, folderAtStart, data);
+          if (!isCurrentOpen()) return;
+        }
+      }
       if (existingDocId) {
         if (!_docModule.isPanelOpen()) _docModule.openPanel();
         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));

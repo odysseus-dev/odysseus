@@ -1120,8 +1120,35 @@ def documents_terminal_response(raw, *, user_text='', max_items=8):
     )
 
 
-def shell_listing_terminal_response(raw, *, user_text=''):
+_PURE_LISTING_SEGMENT = re.compile(r'^(?:ls|ll|dir|tree|find)(?:\s|$)')
+
+
+def _pure_listing_command(command):
+    """True when a shell command only lists files (optionally after ``cd``)."""
+    text = str(command or '').strip()
+    if not text or re.search(r'[|;><`$]|\|\||-exec\b|-delete\b', text):
+        return False
+    segments = [part.strip() for part in text.split('&&')]
+    if not segments or any(not part for part in segments):
+        return False
+    for part in segments[:-1]:
+        if not re.match(r'^cd(?:\s|$)', part):
+            return False
+    return bool(_PURE_LISTING_SEGMENT.match(segments[-1]))
+
+
+def shell_listing_terminal_response(raw, *, user_text='', command=None):
     """Return successful read-only listing evidence when prose omits the rows."""
+    # 2026-12-13: the request wording alone is not enough.  Questions such as
+    # "give the entry name exactly as it appears in the file" matched the
+    # listing phrases below, so ANY successful shell command (unzip, python,
+    # head) ended the agent turn with its stdout as "Workspace items".  When
+    # the caller knows the command, only a pure listing command answering a
+    # short listing request may own the final rendering.
+    if command is not None and not _pure_listing_command(command):
+        return ''
+    if command is not None and len(str(user_text or '')) > 200:
+        return ''
     # Bare words such as "list every move" or "list the findings" describe
     # the shape of the eventual answer; they do not ask for shell stdout. The
     # old broad matcher made an intermediate ``ls`` (for example, after video
@@ -9458,6 +9485,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     ):
                         shell_terminal_response = shell_listing_terminal_response(
                             output, user_text=latest_user,
+                            command=args.get('command') or args.get('cmd') or '',
                         )
                         if not shell_terminal_response and direct_shell_output_request(latest_user):
                             shell_terminal_response = shell_output_terminal_response(output)

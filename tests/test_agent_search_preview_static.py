@@ -16,7 +16,8 @@ def test_agent_web_search_previews_searxng_results_live():
     assert "options.label || 'SearXNG'" in slash
     assert "function _stripSearchPreviewChrome(el)" in slash
     assert "const role = el.querySelector(':scope > .role');" in slash
-    assert "if (role) role.textContent = 'SearxNG';" in slash
+    assert "role.textContent = 'SearxNG';" in slash
+    assert "quickTag.textContent = '(Quick Search)';" in slash
     assert "data-quick-lookup-search-more" in slash
     assert "data-quick-lookup-search-more-sep" in slash
     assert "data-quick-lookup-search-more-label>Search more<" in slash
@@ -41,7 +42,8 @@ def test_agent_web_search_previews_searxng_results_live():
     assert "export function hydrateInlineSearchPreview(" in slash
     assert "quick_lookup: {" in slash
     assert "window.__odysseusHydrateQuickLookup = hydrateInlineSearchPreview;" in slash
-    assert "window.__odysseusHydrateQuickLookup(wrap, metadata.quick_lookup)" in renderer
+    assert "window.__odysseusHydrateQuickLookup(wrap, savedLookup)" in renderer
+    assert "const savedLookup = metadata?.quick_lookup || _quickLookupFromSavedText(content);" in renderer
 
     assert "let _agentSearchPreviewShown = false;" in chat
     assert "_agentSearchPreviewShown = false;" in chat

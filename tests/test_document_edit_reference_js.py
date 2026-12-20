@@ -46,14 +46,14 @@ def test_document_module_has_one_browser_identity_for_restore_and_chat_send():
     """Different query strings create separate JS module selection stores."""
     import re
 
-    assert "/static/js/document.js?v=20261127emailsendwait1" in INDEX
-    assert "./js/document.js?v=20261127emailsendwait1" in APP
+    assert "/static/js/document.js?v=20261202recipientdraft2" in INDEX
+    assert "./js/document.js?v=20261202recipientdraft2" in APP
     versions = set()
     for path in (ROOT / "static").rglob("*"):
         if path.suffix not in {".js", ".html"} or ".bak" in path.name:
             continue
         versions.update(re.findall(r"document\.js\?v=([0-9a-z]+)", path.read_text(encoding="utf-8", errors="ignore")))
-    assert versions == {"20261127emailsendwait1"}
+    assert versions == {"20261202recipientdraft2"}
 
 
 def test_clearing_a_rich_selection_also_resets_native_selection_stats():

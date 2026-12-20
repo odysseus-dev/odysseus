@@ -12,24 +12,23 @@
 import spinnerModule from '../spinner.js';
 import * as Modals from '../modalManager.js';
 import { showToast } from '../ui.js?v=20261121spacefix1';
-import { state } from './state.js?v=20261205bubbleactions2';
-import { _esc, _extractName, _renderEmailSummaryError } from './utils.js?v=20261205bubbleactions2';
-import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js?v=20261205bubbleactions2';
+import { state } from './state.js';
+import { _esc, _extractName, _renderEmailSummaryError } from './utils.js';
+import { _aiReplyIcon, _handleAiReplyButton, _hasMultipleRecipients } from './aiReply.js';
 import { clampWindowLeft } from '../modalSnap.js';
 import {
   _buildAttsHtmlFor,
   _loadDeferredAttachmentsIntoReader,
   _wireEmailAttachmentWrap,
-} from './attachments.js?v=20261205bubbleactions2';
+} from './attachments.js';
 import {
   _emailScrollBottomButtonHtml,
   _renderEmailBody,
   _safeRenderEmailBody,
   _wireEmailInlineImages,
   _wireEmailScrollBottom,
-} from './bodyRender.js?v=20261206emaillinkify2';
+} from './bodyRender.js';
 import {
-  _acct,
   _emailReaderSkeletonHtml,
   _mountEmailReaderAscii,
   _makeDraggable,
@@ -50,8 +49,8 @@ import {
   _wireMetaToggle,
   _wireReaderActionOverflow,
   _wireRecipientChips,
-} from './index.js?v=20261205bubbleactions2';
-import { _showReaderMoreMenu } from './menus.js?v=20261205bubbleactions2';
+} from './index.js';
+import { _showReaderMoreMenu } from './menus.js';
 
 const API_BASE = window.location.origin;
 
@@ -302,7 +301,9 @@ export async function _openEmailAsTab(em, folder) {
     _mountEmailReaderAscii(reader.querySelector('.email-reader-ascii'));
   }
   try {
-    const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct()}`);
+    const acctId = em?.account_id || state._libAccountId;
+    const acctQuery = acctId ? `&account_id=${encodeURIComponent(acctId)}` : '';
+    const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${acctQuery}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     let data = await res.json();
     if (data.error) {
@@ -313,7 +314,7 @@ export async function _openEmailAsTab(em, folder) {
     Object.assign(em, data);
     _syncEmailDoneState(em.uid, data.is_answered);
     _syncEmailReadState(em.uid, true);
-    _stampReaderContext(reader, data, useFolder, state._libAccountId);
+    _stampReaderContext(reader, data, useFolder, acctId);
     const buildChips = (str) => {
       if (!str) return '';
       return _splitRecipientList(str).map(a => {
@@ -454,7 +455,9 @@ export async function _openEmailWindow(em, folder) {
       bodyEl.innerHTML = _emailReaderSkeletonHtml();
       _mountEmailReaderAscii(bodyEl.querySelector('.email-reader-ascii'));
     }
-    const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct()}`);
+    const acctId = em?.account_id || state._libAccountId;
+    const acctQuery = acctId ? `&account_id=${encodeURIComponent(acctId)}` : '';
+    const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${acctQuery}`);
     let data = await res.json();
     if (data.error) {
       bodyEl.innerHTML = `<div style="color:var(--red,#e55);padding:16px;">${_esc(data.error)}</div>`;
@@ -483,7 +486,7 @@ export async function _openEmailWindow(em, folder) {
     // CSS applies (sized header, action buttons in two rows, etc.).
     bodyEl.classList.add('email-card-reader');
     bodyEl.classList.remove('email-card-reader-loading');
-    _stampReaderContext(bodyEl, { ...em, ...data }, useFolder, state._libAccountId);
+    _stampReaderContext(bodyEl, { ...em, ...data }, useFolder, acctId);
     _markEmailReaderActive(bodyEl);
     _wireEmailScrollBottom(bodyEl);
     bodyEl.style.padding = '0';

@@ -883,6 +883,8 @@ def _agent_readable_data_subdirs() -> tuple[str, ...]:
     )
     configured = (
         (AGENT_WORKSPACE_DIR, "agent_workspace", False),
+        # Shared default workspace selected by /api/workspace/default.
+        (os.path.join(str(DATA_DIR), "workspace"), "workspace", False),
         (UPLOAD_DIR, "uploads", False),
         # This has a documented environment override and may legitimately
         # live outside DATA_DIR, but it must never equal/contain DATA_DIR.

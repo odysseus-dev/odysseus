@@ -2,7 +2,7 @@
 import sessionModule from './sessions.js';
 import uiModule from './ui.js?v=20261121spacefix1';
 import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
-import chatRenderer from './chatRenderer.js?v=20261211followups1';
+import chatRenderer from './chatRenderer.js?v=20261213followupbrowse1';
 import spinnerModule from './spinner.js';
 import { providerLogo } from './providers.js';
 

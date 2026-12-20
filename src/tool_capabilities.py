@@ -211,7 +211,7 @@ _register(
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
 )
 _register(
-    {"edit_image", "generate_image", "trigger_research"},
+    {"edit_image", "generate_image", "generate_video", "trigger_research"},
     ToolEffect.NETWORK_EGRESS,
     ToolEffect.WRITE_PRIVATE,
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
@@ -256,6 +256,38 @@ _register(
 )
 _register(
     {"delete_email"},
+    ToolEffect.EXTERNAL_SIDE_EFFECT,
+    ToolEffect.DESTRUCTIVE,
+    result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
+)
+_register(
+    {
+        "whatsapp_list_chats",
+        "whatsapp_list_drafts",
+        "whatsapp_list_messages",
+        "whatsapp_search_messages",
+        "whatsapp_status",
+    },
+    ToolEffect.READ_PRIVATE,
+    result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
+)
+_register(
+    {"whatsapp_download_attachment"},
+    ToolEffect.READ_PRIVATE,
+    ToolEffect.WRITE_WORKSPACE,
+    result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
+)
+_register(
+    {
+        "whatsapp_save_draft",
+        "whatsapp_send_media",
+        "whatsapp_send_message",
+    },
+    ToolEffect.EXTERNAL_SIDE_EFFECT,
+    result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
+)
+_register(
+    {"whatsapp_delete_draft"},
     ToolEffect.EXTERNAL_SIDE_EFFECT,
     ToolEffect.DESTRUCTIVE,
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,

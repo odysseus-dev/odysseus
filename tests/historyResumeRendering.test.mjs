@@ -8,6 +8,8 @@ import { chromium } from 'playwright';
 const renderer = await readFile(new URL('../static/js/chatRenderer.js', import.meta.url), 'utf8');
 const chat = await readFile(new URL('../static/js/chat.js', import.meta.url), 'utf8');
 const addMessage = renderer.slice(renderer.indexOf('export function addMessage('), renderer.indexOf('\nconst chatRenderer =')).replace('export ', '');
+const linkifyEmail = renderer.slice(renderer.indexOf('function _linkifyEmailReferencesInHtml('), renderer.indexOf('export function linkifyEmailReferences'));
+const toolHasEmail = renderer.slice(renderer.indexOf('function _toolHasEmailResults('), renderer.indexOf('function _toolDisplayInfo('));
 const resume = chat.slice(chat.indexOf('export async function resumeStream('), chat.indexOf('\n  /**\n   * Check for background streams')).replace('export ', '');
 let browser;
 before(async () => { browser = await chromium.launch({ headless: true }); });
@@ -24,7 +26,7 @@ async function setup() {
     return route.fulfill({ contentType: 'text/javascript', body: source });
   });
   await page.goto('http://render.test/');
-  await page.evaluate(async ({ addMessage, resume }) => {
+  await page.evaluate(async ({ addMessage, resume, linkifyEmail, toolHasEmail }) => {
     const noop = () => {};
     const esc = value => { const node = document.createElement('div'); node.textContent = String(value ?? ''); return node.innerHTML; };
     Object.assign(window, {
@@ -37,6 +39,7 @@ async function setup() {
       displayMetrics: (node, metrics) => { node.dataset.metricsOwner = metrics.render_owner || ''; },
       _suppressRawToolOutput: () => false, safeToolScreenshotSrc: () => '', _isPrivateBrowserTool: () => false, _isWebFetchTool: () => false,
       _toolDisplayInfo: () => ({}), renderToolIcon: () => '',
+      _emailSearchResults: () => [],
       buildSourcesBox: () => '<div class="sources-section">Sources</div>',
       buildFindingsBox: () => '<div class="sources-section">Findings</div>',
       buildRagSourcesBox: () => '<details class="rag-sources"><summary>Documents</summary></details>',
@@ -58,6 +61,8 @@ async function setup() {
     window.applyModelRouteEventState = (await import('/static/js/chatModelProvenance.js')).applyModelRouteEventState;
     window.createTerminalStreamError = (await import('/static/js/chatStreamErrors.js')).createTerminalStreamError;
     window.generatedImageResult = (await import('/static/js/generatedImageResult.js')).generatedImageResult;
+    window._linkifyEmailReferencesInHtml = (0, eval)('(' + linkifyEmail + ')');
+    window._toolHasEmailResults = (0, eval)('(' + toolHasEmail + ')');
     window.addMessage = (0, eval)('(' + addMessage + ')');
     window.resumeStream = (0, eval)('(' + resume + ')');
     window.chatRenderer = { addMessage: window.addMessage, recordSessionMetricsCost: noop, buildSourcesBox, buildFindingsBox, buildRagSourcesBox };
@@ -68,7 +73,7 @@ async function setup() {
     window.fetch = async url => String(url).includes('/api/chat/resume/')
       ? new Response(stream, { headers: { 'X-Odysseus-Run-Id': 'run-1' } })
       : new Response(JSON.stringify({ history: window.savedHistory }));
-  }, { addMessage, resume });
+  }, { addMessage, resume, linkifyEmail, toolHasEmail });
   return page;
 }
 

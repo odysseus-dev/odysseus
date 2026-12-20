@@ -159,6 +159,13 @@ function getCacheName(appRoot) {
   return sw.match(/const CACHE_NAME = '([^']+)'/)[1];
 }
 
+function precacheUrl(appRoot, name) {
+  const sw = readFileSync(join(appRoot, 'static', 'sw.js'), 'utf8');
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = sw.match(new RegExp(`['\"](/static/js/${escaped}\\.js(?:\\?[^'\"]*)?)['\"]`));
+  return match ? match[1] : `/static/js/${name}.js`;
+}
+
 async function until(page, predicate, argument, timeoutMs = 60000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -181,7 +188,10 @@ async function main() {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const profile = tempDir('browser-profile');
-  const probePage = '/static/js/panels.js?v=20260909movepicklayer1';
+  const baseProbe = precacheUrl(baseRoot, 'panels');
+  const candidateProbe = precacheUrl(CANDIDATE_ROOT, 'panels');
+  const candidateGallery = precacheUrl(CANDIDATE_ROOT, 'galleryEditor');
+  const candidateSettings = precacheUrl(CANDIDATE_ROOT, 'settings');
 
   const launch = () => chromium.launchPersistentContext(profile, {
     headless: true,
@@ -197,7 +207,7 @@ async function main() {
   let page = await context.newPage();
   await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
   await until(page, async () => (await navigator.serviceWorker.getRegistrations()).length > 0, null, 30000);
-  await page.goto(`${origin}${probePage}`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${origin}${baseProbe}`, { waitUntil: 'domcontentloaded' });
 
   await until(page, async () => {
     const registration = (await navigator.serviceWorker.getRegistrations())[0];
@@ -216,7 +226,7 @@ async function main() {
   await startApp('candidate', CANDIDATE_ROOT, port);
   context = await launch();
   page = await context.newPage();
-  await page.goto(`${origin}${probePage}`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${origin}${candidateProbe}`, { waitUntil: 'domcontentloaded' });
 
   // Browser finds candidate worker and upgrades
   await page.evaluate(async () => {
@@ -263,11 +273,11 @@ async function main() {
   offlinePage.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
   offlinePage.on('pageerror', err => pageErrors.push(err.message));
 
-  await offlinePage.goto(`${origin}${probePage}`, { waitUntil: 'domcontentloaded' });
+  await offlinePage.goto(`${origin}${candidateProbe}`, { waitUntil: 'domcontentloaded' });
   const isControlled = await offlinePage.evaluate(() => Boolean(navigator.serviceWorker.controller));
   check('offline page is controlled by upgraded worker', isControlled);
 
-  const testResults = await offlinePage.evaluate(async () => {
+  const testResults = await offlinePage.evaluate(async (urls) => {
     const res = {};
 
     // 1. Domain modules
@@ -307,13 +317,13 @@ async function main() {
     res.hasSnap = typeof snapMod.makeRightDockController === 'function';
 
     // 4. Updated precached entry points and their new dependencies
-    const galleryEditor = await import('/static/js/galleryEditor.js?v=20260909movepicklayer1');
+    const galleryEditor = await import(urls.galleryEditor);
     res.galleryEditorImported = typeof galleryEditor.openEditor === 'function' || Boolean(galleryEditor);
 
-    const panels = await import('/static/js/panels.js?v=20260909movepicklayer1');
+    const panels = await import(urls.panels);
     res.panelsImported = typeof panels.panelNames === 'function';
 
-    const settings = await import('/static/js/settings.js?v=20260912writingstyle3');
+    const settings = await import(urls.settings);
     res.settingsImported = Boolean(settings.default);
 
     const agentForm = await import('/static/js/settings/integrations/forms/agent.js');
@@ -353,7 +363,7 @@ async function main() {
     res.loadedUrls = performance.getEntriesByType('resource').map(e => new URL(e.name).pathname);
 
     return res;
-  });
+  }, { galleryEditor: candidateGallery, panels: candidateProbe, settings: candidateSettings });
 
   check('domain modules loaded offline correctly',
     testResults.escaped === '&lt;span class=&quot;test&quot;&gt;' &&

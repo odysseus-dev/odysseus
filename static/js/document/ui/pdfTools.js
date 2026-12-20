@@ -152,7 +152,14 @@ async function _downloadFilledPdf() {
   const activeId = _getActiveDocId();
   if (!activeId) return;
   _dismissDocKb();
-  await _saveActiveDocBeforeExport();
+  const savedBeforeExport = await _saveActiveDocBeforeExport();
+  if (!savedBeforeExport) {
+    const ui = _getUiModule();
+    const msg = 'Export cancelled: save failed. Your changes were not exported.';
+    if (ui?.showError) ui.showError(msg);
+    else if (typeof alert === 'function') alert(msg);
+    return;
+  }
   try {
     const apiBase = _getApiBase();
     const r = await fetch(`${apiBase}/api/document/${activeId}/export-pdf`);

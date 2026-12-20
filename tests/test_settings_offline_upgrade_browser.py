@@ -10,8 +10,10 @@ as dev moves. It must run: a checkout without that commit (a shallow clone)
 fails with an instruction instead of skipping, so the regression cannot vanish
 from CI unnoticed.
 """
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,8 +43,10 @@ def test_the_previous_revision_is_available_and_predates_the_settings_modules():
 
 
 def test_settings_open_offline_after_a_service_worker_upgrade():
+    env = os.environ.copy()
+    env.setdefault("ODYSSEUS_TEST_PYTHON", sys.executable)
     result = subprocess.run(
         ["node", "tests/browser/test_settings_offline_upgrade.mjs"], cwd=ROOT,
-        capture_output=True, text=True, timeout=420,
+        capture_output=True, text=True, timeout=420, env=env,
     )
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-2000:]

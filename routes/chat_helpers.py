@@ -1663,9 +1663,19 @@ def clean_thinking_for_save(content: str, metadata: dict | None = None) -> tuple
 
 
 def followups_enabled() -> bool:
-    """Post-search follow-up suggestions are on unless explicitly disabled."""
+    """Follow-up suggestions are on unless disabled by env or the setting."""
     raw = os.getenv("ODYSSEUS_SPEC_FOLLOWUPS")
-    return not (raw is not None and raw.strip().lower() in ("0", "false", "off", "no"))
+    if raw is not None and raw.strip().lower() in ("0", "false", "off", "no"):
+        return False
+    try:
+        from src.settings import get_setting
+
+        value = get_setting("followup_suggestions", True)
+    except Exception:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() not in ("0", "false", "off", "no")
+    return bool(value)
 
 
 def _followup_source_context(web_sources, limit: int = 6) -> str:
@@ -1707,7 +1717,40 @@ def _parse_followup_questions(raw: str, limit: int = 3) -> list[str]:
     return questions
 
 
-BROWSER_FOLLOWUP_TEXT = "Use Browser"
+BROWSER_FOLLOWUP_TEXT = "Browse"
+SEARCH_FOLLOWUP_TEXT = "Search"
+_SEARCH_TOOL_NAMES = {"web_search", "search_web", "google_search", "websearch", "search"}
+
+
+def _tool_events_used_web_search(metrics) -> bool:
+    if not isinstance(metrics, dict):
+        return False
+    for event in metrics.get("tool_events") or []:
+        if not isinstance(event, dict):
+            continue
+        name = str(event.get("tool") or "").strip()
+        short = name.rsplit("__", 1)[-1].casefold()
+        if short in _SEARCH_TOOL_NAMES or short.endswith("_web_search"):
+            return True
+    return False
+
+
+def add_search_followup(items, metrics, *, limit: int = 3) -> list:
+    """Offer a one-click web verification when the turn did not search."""
+    items = [item for item in (items or []) if item]
+    if (
+        not followups_enabled()
+        or _tool_events_used_web_search(metrics)
+        or _tool_events_used_browser(metrics)
+    ):
+        return items
+    if any(
+        "search" in str(item.get("text") if isinstance(item, dict) else item).casefold()
+        for item in items
+    ):
+        return items
+    return items[:limit] + [{"text": SEARCH_FOLLOWUP_TEXT, "action": "search"}]
+
 
 
 def _tool_events_used_browser(metrics) -> bool:
@@ -1723,29 +1766,22 @@ def _tool_events_used_browser(metrics) -> bool:
     return False
 
 
-def add_browser_followup(items, metrics, *, limit: int = 3) -> list:
+def add_browser_followup(items, metrics) -> list:
     """Append a browser action when the turn answered without the browser."""
     items = [item for item in (items or []) if item]
-    if not items or _tool_events_used_browser(metrics):
+    if not followups_enabled() or _tool_events_used_browser(metrics):
         return items
-    if any(
-        "browser" in str(item.get("text") if isinstance(item, dict) else item).casefold()
-        for item in items
-    ):
-        return items
-    return items[:limit] + [{"text": BROWSER_FOLLOWUP_TEXT, "action": "browser"}]
+    for item in items:
+        entry = item if isinstance(item, dict) else {"text": str(item)}
+        if entry.get("action") == "browser" or any(
+            word in str(entry.get("text") or "").casefold()
+            for word in ("browser", "browse")
+        ):
+            return items
+    return items + [{"text": BROWSER_FOLLOWUP_TEXT, "action": "browser"}]
 
-async def generate_followups(sess, user_message: str, web_sources, *, limit: int = 3):
-    """Ask the chat model for contextual follow-up questions after a web search.
-
-    Fails open with [].
-    """
-    if not followups_enabled() or not web_sources:
-        return []
-    text = str(user_message or "").strip()
-    context = _followup_source_context(web_sources)
-    if not text or not context:
-        return []
+def _followup_request_context(sess):
+    """Resolve the endpoint/model/headers/timeout used for follow-up generation."""
     url = str(getattr(sess, "endpoint_url", "") or "")
     model = os.getenv("ODYSSEUS_FOLLOWUP_MODEL") or str(getattr(sess, "model", "") or "")
     headers = getattr(sess, "headers", None)
@@ -1754,26 +1790,20 @@ async def generate_followups(sess, user_message: str, web_sources, *, limit: int
             headers = json.loads(headers)
         except Exception:
             headers = None
-    if not url or not model:
-        return []
     try:
         timeout = float(os.getenv("ODYSSEUS_SPEC_FOLLOWUP_TIMEOUT", "10"))
     except ValueError:
         timeout = 10.0
+    return url, model, headers, timeout
+
+
+async def _generate_followup_lines(sess, system_prompt, user_prompt, limit=3):
+    url, model, headers, timeout = _followup_request_context(sess)
+    if not url or not model:
+        return []
     messages = [
-        {
-            "role": "system",
-            "content": (
-                f"Return ONLY {limit} short follow-up questions the user might ask next, based on "
-                "the search results below. Start immediately with the first question. One question "
-                "per line, under 12 words, specific to these results. Do not include analysis, "
-                "numbering, quotes, or answers."
-            ),
-        },
-        {
-            "role": "user",
-            "content": f"Query: {text[:1500]}\n\nSearch results:\n{context}",
-        },
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
     ]
     try:
         from src.llm_core import llm_call_async
@@ -1794,6 +1824,49 @@ async def generate_followups(sess, user_message: str, web_sources, *, limit: int
     except Exception as exc:
         logger.warning("follow-up generation failed open: %s", exc)
         return []
+
+
+async def generate_followups(sess, user_message: str, web_sources, *, limit: int = 3):
+    """Ask the chat model for contextual follow-up questions after a web search.
+
+    Fails open with [].
+    """
+    if not followups_enabled() or not web_sources:
+        return []
+    text = str(user_message or "").strip()
+    context = _followup_source_context(web_sources)
+    if not text or not context:
+        return []
+    system_prompt = (
+        f"Return ONLY {limit} short follow-up questions the user might ask next, based on "
+        "the search results below. Start immediately with the first question. One question "
+        "per line, under 12 words, specific to these results. Do not include analysis, "
+        "numbering, quotes, or answers."
+    )
+    user_prompt = f"Query: {text[:1500]}\n\nSearch results:\n{context}"
+    return await _generate_followup_lines(sess, system_prompt, user_prompt, limit)
+
+
+async def generate_answer_followups(sess, user_message: str, answer_text: str, *, limit: int = 3):
+    """Ask the chat model for follow-up questions about an answer that did not search.
+
+    Mirrors generate_followups so non-searched turns get contextual chips too.
+    Fails open with [].
+    """
+    if not followups_enabled():
+        return []
+    text = str(user_message or "").strip()
+    answer = str(answer_text or "").strip()
+    if not text or len(answer) < 40:
+        return []
+    system_prompt = (
+        f"Return ONLY {limit} short follow-up questions the user might ask next, based on "
+        "the answer below. Start immediately with the first question. One question per line, "
+        "under 12 words, specific to this conversation. Do not include analysis, numbering, "
+        "quotes, or answers."
+    )
+    user_prompt = f"User question: {text[:1000]}\n\nAnswer:\n{answer[:4000]}"
+    return await _generate_followup_lines(sess, system_prompt, user_prompt, limit)
 
 
 def save_assistant_response(
@@ -1837,8 +1910,8 @@ def save_assistant_response(
         md["character_name"] = character_name
     if web_sources:
         md["web_sources"] = web_sources
-        if followups:
-            md["followups"] = followups
+    if followups:
+        md["followups"] = followups
     if rag_sources:
         md["rag_sources"] = rag_sources
     if research_sources:

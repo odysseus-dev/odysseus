@@ -31,11 +31,13 @@ def test_session_fetch_normalizes_duplicate_ids_before_render():
     assert "sessions = _normalizeSessionsList(fetched);" in source
 
 
-def test_incognito_purge_does_not_open_a_second_write_connection():
+def test_incognito_purge_uses_the_shared_single_transaction_helper():
     source = Path("routes/session_routes.py").read_text()
-    start = source.index("_purge_db = SessionLocal()")
-    end = source.index("for _sid in _purged_ids", start)
+    start = source.index("purge_incognito_sessions(")
+    end = source.index("user_sessions = session_manager.get_sessions_for_user(user)", start)
     block = source[start:end]
 
-    assert "preserve_session_images(_g.id, db=_purge_db)" in block
-    assert "session_manager.delete_session(_g.id)" not in block
+    assert "owner=user" in block
+    assert "active_incognito_id=active_incognito_id" in block
+    assert "_purge_db = SessionLocal()" not in source
+    assert "session_manager.delete_session(_g.id)" not in source

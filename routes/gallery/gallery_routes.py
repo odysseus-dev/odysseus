@@ -804,7 +804,7 @@ def _visible_image_endpoint_for_base(db, base: str, owner: str | None, model: st
                 except (TypeError, ValueError):
                     pass
             if model:
-                if model not in configured and not looks_like_image_generation_model(model):
+                if not looks_like_image_generation_model(model):
                     continue
             else:
                 if not any(looks_like_image_generation_model(v) for v in configured):
@@ -1918,6 +1918,8 @@ def setup_gallery_routes() -> APIRouter:
             if not ok:
                 raise HTTPException(400, f"Rejected endpoint URL: {reason}")
         chosen_model = (body.pop("_model", "") or "").strip()
+        api_key = None
+        resolved_headers = None
         if body.pop("_use_image_settings", False) is True:
             from src.editor_image_settings import editor_image_models
             from src.ai_interaction import _resolve_model
@@ -1930,14 +1932,10 @@ def setup_gallery_routes() -> APIRouter:
                 raise HTTPException(400, str(exc)) from exc
             requested_base = edit_url.removesuffix("/chat/completions").rstrip("/")
             resolved_headers = dict(_ or {})
-            trusted_resolved_base = True
         # Optional client-supplied id so GET /api/image/edit-progress can poll the
         # provider's step progress for this op. Ignored by providers that do not
         # implement the progress contract.
         progress_request_id = (body.get("request_id") or "").strip()
-        api_key = None
-        resolved_headers = None
-        trusted_resolved_base = False
         if not requested_base:
             db = SessionLocal()
             try:
@@ -1949,23 +1947,18 @@ def setup_gallery_routes() -> APIRouter:
             finally:
                 db.close()
         else:
-            # `_use_image_settings` bases come from the server-side model
-            # resolver, so they are trusted and already carry auth headers.
-            if trusted_resolved_base:
-                base = requested_base
-            else:
-                # Resolve the client-supplied base to a registered visible endpoint.
-                # Admins are not exempted — gallery proxy routes must use a DB row
-                # so the outbound URL never depends directly on request-body input.
-                db = SessionLocal()
-                try:
-                    ep = _visible_image_endpoint_for_base(db, requested_base, user, chosen_model)
-                    if not ep:
-                        raise HTTPException(403, "Choose a registered image endpoint")
-                    base = ep.base_url.rstrip("/")
-                    api_key = ep.api_key
-                finally:
-                    db.close()
+            # Resolve the requested base to a registered visible endpoint.
+            # Admins are not exempted — gallery proxy routes must use a DB row
+            # so the outbound URL never depends directly on request-body input.
+            db = SessionLocal()
+            try:
+                ep = _visible_image_endpoint_for_base(db, requested_base, user, chosen_model)
+                if not ep:
+                    raise HTTPException(403, "Choose a registered image endpoint")
+                base = ep.base_url.rstrip("/")
+                api_key = ep.api_key
+            finally:
+                db.close()
 
         if not base.endswith("/v1"):
             base += "/v1"

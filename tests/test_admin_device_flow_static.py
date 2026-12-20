@@ -47,7 +47,7 @@ def test_google_add_omits_auto_refresh_mode_for_backend_manual_default():
 
 
 def test_device_auth_selection_disables_and_dims_api_test_button():
-    form_block = _between(_ADMIN, "function _setApiFormForProvider()", "function _renderPickerMenu()")
+    form_block = _between(_ADMIN, "function _setApiFormForProvider()", "function _renderPickerGrid()")
 
     assert "testBtn.disabled = true" in form_block
     assert "testBtn.style.opacity = '0.45'" in form_block

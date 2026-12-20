@@ -9,12 +9,11 @@ def test_chat_bubble_selection_uses_the_theme_accent():
     assert "background-color: color-mix(in srgb, var(--red) 55%, transparent);" in css
 
 
-def test_user_chat_bubble_is_tinted_with_the_theme_accent():
+def test_user_chat_bubble_uses_the_theme_bubble_variables():
     css = app_css()
-    selector = ".msg.msg-user:not(.msg-user-queued) {"
+    selector = ".msg-user {"
     assert selector in css
-    block = css[css.index(selector):css.index(selector) + 320]
-    assert "background-color: color-mix(in srgb, var(--red) 25%, #000);" in block
-    assert "border-color: var(--red);" in block
-    assert ".msg.msg-user:not(.msg-user-queued) .body {" in css
-    assert "color: #fff;" in css
+    block = css[css.index("    .msg-user {"):css.index("    .msg-user {") + 420]
+    assert "var(--user-bubble-bg" in block
+    assert "var(--bubble-border, var(--border))" in block
+    assert ".msg-user.msg-user-queued {" in css

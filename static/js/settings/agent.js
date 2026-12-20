@@ -12,6 +12,7 @@ export async function initAgentSettings() {
   var supInput = el('set-agentSupervisorLadder');
   var approvalModeInput = el('set-toolApprovalMode');
   var externalGateInput = el('set-externalContextGate');
+  var followupInput = el('set-followupSuggestions');
   var fullAccessInput = el('set-previewFullAccess');
   var msg = el('set-agentMsg');
   if (!toolsInput) return;
@@ -28,6 +29,9 @@ export async function initAgentSettings() {
     }
     if (externalGateInput) {
       externalGateInput.checked = settings.external_untrusted_context_gate === true;
+    }
+    if (followupInput) {
+      followupInput.checked = settings.followup_suggestions !== false;
     }
     if (fullAccessInput) {
       fullAccessInput.checked = settings.preview_full_access === true;
@@ -68,6 +72,9 @@ export async function initAgentSettings() {
     if (externalGateInput) {
       payload.external_untrusted_context_gate = !!externalGateInput.checked;
     }
+    if (followupInput) {
+      payload.followup_suggestions = !!followupInput.checked;
+    }
     if (fullAccessInput) {
       payload.preview_full_access = !!fullAccessInput.checked;
     }
@@ -76,6 +83,7 @@ export async function initAgentSettings() {
       msg.textContent = (tools > 0 ? 'Limit: ' + tools + ' tool calls' : 'Unlimited tool calls') +
         (rounds != null ? ' · ' + rounds + ' steps/message' : '') +
         (supInput && supInput.checked ? ' · supervisor on' : '') +
+    (followupInput && !followupInput.checked ? ' · suggestions off' : '') +
     (fullAccessInput && fullAccessInput.checked ? ' · full access' : '');
       msg.style.color = 'var(--fg)';
     } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
@@ -85,12 +93,14 @@ export async function initAgentSettings() {
   if (roundsInput) roundsInput.addEventListener('change', save);
   if (supInput) supInput.addEventListener('change', save);
   if (approvalModeInput) approvalModeInput.addEventListener('change', save);
+  if (followupInput) followupInput.addEventListener('change', save);
   if (fullAccessInput) fullAccessInput.addEventListener('change', save);
   var cur = parseInt(toolsInput.value, 10) || 0;
   var curR = roundsInput ? (parseInt(roundsInput.value, 10) || 20) : null;
   msg.textContent = (cur > 0 ? 'Limit: ' + cur + ' tool calls' : 'Unlimited tool calls') +
     (curR != null ? ' · ' + curR + ' steps/message' : '') +
     (supInput && supInput.checked ? ' · supervisor on' : '') +
+    (followupInput && !followupInput.checked ? ' · suggestions off' : '') +
     (fullAccessInput && fullAccessInput.checked ? ' · full access' : '');
 
 }

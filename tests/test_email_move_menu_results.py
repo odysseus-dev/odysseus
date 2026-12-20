@@ -13,7 +13,8 @@ RUNNER = Path(__file__).parent / 'helpers' / 'email_move_menu_runner.cjs'
 
 def run(mode):
     source = '\n'.join(js_function_source(name) for name in [
-        '_showReaderMoreMenu', '_requireSuccessfulEmailMutation',
+        '_showReaderMoreMenu', '_requireSuccessfulEmailMutation', '_askSpamTargets',
+        '_sameSenderEmailItems', '_moveItemsToSpam', '_removeSpamMovedFromList',
     ])
     result = subprocess.run(['node', str(RUNNER)],
                             input=json.dumps({'source': source, 'mode': mode}),
@@ -47,7 +48,7 @@ def test_confirmed_spam_move_removes_message_and_updates_cache():
     assert result['calls']['animations'] == [['42']]
     assert result['calls']['cache_writes'] == 1
     assert result['calls']['renders'] == 1
-    assert result['calls']['errors'] == []
+    assert result['calls']['errors'] == ['Moved to Spam']
     assert result['unhandled'] == []
     request, = result['calls']['requests']
     assert request['method'] == 'POST'

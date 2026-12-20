@@ -246,4 +246,4 @@ def test_export_dialog_stacks_above_every_editor_window():
     rule = rule[:rule.index('}')]
     assert 'z-index: 1000000;' in rule
     index = (ROOT / 'static/index.html').read_text(encoding='utf-8')
-    assert '13-image-editor.css?v=20261203nomenufade1' in index
+    assert '13-image-editor.css?v=20261207userbubble1' in index

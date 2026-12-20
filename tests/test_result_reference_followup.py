@@ -58,16 +58,19 @@ def test_observed_source_references_survive_trimming(body_size):
     history = search_history(body_size)
     original = copy.deepcopy(history)
     result = conversation(SimpleNamespace(history=history), [{'role': 'user', 'content': 'Link more info'}])
-    context = result[-2]
+    context = result[-1]
     assert context['metadata']['trusted'] is False
     assert context['metadata']['source'] == 'previous turn source references'
     assert '[Source: Release guide](https://example.org/release)' in context['content']
     assert 'https://example.org/details' in context['content']
     assert len(context['content']) < 2000
-    assert result[-1]['content'] == 'Link more info'
+    assert result[-2]['content'] == 'Link more info'
     assert history == original
     if body_size:
-        assert not any(m['role'] == 'tool' for m in result)
+        tool_rows = [m for m in result if m['role'] == 'tool']
+        assert all(len(m.get('content') or '') < 2200 for m in tool_rows)
+        assert all('[Earlier tool output shortened for context.]' in (m.get('content') or '')
+                   for m in tool_rows)
 
 
 def test_old_sources_do_not_cross_an_intervening_topic():

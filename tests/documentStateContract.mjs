@@ -422,11 +422,11 @@ describe('Legacy Host Bridge Contract (ui/host.js)', () => {
   const hostPath = path.resolve('frontend/src/features/documents/ui/host.js');
 
   const EXPECTED_LEGACY_SPECIFIERS = [
-    '/static/js/ui.js?v=20260916largetoolscroll1',
+    '/static/js/ui.js?v=20261121spacefix1',
     '/static/js/sessions.js',
     '/static/js/emojiPicker.js',
     '/static/js/emailReplyStream.js',
-    '/static/js/markdown.js',
+    '/static/js/markdown.js?v=20261205eventsmorecalendar1',
     '/static/js/codeRunner.js?v=20260831richtexttools91',
     '/static/js/langIcons.js?v=20260831richtexttools91',
     '/static/js/spinner.js',
@@ -437,7 +437,7 @@ describe('Legacy Host Bridge Contract (ui/host.js)', () => {
     '/static/js/toolWindowZOrder.js',
     '/static/js/documentStats.js?v=20260831richtexttools91',
     '/static/js/documentOutline.js?v=20260831richtexttools91',
-    '/static/js/colorPicker.js?v=20260910eyedropper1'
+    '/static/js/colorPicker.js?v=20261118swatchremove1'
   ];
 
   it('re-exports exact 16 legacy module imports with identical query strings', () => {

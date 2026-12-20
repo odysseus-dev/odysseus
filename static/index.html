@@ -251,34 +251,34 @@
        real request is discarded and the font fetched a second time. -->
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/static/fonts/FiraCode-Regular.woff2">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/static/fonts/FiraCode-SemiBold.woff2">
-  <link rel="stylesheet" href="/static/css/00-tokens.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/02-compare.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/04-memory.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/05-documents.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/07-documents.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/08-skills.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/09-gallery.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/10-cookbook.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/11-tasks.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/12-gallery.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/13-image-editor.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/14-email.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/15-notes.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/16-calendar.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/17-research.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/18-whatsapp.css?v=20261207userbubble1">
+  <link rel="stylesheet" href="/static/css/00-tokens.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/02-compare.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/04-memory.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/05-documents.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/07-documents.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/08-skills.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/09-gallery.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/10-cookbook.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/11-tasks.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/12-gallery.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/13-image-editor.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/14-email.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/15-notes.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/16-calendar.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/17-research.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/18-whatsapp.css?v=20261216remindercss1">
   <!-- Panel stylesheets split out of style.css for maintainability. They are
        eager and their order is load-bearing: the cascade is the concatenation of
        these files in this order, so they must stay in this order here and in the
        PRECACHE list in sw.js. None of them is lazy-loaded. -->
-  <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261207userbubble1">
-  <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20261207userbubble1">
-  <link rel="modulepreload" href="/static/app.js?v=20261207userbubble1">
-<link rel="modulepreload" href="/static/js/chat.js?v=20261212minimizedctx2">
+  <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261216remindercss1">
+  <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20261216remindercss1">
+  <link rel="modulepreload" href="/static/app.js?v=20261216remindercss1">
+<link rel="modulepreload" href="/static/js/chat.js?v=20261216remindercss1">
   <link rel="modulepreload" href="/static/js/ui.js?v=20261121spacefix1">
   <link rel="modulepreload" href="/static/js/sessions.js">
   <link rel="modulepreload" href="/static/js/markdown.js?v=20261205eventsmorecalendar1">
@@ -2348,7 +2348,7 @@
 
         <!-- ═══ BROWSER TAB ═══ -->
         <div data-settings-panel="browser" class="hidden">
-          <div class="admin-card" style="padding-bottom:10px;">
+          <div data-settings-section="home-page" class="admin-card" style="padding-bottom:10px;">
             <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>Home page</h2>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
               <input id="settings-browser-home" class="settings-select" type="url" placeholder="Default search page" style="flex:1;min-width:200px;">
@@ -2358,7 +2358,7 @@
             <div class="vis-hint" id="settings-browser-home-msg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);margin-top:6px;min-height:14px;">Leave blank to open the default search page.</div>
           </div>
 
-          <div class="admin-card" style="padding-bottom:8px;">
+          <div data-settings-section="ad-blocking" class="admin-card" style="padding-bottom:8px;">
             <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 9l6 6"/><path d="M15 9l-6 6"/></svg>Ad blocking</h2>
             <div class="vis-toggles">
               <label class="vis-row">
@@ -2369,7 +2369,7 @@
             </div>
           </div>
 
-          <div class="admin-card" style="padding-bottom:8px;">
+          <div data-settings-section="browsing-data" class="admin-card" style="padding-bottom:8px;">
             <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5"/><path d="M14 11v5"/></svg>Browsing data</h2>
             <div class="vis-toggles">
               <label class="vis-row">
@@ -2384,7 +2384,7 @@
             </div>
           </div>
 
-          <div class="admin-card" style="padding-bottom:8px;">
+          <div data-settings-section="browser-controls" class="admin-card" style="padding-bottom:8px;">
             <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>Browser controls</h2>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
               <button class="admin-btn-sm" id="settings-browser-restart" type="button">Restart browser</button>
@@ -2393,7 +2393,7 @@
             <div class="vis-hint" id="settings-browser-restart-msg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);margin-top:6px;min-height:14px;"></div>
           </div>
 
-          <div class="admin-card" style="display:none;padding-bottom:6px;">
+          <div data-settings-section="adult-blocking" class="admin-card" style="display:none;padding-bottom:6px;">
             <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M8 12l3 3 5-6"/></svg>Browser</h2>
             <div class="vis-toggles">
               <label class="vis-row">
@@ -2404,7 +2404,7 @@
             </div>
           </div>
 
-          <div class="admin-card" id="settings-browser-blocklist-card" style="display:none;padding-bottom:10px;">
+          <div data-settings-section="custom-blocklist" class="admin-card" id="settings-browser-blocklist-card" style="display:none;padding-bottom:10px;">
             <h2 style="display:flex;align-items:center;gap:8px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M4 4h16v16H4z"/><path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h5"/></svg>Custom blocklist (admin)</h2>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
               <input id="settings-browser-blocklist-url" class="settings-select" type="url" placeholder="https://example.com/blocklist.txt" style="flex:1;min-width:220px;">
@@ -2795,6 +2795,14 @@
 
               <div class="admin-toggle-row" style="margin-top:12px;">
                 <div>
+                  <div class="admin-toggle-label">Follow-up suggestions</div>
+                  <div class="admin-toggle-sub">Show suggested follow-up questions under answers, including Search and Browse shortcuts. Turn this off to hide all follow-up chips.</div>
+                </div>
+                <label class="admin-switch"><input type="checkbox" id="set-followupSuggestions"><span class="admin-slider"></span></label>
+              </div>
+
+              <div class="admin-toggle-row" style="margin-top:12px;">
+                <div>
                   <div class="admin-toggle-label">Preview full access <span style="color:var(--red);font-weight:600;">(dangerous)</span></div>
                   <div class="admin-toggle-sub">Admin/single-user only. When on, offered tools bypass the preview action and effect safety subset, including private-browser navigation and host operations. Tool enablement and per-turn schemas still apply. Off by default; enable only on a trusted private install.</div>
                 </div>
@@ -3028,10 +3036,10 @@
 <script type="module" src="/static/js/tts-ai.js?v=20261105ttsscroll1"></script>
 <script type="module" src="/static/js/document.js?v=20261202recipientdraft2"></script>
 <script type="module" src="/static/js/gallery.js?v=20261212galleryreadonly1"></script>
-<script type="module" src="/static/js/chatRenderer.js?v=20261211followups1"></script>
+<script type="module" src="/static/js/chatRenderer.js?v=20261213followupbrowse1"></script>
 <script type="module" src="/static/js/codeRunner.js?v=20260831richtexttools91"></script>
 <script type="module" src="/static/js/chatStream.js?v=20261103imagefix1"></script>
-<script type="module" src="/static/js/chat.js?v=20261212minimizedctx2"></script>
+<script type="module" src="/static/js/chat.js?v=20261216remindercss1"></script>
 <script type="module" src="/static/js/cookbook.js"></script>
 <script type="module" src="/static/js/cookbookSchedule.js"></script>
 <script type="module" src="/static/js/search-chat.js"></script>
@@ -3040,7 +3048,7 @@
 <script type="module" src="/static/js/settings.js?v=20261206gallerydefaults1"></script>
 <script type="module" src="/static/js/assistant.js?v=20260912firefoxjscleanup1"></script>
 <script type="module" src="/static/js/liveBrowser.js?v=20261205livededupe1"></script>
-<script type="module" src="/static/app.js?v=20261207userbubble1"></script>  <!-- app.js must be LAST -->
+<script type="module" src="/static/app.js?v=20261216remindercss1"></script>  <!-- app.js must be LAST -->
   <script type="module" src="/static/js/init.js?v=20260829chatstyle12"></script>
 <script type="module" src="/static/js/a11y.js"></script>
 <script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261203themebubble5').catch(()=>{});}</script>

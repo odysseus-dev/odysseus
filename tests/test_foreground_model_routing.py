@@ -276,7 +276,9 @@ def _chat_stream_endpoint(
     monkeypatch.setattr(
         settings,
         "get_setting",
-        lambda key, default=None: default,
+        lambda key, default=None: (
+            True if key == "external_untrusted_context_gate" else default
+        ),
     )
     monkeypatch.setattr(
         settings,

@@ -141,7 +141,10 @@ const { extractThemeBootstrap } = require('./helpers/theme_bootstrap.cjs');
       remoteBody.innerHTML = _safeRenderEmailBody({ body_html:
         '<button class="reader-action-overflowed"><svg onload="window.executed++"></svg><span class="reader-btn-label">&lt;img src=x onerror=&quot;window.executed++&quot;&gt;</span></button>' });
       if (!remoteBody.querySelector('.reader-action-overflowed')) throw new Error('Remote label fixture was lost');
-      if (remoteBody.querySelector('svg, [onload], [onerror]')) throw new Error('Email body sanitizer failed');
+      if (remoteBody.querySelector('[onload], [onerror]')) throw new Error('Email body sanitizer failed');
+      // Legitimate reply-action icons are SVGs; only SVGs inside the rendered
+      // remote body must be removed.
+      if (remoteBody.querySelector('.email-bubble-body svg')) throw new Error('Email body sanitizer failed');
       reader.appendChild(remoteBody);
       labels.push(remoteLabel);
       _showReaderMoreMenu({ uid: 'fixture' }, document.createElement('div'), reader, anchor, {});

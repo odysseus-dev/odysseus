@@ -897,7 +897,8 @@ def test_chat_stream_parses_and_injects_tui_runtime_context():
     assert "_client_runtime_context_system_message(" in chat_stream_source
     assert "disabled_tools=disabled_tools" in chat_stream_source
     assert "ctx.messages.insert(0, runtime_msg)" in chat_stream_source
-    assert "cwd=_agent_turn_cwd(sess, client_runtime_context)" in chat_stream_source
+    assert "else _agent_turn_cwd(sess, client_runtime_context)" in chat_stream_source
+    assert "cwd=(None if workspace_off else" in chat_stream_source
     assert "client_runtime_context=client_runtime_context" in chat_stream_source
     assert "_stream_agent_with_execution_bridge(" in chat_stream_source
     assert "_external_execution_bridge(client_runtime_context)" in chat_stream_source

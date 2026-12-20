@@ -308,7 +308,7 @@ export async function _flushPdfPaneSave(docId = _getActiveDocId(), opts = {}) {
   _cancelPdfPaneSave(docId);
   if (!hadTimer) {
     const composed = _composePdfPaneMarkdown(docId);
-    if (!composed || !composed.changed) return false;
+    if (!composed || !composed.changed) return true;
   }
   return await _savePdfPaneToMarkdown(docId, { ...opts, persistDraft: hadTimer });
 }
@@ -352,17 +352,31 @@ export async function _savePdfPaneToMarkdown(targetDocId = _getActiveDocId(), op
 
 export async function _saveActiveDocBeforeExport() {
   const activeId = _getActiveDocId();
-  if (!activeId) return;
-  await _flushPdfPaneSave(activeId);
-  if (typeof document === 'undefined') return;
+  if (!activeId) return false;
+  try {
+    if (!(await _flushPdfPaneSave(activeId))) {
+      console.warn('Pre-export PDF-pane save failed');
+      return false;
+    }
+  } catch (e) {
+    console.warn('Pre-export PDF-pane save failed:', e);
+    return false;
+  }
+  if (typeof document === 'undefined') return true;
   const ta = document.getElementById('doc-editor-textarea');
   const doc = _getDoc(activeId);
-  if (!ta || !doc) return;
+  if (!ta || !doc) return true;
   const live = ta.value;
-  if (live === doc.content) return;
+  if (live === doc.content) return true;
   try {
-    await _persistPdfDocument(activeId, live);
+    const ok = await _persistPdfDocument(activeId, live);
+    if (!ok) {
+      console.warn('Pre-export live document save failed');
+      return false;
+    }
+    return true;
   } catch (e) {
     console.warn('Pre-export save failed:', e);
+    return false;
   }
 }

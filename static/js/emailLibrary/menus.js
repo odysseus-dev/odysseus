@@ -14,12 +14,12 @@ import { SELECT_MENU_ICON, actionMenuRank, orderActionMenuItems } from '../actio
 import { bindMenuDismiss, dismissOrRemove } from '../escMenuStack.js';
 import { topPortalZ } from '../toolWindowZOrder.js';
 import { showError as showEmailMoveError, showToast, styledConfirm } from '../ui.js?v=20261121spacefix1';
-import { state } from './state.js?v=20261205bubbleactions2';
+import { state } from './state.js';
 import {
   _handleAiReplyButton,
   _showEmailTranslateSubmenu,
   _showLibRemindSubmenu,
-} from './aiReply.js?v=20261205bubbleactions2';
+} from './aiReply.js';
 import {
   _acct,
   _animateEmailCardRemoval,
@@ -40,8 +40,8 @@ import {
   _syncEmailFavoriteButton,
   _syncEmailReadState,
   _toggleCardPreview,
-} from './index.js?v=20261205bubbleactions2';
-import { _openEmailAsTab, _summarizeEmail } from './reader.js?v=20261205bubbleactions2';
+} from './index.js';
+import { _openEmailAsTab, _summarizeEmail } from './reader.js';
 
 const API_BASE = window.location.origin;
 const _SUMMARY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16"/><path d="M4 12h10"/><path d="M4 19h7"/><path d="M18 13v6"/><path d="M15 16h6"/></svg>';

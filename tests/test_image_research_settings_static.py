@@ -32,9 +32,10 @@ def test_deep_research_fields_are_constrained_to_their_card():
     assert "flex: 1 1 0 !important;" in rule
 
 
-def test_endpoint_probe_is_hidden_during_bulk_selection():
+def test_endpoint_controls_switch_cleanly_between_browse_and_bulk_selection():
     admin = (ROOT / "static/js/admin.js").read_text(encoding="utf-8")
 
     update = admin[admin.index("function _updateEndpointBulkControls()"):admin.index("function _ensureEndpointBulkControls()")]
-    assert "const probeBtn = el('adm-epProbeAllBtn');" in update
-    assert "probeBtn.style.display = _endpointSelectMode ? 'none' : 'inline-flex'" in update
+    assert "selectBtn.style.display = _endpointSelectMode ? 'none' : 'inline-flex'" in update
+    assert "bulk.style.display = _endpointSelectMode ? 'inline-flex' : 'none'" in update
+    assert "adm-epProbeAllBtn" not in update

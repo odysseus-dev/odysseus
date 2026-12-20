@@ -70,7 +70,7 @@ def test_endpoint_wiring_is_configurable_and_not_hardcoded():
     assert '"image_api": _image_api_cfg' in routes
     assert "config_for_url" in ai
     assert "adm-epImageApi" in schema
-    assert "ep.image_api ? { gen: true, inpaint: false }" in picker
-    assert "const canEdit = caps.inpaint || (caps.gen && !ep.image_api);" in picker
+    assert "m.image_api ? { gen: true, inpaint: false }" in picker
+    assert "const canEdit = canInpaint || (canGen && !m.image_api);" in picker
     assert "if (canEdit) {" in picker
     assert "192.168." not in (ROOT / "src/custom_image_api.py").read_text()

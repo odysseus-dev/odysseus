@@ -35,15 +35,22 @@ export function findSettingsSectionElement(modalEl, panelId, sectionId) {
  */
 export function isSettingsSectionAvailable(sectionEl, options = {}) {
   const isAdmin = options.isAdmin === true;
+  // Gallery panels keep their real cards hidden while the tile grid is shown.
+  // Those cards are still reachable, so search must not discard them.
+  const galleryCard = sectionEl.classList?.contains('ai-default-role')
+    || sectionEl.classList?.contains('settings-gallery-role');
   let node = sectionEl;
   while (node && !(node.dataset && node.dataset.settingsPanel)) {
-    if (node.hidden === true) return false;
-    if (typeof node.getAttribute === 'function') {
-      if (node.getAttribute('hidden') !== null) return false;
-      if (node.getAttribute('aria-hidden') === 'true') return false;
+    if (!(galleryCard && node === sectionEl)) {
+      if (node.hidden === true) return false;
+      if (typeof node.getAttribute === 'function') {
+        if (node.getAttribute('hidden') !== null) return false;
+        if (node.getAttribute('aria-hidden') === 'true') return false;
+      }
+      if (node.style && node.style.display === 'none') return false;
     }
-    if (node.style && node.style.display === 'none') return false;
     if (!isAdmin && node.classList?.contains('admin-only')) return false;
+    if (!isAdmin && node.classList?.contains('settings-scope-locked')) return false;
     node = node.parentElement;
   }
   return Boolean(node);
@@ -51,6 +58,23 @@ export function isSettingsSectionAvailable(sectionEl, options = {}) {
 
 const SECTION_TARGET_CLASS = 'settings-section-target';
 const _targetTimers = new WeakMap();
+const GALLERY_ROLE_SELECTOR = '.ai-default-role, .settings-gallery-role';
+const GALLERY_HOME_SELECTOR = '.ai-defaults-home, .settings-gallery-home';
+
+function revealGalleryCard(sectionEl) {
+  const panelEl = sectionEl.closest?.('[data-settings-panel]');
+  if (!panelEl || !sectionEl.matches?.(GALLERY_ROLE_SELECTOR)) return;
+  const group = panelEl._settingsGallery?.groups?.find(item => item.cards?.includes(sectionEl));
+  if (group) panelEl.dataset.settingsGallerySelected = group.key;
+  panelEl.querySelectorAll(GALLERY_ROLE_SELECTOR).forEach(card => {
+    card.hidden = card !== sectionEl;
+  });
+  panelEl.querySelectorAll(GALLERY_HOME_SELECTOR).forEach(home => {
+    home.hidden = true;
+  });
+  sectionEl.hidden = false;
+  sectionEl.removeAttribute('hidden');
+}
 
 /**
  * Scroll a section of the active panel into view and move focus to it, so a
@@ -60,6 +84,7 @@ const _targetTimers = new WeakMap();
 export function revealSettingsSection(modalEl, panelId, sectionId) {
   const sectionEl = findSettingsSectionElement(modalEl, panelId, sectionId);
   if (!sectionEl) return false;
+  revealGalleryCard(sectionEl);
 
   if (sectionEl.getAttribute('tabindex') === null) {
     sectionEl.setAttribute('tabindex', '-1');

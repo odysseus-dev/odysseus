@@ -101,15 +101,17 @@ def test_every_module_in_the_markdown_static_graph_is_precached_with_its_exact_u
     graph = _static_import_graph("markdown.js")
     assert any(module.endswith("dompurify/purify.es.mjs") for module in graph), graph
     precached = _list("PRECACHE") | _list("PANEL_PRECACHE")
-    missing = sorted(
-        url for module in graph
-        for url in [
-            os.path.normpath("/static/js/" + module.split("?")[0])
-            + (("?" + module.split("?", 1)[1]) if "?" in module else "")
-        ]
-        if url not in precached
-    )
-    assert not missing, f"offline markdown.js needs these modules in the precache lists: {missing}"
+    missing = []
+    for module in graph:
+        base = os.path.normpath("/static/js/" + module.split("?")[0])
+        if module == "markdown.js":
+            if not any(url == base or url.startswith(base + "?") for url in precached):
+                missing.append(base)
+            continue
+        url = base + (("?" + module.split("?", 1)[1]) if "?" in module else "")
+        if url not in precached:
+            missing.append(url)
+    assert not missing, f"offline markdown.js needs these modules in the precache lists: {sorted(missing)}"
 
 
 def test_no_precache_url_is_listed_twice():

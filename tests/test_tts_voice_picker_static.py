@@ -135,17 +135,17 @@ def test_tts_panel_repopulates_voice_picker_on_provider_endpoint_and_model_chang
 
 def test_tts_settings_assets_use_ttsclean_cache_bust():
     refs = {
-        "static/index.html": "20261104aigallery10",
-        "static/app.js": "20261104aigallery10",
-        "static/sw.js": "20261104aigallery10",
-        "static/js/chat.js": "20261104ttspause1",
-        "static/js/emailLibrary/index.js": "20261103ttsclean1",
-        "static/js/chatRenderer.js": "20261104ttspause1",
-        "static/js/modelPicker.js": "20261103ttsclean1",
-        "static/js/slashCommands.js": "20261104ttspause1",
-        "static/js/gallery.js": "20261104ttspause1",
-        "static/js/chatStream.js": "20261104ttspause1",
-        "static/js/settings.js": "20261104ttspause1",
+        "static/index.html": "20261207userbubble1",
+        "static/app.js": "20261212minimizedctx2",
+        "static/sw.js": "20261207userbubble1",
+        "static/js/chat.js": "20261211emailsource1",
+        "static/js/emailLibrary/index.js": "20261206gallerydefaults1",
+        "static/js/chatRenderer.js": "20261206gallerydefaults1",
+        "static/js/modelPicker.js": "20261206gallerydefaults1",
+        "static/js/slashCommands.js": "20261206gallerydefaults1",
+        "static/js/gallery.js": "20261206gallerydefaults1",
+        "static/js/chatStream.js": "20261212galleryreadonly1",
+        "static/js/settings.js": "20261205fullaccess1",
     }
     for relative, version in refs.items():
         source = (ROOT / relative).read_text(encoding="utf-8")

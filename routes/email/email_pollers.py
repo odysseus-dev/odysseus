@@ -1264,6 +1264,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                         "- For a cancellation, reschedule, or other change to an existing event, return action=noop.\n"
                                         "- PRESERVE identifiers (flight numbers, confirmation codes, tracking numbers, meeting IDs, passcodes, phone numbers) verbatim — do NOT paraphrase or drop them.\n"
                                         "- If no event-related content at all, return [].\n"
+                                        "- Do NOT create an event when the email only mentions availability, absence, or a holding period without concrete dates/times (e.g. 'away in December', 'dates TBD', 'month-long hold'). Return [] in that case.\n"
                                         "- No markdown fences, no prose, just the JSON array."
                                     )},
                                     untrusted_context_message(
@@ -1305,6 +1306,10 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                         continue
                                     else:  # authorized create proposal
                                         if not all(isinstance(op.get(k), str) and op[k].strip() for k in ("title", "date")):
+                                            continue
+                                        _op_text = f"{op.get('title') or ''} {op.get('description') or ''}"
+                                        if _VAGUE_CALENDAR_RE.search(_op_text):
+                                            logger.info(f"[cal-extract] skipped vague create op: {_op_text[:120]!r}")
                                             continue
                                         # Default duration: 1 hour if no end_date
                                         _dtend = op.get("end_date")

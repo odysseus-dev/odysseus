@@ -1,6 +1,5 @@
 import { dismissOrRemove, bindMenuDismiss } from '../host.js';
 import { API_BASE, activeDocId, docs } from "../../application/documentState.js";
-import { _hasRichHtmlElement, _htmlToPlainText } from "../../domain/documentKinds.js";
 
 import { _setEmailBodyText, _splitEmailReplyQuote } from "./emailBody.js";
 import { _emailRichbodyActive } from "../richEditor/richBodySync.js";
@@ -37,15 +36,6 @@ async function _aiReply(opts = {}) {
         .trim();
     };
     const splitCurrent = _splitEmailReplyQuote(currentBody);
-    const ownBodyHtml = String(splitCurrent.body || '');
-    const ownText = _htmlToPlainText(ownBodyHtml).trim();
-    const hasRichElement = _hasRichHtmlElement(ownBodyHtml);
-    const isReplaceableDraft = (!ownText && !hasRichElement) || /^(\[AI reply draft will appear here\]|Drafting AI reply)/i.test(ownText);
-    if (!isReplaceableDraft) {
-      if (uiModule) uiModule.showToast('Reply already has text');
-      return;
-    }
-
     // Keep the request tied to the exact draft state that the user approved.
     // AI generation is asynchronous; a late response must never replace text
     // the user typed while it was in flight.
@@ -87,6 +77,10 @@ async function _aiReply(opts = {}) {
       // so the backend's "no body" guard doesn't fail. The user_hint carries
       // the user's compose intent; the model uses To/Subject + that hint.
       const bodyForApi = opts.originalBody || splitCurrent.quote || currentBody || (noteHint ? '(no prior email -- compose from the user instructions)' : '');
+      const rewriteHint = "Rewrite and improve the user's existing draft below.";
+      const combinedHint = currentBody.trim()
+        ? (noteHint ? `${noteHint}\n\n${rewriteHint}` : rewriteHint)
+        : (noteHint || '');
       const res = await fetch(`${API_BASE}/api/email/ai-reply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -102,7 +96,7 @@ async function _aiReply(opts = {}) {
           folder: sourceFolder,
           account_id: sourceAccountId,
           fast: mode !== 'ai-reply-full',
-          user_hint: noteHint || '',
+          user_hint: combinedHint,
         }),
       });
       const data = await readEmailReplyResponse(res, text => {

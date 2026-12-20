@@ -22,5 +22,5 @@ def test_sidebar_search_can_sort_results():
     assert "sortSelect.addEventListener('change'" in js
 
     assert '.search-controls' in css
-    assert '01-agent-chat.css?v=20261127whatsapp1' in html
-    assert '01-agent-chat.css?v=20261127whatsapp1' in (ROOT / 'static/sw.js').read_text(encoding='utf-8')
+    assert '01-agent-chat.css?v=20261207userbubble1' in html
+    assert '01-agent-chat.css?v=20261207userbubble1' in (ROOT / 'static/sw.js').read_text(encoding='utf-8')

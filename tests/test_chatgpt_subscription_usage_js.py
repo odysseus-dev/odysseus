@@ -195,7 +195,7 @@ def test_admin_wires_per_account_usage_and_reconnect_by_exact_ids():
 
 
 def test_admin_add_flow_sends_optional_account_label():
-    form_block = _ADMIN[_ADMIN.index("function _setApiFormForProvider()"):_ADMIN.index("function _renderPickerMenu()")]
+    form_block = _ADMIN[_ADMIN.index("function _setApiFormForProvider()"):_ADMIN.index("function _renderPickerGrid()")]
     assert "Account label, e.g. codex00 (optional)" in form_block
     assert "_chatgptLabelMode = true" in form_block
     start_block = _ADMIN[_ADMIN.index("async function _startProviderDeviceAuth"):_ADMIN.index('// Local "Add" button')]

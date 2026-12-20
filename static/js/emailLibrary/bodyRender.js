@@ -20,8 +20,8 @@ import {
   _harvestAttribution,
   _isBloatedSig,
   _looksLikeSignature,
-} from './signatureFold.js?v=20261205bubbleactions2';
-import { state } from './state.js?v=20261205bubbleactions2';
+} from './signatureFold.js';
+import { state } from './state.js';
 import {
   _SIG_BLOAT_MIN_CHARS,
   _TALON_ORIG_RE,
@@ -35,7 +35,7 @@ import {
   _parseTurnMeta,
   _sanitizeHtml,
   _senderColor,
-} from './utils.js?v=20261205bubbleactions2';
+} from './utils.js';
 
 const API_BASE = window.location.origin;
 
