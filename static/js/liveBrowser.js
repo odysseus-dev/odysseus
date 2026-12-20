@@ -125,7 +125,7 @@ function ensureStyles() {
   .lb-stage:focus .lb-canvas{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--red,#e06c5a) 55%,transparent);}
   .lb-soft-input{position:fixed;left:0;bottom:0;width:1px;height:1px;padding:0;margin:0;border:0;opacity:.01;background:transparent;color:transparent;caret-color:transparent;font-size:16px;line-height:1;resize:none;overflow:hidden;pointer-events:none;z-index:-1;}
   .lb-keyboard{display:none;}
-  .lb-agent{display:flex;align-items:center;gap:7px;margin:8px 10px 10px;padding:6px 6px 6px 11px;border:1px solid color-mix(in srgb,var(--border,#2a2a2c) 74%,var(--red,#e06c5a) 26%);border-radius:14px;background:radial-gradient(150px 46px at 24px 50%,color-mix(in srgb,var(--red,#e06c5a) 9%,transparent),transparent 72%),color-mix(in srgb,var(--panel,#141415) 88%,var(--bg,#211f23));box-shadow:inset 0 1px 0 rgba(255,255,255,.035),0 6px 18px rgba(0,0,0,.16);transition:border-color .18s,box-shadow .18s,background .18s;}
+  .lb-agent{position:relative;display:flex;align-items:center;gap:7px;margin:8px 10px 10px;padding:6px 6px 6px 11px;border:1px solid color-mix(in srgb,var(--border,#2a2a2c) 74%,var(--red,#e06c5a) 26%);border-radius:14px;background:radial-gradient(150px 46px at 24px 50%,color-mix(in srgb,var(--red,#e06c5a) 9%,transparent),transparent 72%),color-mix(in srgb,var(--panel,#141415) 88%,var(--bg,#211f23));box-shadow:inset 0 1px 0 rgba(255,255,255,.035),0 6px 18px rgba(0,0,0,.16);transition:border-color .18s,box-shadow .18s,background .18s;}
   .lb-agent:focus-within{border-color:color-mix(in srgb,var(--red,#e06c5a) 60%,var(--border,#2a2a2c));background:radial-gradient(170px 50px at 24px 50%,color-mix(in srgb,var(--red,#e06c5a) 13%,transparent),transparent 74%),color-mix(in srgb,var(--panel,#141415) 95%,var(--bg,#211f23));box-shadow:0 0 0 3px color-mix(in srgb,var(--red,#e06c5a) 13%,transparent),0 8px 22px rgba(0,0,0,.2);}
   .lb-agent-spark{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;color:color-mix(in srgb,var(--red,#e06c5a) 78%,var(--muted,#8a8a8f));opacity:.85;animation:lb-spark-pulse 3.6s ease-in-out infinite;}
   .lb-agent-spark-wave{display:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1;letter-spacing:-0.5px;white-space:nowrap;overflow:hidden;}
@@ -145,6 +145,10 @@ function ensureStyles() {
   .lb-agent-send{flex:none;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:10px;background:linear-gradient(180deg,color-mix(in srgb,var(--red,#e06c5a) 92%,#fff 8%),var(--red,#e06c5a));color:#fff;cursor:pointer;padding:0;box-shadow:0 2px 7px color-mix(in srgb,var(--red,#e06c5a) 32%,transparent);transition:transform .15s,filter .15s,box-shadow .15s;}
   .lb-agent-send:hover{filter:brightness(1.07);transform:translateY(-1px);box-shadow:0 4px 11px color-mix(in srgb,var(--red,#e06c5a) 38%,transparent);}
   .lb-agent-send:active{transform:translateY(0);filter:brightness(.97);}
+  .lb-agent-last-btn{flex:none;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:1px solid var(--border,#2a2a2c);border-radius:9px;color:var(--muted,#8a8a8f);padding:0;cursor:pointer;transition:color .15s,border-color .15s,background .15s;}
+  .lb-agent-last-btn:hover{color:var(--text,#e6e6e6);border-color:color-mix(in srgb,var(--red,#e06c5a) 40%,var(--border,#2a2a2c));background:color-mix(in srgb,var(--bg,#211f23) 90%,transparent);}
+  .lb-agent-last-pop{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:8;max-height:300px;overflow:auto;padding:10px 12px;background:var(--panel,#141415);border:1px solid color-mix(in srgb,var(--border,#2a2a2c) 80%,var(--red,#e06c5a) 20%);border-radius:12px;color:var(--text,#e6e6e6);font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 10px 30px rgba(0,0,0,.4);}
+  .lb-agent-last-pop[hidden]{display:none;}
   .lb-agent-send:disabled{opacity:.55;cursor:default;filter:none;transform:none;box-shadow:none;}
   .lb-agent-working{border-color:color-mix(in srgb,var(--red,#e06c5a) 60%,var(--border,#2a2a2c));}
   .lb-agent-working .lb-agent-spark{animation:lb-spark-pulse .7s ease-in-out infinite;opacity:1;}
@@ -775,6 +779,10 @@ function build() {
         <button class="lb-agent-send" type="submit" title="Send to agent" aria-label="Send to agent">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
         </button>
+        <button type="button" class="lb-agent-last-btn" title="Read last agent reply" aria-label="Read last agent reply" aria-expanded="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        </button>
+        <div class="lb-agent-last-pop" hidden></div>
       </form>
       <div class="lb-bookmarks hidden">
         <div class="lb-bm-head"><span>Favorites</span><button type="button" class="lb-icon lb-bm-close" title="Close" aria-label="Close favorites">✖</button></div>
@@ -822,6 +830,39 @@ function build() {
     if (agentWaveEl) agentWaveEl.textContent = AGENT_WAVE_FRAMES[agentWaveIdx];
   }, 130);
   const agentSendBtn = overlay.querySelector('.lb-agent-send');
+  const agentLastBtn = overlay.querySelector('.lb-agent-last-btn');
+  const agentLastPop = overlay.querySelector('.lb-agent-last-pop');
+  const readLastAgentReply = () => {
+    const msgs = [...document.querySelectorAll('#chat-history .msg-ai')];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const body = msgs[i].querySelector('.body') || msgs[i];
+      const clone = body.cloneNode(true);
+      clone.querySelectorAll('.thinking-section,.msg-footer,.msg-actions,.followup-suggestions,.msg-sources,button,script,style,.typing-indicator').forEach(n => n.remove());
+      const text = String(clone.innerText || clone.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+      if (text) return text;
+    }
+    return 'No agent reply yet.';
+  };
+  const refreshAgentLastPop = () => {
+    if (!agentLastPop || agentLastPop.hidden) return;
+    agentLastPop.textContent = readLastAgentReply();
+  };
+  const toggleAgentLastPop = (e) => {
+    if (!agentLastPop) return;
+    e?.preventDefault?.();
+    e?.stopPropagation?.();
+    const nextOpen = agentLastPop.hidden;
+    agentLastPop.hidden = !nextOpen;
+    agentLastBtn?.setAttribute('aria-expanded', String(nextOpen));
+    if (nextOpen) agentLastPop.textContent = readLastAgentReply();
+  };
+  agentLastBtn?.addEventListener('click', toggleAgentLastPop);
+  document.addEventListener('click', (e) => {
+    if (!agentLastPop || agentLastPop.hidden) return;
+    if (agentLastPop.contains(e.target) || agentLastBtn?.contains(e.target)) return;
+    agentLastPop.hidden = true;
+    agentLastBtn?.setAttribute('aria-expanded', 'false');
+  });
   let agentWorking = false;
   const setAgentWorking = (on) => {
     agentWorking = !!on;
@@ -835,7 +876,7 @@ function build() {
   };
   window.addEventListener('odysseus:chat-busy-change', (e) => {
     if (!agentWorking) return;
-    if (!e.detail?.active) setAgentWorking(false);
+    if (!e.detail?.active) { setAgentWorking(false); refreshAgentLastPop(); }
   });
   const submitAgentForm = async () => {
     if (agentWorking) return;
