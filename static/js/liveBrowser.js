@@ -127,7 +127,7 @@ function ensureStyles() {
   .lb-keyboard{display:none;}
   .lb-agent{display:flex;align-items:center;gap:7px;margin:8px 10px 10px;padding:6px 6px 6px 11px;border:1px solid color-mix(in srgb,var(--border,#2a2a2c) 74%,var(--red,#e06c5a) 26%);border-radius:14px;background:radial-gradient(150px 46px at 24px 50%,color-mix(in srgb,var(--red,#e06c5a) 9%,transparent),transparent 72%),color-mix(in srgb,var(--panel,#141415) 88%,var(--bg,#211f23));box-shadow:inset 0 1px 0 rgba(255,255,255,.035),0 6px 18px rgba(0,0,0,.16);transition:border-color .18s,box-shadow .18s,background .18s;}
   .lb-agent:focus-within{border-color:color-mix(in srgb,var(--red,#e06c5a) 60%,var(--border,#2a2a2c));background:radial-gradient(170px 50px at 24px 50%,color-mix(in srgb,var(--red,#e06c5a) 13%,transparent),transparent 74%),color-mix(in srgb,var(--panel,#141415) 95%,var(--bg,#211f23));box-shadow:0 0 0 3px color-mix(in srgb,var(--red,#e06c5a) 13%,transparent),0 8px 22px rgba(0,0,0,.2);}
-  .lb-agent-spark{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;color:color-mix(in srgb,var(--red,#e06c5a) 78%,var(--muted,#8a8a8f));opacity:.85;animation:lb-spark-pulse 3.6s ease-in-out infinite;}
+  .lb-agent-spark{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:18px;color:color-mix(in srgb,var(--red,#e06c5a) 78%,var(--muted,#8a8a8f));opacity:.85;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1;letter-spacing:-0.5px;white-space:nowrap;overflow:hidden;animation:lb-spark-pulse 3.6s ease-in-out infinite;}
   .lb-agent:focus-within .lb-agent-spark{animation-duration:1.8s;}
   @keyframes lb-spark-pulse{0%,100%{opacity:.55;transform:scale(.94)}50%{opacity:1;transform:scale(1.06)}}
   @media (prefers-reduced-motion:reduce){.lb-agent-spark{animation:none;}}
@@ -143,7 +143,7 @@ function ensureStyles() {
   .lb-agent-send:active{transform:translateY(0);filter:brightness(.97);}
   .lb-agent-send:disabled{opacity:.55;cursor:default;filter:none;transform:none;box-shadow:none;}
   .lb-agent-working{border-color:color-mix(in srgb,var(--red,#e06c5a) 60%,var(--border,#2a2a2c));}
-  .lb-agent-working .lb-agent-spark{animation:lb-agent-spin 1s linear infinite;opacity:1;}
+  .lb-agent-working .lb-agent-spark{animation:lb-spark-pulse .7s ease-in-out infinite;opacity:1;}
   .lb-agent-working .lb-agent-input{opacity:.65;}
   @keyframes lb-agent-spin{to{transform:rotate(360deg);}}
   .lb-blocked{position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:10001;max-width:calc(100% - 24px);background:color-mix(in srgb,var(--panel,#141415) 92%,var(--red,#e06c5a));border:1px solid color-mix(in srgb,var(--red,#e06c5a) 45%,var(--border,#2a2a2c));border-radius:8px;padding:9px 12px;font-size:12px;line-height:1.45;color:var(--text,#e6e6e6);box-shadow:0 8px 24px rgba(0,0,0,.35);text-align:center;pointer-events:none;}
@@ -762,7 +762,7 @@ function build() {
         <textarea class="lb-soft-input" rows="1" tabindex="-1" aria-label="Browser keyboard" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
       </div>
       <form class="lb-agent">
-        <span class="lb-agent-spark" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3.2"/></svg></span>
+        <span class="lb-agent-spark" aria-hidden="true">▁▂▃</span>
         <input class="lb-agent-input" type="text" placeholder="Ask the agent to use this browser" aria-label="Ask the agent to use this browser" autocomplete="off" spellcheck="false">
         <button type="button" class="lb-agent-model" title="Choose model" aria-label="Choose model">
           <span class="lb-agent-model-label">Model</span>
@@ -809,6 +809,14 @@ function build() {
   overlay.querySelector('.lb-tab-new').addEventListener('click', () => tabAction('new'));
   const agentForm = overlay.querySelector('.lb-agent');
   const agentInput = overlay.querySelector('.lb-agent-input');
+  const agentWaveEl = overlay.querySelector('.lb-agent-spark');
+  const AGENT_WAVE_FRAMES = ['▁▂▃', '▂▃▄', '▃▄▅', '▄▅▆', '▅▆▅', '▆▅▄', '▅▄▃', '▄▃▂', '▃▂▁'];
+  let agentWaveIdx = 0;
+  const agentWaveTimer = setInterval(() => {
+    if (!overlay.isConnected) { clearInterval(agentWaveTimer); return; }
+    agentWaveIdx = (agentWaveIdx + 1) % AGENT_WAVE_FRAMES.length;
+    if (agentWaveEl) agentWaveEl.textContent = AGENT_WAVE_FRAMES[agentWaveIdx];
+  }, 130);
   const agentSendBtn = overlay.querySelector('.lb-agent-send');
   let agentWorking = false;
   const setAgentWorking = (on) => {
