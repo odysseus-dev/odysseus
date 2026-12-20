@@ -10,7 +10,7 @@ import modelsModule from './js/models.js';
 import ragModule from './js/rag.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20261216notefixsave1';
+import chatModule from './js/chat.js?v=20261220scrollfix1';
 import compareModule from './js/compare/index.js?v=20260909mobilepaneaddscroll1';
 import documentModule from './js/document.js?v=20261202recipientdraft2';
 import searchChatModule from './js/search-chat.js';
@@ -387,13 +387,20 @@ function initializeEventListeners() {
   }, { passive: true });
   _chatHistoryEl.addEventListener('touchmove', (e) => {
     const y = e.touches && e.touches[0] ? e.touches[0].clientY : null;
-    // Finger moves DOWN => content scrolls UP (away from the newest line).
-    if (_touchStartY != null && y != null && y > _touchStartY + 6) {
-      _noteUserScrollIntent(600);
+    if (_touchStartY == null || y == null) return;
+    const dy = y - _touchStartY;
+    const box = _chatHistoryEl;
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+    // Once the finger moves meaningfully, stop fighting the user immediately:
+    // downward drag scrolls back into history, upward drag only counts when
+    // there is room to scroll further down.
+    if (Math.abs(dy) > 4 && (!atBottom || dy > 0)) {
+      _noteUserScrollIntent(1200);
       uiModule.setAutoScroll(false);
     }
-    _touchStartY = y;
   }, { passive: true });
+  _chatHistoryEl.addEventListener('touchend', () => { _touchStartY = null; }, { passive: true });
+  _chatHistoryEl.addEventListener('touchcancel', () => { _touchStartY = null; }, { passive: true });
   _chatHistoryEl.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'touch') return;
     const rect = _chatHistoryEl.getBoundingClientRect();

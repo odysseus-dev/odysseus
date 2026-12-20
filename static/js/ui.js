@@ -761,6 +761,10 @@ export function setAutoScroll(enabled) {
   const next = !!enabled;
   if (autoScrollEnabled === next) return;
   autoScrollEnabled = next;
+  if (!next) {
+    if (_scrollRafId) { cancelAnimationFrame(_scrollRafId); _scrollRafId = null; }
+    if (_scrollThrottleTimer) { clearTimeout(_scrollThrottleTimer); _scrollThrottleTimer = null; }
+  }
 }
 
 /**
