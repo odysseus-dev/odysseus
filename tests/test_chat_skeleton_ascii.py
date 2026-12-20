@@ -19,7 +19,7 @@ def test_chat_skeleton_ascii_css_and_cache_tokens():
     css = (ROOT / "static/css/01-agent-chat.css").read_text(encoding="utf-8")
     index = (ROOT / "static/index.html").read_text(encoding="utf-8")
     sw = (ROOT / "static/sw.js").read_text(encoding="utf-8")
-    token = "20261220colorpickerios1"
+    token = "20261220searchimages1"
 
     assert ".session-loading-ascii" in css
     assert "position: absolute;" in css
@@ -27,4 +27,4 @@ def test_chat_skeleton_ascii_css_and_cache_tokens():
     assert "@media (prefers-reduced-motion: reduce)" in css
     assert f"01-agent-chat.css?v={token}" in index
     assert f"01-agent-chat.css?v={token}" in sw
-    assert "odysseus-v1523-colorpickerios1" in sw
+    assert "odysseus-v1524-searchimages1" in sw

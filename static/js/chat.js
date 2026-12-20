@@ -9,7 +9,7 @@ import { effectiveTemperature, temperatureHint } from './sessionTemperature.js';
 import Storage from './storage.js';
 import uiModule from './ui.js?v=20261121spacefix1';
 import sessionModule from './sessions.js';
-import chatRenderer, { renderToolIcon, noteEditCommandHtml, linkifyEmailReferences } from './chatRenderer.js?v=20261213followupbrowse1';
+import chatRenderer, { renderToolIcon, noteEditCommandHtml, linkifyEmailReferences } from './chatRenderer.js?v=20261220searchimages1';
 import { generatedImageResult } from './generatedImageResult.js';
 import chatStream from './chatStream.js?v=20261103imagefix1';
 import { addAITTSButton } from './tts-ai.js?v=20261105ttsscroll1';
@@ -2152,6 +2152,21 @@ import { invalidateSettings } from './appConfig.js';
     return true;
   }
 
+  if (!window.__odysseusImagesMoreBound) {
+    window.__odysseusImagesMoreBound = true;
+    document.addEventListener('click', (e) => {
+      const more = e.target.closest?.('[data-images-more]');
+      if (!more) return;
+      const gallery = more.closest('.chat-images');
+      if (!gallery) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const expanded = gallery.classList.toggle('is-expanded');
+      const label = more.querySelector('.chat-image-more-label');
+      const count = Number(gallery.dataset.imageCount || 0);
+      if (label) label.textContent = expanded ? 'Show less' : `Show ${Math.max(0, count - 2)} more`;
+    });
+  }
   if (!window.__odysseusFollowupClickBound) {
     window.__odysseusFollowupClickBound = true;
     document.addEventListener('click', (e) => {
@@ -3470,6 +3485,7 @@ import { invalidateSettings } from './appConfig.js';
       let _sourcesExpanded = false;   // Track if user expanded sources during stream
       let _sourcesData = null;        // Raw sources data for rebuilding
       let _followupsData = null;      // Post-search follow-up suggestions
+      let _imagesData = null;         // Image results for a web-search turn
       let _sourcesType = '';          // 'web' or 'research'
       let _findingsData = null;      // Raw findings data for collapsible box
       const _generatedImagesForTurn = [];
@@ -5125,6 +5141,13 @@ import { invalidateSettings } from './appConfig.js';
                   continue;
                 }
                 if (json.data && json.data.length > 0) _followupsData = json.data;
+              } else if (json.type === 'images') {
+                if (_isBg) {
+                  var bgImgs = _backgroundStreams.get(streamSessionId);
+                  if (bgImgs) bgImgs.images = json.data;
+                  continue;
+                }
+                if (json.data && json.data.length > 0) _imagesData = json.data;
               } else if (json.type === 'workspace_rejected') {
                 // Server refused to bind the posted workspace (deleted folder,
                 // file path, sensitive dir, filesystem root). Clear the stored
@@ -6277,6 +6300,10 @@ import { invalidateSettings } from './appConfig.js';
         const footerTarget = (roundHolder && roundHolder !== holder && roundHolder.style.display !== 'none') ? roundHolder : holder;
         if (!footerTarget.querySelector('.msg-footer')) {
           footerTarget.appendChild(createMsgFooter(footerTarget, { animate: true }));
+        }
+        const _imagesBody = footerTarget.querySelector('.body');
+        if (_imagesData && _imagesData.length && _imagesBody && !_imagesBody.querySelector('.chat-images')) {
+          _imagesBody.insertAdjacentHTML('beforeend', chatRenderer.buildImageResults(_imagesData));
         }
         if (_followupsData && _followupsData.length && !footerTarget.querySelector('.followup-suggestions')) {
           footerTarget.insertAdjacentHTML('beforeend', chatRenderer.buildFollowups(_followupsData));

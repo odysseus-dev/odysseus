@@ -4267,6 +4267,7 @@ const chatRenderer = {
   removeAskUserCards,
   renderAskUserCard,
   buildSourcesBox,
+  buildImageResults,
   buildFollowups,
   buildFindingsBox,
   buildRagSourcesBox,
