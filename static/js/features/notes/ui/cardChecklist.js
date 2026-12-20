@@ -35,7 +35,6 @@ export function createCardChecklist({
         return;
       }
       li.insertAdjacentHTML('beforeend',
-        `<button class="note-checkbox-edit" data-note-id="${noteId}" data-idx="${idx}" title="Edit item">${EDIT_ICON}</button>` +
         `<button class="note-checkbox-rm" data-note-id="${noteId}" data-idx="${idx}" title="Delete item">${REMOVE_ICON}</button>`);
     });
     body.querySelectorAll('.note-card .md-note-image').forEach(img => {
@@ -54,56 +53,6 @@ export function createCardChecklist({
         const noteId = btn.dataset.noteId;
         const idx = parseInt(btn.dataset.idx);
         checklistOperations.removeItem(noteId, idx);
-      });
-    });
-
-    function _startChecklistItemEdit(noteId, idx, span) {
-      if (span.isContentEditable) return;
-      const note = state.notes.find(n => n.id === noteId);
-      if (!note || !Array.isArray(note.items) || !note.items[idx]) return;
-
-      span.textContent = note.items[idx].text || '';
-      span.contentEditable = "true";
-      span.spellcheck = false;
-      span.focus();
-
-      const selection = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(span);
-      selection.removeAllRanges();
-      selection.addRange(range);
-
-      const save = () => {
-        if (!span.isContentEditable) return;
-        span.contentEditable = "false";
-        const newText = span.textContent.trim();
-        checklistOperations.editItem(note, idx, newText);
-      };
-
-      const onKeydown = (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          save();
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          span.contentEditable = "false";
-          _renderNotes();
-        }
-      };
-
-      span.addEventListener('blur', save, { once: true });
-      span.addEventListener('keydown', onKeydown);
-    }
-
-    // Edit a single checklist item (hover Edit button)
-    body.querySelectorAll('.note-checkbox-edit').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (state.selectMode) return;
-        const noteId = btn.dataset.noteId;
-        const idx = parseInt(btn.dataset.idx);
-        const span = btn.parentElement.querySelector('.note-check-text');
-        if (span) _startChecklistItemEdit(noteId, idx, span);
       });
     });
 

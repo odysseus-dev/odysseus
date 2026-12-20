@@ -614,8 +614,7 @@ body.notes-drag-mode .note-card {
      but allow a small overhang (the pin bubble sits at right:-8px and would
      otherwise be cropped). overflow-clip-margin extends the clip-box without
      letting full images bleed past. */
-  overflow: clip;
-  overflow-clip-margin: 14px;
+  overflow: visible;
   /* Don't shrink inside the flex-column list pane — otherwise cards squish to
      fit (clipped/too short) and the container never overflows, so it won't
      scroll. Keeping natural height makes the list overflow → scrollable. */
@@ -708,22 +707,27 @@ body.notes-drag-mode .note-card {
   transition: opacity 0.15s, background 0.15s, border-color 0.15s;
   z-index: 2;
 }
+.note-card-edit-corner {
+  background: transparent;
+  border-color: transparent;
+  border-radius: 0;
+}
 .note-card:hover .note-card-edit-corner {
   opacity: 0.85;
-  background: var(--panel);
-  border-color: color-mix(in srgb, var(--fg) 18%, transparent);
+  background: transparent;
+  border-color: transparent;
 }
 .note-card-edit-corner:hover,
 .note-card-edit-corner:focus-visible {
   opacity: 1 !important;
-  background: color-mix(in srgb, var(--accent) 18%, var(--panel)) !important;
-  border-color: color-mix(in srgb, var(--accent) 50%, var(--border)) !important;
+  background: transparent !important;
+  border-color: transparent !important;
 }
 @media (hover: none) {
   .note-card-edit-corner {
     opacity: 0.7;
-    background: var(--panel);
-    border-color: color-mix(in srgb, var(--fg) 18%, transparent);
+    background: transparent;
+    border-color: transparent;
   }
 }
 /* Copy corner — bottom-right counterpart to the edit/done corner buttons.
@@ -772,9 +776,43 @@ body.notes-drag-mode .note-card {
    Done slot, and the bottom-right slot becomes an explicit Edit pencil.
    Done is replaced by Edit on phones (tap-to-edit still works everywhere). */
 body.notes-mobile-mode .note-card-copy-corner {
+  top: auto;
+  bottom: 6px;
+  right: 6px;
+}
+body.notes-mobile-mode .note-card-edit-corner {
+  display: inline-flex !important;
   top: 6px;
   right: 6px;
-  bottom: auto;
+  width: 26px;
+  height: 26px;
+  opacity: 0.7;
+  background: transparent;
+  border-color: transparent;
+  border-radius: 0;
+}
+body.notes-mobile-mode .note-card-pin {
+  display: inline-flex;
+  top: 6px;
+  left: -8px;
+  right: auto;
+  opacity: 0.75;
+  background: var(--panel);
+  border-color: color-mix(in srgb, var(--fg) 18%, transparent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+body.notes-mobile-mode .note-checklist-preview {
+  gap: 2px;
+}
+body.notes-mobile-mode .note-checklist-preview .note-checkbox {
+  padding-top: 5px;
+  padding-bottom: 5px;
+  line-height: 1.35;
+}
+body.notes-mobile-mode .note-card-pin.active {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent, var(--red)) 12%, var(--panel));
+  border-color: color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));
 }
 .note-card-mobile-edit {
   display: none;
@@ -1789,6 +1827,13 @@ body.notes-mobile-mode .note-card-mobile-edit {
   margin-right: 0;
   box-sizing: border-box;
 }
+.notes-pane.notes-view-grid .note-form.note-form-new {
+  grid-row-end: span 76;
+  margin-bottom: 8px;
+}
+.notes-pane.notes-view-grid .note-form.note-form-new:has(.note-form-type-seg.is-draw) {
+  grid-row-end: span 152;
+}
 /* Pinned section break: the first unpinned card jumps to column 1, leaving
    any leftover cell in the pinned row empty. Reads as a visual divider
    between pinned and unpinned without needing a separator element. */
@@ -1869,7 +1914,7 @@ body.notes-mobile-mode .note-card-mobile-edit {
   flex: 0 0 auto;
   height: 30px;
   margin: 0;
-  top: 6px;
+  top: 3px;
   padding: 0 10px;
   border-radius: 6px;
   font-size: 11px;
@@ -2386,6 +2431,414 @@ body.notes-mobile-mode .note-card-mobile-edit {
   background: none; border: none; color: var(--fg); opacity: 0.2; cursor: pointer; padding: 2px; transition: opacity 0.15s;
 }
 
+/* Vertical overflow menu in the inline editor meta row. */
+.note-form-more-wrap { position: relative; flex: 0 0 auto; display: inline-flex; }
+.note-form-more-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--fg);
+  opacity: 0.65;
+  cursor: pointer;
+}
+.note-form-more-btn:hover { opacity: 1; }
+.note-form-more-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 20;
+  min-width: 168px;
+  padding: 4px;
+  background: var(--panel, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.note-form-more-menu[hidden] { display: none; }
+.note-form-more-item[hidden] { display: none !important; }
+.note-form.note-form-new .note-form-draw-toolbar .note-form-draw-text,
+.note-form.note-form-new .note-form-draw-toolbar .note-form-draw-line,
+.note-form.note-form-new .note-form-draw-toolbar .note-form-draw-circle {
+  display: none !important;
+}
+.note-form-more-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.note-form-more-item:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.note-form-more-item.danger { color: var(--red); }
+body.notes-mobile-mode .note-form.note-form-new .note-form-more-wrap { display: inline-flex; }
+body.notes-mobile-mode .note-form.note-form-new .note-form-more-menu { bottom: calc(100% + 6px); }
+@media (min-width: 769px) {
+  .note-form.note-form-new .note-form-attach-row { display: none; }
+  .note-form.note-form-new .note-form-attach-row:has(.note-form-attachment-chip) { display: flex; }
+  .note-form.note-form-new .note-form-attach-row .note-form-attach-btn { display: none; }
+}
+
+.note-form-image-wrap[hidden] { display: none !important; }
+
+/* Note color swatches in the inline editor. */
+.note-form-color-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 2px 0;
+}
+.note-form-color-dot {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent);
+  cursor: pointer;
+  opacity: 0.75;
+}
+.note-form-color-dot.active {
+  opacity: 1;
+  outline: 2px solid var(--accent, var(--red));
+  outline-offset: 1px;
+}
+
+/* Inline note editor header actions and todo checklist rows. */
+.note-form-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.note-form-head-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--fg);
+  opacity: 0.62;
+  cursor: pointer;
+}
+.note-form-head-btn:hover { opacity: 1; }
+.note-form-head-btn.active { opacity: 1; color: var(--accent, var(--red)); }
+.note-form.note-form-new .note-form-remind-btn {
+  flex: 0 0 auto;
+  margin: 0;
+  position: static;
+  top: 0;
+  left: 0;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--fg);
+  opacity: 0.62;
+}
+.note-form.note-form-new .note-form-remind-btn:hover {
+  opacity: 1;
+  background: transparent;
+  border-color: transparent;
+}
+.note-form.note-form-new .note-form-remind-btn.active,
+.note-form.note-form-new .note-form-remind-btn.has-date {
+  opacity: 1;
+  color: var(--accent, var(--red));
+}
+.note-form.note-form-new .note-form-meta {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+.note-form.note-form-new .note-form-type-pill {
+  padding: 0 9px;
+}
+@container noteform (max-width: 430px) {
+  .note-form.note-form-new .note-form-type-pill {
+    padding: 0 7px;
+  }
+  .note-form.note-form-new .note-form-type-pill .note-form-type-label {
+    display: none;
+  }
+}
+.note-form-close-mobile { display: none; }
+.note-todo-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.note-todo-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.note-todo-check {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  color: var(--fg);
+  opacity: 0.7;
+  cursor: pointer;
+}
+.note-todo-check[aria-pressed="true"] { color: var(--accent, var(--red)); opacity: 1; }
+.note-todo-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  padding: 5px 2px;
+  outline: none;
+}
+.note-todo-input:focus { border-bottom-color: var(--accent, var(--red)); }
+.note-todo-row.done .note-todo-input { text-decoration: line-through; opacity: 0.55; }
+.note-todo-remove {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--fg);
+  opacity: 0.4;
+  font-size: 18px;
+  cursor: pointer;
+}
+.note-todo-remove:hover { opacity: 1; color: var(--red); }
+.note-todo-add {
+  align-self: flex-start;
+  background: transparent;
+  border: 0;
+  color: var(--accent, var(--red));
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 2px;
+  cursor: pointer;
+}
+body.notes-mobile-mode .note-form.note-form-new {
+  position: fixed;
+  inset: 0;
+  top: var(--note-vv-top, 0px);
+  right: 0;
+  bottom: auto;
+  left: 0;
+  z-index: 10060;
+  width: 100vw;
+  max-width: none;
+  height: var(--note-vv-h, 100dvh);
+  margin: 0;
+  padding: 14px 14px 10px;
+  border-radius: 0;
+  border: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--panel, var(--bg));
+  box-sizing: border-box;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-header {
+  flex: 0 0 auto;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-meta {
+  flex: 0 0 auto;
+  margin-top: 0;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-attach-row {
+  flex: 0 0 auto;
+  margin: 0;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-attachments {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-remind-btn {
+  top: 0;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-body:has(.note-form-draw-wrap) {
+  display: flex;
+  flex-direction: column;
+  justify-content: stretch;
+  align-items: stretch;
+  overflow: hidden;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-body:has(.note-form-draw-wrap) .note-form-draw-wrap {
+  margin-top: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-body:has(.note-form-draw-wrap) .note-form-canvas {
+  width: 100% !important;
+  max-width: none !important;
+  height: 100% !important;
+  aspect-ratio: auto !important;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-color-btn {
+  display: inline-flex;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-color-circle {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--fg) 30%, transparent);
+  display: block;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-color-row {
+  display: none;
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 64px;
+  z-index: 3;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-color-row.open {
+  display: flex;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-type-seg {
+  flex: 0 0 auto;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-meta {
+  padding-bottom: env(safe-area-inset-bottom, 0);
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-close-mobile {
+  display: inline-flex;
+}
+body.notes-mobile-mode .note-form.note-form-new .note-form-content {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 4px 2px;
+  resize: none;
+  outline: none;
+  width: 100%;
+  min-height: 100%;
+}
+
+/* While the inline add-note form is open, hide the quick-add bar. */
+body.notes-note-editing { overflow: hidden; }
+body.notes-note-editing .notes-quick-add,
+.notes-pane-body:has(.note-form.note-form-new) .notes-quick-add {
+  display: none !important;
+}
+
+/* Inline note form image/file attachment buttons. */
+.note-form-attach-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 2px;
+}
+.note-form-attach-row[hidden] { display: none !important; }
+.note-attach-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  border: 0;
+  padding: 0;
+  margin: -1px;
+}
+.note-form-attach-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--fg);
+  opacity: 0.7;
+  cursor: pointer;
+}
+.note-form-attach-btn:hover { opacity: 1; border-color: var(--accent, var(--blue)); }
+.note-form-color-btn { display: none; }
+.note-form-attachments {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.note-form-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 150px;
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-size: 10px;
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+}
+.note-form-attachment-chip img {
+  width: 20px;
+  height: 20px;
+  object-fit: cover;
+  border-radius: 3px;
+}
+.note-form-attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Checklist preview — cap height so cards with 30 items don't push the
    grid layout into oblivion; the inner list scrolls inside the card. */
 .note-checklist-preview {
@@ -2398,6 +2851,8 @@ body.notes-mobile-mode .note-card-mobile-edit {
   /* Let wheel/touch scrolling continue into the Notes pane when this nested
      checklist is already at its top or bottom. */
   overscroll-behavior-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   /* Card has padding-right:30px reserved for the top-corner edit/done/pin
      buttons — but those sit above the checklist, not next to it. Pull the
      checklist back into that reserved gutter so todo text can extend
@@ -2406,6 +2861,12 @@ body.notes-mobile-mode .note-card-mobile-edit {
      item's tail. */
   margin-right: -22px;
   padding-right: 4px;
+}
+.note-checklist-preview ul,
+.note-checklist-preview .md-tasklist {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
 }
 .note-cl-quickadd {
   /* In flow now (was position:absolute), rendered AFTER the reminder badge

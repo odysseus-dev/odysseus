@@ -38,12 +38,10 @@ export function createSelection({
   function _updateBulkBar() {
     const count = state.selectedIds.size;
     const countEl = document.getElementById('notes-selected-count');
-    const sendAgentBtn = document.getElementById('notes-send-agent');
     const archiveBtn = document.getElementById('notes-bulk-archive');
     const deleteBtn = document.getElementById('notes-bulk-delete');
     const allEl = document.getElementById('notes-select-all');
     if (countEl) countEl.textContent = `${count} Selected`;
-    if (sendAgentBtn) sendAgentBtn.disabled = count === 0;
     if (archiveBtn) archiveBtn.disabled = count === 0;
     if (deleteBtn) deleteBtn.disabled = count === 0;
     const own = selectable(state.notes);
@@ -59,7 +57,6 @@ export function createSelection({
       else app.clearSelection();
       _renderNotes(); _updateBulkBar();
     });
-    document.getElementById('notes-send-agent').addEventListener('click', operations.attachSelected);
     document.getElementById('notes-bulk-archive').addEventListener('click', operations.archiveSelected);
     document.getElementById('notes-bulk-delete').addEventListener('click', operations.deleteSelected);
     document.getElementById('notes-bulk-cancel').addEventListener('click', _exitSelectMode);

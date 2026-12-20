@@ -1,5 +1,5 @@
 /** Agent affordances in Notes, all owner-only: a button on each checklist row, the card's Agent tag, and the "Ask about this note" popover (which also starts the whole-note run). A row's button opens the same popover about its item: no run starts on one tap. */
-import { NOTE_ASK_PRESETS, canRunNoteAgent, showsTaskAgent } from '../domain/noteRules.js';
+import { NOTE_ASK_PRESETS, showsTaskAgent } from '../domain/noteRules.js';
 
 export const TASK_AGENT_CLASS = 'note-task-agent';
 export const AGENT_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg>';
@@ -20,12 +20,8 @@ export function taskRowText(li) {
 /** Add the agent button to every task row under `root` that lacks one, or strip them all when `enabled` is false. Buttons outside a task row (the browser can carry one along while editing) are removed. */
 export function decorateTaskRows(root, enabled) {
   if (!root) return;
-  root.querySelectorAll(`.${TASK_AGENT_CLASS}`).forEach(button => {
-    if (!enabled || !button.parentElement?.matches('li.md-task')) button.remove();
-  });
-  if (!enabled) return;
-  root.querySelectorAll('li.md-task').forEach(li => {
-    if (!li.querySelector(`:scope > .${TASK_AGENT_CLASS}`)) li.insertAdjacentHTML('beforeend', TASK_AGENT_BUTTON);
+  root.querySelectorAll(`.${TASK_AGENT_CLASS}, .${TASK_AGENT_CLASS} *`).forEach(node => {
+    if (node.matches(`.${TASK_AGENT_CLASS}`)) node.remove();
   });
 }
 
@@ -51,19 +47,11 @@ export function createNoteAgentUi({ state, actions, esc, bindMenuDismiss, dismis
         if (noteId && text) openAsk(button, noteId, { item: text });
       });
     });
-    body.querySelectorAll('.note-card-agent-tag').forEach(tag => {
-      tag.addEventListener('click', event => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!state.selectMode) actions.openAgentChat(tag.dataset.noteId);
-      });
-    });
   }
 
   /** The Agent tag for a card's header: my note, linked to a run. */
   function cardTagHtml(note) {
-    if (!canRunNoteAgent(note) || !note.agent_session_id || state.selectMode) return '';
-    return `<button type="button" class="note-card-share-badge note-card-agent-tag" data-note-id="${esc(note.id)}" title="Open agent chat" aria-label="Open agent chat">${AGENT_ICON}Agent</button>`;
+    return '';
   }
 
   function closeAsk() {
@@ -84,10 +72,8 @@ export function createNoteAgentUi({ state, actions, esc, bindMenuDismiss, dismis
     menu.setAttribute('role', 'dialog');
     menu.setAttribute('aria-label', `Ask about this ${subject}`);
     // The whole-note run sits here: the card menu that also offers it is hidden.
-    const solveLabel = item ? 'Agent: help with this' : findNote(noteId)?.agent_session_id ? 'Re-run agent' : 'Agent: solve this';
     menu.innerHTML = `<div class="note-reminder-menu-title">Ask about this ${subject}</div>
       ${item ? `<div class="note-reminder-menu-sub note-ask-item">${esc(item)}</div>` : ''}
-      <button type="button" class="note-reminder-menu-item" data-act="solve"><span>${esc(solveLabel)}</span><span class="note-reminder-menu-sub">${item ? 'this item' : 'the whole note'}</span></button>
       <div class="note-ask-presets">${NOTE_ASK_PRESETS.map((preset, i) => `<button type="button" class="note-share-pill" data-preset="${i}">${esc(preset.label)}</button>`).join('')}</div>
       <div class="note-reminder-menu-picker"><input type="text" class="note-link-input note-ask-input" placeholder="Ask anything about this ${subject}" spellcheck="true" autocomplete="off" /></div>
       <button type="button" class="note-reminder-menu-item note-reminder-menu-confirm" data-act="ask"><span>Ask</span></button>`;
@@ -110,15 +96,6 @@ export function createNoteAgentUi({ state, actions, esc, bindMenuDismiss, dismis
       if (item) actions.askAboutTask(noteId, item, request, { label, title: shown?.title });
       else actions.askAboutNote(noteId, request, { label, draft: shown });
     };
-    menu.querySelector('[data-act="solve"]').addEventListener('click', async () => {
-      if (busy) return;
-      busy = true;
-      close();
-      await before();
-      const shown = draft() || undefined;
-      if (item) actions.runTaskAgent(noteId, item, { title: shown?.title });
-      else actions._agentSolveNote(noteId, { draft: shown });
-    });
     menu.querySelectorAll('[data-preset]').forEach(button => button.addEventListener('click', () => {
       const preset = NOTE_ASK_PRESETS[Number(button.dataset.preset)];
       run(item ? preset.itemRequest : preset.request, preset.label);

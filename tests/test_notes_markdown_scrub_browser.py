@@ -54,7 +54,7 @@ def page():
 
 
 RENDER = """async (source) => {
-  const {mdToHtml} = await import('/static/js/markdown.js');
+  const {mdToHtml} = await import('/static/js/markdown.js?v=20261205eventsmorecalendar1');
   return mdToHtml(source, {tasks: 'interactive', images: 'notes'});
 }"""
 
@@ -91,7 +91,7 @@ def test_notes_scrub_keeps_structure_when_nothing_fetches(page):
         "```js", "const x = '<b>' + 1;", "```", "", "> quote with `code` & < >",
     ])
     scrubbed, plain = page.evaluate("""async (source) => {
-      const {mdToHtml} = await import('/static/js/markdown.js');
+      const {mdToHtml} = await import('/static/js/markdown.js?v=20261205eventsmorecalendar1');
       return [mdToHtml(source, {tasks: 'interactive', images: 'notes'}), mdToHtml(source, {tasks: 'interactive'})];
     }""", source)
     assert scrubbed == plain
@@ -326,7 +326,7 @@ def test_task_link_navigates_and_checkbox_still_toggles(page):
 def test_sanitizer_enforces_referrerpolicy_and_rel_in_real_dompurify(page):
     """Real Chromium + vendored DOMPurify 3.5.1 checks for P2-1 and P3 rel/SVG hardening."""
     res = page.evaluate("""async () => {
-      const md = await import('/static/js/markdown.js');
+      const md = await import('/static/js/markdown.js?v=20261205eventsmorecalendar1');
       const allowedHost = document.createElement('div');
       const renderedHost = document.createElement('div');
       document.body.append(allowedHost, renderedHost);
@@ -372,7 +372,7 @@ def test_processed_markdown_preserves_trusted_svg_previews_and_blocks_forged_ifr
     page.add_script_tag(url=f"{ORIGIN}/static/lib/katex/katex.min.js")
     res = page.evaluate("""async () => {
       window.__xss = 0;
-      const md = await import('/static/js/markdown.js');
+      const md = await import('/static/js/markdown.js?v=20261205eventsmorecalendar1');
       const host = document.createElement('div');
       document.body.appendChild(host);
 
@@ -551,7 +551,7 @@ def test_referrerpolicy_unsafe_url_blocks_referer_header_on_network_request():
                 browser_page = browser.new_page()
                 browser_page.goto(f"{app_origin}/?secret=token-98765#frag", wait_until="domcontentloaded")
                 attrs = browser_page.evaluate("""async (trapOrigin) => {
-                  const md = await import('/static/js/markdown.js');
+                  const md = await import('/static/js/markdown.js?v=20261205eventsmorecalendar1');
                   const allowedHost = document.createElement('div');
                   const renderedHost = document.createElement('div');
                   document.body.append(allowedHost, renderedHost);
@@ -674,7 +674,7 @@ def test_service_worker_offline_mjs_import_succeeds_under_vary_origin():
                 context.set_offline(True)
                 offline = sw_page.evaluate("""async () => {
                   const pur = await import('/static/lib/dompurify/purify.es.mjs');
-                  const md = await import('/static/js/markdown.js');
+                  const md = await import('/static/js/markdown.js?v=20261205eventsmorecalendar1');
                   return {
                     purifyVersion: pur.default?.version || null,
                     hasSanitize: typeof md.sanitizeAllowedHtml === 'function',

@@ -189,7 +189,7 @@ function _animateReflow(...args) { return layout._animateReflow(...args); }
 function _applyMasonry(...args) { return layout._applyMasonry(...args); }
 function _renderQuickAdd(...args) { return quickAdd._renderQuickAdd(...args); }
 
-function _openNoteWindow(id) { return noteWindow.open(id); }
+function _openNoteWindow(id) { return openNoteInline(id); }
 function _bindCardEvents(...args) { return cardInteractions._bindCardEvents(...args); }
 function _wireCardChecklist(...args) { return cardChecklist._wireCardChecklist(...args); }
 function _wireTodayView(...args) { return cardChecklist._wireTodayView(...args); }
@@ -384,9 +384,69 @@ const layout = createLayout({
   isOpen: () => state.open
 });
 const quickAdd = createQuickAdd({
-  openNewNote: options => noteWindow.openNew(options),
   openPanel,
-  state
+  state,
+  uiModule,
+  getDrawing: () => drawing,
+  getColors: () => colors,
+  archiveNote: id => _archiveNoteById(id),
+  deleteNote: id => deletion.deleteNow(id),
+  duplicateNote: async id => {
+    const original = state.notes.find(n => n.id === id);
+    if (!original) return;
+    try {
+      const payload = {
+        title: `${original.title || 'Untitled'} (copy)`,
+        content: original.content || '',
+        note_type: original.note_type === 'todo' ? 'checklist' : (original.note_type || 'note'),
+        color: original.color || null,
+        label: original.label || null,
+        due_date: original.due_date || null,
+        repeat: original.repeat || 'none',
+        image_url: original.image_url || null,
+      };
+      if (Array.isArray(original.items)) {
+        payload.items = original.items.map(item => ({
+          text: String(item?.text ?? item ?? ''),
+          done: !!item?.done,
+          indent: item?.indent || 0,
+        }));
+      }
+      const copy = await api.saveNote(payload);
+      app.prependNote(copy);
+      _renderNotes();
+    } catch (_) {
+      uiModule.showError('Failed to copy note');
+    }
+  },
+  getReminderPicker: () => reminderPicker,
+  uploadFile: async file => {
+    const fd = new FormData();
+    fd.append('files', file);
+    const res = await api.upload(fd);
+    const data = await res.json();
+    const id = data.files?.[0]?.id;
+    if (!id) throw new Error('Upload failed');
+    const url = new URL(api.uploadUrl(id), window.location.origin);
+    return { url: url.pathname + url.search };
+  },
+  createNote: async payload => {
+    const editingId = payload?.id || null;
+    let note = await api.saveNote(payload);
+    if (!editingId && payload?.archived) {
+      try { note = await api.patchNote(note.id, { archived: true }); } catch (_) {}
+    }
+    app.setEditingId(null);
+    if (editingId) {
+      const idx = state.notes.findIndex(n => n.id === editingId);
+      if (idx >= 0) app.replaceNoteAt(idx, note);
+      else app.prependNote(note);
+    } else {
+      app.prependNote(note);
+    }
+    _renderNotes();
+    return note;
+  },
 });
 const cardOperations = createCardOperations({
   app,
@@ -401,6 +461,21 @@ const checklistOperations = createChecklistOperations({
   uid: _uid,
   effects: { render: _renderNotes, showError: (...args) => uiModule.showError(...args), beforeWrite: id => noteWindow.settle(id), followed: id => { if (noteWindow.isOpenOn(id)) _renderNotes(); } }
 });
+async function openNoteInline(id, note = null) {
+  let target = note || state.notes.find(n => n.id === id);
+  if (!target) {
+    try {
+      target = await api.getNote(id);
+      app.prependNote(target);
+    } catch (_) {
+      return false;
+    }
+  }
+  if (!state.open) panel.openPanel();
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  quickAdd._openInlineForm('note', '', target);
+  return true;
+}
 const cardInteractions = createCardInteractions({
   cardOperations,
   COLORS,
@@ -460,6 +535,35 @@ const drawing = createDrawing({
 const clipboard = createClipboard({
   _agentSolveNote,
   _leaveNote: id => deletion.leaveNote(id),
+  duplicateNote: async id => {
+    const original = state.notes.find(n => n.id === id);
+    if (!original) return;
+    try {
+      const payload = {
+        title: `${original.title || 'Untitled'} (copy)`,
+        content: original.content || '',
+        note_type: original.note_type === 'todo' ? 'checklist' : (original.note_type || 'note'),
+        color: original.color || null,
+        label: original.label || null,
+        due_date: original.due_date || null,
+        repeat: original.repeat || 'none',
+        image_url: original.image_url || null,
+      };
+      if (Array.isArray(original.items)) {
+        payload.items = original.items.map(item => ({
+          text: String(item?.text ?? item ?? ''),
+          done: !!item?.done,
+          indent: item?.indent || 0,
+        }));
+      }
+      const copy = await api.saveNote(payload);
+      app.prependNote(copy);
+      _renderNotes();
+    } catch (_) {
+      uiModule.showError('Failed to copy note');
+    }
+  },
+  deleteNote: id => deletion.deleteNow(id),
   bindMenuDismiss,
   dismissOrRemove,
   state,
@@ -559,7 +663,7 @@ async function openNoteHistory(id, focus = null) {
 const notesModule = { openNoteWindow, openNoteHistory, contextNotes: () => contextStrip.current(), openPanel: panel.openPanel, closePanel: panel.closePanel, togglePanel: panel.togglePanel, isPanelOpen: panel.isPanelOpen, openNote: panel.openNote, newNote: quickAdd.newNote, openNotes: panel.openPanel, closeNotes: panel.closePanel, isNotesOpen: panel.isPanelOpen, refreshDueBadge: reminders.refreshDueBadge };
 const publicOpenPanel = panel.openPanel, publicClosePanel = panel.closePanel, publicTogglePanel = panel.togglePanel, publicIsPanelOpen = panel.isPanelOpen, publicOpenNote = panel.openNote, publicNewNote = quickAdd.newNote, publicRefreshDueBadge = reminders.refreshDueBadge, publicDismissFiredReminderDot = reminders.dismissFiredReminderDot;
 export { publicOpenPanel as openPanel, publicClosePanel as closePanel, publicTogglePanel as togglePanel, publicIsPanelOpen as isPanelOpen, publicOpenNote as openNote, publicNewNote as newNote, publicRefreshDueBadge as refreshDueBadge, publicDismissFiredReminderDot as dismissFiredReminderDot, publicOpenPanel as openNotes, publicClosePanel as closeNotes, publicIsPanelOpen as isNotesOpen };
-function startNotesBackground() {
+export function startNotesBackground() {
   reminders.start();
   contextStrip.start();
   windowRoute.start();
@@ -705,7 +809,7 @@ const contextStrip = createContextStrip({
     const sid = sessions?.getCurrentSessionId?.();
     return sid ? (sessions.getSessions?.() || []).find(s => String(s.id) === String(sid))?.note_scope_id || null : null;
   },
-  openNote: (id, note) => openNoteWindow(id, note),
+  openNote: (id, note) => openNoteInline(id, note),
   removeFromContext: noteId => window.dispatchEvent(new CustomEvent('odysseus:notes-context-remove', { detail: { noteId } })),
   scheduler,
 });
