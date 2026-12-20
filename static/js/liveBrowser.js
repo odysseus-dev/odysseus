@@ -145,8 +145,9 @@ function ensureStyles() {
   .lb-agent-send{flex:none;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:10px;background:linear-gradient(180deg,color-mix(in srgb,var(--red,#e06c5a) 92%,#fff 8%),var(--red,#e06c5a));color:#fff;cursor:pointer;padding:0;box-shadow:0 2px 7px color-mix(in srgb,var(--red,#e06c5a) 32%,transparent);transition:transform .15s,filter .15s,box-shadow .15s;}
   .lb-agent-send:hover{filter:brightness(1.07);transform:translateY(-1px);box-shadow:0 4px 11px color-mix(in srgb,var(--red,#e06c5a) 38%,transparent);}
   .lb-agent-send:active{transform:translateY(0);filter:brightness(.97);}
-  .lb-agent-last-btn{flex:none;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:1px solid var(--border,#2a2a2c);border-radius:9px;color:var(--muted,#8a8a8f);padding:0;cursor:pointer;transition:color .15s,border-color .15s,background .15s;}
+  .lb-agent-last-btn{position:relative;flex:none;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:1px solid var(--border,#2a2a2c);border-radius:9px;color:var(--muted,#8a8a8f);padding:0;cursor:pointer;transition:color .15s,border-color .15s,background .15s;}
   .lb-agent-last-btn:hover{color:var(--text,#e6e6e6);border-color:color-mix(in srgb,var(--red,#e06c5a) 40%,var(--border,#2a2a2c));background:color-mix(in srgb,var(--bg,#211f23) 90%,transparent);}
+  .lb-agent-last-btn.has-new::after{content:"";position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;background:var(--red,#e06c5a);box-shadow:0 0 0 2px var(--panel,#141415);pointer-events:none;}
   .lb-agent-last-pop{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:8;max-height:300px;overflow:auto;padding:10px 12px;background:var(--panel,#141415);border:1px solid color-mix(in srgb,var(--border,#2a2a2c) 80%,var(--red,#e06c5a) 20%);border-radius:12px;color:var(--text,#e6e6e6);font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 10px 30px rgba(0,0,0,.4);}
   .lb-agent-last-pop[hidden]{display:none;}
   .lb-agent-send:disabled{opacity:.55;cursor:default;filter:none;transform:none;box-shadow:none;}
@@ -832,6 +833,7 @@ function build() {
   const agentSendBtn = overlay.querySelector('.lb-agent-send');
   const agentLastBtn = overlay.querySelector('.lb-agent-last-btn');
   const agentLastPop = overlay.querySelector('.lb-agent-last-pop');
+  let agentReplySeen = null;
   const readLastAgentReply = () => {
     const msgs = [...document.querySelectorAll('#chat-history .msg-ai')];
     for (let i = msgs.length - 1; i >= 0; i--) {
@@ -847,6 +849,11 @@ function build() {
     if (!agentLastPop || agentLastPop.hidden) return;
     agentLastPop.textContent = readLastAgentReply();
   };
+  const markAgentReplySeen = () => {
+    agentReplySeen = readLastAgentReply();
+    agentLastBtn?.classList.remove('has-new');
+  };
+  markAgentReplySeen();
   const toggleAgentLastPop = (e) => {
     if (!agentLastPop) return;
     e?.preventDefault?.();
@@ -854,7 +861,10 @@ function build() {
     const nextOpen = agentLastPop.hidden;
     agentLastPop.hidden = !nextOpen;
     agentLastBtn?.setAttribute('aria-expanded', String(nextOpen));
-    if (nextOpen) agentLastPop.textContent = readLastAgentReply();
+    if (nextOpen) {
+      agentLastPop.textContent = readLastAgentReply();
+      markAgentReplySeen();
+    }
   };
   agentLastBtn?.addEventListener('click', toggleAgentLastPop);
   document.addEventListener('click', (e) => {
@@ -876,7 +886,16 @@ function build() {
   };
   window.addEventListener('odysseus:chat-busy-change', (e) => {
     if (!agentWorking) return;
-    if (!e.detail?.active) { setAgentWorking(false); refreshAgentLastPop(); }
+    if (!e.detail?.active) {
+      setAgentWorking(false);
+      if (agentLastPop?.hidden) {
+        const latest = readLastAgentReply();
+        if (latest && latest !== 'No agent reply yet.' && latest !== agentReplySeen) agentLastBtn?.classList.add('has-new');
+      } else {
+        refreshAgentLastPop();
+        markAgentReplySeen();
+      }
+    }
   });
   const submitAgentForm = async () => {
     if (agentWorking) return;
