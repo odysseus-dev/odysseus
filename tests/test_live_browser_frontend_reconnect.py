@@ -21,7 +21,7 @@ def test_restoring_a_minimized_panel_reloads_tabs():
 
 
 def test_panel_module_version_is_bumped_everywhere():
-    version = "liveBrowser.js?v=20261220stillworking1"
+    version = "liveBrowser.js?v=20261220lastmd1"
     index = (ROOT / "static/index.html").read_text()
     chat = (ROOT / "static/js/chat.js").read_text()
     assert version in index

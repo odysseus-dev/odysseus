@@ -150,6 +150,14 @@ function ensureStyles() {
   .lb-agent-last-btn.has-new::after{content:"";position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;background:var(--red,#e06c5a);box-shadow:0 0 0 2px var(--panel,#141415);pointer-events:none;}
   .lb-agent-last-pop{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:8;max-height:300px;overflow:auto;padding:10px 12px;background:var(--panel,#141415);border:1px solid color-mix(in srgb,var(--border,#2a2a2c) 80%,var(--red,#e06c5a) 20%);border-radius:12px;color:var(--text,#e6e6e6);font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 10px 30px rgba(0,0,0,.4);}
   .lb-agent-last-pop[hidden]{display:none;}
+  .lb-agent-last-pop p{margin:0 0 6px;}
+  .lb-agent-last-pop ul,.lb-agent-last-pop ol{margin:4px 0 6px;padding-left:18px;}
+  .lb-agent-last-pop li{margin:2px 0;}
+  .lb-agent-last-pop a{color:var(--red,#e06c5a);text-decoration:underline;word-break:break-word;}
+  .lb-agent-last-pop strong{font-weight:700;color:var(--text,#e6e6e6);}
+  .lb-agent-last-pop code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;background:color-mix(in srgb,var(--fg,#e6e6e6) 10%,transparent);padding:1px 4px;border-radius:4px;}
+  .lb-agent-last-pop pre{white-space:pre-wrap;margin:6px 0;padding:8px;border-radius:6px;background:color-mix(in srgb,var(--fg,#e6e6e6) 8%,transparent);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;}
+  .lb-agent-last-pop h1,.lb-agent-last-pop h2,.lb-agent-last-pop h3{font-size:13px;margin:8px 0 4px;}
   .lb-agent-send:disabled{opacity:.55;cursor:default;filter:none;transform:none;box-shadow:none;}
   .lb-agent-working{border-color:color-mix(in srgb,var(--red,#e06c5a) 60%,var(--border,#2a2a2c));}
   .lb-agent-working .lb-agent-spark{animation:lb-spark-pulse .7s ease-in-out infinite;opacity:1;}
@@ -845,13 +853,13 @@ function build() {
       const clone = body.cloneNode(true);
       clone.querySelectorAll('.thinking-section,.msg-footer,.msg-actions,.followup-suggestions,.msg-sources,button,script,style,.typing-indicator').forEach(n => n.remove());
       const text = String(clone.innerText || clone.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
-      if (text && !/^Generating response\b/i.test(text)) return text;
+      if (text && !/^Generating response\b/i.test(text)) return (clone.innerHTML || '').trim() || text;
     }
     return 'No agent reply yet.';
   };
   const refreshAgentLastPop = () => {
     if (!agentLastPop || agentLastPop.hidden) return;
-    agentLastPop.textContent = readLastAgentReply();
+    agentLastPop.innerHTML = readLastAgentReply();
   };
   const markAgentReplySeen = () => {
     agentReplySeen = readLastAgentReply();
@@ -866,7 +874,7 @@ function build() {
     agentLastPop.hidden = !nextOpen;
     agentLastBtn?.setAttribute('aria-expanded', String(nextOpen));
     if (nextOpen) {
-      agentLastPop.textContent = readLastAgentReply();
+      agentLastPop.innerHTML = readLastAgentReply();
       markAgentReplySeen();
     }
   };
