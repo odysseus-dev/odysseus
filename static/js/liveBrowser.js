@@ -153,6 +153,8 @@ function ensureStyles() {
   .lb-agent-send:disabled{opacity:.55;cursor:default;filter:none;transform:none;box-shadow:none;}
   .lb-agent-working{border-color:color-mix(in srgb,var(--red,#e06c5a) 60%,var(--border,#2a2a2c));}
   .lb-agent-working .lb-agent-spark{animation:lb-spark-pulse .7s ease-in-out infinite;opacity:1;}
+  .lb-agent-send.lb-agent-stop{background:linear-gradient(180deg,color-mix(in srgb,var(--fg,#e6e6e6) 30%,#000 10%),color-mix(in srgb,var(--fg,#e6e6e6) 18%,#000 20%));color:#fff;animation:lb-stop-pulse 1.2s ease-in-out infinite;}
+  @keyframes lb-stop-pulse{0%,100%{transform:scale(1);box-shadow:0 2px 7px rgba(0,0,0,.25);}50%{transform:scale(.94);box-shadow:0 0 0 3px color-mix(in srgb,var(--red,#e06c5a) 18%,transparent);}}
   .lb-agent-working .lb-agent-input{opacity:.65;}
   @keyframes lb-agent-spin{to{transform:rotate(360deg);}}
   .lb-blocked{position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:10001;max-width:calc(100% - 24px);background:color-mix(in srgb,var(--panel,#141415) 92%,var(--red,#e06c5a));border:1px solid color-mix(in srgb,var(--red,#e06c5a) 45%,var(--border,#2a2a2c));border-radius:8px;padding:9px 12px;font-size:12px;line-height:1.45;color:var(--text,#e6e6e6);box-shadow:0 8px 24px rgba(0,0,0,.35);text-align:center;pointer-events:none;}
@@ -874,10 +876,19 @@ function build() {
     agentLastBtn?.setAttribute('aria-expanded', 'false');
   });
   let agentWorking = false;
+  const AGENT_SEND_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
+  const AGENT_STOP_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
   const setAgentWorking = (on) => {
     agentWorking = !!on;
     agentForm?.classList.toggle('lb-agent-working', agentWorking);
-    if (agentSendBtn) agentSendBtn.disabled = agentWorking;
+    if (agentSendBtn) {
+      agentSendBtn.disabled = false;
+      agentSendBtn.classList.toggle('lb-agent-stop', agentWorking);
+      agentSendBtn.innerHTML = agentWorking ? AGENT_STOP_ICON : AGENT_SEND_ICON;
+      const label = agentWorking ? 'Stop agent' : 'Send to agent';
+      agentSendBtn.title = label;
+      agentSendBtn.setAttribute('aria-label', label);
+    }
     if (agentInput) {
       agentInput.disabled = agentWorking;
       agentInput.placeholder = agentWorking ? 'Agent is working…' : 'Ask the agent to use this browser';
@@ -917,6 +928,11 @@ function build() {
   });
   agentSendBtn?.addEventListener('click', (e) => {
     e.preventDefault();
+    if (agentWorking) {
+      try { window.chatModule?.abortCurrentRequest?.(true); } catch (_) {}
+      setStatus('Stopping agent…', true);
+      return;
+    }
     submitAgentForm();
   });
 
