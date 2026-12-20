@@ -391,34 +391,7 @@ const quickAdd = createQuickAdd({
   getColors: () => colors,
   archiveNote: id => _archiveNoteById(id),
   deleteNote: id => deletion.deleteNow(id),
-  duplicateNote: async id => {
-    const original = state.notes.find(n => n.id === id);
-    if (!original) return;
-    try {
-      const payload = {
-        title: `${original.title || 'Untitled'} (copy)`,
-        content: original.content || '',
-        note_type: original.note_type === 'todo' ? 'checklist' : (original.note_type || 'note'),
-        color: original.color || null,
-        label: original.label || null,
-        due_date: original.due_date || null,
-        repeat: original.repeat || 'none',
-        image_url: original.image_url || null,
-      };
-      if (Array.isArray(original.items)) {
-        payload.items = original.items.map(item => ({
-          text: String(item?.text ?? item ?? ''),
-          done: !!item?.done,
-          indent: item?.indent || 0,
-        }));
-      }
-      const copy = await api.saveNote(payload);
-      app.prependNote(copy);
-      _renderNotes();
-    } catch (_) {
-      uiModule.showError('Failed to copy note');
-    }
-  },
+  duplicateNote: id => _duplicateNote(id),
   getReminderPicker: () => reminderPicker,
   uploadFile: async file => {
     const fd = new FormData();
@@ -461,6 +434,47 @@ const checklistOperations = createChecklistOperations({
   uid: _uid,
   effects: { render: _renderNotes, showError: (...args) => uiModule.showError(...args), beforeWrite: id => noteWindow.settle(id), followed: id => { if (noteWindow.isOpenOn(id)) _renderNotes(); } }
 });
+function _noteCopyPayload(original) {
+  const isChecklist = original.note_type === 'checklist' || original.note_type === 'todo';
+  const payload = {
+    title: `${original.title || 'Untitled'} (copy)`,
+    content: isChecklist ? '' : (original.content || ''),
+    note_type: isChecklist ? 'checklist' : (original.note_type || 'note'),
+    color: original.color || null,
+    label: original.label || null,
+    due_date: original.due_date || null,
+    repeat: original.repeat || 'none',
+    image_url: original.image_url || null,
+  };
+  if (isChecklist) {
+    let items = Array.isArray(original.items) ? original.items.slice() : [];
+    if (!items.length) {
+      items = String(original.content || '').split('\n')
+        .map(line => line.replace(/^\s*[-*]\s*(?:\[[ xX]\]\s*)?/, '').trim())
+        .filter(Boolean)
+        .map(text => ({ text, done: false, indent: 0 }));
+    }
+    payload.items = items.map(item => ({
+      text: String(item?.text ?? item ?? '').trim(),
+      done: false,
+      indent: Number(item?.indent) || 0,
+    })).filter(item => item.text);
+  }
+  return payload;
+}
+
+async function _duplicateNote(id) {
+  const original = state.notes.find(n => n.id === id);
+  if (!original) return;
+  try {
+    const copy = await api.saveNote(_noteCopyPayload(original));
+    app.prependNote(copy);
+    _renderNotes();
+  } catch (_) {
+    uiModule.showError('Failed to copy note');
+  }
+}
+
 async function openNoteInline(id, note = null) {
   let target = note || state.notes.find(n => n.id === id);
   if (!target) {
@@ -535,34 +549,7 @@ const drawing = createDrawing({
 const clipboard = createClipboard({
   _agentSolveNote,
   _leaveNote: id => deletion.leaveNote(id),
-  duplicateNote: async id => {
-    const original = state.notes.find(n => n.id === id);
-    if (!original) return;
-    try {
-      const payload = {
-        title: `${original.title || 'Untitled'} (copy)`,
-        content: original.content || '',
-        note_type: original.note_type === 'todo' ? 'checklist' : (original.note_type || 'note'),
-        color: original.color || null,
-        label: original.label || null,
-        due_date: original.due_date || null,
-        repeat: original.repeat || 'none',
-        image_url: original.image_url || null,
-      };
-      if (Array.isArray(original.items)) {
-        payload.items = original.items.map(item => ({
-          text: String(item?.text ?? item ?? ''),
-          done: !!item?.done,
-          indent: item?.indent || 0,
-        }));
-      }
-      const copy = await api.saveNote(payload);
-      app.prependNote(copy);
-      _renderNotes();
-    } catch (_) {
-      uiModule.showError('Failed to copy note');
-    }
-  },
+  duplicateNote: id => _duplicateNote(id),
   deleteNote: id => deletion.deleteNow(id),
   bindMenuDismiss,
   dismissOrRemove,

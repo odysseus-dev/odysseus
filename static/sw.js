@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1521-scrollfix1';
+const CACHE_NAME = 'odysseus-v1522-copylist1';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -247,7 +247,7 @@ const PRECACHE = [
   '/static/js/emailLibrary/utils.js',
   '/static/js/emailLibrary/signatureFold.js',
   '/static/js/emailLibrary/state.js',
-  '/static/js/notes.js?v=20261216inlinenotes36',
+  '/static/js/notes.js?v=20261216inlinenotes37',
   '/static/js/features/notes/domain/recurrence.js',
   // Exact legacy URLs still reached by the Notes graph.
   '/static/js/toolWindowZOrder.js',

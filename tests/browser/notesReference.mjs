@@ -48,8 +48,8 @@ try {
       window.setInterval = (fn, ms, ...args) => { const id = interval(fn, ms, ...args); window.referenceIntervals.push({ id, ms }); return id; };
     });
     const publicAPI = await page.evaluate(async () => {
-      const mod = await import('/static/js/notes.js?v=20261216inlinenotes36');
-      const again = await import('/static/js/notes.js?v=20261216inlinenotes36');
+      const mod = await import('/static/js/notes.js?v=20261216inlinenotes37');
+      const again = await import('/static/js/notes.js?v=20261216inlinenotes37');
       window.referenceNotes = mod;
       mod.openPanel();
       return { names: Object.keys(mod).sort(), defaults: Object.keys(mod.default).sort(), arities: Object.fromEntries(Object.keys(mod).filter(k => k !== 'default').map(k => [k, mod[k].length])), asyncMethods: Object.keys(mod).filter(k => mod[k]?.constructor?.name === 'AsyncFunction').sort(), singleton: again === mod, bridge: window.notesModule === mod.default, aliases: mod.openNotes === mod.openPanel && mod.closeNotes === mod.closePanel && mod.isNotesOpen === mod.isPanelOpen && mod.default.openNotes === mod.openPanel };
