@@ -2735,8 +2735,8 @@ body.notes-mobile-mode .note-form.note-form-new .note-form-color-row {
   position: absolute;
   left: 14px;
   right: 14px;
-  bottom: 64px;
-  z-index: 3;
+  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  z-index: 10;
   padding: 10px;
   background: var(--panel);
   border: 1px solid var(--border);
