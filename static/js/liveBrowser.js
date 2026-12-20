@@ -770,7 +770,7 @@ function build() {
         <textarea class="lb-soft-input" rows="1" tabindex="-1" aria-label="Browser keyboard" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
       </div>
       <form class="lb-agent">
-        <span class="lb-agent-spark" aria-hidden="true"><svg class="lb-agent-spark-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3.2"/></svg><span class="lb-agent-spark-wave">▁▂▃</span></span>
+        <span class="lb-agent-spark" aria-hidden="true"><svg class="lb-agent-spark-icon" width="16" height="16" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 4v18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M8 8C13.3 7.3 18.7 7.3 24 8c-2.5 3.3-4.4 7.7-3.2 12.2-5.2-.1-10.5-.1-15.6 0C4.5 15.7 5.9 11.2 8 8Z" fill="currentColor"/><path d="M16 7.5c2.7-.2 5.3 0 8 .5-2.5 3.3-4.4 7.7-3.2 12.2-2.6-.1-5.2.1-7.8.5-.8-4.7.8-9.2 3-13.2Z" fill="#fff" opacity=".18"/><path d="M4 24Q10 20 16 24" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M16 22.75Q22 27.2 28 23.6Q28.6 24 28 24.4Q22 28.8 16 25.25Z" fill="currentColor"/></svg><span class="lb-agent-spark-wave">▁▂▃</span></span>
         <input class="lb-agent-input" type="text" placeholder="Ask the agent to use this browser" aria-label="Ask the agent to use this browser" autocomplete="off" spellcheck="false">
         <button type="button" class="lb-agent-model" title="Choose model" aria-label="Choose model">
           <span class="lb-agent-model-label">Model</span>
