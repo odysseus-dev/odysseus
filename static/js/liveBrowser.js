@@ -879,6 +879,20 @@ function build() {
     }
   };
   agentLastBtn?.addEventListener('click', toggleAgentLastPop);
+  agentLastPop?.addEventListener('click', async (e) => {
+    const link = e.target.closest?.('a[href]');
+    if (!link) return;
+    const href = link.href || link.getAttribute('href') || '';
+    if (!/^https?:\/\//i.test(href)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    agentLastPop.hidden = true;
+    agentLastBtn?.setAttribute('aria-expanded', 'false');
+    if (urlInput) {
+      urlInput.value = href;
+      await go();
+    }
+  });
   document.addEventListener('click', (e) => {
     if (!agentLastPop || agentLastPop.hidden) return;
     if (agentLastPop.contains(e.target) || agentLastBtn?.contains(e.target)) return;
