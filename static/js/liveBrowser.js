@@ -888,10 +888,13 @@ function build() {
     e.stopPropagation();
     agentLastPop.hidden = true;
     agentLastBtn?.setAttribute('aria-expanded', 'false');
-    if (urlInput) {
+    if (running) {
+      await tabAction('new', null, href);
+    } else if (urlInput) {
       urlInput.value = href;
-      await go();
+      await start(href);
     }
+    stage?.focus();
   });
   document.addEventListener('click', (e) => {
     if (!agentLastPop || agentLastPop.hidden) return;
@@ -1293,13 +1296,15 @@ async function loadTabs() {
   } catch (_) {}
 }
 
-async function tabAction(action, id) {
+async function tabAction(action, id, url = null) {
   if (!running) return;
   try {
+    const payload = { action, id };
+    if (url) payload.url = url;
     const res = await fetch('/api/live-browser/tabs', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, id }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) { setStatus(String(data.detail || 'Tab action failed'), false); return; }
@@ -1309,8 +1314,8 @@ async function tabAction(action, id) {
       const active = tabs.find((tab) => tab.active);
       if (action === 'new') {
         urlInput.value = active?.url && active.url !== 'about:blank' ? active.url : '';
-              updateBookmarkStar();
-        setTimeout(() => { urlInput.focus(); urlInput.select(); }, 0);
+        updateBookmarkStar();
+        if (!url) setTimeout(() => { urlInput.focus(); urlInput.select(); }, 0);
         setTimeout(loadTabs, 400);
         setTimeout(loadTabs, 1200);
       } else if (active?.url && document.activeElement !== urlInput) {
