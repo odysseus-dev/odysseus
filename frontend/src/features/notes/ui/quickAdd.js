@@ -552,7 +552,7 @@ export function createQuickAdd({
           payload = { title, note_type: 'note', content: noteText };
         }
         payload.color = color || null;
-        payload.image_url = imageUrl || null;
+        if (imageUrl) payload.image_url = imageUrl;
         if (pinned) payload.pinned = true;
         if (reminder) payload.due_date = reminder;
         if (reminder && repeat && repeat !== 'none') payload.repeat = repeat;

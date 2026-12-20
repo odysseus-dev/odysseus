@@ -10,7 +10,7 @@ import modelsModule from './js/models.js';
 import ragModule from './js/rag.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20261216remindercss1';
+import chatModule from './js/chat.js?v=20261216notefixsave1';
 import compareModule from './js/compare/index.js?v=20260909mobilepaneaddscroll1';
 import documentModule from './js/document.js?v=20261202recipientdraft2';
 import searchChatModule from './js/search-chat.js';
@@ -37,7 +37,7 @@ import galleryModule from './js/gallery.js?v=20261212galleryreadonly1';
 import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20260829chatstyle12';
 import tasksModule from './js/tasks.js?v=20261128tasksgallery15';
 import calendarModule from './js/calendar.js?v=20261211emailsource1';
-import notesModule from './js/notes.js?v=20261216inlinenotes35';
+import notesModule from './js/notes.js?v=20261216inlinenotes36';
 import adminModule from './js/admin.js?v=20261205quicksearchlabel1';
 import settingsModule from './js/settings.js?v=20261206gallerydefaults1';
 // Eagerly bind unified minimize/restore behavior across all tool modals.

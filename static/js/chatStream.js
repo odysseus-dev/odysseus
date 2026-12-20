@@ -208,7 +208,7 @@ export function handleUIControl(uiData) {
           if (fn) fn(uiData.view ? { tab: uiData.view } : undefined);
         }).catch(function(){});
       } else if (panel === 'notes') {
-        import('./notes.js?v=20261216inlinenotes35').then(function(mod) {
+        import('./notes.js?v=20261216inlinenotes36').then(function(mod) {
           var fn = mod.openPanel || mod.openNotes || (mod.default && (mod.default.openPanel || mod.default.openNotes));
           if (fn) fn();
         }).catch(function(){});
