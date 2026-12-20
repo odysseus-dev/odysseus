@@ -162,7 +162,15 @@ def _pip_dist_name(pkg: dict) -> str:
     return (pkg.get("name") or "").replace("_", "-")
 
 
+# Catalog rows that are feature bundles rather than importable modules: the
+# module their pip spec installs.
+_OPTIONAL_DEPENDENCY_IMPORT_NAMES = {
+    "office_docs": "markitdown",
+}
+
+
 def _import_optional_dependency_for_status(name: str):
+    name = _OPTIONAL_DEPENDENCY_IMPORT_NAMES.get(name, name)
     prepare_optional_dependency_import(name)
     return importlib.import_module(name)
 
