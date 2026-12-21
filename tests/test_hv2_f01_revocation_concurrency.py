@@ -1,7 +1,6 @@
 """Order policy publication and real held effects on independent SQLite writers."""
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import os
@@ -24,7 +23,7 @@ from src.agent_runtime.tool_policy_authority import (
     get_tool_policy_record,
     initialize_tool_policy,
 )
-from tests.test_hv2_b5_l_original_owner import host, launch, reached
+from tests.test_hv2_b5_l_original_owner import host, launch, reached, turn_pool
 from tests.test_hv2_native_document_concurrency import (
     PROMPT,
     WAIT,
@@ -86,7 +85,7 @@ async def test_enabled_held_exact_approval_refuses_once_without_effect(policy_ho
 
     monkeypatch.setattr(tool_execution, "execute_tool_block", dispatch)
     monkeypatch.setattr(document_creation, "commit_document_creation", starts.append)
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    async with turn_pool(domain, 1) as pool:
         chunks = await asyncio.wait_for(launch(pool, holder), WAIT)
     results = [json.loads(chunk[6:]) for chunk in chunks
                if chunk.startswith("data: {") and '"type": "tool_output"' in chunk]
@@ -118,7 +117,7 @@ async def test_committed_disable_beats_entered_native_writer(policy_host, native
 
     monkeypatch.setattr(document_creation, "commit_document_creation", commit)
     monkeypatch.setattr(document_creation, "_stage_document_creation", lambda *a, **kw: starts.append(kw))
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    async with turn_pool(domain, 1) as pool:
         future = launch(pool, holder)
         try:
             await reached(entered.is_set)
@@ -188,7 +187,7 @@ async def test_native_writer_commits_before_waiting_admin_disable(policy_host, n
             return epoch
 
     monkeypatch.setattr(document_creation, "_stage_document_creation", stage_while_holding_writer)
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    async with turn_pool(domain, 2) as pool:
         native = launch(pool, first)
         try:
             await reached(authorized.is_set)
@@ -279,11 +278,11 @@ async def test_twenty_contenders_bound_admission_and_sqlite_timeout(policy_host,
     sql_event.listen(database.engine, "before_cursor_execute", before_sql)
     sql_event.listen(database.engine, "checkin", reset_sqlite)
     try:
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        async with turn_pool(domain, 4) as pool:
             active = [launch(pool, holder) for holder in holders[:2]]
             pending = []
             try:
-                await reached(lambda: all(event.is_set() for event in before_writer.values()))
+                await reached(lambda: all(event.is_set() for event in before_writer.values()), *active)
                 pending = [launch(pool, holder) for holder in holders[2:4]]
                 await reached(lambda: domain.arbiter.pending_count == 2)
                 assert len(domain.arbiter.unresolved_leases) == 2
@@ -305,14 +304,13 @@ async def test_twenty_contenders_bound_admission_and_sqlite_timeout(policy_host,
                     blocker.execute("BEGIN IMMEDIATE")
                     try:
                         release.set()
-                        await reached(lambda: all(event.is_set() for event in wait_begun.values()))
+                        await reached(lambda: all(event.is_set() for event in wait_begun.values()), active[1])
                         await reached(timed_out.is_set)
                     finally:
                         blocker.rollback()
                 result = await asyncio.wait_for(asyncio.gather(*active, pending[1]), WAIT)
             finally:
                 release.set()
-                await asyncio.gather(*active, *pending, return_exceptions=True)
     finally:
         sql_event.remove(database.engine, "before_cursor_execute", before_sql)
         sql_event.remove(database.engine, "checkin", reset_sqlite)

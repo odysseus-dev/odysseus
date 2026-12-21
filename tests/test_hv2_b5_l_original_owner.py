@@ -2,7 +2,7 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import asynccontextmanager, closing, contextmanager
 import json
 import threading
 
@@ -44,9 +44,17 @@ LIMITS = ArbitrationLimits(2, 2, 1, 1)
 CLAIMS = (("shared", "write"),)
 
 
-async def reached(predicate):
+def tool_results(chunks):
+    """What a turn's tools reported, or its whole stream when no tool ran."""
+    return [chunk for chunk in chunks if '"type": "tool_output"' in chunk] or chunks
+
+
+async def reached(predicate, *turns):
+    """Wait for a state. A turn that ends before it is reported with its tool results."""
     async with asyncio.timeout(WAIT):
         while not predicate():
+            for turn in turns:
+                assert not turn.done(), tool_results(turn.result())
             await asyncio.sleep(0.005)
 
 
@@ -63,6 +71,28 @@ async def host(native_env):
 
 def launch(pool, holder):
     return asyncio.wrap_future(pool.submit(run_turn, holder))
+
+
+@asynccontextmanager
+async def turn_pool(domain, workers):
+    """Run held turns on worker threads and join them while this loop keeps running.
+
+    A turn settles its lease through the arbiter on this loop, so a blocking join
+    from here can never finish while one is still running. When the body fails,
+    queued turns may also be waiting on leases nobody will settle: closing the
+    bridge withdraws them, and the test reports its own failure.
+    """
+    pool = ThreadPoolExecutor(max_workers=workers)
+    failed = True
+    try:
+        yield pool
+        failed = False
+    finally:
+        if failed:
+            domain.arbiter.close()
+        join = threading.Thread(target=pool.shutdown, daemon=True)
+        join.start()
+        await reached(lambda: not join.is_alive())
 
 
 @pytest.mark.parametrize("ordering", ["out-of-order", "sqlite-contention"])
@@ -162,7 +192,7 @@ async def test_real_native_overlap_keeps_exact_owner_and_results(native_env, hos
     sql_event.listen(database.engine, "before_cursor_execute", in_writer)
     sql_event.listen(database.engine, "after_cursor_execute", after_writer_sql)
     try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        async with turn_pool(domain, 2) as pool:
             first_result = asyncio.wrap_future(pool.submit(consume_and_finalize, first))
             try:
                 await reached(first_inside.is_set)
@@ -240,10 +270,10 @@ async def test_same_source_waits_before_durable_grant(native_env, host, monkeypa
         return await consume(second, messages=PROMPT)
 
     monkeypatch.setattr(document_creation, "commit_document_creation", at_writer)
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    async with turn_pool(domain, 2) as pool:
         first_result = launch(pool, first)
         try:
-            await reached(entered.is_set)
+            await reached(entered.is_set, first_result)
             second_result = asyncio.wrap_future(pool.submit(asyncio.run, tracked_second()))
             await reached(lambda: domain.arbiter.pending_count == 1)
             with store.inspect_snapshot() as raw:
@@ -251,7 +281,7 @@ async def test_same_source_waits_before_durable_grant(native_env, host, monkeypa
             assert len(domain.arbiter.unresolved_leases) == 1
             if outcome == "queued-revoke":
                 allow_commit.set()
-                await reached(committed.is_set)
+                await reached(committed.is_set, first_result)
                 with closing(database.engine.raw_connection()) as raw:
                     revoke_project_member(raw, "alpha", "alice")
                     raw.commit()
@@ -265,7 +295,8 @@ async def test_same_source_waits_before_durable_grant(native_env, host, monkeypa
         finally:
             allow_commit.set()
             release_first.set()
-        assert len(output_ids(await asyncio.wait_for(first_result, WAIT))) == 1
+        first_chunks = await asyncio.wait_for(first_result, WAIT)
+        assert len(output_ids(first_chunks)) == 1, tool_results(first_chunks)
         if outcome != "queued-cancel":
             chunks = await asyncio.wait_for(second_result, WAIT)
             assert not output_ids(chunks)
@@ -298,7 +329,7 @@ async def test_after_admission_refusal_precedes_any_durable_grant(native_env, ho
 
     monkeypatch.setattr(holder, "_revalidate_native_admission", after_admission)
     monkeypatch.setattr(document_creation, "commit_document_creation", starts.append)
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    async with turn_pool(domain, 1) as pool:
         result = launch(pool, holder)
         try:
             await reached(admitted.is_set)
@@ -367,7 +398,7 @@ async def test_uncertainty_retains_exact_lease_and_durable_conflict(native_env, 
     if fault == "writer-cancel":
         sql_event.listen(database.engine, "after_cursor_execute", cancel_writer)
     try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        async with turn_pool(domain, 1) as pool:
             result = launch(pool, holder)
             if fault == "writer-cancel":
                 with pytest.raises(asyncio.CancelledError):
@@ -413,7 +444,7 @@ async def test_held_gate08_refuses_exact_approval_without_claiming(native_env, h
     starts = []
     monkeypatch.setattr(tool_execution, "execute_tool_block", dispatch_with_approval)
     monkeypatch.setattr(document_creation, "commit_document_creation", starts.append)
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    async with turn_pool(domain, 1) as pool:
         chunks = await asyncio.wait_for(launch(pool, holder), WAIT)
     assert any("durable_dispatch_unavailable" in chunk for chunk in chunks)
     assert not starts and not approval._claimed
@@ -437,10 +468,11 @@ async def test_held_runtime_bounds_and_overload(native_env, host, monkeypatch):
         return real_commit(prepared)
 
     monkeypatch.setattr(document_creation, "commit_document_creation", at_writer)
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    async with turn_pool(domain, 4) as pool:
         try:
             futures = [launch(pool, holder) for holder in holders[:2]]
-            await reached(lambda: all(marked[holder.authority.request_id].is_set() for holder in holders[:2]))
+            await reached(lambda: all(marked[holder.authority.request_id].is_set() for holder in holders[:2]),
+                          *futures)
             futures.extend(launch(pool, holder) for holder in holders[2:4])
             await reached(lambda: domain.arbiter.pending_count == 2)
             assert len(domain.arbiter.unresolved_leases) == 2
@@ -450,7 +482,9 @@ async def test_held_runtime_bounds_and_overload(native_env, host, monkeypatch):
             assert not any(marked[holder.authority.request_id].is_set() for holder in holders[2:])
         finally:
             release.set()
-        assert all(len(output_ids(chunks)) == 1 for chunks in await asyncio.wait_for(asyncio.gather(*futures), WAIT))
+        for future in futures:
+            chunks = await asyncio.wait_for(future, WAIT)
+            assert len(output_ids(chunks)) == 1, tool_results(chunks)
     assert not marked[holders[4].authority.request_id].is_set()
     assert not domain.arbiter.unresolved_leases and not domain.arbiter.pending_count
     with read_only_database(path, allow_wal=True) as raw:
@@ -492,7 +526,7 @@ async def test_sqlite_contention_delays_cancellation_until_actual_writer_exit(na
     sql_event.listen(database.engine, "before_cursor_execute", trace_begin)
     sql_event.listen(database.engine, "after_cursor_execute", clear_trace)
     try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        async with turn_pool(domain, 1) as pool:
             result = launch(pool, holder)
             try:
                 await reached(entered.is_set)
