@@ -532,7 +532,14 @@ export function syncVisualMarkdownToDoc(rich, { doc = null } = {}) {
     renderMarkdownSyncWarningBanner(reasons);
     return targetDoc.content;
   };
-  if (!lossless) return blockSync(fidelityReasons.length ? fidelityReasons : ['unsupported visual formatting']);
+  if (!lossless) {
+    // A lossy baseline that has not been edited further is already what was
+    // accepted (e.g. after "Convert to Visual" or "Save anyway"); do not keep
+    // re-blocking every sync while the visual DOM still serializes identically.
+    const sameLossyBaseline = typeof targetDoc._visualBaselineCanonical === 'string'
+      && serialized === targetDoc._visualBaselineCanonical;
+    if (!sameLossyBaseline) return blockSync(fidelityReasons.length ? fidelityReasons : ['unsupported visual formatting']);
+  }
   if (typeof targetDoc._visualBaselineMarkdown === 'string'
       && targetDoc.content !== targetDoc._visualBaselineMarkdown) {
     return blockSync(['document source changed while visual edits were pending']);
@@ -748,6 +755,15 @@ export function renderMarkdownCompatBanner(reasons = []) {
       if (typeof _setMarkdownEditorMode === 'function') {
         _setMarkdownEditorMode('visual', { focus: true, persistPreference: true, notifyBlocked: true });
       }
+      // Converting explicitly accepts the visual editor's canonical form; if the
+      // first sync flags rich-only formatting, save the best-effort Markdown
+      // automatically instead of blocking the user right after converting.
+      const settleConverted = () => {
+        const current = activeDocId ? docs.get(activeDocId) : null;
+        if (current && current._visualSyncBlocked) saveVisualDraftAnyway(current);
+      };
+      setTimeout(settleConverted, 50);
+      setTimeout(settleConverted, 300);
     } catch (_) {}
   });
 
