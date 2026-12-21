@@ -802,12 +802,12 @@ body.notes-mobile-mode .note-card-pin {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
 }
 body.notes-mobile-mode .note-checklist-preview {
-  gap: 2px;
+  gap: 0;
 }
 body.notes-mobile-mode .note-checklist-preview .note-checkbox {
-  padding-top: 5px;
-  padding-bottom: 5px;
-  line-height: 1.35;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  line-height: 1.3;
 }
 body.notes-mobile-mode .note-card-pin.active {
   opacity: 1;
