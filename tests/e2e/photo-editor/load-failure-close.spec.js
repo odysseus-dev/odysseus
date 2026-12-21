@@ -20,28 +20,31 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await page.evaluate(() => localStorage.setItem('ge-preflight-dismissed', '1'));
   await page.locator('#tool-gallery-btn').waitFor({ state: 'attached', timeout: 20_000 });
+  // Import in one evaluate, call from a second, synchronous one, as
+  // openBlankEditor() does in helpers.js. An async evaluate that awaits the
+  // import and then calls into the gallery or the editor fails with
+  // "Resulting promise was garbage collected" when a GC lands right after it
+  // settles. No evaluate below this point is async.
   await page.evaluate(async () => {
     window.__photoEditorImport = path => import(path);
-    const gallery = await window.__photoEditorImport('/static/js/gallery.js?v=20260830editor4');
-    gallery.openGallery();
+    window.__photoEditorGallery = await window.__photoEditorImport('/static/js/gallery.js?v=20260830editor4');
+    window.__photoEditorModule = await window.__photoEditorImport('/static/js/galleryEditor.js');
   });
+  await page.evaluate(() => { window.__photoEditorGallery.openGallery(); });
   await page.locator('#gallery-editor-tab').waitFor({ state: 'visible', timeout: 20_000 });
   await page.locator('#gallery-editor-tab').click();
   await expect(page.locator('#gallery-editor-container .gallery-editor-landing')).toBeVisible();
 });
 
 async function openEditor(page, args) {
-  await page.evaluate(async openArgs => {
-    const editor = await window.__photoEditorImport('/static/js/galleryEditor.js');
-    editor.openEditor(...openArgs);
-  }, args);
+  await page.evaluate(openArgs => { window.__photoEditorModule.openEditor(...openArgs); }, args);
 }
 
 async function expectBackOnLanding(page, expectedToast) {
   await expect.poll(() => toasts).toContain(expectedToast);
   await expect(page.locator('#gallery-editor-container .gallery-editor-landing')).toBeVisible();
-  expect(await page.evaluate(async () => {
-    const editor = await window.__photoEditorImport('/static/js/galleryEditor.js');
+  expect(await page.evaluate(() => {
+    const editor = window.__photoEditorModule;
     return {
       open: editor.isEditorOpen(),
       mounted: !!document.querySelector('#gallery-editor-container > .ge-editor-body'),
@@ -87,8 +90,8 @@ test('a load failure from a closed session leaves the next session open', async 
     await route.fulfill({ status: 404, json: { detail: 'Not found' } });
   });
   await openEditor(page, [null, null, null, 'Slow draft', 'slow-missing-draft']);
-  await page.evaluate(async () => {
-    const editor = await window.__photoEditorImport('/static/js/galleryEditor.js');
+  await page.evaluate(() => {
+    const editor = window.__photoEditorModule;
     editor.closeEditor({ force: true });
     editor.openEditor(null, null, { w: 320, h: 240 }, 'Next session');
   });
@@ -98,8 +101,8 @@ test('a load failure from a closed session leaves the next session open', async 
   // The stale "not found" answer for the first session must not close the
   // second one, nor tell the user about a draft they are no longer opening.
   await page.waitForTimeout(1000);
-  expect(await page.evaluate(async () => {
-    const editor = await window.__photoEditorImport('/static/js/galleryEditor.js');
+  expect(await page.evaluate(() => {
+    const editor = window.__photoEditorModule;
     return { open: editor.isEditorOpen(), mounted: !!document.querySelector('.ge-main-canvas') };
   })).toEqual({ open: true, mounted: true });
   expect(toasts).toEqual([]);
