@@ -1,19 +1,10 @@
 /** Application-owned filtering, searching and note ordering. */
 import { _noteTags, _visibleNoteTags, _nextGoalStep, _isCalendarReminderNote, isOwnNote } from '../domain/noteRules.js';
 import { _hasTimeComponent } from '../domain/recurrence.js';
-/** A search box value as lower-case words; blank or whitespace-only gives none. */
-export function searchTerms(query) {
-  return String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
-}
+import { noteMatchesSearch, searchWords } from '../domain/noteSearch.js';
 
-/** Every word must appear somewhere in the note (title, body, tags or a task),
- *  in any order and not necessarily in the same field. */
-function noteMatchesSearch(note, terms) {
-  const fields = [note.title, note.content, note.label];
-  if (Array.isArray(note.items)) for (const it of note.items) fields.push(it && it.text);
-  const haystack = fields.map(f => String(f || '').toLowerCase()).join('\n');
-  return terms.every(term => haystack.includes(term));
-}
+/** A search box value as lower-case words; blank or whitespace-only gives none. */
+export const searchTerms = searchWords;
 
 export function createQueries({
   _hasActiveReminder,
@@ -36,8 +27,7 @@ export function createQueries({
       // Today view: only goals that still have an unchecked step.
       filtered = filtered.filter(n => n.note_type === 'goal' && !n.archived && _nextGoalStep(n));
     }
-    const terms = searchTerms(state.searchQuery);
-    if (terms.length) filtered = filtered.filter(n => noteMatchesSearch(n, terms));
+    if (searchTerms(state.searchQuery).length) filtered = filtered.filter(n => noteMatchesSearch(n, state.searchQuery));
     const sorted = [...filtered].sort((a, b) => {
       // Notes shared with me follow mine, under their own header.
       const aOwn = isOwnNote(a);
