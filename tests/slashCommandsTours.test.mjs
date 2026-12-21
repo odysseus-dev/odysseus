@@ -1250,3 +1250,445 @@ test('Task 1 to Task 2 handoff and legacy overlay clearing work deterministicall
     restoreDom();
   }
 });
+
+// ── Research tour ──
+
+function buildResearchDom(dom, { open = true } = {}) {
+  const body = dom.document.body;
+  const chatHistory = addEl(body, 'div', { id: 'chat-history' });
+  const msg = addEl(body, 'textarea', { id: 'message' });
+  const opener = addEl(body, 'button', { id: 'tool-research-btn' });
+  let overlay = null;
+  let settingsToggle = null;
+  const mountOverlay = () => {
+    overlay = addEl(body, 'div', { id: 'research-overlay' });
+    addEl(overlay, 'div', { id: 'research-pane' });
+    addEl(overlay, 'input', { id: 'research-query' });
+    settingsToggle = addEl(overlay, 'button', { id: 'research-settings-toggle' });
+    const settingsBody = addEl(overlay, 'div', { id: 'research-settings-body' });
+    settingsBody.style.display = 'none';
+    settingsToggle.addEventListener('click', () => {
+      settingsBody.style.display = settingsBody.style.display === 'none' ? '' : 'none';
+    });
+    return overlay;
+  };
+  if (open) mountOverlay();
+  return {
+    chatHistory,
+    msg,
+    opener,
+    mountOverlay,
+    get overlay() { return overlay; },
+    get settingsToggle() { return settingsToggle; },
+  };
+}
+
+async function flushTour(dom, turns = 8) {
+  for (let i = 0; i < turns; i++) await Promise.resolve();
+  dom.flushRaf(2);
+}
+
+function tooltipText(dom) {
+  return dom.document.getElementById('tour-tooltip')?.querySelector('.tour-text')?.innerHTML || '';
+}
+
+test('Research tour: external cancelActiveTour settles the run, removes the overlay, and detaches halo listeners', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  const timers = installControlledTimers();
+  try {
+    const refs = buildResearchDom(dom);
+    const mod = await loadSlashCommands(dom);
+
+    let settled = false;
+    const runPromise = mod.handleSlashCommand('/tour-research').then(v => { settled = true; return v; });
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('Welcome to Deep Research'));
+    assert.equal(dom.window.getWindowListenerCount('resize'), 1);
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 1);
+
+    globalThis.window.cancelActiveTour('modal-opened');
+    await flushTour(dom);
+
+    assert.equal(settled, true, 'Research tour Promise must settle on cancelActiveTour()');
+    assert.equal(await runPromise, true);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0, 'resize listeners must be detached');
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 0, 'scroll listeners must be detached');
+    assert.equal(refs.overlay.isConnected, true, 'Cancelling the tour must leave the Research overlay open');
+    assert.equal(refs.chatHistory.children.length, 0, 'Cancelled tour must not emit its completion reply');
+  } finally {
+    timers.restore();
+    restoreDom();
+  }
+});
+
+test('Research tour: cancellation while the overlay is opening settles without mounting or an open error', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  const timers = installControlledTimers();
+  try {
+    const refs = buildResearchDom(dom, { open: false });
+    const mod = await loadSlashCommands(dom);
+    const baseEscCount = _openMenuCount();
+
+    let settled = false;
+    const runPromise = mod.handleSlashCommand('/tour-research').then(v => { settled = true; return v; });
+    await timers.flushMicrotasks();
+    assert.equal(refs.opener.clickCount, 1);
+    assert.equal(settled, false);
+    assert.equal(timers.pendingCount(), 1, 'Overlay open wait must have one pending poll timer');
+
+    globalThis.window.cancelActiveTour('cancel-during-open');
+    await timers.flushMicrotasks();
+
+    assert.equal(settled, true, 'Research tour must settle when cancelled during the open wait');
+    assert.equal(timers.pendingCount(), 0, 'Cancelled open wait must not leave a poll timer');
+    assert.equal(await runPromise, true);
+
+    refs.mountOverlay();
+    await timers.drainTimers();
+    dom.flushRaf(3);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(_openMenuCount(), baseEscCount);
+    assert.equal(refs.chatHistory.children.length, 0, 'Cancelled open wait must not emit the open error');
+  } finally {
+    timers.restore();
+    restoreDom();
+  }
+});
+
+test('Research tour: Escape dismisses the tour before the Research overlay and unregisters cleanly', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  const cleanups = [];
+  try {
+    const refs = buildResearchDom(dom);
+    const mod = await loadSlashCommands(dom);
+    const baseStackDepth = _openMenuCount();
+
+    let overlayClosed = 0;
+    cleanups.push(registerEscapeLayer(() => { overlayClosed += 1; }));
+
+    let settled = false;
+    const runPromise = mod.handleSlashCommand('/tour-research').then(v => { settled = true; return v; });
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('Welcome to Deep Research'));
+    assert.equal(_openMenuCount(), baseStackDepth + 2, 'Active Research tour must register above the overlay layer');
+
+    assert.equal(dismissTopEscapeLayer(), true);
+    await flushTour(dom);
+    assert.equal(overlayClosed, 0, 'First Escape must not dismiss the Research overlay');
+    assert.equal(settled, true, 'Escape dismissal must settle the Research tour Promise');
+    assert.equal(await runPromise, true);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0);
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 0);
+    assert.equal(refs.overlay.isConnected, true);
+
+    assert.equal(dismissTopEscapeLayer(), true);
+    assert.equal(overlayClosed, 1, 'Second Escape reaches the underlying overlay layer');
+    assert.equal(_openMenuCount(), baseStackDepth);
+  } finally {
+    cleanups.forEach(fn => fn());
+    restoreDom();
+  }
+});
+
+test('Research tour: preserves step order, Back, settings expansion, and completion reply', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  try {
+    const refs = buildResearchDom(dom);
+    refs.msg.value = '/tour-research';
+    const mod = await loadSlashCommands(dom);
+    const baseStackDepth = _openMenuCount();
+
+    const runPromise = mod.handleSlashCommand('/tour-research');
+    await flushTour(dom);
+    assert.equal(refs.msg.value, '', 'Tour must clear the composer input');
+    assert.equal(dom.document.body.classList.contains('tour-active'), true);
+    let tt = dom.document.getElementById('tour-tooltip');
+    assert.ok(tooltipText(dom).includes('Welcome to Deep Research'));
+    assert.equal(tt.querySelector('[data-act="back"]').classList.contains('disabled'), true);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 1);
+
+    clickTooltipAct(tt, 'next');
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('Type what you want to researched here'));
+    clickTooltipAct(tt, 'back');
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('Welcome to Deep Research'));
+
+    const expected = [
+      'Type what you want to researched here',
+      '<b>Rounds</b> is how long',
+      'When a report finishes',
+    ];
+    for (const fragment of expected) {
+      clickTooltipAct(tt, 'next');
+      await flushTour(dom);
+      assert.ok(tooltipText(dom).includes(fragment), `Expected step text containing ${fragment}`);
+      assert.equal(dom.document.querySelectorAll('.tour-halo').length, 1, 'Exactly one halo per step');
+    }
+    assert.equal(refs.settingsToggle.clickCount, 1, 'Rounds step must expand collapsed research settings once');
+    tt = dom.document.getElementById('tour-tooltip');
+    assert.equal(tt.querySelector('[data-act="skip"]').innerHTML, 'done');
+
+    clickTooltipAct(tt, 'next');
+    await flushTour(dom);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0);
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 0);
+    assert.equal(_openMenuCount(), baseStackDepth);
+
+    assert.equal(await runPromise, true);
+    const reply = refs.chatHistory.children[refs.chatHistory.children.length - 1];
+    const replyBody = reply.querySelector('.body');
+    assert.ok(replyBody.textContent.startsWith('That’s Deep Research'));
+    const libLink = replyBody.children.find(ch => ch.tagName === 'BUTTON');
+    assert.ok(libLink, 'Completion reply must include the Library link');
+    assert.equal(libLink.textContent, 'Library');
+  } finally {
+    restoreDom();
+  }
+});
+
+// ── Compare tour ──
+
+function buildCompareDom(dom) {
+  const body = dom.document.body;
+  const chatHistory = addEl(body, 'div', { id: 'chat-history' });
+  addEl(body, 'textarea', { id: 'message' });
+  const overlay = addEl(body, 'div', { id: 'compare-model-overlay' });
+  addEl(overlay, 'div', { classes: ['modal-body'] });
+  addEl(overlay, 'div', { classes: ['compare-blind-toggle'] });
+  addEl(overlay, 'div', { classes: ['compare-parallel-toggle'] });
+  addEl(overlay, 'div', { classes: ['compare-dice-toggle'] });
+  addEl(overlay, 'button', { classes: ['research-start-btn'] });
+  const showPanes = () => {
+    overlay.remove();
+    addEl(body, 'button', { id: 'compare-add-btn' });
+    addEl(body, 'button', { id: 'compare-shuffle-btn' });
+    addEl(body, 'button', { id: 'cmp-eval-btn' });
+    addEl(body, 'button', { id: 'compare-check-btn' });
+  };
+  return { chatHistory, overlay, showPanes };
+}
+
+async function walkComparePhaseOne(dom) {
+  const expected = ['Pick what type of test', '<b>Blind Mode</b>', '<b>Parallel</b>', '<b>Shuffle</b> picks'];
+  for (const fragment of expected) {
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes(fragment), `Expected Compare step text containing ${fragment}`);
+    clickTooltipAct(dom.document.getElementById('tour-tooltip'), 'next');
+  }
+  await flushTour(dom);
+  assert.ok(tooltipText(dom).includes('Click <b>Start</b> when ready'));
+}
+
+test('Compare tour: skipping during the Start wait stops the compare panes poll', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  const timers = installControlledTimers();
+  try {
+    const refs = buildCompareDom(dom);
+    const mod = await loadSlashCommands(dom);
+
+    let settled = false;
+    const runPromise = mod.handleSlashCommand('/tour-compare').then(v => { settled = true; return v; });
+    await walkComparePhaseOne(dom);
+    assert.equal(timers.pendingCount(), 1, 'Start wait polls for the compare panes');
+
+    clickTooltipAct(dom.document.getElementById('tour-tooltip'), 'skip');
+    await timers.flushMicrotasks();
+
+    assert.equal(settled, true, 'Skip during the Start wait must end the tour');
+    assert.equal(await runPromise, true);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0);
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 0);
+    assert.equal(timers.pendingCount(), 0, 'Skip must cancel the pending compare panes poll');
+
+    // Even if a stale callback ran, the poll must not re-arm.
+    await timers.drainTimers();
+    assert.equal(timers.pendingCount(), 0);
+    refs.showPanes();
+    await timers.drainTimers();
+    dom.flushRaf(3);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null, 'Skipped tour must not resume when panes appear');
+    assert.equal(refs.chatHistory.children.length, 0);
+  } finally {
+    timers.restore();
+    restoreDom();
+  }
+});
+
+test('Compare tour: Start wait advances to the compare panes and completes once they appear', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  const timers = installControlledTimers();
+  try {
+    const refs = buildCompareDom(dom);
+    const mod = await loadSlashCommands(dom);
+
+    const runPromise = mod.handleSlashCommand('/tour-compare');
+    await walkComparePhaseOne(dom);
+    assert.equal(timers.pendingCount(), 1);
+
+    // Panes not ready yet: the poll keeps waiting.
+    await timers.runNextTimer();
+    assert.equal(timers.pendingCount(), 1);
+    assert.ok(tooltipText(dom).includes('Click <b>Start</b> when ready'));
+
+    // Panes appear: the poll resolves, then the 300ms breather runs.
+    refs.showPanes();
+    await timers.runNextTimer();
+    assert.equal(timers.pendingCount(), 1, 'Only the post-wait breather is pending once panes appear');
+    await timers.runNextTimer();
+    dom.flushRaf(2);
+    assert.equal(timers.pendingCount(), 0, 'Poll must not re-arm after the panes appear');
+
+    const tt = dom.document.getElementById('tour-tooltip');
+    assert.ok(tooltipText(dom).includes('Add more <b>Models</b>'));
+    assert.equal(tt.querySelector('[data-act="back"]').classList.contains('disabled'), true);
+    clickTooltipAct(tt, 'next');
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('<b>Shuffle</b> to randomize'));
+    clickTooltipAct(tt, 'next');
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('curated <b>comparison prompts</b>'));
+    assert.equal(tt.querySelector('[data-act="skip"]').innerHTML, 'done');
+    clickTooltipAct(tt, 'next');
+    await flushTour(dom);
+
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0);
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 0);
+    assert.equal(await runPromise, true);
+    const reply = refs.chatHistory.children[refs.chatHistory.children.length - 1];
+    assert.ok(reply.querySelector('.body').textContent.startsWith('That’s it, you’ll figure out the rest!'));
+  } finally {
+    timers.restore();
+    restoreDom();
+  }
+});
+
+// ── Library tour ──
+
+test('Library tour: Back on the first editor step stays there, and forward navigation completes', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  const timers = installControlledTimers();
+  try {
+    const body = dom.document.body;
+    const chatHistory = addEl(body, 'div', { id: 'chat-history' });
+    addEl(body, 'textarea', { id: 'message' });
+    const lib = addEl(body, 'div', { id: 'doclib-modal' });
+    addEl(lib, 'div', { classes: ['doclib-modal-content'] });
+    addEl(lib, 'button', { id: 'doclib-create-btn' });
+    const grid = addEl(lib, 'div', { id: 'doclib-grid' });
+    addEl(grid, 'div', { classes: ['doclib-card'] });
+    const close = addEl(lib, 'button', { id: 'doclib-close' });
+    close.addEventListener('click', () => lib.remove());
+
+    const fetchCalls = [];
+    globalThis.fetch = async (url) => {
+      fetchCalls.push(String(url));
+      return { ok: true, json: async () => ({ documents: [{ id: 'doc-1' }] }) };
+    };
+    const loaded = [];
+    dom.window.documentModule = {
+      loadDocument: async (id) => {
+        loaded.push(id);
+        const pane = addEl(body, 'div', { id: 'doc-editor-pane' });
+        addEl(pane, 'div', { id: 'doc-tab-bar' });
+        addEl(pane, 'select', { id: 'doc-language-select' });
+        addEl(pane, 'textarea', { id: 'doc-editor-textarea' });
+      },
+    };
+
+    const mod = await loadSlashCommands(dom);
+    const runPromise = mod.handleSlashCommand('/tour-library');
+
+    // Library phase: first step Back stays disabled, then walk forward.
+    await flushTour(dom);
+    let tt = dom.document.getElementById('tour-tooltip');
+    assert.ok(tooltipText(dom).includes('Welcome to Library'));
+    assert.equal(tt.querySelector('[data-act="back"]').classList.contains('disabled'), true);
+    for (const fragment of ['<b>Create</b> a fresh blank document', 'Each card is a saved document']) {
+      clickTooltipAct(tt, 'next');
+      await flushTour(dom);
+      assert.ok(tooltipText(dom).includes(fragment), `Expected Library step text containing ${fragment}`);
+    }
+    clickTooltipAct(tt, 'next');
+    await timers.flushMicrotasks(32);
+    assert.ok(fetchCalls.includes('/api/documents/library?limit=1&sort=recent'));
+    assert.equal(lib.isConnected, false, 'Library closes before the editor phase');
+
+    // 200ms hand-off before loading the most recent document.
+    await timers.runNextTimer();
+    await timers.flushMicrotasks(32);
+    dom.flushRaf(2);
+    assert.deepEqual(loaded, ['doc-1']);
+
+    // First editor step: Back is disabled and does not advance.
+    tt = dom.document.getElementById('tour-tooltip');
+    assert.ok(tooltipText(dom).includes('This is your document editor'));
+    assert.equal(tt.querySelector('[data-act="back"]').classList.contains('disabled'), true,
+      'Back must be disabled on the first editor step');
+    clickTooltipAct(tt, 'back');
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('This is your document editor'),
+      'Back on the first editor step must not advance to the next editor step');
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 1);
+
+    // Back from the second editor step returns to the first.
+    clickTooltipAct(tt, 'next');
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('Just tell your model'));
+    assert.equal(tt.querySelector('[data-act="back"]').classList.contains('disabled'), false);
+    clickTooltipAct(tt, 'back');
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('This is your document editor'));
+
+    // Forward navigation completes the editor phase in order.
+    const editorFragments = [
+      'Just tell your model',
+      'Multiple docs as <b>tabs</b>',
+      'Switch the <b>document type</b>',
+      'Ask the LLM to <i>draft</i>',
+    ];
+    for (const fragment of editorFragments) {
+      clickTooltipAct(tt, 'next');
+      await flushTour(dom);
+      assert.ok(tooltipText(dom).includes(fragment), `Expected editor step text containing ${fragment}`);
+    }
+    assert.equal(tt.querySelector('[data-act="skip"]').innerHTML, 'done');
+    clickTooltipAct(tt, 'next');
+    await flushTour(dom);
+
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0);
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 0);
+    assert.equal(await runPromise, true);
+    const reply = chatHistory.children[chatHistory.children.length - 1];
+    assert.equal(reply.querySelector('.body').textContent, 'All yours — write away!');
+  } finally {
+    timers.restore();
+    restoreDom();
+  }
+});
