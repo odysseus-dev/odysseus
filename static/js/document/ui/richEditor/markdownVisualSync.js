@@ -677,6 +677,38 @@ export function convertMarkdownToVisual(doc) {
   return true;
 }
 
+export function saveVisualDraftAnyway(doc) {
+  if (!doc) return false;
+  const rich = document.getElementById('doc-email-richbody');
+  if (!rich || !isVisualSurfaceBoundTo(rich, doc)) return false;
+  const { markdown: serialized, blocks: currentBlocks } = visualRichToMarkdownWithFidelity(rich);
+  const nextMarkdown = String(serialized ?? '');
+  const ta = document.getElementById('doc-editor-textarea');
+  doc._visualCompatReasons = null;
+  doc._visualSyncBlocked = false;
+  doc._visualDraftHtml = null;
+  doc._visualRecoveryMarkdown = null;
+  doc.content = nextMarkdown;
+  doc._visualBaselineMarkdown = nextMarkdown;
+  doc._visualBaselineCanonical = nextMarkdown;
+  doc._visualExpectedRevision = computeSourceRevision(nextMarkdown);
+  doc._visualBlockSegments = extractBlockSegments(segmentMarkdown(nextMarkdown));
+  doc._visualBaselineBlocks = currentBlocks;
+  doc._visualBlockNodeIds = visualRootBlockIdentities(rich);
+  if (ta && ta.value !== nextMarkdown) {
+    _syncingVisualToTextarea = true;
+    try { ta.value = nextMarkdown; } finally { _syncingVisualToTextarea = false; }
+  }
+  if (doc._persistedContent === nextMarkdown) {
+    _setDocumentSaveState('saved', doc.id);
+  } else {
+    _markDocumentDirty(doc.id);
+    _scheduleAutoSave(doc.id, 100);
+  }
+  hideMarkdownSyncWarningBanner(true);
+  return true;
+}
+
 export function renderMarkdownCompatBanner(reasons = []) {
   if (typeof document === 'undefined') return;
   const banner = document.getElementById('doc-visual-compat-banner');
@@ -757,7 +789,7 @@ export function renderMarkdownSyncWarningBanner(reasons = []) {
 
   const msg = document.createElement('span');
   msg.className = 'doc-visual-compat-text';
-  msg.textContent = `Save blocked: ${summary}. Your draft is still in the editor. Undo or revise the edit to resume saving.`;
+  msg.textContent = `Save blocked: ${summary}. Your draft is still in the editor. You can save anyway — unsupported visual formatting will be removed from the Markdown and everything else is kept.`;
 
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
@@ -789,9 +821,22 @@ export function renderMarkdownSyncWarningBanner(reasons = []) {
     if (doc) discardVisualDraft(doc);
   });
 
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'doc-visual-compat-discard-btn';
+  saveBtn.dataset.action = 'save-visual-anyway';
+  saveBtn.textContent = 'Save anyway';
+  saveBtn.title = 'Save as much as possible; unsupported visual formatting will be removed from the Markdown';
+  saveBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const doc = activeDocId ? docs.get(activeDocId) : null;
+    if (doc) saveVisualDraftAnyway(doc);
+  });
+
   banner.appendChild(iconWrap);
   banner.appendChild(msg);
-  banner.append(copyBtn, discardBtn);
+  banner.append(copyBtn, saveBtn, discardBtn);
   banner.style.display = '';
 }
 
