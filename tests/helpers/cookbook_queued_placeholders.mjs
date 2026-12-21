@@ -54,6 +54,10 @@ const source = fs.readFileSync('static/js/cookbookRunning.js', 'utf8')
   + '\nexport { _pollBackgroundStatus, _reconnectTask };\n';
 const module = new vm.SourceTextModule(source, { context });
 await module.link(async specifier => {
+  if (/^\.\/cookbook\/domain\/running\/[\w-]+\.js$/.test(specifier)) {
+    const code = fs.readFileSync('static/js/' + specifier, 'utf8');
+    return new vm.SourceTextModule(code, { context, identifier: specifier });
+  }
   const ports = specifier.includes('ui.js')
     ? { default: { showToast() {}, showError() {} } }
     : specifier.includes('diagnosis')
