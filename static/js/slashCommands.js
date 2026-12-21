@@ -2804,18 +2804,26 @@ async function _cmdTourCompare(args, ctx) {
     };
     tooltip.addEventListener('click', onClick);
   });
+  // The panes poll stops once the wait settles, so skipping here does not
+  // leave it re-arming for the rest of the page's life.
+  let waitSettled = false;
+  let pollTimer = null;
   const modalClosed = new Promise(resolve => {
     const tick = () => {
+      pollTimer = null;
+      if (waitSettled) return;
       if (!document.getElementById('compare-model-overlay')
           && (document.getElementById('compare-check-btn') || document.getElementById('cmp-eval-btn'))) {
         resolve('ready');
       } else {
-        setTimeout(tick, 200);
+        pollTimer = setTimeout(tick, 200);
       }
     };
     tick();
   });
   const waitRes = await Promise.race([skipDuringWait, modalClosed]);
+  waitSettled = true;
+  if (pollTimer !== null) { clearTimeout(pollTimer); pollTimer = null; }
   if (waitRes === 'skip') { _clear(); return true; }
 
   // Small breather so any entry animation finishes before we measure.

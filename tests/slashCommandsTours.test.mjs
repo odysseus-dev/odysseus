@@ -1460,3 +1460,127 @@ test('Research tour: preserves step order, Back, settings expansion, and complet
     restoreDom();
   }
 });
+
+// ── Compare tour ──
+
+function buildCompareDom(dom) {
+  const body = dom.document.body;
+  const chatHistory = addEl(body, 'div', { id: 'chat-history' });
+  addEl(body, 'textarea', { id: 'message' });
+  const overlay = addEl(body, 'div', { id: 'compare-model-overlay' });
+  addEl(overlay, 'div', { classes: ['modal-body'] });
+  addEl(overlay, 'div', { classes: ['compare-blind-toggle'] });
+  addEl(overlay, 'div', { classes: ['compare-parallel-toggle'] });
+  addEl(overlay, 'div', { classes: ['compare-dice-toggle'] });
+  addEl(overlay, 'button', { classes: ['research-start-btn'] });
+  const showPanes = () => {
+    overlay.remove();
+    addEl(body, 'button', { id: 'compare-add-btn' });
+    addEl(body, 'button', { id: 'compare-shuffle-btn' });
+    addEl(body, 'button', { id: 'cmp-eval-btn' });
+    addEl(body, 'button', { id: 'compare-check-btn' });
+  };
+  return { chatHistory, overlay, showPanes };
+}
+
+async function walkComparePhaseOne(dom) {
+  const expected = ['Pick what type of test', '<b>Blind Mode</b>', '<b>Parallel</b>', '<b>Shuffle</b> picks'];
+  for (const fragment of expected) {
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes(fragment), `Expected Compare step text containing ${fragment}`);
+    clickTooltipAct(dom.document.getElementById('tour-tooltip'), 'next');
+  }
+  await flushTour(dom);
+  assert.ok(tooltipText(dom).includes('Click <b>Start</b> when ready'));
+}
+
+test('Compare tour: skipping during the Start wait stops the compare panes poll', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  const timers = installControlledTimers();
+  try {
+    const refs = buildCompareDom(dom);
+    const mod = await loadSlashCommands(dom);
+
+    let settled = false;
+    const runPromise = mod.handleSlashCommand('/tour-compare').then(v => { settled = true; return v; });
+    await walkComparePhaseOne(dom);
+    assert.equal(timers.pendingCount(), 1, 'Start wait polls for the compare panes');
+
+    clickTooltipAct(dom.document.getElementById('tour-tooltip'), 'skip');
+    await timers.flushMicrotasks();
+
+    assert.equal(settled, true, 'Skip during the Start wait must end the tour');
+    assert.equal(await runPromise, true);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0);
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 0);
+    assert.equal(timers.pendingCount(), 0, 'Skip must cancel the pending compare panes poll');
+
+    // Even if a stale callback ran, the poll must not re-arm.
+    await timers.drainTimers();
+    assert.equal(timers.pendingCount(), 0);
+    refs.showPanes();
+    await timers.drainTimers();
+    dom.flushRaf(3);
+    assert.equal(dom.document.getElementById('tour-tooltip'), null, 'Skipped tour must not resume when panes appear');
+    assert.equal(refs.chatHistory.children.length, 0);
+  } finally {
+    timers.restore();
+    restoreDom();
+  }
+});
+
+test('Compare tour: Start wait advances to the compare panes and completes once they appear', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  const timers = installControlledTimers();
+  try {
+    const refs = buildCompareDom(dom);
+    const mod = await loadSlashCommands(dom);
+
+    const runPromise = mod.handleSlashCommand('/tour-compare');
+    await walkComparePhaseOne(dom);
+    assert.equal(timers.pendingCount(), 1);
+
+    // Panes not ready yet: the poll keeps waiting.
+    await timers.runNextTimer();
+    assert.equal(timers.pendingCount(), 1);
+    assert.ok(tooltipText(dom).includes('Click <b>Start</b> when ready'));
+
+    // Panes appear: the poll resolves, then the 300ms breather runs.
+    refs.showPanes();
+    await timers.runNextTimer();
+    assert.equal(timers.pendingCount(), 1, 'Only the post-wait breather is pending once panes appear');
+    await timers.runNextTimer();
+    dom.flushRaf(2);
+    assert.equal(timers.pendingCount(), 0, 'Poll must not re-arm after the panes appear');
+
+    const tt = dom.document.getElementById('tour-tooltip');
+    assert.ok(tooltipText(dom).includes('Add more <b>Models</b>'));
+    assert.equal(tt.querySelector('[data-act="back"]').classList.contains('disabled'), true);
+    clickTooltipAct(tt, 'next');
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('<b>Shuffle</b> to randomize'));
+    clickTooltipAct(tt, 'next');
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('curated <b>comparison prompts</b>'));
+    assert.equal(tt.querySelector('[data-act="skip"]').innerHTML, 'done');
+    clickTooltipAct(tt, 'next');
+    await flushTour(dom);
+
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0);
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 0);
+    assert.equal(await runPromise, true);
+    const reply = refs.chatHistory.children[refs.chatHistory.children.length - 1];
+    assert.ok(reply.querySelector('.body').textContent.startsWith('That’s it, you’ll figure out the rest!'));
+  } finally {
+    timers.restore();
+    restoreDom();
+  }
+});
