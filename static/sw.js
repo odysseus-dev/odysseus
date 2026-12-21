@@ -307,6 +307,7 @@ const PRECACHE = [
   '/static/js/features/notes/application/deletion.js',
   '/static/js/features/notes/domain/noteRules.js',
   '/static/js/features/notes/domain/markdownTasks.js',
+  '/static/js/features/notes/domain/noteSearch.js',
   '/static/js/features/notes/domain/markdownSerializer.js',
   '/static/js/features/notes/domain/sourceFidelity.js',
   '/static/js/features/notes/application/externalImages.js',
