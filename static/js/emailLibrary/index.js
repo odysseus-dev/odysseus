@@ -73,10 +73,11 @@ import {
   _emailDateBucketLabel,
   _emailTimelineGapThreshold,
 } from './domain/messageList/dateSections.js';
-import { _emailMatchesPill, _formatEmailSuggestionDate } from './domain/messageList/rowMatching.js';
+import { _emailMatchesPill } from './domain/messageList/rowMatching.js';
+import { _rankSuggestions } from './domain/search/suggestions.js';
 
 const API_BASE = window.location.origin;
-// Wall clock for the message-list rules. They read it through `now()` at the
+// Wall clock for message-list and suggestion rules. They read it through `now()` at the
 // same points that used to call `new Date()` inline.
 const _emailClock = { now: () => Date.now() };
 let _emailUnreadChipClickWired = false;
@@ -3735,15 +3736,6 @@ async function _buildSuggestionSource() {
   return Array.from(map.values()).filter(x => x.email);
 }
 
-function _scoreSuggestion(s, needle) {
-  // Crude relevance: startsWith on name or email wins big; substring is fine.
-  const n = (s.name || '').toLowerCase();
-  const e = (s.email || '').toLowerCase();
-  if (n.startsWith(needle) || e.startsWith(needle)) return 3;
-  if (n.includes(needle) || e.includes(needle)) return 2;
-  return 0;
-}
-
 // Filter / attachment suggestions surfaced inside the same chip-bar
 // dropdown. Typing 'attachment', 'unread', 'urgent' etc. surfaces the
 // corresponding filter row with its icon; picking it pins a filter
@@ -3773,58 +3765,11 @@ function _libFilterIconFor(value) {
   return _EMAIL_FILTER_ICONS[v] || _EMAIL_FILTER_ICONS['all'];
 }
 
-function _scoreFilterOption(opt, needle) {
-  for (const kw of opt.keywords) {
-    if (kw === needle) return 4;
-    if (kw.startsWith(needle)) return 3;
-    if (kw.includes(needle)) return 2;
-  }
-  if (opt.label.toLowerCase().includes(needle)) return 2;
-  return 0;
-}
-
 function _filterSuggestions(needle, limit = 10) {
-  const n = String(needle || '').trim().toLowerCase();
-  if (!n) return [];
-  // Filter / attachment matches first — typing 'unread' should surface
-  // the filter row before contact suggestions, since 'unread' isn't a
-  // person.
-  const filterMatches = _LIB_FILTER_OPTIONS
-    .map(opt => ({ s: { kind: 'filter', value: opt.value, label: opt.label, icon: _libFilterIconFor(opt.value) }, score: _scoreFilterOption(opt, n) }))
-    .filter(x => x.score > 0);
-  const src = _libSuggestionCache || [];
-  const contactMatches = src
-    .map(s => ({ s: { kind: 'contact', ...s }, score: _scoreSuggestion(s, n) }))
-    .filter(x => x.score > 0);
-  // Email subject / sender-name matches — use the snapshot (unfiltered
-  // list) when available so suggestions don't shrink as pills narrow the
-  // visible grid. Cap to 4 so contacts + filters stay visible.
+  // Keep the full snapshot available as pills narrow the visible grid.
   const emails = _libPreSearchEmails || state._libEmails || [];
-  const emailMatches = [];
-  for (const em of emails) {
-    const subj = String(em.subject || '').toLowerCase();
-    const fromN = String(em.from_name || '').toLowerCase();
-    let score = 0;
-    if (subj.startsWith(n) || fromN.startsWith(n)) score = 3;
-    else if (subj.includes(n) || fromN.includes(n)) score = 1;
-    if (score > 0) {
-      emailMatches.push({
-        s: {
-          kind: 'email',
-          uid: em.uid,
-          subject: em.subject || '(no subject)',
-          from_name: em.from_name || em.from_address || '',
-          date_label: _formatEmailSuggestionDate(em, _emailClock),
-        },
-        score,
-      });
-    }
-    if (emailMatches.length >= 4) break;
-  }
-  return filterMatches.concat(contactMatches).concat(emailMatches)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map(x => x.s);
+  return _rankSuggestions(needle, _LIB_FILTER_OPTIONS, _libSuggestionCache || [], emails, _emailClock, limit)
+    .map(item => item.kind === 'filter' ? { ...item, icon: _libFilterIconFor(item.value) } : item);
 }
 
 function _exactTypedFilterSuggestion(value) {

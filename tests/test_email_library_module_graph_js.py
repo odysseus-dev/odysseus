@@ -360,3 +360,94 @@ def test_email_list_renders_sync_age_from_a_successful_response():
         timeout=40,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_email_search_suggestions_use_the_pre_search_snapshot():
+    script = r'''
+      import assert from 'node:assert/strict';
+      import { chromium } from 'playwright';
+      const origin = process.env.ODYSSEUS_TEST_STATIC_ORIGIN;
+      const browser = await chromium.launch();
+      try {
+        const page = await browser.newPage();
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        page.on('console', message => {
+          if (message.type() === 'error') errors.push(message.text());
+        });
+        const fixtures = {
+          '/api/auth/settings': {},
+          '/api/prefs/theme': {},
+          '/api/prefs/custom-themes': { themes: [] },
+          '/api/tools': { tools: [] },
+          '/api/tts/stats': {},
+          '/api/email/accounts': { accounts: [{ id: 'demo', is_default: true }] },
+          '/api/email/config': {},
+          '/api/email/folders': { folders: ['INBOX'] },
+          '/api/email/unread-state': { unread_count: 0 },
+          '/api/email/list': { total: 2, emails: [
+            { uid: '1', subject: 'An unread note' },
+            { uid: '2', subject: 'Unread memo' },
+          ] },
+          '/api/contacts/list': { contacts: [
+            { name: 'Unread Team', email: 'TEAM@example.invalid' },
+            { name: 'Unread Duplicate', email: 'team@example.invalid' },
+          ] },
+        };
+        await page.route('**/*', route => {
+          const request = route.request();
+          const url = new URL(request.url());
+          if (url.origin === origin && request.method() === 'GET') {
+            if (url.pathname.startsWith('/static/')) return route.continue();
+            if (Object.hasOwn(fixtures, url.pathname)) return route.fulfill({ json: fixtures[url.pathname] });
+          }
+          errors.push(request.method() + ' ' + url);
+          return route.abort();
+        });
+        await page.goto(origin + '/static/js/documentStats.js');
+        await page.setContent('<div id="toast"></div><div id="chat-container"></div><div id="sidebar"></div>');
+        await page.evaluate(async () => {
+          const { openEmailLibrary } = await import('/static/js/emailLibrary/index.js');
+          openEmailLibrary({ account_id: 'demo', folder: 'INBOX' });
+        });
+        await page.locator('#email-lib-grid [data-uid="2"]').first().waitFor({ state: 'attached' });
+        const input = page.locator('#email-lib-search');
+        const items = page.locator('#email-lib-suggest .email-lib-suggest-item');
+        // Focus runs autocomplete without scheduling a provider search.
+        async function suggestions() {
+          await input.evaluate(el => { el.blur(); el.value = ' UnReAd '; el.focus(); });
+          await items.first().waitFor({ state: 'visible' });
+          return items.evaluateAll(rows => rows.map(row => row.textContent.trim().replace(/\s+/g, ' ')));
+        }
+        const expected = ['Unread', 'Unread Team team@example.invalid', 'Unread memo', 'An unread note'];
+        assert.deepEqual(await suggestions(), expected);
+        assert.equal(await items.first().locator('svg').count(), 1);
+
+        // A one-character pill snapshots the list and filters both rows out locally.
+        await input.evaluate(el => { el.value = 'q'; });
+        await input.press('Enter');
+        assert.equal(await page.locator('#email-lib-grid .doclib-card').count(), 0);
+        assert.deepEqual(await suggestions(), expected);
+
+        // Reload under the active pill to capture []. A different live row must
+        // not become a suggestion while that empty snapshot is authoritative.
+        await input.fill('');
+        await items.first().waitFor({ state: 'detached' });
+        fixtures['/api/email/list'] = { total: 0, emails: [] };
+        await page.evaluate(async () => {
+          const { _loadEmails } = await import('/static/js/emailLibrary/index.js');
+          const { state } = await import('/static/js/emailLibrary/state.js');
+          await _loadEmails({ force: true, useCache: false });
+          state._libEmails = [{ uid: '3', subject: 'Unread live row' }];
+        });
+        assert.deepEqual(await suggestions(), expected.slice(0, 2));
+        assert.deepEqual(errors, []);
+      } finally {
+        await browser.close();
+      }
+    '''
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=ROOT, capture_output=True, text=True, timeout=40,
+    )
+    assert result.returncode == 0, result.stderr
