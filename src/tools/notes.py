@@ -11,6 +11,8 @@ import re
 from collections import OrderedDict
 from typing import Dict, Optional
 
+from sqlalchemy import inspect as sa_inspect
+
 from src.tools._common import _parse_tool_args
 from src.tool_utils import get_upload_handler
 from src.upload_handler import reserve_upload_references
@@ -87,6 +89,29 @@ def _same_as_stored(note, field: str, value) -> bool:
     if value is None or stored is None:
         return value is None and stored is None
     return type(value) is type(stored) and value == stored
+
+
+# What an update can carry, in the order the no-change result names them.
+_UPDATE_FIELDS = ("content", "checklist_items", "title", "note_type", "color", "label",
+                  "due_date", "pinned", "archived")
+
+
+def _will_write(note) -> bool:
+    """Whether the loaded row has a column change pending, as commit_if_unchanged reads it."""
+    state = sa_inspect(note)
+    return any(state.attrs[attr.key].history.has_changes() for attr in state.mapper.column_attrs)
+
+
+def _no_change_response(note, args: dict) -> str:
+    """An update that stored nothing must not read as a write: a model that
+    left the body out of the call otherwise takes "Note updated" as proof."""
+    sent = [field for field in _UPDATE_FIELDS
+            if args.get(field) is not None or (field == "checklist_items" and args.get("items") is not None)]
+    title = note.title or "(untitled)"
+    why = (f'"{title}" already has the values this update sent ({", ".join(sent)})' if sent
+           else f'this update carried no field for "{title}"')
+    return (f"No change: {why}, so nothing was saved. To change the note, send a new value in "
+            f"{', '.join(_UPDATE_FIELDS[:-1])} or {_UPDATE_FIELDS[-1]}.")
 
 
 def _search_tokens(value: str) -> list[str]:
@@ -778,7 +803,9 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     "error": f"Referenced upload is no longer available: {missing_id}",
                     "exit_code": 1,
                 }, note)
-            if scope is not None:
+            # Read before the Undo record, which is a column of its own: an
+            # update that changes nothing must not become a write through it.
+            if scope is not None and _will_write(note):
                 record_agent_edit(note, before, scope.session_id)
             # Every agent write keeps the note as it was, from any chat; see core.note_versions.
             record_version(db, note, before, SOURCE_AGENT, author=owner, session_id=agent_session_id())
@@ -809,9 +836,14 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             result = {"response": f"Note updated: \"{note.title or '(untitled)'}\"",
                       "note_id": note.id, "note_title": note.title or "",
                       "open_url": f"/#open=notes&note={note.id}", "exit_code": 0}
+            if written_at is None:
+                # The call was valid and the note holds what it asked for, so
+                # this is not an error; it is not an edit either.
+                result.update(response=_no_change_response(note, args), no_change=True)
             if scope is not None:
                 scope.saw(note)
-                result["agent_edit"] = True
+                if written_at is not None:
+                    result["agent_edit"] = True
             return _own(result, note)
 
         elif action == "delete":
