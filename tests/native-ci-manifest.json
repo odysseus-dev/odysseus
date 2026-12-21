@@ -11,6 +11,7 @@
     "tests/copyChatHeader.test.mjs",
     "tests/emailMessageListRules.test.mjs",
     "tests/emailReplyStream.test.mjs",
+    "tests/emailSearchSuggestions.test.mjs",
     "tests/galleryModelPickerSync.test.mjs",
     "tests/galleryPhotoGrid.test.mjs",
     "tests/generatedImageResult.test.mjs",
