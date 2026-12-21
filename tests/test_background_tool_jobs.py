@@ -74,7 +74,7 @@ def test_chat_cards_expose_small_progress_and_honest_outcomes(store):
 async def test_foreground_can_start_during_summary_and_delivery_waits(store):
     from src.background_tool_jobs import BackgroundToolJobs, background_result_context
     from core.models import Session, ChatMessage
-    from src.clean_agent_preview import conversation
+    from backend.agent.compact_history import conversation
     busy = set()
     async def summarize(session, payload):
         busy.add('origin')

@@ -119,7 +119,8 @@ async def _tick() -> None:
     if not state_path.exists():
         return
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        from core.optional_json import read_optional_json
+        state = read_optional_json(state_path, store="cookbook")
     except Exception as e:
         logger.warning("cookbook_serve_lifecycle: state file unreadable (%s), skipping tick", e)
         return
@@ -168,12 +169,8 @@ async def _tick() -> None:
             # Re-read the state file so concurrent UI writes (task adds,
             # status flips, config edits) are not silently overwritten.
             # Apply only our stop mutations to the fresh snapshot.
-            try:
-                fresh = json.loads(state_path.read_text(encoding="utf-8"))
-                fresh_tasks = fresh.get("tasks") or []
-            except Exception:
-                fresh = state
-                fresh_tasks = tasks
+            fresh = read_optional_json(state_path, store="cookbook")
+            fresh_tasks = fresh.get("tasks") or []
             for ft in fresh_tasks:
                 if not isinstance(ft, dict):
                     continue
@@ -183,7 +180,8 @@ async def _tick() -> None:
                     ft["_scheduledStopAtMs"] = None
                     ft["_lastStatusFlipAt"] = now_ms
             fresh["tasks"] = fresh_tasks
-            atomic_write_json(state_path, fresh)
+            from core.optional_json import write_optional_json
+            write_optional_json(state_path, fresh, store="cookbook")
         except Exception as e:
             logger.warning(f"cookbook_serve_lifecycle: state write failed: {e}")
 

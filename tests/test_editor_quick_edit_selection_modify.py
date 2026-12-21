@@ -2,7 +2,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = ROOT / "static/js/galleryEditor.js"
+CONTROL_COMMANDS = ROOT / "static/js/editor/control-commands.js"
+QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 
 
 def _selection_block(src):
@@ -14,7 +15,7 @@ def _selection_block(src):
 
 
 def test_feather_expand_contract_are_deterministic_local_ops():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert "await _runQuickControlOp('selection.feather', { radius });" in block
     assert "await _runQuickControlOp('selection.expand', { amount });" in block
@@ -22,7 +23,7 @@ def test_feather_expand_contract_are_deterministic_local_ops():
 
 
 def test_modify_keywords_and_parsed_amount():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert r"/\bfeather\b|\bsoften\b/" in block
     assert r"/\bexpand\b|\bgrow\b|\benlarge\b|\bbigger\b/" in block
@@ -37,18 +38,18 @@ def test_modify_keywords_and_parsed_amount():
 
 
 def test_modify_ops_are_registered():
-    src = EDITOR.read_text(encoding="utf-8")
-    assert "'selection.feather': { description: 'Feather" in src
-    assert "'selection.expand': { description: 'Expand" in src
-    assert "'selection.contract': { description: 'Contract" in src
+    control_commands = CONTROL_COMMANDS.read_text(encoding="utf-8")
+    assert "'selection.feather': { description: 'Feather" in control_commands
+    assert "'selection.expand': { description: 'Expand" in control_commands
+    assert "'selection.contract': { description: 'Contract" in control_commands
 
 
 def test_grow_mask_canvas_contracts_by_erosion():
     # Contract must erode (off-canvas neighbours count as unselected) rather than
     # returning the complement of the dilated mask, which shrank to nothing.
-    src = EDITOR.read_text(encoding="utf-8")
-    start = src.index("const _growMaskCanvas = (canvas, radius, grow) => {")
-    body = src[start:src.index("const _differenceMaskCanvas", start)]
+    control_commands = CONTROL_COMMANDS.read_text(encoding="utf-8")
+    start = control_commands.index("const _growMaskCanvas = (canvas, radius, grow) => {")
+    body = control_commands[start:control_commands.index("const _differenceMaskCanvas", start)]
     assert "(xx >= 0 && xx < w) ? on[y * w + xx] : 0" in body
     assert "(yy >= 0 && yy < h) ? horiz[yy * w + x] : 0" in body
     assert "id.data[p * 4 + 3] = a * 255;" in body

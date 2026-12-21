@@ -184,8 +184,13 @@ def _decrypt_integration_secrets(integrations: List[Dict[str, Any]]) -> List[Dic
     for item in integrations:
         copy = dict(item)
         api_key = copy.get("api_key", "")
+        if api_key is not None and not isinstance(api_key, str):
+            from core.optional_json import OptionalJSONError
+            raise OptionalJSONError("Invalid integration API key type; preserve the original configuration")
         if api_key:
-            copy["api_key"] = decrypt(str(api_key))
+            from src.secret_storage import decrypt_strict, is_fernet_shaped
+            # Existing marker-like plaintext is not an authenticated token.
+            copy["api_key"] = decrypt_strict(api_key, context="integration API key") if is_fernet_shaped(api_key) else api_key
         decoded.append(copy)
     return decoded
 
@@ -230,32 +235,25 @@ def _join_integration_url(base_url: str, path: str) -> str:
 
 
 def load_integrations() -> List[Dict[str, Any]]:
-    """Load all integrations from disk with secrets decrypted for runtime use."""
-    if not os.path.exists(DATA_FILE):
-        return []
-    try:
-        with open(DATA_FILE, "r", encoding="utf-8") as f:
-            integrations = json.load(f)
-        if not isinstance(integrations, list):
-            log.error("Invalid integrations file shape: expected a list")
-            return []
-        valid_integrations = [item for item in integrations if isinstance(item, dict)]
-        if len(valid_integrations) != len(integrations):
-            log.error("Invalid integrations file rows: ignored non-object entries")
-        integrations = valid_integrations
-        if _has_plaintext_api_key(integrations):
-            save_integrations(_decrypt_integration_secrets(integrations))
-        return _decrypt_integration_secrets(integrations)
-    except (json.JSONDecodeError, IOError) as exc:
-        log.error("Failed to load integrations: %s", exc)
-        return []
+    """Load integrations without silently replacing unknown persistent state."""
+    from core.optional_json import read_optional_json
+
+    integrations = read_optional_json(DATA_FILE, list, store="integrations")
+    if _has_plaintext_api_key(integrations):
+        save_integrations(_decrypt_integration_secrets(integrations))
+    return _decrypt_integration_secrets(integrations)
 
 
 def save_integrations(integrations: List[Dict[str, Any]]) -> None:
     """Persist integrations list to disk with API keys encrypted at rest."""
+    from core.optional_json import read_optional_json, write_optional_json
+
+    current = read_optional_json(DATA_FILE, list, store="integrations")
+    # Refuse to replace an unreadable stored credential as part of a routine
+    # list rewrite, including automatic plaintext migration.
+    _decrypt_integration_secrets(current)
     _ensure_data_dir()
-    atomic_write_json(DATA_FILE, _encrypt_integration_secrets(integrations), indent=2)
-    safe_chmod(DATA_FILE, 0o600)
+    write_optional_json(DATA_FILE, _encrypt_integration_secrets(integrations), root_type=list, store="integrations", indent=2, mode=0o600)
 
 
 def get_integration(integration_id: str) -> Optional[Dict[str, Any]]:
@@ -779,14 +777,8 @@ def migrate_from_settings() -> None:
     """If data/settings.json has miniflux_url and miniflux_api_key, create a
     Miniflux integration and clear those keys from settings."""
     settings_path = SETTINGS_FILE
-    if not os.path.exists(settings_path):
-        return
-
-    try:
-        with open(settings_path, "r", encoding="utf-8") as f:
-            settings = json.load(f)
-    except (json.JSONDecodeError, IOError):
-        return
+    from core.optional_json import read_optional_json, write_optional_json
+    settings = read_optional_json(settings_path, store="settings")
 
     miniflux_url = settings.get("miniflux_url", "")
     miniflux_key = settings.get("miniflux_api_key", "")
@@ -810,7 +802,6 @@ def migrate_from_settings() -> None:
     # Clear migrated keys
     settings.pop("miniflux_url", None)
     settings.pop("miniflux_api_key", None)
-    with open(settings_path, "w", encoding="utf-8") as f:
-        json.dump(settings, f, indent=2)
+    write_optional_json(settings_path, settings, store="settings", indent=2)
 
     log.info("Migrated Miniflux integration from settings.json")

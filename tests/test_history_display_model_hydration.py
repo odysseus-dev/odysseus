@@ -7,6 +7,7 @@ import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 from starlette.requests import Request
+from fastapi import FastAPI
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -419,6 +420,7 @@ def _json_request(path, payload):
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
+        "app": FastAPI(),
         "http_version": "1.1",
         "method": "POST",
         "scheme": "http",

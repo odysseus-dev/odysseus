@@ -22,6 +22,7 @@ GENERATED_IMAGE_HEADERS = {
 _RECENT_GENERATED_IMAGES: dict[str, tuple[str, float]] = {}
 _RECENT_IMAGES_LOCK = threading.Lock()
 _RECENT_IMAGES_TTL = 3600  # 1 hour TTL
+_RECENT_IMAGES_MAX = 2048
 
 
 def register_generated_image(filename: str, owner: Optional[str]) -> None:
@@ -38,6 +39,8 @@ def register_generated_image(filename: str, owner: Optional[str]) -> None:
             expired = [k for k, (_, exp) in _RECENT_GENERATED_IMAGES.items() if exp < now]
             for k in expired:
                 _RECENT_GENERATED_IMAGES.pop(k, None)
+        while len(_RECENT_GENERATED_IMAGES) >= _RECENT_IMAGES_MAX and filename not in _RECENT_GENERATED_IMAGES:
+            _RECENT_GENERATED_IMAGES.pop(next(iter(_RECENT_GENERATED_IMAGES)), None)
         _RECENT_GENERATED_IMAGES[filename] = (owner, now + _RECENT_IMAGES_TTL)
 
 

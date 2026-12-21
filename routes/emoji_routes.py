@@ -19,6 +19,7 @@ from fastapi import APIRouter
 from fastapi.responses import Response
 
 from src.constants import EMOJI_CACHE_DIR
+from src.path_confinement import confine
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +80,10 @@ def setup_emoji_routes() -> APIRouter:
             return _blank()
 
         _CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        fp = _CACHE_DIR / f"{code}.svg"
+        try:
+            fp = Path(confine(_CACHE_DIR, f"{code}.svg", allow_root=False))
+        except (ValueError, OSError):
+            return _blank()
         if fp.exists():
             try:
                 content = fp.read_bytes()

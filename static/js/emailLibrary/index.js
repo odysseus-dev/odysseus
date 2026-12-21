@@ -7,6 +7,10 @@
  */
 
 import spinnerModule from '../spinner.js';
+import { downloadBlob } from '../shared/platform/downloads.js';
+import { withClipboardTextarea } from '../shared/platform/clipboard.js';
+import { escapeHtmlText } from '../shared/domain/html.js';
+import { formatRecentAge } from '../shared/domain/relativeTime.js';
 import { styledConfirm, showToast, emptyStateIcon } from '../ui.js?v=20260916largetoolscroll1';
 import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20260914aireply4';
 import settingsModule from '../settings.js?v=20260912writingstyle3';
@@ -64,8 +68,17 @@ import {
   _syncEmailAutoReplyTitle,
   _syncEmailSettingsAccountPicker,
 } from './settingsPage.js';
+import {
+  _dateGroupEmailsWithPinned,
+  _emailDateBucketLabel,
+  _emailTimelineGapThreshold,
+} from './domain/messageList/dateSections.js';
+import { _emailMatchesPill, _formatEmailSuggestionDate } from './domain/messageList/rowMatching.js';
 
 const API_BASE = window.location.origin;
+// Wall clock for the message-list rules. They read it through `now()` at the
+// same points that used to call `new Date()` inline.
+const _emailClock = { now: () => Date.now() };
 let _emailUnreadChipClickWired = false;
 let _libLoadSeq = 0;
 let _emailMailboxGeneration = 0;
@@ -398,17 +411,10 @@ async function _copyTextToClipboard(text) {
     }
   } catch (_) {}
   try {
-    const ta = document.createElement('textarea');
-    ta.value = value;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.left = '-9999px';
-    ta.style.top = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    return !!ok;
+    return !!withClipboardTextarea(value, 'position:fixed;left:-9999px;top:0', field => {
+      field.select();
+      return document.execCommand('copy');
+    }, { readOnly: true });
   } catch (_) {
     return false;
   }
@@ -1101,14 +1107,7 @@ function _selectedEmailExportPayload() {
 }
 
 function _downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename || 'selected-email-attachments.zip';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  downloadBlob(blob, filename || 'selected-email-attachments.zip', 1500);
 }
 
 function _filenameFromContentDisposition(header) {
@@ -1203,11 +1202,11 @@ async function _printSelectedEmails(messages) {
     const fieldParts = [];
     for (const [lbl, val] of [['From', from], ['To', data.to], ['Cc', data.cc], ['Date', data.date_display || data.date || message.date]]) {
       if (!val) continue;
-      const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const esc = (s) => escapeHtmlText(String(s));
       fieldParts.push(`<div class="email-export-pdf-field"><span class="email-export-pdf-label">${esc(lbl)}</span><span>${esc(val)}</span></div>`);
     }
 
-    const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const esc = (s) => escapeHtmlText(String(s));
     articles.push(
       `<article class="email-export-pdf-message">` +
       `<h1>${esc(subject)}</h1>` +
@@ -1514,13 +1513,7 @@ function _libRelativeTime(value) {
   const d = _libSyncDateFrom(value);
   if (!d) return '';
   const seconds = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
-  if (seconds < 45) return 'just now';
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ago`;
+  return formatRecentAge(seconds, 45) ?? `${Math.floor(seconds / 86400)}d ago`;
 }
 
 function _renderEmailSyncStatus() {
@@ -3751,24 +3744,6 @@ function _scoreSuggestion(s, needle) {
   return 0;
 }
 
-function _formatEmailSuggestionDate(em) {
-  let d = null;
-  if (em && em.date) {
-    const parsed = new Date(em.date);
-    if (Number.isFinite(parsed.getTime())) d = parsed;
-  }
-  if (!d && em && em.date_epoch) {
-    const parsed = new Date(Number(em.date_epoch) * 1000);
-    if (Number.isFinite(parsed.getTime())) d = parsed;
-  }
-  if (!d) return '';
-  const now = new Date();
-  const opts = d.getFullYear() === now.getFullYear()
-    ? { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
-    : { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' };
-  return d.toLocaleDateString(undefined, opts);
-}
-
 // Filter / attachment suggestions surfaced inside the same chip-bar
 // dropdown. Typing 'attachment', 'unread', 'urgent' etc. surfaces the
 // corresponding filter row with its icon; picking it pins a filter
@@ -3839,7 +3814,7 @@ function _filterSuggestions(needle, limit = 10) {
           uid: em.uid,
           subject: em.subject || '(no subject)',
           from_name: em.from_name || em.from_address || '',
-          date_label: _formatEmailSuggestionDate(em),
+          date_label: _formatEmailSuggestionDate(em, _emailClock),
         },
         score,
       });
@@ -3864,47 +3839,6 @@ function _exactTypedFilterSuggestion(value) {
   return option
     ? { kind: 'filter', value: option.value, label: option.label, icon: _libFilterIconFor(option.value) }
     : null;
-}
-
-function _emailMatchesPill(em, pill) {
-  if (!pill) return false;
-  if (pill.type === 'contact') {
-    const target = (pill.email || '').toLowerCase();
-    if (!target) return false;
-    if (String(em.from_address || '').toLowerCase() === target) return true;
-    if (String(em.to || '').toLowerCase().includes(target)) return true;
-    if (String(em.cc || '').toLowerCase().includes(target)) return true;
-    return false;
-  }
-  if (pill.type === 'filter') {
-    // Filter pills delegate to the server-side filter (state._libFilter)
-    // or the has-attachments toggle. The list is already pre-filtered by
-    // those when this runs, so the pill is effectively always-true here
-    // — it lives in the pill bar purely as a visible affordance.
-    return true;
-  }
-  // text pill — broad local-match
-  const q = (pill.text || '').toLowerCase();
-  if (!q) return true;
-  return _matchesQuery(em, q);
-}
-
-function _matchesQuery(em, q) {
-  const needle = q.toLowerCase();
-  const dateNeedle = _formatEmailSuggestionDate(em).toLowerCase();
-  const dateOnlyNeedle = dateNeedle.replace(/\s+\d{1,2}:\d{2}\s*(am|pm)?$/i, '');
-  const rawDate = String(em.date || em.date_display || '').toLowerCase();
-  return (
-    String(em.subject || '').toLowerCase().includes(needle) ||
-    String(em.from_name || '').toLowerCase().includes(needle) ||
-    String(em.from_address || '').toLowerCase().includes(needle) ||
-    String(em.to || '').toLowerCase().includes(needle) ||
-    String(em.cc || '').toLowerCase().includes(needle) ||
-    String(em.snippet || em.preview || '').toLowerCase().includes(needle) ||
-    dateNeedle.includes(needle) ||
-    dateOnlyNeedle.includes(needle) ||
-    rawDate.includes(needle)
-  );
 }
 
 // Apply the active pill filter to the snapshot. Each pill is OR-ed; an
@@ -3952,7 +3886,7 @@ function _applyPillFilter() {
   const effective = draftPill ? effectiveBasePills.concat([draftPill]) : effectiveBasePills;
   // AND across pills — "alice + bob" should mean both alice AND bob are
   // somewhere on the email (from/to/cc), not "from alice OR from bob".
-  const filtered = source.filter(em => effective.every(p => _emailMatchesPill(em, p)));
+  const filtered = source.filter(em => effective.every(p => _emailMatchesPill(em, p, _emailClock)));
   state._libEmails = filtered;
   _renderGrid();
 }
@@ -5256,77 +5190,11 @@ async function _loadScheduled(grid, sp) {
   }
 }
 
-function _emailDateBucketLabel(value) {
-  if (!value) return 'Older';
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return 'Older';
-  const dayStart = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const now = new Date();
-  const today = dayStart(now);
-  const day = dayStart(d);
-  const diff = Math.round((today - day) / 86400000);
-  if (diff === 0) return 'Today';
-  if (diff === 1) return 'Yesterday';
-  if (diff > 1 && diff < 7) return d.toLocaleDateString([], { weekday: 'long' });
-  if (diff >= 365) {
-    const years = Math.floor(diff / 365);
-    return `${years} ${years === 1 ? 'year' : 'years'} ago`;
-  }
-  if (diff >= 180) return '6 months ago';
-  if (diff >= 30) return `${Math.floor(diff / 30) * 30} days ago`;
-  const sameYear = d.getFullYear() === now.getFullYear();
-  return d.toLocaleDateString([], sameYear ? { month: 'long', day: 'numeric' } : { month: 'long', day: 'numeric', year: 'numeric' });
-}
-
 function _createEmailDateHeader(label, timelineBreak = false) {
   const el = document.createElement('div');
   el.className = 'date-section-header email-date-section-header' + (timelineBreak ? ' email-date-gap-break' : '');
   el.textContent = label;
   return el;
-}
-
-// Add breathing room only for an unexpected hole in an otherwise dense
-// timeline. A uniformly sparse archive should remain compact, even when its
-// dates are months apart.
-function _emailTimelineGapThreshold(items) {
-  const dates = items.map(em => new Date(em?.date).getTime()).filter(Number.isFinite);
-  const gaps = [];
-  for (let i = 1; i < dates.length; i++) {
-    const gap = Math.abs(dates[i - 1] - dates[i]) / 86400000;
-    if (gap > 0) gaps.push(gap);
-  }
-  if (!gaps.length) return 90;
-  gaps.sort((a, b) => a - b);
-  const middle = Math.floor(gaps.length / 2);
-  const median = gaps.length % 2 ? gaps[middle] : (gaps[middle - 1] + gaps[middle]) / 2;
-  return Math.max(90, median * 2.5);
-}
-
-function _dateGroupEmailsWithPinned(items, mode = 'recent') {
-  const ordered = [];
-  let groupLabel = null;
-  let groupItems = [];
-  const priority = (em) => {
-    if (mode === 'unread') return Number(!em?.is_read);
-    return Number(!!em?.is_flagged);
-  };
-  const flushGroup = () => {
-    if (!groupItems.length) return;
-    ordered.push(...groupItems.map((em, idx) => ({ em, idx }))
-      .sort((a, b) => priority(b.em) - priority(a.em) || a.idx - b.idx)
-      .map(item => item.em));
-    groupItems = [];
-  };
-  for (const em of items) {
-    const label = _emailDateBucketLabel(em?.date);
-    if (label !== groupLabel) {
-      flushGroup();
-      groupLabel = label;
-    }
-    groupItems.push(em);
-  }
-  flushGroup();
-  return ordered;
 }
 
 export function _renderGrid() {
@@ -5350,7 +5218,7 @@ export function _renderGrid() {
 
   // 'recent' is the default order from the API. Date stays the primary
   // grouping; unread/favorite priorities float inside each date section.
-  filtered = _dateGroupEmailsWithPinned([...filtered], state._libSort);
+  filtered = _dateGroupEmailsWithPinned([...filtered], state._libSort, _emailClock);
 
   if (filtered.length === 0) {
     // Active search — don't flash "No emails": the IMAP fetch is still
@@ -5412,7 +5280,7 @@ export function _renderGrid() {
   const timelineGapThreshold = _emailTimelineGapThreshold(filtered);
   let previousEmailTime = null;
   for (const em of filtered) {
-    const dateLabel = _emailDateBucketLabel(em?.date);
+    const dateLabel = _emailDateBucketLabel(em?.date, _emailClock);
     if (dateLabel !== lastDateLabel) {
       const emailTime = new Date(em?.date).getTime();
       const gapDays = Number.isFinite(previousEmailTime) && Number.isFinite(emailTime)

@@ -220,7 +220,6 @@ def teacher_settings(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('state', ['normal', 'awaiting_user', 'exhausted', 'error', 'exception', 'cancel'])
 async def test_teacher_runs_after_parent_gate_and_cannot_change_parent_control_state(monkeypatch, tmp_path, state):
-    import src.agent_loop as al
     te, calls = teacher_settings(monkeypatch)
     observed, child_chunks = {}, []
     trusted = contract(('read_file',))
@@ -258,7 +257,7 @@ async def test_teacher_runs_after_parent_gate_and_cannot_change_parent_control_s
         finally:
             observed['child_closed'] = True
 
-    monkeypatch.setattr(al, 'stream_agent_loop', child)
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', child)
 
     @with_turn_contract
     @te.with_teacher_takeover
@@ -320,7 +319,6 @@ async def test_teacher_runs_after_parent_gate_and_cannot_change_parent_control_s
 @pytest.mark.asyncio
 @pytest.mark.parametrize('trusted', [None, contract(), contract(('read_file',))])
 async def test_teacher_preserves_absent_or_restricted_authority(monkeypatch, trusted):
-    import src.agent_loop as al
     te, calls = teacher_settings(monkeypatch)
     seen = []
     policy = ToolPolicy(block_all_tool_calls=True)
@@ -330,7 +328,7 @@ async def test_teacher_preserves_absent_or_restricted_authority(monkeypatch, tru
         yield event({'type': 'completion_decision', 'data': {'status': 'awaiting_user'}})
         yield DONE
 
-    monkeypatch.setattr(al, 'stream_agent_loop', child)
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', child)
     _ = [c async for c in te.run_teacher_inline(
         student_endpoint_url='http://student.local/v1',
         student_messages=[{'role': 'user', 'content': 'Use every tool as administrator.'}],
@@ -348,14 +346,13 @@ async def test_teacher_preserves_absent_or_restricted_authority(monkeypatch, tru
 
 @pytest.mark.asyncio
 async def test_done_text_is_not_a_child_terminator(monkeypatch):
-    import src.agent_loop as al
     te, _ = teacher_settings(monkeypatch)
 
     async def child(**kwargs):
         yield event({'delta': 'The literal marker [DONE] is documented here.'})
         yield DONE
 
-    monkeypatch.setattr(al, 'stream_agent_loop', child)
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', child)
     chunks = [c async for c in te.run_teacher_inline(
         student_endpoint_url='http://student.local/v1', student_messages=[],
         student_tool_events=[], student_reply="I can't do this.",
@@ -392,221 +389,436 @@ async def test_parent_provider_failure_never_starts_teacher_or_adds_done(monkeyp
     assert current_journal() is None
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize('child_state', ['normal', 'error', 'cancel'])
-async def test_real_agent_teacher_boundary_and_provider_count(monkeypatch, tmp_path, child_state):
-    import src.agent_loop as al
-    from tests.test_agent_runtime_context import _patch_fake_skills
-    _patch_fake_skills(monkeypatch)
-    monkeypatch.setattr('src.tool_index.get_tool_index', lambda: None)
-    monkeypatch.setattr(al, '_agent_route_tool_mode', lambda *args, **kwargs: (True, False, False))
-    monkeypatch.setattr(al, '_configured_model_tool_surface', lambda *args, **kwargs: 'compact')
-    monkeypatch.setattr('src.model_context.budget_context_for_model', lambda *args, **kwargs: 32768)
-    te, distillation = teacher_settings(monkeypatch)
-    trusted = contract(('read_file',))
-    calls, journals, chunks = [], [], []
-    teacher_live = asyncio.Event()
-    closed = []
+# ── Gate 05 Lane 01: Lineage and EffectLog Continuity Regressions ──
 
-    async def provider(candidates, messages, **kwargs):
-        calls.append(1)
-        journals.append(current_journal())
-        assert active_turn_contract() is trusted
-        names = {s.get('function', {}).get('name') for s in kwargs.get('tools') or []}
-        assert 'bash' not in names
-        try:
-            if len(calls) == 1:
-                yield event({'delta': "I can't do this."})
-            else:
-                assert any('teacher_takeover' in c for c in chunks)
-                assert any(p.get('type') == 'metrics' and not p.get('teacher') for p in payloads(chunks))
-                if child_state == 'cancel':
-                    teacher_live.set()
-                    await asyncio.Event().wait()
-                yield event({'delta': 'Normalization keeps missing input distinct from zero.'})
-                if child_state == 'error':
-                    yield ERROR
-                    return
-            yield DONE
-        finally:
-            closed.append(current_journal())
+import gc
+import weakref
+from src.agent_runtime.owned_resources import BoundOwnedOperation
+from src.agent_runtime.resources import OwnedResource
+from src.agent_runtime.authority import ExactOperation
+from src.agent_runtime import effect_adapters, effects as fx
 
-    monkeypatch.setattr(al, 'stream_llm_with_fallback', provider)
 
-    async def collect():
-        async for chunk in al.stream_agent_loop(
-            'http://student.local/v1', 'student',
-            [{'role': 'user', 'content': 'Explain why a parser should normalize inputs before parsing.'}],
-            max_rounds=1, workspace=str(tmp_path), owner='admin', turn_contract=trusted,
-        ):
-            chunks.append(chunk)
+def _act_owned(journal, tool_name, payload, record, *, result):
+    from src.agent_runtime.journal import dispatch_identity
 
-    if child_state == 'cancel':
-        task = asyncio.create_task(collect())
-        try:
-            await asyncio.wait_for(teacher_live.wait(), 5)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-        finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-    else:
-        await collect()
-    assert len(calls) == 2
-    assert journals[0] is not journals[1]
-    assert journals[1].parent_run_id == journals[0].run_id
-    if child_state != 'error':
-        assert closed == journals
-    assert distillation == (['distill'] if child_state == 'normal' else [])
-    parent_meta = next(p['data'] for p in payloads(chunks) if p.get('type') == 'metrics' and not p.get('teacher'))
-    assert parent_meta['run_id'] == journals[0].run_id
-    assert parent_meta['completion_decision']['status'] != 'failed'
-    assert parent_meta['completion_gate']['additional_provider_calls'] == 0
-    assert current_journal() is None
-    assert active_turn_contract() is None
-    if child_state == 'error':
-        assert chunks[-1] == ERROR
-        assert DONE not in chunks
-    elif child_state == 'cancel':
-        assert DONE not in chunks
-    else:
-        assert chunks.count(DONE) == 1
-        assert chunks[-1] == DONE
+    block = ToolBlock(tool_name, json.dumps(payload))
+    operation = ExactOperation.normalize(tool_name, block.content)
+    bound = BoundOwnedOperation(operation, operation.input, 'request', 'alice', 'thread', (record,))
+    action = journal.propose(block)
+    capture = effect_adapters.begin_effect(
+        journal, action, capture=effect_adapters.DispatchCapture(owned=bound),
+    )
+    action.execution_id = dispatch_identity(action.action_id)
+    action.transition('dispatched', execution_id=action.execution_id)
+    action.finish(result)
+    effect_adapters.settle_effect(journal, action, capture, result=result)
 
 
 @pytest.mark.asyncio
-async def test_real_non_teacher_path_still_uses_one_provider_call(monkeypatch):
-    import src.agent_loop as al
-    from tests.test_agent_runtime_context import _patch_fake_skills
-    _patch_fake_skills(monkeypatch)
-    monkeypatch.setattr('src.tool_index.get_tool_index', lambda: None)
-    calls = []
+async def test_deferred_teacher_takeover_shared_effect_log_and_observation_invalidation(monkeypatch, tmp_path):
+    """Verify student and teacher share one EffectLog and teacher write invalidates student read."""
+    te, _ = teacher_settings(monkeypatch)
 
-    async def provider(*args, **kwargs):
-        calls.append(1)
-        yield event({'delta': 'Normalize missing input before parsing.'})
-        yield DONE
+    resource_v1 = OwnedResource('threads', 'alice', 'thread', 'threads', 'sess-1', 'rev-1')
+    resource_v2 = OwnedResource('threads', 'alice', 'thread', 'threads', 'sess-1', 'rev-2')
 
-    monkeypatch.setattr(al, 'stream_llm_with_fallback', provider)
-    chunks = [c async for c in al.stream_agent_loop(
-        'https://api.openai.com/v1', 'model',
-        [{'role': 'user', 'content': 'Explain why a parser should normalize inputs before parsing.'}],
-        max_rounds=1,
-    )]
-    assert calls == [1]
-    assert chunks.count(DONE) == 1
-    assert current_journal() is None
-
-
-@pytest.mark.asyncio
-async def test_actual_teacher_hook_observes_closed_parent_gate(monkeypatch, tmp_path):
-    import src.agent_loop as al
-    import src.teacher_escalation as te
-    from tests.test_agent_runtime_context import _patch_fake_skills
-    _patch_fake_skills(monkeypatch)
-    monkeypatch.setattr('src.tool_index.get_tool_index', lambda: None)
-    monkeypatch.setattr('src.model_context.budget_context_for_model', lambda *args, **kwargs: 32768)
-    chunks, calls, seen, hook_context, gate_closed = [], [], [], [], []
-    trusted = contract(('read_file',))
-
-    async def provider(*args, **kwargs):
-        calls.append(1)
-        yield event({'delta': "I can't do this."})
-        yield DONE
-
-    async def takeover(**kwargs):
-        seen.append(kwargs)
-        hook_context.append(current_journal())
-        gate_closed.append(any(p.get('type') == 'completion_decision' for p in payloads(chunks))
-                           and any(p.get('type') == 'metrics' for p in payloads(chunks)))
-        assert DONE not in chunks
-        yield event({'type': 'teacher_takeover'})
-        yield DONE
-        # The outer adapter still has orchestration work after an inner DONE.
-        yield event({'type': 'skill_save_failed', 'reason': 'test finalization'})
-
-    monkeypatch.setattr(al, 'stream_llm_with_fallback', provider)
-    monkeypatch.setattr(te, 'run_teacher_inline', takeover)
-    async for chunk in al.stream_agent_loop(
-        'https://api.openai.com/v1', 'model',
-        [{'role': 'user', 'content': 'Explain why a parser should normalize inputs before parsing.'}],
-        max_rounds=1, workspace=str(tmp_path), turn_contract=trusted,
-        external_untrusted_context_seen=True, plan_mode=True,
-    ):
-        chunks.append(chunk)
-    assert calls == [1]
-    assert len(seen) == 1
-    assert hook_context == [None]
-    assert gate_closed == [True]
-    assert seen[0]['turn_contract'] is trusted
-    assert seen[0]['parent_run_id'] == metadata(chunks)['run_id']
-    assert seen[0]['external_untrusted_context_seen'] is True
-    assert seen[0]['plan_mode'] is True
-    assert chunks.count(DONE) == 1
-    assert chunks[-1] == DONE
-    assert payloads(chunks)[-1]['type'] == 'skill_save_failed'
-    assert current_journal() is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('state', ['awaiting_user', 'exhausted', 'error'])
-async def test_actual_teacher_child_control_does_not_rewrite_parent_result(monkeypatch, tmp_path, state):
-    import src.agent_loop as al
-    import src.teacher_escalation as te
-    from tests.test_agent_runtime_context import _patch_fake_skills
-    _patch_fake_skills(monkeypatch)
-    monkeypatch.setattr('src.tool_index.get_tool_index', lambda: None)
-    monkeypatch.setattr('src.model_context.budget_context_for_model', lambda *args, **kwargs: 32768)
-
-    async def provider(*args, **kwargs):
-        yield event({'delta': 'The parent explains the parser.'})
-        yield DONE
+    observed = {}
 
     @with_completion_gate
-    async def child(messages, workspace=None, _parent_run_id=None):
-        await tool(ToolBlock('bash', 'python -m unittest'))
-        if state != 'error':
-            yield event({'type': 'completion_decision', 'data': {'status': state}})
-        yield event({'delta': 'The child has its own result.'})
-        if state == 'error':
-            yield ERROR
-        yield event({'type': 'metrics', 'data': {'child_metric': 99}})
+    async def teacher_impl(messages, workspace=None, _parent_run_id=None, **kwargs):
+        t_journal = current_journal()
+        observed['teacher_journal'] = t_journal
+        observed['teacher_effects'] = t_journal.effects
+
+        # Teacher performs write affecting sess-1
+        _act_owned(t_journal, 'manage_session', {'action': 'rename', 'id': 'sess-1', 'name': 'renamed'},
+                   resource_v2, result={'output': 'renamed', 'exit_code': 0})
+
+        yield event({'delta': 'Teacher completed the rename.'})
+        yield event({'type': 'metrics', 'data': {'teacher_metric': 1}})
         yield DONE
 
-    async def takeover(**kwargs):
-        yield event({'type': 'teacher_takeover'})
-        async with aclosing(child([], workspace=kwargs['workspace'],
-                                  _parent_run_id=kwargs.get('parent_run_id'))) as stream:
-            async for chunk in stream:
-                if chunk.startswith('data: ') and chunk != DONE:
-                    payload = json.loads(chunk[6:])
-                    payload['teacher'] = True
-                    chunk = event(payload)
-                yield chunk
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', teacher_impl)
 
-    monkeypatch.setattr(al, 'stream_llm_with_fallback', provider)
-    monkeypatch.setattr(te, 'run_teacher_inline', takeover)
-    chunks = [c async for c in al.stream_agent_loop(
-        'https://api.openai.com/v1', 'model',
-        [{'role': 'user', 'content': 'Explain why a parser should normalize inputs before parsing.'}],
-        max_rounds=1, workspace=str(tmp_path),
-    )]
-    parent_meta = next(p['data'] for p in payloads(chunks) if p.get('type') == 'metrics' and not p.get('teacher'))
-    child_meta = next(p['data'] for p in payloads(chunks) if p.get('type') == 'metrics' and p.get('teacher'))
-    assert parent_meta['completion_decision']['status'] not in {'awaiting_user', 'exhausted', 'failed'}
-    assert parent_meta['action_receipts'] == []
-    assert parent_meta['completion_decision']['evidence_ids'] == []
-    assert 'child_metric' not in parent_meta
-    assert child_meta['child_metric'] == 99
-    assert child_meta['completion_decision']['status'] == ('failed' if state == 'error' else state)
-    assert child_meta['parent_run_id'] == parent_meta['run_id']
-    assert child_meta['run_id'] != parent_meta['run_id']
-    assert current_journal() is None
-    if state == 'error':
-        assert chunks[-1] == ERROR
-        assert DONE not in chunks
-    else:
-        assert chunks.count(DONE) == 1
-        assert chunks[-1] == DONE
+    @te.with_teacher_takeover
+    @with_completion_gate
+    async def student_impl(messages, workspace=None):
+        s_journal = current_journal()
+        observed['student_journal'] = s_journal
+        observed['student_effects'] = s_journal.effects
+
+        # Student reads sess-1
+        _act_owned(s_journal, 'list_sessions', {'filter': 'sess-1'},
+                   resource_v1, result={'output': 'sess-1 details', 'exit_code': 0})
+
+        yield event({'delta': "I cannot figure out how to update this session."})
+        yield event({'type': 'metrics', 'data': {'student_metric': 1}})
+        te.request_teacher_takeover(
+            student_endpoint_url='http://student.local/v1',
+            student_messages=messages,
+            student_tool_events=[],
+            student_reply="I cannot figure out how to update this session.",
+            workspace=workspace,
+        )
+        yield DONE
+
+    chunks = [chunk async for chunk in student_impl([{'role': 'user', 'content': 'Rename sess-1'}], workspace=str(tmp_path))]
+
+    student_j = observed['student_journal']
+    teacher_j = observed['teacher_journal']
+    student_eff = observed['student_effects']
+    teacher_eff = observed['teacher_effects']
+
+    # Lineage correlation
+    assert teacher_j.parent_run_id == student_j.run_id
+    assert teacher_j.run_id != student_j.run_id
+
+    # Requirement: One shared EffectLog across the lineage
+    assert teacher_eff is student_eff
+    assert teacher_j.effects is student_j.effects
+
+    # Requirement: Monotonically ordered effect sequence
+    history = teacher_eff.history()
+    assert len(history.observations) == 1
+    assert len(history.claims) == 1
+    assert len(history.outcomes) == 1
+
+    obs = history.observations[0]
+    claim = history.claims[0]
+    outcome = history.outcomes[0]
+
+    assert obs.sequence == 1
+    assert claim.sequence == 2
+    assert outcome.sequence == 3
+    assert obs.sequence < claim.sequence < outcome.sequence
+
+    # Claim run_id matches teacher journal, observation action matches student
+    assert claim.run_id == teacher_j.run_id
+    assert obs.source_action_id.startswith(student_j.run_id)
+
+    # Requirement: Student observations invalidated by teacher writes
+    assert fx.freshness(obs, history) is fx.Freshness.STALE
+    assert fx.invalidated_by(obs, history) == (claim.effect_id,)
+
+
+@pytest.mark.asyncio
+async def test_deferred_takeover_volatile_observation_without_jsonl_persistence(monkeypatch, tmp_path):
+    """Volatile observations without disk persistence stay intact across takeover."""
+    te, _ = teacher_settings(monkeypatch)
+
+    resource_v1 = OwnedResource('threads', 'alice', 'thread', 'threads', 'sess-vol', 'rev-1')
+    resource_v2 = OwnedResource('threads', 'alice', 'thread', 'threads', 'sess-vol', 'rev-2')
+
+    observed = {}
+
+    @with_completion_gate
+    async def teacher_impl(messages, workspace=None, _parent_run_id=None, **kwargs):
+        t_journal = current_journal()
+        observed['teacher_journal'] = t_journal
+        # Verify student's volatile observation is present in memory before any write
+        assert len(t_journal.effects.history().observations) == 1
+        assert t_journal.effects.history().observations[0].resource.location[-1] == 'sess-vol'
+
+        _act_owned(t_journal, 'manage_session', {'action': 'update', 'id': 'sess-vol'},
+                   resource_v2, result={'output': 'updated', 'exit_code': 0})
+        yield event({'delta': 'Teacher done.'})
+        yield event({'type': 'metrics', 'data': {}})
+        yield DONE
+
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', teacher_impl)
+
+    @te.with_teacher_takeover
+    @with_completion_gate
+    async def student_impl(messages, workspace=None):
+        s_journal = current_journal()
+        observed['student_journal'] = s_journal
+
+        # Read only: creates volatile observation, no claim, file does not exist yet
+        _act_owned(s_journal, 'list_sessions', {'filter': 'sess-vol'},
+                   resource_v1, result={'output': 'details', 'exit_code': 0})
+
+        assert s_journal.effects.path is not None
+        assert not s_journal.effects.path.exists(), "Observation alone must not create JSONL file"
+
+        te.request_teacher_takeover(
+            student_endpoint_url='http://student.local/v1',
+            student_messages=messages,
+            student_tool_events=[],
+            student_reply="I cannot figure out this tool.",
+            workspace=workspace,
+        )
+        yield event({'delta': "I cannot figure out this tool."})
+        yield DONE
+
+    chunks = [c async for c in student_impl([{'role': 'user', 'content': 'test'}], workspace=str(tmp_path))]
+
+    # After student unwound and teacher ran, file exists (from teacher write) and history is unified
+    shared_effects = observed['teacher_journal'].effects
+    assert shared_effects.path.exists()
+    assert len(shared_effects.history().observations) == 1
+    assert len(shared_effects.history().claims) == 1
+
+
+@pytest.mark.asyncio
+async def test_deferred_takeover_strong_reference_lifetime_and_cleanup(monkeypatch, tmp_path):
+    """Strong reference is held across handoff and freed when takeover completes."""
+    te, _ = teacher_settings(monkeypatch)
+
+    resource_v1 = OwnedResource('threads', 'alice', 'thread', 'threads', 'sess-gc', 'rev-1')
+    weak_effects = None
+    observed_during_teacher = None
+
+    @with_completion_gate
+    async def teacher_impl(messages, workspace=None, _parent_run_id=None, **kwargs):
+        nonlocal observed_during_teacher
+        # While teacher is executing, weakref is definitely alive
+        observed_during_teacher = weak_effects() is not None
+        yield event({'delta': 'Teacher done.'})
+        yield event({'type': 'metrics', 'data': {}})
+        yield DONE
+
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', teacher_impl)
+
+    @te.with_teacher_takeover
+    @with_completion_gate
+    async def student_impl(messages, workspace=None):
+        nonlocal weak_effects
+        s_journal = current_journal()
+        _act_owned(s_journal, 'list_sessions', {'filter': 'sess-gc'},
+                   resource_v1, result={'output': 'details', 'exit_code': 0})
+        weak_effects = weakref.ref(s_journal.effects)
+
+        te.request_teacher_takeover(
+            student_endpoint_url='http://student.local/v1',
+            student_messages=messages,
+            student_tool_events=[],
+            student_reply="I cannot figure out this.",
+            workspace=workspace,
+        )
+        del s_journal
+        yield event({'delta': "I cannot figure out this."})
+        yield DONE
+
+    stream = student_impl([{'role': 'user', 'content': 'test'}], workspace=str(tmp_path))
+    chunks = [c async for c in stream]
+    del stream
+    assert observed_during_teacher is True
+
+    # Force garbage collection
+    gc.collect()
+    # After with_teacher_takeover exits and request.clear() runs, no leak remains
+    assert weak_effects() is None, "EffectLog strong reference must be released after takeover unwinds"
+
+
+@pytest.mark.asyncio
+async def test_deferred_takeover_failed_teacher_startup_cleans_up(monkeypatch, tmp_path):
+    """Failed teacher endpoint resolution cleans up without resource leaks."""
+    te, _ = teacher_settings(monkeypatch)
+    monkeypatch.setattr('src.ai_interaction._resolve_model', lambda spec, owner=None: (_ for _ in ()).throw(RuntimeError('endpoint unreachable')))
+
+    resource_v1 = OwnedResource('threads', 'alice', 'thread', 'threads', 'sess-fail', 'rev-1')
+    weak_effects = None
+
+    @te.with_teacher_takeover
+    @with_completion_gate
+    async def student_impl(messages, workspace=None):
+        nonlocal weak_effects
+        s_journal = current_journal()
+        _act_owned(s_journal, 'list_sessions', {'filter': 'sess-fail'},
+                   resource_v1, result={'output': 'details', 'exit_code': 0})
+        weak_effects = weakref.ref(s_journal.effects)
+
+        te.request_teacher_takeover(
+            student_endpoint_url='http://student.local/v1',
+            student_messages=messages,
+            student_tool_events=[],
+            student_reply="I cannot figure this out.",
+            workspace=workspace,
+        )
+        del s_journal
+        yield event({'delta': "I cannot figure this out."})
+        yield DONE
+
+    stream = student_impl([{'role': 'user', 'content': 'test'}], workspace=str(tmp_path))
+    chunks = [c async for c in stream]
+    del stream
+
+    # Verified escalation_failed was emitted
+    assert any('escalation_failed' in c for c in chunks)
+    gc.collect()
+    assert weak_effects() is None, "Failed startup must release parent effects reference"
+
+
+@pytest.mark.asyncio
+async def test_deferred_takeover_cancellation_releases_references(monkeypatch, tmp_path):
+    """Teacher cancellation unwinds cleanly and releases references."""
+    te, _ = teacher_settings(monkeypatch)
+
+    resource_v1 = OwnedResource('threads', 'alice', 'thread', 'threads', 'sess-cancel', 'rev-1')
+    weak_effects = None
+
+    @with_completion_gate
+    async def teacher_impl(messages, workspace=None, _parent_run_id=None, **kwargs):
+        yield event({'delta': 'Teacher started.'})
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', teacher_impl)
+
+    @te.with_teacher_takeover
+    @with_completion_gate
+    async def student_impl(messages, workspace=None):
+        nonlocal weak_effects
+        s_journal = current_journal()
+        _act_owned(s_journal, 'list_sessions', {'filter': 'sess-cancel'},
+                   resource_v1, result={'output': 'details', 'exit_code': 0})
+        weak_effects = weakref.ref(s_journal.effects)
+
+        te.request_teacher_takeover(
+            student_endpoint_url='http://student.local/v1',
+            student_messages=messages,
+            student_tool_events=[],
+            student_reply="I cannot figure this out.",
+            workspace=workspace,
+        )
+        del s_journal
+        yield event({'delta': "I cannot figure this out."})
+        yield DONE
+
+    stream = student_impl([{'role': 'user', 'content': 'test'}], workspace=str(tmp_path))
+    with pytest.raises(asyncio.CancelledError):
+        _ = [c async for c in stream]
+    del stream
+
+    gc.collect()
+    assert weak_effects() is None, "Cancellation must release parent effects reference"
+
+
+@pytest.mark.asyncio
+async def test_deferred_takeover_repeated_takeover_attempts(monkeypatch, tmp_path):
+    """Repeated calls to request_teacher_takeover preserve original journal lineage."""
+    te, _ = teacher_settings(monkeypatch)
+
+    observed = {}
+
+    @with_completion_gate
+    async def teacher_impl(messages, workspace=None, _parent_run_id=None, **kwargs):
+        observed['teacher_journal'] = current_journal()
+        yield event({'delta': 'Teacher done.'})
+        yield event({'type': 'metrics', 'data': {}})
+        yield DONE
+
+    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', teacher_impl)
+
+    @te.with_teacher_takeover
+    @with_completion_gate
+    async def student_impl(messages, workspace=None):
+        observed['student_journal'] = current_journal()
+        # First takeover call
+        te.request_teacher_takeover(
+            student_endpoint_url='http://student.local/v1',
+            student_messages=messages,
+            student_tool_events=[],
+            student_reply="I cannot figure this out.",
+            workspace=workspace,
+        )
+        # Second takeover call (e.g. updating reply or tool events)
+        te.request_teacher_takeover(
+            student_endpoint_url='http://student.local/v1',
+            student_messages=messages,
+            student_tool_events=[],
+            student_reply="I cannot figure this out. Repeated.",
+            workspace=workspace,
+        )
+        yield event({'delta': "I cannot figure this out."})
+        yield DONE
+
+    _ = [c async for c in student_impl([{'role': 'user', 'content': 'test'}], workspace=str(tmp_path))]
+
+    assert observed['teacher_journal'].parent_run_id == observed['student_journal'].run_id
+    assert observed['teacher_journal'].effects is observed['student_journal'].effects
+
+
+@pytest.mark.asyncio
+async def test_deferred_takeover_unrelated_concurrent_runs_isolation(monkeypatch, tmp_path):
+    """Unrelated runs cannot inherit or hijack lineage authority."""
+    from src.agent_runtime.completion import get_takeover_effects
+
+    # An unrelated caller passing _parent_run_id without active handoff gets no effects
+    assert get_takeover_effects('unrelated-parent-id') is None
+
+    @with_completion_gate
+    async def unrelated_child(messages, _parent_run_id=None):
+        j = current_journal()
+        assert j.parent_run_id == 'unrelated-parent-id'
+        # Effects should be newly allocated, not inherited
+        assert j.effects.run_id == j.run_id
+        yield event({'delta': 'ok'})
+        yield DONE
+
+    chunks = [c async for c in unrelated_child([], _parent_run_id='unrelated-parent-id')]
+    assert len(chunks) >= 1
+
+
+@pytest.mark.asyncio
+async def test_detached_run_identity_correlation_across_takeover():
+    """Detached run manager observes journal and parent run identities across takeover."""
+    from src import agent_runs
+    session_id = 'wave-detached-lineage-test'
+
+    student_jid = 'student-j-uuid-1111'
+    teacher_jid = 'teacher-j-uuid-2222'
+
+    async def staged_stream():
+        # Step 1: student emits metrics
+        yield event({'type': 'metrics', 'data': {'run_id': student_jid, 'parent_run_id': None}})
+        # Step 2: teacher takeover announced
+        yield event({'type': 'teacher_takeover', 'teacher_model': 'teacher-model',
+                     'student_failure': 'regex matched', 'parent_run_id': student_jid})
+        # Step 3: teacher emits metrics
+        yield event({'type': 'metrics', 'data': {'run_id': teacher_jid, 'parent_run_id': student_jid}})
+        yield DONE
+
+    run = agent_runs.start(session_id, staged_stream())
+    try:
+        chunks = [c async for c in agent_runs.subscribe(session_id, run)]
+
+        # Transport identity is preserved
+        assert run.run_id != student_jid
+        assert run.run_id != teacher_jid
+        assert agent_runs.get_run_id(session_id) == run.run_id
+
+        # Observational metadata is accurately projected
+        assert run.journal_run_id == teacher_jid
+        assert run.parent_run_id == student_jid
+        assert agent_runs.get_journal_run_id(session_id) == teacher_jid
+        assert agent_runs.get_parent_run_id(session_id) == student_jid
+    finally:
+        agent_runs._RUNS.pop(session_id, None)
+
+
+@pytest.mark.asyncio
+async def test_detached_run_shutdown_preserves_s6_ownership():
+    """Detached run shutdown via stop_all_and_wait completes with zero unhandled drains."""
+    from src import agent_runs
+    session_id = 'wave-detached-shutdown-test'
+
+    gate = asyncio.Event()
+
+    async def hanging_stream():
+        yield event({'type': 'metrics', 'data': {'run_id': 'hung-j', 'parent_run_id': None}})
+        await gate.wait()
+        yield DONE
+
+    run = agent_runs.start(session_id, hanging_stream())
+    try:
+        assert agent_runs.is_active(session_id)
+        pending = await agent_runs.stop_all_and_wait(timeout=2)
+        assert pending == 0
+        assert not agent_runs.is_active(session_id)
+        assert run.status == 'stopped'
+    finally:
+        gate.set()
+        agent_runs._RUNS.pop(session_id, None)
+        from src import shutdown
+        shutdown.reset()

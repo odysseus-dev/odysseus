@@ -8,18 +8,27 @@ def _editor():
     return (ROOT / "static/js/galleryEditor.js").read_text()
 
 
+def _history():
+    return (ROOT / "static/js/editor/history.js").read_text()
+
+
+def _persistence():
+    return (ROOT / "static/js/editor/draft-persistence.js").read_text()
+
+
 def _slice(source, start, end):
     return source[source.index(start):source.index(end)]
 
 
 def test_every_edit_schedules_a_debounced_autosave():
-    source = _editor()
+    source = _history()
     # state mutations funnel through _saveState, which schedules a persist.
-    save_state = _slice(source, "function _saveState", "function closeEditor")
+    save_state = _slice(source, "function _saveState", "function _restoreState")
     assert "_schedulePersist()" in save_state
 
-    schedule = _slice(source, "function _schedulePersist", "function _buildDraftPayload")
-    assert "const PERSIST_DEBOUNCE_MS = 800;" in source
+    persistence = _persistence()
+    schedule = _slice(persistence, "function _schedulePersist", "function _serializationSnapshot")
+    assert "const PERSIST_DEBOUNCE_MS = 800;" in persistence
     assert "if (_draftSavingDisabled()) return;" in schedule
     assert "if (!state.editorOpen || !state.layers.length) return;" in schedule
     # The first save (no server draft yet) establishes the recovery anchor
@@ -29,7 +38,7 @@ def test_every_edit_schedules_a_debounced_autosave():
 
 
 def test_autosave_creates_then_updates_the_server_draft_and_coalesces():
-    persist = _slice(_editor(), "async function _persistDraft", "async function _loadDraftById")
+    persist = _slice(_persistence(), "async function _persistDraft", "async function _loadDraftById")
 
     # Concurrent saves coalesce instead of racing.
     assert "if (state.persistInFlight) { state.persistDirty = true; _setDraftStatus('Saving…', 'saving'); return; }" in persist
@@ -49,7 +58,7 @@ def test_autosave_creates_then_updates_the_server_draft_and_coalesces():
 
 
 def test_autosave_writes_a_session_recovery_anchor():
-    source = _editor()
+    source = _persistence()
     write = _slice(source, "function _writeActiveEditorSession", "function _setDraftStatus")
     assert "if (!state.editorOpen) return;" in write
     assert "sessionStorage.setItem(ACTIVE_EDITOR_SESSION_KEY" in write
@@ -58,7 +67,7 @@ def test_autosave_writes_a_session_recovery_anchor():
     assert "width: Number(state.imgWidth) || 0," in write
     assert "height: Number(state.imgHeight) || 0," in write
     # The anchor is refreshed once a fresh draft id comes back from the server.
-    assert "state.draftId = out.id;\n        _writeActiveEditorSession();" in source
+    assert "state.draftId = out.id;\n          _writeActiveEditorSession();" in source
 
 
 def test_closing_the_editor_flushes_and_clears_the_recovery_anchor():

@@ -2,12 +2,13 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = ROOT / "static/js/galleryEditor.js"
+CONTROL_COMMANDS = ROOT / "static/js/editor/control-commands.js"
+QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 PIXEL_PASS = ROOT / "static/js/editor/fx/pixel-pass.js"
 
 
 def test_desaturate_is_a_deterministic_local_op():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     # Desaturate/Cmd+Shift+U is handled on the client, not sent to the model.
     assert r"\bde-?satur\w*" in src
     assert r"\b(?:remove|strip|drop|take\s+out)\s+(?:all\s+|the\s+)?colou?rs?\b(?!\s*cast)" in src
@@ -16,23 +17,24 @@ def test_desaturate_is_a_deterministic_local_op():
 
 
 def test_auto_tone_levels_colour_use_the_autotone_op():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     assert r"\bauto[-\s]?tone\b|\bauto[-\s]?levels?\b|\bauto[-\s]?colou?rs?\b" in src
     assert "await _runQuickControlOp('photo.autoTone', {});" in src
     # The op is registered in the editor control registry.
-    assert "'photo.autoTone':" in src
-    assert "auto tone/colour" in src
+    control_commands = CONTROL_COMMANDS.read_text(encoding="utf-8")
+    assert "'photo.autoTone':" in control_commands
+    assert "auto tone/colour" in control_commands
 
 
 def test_auto_contrast_uses_the_levels_endpoint_stretch():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     assert r"\bauto[-\s]?contrast\b" in src
     assert "await _runQuickControlOp('adjustments.apply', { type: 'levels', params: { inBlack: 12, inWhite: 243 } });" in src
     assert "'Added auto contrast.'" in src
 
 
 def test_branches_run_before_the_generative_blur_branch():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     # Guard rail: deterministic adjustments must be matched before the blur /
     # generative fall-throughs, otherwise "remove the colour" would leak to the
     # image model.

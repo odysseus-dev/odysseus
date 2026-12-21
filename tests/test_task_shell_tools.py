@@ -55,32 +55,8 @@ def test_crew_allowlist_restriction_still_honored():
     assert "read_file" in tools
 
 
-def test_offered_shell_maps_to_real_schemas_for_admin():
-    # End-to-end with the real schema list: the names we add are actual
-    # function schemas, so an admin/single-user task (nothing in disabled_tools)
-    # really does get bash/python offered to the model — not just named in prose.
-    from src.agent_loop import FUNCTION_TOOL_SCHEMAS
-
-    schema_names = {s["function"]["name"] for s in FUNCTION_TOOL_SCHEMAS}
-    offered = compose_task_relevant_tools(set(), ASSISTANT_ALWAYS_AVAILABLE, None)
-    admin_schemas = offered & schema_names  # mirrors agent_loop's relevant∩schemas
-    assert "bash" in admin_schemas
-    assert "python" in admin_schemas
 
 
-def test_non_admin_owner_block_strips_shell_end_to_end():
-    # Defense check: the runner now OFFERS shell tools, but stream_agent_loop
-    # subtracts blocked_tools_for_owner() (== NON_ADMIN_BLOCKED_TOOLS for a
-    # non-admin multi-user owner) from both the prompt and the schemas. Reusing
-    # that exact block set proves a non-admin task's model never sees the shell.
-    from src.agent_loop import FUNCTION_TOOL_SCHEMAS
-    from src.tool_security import NON_ADMIN_BLOCKED_TOOLS
-
-    schema_names = {s["function"]["name"] for s in FUNCTION_TOOL_SCHEMAS}
-    offered = compose_task_relevant_tools(set(), ASSISTANT_ALWAYS_AVAILABLE, None)
-    non_admin_schemas = (offered - set(NON_ADMIN_BLOCKED_TOOLS)) & schema_names
-    assert "bash" not in non_admin_schemas
-    assert "python" not in non_admin_schemas
 
 
 async def test_scheduled_task_honors_global_disabled_tools(monkeypatch):

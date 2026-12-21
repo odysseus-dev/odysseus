@@ -148,6 +148,7 @@ class SessionResponse(BaseModel):
     rag: bool = Field(default=False, description="RAG enabled")
     archived: bool = Field(default=False, description="Whether session is archived")
     cwd: Optional[str] = Field(default=None, description="Persisted workspace cwd")
+    is_incognito: bool = Field(default=False, description="Whether session is ephemeral incognito")
 
 
 class MemoryResponse(BaseModel):

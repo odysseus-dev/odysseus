@@ -505,3 +505,59 @@ def test_missing_start_token_security_negative(workspace, monkeypatch):
     fake_ident = ProcessIdentity(77777, None, 77777)
     assert fake_ident.verdict() == process_ownership.UNVERIFIABLE
     assert pl.signal_identity(fake_ident, 15) is False
+
+
+@pytest.mark.parametrize("tool", ["write_file", "edit_file", "apply_patch"])
+async def test_read_only_target_is_refused_before_producer(workspace, monkeypatch, tool):
+    import os
+
+    target = workspace / "status.txt"
+    target.write_text("amber\n")
+    target.chmod(0o444)
+    workspace.chmod(0o555)
+    try:
+        if os.access(target, os.W_OK) or os.access(workspace, os.W_OK):
+            pytest.skip("This process can override the fixture's file permissions")
+        async def unexpected_dispatch(*args, **kwargs):
+            pytest.fail("A read-only target reached the producer")
+
+        monkeypatch.setattr(tool_execution, "_execute_tool_block_impl", unexpected_dispatch)
+        arguments = {
+            "write_file": {"path": "status.txt", "content": "violet"},
+            "edit_file": {"path": "status.txt", "old_string": "amber", "new_string": "violet"},
+            "apply_patch": {"patch_text": "*** Begin Patch\n*** Update File: status.txt\n"
+                                          "@@\n-amber\n+violet\n*** End Patch"},
+        }
+        _, result = await dispatch(authority(workspace, tool), tool, json.dumps(arguments[tool]))
+        assert result["failure_kind"] == "resource_identity_denied"
+        assert result["blocked"]
+        assert target.read_text() == "amber\n"
+    finally:
+        workspace.chmod(0o755)
+        target.chmod(0o644)
+
+
+async def test_relative_local_pdf_read_uses_sealed_descriptor(workspace, monkeypatch):
+    from src.agent_runtime.resource_binding import active_resource_operation
+    from src.agent_tools.web_tools import PdfExtractTool
+
+    path = workspace / "report.pdf"
+    path.write_bytes(b"synthetic immutable read")
+    opened = []
+
+    def extract(source, query):
+        resource = active_resource_operation()
+        assert resource is not None
+        with PdfExtractTool._open_local_pdf(Path(source)) as stream:
+            opened.append(stream.read())
+        return "Found the fixture marker."
+
+    monkeypatch.setattr(PdfExtractTool, "_positioned_table_evidence", staticmethod(extract))
+    auth = authority(workspace, "pdf_extract")
+    _, result = await dispatch(auth, "pdf_extract", '{"path":"report.pdf","query":"marker"}')
+    assert result.get("exit_code") == 0
+    assert opened == [b"synthetic immutable read"]
+    monkeypatch.setattr(tool_execution, "_owner_is_admin", lambda owner: False)
+    _, denied = await dispatch(auth, "pdf_extract", '{"path":"report.pdf","query":"marker"}')
+    assert denied["failure_kind"] == "resource_identity_denied"
+    assert len(opened) == 1

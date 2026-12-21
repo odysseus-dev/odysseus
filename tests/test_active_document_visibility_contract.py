@@ -64,8 +64,9 @@ def test_server_fallback_is_legacy_only_when_ui_state_is_absent():
 
 
 def test_document_writing_action_uses_document_style_not_email_style():
-    assert "const generalStyle = String(generalData.document_writing_style || '').trim()" in DOCUMENT_JS
-    assert "emailResponse = await fetch(`/api/email/style${suffix}`" in DOCUMENT_JS
+    assert "fetch(`/api/auth/settings/document-style${suffix}`" in DOCUMENT_JS
+    assert "const generalStyle = String(data.style || '').trim()" in DOCUMENT_JS
+    assert "const emailStyle = isEmailDocument ? String(data.email_style || '').trim()" in DOCUMENT_JS
     assert "GENERAL WRITING STYLE:" in DOCUMENT_JS
     assert "EMAIL CONVENTIONS:" in DOCUMENT_JS
     assert 'id="set-document-style"' in INDEX_HTML
@@ -75,3 +76,11 @@ def test_document_writing_action_uses_document_style_not_email_style():
     assert 'id="set-document-style-save"' in INDEX_HTML
     assert 'M17 21v-8H7v8' in INDEX_HTML
     assert "document_writing_style: styleEl.value" in SETTINGS_JS
+
+
+def test_email_style_is_not_persisted_in_browser_local_storage():
+    email_js = (ROOT / "static/js/settings/email.js").read_text(encoding="utf-8")
+    assert "localStorage.removeItem(key)" in email_js
+    assert "odysseus-email-writing-style:" in email_js
+    assert "localStorage.getItem(styleKey())" not in email_js
+    assert "localStorage.setItem(styleKey()" not in email_js

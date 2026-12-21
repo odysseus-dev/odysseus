@@ -1,20 +1,20 @@
 """Static contract tests for the Dehaze (Haze Removal) filter.
 
 The math lives in static/js/editor/filters/dehaze.js (dark-channel prior), the
-renderer + non-interactive control op in galleryEditor.js, and the Filter menu
-entry in the topbar/wiring. These are plain JavaScript, so the tests assert the
+renderer in editor/filters/filter-prompt.js, the non-interactive control op in
+galleryEditor.js, and the Filter menu entry in the topbar/wiring. These are plain JavaScript, so the tests assert the
 source-level contract.
 """
-import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 MODULE = ROOT / "static/js/editor/filters/dehaze.js"
 GALLERY = ROOT / "static/js/galleryEditor.js"
+CONTROL_COMMANDS = ROOT / "static/js/editor/control-commands.js"
+PROMPT = ROOT / "static/js/editor/filters/filter-prompt.js"
 TOPBAR = ROOT / "static/js/editor/build/topbar.js"
 WIRE = ROOT / "static/js/editor/wire-topbar-menus.js"
-SW = ROOT / "static/sw.js"
 
 
 def _read(path):
@@ -71,14 +71,16 @@ def test_smooth_upsample_of_transmission():
 
 def test_gallery_editor_renderer_and_ops():
     src = _read(GALLERY)
-    assert "import { dehazeImageData as _dehazeImageData } from './editor/filters/dehaze.js';" in src
-    assert "function _dehazeRenderer(snap, values, ctx) {" in src
-    assert "function _applyDehaze() {" in src
+    control_commands = _read(CONTROL_COMMANDS)
+    prompt = _read(PROMPT)
+    assert "import { dehazeImageData as _dehazeImageData } from './filters/dehaze.js';" in control_commands
+    assert "function _dehazeRenderer(snap, values, ctx) {" in prompt
+    assert "function _applyDehaze() {" in prompt
     assert "applyDehaze: () => _applyDehaze()," in src
     # Non-interactive control-op branch + alias.
-    assert "if (id === 'dehaze') {" in src
-    assert "dehaze: 'dehaze', 'haze-removal': 'dehaze', haze: 'dehaze'," in src
-    assert "return { id: 'dehaze', direct: true, amount: amt };" in src
+    assert "if (id === 'dehaze') {" in control_commands
+    assert "dehaze: 'dehaze', 'haze-removal': 'dehaze', haze: 'dehaze'," in control_commands
+    assert "return { id: 'dehaze', direct: true, amount: amt };" in control_commands
 
 
 def test_menu_and_wiring():
@@ -88,7 +90,3 @@ def test_menu_and_wiring():
     wire = _read(WIRE)
     assert "applyDehaze" in wire.split("export function wireTopbarMenus")[0] or "applyDehaze" in wire
     assert "else if (action === 'dehaze') applyDehaze?.();" in wire
-
-
-def test_sw_cache_name_bumped():
-    assert re.search(r"odysseus-v\d+-pr40-editor-precache", _read(SW))

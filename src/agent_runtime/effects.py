@@ -448,6 +448,56 @@ def producer_facts(result: Any) -> ProducerFacts:
 
 
 @dataclass(frozen=True)
+class BrokerEffectSettlement:
+    """Durable projection of an admitted broker witness and its replay key."""
+
+    kind: str
+    transaction_id: str
+    dispatch_id: str
+    operation_digest: str
+    mutation_attempted: bool
+    post_state: tuple[tuple[str, bool, str | None], ...]
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.kind, str)
+                or self.kind not in {"refused_before_entry", "verified_commit", "verified_rollback", "uncertain_partial"}):
+            raise ValueError("Invalid broker settlement kind")
+        for value in (self.transaction_id, self.dispatch_id):
+            _text(value, "broker identity")
+        if not isinstance(self.operation_digest, str) or not _SHA256.fullmatch(self.operation_digest):
+            raise ValueError("Invalid broker operation digest")
+        verified = self.kind in {"verified_commit", "verified_rollback"}
+        if (type(self.mutation_attempted) is not bool
+                or not isinstance(self.post_state, tuple) or len(self.post_state) > 256
+                or any(not isinstance(target, tuple) or len(target) != 3 for target in self.post_state)
+                or bool(self.post_state) != verified
+                or verified and not self.mutation_attempted
+                or self.kind == "refused_before_entry" and self.mutation_attempted):
+            raise ValueError("Invalid broker settlement disposition")
+        paths = set()
+        for path, exists, checksum in self.post_state:
+            _text(path, "broker target")
+            if (path in paths or type(exists) is not bool
+                    or exists and (not isinstance(checksum, str) or not _SHA256.fullmatch(checksum))
+                    or not exists and checksum is not None):
+                raise ValueError("Invalid broker target post-state")
+            paths.add(path)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"kind": self.kind, "transaction_id": self.transaction_id, "dispatch_id": self.dispatch_id,
+                "operation_digest": self.operation_digest, "mutation_attempted": self.mutation_attempted,
+                "post_state": [list(target) for target in self.post_state]}
+
+    @classmethod
+    def from_dict(cls, value: Any) -> "BrokerEffectSettlement":
+        if (not isinstance(value, dict) or set(value) != set(cls.__dataclass_fields__)
+                or not isinstance(value["post_state"], list)
+                or any(not isinstance(target, list) or len(target) != 3 for target in value["post_state"])):
+            raise ValueError("Malformed persisted broker settlement")
+        return cls(**{**value, "post_state": tuple(tuple(target) for target in value["post_state"])})
+
+
+@dataclass(frozen=True)
 class EffectOutcome:
     """Append-only execution outcome for one claim.
 
@@ -464,6 +514,7 @@ class EffectOutcome:
     cleanup: CleanupState = CleanupState.NOT_APPLICABLE
     execution_id: str = ""
     replayed: bool = False
+    broker_settlement: BrokerEffectSettlement | None = None
 
     def __post_init__(self) -> None:
         _text(self.effect_id, "effect identifier")
@@ -479,19 +530,40 @@ class EffectOutcome:
             raise ValueError("Only a refused, never-invoked operation is a known no-op")
         if self.execution is ExecutionOutcome.NOT_EXECUTED and self.execution_id:
             raise ValueError("A refused operation has no execution identity")
+        settlement = self.broker_settlement
+        if settlement is not None:
+            expected = {
+                "refused_before_entry": (ExecutionOutcome.NOT_EXECUTED, Impact.NONE),
+                "verified_commit": (ExecutionOutcome.REPORTED_SUCCESS, Impact.POSSIBLE),
+                "verified_rollback": (ExecutionOutcome.FAILED, Impact.POSSIBLE),
+                "uncertain_partial": (ExecutionOutcome.INTERRUPTED, Impact.POSSIBLE),
+            }
+            if (not isinstance(settlement, BrokerEffectSettlement)
+                    or (self.execution, self.impact) != expected[settlement.kind]
+                    or self.facts.mutation_attempted != settlement.mutation_attempted
+                    or self.replayed
+                    or (self.execution is not ExecutionOutcome.NOT_EXECUTED
+                        and self.execution_id != settlement.dispatch_id)):
+                raise ValueError("Broker settlement conflicts with effect outcome")
 
     def to_dict(self) -> dict[str, Any]:
-        return {"effect_id": self.effect_id, "sequence": self.sequence, "execution": self.execution.value,
+        value = {"effect_id": self.effect_id, "sequence": self.sequence, "execution": self.execution.value,
                 "impact": self.impact.value, "facts": self.facts.to_dict(), "cleanup": self.cleanup.value,
                 "execution_id": self.execution_id, "replayed": self.replayed}
+        if self.broker_settlement is not None:
+            value["broker_settlement"] = self.broker_settlement.to_dict()
+        return value
 
     @classmethod
     def from_dict(cls, value: Any) -> "EffectOutcome":
-        if not isinstance(value, dict) or set(value) != set(cls.__dataclass_fields__):
+        required = set(cls.__dataclass_fields__) - {"broker_settlement"}
+        if not isinstance(value, dict) or set(value) - {"broker_settlement"} != required:
             raise ValueError("Malformed persisted effect outcome")
         return cls(value["effect_id"], value["sequence"], ExecutionOutcome(value["execution"]),
                    Impact(value["impact"]), ProducerFacts.from_dict(value["facts"]),
-                   CleanupState(value["cleanup"]), value["execution_id"], value["replayed"])
+                   CleanupState(value["cleanup"]), value["execution_id"], value["replayed"],
+                   BrokerEffectSettlement.from_dict(value["broker_settlement"])
+                   if "broker_settlement" in value else None)
 
 
 # ---------------------------------------------------------------------------
@@ -501,6 +573,7 @@ class EffectOutcome:
 class ObservationMechanism(str, Enum):
     FILESYSTEM_READ = "filesystem_read"        # admitted read of the exact binding
     OWNED_RECORD_READ = "owned_record_read"    # admitted owner-scoped readback
+    NATIVE_DOCUMENT_COMMIT = "native_document_commit"  # post-state seen by the transaction owner
     REMOTE_READBACK = "remote_readback"        # admitted independent remote query
     PROCESS_OWNERSHIP = "process_ownership"    # lifecycle owner's verdict
     JOB_STATE = "job_state"                    # background job record transition
@@ -520,11 +593,11 @@ class Coverage(str, Enum):
 # earlier evidence stale but cannot verify a file/record/remote predicate.
 _VERIFYING = {
     ResourceKind.FILESYSTEM: {ObservationMechanism.FILESYSTEM_READ},
-    ResourceKind.OWNED: {ObservationMechanism.OWNED_RECORD_READ},
+    ResourceKind.OWNED: {ObservationMechanism.OWNED_RECORD_READ, ObservationMechanism.NATIVE_DOCUMENT_COMMIT},
     ResourceKind.EXTERNAL: {ObservationMechanism.REMOTE_READBACK},
 }
-_ADMITTED_READS = {ObservationMechanism.FILESYSTEM_READ, ObservationMechanism.OWNED_RECORD_READ,
-                   ObservationMechanism.REMOTE_READBACK}
+_ATTRIBUTED_OBSERVATIONS = {ObservationMechanism.FILESYSTEM_READ, ObservationMechanism.OWNED_RECORD_READ,
+                            ObservationMechanism.REMOTE_READBACK, ObservationMechanism.NATIVE_DOCUMENT_COMMIT}
 
 
 @dataclass(frozen=True)
@@ -559,7 +632,7 @@ class Observation:
             raise ValueError("Malformed observation")
         if self.content_sha256 and (not _SHA256.fullmatch(self.content_sha256) or self.exists is not True):
             raise ValueError("Malformed observed content digest")
-        if self.mechanism in _ADMITTED_READS and not self.source_action_id:
+        if self.mechanism in _ATTRIBUTED_OBSERVATIONS and not self.source_action_id:
             raise ValueError("Readback observations require the admitted action that performed them")
 
     def to_dict(self) -> dict[str, Any]:

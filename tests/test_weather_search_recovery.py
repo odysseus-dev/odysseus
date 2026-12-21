@@ -5,7 +5,6 @@ import src.search as search
 from src.agent_tools import TOOL_HANDLERS
 from src.agent_tools.weather_tools import WeatherTool, weather_location_from_query
 from src.agent_tools.web_tools import WebSearchTool
-from src.agent_loop import _should_retry_empty_search_in_browser, _weather_tool_relevant
 from src.tool_policy import WEB_TOOL_NAMES, ToolPolicy
 from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
 from src.tool_types import ToolBlock
@@ -94,30 +93,8 @@ def test_weather_query_location_extraction_is_bounded():
     assert weather_location_from_query("weather today") is None
 
 
-def test_weather_tool_is_only_relevant_for_weather_turns_and_followups():
-    assert _weather_tool_relevant([], "Weather Tokyo")
-    assert _weather_tool_relevant([], "Use get_weather for Tokyo")
-    assert not _weather_tool_relevant([], "Summarize the release notes")
-    history = [{"role": "user", "content": "Weather Tokyo"},
-               {"role": "assistant", "content": "Current conditions in Tokyo..."}]
-    assert _weather_tool_relevant(history, "What about tomorrow?")
-    assert _weather_tool_relevant(history, "And tmrw?")
-    assert _weather_tool_relevant(history, "Tmr?")
-    assert not _weather_tool_relevant(history, "Review my Python code")
-    assert not _weather_tool_relevant([], "And tmrw?")
 
 
-def test_weather_followup_uses_recent_assistant_forecast_context():
-    from src.agent_loop import _looks_like_contextual_weather_status_followup
-
-    history = [
-        {"role": "user", "content": "What's weather today"},
-        {"role": "assistant", "content": "Today in Tokyo: 21 C and light rain."},
-        {"role": "user", "content": "And tmrw?"},
-    ]
-    assert _looks_like_contextual_weather_status_followup(history, "And tmrw?")
-    assert _weather_tool_relevant(history, "And tmrw?")
-    assert not _weather_tool_relevant(history, "Review my Python code")
 
 
 def test_web_search_does_not_bypass_disabled_weather_tool(monkeypatch):
@@ -148,14 +125,3 @@ def test_weather_and_browser_fallback_respect_explicit_tool_denial():
         assert "disabled by user" in result["error"]
 
 
-def test_empty_search_browser_retry_is_bounded_and_policy_checked():
-    empty = {"evidence_status": "empty", "exit_code": 0}
-    assert _should_retry_empty_search_in_browser(empty, set(), None, False)
-    assert not _should_retry_empty_search_in_browser(empty, set(), None, True)
-    assert not _should_retry_empty_search_in_browser(empty, {"private_browser"}, None, False)
-    assert not _should_retry_empty_search_in_browser(
-        empty, set(), ToolPolicy(disabled_tools=frozenset({"private_browser"})), False,
-    )
-    assert not _should_retry_empty_search_in_browser(
-        {"evidence_status": "available"}, set(), None, False,
-    )

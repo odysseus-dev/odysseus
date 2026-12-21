@@ -21,14 +21,20 @@ from pathlib import Path
 from tests.helpers.stylesheets import stylesheet_link_tags
 
 SRC = Path(__file__).resolve().parent.parent / "static/js/documentLibrary.js"
+VIEW_SRC = Path(__file__).resolve().parent.parent / "static/js/document/ui/library/documentsView.js"
+ACTIONS_SRC = Path(__file__).resolve().parent.parent / "static/js/document/ui/library/documentActions.js"
 
 
-def _src() -> str:
-    return SRC.read_text(encoding="utf-8")
+def _view_src() -> str:
+    return VIEW_SRC.read_text(encoding="utf-8")
+
+
+def _actions_src() -> str:
+    return ACTIONS_SRC.read_text(encoding="utf-8")
 
 
 def test_orphaned_doc_open_controls_are_not_disabled():
-    text = _src()
+    text = _view_src()
     # Neither Open control may hard-disable itself for a session-less doc anymore.
     assert "openItem.disabled = true" not in text, "dropdown Open must not be disabled for orphaned docs (#1602)"
     assert "openBtn.disabled = true" not in text, "card Open button must not be disabled for orphaned docs (#1602)"
@@ -37,52 +43,53 @@ def test_orphaned_doc_open_controls_are_not_disabled():
 
 
 def test_orphaned_doc_open_routes_to_editor_load():
-    """Both Open controls' no-session branch must call libraryOpenDocument, the
+    """Both Open controls' no-session branch must call openDocument, the
     function that opens an orphaned doc directly in the editor by id."""
-    text = _src()
-    # definition + two wirings (dropdown item + card button)
-    assert text.count("libraryOpenDocument(doc)") >= 3, \
-        "both Open controls must route the no-session case to libraryOpenDocument"
-    # libraryOpenDocument genuinely handles the orphaned case.
-    body = text[text.index("async function libraryOpenDocument(doc)"):]
-    body = body[: body.index("async function libraryOpenInSession")]
-    assert "if (!doc.session_id)" in body and "_loadDocument(doc.id)" in body, \
-        "libraryOpenDocument must open a session-less doc by id"
+    view_text = _view_src()
+    actions_text = _actions_src()
+    # two wirings in documentsView (dropdown item + card button; mobile adds a third)
+    assert view_text.count("actions.openDocument(doc)") >= 2, \
+        "both Open controls must route the no-session case to openDocument"
+    # openDocument genuinely handles the orphaned case.
+    body = actions_text[actions_text.index("async function openDocument(doc)"):]
+    body = body[: body.index("async function openInSession")]
+    assert "if (!doc.session_id)" in body and "loadDocument(doc.id)" in body, \
+        "openDocument must open a session-less doc by id"
 
 
 def test_mobile_open_is_available_for_every_document():
-    text = _src()
+    text = _view_src()
     mobile_menu = text.split("if (window.innerWidth <= 768)", 1)[1].split(
-        "const dropdown =", 1
+        "const existingDd =", 1
     )[0]
 
     assert "label: 'Open in new chat'" in mobile_menu
     assert "'Open in original' : 'Open document'" in mobile_menu
-    assert "doc.session_id ? libraryOpenInSession(doc) : libraryOpenDocument(doc)" in mobile_menu
-    assert "libraryImportDocument(doc, { newSession: true })" in mobile_menu
+    assert "doc.session_id ? actions.openInSession(doc) : actions.openDocument(doc)" in mobile_menu
+    assert "actions.importDocument(doc, { newSession: true })" in mobile_menu
 
 
 def test_session_linked_open_uses_explicit_document_loader():
     """The loader restores a minimized panel before selecting the document."""
-    text = _src()
-    body = text.split("async function libraryOpenInSession(doc)", 1)[1].split(
-        "/** Copy a document", 1
+    text = _actions_src()
+    body = text.split("async function openInSession(doc)", 1)[1].split(
+        "async function importDocument", 1
     )[0]
 
-    assert "await _loadDocument(doc.id);" in body
-    assert "if (!_isOpenFn()) _openPanel();" not in body
-    assert "_switchToDoc(doc.id);" not in body
+    assert "await loadDocument(doc.id);" in body
+    assert "if (!isOpen()) openPanel();" not in body
+    assert "switchToDoc(doc.id);" not in body
 
 
 def test_library_open_marks_full_editor_intent_before_session_switch():
     """The delayed session restore must not minimize an explicitly opened doc."""
-    text = _src()
-    for function_name in ("libraryOpenDocument", "libraryOpenInSession"):
+    text = _actions_src()
+    for function_name in ("openDocument", "openInSession"):
         body = text.split(f"async function {function_name}(doc)", 1)[1]
         body = body.split("async function", 1)[0]
-        assert "_prepareDocumentOpen?.(doc.session_id);" in body
+        assert "prepareDocumentOpen?.(doc.session_id);" in body
         if "selectSession(doc.session_id)" in body:
-            assert body.index("_prepareDocumentOpen?.(doc.session_id);") < body.index(
+            assert body.index("prepareDocumentOpen?.(doc.session_id);") < body.index(
                 "selectSession(doc.session_id)"
             )
 
