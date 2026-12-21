@@ -4187,14 +4187,16 @@ async function _cmdTourLibrary(args, ctx) {
 
   for (let i = 0; i < editorSteps.length; i++) {
     const step = editorSteps[i];
+    // The Library has closed by now, so Back cannot return to its phase:
+    // disable it on the first editor step and stay put if it still fires.
     const res = await _showStep(step.sel, step.text, {
-      isFirst: false,
+      isFirst: i === 0,
       isLast: i === editorSteps.length - 1,
       before: step.before,
       placement: step.placement,
     });
     if (res === 'skip') { _clear(); return true; }
-    if (res === 'back') { if (i > 0) i -= 2; continue; }
+    if (res === 'back') { i = Math.max(i - 2, -1); continue; }
   }
 
   _clear();

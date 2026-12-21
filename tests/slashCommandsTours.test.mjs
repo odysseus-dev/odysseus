@@ -1584,3 +1584,111 @@ test('Compare tour: Start wait advances to the compare panes and completes once 
     restoreDom();
   }
 });
+
+// ── Library tour ──
+
+test('Library tour: Back on the first editor step stays there, and forward navigation completes', async () => {
+  const dom = createFakeDom();
+  const restoreDom = installDom(dom);
+  const timers = installControlledTimers();
+  try {
+    const body = dom.document.body;
+    const chatHistory = addEl(body, 'div', { id: 'chat-history' });
+    addEl(body, 'textarea', { id: 'message' });
+    const lib = addEl(body, 'div', { id: 'doclib-modal' });
+    addEl(lib, 'div', { classes: ['doclib-modal-content'] });
+    addEl(lib, 'button', { id: 'doclib-create-btn' });
+    const grid = addEl(lib, 'div', { id: 'doclib-grid' });
+    addEl(grid, 'div', { classes: ['doclib-card'] });
+    const close = addEl(lib, 'button', { id: 'doclib-close' });
+    close.addEventListener('click', () => lib.remove());
+
+    const fetchCalls = [];
+    globalThis.fetch = async (url) => {
+      fetchCalls.push(String(url));
+      return { ok: true, json: async () => ({ documents: [{ id: 'doc-1' }] }) };
+    };
+    const loaded = [];
+    dom.window.documentModule = {
+      loadDocument: async (id) => {
+        loaded.push(id);
+        const pane = addEl(body, 'div', { id: 'doc-editor-pane' });
+        addEl(pane, 'div', { id: 'doc-tab-bar' });
+        addEl(pane, 'select', { id: 'doc-language-select' });
+        addEl(pane, 'textarea', { id: 'doc-editor-textarea' });
+      },
+    };
+
+    const mod = await loadSlashCommands(dom);
+    const runPromise = mod.handleSlashCommand('/tour-library');
+
+    // Library phase: first step Back stays disabled, then walk forward.
+    await flushTour(dom);
+    let tt = dom.document.getElementById('tour-tooltip');
+    assert.ok(tooltipText(dom).includes('Welcome to Library'));
+    assert.equal(tt.querySelector('[data-act="back"]').classList.contains('disabled'), true);
+    for (const fragment of ['<b>Create</b> a fresh blank document', 'Each card is a saved document']) {
+      clickTooltipAct(tt, 'next');
+      await flushTour(dom);
+      assert.ok(tooltipText(dom).includes(fragment), `Expected Library step text containing ${fragment}`);
+    }
+    clickTooltipAct(tt, 'next');
+    await timers.flushMicrotasks(32);
+    assert.ok(fetchCalls.includes('/api/documents/library?limit=1&sort=recent'));
+    assert.equal(lib.isConnected, false, 'Library closes before the editor phase');
+
+    // 200ms hand-off before loading the most recent document.
+    await timers.runNextTimer();
+    await timers.flushMicrotasks(32);
+    dom.flushRaf(2);
+    assert.deepEqual(loaded, ['doc-1']);
+
+    // First editor step: Back is disabled and does not advance.
+    tt = dom.document.getElementById('tour-tooltip');
+    assert.ok(tooltipText(dom).includes('This is your document editor'));
+    assert.equal(tt.querySelector('[data-act="back"]').classList.contains('disabled'), true,
+      'Back must be disabled on the first editor step');
+    clickTooltipAct(tt, 'back');
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('This is your document editor'),
+      'Back on the first editor step must not advance to the next editor step');
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 1);
+
+    // Back from the second editor step returns to the first.
+    clickTooltipAct(tt, 'next');
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('Just tell your model'));
+    assert.equal(tt.querySelector('[data-act="back"]').classList.contains('disabled'), false);
+    clickTooltipAct(tt, 'back');
+    await flushTour(dom);
+    assert.ok(tooltipText(dom).includes('This is your document editor'));
+
+    // Forward navigation completes the editor phase in order.
+    const editorFragments = [
+      'Just tell your model',
+      'Multiple docs as <b>tabs</b>',
+      'Switch the <b>document type</b>',
+      'Ask the LLM to <i>draft</i>',
+    ];
+    for (const fragment of editorFragments) {
+      clickTooltipAct(tt, 'next');
+      await flushTour(dom);
+      assert.ok(tooltipText(dom).includes(fragment), `Expected editor step text containing ${fragment}`);
+    }
+    assert.equal(tt.querySelector('[data-act="skip"]').innerHTML, 'done');
+    clickTooltipAct(tt, 'next');
+    await flushTour(dom);
+
+    assert.equal(dom.document.getElementById('tour-tooltip'), null);
+    assert.equal(dom.document.querySelectorAll('.tour-halo').length, 0);
+    assert.equal(dom.document.body.classList.contains('tour-active'), false);
+    assert.equal(dom.window.getWindowListenerCount('resize'), 0);
+    assert.equal(dom.window.getWindowListenerCount('scroll'), 0);
+    assert.equal(await runPromise, true);
+    const reply = chatHistory.children[chatHistory.children.length - 1];
+    assert.equal(reply.querySelector('.body').textContent, 'All yours — write away!');
+  } finally {
+    timers.restore();
+    restoreDom();
+  }
+});
