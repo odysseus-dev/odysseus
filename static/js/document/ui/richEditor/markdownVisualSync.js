@@ -656,6 +656,27 @@ export function cleanMarkdownPasteHtml(cleanedHtml) {
  * is unavailable for a document that uses advanced or non-round-trippable syntax.
  * @param {string[]} reasons
  */
+export function convertMarkdownToVisual(doc) {
+  if (!doc) return false;
+  const src = String(doc.content ?? '');
+  const rendered = _canonicalizeMarkdown(src);
+  if (!rendered) return false;
+  const canonical = String(rendered.canonical ?? src);
+  if (canonical !== src) {
+    doc.content = canonical;
+    if (activeDocId === doc.id) {
+      const ta = document.getElementById('doc-editor-textarea');
+      if (ta) ta.value = canonical;
+    }
+    _markDocumentDirty(doc.id);
+    _scheduleAutoSave(doc.id, 300);
+  }
+  doc._visualCompatReasons = [];
+  doc._visualSyncBlocked = false;
+  doc._markdownEditorMode = 'visual';
+  return true;
+}
+
 export function renderMarkdownCompatBanner(reasons = []) {
   if (typeof document === 'undefined') return;
   const banner = document.getElementById('doc-visual-compat-banner');
@@ -677,10 +698,30 @@ export function renderMarkdownCompatBanner(reasons = []) {
 
   const msg = document.createElement('span');
   msg.className = 'doc-visual-compat-text';
-  msg.textContent = `Opened in Source mode because this document contains Markdown the Visual editor cannot edit without changing it: ${summary}. Your document has not been changed. Edit it in Source and read it in Preview.`;
+  msg.textContent = `Opened in Source mode because this document contains Markdown the Visual editor cannot edit without changing it: ${summary}. Your document has not been changed. Convert it to Visual mode to rewrite the unsupported formatting and keep the rest.`;
+
+  const convertBtn = document.createElement('button');
+  convertBtn.type = 'button';
+  convertBtn.className = 'doc-visual-compat-discard-btn';
+  convertBtn.dataset.action = 'convert-markdown-visual';
+  convertBtn.textContent = 'Convert to Visual';
+  convertBtn.title = 'Rewrite unsupported formatting and open this document in Visual mode';
+  convertBtn.addEventListener('click', async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const doc = activeDocId ? docs.get(activeDocId) : null;
+    if (!doc || !convertMarkdownToVisual(doc)) return;
+    try {
+      const { _setMarkdownEditorMode } = await import('../header/headerActions.js');
+      if (typeof _setMarkdownEditorMode === 'function') {
+        _setMarkdownEditorMode('visual', { focus: true, persistPreference: true, notifyBlocked: true });
+      }
+    } catch (_) {}
+  });
 
   banner.appendChild(iconWrap);
   banner.appendChild(msg);
+  banner.appendChild(convertBtn);
   banner.style.display = '';
 }
 
