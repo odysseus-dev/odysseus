@@ -22,7 +22,7 @@ from src.agent_runtime.owned_resources import admit_owned_operation, bind_owned_
 from src.agent_runtime.remote_resources import bind_backend_for_operation, bind_backend_operation
 from src.agent_runtime.resources import ResourceIdentityError
 from src.tool_approvals import document_content_digest
-from tests.helpers.database import isolated_session_database
+from tests.helpers.database import enable_native_document_durability, isolated_session_database
 
 
 TURN = "Create a document titled Plan with an outline."
@@ -33,6 +33,7 @@ TOOL_INPUT = f"<title>Plan</title><language>markdown</language><content>{BODY}</
 @pytest.fixture
 def document_env(tmp_path):
     with isolated_session_database(tmp_path) as (manager, database):
+        enable_native_document_durability(database.engine)
         manager.create_session("chat", "Test conversation", "http://inert", "model", owner="alice")
         message = ChatMessage("user", TURN)
         manager.add_message("chat", message)

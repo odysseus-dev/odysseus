@@ -23,7 +23,7 @@ import time
 import pytest
 
 from core.models import ChatMessage
-from tests.helpers.database import isolated_session_database
+from tests.helpers.database import enable_native_document_durability, isolated_session_database
 from src.agent_evidence import CompletionDecision, CompletionStatus
 from src.agent_runtime.authority import ExactOperation, OperationGrant, RequestAuthority
 from src.agent_runtime.canonical_adapter import stream_main_candidate
@@ -72,6 +72,7 @@ def canonical_session_env(tmp_path):
     """Set up an isolated session database, store, and authority."""
     with isolated_session_database(tmp_path) as (manager, database):
         engine = database.engine
+        enable_native_document_durability(engine)
         db_path = Path(engine.url.database).resolve()
         effects_dir = db_path.parent / "effects"
         effects_dir.mkdir(parents=True, exist_ok=True)
@@ -95,6 +96,18 @@ def canonical_session_env(tmp_path):
         )
         store.initialize()
         yield manager, database, store, evidence, db_path
+
+
+def test_native_document_writer_uses_durable_connections(test_env):
+    # Open fresh ORM connections through the same factory as commit_document_creation.
+    from src.database import SessionLocal
+
+    for _ in range(2):
+        with SessionLocal() as writer:
+            connection = writer.connection()
+            assert connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal"
+            assert connection.exec_driver_sql("PRAGMA synchronous").scalar_one() >= 2  # FULL
+            assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
 
 
 def create_holder(store, evidence, session_id="s1", owner="alice", submit_key="sub-1", *, authority=None,
@@ -860,6 +873,7 @@ asyncio.run(run())
     from src.agent_runtime.authority import request_authority_for_http
 
     engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+    enable_native_document_durability(engine)
     factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(database_module, "engine", engine)
