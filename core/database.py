@@ -17,6 +17,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import FunctionElement
 
 from src.runtime_paths import get_app_root
+from core import database_stats as _database_stats
 from core.platform_compat import safe_chmod, IS_WINDOWS
 
 logger = logging.getLogger(__name__)
@@ -3669,31 +3670,12 @@ def cleanup_old_sessions(days: int = 30):
 def get_session_stats():
     """Get database statistics"""
     with get_db_session() as db:
-        stats = {
-            'total_sessions': db.query(Session).count(),
-            'active_sessions': db.query(Session).filter(Session.archived == False).count(),
-            'archived_sessions': db.query(Session).filter(Session.archived == True).count(),
-            'total_messages': db.query(ChatMessage).count(),
-            'total_memories': db.query(Memory).count()
-        }
-        return stats
+        return _database_stats.session_counts(db, Session, ChatMessage, Memory)
 
 def get_detailed_stats():
     """Get comprehensive database statistics including file size"""
-    stats = get_session_stats()  # Use existing function
-    
-    # Add database file size
-    db_size_mb = 0.0
-    if "sqlite" in DATABASE_URL:
-        db_path = DATABASE_URL.replace("sqlite:///", "")
-        if not os.path.isabs(db_path):
-            db_path = os.path.abspath(db_path)
-        
-        if os.path.exists(db_path):
-            db_size = os.path.getsize(db_path)
-            db_size_mb = round(db_size / (1024 * 1024), 2)
-    
-    stats['database_size_mb'] = db_size_mb
+    stats = get_session_stats()
+    stats['database_size_mb'] = _database_stats.database_size_mb(DATABASE_URL)
     return stats
 
 def update_session_last_accessed(session_id: str):
