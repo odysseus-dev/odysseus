@@ -2978,6 +2978,9 @@ export function displayMetrics(messageElement, metrics) {
     const costRows = costStr ? `<div class="ctx-stat-row"><span class="ctx-label">Cost</span><span class="ctx-stat-value">${costStr}</span></div>` : '';
     const speedStr = hasTps ? tpsText : 'n/a';
     const speedLabel = metrics.tps_source === 'computed' ? 'Speed (wall)' : 'Speed';
+    const wallTps = Number(metrics.wall_tokens_per_second);
+    const wallSpeedRow = metrics.tps_source === 'generation' && Number.isFinite(wallTps) && wallTps > 0
+      ? `<div class="ctx-stat-row"><span class="ctx-label">Speed (whole turn)</span><span class="ctx-stat-value">${wallTps.toFixed(2)} tok/s</span></div>` : '';
     const totalTok = inputTokens + outputTokens;
     const ctxColor = ctxPct >= 85 ? 'var(--red, #e06c75)' : ctxPct >= 70 ? '#ff9900' : 'var(--color-muted-alt, #6b7280)';
     const prepTime = metrics.agent_prep_time;
@@ -3010,7 +3013,7 @@ export function displayMetrics(messageElement, metrics) {
         <div class="ctx-stat-row"><span class="ctx-label">Total</span><span class="ctx-stat-value">${totalTok.toLocaleString()} tokens</span></div>
       </div>
       <div class="ctx-stat-section">
-        <div class="ctx-stat-row"><span class="ctx-label">${speedLabel}</span><span class="ctx-stat-value">${speedStr}</span></div>
+        <div class="ctx-stat-row"><span class="ctx-label">${speedLabel}</span><span class="ctx-stat-value">${speedStr}</span></div>${wallSpeedRow}
         <div class="ctx-stat-row"><span class="ctx-label">Time</span><span class="ctx-stat-value">${Number(responseTime).toFixed(3)}s</span></div>
         ${prepTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Prep</span><span class="ctx-stat-value">${prepTime}s</span></div>` : ''}
         ${modelWaitTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Model wait</span><span class="ctx-stat-value">${modelWaitTime}s</span></div>` : ''}

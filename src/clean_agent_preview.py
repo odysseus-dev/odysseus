@@ -6266,6 +6266,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     )
     security.observe_messages(messages)
     executions, policy_decisions, calls, first_token = [], [], 0, None
+    # Generation-only speed: time between streamed deltas inside each model
+    # round, so tool execution, search, routing and prompt reading between
+    # rounds do not dilute the displayed tok/s.
+    gen_elapsed, gen_out = 0.0, 0
     successful_call_signatures = set()
     successful_call_counts = {}
     attempted_required_tools = set()
@@ -7046,7 +7050,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 # the answer (tools key omitted; vLLM rejects an empty array).
                 # Router error/timeout keeps the normal menu for this round.
                 if _spec_driver_on and round_offered:
-                    # The router chooses from the FULL Sakos surface (~all
+                    # The router chooses from the FULL Ajax_jev surface (~all
                     # built-ins minus disabled), not the compact round menu, so
                     # a Spec pick is never silently out of reach. The 9B then
                     # only writes the arguments (a named tool_choice) or the
@@ -7249,6 +7253,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 think_split_state = {'think_emitted': 0, 'answer_emitted': 0, 'closed': False}
                 round_reasoning_seen = False
                 think_answer_streamed = False
+                round_last_delta = None
                 async with preview_model_response(
                     client, endpoint_url, headers, request, context_recovery,
                     omit_max_tokens=omit_max_tokens_this_round,
@@ -7277,6 +7282,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         prompt_tokens = usage.get('prompt_tokens', 0)
                         usage_in += prompt_tokens
                         usage_out += usage.get('completion_tokens', 0)
+                        gen_out += usage.get('completion_tokens', 0)
                         if prompt_tokens:
                             last_request_tokens = prompt_tokens
                             if not first_request_tokens:
@@ -7285,6 +7291,15 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if not choices:
                             continue
                         delta = choices[0].get('delta') or {}
+                        if (
+                            delta.get('content') or delta.get('reasoning_content')
+                            or delta.get('reasoning') or delta.get('thinking')
+                            or delta.get('tool_calls')
+                        ):
+                            _delta_now = time.monotonic()
+                            if round_last_delta is not None:
+                                gen_elapsed += _delta_now - round_last_delta
+                            round_last_delta = _delta_now
                         reasoning = (
                             delta.get('reasoning_content')
                             or delta.get('reasoning')
@@ -9857,8 +9872,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         **context_metrics(context_resolution, last_request_tokens),
         'total_tokens': usage_in + usage_out, 'response_time': round(elapsed, 3),
         'time_to_first_token': round(ttft, 3) if ttft is not None else None,
-        'tokens_per_second': round(usage_out / elapsed, 2) if elapsed > 0 else 0,
-        'tps_source': 'computed', 'endpoint_cost_tracked': False,
+        'tokens_per_second': (
+            round(gen_out / gen_elapsed, 2) if gen_elapsed > 0.05 and gen_out > 0
+            else (round(usage_out / elapsed, 2) if elapsed > 0 else 0)
+        ),
+        'tps_source': 'generation' if gen_elapsed > 0.05 and gen_out > 0 else 'computed',
+        'wall_tokens_per_second': round(usage_out / elapsed, 2) if elapsed > 0 else 0,
+        'generation_time': round(gen_elapsed, 3),
+        'endpoint_cost_tracked': False,
         'usage_source': 'real' if has_real_usage else 'estimated',
         # Provider-counted prompt tokens for the initial injected request.
         # Total input_tokens remains the billable sum across all agent rounds.
