@@ -8867,7 +8867,7 @@ def _configured_model_tool_surface(
     headers: Optional[Dict] = None,
     endpoint_id: Optional[str] = None,
 ) -> str:
-    """Tool surface as the harness sees it: Sakos runs the compact runtime
+    """Tool surface as the harness sees it: Ajax_jev runs the compact runtime
     (same dispatch, prompts, completions); only Spec hooks read the raw mode."""
     value = _configured_model_tool_surface_raw(endpoint_url, model, owner, headers=headers, endpoint_id=endpoint_id)
     return "compact" if value == "spec" else value
@@ -21702,7 +21702,7 @@ def _spec_full_access_owner(owner):
 
 def _spec_router_contract(turn_contract, messages, disabled_tools, endpoint_url, model, owner, headers,
                           tool_policy=None):
-    """Sakos: return a copy of the turn contract whose offered tools are the
+    """Ajax_jev: return a copy of the turn contract whose offered tools are the
     router's picks (plus ask_user/update_plan), or the contract unchanged.
 
     Runs before any runtime dispatch so the compact preview runtime and the
@@ -21865,7 +21865,7 @@ async def stream_agent_loop(
         set(tool_policy.all_disabled_names()) if tool_policy else set()
     ))
 
-    # Sakos driver: the Spec router picks every step (src/spec_driver.py).
+    # Ajax_jev driver: the Spec router picks every step (src/spec_driver.py).
     if (os.getenv("ODYSSEUS_SPEC_MODE", "").strip().lower() == "driver"
             and not (tool_policy and tool_policy.block_all_tool_calls)
             and _configured_model_tool_surface_raw(endpoint_url, model, owner, headers=headers) == "spec"):
@@ -25999,7 +25999,7 @@ async def stream_agent_loop(
             ]
             _spec_names = route_state.get("spec_offered")
             if _spec_names:
-                # Sakos: the router, not the turn contract, decides which
+                # Ajax_jev: the router, not the turn contract, decides which
                 # tools are injected for this turn.
                 contract_schemas = [
                     schema for schema in contract_schemas
@@ -33189,7 +33189,7 @@ async def stream_agent_loop(
         local_network_budget_hit = False
         local_inspection_budget_hit = False
         if _active_route_state.get("spec_offered") and os.getenv("ODYSSEUS_SPEC_MODE", "strict").strip().lower() == "strict" and tool_blocks and not used_native and _is_api_model:
-            # Sakos with a native-API model: a round without a native call
+            # Ajax_jev with a native-API model: a round without a native call
             # carries only harness-synthesized recovery blocks. Drop them all.
             logger.info("[spec-harness] dropped %d synthesized tool block(s) (no native call): %s",
                         len(tool_blocks), [b.tool_type for b in tool_blocks])
@@ -33198,7 +33198,7 @@ async def stream_agent_loop(
             _active_route_state.get("spec_offered") and os.getenv("ODYSSEUS_SPEC_MODE", "strict").strip().lower() == "strict" and used_native and tool_blocks
             and len(converted_calls) == len(tool_blocks)
         ):
-            # Sakos: only the model's own native calls run; harness-
+            # Ajax_jev: only the model's own native calls run; harness-
             # synthesized recovery blocks (no native call) are dropped. When
             # converted_calls was reset (singleton collapse) keep every block.
             _spec_keep = [

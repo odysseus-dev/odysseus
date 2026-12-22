@@ -6,7 +6,7 @@
 const API = (typeof window !== 'undefined' && window.API_BASE) || '';
 
 const SURFACE_LABELS = {
-  full: 'Regular tools', compact: 'Ajax Compact', spec: 'Sakos (router)', none: 'Tools off',
+  full: 'Regular tools', compact: 'Ajax Compact', spec: 'Ajax_jev (router)', none: 'Tools off',
 };
 const SEARCH_LABELS = {
   searxng: 'SearXNG', duckduckgo: 'DuckDuckGo', brave: 'Brave', google_pse: 'Google PSE',

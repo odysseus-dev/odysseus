@@ -789,7 +789,7 @@ function renderFeatherlessPanel(panel, ep, row) {
             <option value="" ${mode === '' ? 'selected' : ''}>Auto</option>
             <option value="full" ${mode === 'full' ? 'selected' : ''}>Regular tools</option>
             <option value="compact" ${mode === 'compact' ? 'selected' : ''}>Ajax Compact</option>
-            <option value="spec" ${mode === 'spec' ? 'selected' : ''}>Sakos (router)</option>
+            <option value="spec" ${mode === 'spec' ? 'selected' : ''}>Ajax_jev (router)</option>
             <option value="none" ${mode === 'none' ? 'selected' : ''}>Tools off</option>
           </select>
         </div>
@@ -1723,7 +1723,7 @@ async function loadEndpoints() {
                     <option value="" ${mode === '' ? 'selected' : ''}>Auto</option>
                     <option value="full" ${mode === 'full' ? 'selected' : ''}>Regular tools</option>
                     <option value="compact" ${mode === 'compact' ? 'selected' : ''}>Ajax Compact</option>
-                    <option value="spec" ${mode === 'spec' ? 'selected' : ''}>Sakos (router)</option>
+                    <option value="spec" ${mode === 'spec' ? 'selected' : ''}>Ajax_jev (router)</option>
                     <option value="none" ${mode === 'none' ? 'selected' : ''}>Tools off</option>
                   </select>
                 </div>

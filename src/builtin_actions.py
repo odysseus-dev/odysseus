@@ -2511,22 +2511,22 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
 
 
 async def _spec_triage_email_urgency(item: dict, *, triage_version: int) -> dict | None:
-    """Classify one email's urgency with the trained Sakos ``triage`` adapter.
+    """Classify one email's urgency with the trained Ajax_jev ``triage`` adapter.
 
     Returns an email-urgency verdict (same shape as the LLM path) or None when
     the per-job flag is off or the adapter is unavailable, so the caller falls
     through to the LLM candidate chain. Only the ``urgency`` question is sent:
-    Sakos scores each question in its own forward pass, and that is the question
+    Ajax_jev scores each question in its own forward pass, and that is the question
     this adapter was trained on.
     """
-    from src.sakos_decision import sakos_job_enabled, sakos_systemone, score_value
+    from src.ajax_jev_decision import ajax_jev_job_enabled, ajax_jev_systemone, score_value
 
-    if not sakos_job_enabled("EMAIL_URGENCY"):
+    if not ajax_jev_job_enabled("EMAIL_URGENCY"):
         return None
     message = f"Subject: {item.get('subject','')}\n\n{item.get('body','')}".strip()
     if not message:
         return None
-    answers = await sakos_systemone(
+    answers = await ajax_jev_systemone(
         "triage",
         {"channel": "email", "message": message[:8000]},
         {"urgency": {
@@ -2984,7 +2984,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                     continue
                 # ── Spec decision adapter (triage): a calibrated urgency score
                 # with no generated-text prompt. Enabled per-job via
-                # ODYSSEUS_SAKOS_EMAIL_URGENCY; any failure returns None and the
+                # ODYSSEUS_AJAX_JEV_EMAIL_URGENCY; any failure returns None and the
                 # LLM candidate chain below still runs.
                 _tri = await _spec_triage_email_urgency(item, triage_version=TRIAGE_VERSION)
                 if _tri is not None:

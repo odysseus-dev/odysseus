@@ -51,7 +51,7 @@ function _toolSurfaceLabel(mode) {
   const m = String(mode == null ? '' : mode).toLowerCase();
   if (m === 'full') return 'Regular tools';
   if (m === 'compact') return 'Ajax Compact';
-  if (m === 'spec') return 'Sakos (router)';
+  if (m === 'spec') return 'Ajax_jev (router)';
   if (m === 'none') return 'Tools off';
   if (!m) return 'Auto';
   return 'unknown';
