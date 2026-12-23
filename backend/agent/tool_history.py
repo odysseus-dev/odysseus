@@ -23,8 +23,6 @@ def append_tool_results(
     round_num: int,
     round_reasoning: str = "",
     tool_result_records: Optional[list] = None,
-    include_reasoning_content: bool = True,
-    preserve_all_reasoning_content: bool = False,
     allow_visual_evidence: bool = True,
     *,
     capabilities_for_action=tool_capabilities.capabilities_for_action,
@@ -35,17 +33,10 @@ def append_tool_results(
     """Append tool execution results back into the message history for the next LLM round.
 
     `round_reasoning` (DeepSeek / vLLM reasoning-parser deltas) is echoed
-    back via `reasoning_content` on the assistant message — DeepSeek's API
-    rejects follow-up requests in thinking mode that don't include the
-    prior reasoning.
-
-    NOTE: it is NOT universally ignored. Nemotron's chat template re-injects
-    EVERY prior `reasoning_content` as a <think> block, and this agent loop is
-    trimmed only once (before the loop), so across rounds the reasoning piles
-    up unbounded — bloating context and feeding the model its own prior
-    reasoning, which reinforces repetition/looping. So keep reasoning_content
-    on the MOST RECENT assistant turn only: enough for DeepSeek continuity,
-    without the per-round accumulation.
+    back via `reasoning_content` on the assistant message. The reasoning of
+    earlier rounds stays: DeepSeek rejects a request in which a tool call lost
+    its reasoning, and a local server would have to read everything after the
+    first changed message again.
     """
     tool_result_records = tool_result_records or []
     # A browser snapshot is a point-in-time DOM state. Once a newer snapshot
@@ -163,13 +154,6 @@ def append_tool_results(
             block for index, block in enumerate(image_blocks)
             if index in selected
         ]
-    # Most models need only the newest reasoning turn and can otherwise grow
-    # context without bound. DeepSeek is stricter: every historical assistant
-    # tool-call message must retain the reasoning_content returned with it.
-    if not preserve_all_reasoning_content:
-        for _m in messages:
-            if _m.get("role") == "assistant":
-                _m.pop("reasoning_content", None)
     if used_native and native_tool_calls:
         assistant_msg = {"role": "assistant"}
         # When the model emitted ONLY tool calls (no prose), content must be
@@ -180,7 +164,7 @@ def append_tool_results(
         # at the follow-up round. null (i.e. omitted text) is the spec-correct
         # form the OpenAI SDK itself emits, and OpenAI/Anthropic accept it too.
         assistant_msg["content"] = round_response if round_response.strip() else None
-        if round_reasoning and include_reasoning_content:
+        if round_reasoning:
             assistant_msg["reasoning_content"] = round_reasoning
         assistant_msg["tool_calls"] = [
             {
@@ -258,7 +242,7 @@ def append_tool_results(
         # reasoning has nothing to say to any provider, so skip it entirely.
         if round_response.strip() or round_reasoning:
             msg = {"role": "assistant", "content": round_response}
-            if round_reasoning and include_reasoning_content:
+            if round_reasoning:
                 msg["reasoning_content"] = round_reasoning
             messages.append(msg)
         # Tool output (shell/python stdout, file reads, fetched pages, email
