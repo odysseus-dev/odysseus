@@ -1944,4 +1944,6 @@ async def dispatch_ai_tool(
         desc = f"unknown ai tool: {tool}"
         result = {"error": f"Unknown AI interaction tool: {tool}"}
 
+    # Success is judged by the exit code, as for every other tool.
+    result.setdefault("exit_code", 1 if result.get("error") else 0)
     return desc, result

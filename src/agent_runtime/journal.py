@@ -128,6 +128,8 @@ class ActionReceipt:
             'durable_effect_verified': False,
             'output_sha256': digest(result.get('output') or result.get('error') or result.get('stdout') or ''),
         }
+        # The app's tools name the record they changed here.
+        self._reported = str(result.get('response') or result.get('results') or '')[:500]
         if self.tool == 'write_file' and result.get('write_noop') is True:
             self.outcome['write_noop'] = True
         if unverified_patch:
@@ -306,6 +308,7 @@ class ActionJournal:
                      blocked=(a.outcome or {}).get('blocked', False),
                      approval_required=(a.outcome or {}).get('approval_pending', False),
                      action_id=a.action_id, execution_id=a.execution_id,
+                     reported=getattr(a, '_reported', ''),
                      resource_commit=getattr(a, '_resource_commit', None),
                      artifact_versions=a.artifact_versions, artifact_changes=a.artifact_changes)
                 for a in self.actions if a.outcome is not None]

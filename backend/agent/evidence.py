@@ -10,10 +10,14 @@ from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
+
+from backend.agent.application_claims import ApplicationWrite, application_write, supports_application_claim
 from src.agent_runtime.identity import artifact_identity, artifact_version, executable_words, is_test_command, is_validation_command
 from src.agent_runtime.verification_requests import (
     VerificationRequests, command_matches, requested_verification_commands, user_request_text,
 )
+from src.tool_capabilities import _action_from_content, capabilities_for_action, line_action
+from src.turn_contract import canonical_tool
 
 
 def workspace_artifact_is_usable(path: Path) -> bool:
@@ -746,6 +750,10 @@ class EvidenceLedger:
         # Receipt operation identity (tool, action, succeeded, action id), kept
         # privately so prose naming an operation can be matched to its receipt.
         self._operations: list[tuple[str, str, bool, str, dict]] = []
+        # Attempted changes of the app's own records, and whether anything
+        # else was changed too.
+        self._application_writes: list[ApplicationWrite] = []
+        self._other_effects = False
         self.uncertain_patch_effect = False
         self.resource_commits = ()
         # Whether every attempted side-effecting operation of the logical turn
@@ -971,6 +979,9 @@ class EvidenceLedger:
         except (TypeError, json.JSONDecodeError):
             arguments = {}
         action = arguments.get("action") if isinstance(arguments, Mapping) else ""
+        if not action and not arguments:
+            action = line_action(tool, command)
+        self._record_application_write(event, tool, command, arguments, bool(authoritative and success))
         self._operations.append((tool, action if isinstance(action, str) else "",
                                  bool(authoritative and success), str(event.get("action_id") or ""),
                                  arguments if isinstance(arguments, dict) else {}))
@@ -1100,7 +1111,6 @@ class EvidenceLedger:
         """
         from backend.agent.compact_tool_guards import _BATCH_SIDE_EFFECTS
         from src.agent_runtime.journal import ResourceCommit
-        from src.tool_capabilities import capabilities_for_action
 
         events = list(events)
         commits = [(event, commit) for event in events
@@ -1227,6 +1237,31 @@ class EvidenceLedger:
                     and (action is None or item.action == action)
                     and (target == item.record_id or target.casefold() == (item.label or '').casefold())}
         return len(matching) == 1
+
+    def _record_application_write(self, event, tool, command, arguments, succeeded) -> None:
+        from backend.agent.compact_tool_guards import _BATCH_SIDE_EFFECTS
+
+        if event.get("execution_attempted") is False or not (
+                capabilities_for_action(tool, command).effects & _BATCH_SIDE_EFFECTS):
+            return
+        write = application_write(
+            canonical_tool(tool), _action_from_content(tool, command) or "",
+            arguments if isinstance(arguments, dict) else {}, command=command,
+            reported=str(event.get("reported") or ""), succeeded=succeeded,
+            action_id=str(event.get("action_id") or ""),
+        )
+        if write is None:
+            self._other_effects = True
+        else:
+            self._application_writes.append(write)
+
+    def supports_application_claim(self, scope: str, original: str) -> bool:
+        """A claim about the app's own records that this turn's operations show."""
+        external = {str(getattr(entry["assessment"], "action_id", "") or "")
+                    for entry in self.unverified_external_effects()}
+        return supports_application_claim(
+            self._application_writes, scope, original, external=external,
+            only_application_writes=not (self._other_effects or external or self.uncertain_patch_effect))
 
     def _supports_operation_claim(self, statement: str) -> bool:
         """A run claim that names operations this turn's receipts show succeeded.

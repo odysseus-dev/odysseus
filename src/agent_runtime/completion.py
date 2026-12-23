@@ -22,6 +22,7 @@ from src.agent_evidence import (
     requirements_from_runtime_context, _execution_obligation, _unquoted_statements,
     _ARTIFACT_PATH, resource_confirmation,
 )
+from backend.agent.reply_wording import describes_the_reply
 from src.model_profiles import tool_schema_profile
 from .authority import active_request_authority
 from .effect_log import EffectLog
@@ -231,6 +232,10 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
                     pass
                 elif commits := ledger.acknowledged_resource_commits(name, scope, original):
                     acknowledged += commits
+                elif not paths and ledger.supports_application_claim(scope, original):
+                    pass
+                elif conversational and not paths and describes_the_reply(scope, statement, text):
+                    pass
                 elif name:
                     why = f'no matching committed {name} supports the execution claim'
                 else:

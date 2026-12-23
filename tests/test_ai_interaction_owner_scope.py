@@ -59,6 +59,6 @@ async def test_dispatch_passes_owner_to_model_tools(monkeypatch, tool, content):
 
     _desc, result = await ai_interaction.dispatch_ai_tool(tool, content, session_id="sid1", owner="alice")
 
-    assert result == {"ok": True}
+    assert result == {"ok": True, "exit_code": 0}
     assert seen[tool]["owner"] == "alice"
     assert seen[tool]["session_id"] == "sid1"

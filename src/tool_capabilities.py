@@ -814,6 +814,13 @@ def _action_from_content(tool_name: str, content: Any) -> str | None:
     return _ACTION_ALIASES.get(tool_name, {}).get(normalized, normalized)
 
 
+def line_action(tool_name: str, content: str) -> str:
+    """The action of a call in the text form, where the first line names it."""
+    if tool_name not in _LINE_ACTION_TOOLS or content.lstrip().startswith("{"):
+        return ""
+    return _action_from_content(tool_name, content) or ""
+
+
 def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
     """Classify a sealed multiplexed action; ambiguous actions fail high."""
     base = capabilities_for_tool(tool_name)
