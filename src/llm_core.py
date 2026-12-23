@@ -3369,7 +3369,7 @@ async def llm_call_async(
 
             max_tokens = fit_output_token_budget(
                 max_tokens,
-                get_context_length(url, model),
+                await asyncio.to_thread(get_context_length, url, model),
                 messages_copy,
             )
         except Exception:
@@ -3466,7 +3466,7 @@ async def llm_call_async(
             h.update(headers)
         payload = _build_ollama_payload(
             model, messages_copy, temperature, max_tokens,
-            stream=False, num_ctx=get_context_length(url, model),
+            stream=False, num_ctx=await asyncio.to_thread(get_context_length, url, model),
         )
         model_customization.apply_sampling(payload, url, model)
     else:
@@ -4457,7 +4457,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                 h.update(headers)
             payload = _build_ollama_payload(
                 model, messages_copy, temperature, max_tokens,
-                stream=True, tools=tools, num_ctx=get_context_length(url, model),
+                stream=True, tools=tools, num_ctx=await asyncio.to_thread(get_context_length, url, model),
             )
             model_customization.apply_sampling(payload, url, model)
         elif provider == "chatgpt-subscription":
@@ -5989,6 +5989,9 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                         if isinstance(eligibility_override, bool)
                         else status in eligible_statuses
                     )
+                # The factory fits the messages to the window. Look it up here,
+                # where waiting for the model server does not stop other requests.
+                await asyncio.to_thread(get_context_length, url, model)
                 )
                 error_chunk = _request_factory_error_chunk(error, status)
                 if not is_last and eligible:
@@ -6022,7 +6025,7 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
 
                 bounded_max_tokens = fit_output_token_budget(
                     requested_max_tokens,
-                    get_context_length(url, model),
+                    await asyncio.to_thread(get_context_length, url, model),
                     candidate_messages,
                     candidate_kwargs.get("tools"),
                 )

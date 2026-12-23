@@ -8,6 +8,7 @@ Provides token estimation for context usage tracking.
 import ipaddress
 import logging
 import sys
+import time
 from typing import Dict, List, Optional, Tuple
 
 from urllib.parse import urlparse
@@ -241,6 +242,11 @@ KNOWN_CONTEXT_WINDOWS = {
 # Cache
 # ---------------------------------------------------------------------------
 _context_cache: Dict[Tuple[str, str], Tuple[int, bool]] = {}
+# A local server can restart with another window under the same model name, and a
+# server that did not answer may answer later. Those results are kept only long
+# enough to serve the lookups of one chat turn.
+_RECENT_CONTEXT_SECONDS = 5.0
+_recent_context_cache: Dict[Tuple[str, str], Tuple[float, Tuple[int, bool]]] = {}
 
 
 def _get_context_length_cached(endpoint_url: str, model: str) -> Tuple[int, bool]:
@@ -255,13 +261,17 @@ def _get_context_length_cached(endpoint_url: str, model: str) -> Tuple[int, bool
     cache_key = (endpoint_url, model)
     if not is_local and cache_key in _context_cache:
         return _context_cache[cache_key]
+    recent = _recent_context_cache.get(cache_key)
+    if recent and time.monotonic() - recent[0] < _RECENT_CONTEXT_SECONDS:
+        return recent[1]
 
     ctx, known = _query_context_length(endpoint_url, model)
-    # Only cache non-default values to allow retry on next request.
-    # Local endpoints can restart with a different --max-model-len while keeping
-    # the same model id, so always re-query them instead of serving stale cache.
     if not is_local and (ctx != DEFAULT_CONTEXT or configured_kind in ("api", "proxy")):
         _context_cache[cache_key] = (ctx, known)
+    else:
+        if len(_recent_context_cache) > 256:
+            _recent_context_cache.clear()
+        _recent_context_cache[cache_key] = (time.monotonic(), (ctx, known))
     logger.info(f"Context length for {model}: {ctx}")
     return ctx, known
 
@@ -282,6 +292,10 @@ def get_context_length(endpoint_url: str, model: str) -> int:
     Queries /v1/models on the endpoint and looks for context_length
     or context_window fields. Caches result per (endpoint, model).
     Falls back to DEFAULT_CONTEXT if unavailable.
+
+    This waits for the network. Async code has to call it through
+    ``asyncio.to_thread``, or a model server that does not answer stops every
+    other request.
     """
     override = _configured_context_window(endpoint_url, model)
     if override:
@@ -450,6 +464,10 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
                     if n_ctx and isinstance(n_ctx, int) and n_ctx > 0:
                         logger.info(f"llama.cpp /slots reports n_ctx={n_ctx} for {model}")
                         return n_ctx, True
+        except (httpx.TimeoutException, httpx.ConnectError) as e:
+            # The other addresses are on the same server.
+            logger.info(f"No answer from {base} about the context window of {model}: {type(e).__name__}")
+            return (known, True) if known else (DEFAULT_CONTEXT, False)
         except Exception:
             pass
         # llama-server only exposes /slots when started with --slots. Its

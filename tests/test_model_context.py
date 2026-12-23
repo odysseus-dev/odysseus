@@ -220,10 +220,13 @@ class _FakeResp:
 class TestGetContextLength:
     def setup_method(self):
         model_context._context_cache.clear()
+        model_context._recent_context_cache.clear()
         model_context._catalog_ctx_cache.clear()
 
     def test_local_endpoint_requeries_same_model_after_restart(self, monkeypatch):
         calls = []
+        now = [100.0]
+        monkeypatch.setattr(model_context.time, "monotonic", lambda: now[0])
 
         def fake_query(endpoint_url, model):
             calls.append((endpoint_url, model))
@@ -235,6 +238,9 @@ class TestGetContextLength:
         model = "Qwen/Qwen3-14B"
 
         first = model_context.get_context_length(endpoint, model)
+        assert model_context.get_context_length(endpoint, model) == first
+        assert len(calls) == 1, "one chat turn asks the server once"
+        now[0] += 10
         second = model_context.get_context_length(endpoint, model)
 
         assert first == 8192
