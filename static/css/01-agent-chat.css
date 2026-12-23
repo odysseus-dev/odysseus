@@ -146,12 +146,13 @@ body.bg-pattern-ascii-fireflies {
       opacity: 1;
       color: var(--accent);
     }
-    /* Flip new-chat and incognito when sidebar is on the right */
-    body:has(.sidebar.right-side) .chat-new-btn {
+    /* Flip new-chat and incognito when sidebar is on the right. Keep :has() off
+       body here: Chromium would restyle the page on every streamed update. */
+    .sidebar.right-side ~ main .chat-new-btn {
       right: auto;
       left: 12px;
     }
-    body:has(.sidebar.right-side) .incognito-indicator {
+    .sidebar.right-side ~ main .incognito-indicator {
       left: auto;
       right: 12px;
     }
@@ -200,7 +201,7 @@ body.bg-pattern-ascii-fireflies {
       right: 44px;
       max-width: calc(100% - 98px);
     }
-    body:has(.sidebar.right-side) .chat-top-bar:has(.incognito-indicator:not([style*="display:none"]):not([style*="display: none"])) .chat-meta-overlay {
+    .sidebar.right-side ~ main .chat-top-bar:has(.incognito-indicator:not([style*="display:none"]):not([style*="display: none"])) .chat-meta-overlay {
       left: 44px;
       right: 54px;
     }
@@ -5094,12 +5095,13 @@ body.bg-pattern-ascii-fireflies {
       color: var(--color-error);
     }
     /* When the notes panel is docked to the right, the toast enters from the
-       panel side. ui.js supplies the exact right edge and available width. */
-    body:has(.notes-pane.modal-right-docked) .toast {
+       panel side. ui.js supplies the exact right edge and available width.
+       The panel's backdrop is appended to body, after the toast. */
+    body > .toast:has(~ .notes-pane-backdrop > .modal-right-docked) {
       transform: translateX(-120%);
     }
-    body:has(.notes-pane.modal-right-docked) .toast.show { transform: translateX(0); }
-    body:has(.notes-pane.modal-right-docked) .toast.exiting { transform: translateX(120%); }
+    body > .toast.show:has(~ .notes-pane-backdrop > .modal-right-docked) { transform: translateX(0); }
+    body > .toast.exiting:has(~ .notes-pane-backdrop > .modal-right-docked) { transform: translateX(120%); }
     /* Notes-only panel-aware placement. Documents and Email retain the normal
        top-right toast position. */
     .toast.toast-panel-offset { transform: translateX(120%); }

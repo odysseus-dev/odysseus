@@ -2765,14 +2765,14 @@ mark.doc-find-mark.current {
   /* Hide the global hamburger while Compare Mode is active — the compare
    header has its own close button in the top-right, and overlapping the
    two looks like a bug. The .compare-active class lives on the chat
-   container, not body, so use :has(). */
-body:has(.compare-active) .hamburger-btn { display: none !important; }
+   container, a later sibling of the hamburger, so use :has(). */
+.hamburger-btn:has(~ .compare-active) { display: none !important; }
 /* Mobile: hide the sidebar hamburger when a document panel (or notes pane)
    is open — those sheets cover the whole screen on mobile, so a floating
    hamburger sticking out over them is just clutter / mis-tap bait. */
 @media (max-width: 768px) {
   body.doc-view .hamburger-btn,
-  body:has(#notes-pane) .hamburger-btn { display: none !important; }
+  .hamburger-btn:has(~ .notes-pane-backdrop > #notes-pane) { display: none !important; }
 }
   /* Make room for hamburger button alongside the tab/header bars (fallback if shown) */
   body.doc-view.sidebar-collapsed.hamburger-left .doc-tab-bar,
@@ -2996,8 +2996,8 @@ body:has(.compare-active) .hamburger-btn { display: none !important; }
   border-left: none;
 }
 /* Keep the hamburger reachable in fullscreen — version history can still
-   hide it (the panel covers that area). */
-body:has(.doc-version-panel:not(.hidden)) .hamburger-btn {
+   hide it (the panel covers that area). Opening the panel moves it to body. */
+.hamburger-btn:has(~ .doc-version-panel:not(.hidden)) {
   display: none !important;
 }
 
