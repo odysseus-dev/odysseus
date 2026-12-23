@@ -3345,8 +3345,9 @@ async def _collect_streamed_text(events, model: str) -> tuple[str, str]:
                     continue
                 if not isinstance(data, dict):
                     continue
-                if data.get("error") == TRUNCATED_PROVIDER_ROUND and parts:
-                    # Most of a report is better than none.
+                if data.get("error") == TRUNCATED_PROVIDER_ROUND:
+                    # Most of a report is better than none. Asking again would
+                    # reach the same limit.
                     break
                 if event_is_error or data.get("error") or (data.get("status") and data.get("text")):
                     status = int(data.get("status") or 502)
@@ -3382,14 +3383,17 @@ async def llm_call_async(
     return_model_metadata: bool = False,
     thinking_mode: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
-    stream: bool = False,
+    stream: Optional[bool] = None,
 ) -> str | tuple[str, str]:
     """Asynchronous LLM call using httpx with connection pooling, timeout, retry logic, and performance logging.
 
-    ``timeout`` limits the whole reply, because the server sends nothing until
-    it is finished. With ``stream`` the text is read as it is written and the
-    limit applies to silence, which suits long replies from slow local models.
+    Without ``stream``, ``timeout`` limits the whole reply, because the server
+    sends nothing until it is finished. With it, the text is read as it is
+    written and the limit applies to silence. That is the default for
+    self-hosted servers, where a slow model may well need several minutes.
     """
+    if stream is None:
+        stream = _is_managed_stream_endpoint(url) and not availability_only_transport
     temperature = model_customization.resolve_temperature(url, model, temperature)
     provider = _detect_provider(url)
     messages_copy = _sanitize_llm_messages(messages)
@@ -3452,9 +3456,9 @@ async def llm_call_async(
                     headers=headers,
                     timeout=timeout,
                     workload=workload,
+                    session_id=session_id,
                     thinking_mode=thinking_mode,
                     reasoning_effort=reasoning_effort,
-                    # Without a session there is no cache affinity to leave out.
                     _retry_silent_local=False,
                 ), model)
                 break

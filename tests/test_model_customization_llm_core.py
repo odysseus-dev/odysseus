@@ -109,7 +109,7 @@ class _AsyncResponse:
 
 
 def capture_async(monkeypatch, url, model, **kwargs):
-    """Run llm_call_async and return the posted JSON body."""
+    """Run llm_call_async without streaming and return the posted JSON body."""
     llm_core._response_cache.clear()
     seen = []
 
@@ -118,7 +118,7 @@ def capture_async(monkeypatch, url, model, **kwargs):
         return _AsyncResponse()
 
     monkeypatch.setattr(llm_core, "httpx_post_kimi_aware_async", fake_post)
-    asyncio.run(llm_core.llm_call_async(url, model, MESSAGES, max_tokens=5, **kwargs))
+    asyncio.run(llm_core.llm_call_async(url, model, MESSAGES, max_tokens=5, stream=False, **kwargs))
     return seen[0]
 
 
@@ -413,7 +413,7 @@ def test_changing_a_setting_does_not_serve_a_stale_cached_response(monkeypatch, 
         if capture is capture_sync:
             llm_core.llm_call(LAB_CHAT, "qwen3:8b", MESSAGES, max_tokens=5)
         else:
-            asyncio.run(llm_core.llm_call_async(LAB_CHAT, "qwen3:8b", MESSAGES, max_tokens=5))
+            asyncio.run(llm_core.llm_call_async(LAB_CHAT, "qwen3:8b", MESSAGES, max_tokens=5, stream=False))
 
     call()
     mc.save_entry("lab-ollama", LAB, "qwen3:8b", {"top_k": 20})

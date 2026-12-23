@@ -71,8 +71,30 @@ class Server:
 async def test_a_long_reply_is_not_cut_while_it_is_being_written():
     async with Server() as server:
         server.words, server.pause = [f"word{i} " for i in range(6)], 0.3
-        assert await server.ask(stream=True) == "word0 word1 word2 word3 word4 word5"
+        assert await server.ask() == "word0 word1 word2 word3 word4 word5"
         assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("url, options, streamed", [
+    ("http://127.0.0.1:8000/v1", {}, True),
+    ("http://192.168.1.20:8000/v1", {}, True),
+    ("http://127.0.0.1:8000/v1", {"stream": False}, False),
+    ("https://api.example.com/v1", {}, False),
+    ("https://api.example.com/v1", {"stream": True}, True),
+])
+def test_self_hosted_servers_are_read_as_they_write(monkeypatch, url, options, streamed):
+    async def events(*args, **kwargs):
+        yield 'data: {"delta": "streamed"}\n\ndata: [DONE]\n\n'
+
+    async def post(client, url, headers, **kwargs):
+        body = {"choices": [{"message": {"content": "at once"}}]}
+        return llm_core.httpx.Response(200, json=body, request=llm_core.httpx.Request("POST", url))
+
+    monkeypatch.setattr(llm_core, "stream_llm", events)
+    monkeypatch.setattr(llm_core, "httpx_post_kimi_aware_async", post)
+    monkeypatch.setattr(llm_core, "get_context_length", lambda url, model: 8192)
+    text = asyncio.run(llm_core.llm_call_async(url, "m", [{"role": "user", "content": f"{url} {options}"}], **options))
+    assert text == ("streamed" if streamed else "at once")
 
 
 @pytest.mark.asyncio
@@ -107,6 +129,14 @@ async def test_a_reply_that_reached_its_limit_is_kept():
     async with Server() as server:
         server.finish = "length"
         assert await server.ask(stream=True) == "The finished report"
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_only_thought_is_not_asked_again():
+    async with Server() as server:
+        server.words, server.finish = [{"reasoning_content": "Hmm. "}] * 3, "length"
+        assert await server.ask() == ""
+        assert len(server.requests) == 1
 
 
 @pytest.mark.asyncio
