@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from src.constants import DEEP_RESEARCH_DIR
+from src.owner_identity import DEFAULT_LOCAL_OWNER, auth_disabled
 from src.tools._common import _parse_tool_args
 
 
@@ -30,6 +31,7 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
     action = (args.get("action") or "list").lower()
     rid = (args.get("id") or args.get("session_id") or args.get("research_id") or "").strip()
     data_dir = _Path(DEEP_RESEARCH_DIR)
+    storage_root = data_dir.resolve()
 
     # SECURITY: the research id is interpolated straight into a filesystem
     # path (data/deep_research/<rid>.json) for read AND delete. Without this
@@ -40,19 +42,55 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
     if rid and not re.fullmatch(r"[A-Za-z0-9_-]+", rid):
         return {"error": "Invalid research id."}
 
+    def _confined_path(candidate: _Path) -> Optional[_Path]:
+        """Resolve a stored report only when it remains inside the research root."""
+        try:
+            resolved = candidate.resolve()
+            resolved.relative_to(storage_root)
+        except (OSError, ValueError):
+            return None
+        if not resolved.is_file():
+            return None
+        return resolved
+
     def _load(p):
         try:
             return _json.loads(p.read_text(encoding="utf-8"))
         except Exception:
             return None
 
+    def _is_visible(d: Any) -> bool:
+        """Apply the same exact-owner policy as the HTTP research library.
+
+        Ownerless access is retained only for the operator's explicit
+        single-user mode.  A missing tool owner while auth is enabled must
+        fail closed rather than exposing every saved report.
+        """
+        if not isinstance(d, dict):
+            return False
+        if owner:
+            return d.get("owner") == owner
+        # An absent caller is not a licence to read everything. Single-user mode
+        # keeps its legacy ownerless records, and nothing else: the route has no
+        # auth-state fallback at all, so at user="" it matches only owner="".
+        # Without the stamp check this returns True for every record including
+        # named owners', which is wider than the route on any instance that ran
+        # multi-user and later had auth switched off.
+        return auth_disabled() and d.get("owner") in (None, "", DEFAULT_LOCAL_OWNER)
+
+    def _not_found() -> Dict:
+        # Do not let callers distinguish a foreign id from a missing id.
+        return {"error": f"Research '{rid}' not found."}
+
     if action in ("read", "open", "view", "get"):
         if not rid:
             return {"error": "Provide the research id (from action='list')."}
-        p = data_dir / f"{rid}.json"
-        if not p.exists():
-            return {"error": f"Research '{rid}' not found."}
-        d = _load(p) or {}
+        p = _confined_path(data_dir / f"{rid}.json")
+        if p is None:
+            return _not_found()
+        d = _load(p)
+        if not _is_visible(d):
+            return _not_found()
         summary = d.get("result") or d.get("raw_report") or d.get("summary") or d.get("report") or "(no report body)"
         srcs = d.get("sources", []) or []
         out = f"# {d.get('query', '(untitled)')}\n\n{summary}"
@@ -65,27 +103,40 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
     if action == "delete":
         if not rid:
             return {"error": "Provide the research id to delete (from action='list')."}
-        p = data_dir / f"{rid}.json"
-        if p.exists():
-            try:
-                p.unlink()
-            except Exception as e:
-                return {"error": f"Failed to delete: {e}"}
-            return {"output": f"Deleted research '{rid}'.", "exit_code": 0}
-        return {"error": f"Research '{rid}' not found."}
+        p = _confined_path(data_dir / f"{rid}.json")
+        if p is None:
+            return _not_found()
+        d = _load(p)
+        if not _is_visible(d):
+            return _not_found()
+        try:
+            p.unlink()
+        except Exception as e:
+            return {"error": f"Failed to delete: {e}"}
+        return {"output": f"Deleted research '{rid}'.", "exit_code": 0}
 
     # default: list — clickable [query](#research-<id>) rows, most-recent first
     search = (args.get("search") or "").lower()
     items = []
     if data_dir.exists():
-        for p in data_dir.glob("*.json"):
+        for stored_path in data_dir.glob("*.json"):
+            p = _confined_path(stored_path)
+            if p is None:
+                continue
             d = _load(p)
-            if not d:
+            if not _is_visible(d):
                 continue
             q = d.get("query", "")
             if search and search not in q.lower():
                 continue
-            items.append((d.get("completed_at", 0) or 0, p.stem, q, len(d.get("sources", []) or [])))
+            items.append(
+                (
+                    d.get("completed_at", 0) or 0,
+                    stored_path.stem,
+                    q,
+                    len(d.get("sources", []) or []),
+                )
+            )
     items.sort(reverse=True)
     if not items:
         return {"output": "No research found in the library." + (f" (search: {search})" if search else ""), "exit_code": 0}
