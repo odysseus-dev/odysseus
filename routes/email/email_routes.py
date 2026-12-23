@@ -4891,11 +4891,10 @@ def setup_email_routes():
                 ver_id = str(uuid.uuid4())
                 _db = _SL()
                 try:
-                    _db.query(_Doc).filter(_Doc.is_active == True).update({"is_active": False})
                     _db.add(_Doc(
                         id=doc_id, session_id=doc_session_id, title=title,
                         language="markdown", current_content=content,
-                        version_count=1, is_active=True,
+                        version_count=1, is_active=True, owner=_doc_user,
                     ))
                     _db.add(_DV(
                         id=ver_id, document_id=doc_id, version_number=1,
@@ -5023,6 +5022,7 @@ def setup_email_routes():
                         upload_id=upload_id,
                         title=title,
                         intro_text=None,
+                        owner=_doc_user,
                     )
                 else:
                     doc_id = create_plain_pdf_document(
@@ -5030,6 +5030,7 @@ def setup_email_routes():
                         upload_id=upload_id,
                         title=title,
                         body_text=body_text,
+                        owner=_doc_user,
                     )
 
                 if not doc_id:
