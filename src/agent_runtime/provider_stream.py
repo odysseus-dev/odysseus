@@ -36,6 +36,7 @@ class StreamEventKind(Enum):
     FALLBACK = "fallback"                  # another candidate answered
     MODEL_ACTUAL = "model_actual"
     MODEL_RESPONSE_REF = "model_response_ref"
+    PROMPT_PROGRESS = "prompt_progress"    # the server is still reading the prompt
     DELTA = "delta"                        # visible text, or reasoning when thinking is set
     ERROR_PAYLOAD = "error_payload"        # ``data:`` object carrying an error, no event line
     UNKNOWN_DATA = "unknown_data"          # a ``data:`` object of no known kind; dropped
@@ -65,6 +66,7 @@ _TYPED_KINDS = {
     "fallback": StreamEventKind.FALLBACK,
     "model_actual": StreamEventKind.MODEL_ACTUAL,
     "model_response_ref": StreamEventKind.MODEL_RESPONSE_REF,
+    "prompt_progress": StreamEventKind.PROMPT_PROGRESS,
 }
 
 

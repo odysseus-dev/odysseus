@@ -10,6 +10,8 @@ corrupting — its arguments) and must preserve extra_content per call.
 import json
 import asyncio
 
+import pytest
+
 from src import llm_core
 
 
@@ -395,3 +397,91 @@ def test_calls_are_emitted_in_index_order_even_when_they_arrive_reversed(monkeyp
     events = _drive(monkeypatch, lines, model="gpt-4o-test")
     calls = next(e["calls"] for e in events if e.get("type") == "tool_calls")
     assert [c["name"] for c in calls] == ["first", "second", "third"]
+
+
+# --- A server that is still reading the prompt ------------------------------------
+
+
+class _ReadingResp(_FakeResp):
+    """Report reading progress, pausing before every event like a slow server."""
+
+    def __init__(self, lines, pause):
+        super().__init__(lines)
+        self._pause = pause
+
+    async def aiter_lines(self):
+        for line in self._lines:
+            await asyncio.sleep(self._pause)
+            yield line
+
+
+def _reading(processed, total=100):
+    return "data: " + json.dumps({
+        "choices": [{"delta": {"role": "assistant", "content": None}}],
+        "prompt_progress": {"total": total, "cache": 0, "processed": processed, "time_ms": 1},
+    })
+
+
+def _run_local(monkeypatch, *responses, budget):
+    client = _SequenceClient(responses)
+    monkeypatch.setattr(llm_core, "_get_http_client", lambda: client)
+    monkeypatch.setattr(llm_core, "_is_host_dead", lambda u: False)
+    monkeypatch.setattr(llm_core, "note_model_activity", lambda *a, **k: None)
+    monkeypatch.setattr(llm_core, "_clear_host_dead", lambda *a, **k: None)
+    monkeypatch.setenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", str(budget))
+
+    async def run():
+        return [chunk async for chunk in llm_core.stream_llm(
+            "http://127.0.0.1:18403/v1", "local-model",
+            [{"role": "user", "content": "hi"}], session_id="session-1")]
+
+    chunks = asyncio.run(run())
+    events = [json.loads(c[6:]) for c in chunks if c.startswith("data: {")]
+    return client, events
+
+
+def test_a_server_that_keeps_reading_is_not_cancelled(monkeypatch):
+    # Four pauses of 0.1s exceed the 0.25s budget in total, but never in a row.
+    lines = [_reading(25), _reading(50), _reading(100), _sse({"content": "answer"}), "data: [DONE]"]
+
+    client, events = _run_local(monkeypatch, _ReadingResp(lines, 0.1), budget=0.25)
+
+    assert client.payloads[0]["return_progress"] is True
+    assert len(client.payloads) == 1, "the request must not be restarted"
+    assert [e["processed"] for e in events if e.get("type") == "prompt_progress"] == [25, 50, 100]
+    assert "answer" in "".join(e.get("delta", "") for e in events)
+
+
+def test_a_server_that_stops_reading_is_still_retried(monkeypatch):
+    # The same position reported again is not progress.
+    stuck = _ReadingResp([_reading(25)] * 20, 0.05)
+    recovered = _FakeResp([_sse({"content": "recovered"}), "data: [DONE]"])
+
+    client, events = _run_local(monkeypatch, stuck, recovered, budget=0.2)
+
+    assert len(client.payloads) == 2
+    assert "recovered" in "".join(e.get("delta", "") for e in events)
+
+
+@pytest.mark.parametrize("progress", [
+    None, [], {}, {"processed": 1}, {"processed": "1", "total": 2}, {"processed": 3, "total": 2},
+    {"processed": -1, "total": 2}, {"processed": 0, "total": 0}, {"processed": True, "total": 2},
+])
+def test_malformed_progress_is_ignored(progress):
+    assert llm_core._prompt_progress({"prompt_progress": progress}) is None
+
+
+def test_the_first_token_budget_grows_with_the_prompt(monkeypatch):
+    monkeypatch.delenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", raising=False)
+    local = "http://127.0.0.1:18403/v1"
+
+    assert llm_core._first_token_timeout(local, 300) == 60
+    assert llm_core._first_token_timeout(local, 300, 5_000) == 160
+    assert llm_core._first_token_timeout(local, 300, 100_000) == 300
+    assert llm_core._first_token_timeout("https://api.openai.com/v1", 300, 5_000) == 0
+
+
+def test_an_explicit_first_token_timeout_is_kept(monkeypatch):
+    monkeypatch.setenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", "20")
+
+    assert llm_core._first_token_timeout("http://127.0.0.1:18403/v1", 300, 100_000) == 20

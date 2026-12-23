@@ -135,6 +135,7 @@ def _data(payload):
         (_data({"type": "fallback"}), StreamEventKind.FALLBACK),
         (_data({"type": "model_actual", "model": "m"}), StreamEventKind.MODEL_ACTUAL),
         (_data({"type": "model_response_ref"}), StreamEventKind.MODEL_RESPONSE_REF),
+        (_data({"type": "prompt_progress"}), StreamEventKind.PROMPT_PROGRESS),
         (_data({"delta": "x"}), StreamEventKind.DELTA),
         (_data({"delta": "x", "thinking": True}), StreamEventKind.DELTA),
         (_data({"delta": ""}), StreamEventKind.DELTA),

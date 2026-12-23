@@ -163,6 +163,8 @@ class CandidateRound:
             status = llm_core._normalize_http_status(first.get('status')) if isinstance(first, dict) else None
             notice = {**data, 'reason': _public_provider_failure_message(status)}
             return ['data: ' + json.dumps(notice) + '\n\n']
+        elif event.kind is StreamEventKind.PROMPT_PROGRESS:
+            return [] if self.done else [chunk]
         elif event.kind is StreamEventKind.MODEL_ACTUAL:
             if self.done:
                 raise RunValidationError('Provider event after round termination')

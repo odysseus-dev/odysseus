@@ -587,7 +587,13 @@ def _stream_timeout(read_timeout) -> httpx.Timeout:
     return httpx.Timeout(connect=LLMConfig.CONNECT_TIMEOUT, read=float(read_timeout), write=30.0, pool=5.0)
 
 
-def _first_token_timeout(url: str, stream_timeout: int) -> float:
+# Reading speed allowed for a server that does not report progress. A small model
+# on a laptop CPU reads an 11,000-token agent prompt at about 230 tokens a second,
+# and larger models are several times slower.
+_SLOW_PROMPT_TOKENS_PER_SECOND = 50
+
+
+def _first_token_timeout(url: str, stream_timeout: int, prompt_tokens: int = 0) -> float:
     """Return a bounded first-event budget for local streaming endpoints.
 
     A provider can accept a request with HTTP 200 and then never emit an SSE
@@ -595,6 +601,9 @@ def _first_token_timeout(url: str, stream_timeout: int) -> float:
     but that makes this particular failure look like a hung agent.  Keep the
     watchdog local-only and configurable so hosted providers retain their
     existing behavior.
+
+    Reading a long prompt is silent too, so the budget grows with its size.
+    Cancelling a server that is still reading loses the work and never helps.
     """
     raw = os.getenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", "").strip()
     if raw:
@@ -604,7 +613,7 @@ def _first_token_timeout(url: str, stream_timeout: int) -> float:
             value = 0.0
         return max(0.0, min(value, float(stream_timeout)))
     if _is_managed_stream_endpoint(url):
-        return min(60.0, float(stream_timeout))
+        return min(60.0 + prompt_tokens / _SLOW_PROMPT_TOKENS_PER_SECOND, float(stream_timeout))
     return 0.0
 
 
@@ -1762,6 +1771,21 @@ def _apply_local_cache_affinity(payload: Dict, url: str, session_id: Optional[st
         return
     payload.setdefault("session_id", str(session_id))
     payload.setdefault("cache_prompt", True)
+    if payload.get("stream"):
+        # llama.cpp then says how much of the prompt it has read, which tells a
+        # slow server from a stuck one. Other servers ignore the field.
+        payload.setdefault("return_progress", True)
+
+
+def _prompt_progress(payload: Dict) -> Optional[Dict[str, int]]:
+    """Read llama.cpp's ``prompt_progress``, or None when absent or malformed."""
+    progress = payload.get("prompt_progress")
+    if not isinstance(progress, dict):
+        return None
+    processed, total = progress.get("processed"), progress.get("total")
+    if type(processed) is not int or type(total) is not int or not 0 <= processed <= total or not total:
+        return None
+    return {"processed": processed, "total": total}
 
 
 def _is_local_minimax_mlx_request(url: str, model: str) -> bool:
@@ -4949,7 +4973,14 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                 yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly})}\n\n'
                 return
 
-            first_token_budget = _first_token_timeout(target_url, timeout)
+            from src.generation_budget import estimate_tool_schema_tokens
+            from src.model_context import estimate_tokens
+
+            first_token_budget = _first_token_timeout(
+                target_url, timeout,
+                estimate_tokens(messages) + estimate_tool_schema_tokens(payload.get("tools")),
+            )
+            prompt_processed = -1
             stream_received_event = False
             first_token_deadline = (
                 time.monotonic() + first_token_budget
@@ -5075,6 +5106,12 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                 )
                             if has_meaningful_choice:
                                 stream_received_event = True
+                            progress = None if stream_received_event else _prompt_progress(j)
+                            if progress is not None and progress["processed"] > prompt_processed:
+                                prompt_processed = progress["processed"]
+                                if first_token_deadline is not None:
+                                    first_token_deadline = time.monotonic() + first_token_budget
+                                yield f'data: {json.dumps({"type": "prompt_progress", **progress})}\n\n'
                             response_id = j.get("id")
                             if (
                                 isinstance(response_id, str)
@@ -5594,6 +5631,9 @@ async def _stream_candidate_with_context_recovery(
                         event_data = json.loads(chunk[6:])
                     except (TypeError, ValueError, json.JSONDecodeError):
                         pass
+                if event_data.get("type") == "prompt_progress":
+                    yield chunk
+                    continue
                 substantive = (
                     isinstance(event_data.get("delta"), str)
                     and bool(event_data["delta"].strip())
@@ -6093,6 +6133,11 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                     event_type == "tool_calls"
                     and bool(event_data.get("calls"))
                 )
+                if event_type == "prompt_progress":
+                    # Only useful while it happens, and says nothing about whether
+                    # this candidate will answer.
+                    yield chunk
+                    continue
                 if strict_settlement:
                     if event_type == "usage":
                         # A candidate can report billable work before failing

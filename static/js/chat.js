@@ -2550,10 +2550,14 @@ import { invalidateSettings } from './appConfig.js';
     let _ttftDisplayTimer = null;
     let _clientTtftSeconds = null;
     let _editorProgress = null;
+    let _promptReadPercent = null;
     const _ttftLabel = (elapsed) => {
       if (_editorProgress) {
         const proposed = Number(_editorProgress.proposed) || 0;
         return `${proposed > 0 ? `${proposed} proposed` : 'Reviewing'} · ${elapsed.toFixed(1)}s`;
+      }
+      if (_promptReadPercent != null) {
+        return `Model is reading the conversation · ${_promptReadPercent}% · ${elapsed.toFixed(1)}s`;
       }
       if (elapsed >= 120) return `Still waiting for first token · ${elapsed.toFixed(1)}s`;
       if (elapsed >= 60) return `Model pre-filling context · ${elapsed.toFixed(1)}s`;
@@ -4311,7 +4315,7 @@ import { invalidateSettings } from './appConfig.js';
                 if (spinner && spinner.element) spinner.destroy();
                 break;
               }
-              if (json.delta || json.type === 'final_response' || json.type === 'agent_prep' || json.type === 'tool_approval_resolved' || json.type === 'generated_image' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'editor_progress' || json.type === 'agent_step' || json.type === 'loop_breaker_triggered' || json.type === 'intent_nudge_exhausted' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress') {
+              if (json.delta || json.type === 'final_response' || json.type === 'agent_prep' || json.type === 'prompt_progress' || json.type === 'tool_approval_resolved' || json.type === 'generated_image' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'editor_progress' || json.type === 'agent_step' || json.type === 'loop_breaker_triggered' || json.type === 'intent_nudge_exhausted' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress') {
                 clearResponseTimeout();
                 clearProcessingProbe();
                 clearFirstTokenWaitTimers();
@@ -4324,6 +4328,16 @@ import { invalidateSettings } from './appConfig.js';
               if (json.type === 'turn_mode') {
                 if (!_isBg && _userMsgEl && chatRenderer.setUserModePill) {
                   chatRenderer.setUserModePill(_userMsgEl, json.mode || 'chat', !!json.auto_escalated);
+                }
+                continue;
+              }
+              if (json.type === 'prompt_progress') {
+                const done = json.processed >= json.total;
+                _promptReadPercent = done ? null : Math.floor((json.processed / json.total) * 100);
+                // Until the first reply text, the waiting ticker shows it.
+                if (!_isBg && _clientTtftSeconds != null && spinner?.element) {
+                  spinner.updateMessage(done ? 'Generating response'
+                    : `Model is reading the conversation · ${_promptReadPercent}%`);
                 }
                 continue;
               }

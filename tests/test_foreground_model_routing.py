@@ -323,6 +323,20 @@ async def test_chat_stream_route_keeps_selected_model_strict_with_legacy_data(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["chat", "agent"])
+async def test_chat_stream_relays_how_much_of_the_prompt_was_read(monkeypatch, mode):
+    reading = 'data: {"type": "prompt_progress", "processed": 1, "total": 4}\n\n'
+    chunks = [reading, 'data: {"delta": "done"}\n\n', "data: [DONE]\n\n"]
+    endpoint = _chat_stream_endpoint(monkeypatch, mode, {}, chat_chunks=chunks, agent_chunks=chunks)
+
+    response = await endpoint(_RouteRequest(mode))
+    received = [chunk async for chunk in response.body_iterator]
+
+    assert reading in received
+    assert received.index(reading) < next(i for i, chunk in enumerate(received) if '"done"' in chunk)
+
+
+@pytest.mark.asyncio
 async def test_chat_stream_consumes_exact_tool_approval_for_own_session(monkeypatch):
     from src.tool_capabilities import capabilities_for_action
 

@@ -107,6 +107,39 @@ def test_fallback_emits_indicator_when_primary_fails(monkeypatch):
     assert any('"delta": "hello"' in c for c in chunks)
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_reading_progress_is_passed_on_at_once_and_does_not_commit_a_candidate(monkeypatch, strict):
+    reading = 'data: {"type": "prompt_progress", "processed": 1, "total": 4}\n\n'
+    arrived = []
+
+    def per_model(model):
+        if model == "primary":
+            yield reading
+            arrived.append("primary still silent")
+            yield 'event: error\ndata: {"error": "down", "status": 503}\n\n'
+        else:
+            yield 'data: {"delta": "answer"}\n\n'
+            yield "data: [DONE]\n\n"
+
+    async def fake_stream(url, model, messages, **kwargs):
+        for chunk in per_model(model):
+            yield chunk
+
+    monkeypatch.setattr(llm_core, "stream_llm", fake_stream)
+
+    async def run():
+        async for chunk in llm_core.stream_llm_with_fallback(
+                [("u1", "primary", {}), ("u2", "backup", {})], [{"role": "user", "content": "hi"}],
+                strict_settlement=strict):
+            arrived.append(chunk)
+
+    asyncio.run(run())
+
+    assert arrived[:2] == [reading, "primary still silent"]
+    assert any('"fallback"' in chunk for chunk in arrived)
+    assert 'data: {"delta": "answer"}\n\n' in arrived
+
+
 def test_no_fallback_event_when_primary_succeeds(monkeypatch):
     def per_model(model):
         return ['data: {"delta": "ok"}\n\n', "data: [DONE]\n\n"]

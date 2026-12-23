@@ -4996,6 +4996,8 @@ def setup_chat_routes(
                                     data["endpoint_id"] = _actual_route.get("endpoint_id")
                                     data["endpoint_label"] = _actual_route.get("endpoint_label")
                                     yield f'data: {json.dumps(data)}\n\n'
+                                elif data.get("type") == "prompt_progress":
+                                    yield chunk
                                 elif data.get("type") == "usage":
                                     if _commit_chat_compaction(_actual_candidate_index):
                                         _compacted_length = _chat_request_state["context_lengths"].get(
@@ -5396,7 +5398,7 @@ def setup_chat_routes(
                                     web_sources = data.get("data", [])
                                     yield chunk
                                 elif data.get("type") in (
-                                    "tool_start", "tool_output", "agent_step",
+                                    "tool_start", "tool_output", "agent_step", "prompt_progress",
                                     "doc_stream_open", "doc_stream_delta",
                                     "doc_update", "doc_suggestions", "editor_progress", "ui_control", "email_open",
                                     "rounds_exhausted", "budget_exceeded",
