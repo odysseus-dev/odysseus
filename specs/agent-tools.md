@@ -34,7 +34,7 @@ This spec covers agent/tool behavior in:
 - `routes/chat_routes.py`, `routes/chat_helpers.py`, `routes/model_routes.py`, `routes/skills_routes.py`, canonical `routes/mcp/mcp_routes.py` plus its shim, and `routes/workspace_routes.py`;
 - `mcp_servers/*.py`;
 - frontend stream/admin/settings files that display tool events, workspaces, and disabled tools;
-- `tests/test_agent_loop.py`, `tests/test_tool_*`, and focused MCP/public-policy/schema tests.
+- `tests/test_canonical_*`, `tests/test_agent_*`, `tests/test_tool_*`, and focused MCP/public-policy/schema tests.
 
 ## Agent Loop
 

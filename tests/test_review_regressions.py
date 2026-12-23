@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from src.preset_manager import PresetManager
+from tests.helpers.import_state import preserve_module_trees
 
 
 async def _execute_without_run_context(execute_tool_block, *args, **kwargs):
@@ -70,6 +71,13 @@ class _FakeDb:
 
     def close(self):
         pass
+
+
+@pytest.fixture(autouse=True)
+def _forget_modules_loaded_with_fakes():
+    """Modules first loaded while the database is a fake keep that fake."""
+    with preserve_module_trees("core", "routes", "services", "src"):
+        yield
 
 
 def _default_chat_endpoint():
@@ -316,21 +324,6 @@ def test_preset_manager_migrates_legacy_default_custom_preset_disabled(tmp_path)
 
 
 def test_normalize_thinking_handles_lowercase_thinking_process(monkeypatch):
-    for mod_name in [
-        "starlette.middleware",
-        "starlette.middleware.base",
-        "core.models",
-        "core.database",
-        "routes.prefs_routes",
-        "routes.research_routes",
-        "src.llm_core",
-        "src.context_compactor",
-        "src.model_context",
-        "src.auth_helpers",
-    ]:
-        if mod_name not in sys.modules:
-            monkeypatch.setitem(sys.modules, mod_name, MagicMock())
-
     chat_helpers = importlib.import_module("routes.chat_helpers")
 
     text = (
@@ -349,21 +342,6 @@ def test_normalize_thinking_handles_lowercase_thinking_process(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_build_chat_context_incognito_disables_skills_and_does_not_duplicate_user_message(monkeypatch):
-    for mod_name in [
-        "starlette.middleware",
-        "starlette.middleware.base",
-        "core.models",
-        "core.database",
-        "routes.prefs_routes",
-        "routes.research_routes",
-        "src.llm_core",
-        "src.context_compactor",
-        "src.model_context",
-        "src.auth_helpers",
-    ]:
-        if mod_name not in sys.modules:
-            monkeypatch.setitem(sys.modules, mod_name, MagicMock())
-
     chat_helpers = importlib.import_module("routes.chat_helpers")
     chat_helpers._INCOGNITO_CONTEXTS.clear()
 
@@ -436,21 +414,6 @@ async def test_build_chat_context_incognito_disables_skills_and_does_not_duplica
 
 @pytest.mark.asyncio
 async def test_build_chat_context_incognito_ignores_saved_session_history(monkeypatch):
-    for mod_name in [
-        "starlette.middleware",
-        "starlette.middleware.base",
-        "core.models",
-        "core.database",
-        "routes.prefs_routes",
-        "routes.research_routes",
-        "src.llm_core",
-        "src.context_compactor",
-        "src.model_context",
-        "src.auth_helpers",
-    ]:
-        if mod_name not in sys.modules:
-            monkeypatch.setitem(sys.modules, mod_name, MagicMock())
-
     chat_helpers = importlib.import_module("routes.chat_helpers")
     chat_helpers._INCOGNITO_CONTEXTS.clear()
 
@@ -1470,61 +1433,19 @@ def test_auth_disabled_configured_mode_keeps_full_tool_access(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_webhook_tool_reuses_private_url_validation():
+async def test_webhook_tool_reuses_private_url_validation(monkeypatch):
+    from src import database
+    from src.agent_tools.admin_tools import do_manage_webhooks
+
     class FakeDb:
         def close(self):
             pass
 
-    fake_core_db = types.ModuleType("core.database")
-    fake_core_db.SessionLocal = lambda: FakeDb()
-    fake_core_db.Webhook = object
-    fake_src_db = types.ModuleType("src.database")
-    fake_src_db.SessionLocal = fake_core_db.SessionLocal
-    fake_src_db.Webhook = object
-    # Importing do_manage_webhooks below re-executes src.webhook_manager bound to
-    # the faked src.database, whose Webhook is plain `object`. Save BOTH the
-    # sys.modules entry AND the parent-package attribute (src.webhook_manager) so
-    # the real module can be restored afterwards. Without this the polluted
-    # module leaks into the cache and breaks sibling tests that call
-    # WebhookManager._deliver (which evaluates `Webhook.id == webhook_id`).
-    _ABSENT = object()
-    _wm_saved_module = sys.modules.get("src.webhook_manager", _ABSENT)
-    _src_pkg = sys.modules.get("src")
-    _wm_saved_attr = (
-        getattr(_src_pkg, "webhook_manager", _ABSENT) if _src_pkg is not None else _ABSENT
+    monkeypatch.setattr(database, "SessionLocal", FakeDb)
+    result = await do_manage_webhooks(
+        '{"action":"add","url":"http://127.0.0.1:8000/hook","events":"chat.completed"}',
+        owner="admin",
     )
-
-    # Drop both bindings so the import re-executes against the fake src.database,
-    # still exercising the intended import path.
-    sys.modules.pop("src.webhook_manager", None)
-    if _src_pkg is not None and hasattr(_src_pkg, "webhook_manager"):
-        delattr(_src_pkg, "webhook_manager")
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setitem(sys.modules, "core.database", fake_core_db)
-    monkeypatch.setitem(sys.modules, "src.database", fake_src_db)
-
-    from src.agent_tools.admin_tools import do_manage_webhooks
-
-    try:
-        result = await do_manage_webhooks(
-            '{"action":"add","url":"http://127.0.0.1:8000/hook","events":"chat.completed"}',
-            owner="admin",
-        )
-    finally:
-        monkeypatch.undo()
-        # Restore src.webhook_manager to its exact pre-test state at BOTH the
-        # sys.modules and parent-package attribute level.
-        if _wm_saved_module is _ABSENT:
-            sys.modules.pop("src.webhook_manager", None)
-        else:
-            sys.modules["src.webhook_manager"] = _wm_saved_module
-        if _src_pkg is not None:
-            if _wm_saved_attr is _ABSENT:
-                if hasattr(_src_pkg, "webhook_manager"):
-                    delattr(_src_pkg, "webhook_manager")
-            else:
-                setattr(_src_pkg, "webhook_manager", _wm_saved_attr)
 
     assert result["exit_code"] == 1
     assert "private/internal" in result["error"]
