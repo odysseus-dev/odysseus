@@ -1,6 +1,6 @@
 import json
 
-from src.clean_agent_preview import preview_tool_result_text
+from backend.agent.compact_responses import preview_tool_result_text
 
 
 def test_successful_edit_exposes_saved_source_not_old_find():

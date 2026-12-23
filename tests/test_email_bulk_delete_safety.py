@@ -31,7 +31,7 @@ class Mailbox:
         if command == "FETCH":
             if uid not in self.inbox:
                 return "OK", []
-            if args and "(FLAGS)" in args:
+            if args and "(UID FLAGS)" in args:
                 flags = rb"(\Deleted)" if uid in self.deleted else rb"()"
                 return "OK", [(f"1 (UID {uid} FLAGS ".encode() + flags + b")")]
             return "OK", [f"1 (UID {uid})".encode()]

@@ -157,9 +157,8 @@ export async function checkAgentActions({ browser, owner, admin, size }) {
   await menu.locator('.note-ask-input').press('Enter');
   const free = await requestFor(`What goes with boots ${size}?\n\nThe note is attached as the selected note.`, noteContext);
   assert.equal(toolNames(free).includes('manage_notes'), true);
-  // The run's context carries the owner's skills index, which keeps the tool
-  // gate armed for changes (this private note alone would not arm it; see
-  // notesFocusFlow.mjs): a calendar write the model asks for is held, never run.
+  // Calendar writes from a note in Ask need consent even when the
+  // attached private note and the skills index leave the gate unarmed.
   await tapOrClick(mobile, ask);
   await menu.locator('.note-ask-input').fill(`GATETEST boots-${size} add to my calendar`);
   await menu.locator('.note-ask-input').press('Enter');

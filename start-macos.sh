@@ -148,31 +148,131 @@ if [ -x "$VENV_PY" ] && ! python_meets_min_version "$VENV_PY"; then
     echo "    rm -rf venv && ./start-macos.sh"
     exit 1
 fi
-if [ ! -x "$VENV_PY" ] || ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
-    [ -d venv ] && { echo "▶ Existing venv is incomplete (no working pip) — rebuilding…"; rm -rf venv; }
-    echo "▶ Creating Python environment…"
-    "$PY" -m venv venv
-fi
-REQ_HASH="$("$VENV_PY" -c 'import hashlib, pathlib; print(hashlib.sha256(b"".join(pathlib.Path(p).read_bytes() for p in ("requirements.txt", "requirements-bootstrap.txt"))).hexdigest())')"
-REQ_HASH_FILE="venv/.requirements_hash"
-if [ ! -f "$REQ_HASH_FILE" ] || [ "$REQ_HASH" != "$(cat "$REQ_HASH_FILE" 2>/dev/null)" ]; then
-  echo "▶ Installing Python packages (first run downloads a few — can take a few minutes)…"
-  "$VENV_PY" -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
-  # Not --quiet: this is the slow step, so show progress (and any real errors).
-  "$VENV_PY" -m pip install -r requirements.txt
-  echo "$REQ_HASH" > "$REQ_HASH_FILE"
-else
-  echo "▶ Python packages up to date — skipping install"
-fi
+# --- BEGIN_APP_VENV_HELPERS ---
+compute_req_hash() {
+    "$1" -c 'import hashlib, pathlib; print(hashlib.sha256(b"".join(pathlib.Path(p).read_bytes() for p in ("requirements.txt", "requirements-bootstrap.txt"))).hexdigest())'
+}
 
-# chromadb-client (HTTP-only) conflicts with the full chromadb package. If
-# it got installed (e.g., from an older requirements-optional.txt), remove
-# it to prevent ChromaDB from silently failing in HTTP-only mode.
-if "$VENV_PY" -m pip show chromadb-client >/dev/null 2>&1; then
-    echo "▶ Cleaning up conflicting chromadb-client package…"
-    "$VENV_PY" -m pip uninstall -y chromadb-client
-    "$VENV_PY" -m pip install --force-reinstall chromadb
-fi
+install_app_requirements() {
+    local py_bin="$1"
+    if ! "$py_bin" -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt; then
+        return 1
+    fi
+    if ! "$py_bin" -m pip install -r requirements.txt; then
+        return 1
+    fi
+    local req_hash
+    req_hash="$(compute_req_hash "$py_bin")" || return 1
+    printf '%s\n' "$req_hash" > "venv/.requirements_hash"
+}
+
+recreate_contaminated_venv() {
+    local base_py="$1"
+    local venv_py="$2"
+    local backup_dir=""
+    local attempt=0
+    while [ "$attempt" -lt 10 ]; do
+        backup_dir="venv.backup.$$.$(date +%s).${RANDOM}"
+        if [ ! -e "$backup_dir" ] && [ ! -L "$backup_dir" ]; then
+            break
+        fi
+        backup_dir=""
+        attempt=$((attempt + 1))
+    done
+    if [ -z "$backup_dir" ]; then
+        echo "✗ Could not allocate a unique backup path for ./venv; refusing to launch contaminated environment." >&2
+        return 1
+    fi
+    echo "▶ Existing app-managed venv contains forbidden chromadb/orjson packages."
+    echo "  Rebuilding ./venv cleanly at its final path while preserving .env, data/, and logs/..."
+    if ! mv venv "$backup_dir"; then
+        echo "✗ Could not move existing ./venv to $backup_dir; refusing to launch contaminated environment." >&2
+        return 1
+    fi
+
+    local rebuild_ok=0
+    if "$base_py" -m venv venv && install_app_requirements "$venv_py"; then
+        local post_out=""
+        local post_rc=0
+        post_out="$("$venv_py" scripts/check_no_orjson.py --installed 2>&1)" || post_rc=$?
+        if [ "$post_rc" -eq 0 ]; then
+            rebuild_ok=1
+        else
+            echo "✗ Rebuilt ./venv failed dependency guard (exit $post_rc):" >&2
+            printf '%s\n' "$post_out" >&2
+        fi
+    fi
+
+    if [ "$rebuild_ok" -eq 1 ]; then
+        rm -rf "$backup_dir"
+        return 0
+    fi
+
+    echo "✗ Failed to rebuild clean ./venv; restoring previous ./venv from $backup_dir." >&2
+    rm -rf venv
+    if mv "$backup_dir" venv; then
+        echo "  Previous ./venv was restored, and .env, data/, and logs/ were untouched." >&2
+    else
+        echo "✗ Failed to restore $backup_dir back to ./venv; backup remains at ./$backup_dir and was not deleted." >&2
+        echo "  .env, data/, and logs/ were untouched; inspect ./$backup_dir manually before re-running ./start-macos.sh." >&2
+    fi
+    echo "  Odysseus will not launch with a contaminated environment; fix network/install issues and re-run ./start-macos.sh." >&2
+    return 1
+}
+
+ensure_app_venv() {
+    local base_py="$1"
+    local venv_py="$2"
+    local rebuilt=0
+
+    if [ -x "$venv_py" ] && "$venv_py" -m pip --version >/dev/null 2>&1; then
+        local guard_out=""
+        local guard_rc=0
+        guard_out="$("$venv_py" scripts/check_no_orjson.py --installed 2>&1)" || guard_rc=$?
+        if [ "$guard_rc" -eq 0 ]; then
+            :
+        elif [ "$guard_rc" -eq 3 ]; then
+            recreate_contaminated_venv "$base_py" "$venv_py" || return 1
+            rebuilt=1
+        else
+            echo "✗ Dependency guard failed unexpectedly (exit $guard_rc); leaving ./venv untouched." >&2
+            if [ -n "$guard_out" ]; then
+                printf '%s\n' "$guard_out" >&2
+            fi
+            echo "  Inspect scripts/check_no_orjson.py and ./venv before re-running ./start-macos.sh." >&2
+            return 1
+        fi
+    fi
+
+    if [ "$rebuilt" -eq 0 ]; then
+        if [ ! -x "$venv_py" ] || ! "$venv_py" -m pip --version >/dev/null 2>&1; then
+            [ -d venv ] && { echo "▶ Existing venv is incomplete (no working pip) - rebuilding..."; rm -rf venv; }
+            echo "▶ Creating Python environment..."
+            "$base_py" -m venv venv || return 1
+        fi
+        local req_hash
+        req_hash="$(compute_req_hash "$venv_py")" || return 1
+        local req_hash_file="venv/.requirements_hash"
+        if [ ! -f "$req_hash_file" ] || [ "$req_hash" != "$(cat "$req_hash_file" 2>/dev/null)" ]; then
+            echo "▶ Installing Python packages (first run downloads a few - can take a few minutes)..."
+            install_app_requirements "$venv_py" || return 1
+        else
+            echo "▶ Python packages up to date - skipping install"
+        fi
+        local final_out=""
+        local final_rc=0
+        final_out="$("$venv_py" scripts/check_no_orjson.py --installed 2>&1)" || final_rc=$?
+        if [ "$final_rc" -ne 0 ]; then
+            echo "✗ Dependency guard rejected ./venv after install (exit $final_rc):" >&2
+            printf '%s\n' "$final_out" >&2
+            return 1
+        fi
+    fi
+    return 0
+}
+# --- END_APP_VENV_HELPERS ---
+
+ensure_app_venv "$PY" "$VENV_PY"
 
 # 4. First-run setup: creates data dirs and prints an initial admin password
 #    the first time (idempotent — does nothing if already set up). Suppress its
@@ -200,33 +300,125 @@ else
     echo "▶ Non-ARM macOS detected; skipping Apfel server bootstrap."
 fi
 
-# ChromaDB backs the tool index and vector RAG. chromadb ships in the venv, so
-# start a local server before launching. Skip when one is already reachable, or
-# when CHROMADB_HOST points at a remote host.
+# ChromaDB backs the tool index and vector RAG. Use the standalone Rust CLI
+# binary (pinned cli-1.4.4, matching commit 11f3c7435e / server 1.5.9) so
+# local vector storage runs without Python chromadb or vulnerable orjson.
+# Skip local bootstrap when one is already reachable or CHROMADB_HOST is remote.
 CHROMA_PID=""
 CHROMA_HOST="${CHROMADB_HOST:-localhost}"   # what the app connects to
 CHROMA_PORT="${CHROMADB_PORT:-8100}"
+CHROMA_CLI_TAG="cli-1.4.4"
 # Bind + probe on IPv4 loopback: the app's "localhost" resolves to 127.0.0.1,
 # but binding chroma to the literal "localhost" can land on IPv6 ::1, which the
 # app can't then reach. Pin both to 127.0.0.1.
-CHROMA_BIN="$(dirname "$VENV_PY")/chroma"
 case "$CHROMA_HOST" in
     localhost|127.0.0.1) CHROMA_BIND="127.0.0.1" ;;
     0.0.0.0)             CHROMA_BIND="0.0.0.0" ;;
     *)                   CHROMA_BIND="" ;;   # remote host - don't start locally
 esac
+
+ensure_standalone_chroma_bin() {
+    CHROMA_BIN=""
+    if [ -n "${ODYSSEUS_CHROMA_BIN:-}" ] && [ -x "$ODYSSEUS_CHROMA_BIN" ]; then
+        CHROMA_BIN="$ODYSSEUS_CHROMA_BIN"
+        return 0
+    fi
+    local target_dir="$PWD/data/bin"
+    local target_bin="$target_dir/chroma"
+    local asset=""
+    local expected_sha=""
+    case "$MACHINE_ARCH" in
+        arm64)
+            asset="chroma-macos-arm64"
+            expected_sha="3daa51a58f3792092e53b1a2ab574478665d07868fbd6cd6730a60a1794663e5"
+            ;;
+        x86_64)
+            asset="chroma-macos-intel"
+            expected_sha="cdd321ef684e6b86226faae4023c7b07a68ec1363460cecf9ac3ce5a843cff57"
+            ;;
+        *)
+            echo "  ⚠ Unsupported macOS architecture ($MACHINE_ARCH) for standalone Chroma CLI."
+            return 1
+            ;;
+    esac
+
+    if [ -x "$target_bin" ] && printf '%s  %s\n' "$expected_sha" "$target_bin" | shasum -a 256 -c - >/dev/null 2>&1; then
+        CHROMA_BIN="$target_bin"
+        return 0
+    fi
+
+    if ! mkdir -p "$target_dir"; then
+        echo "  ⚠ Could not create directory $target_dir for standalone ChromaDB binary." >&2
+        return 1
+    fi
+    local tmp_bin=""
+    _CHROMA_TMP_BIN=""
+    local prev_int_trap prev_term_trap prev_exit_trap
+    prev_int_trap="$(trap -p INT)"
+    prev_term_trap="$(trap -p TERM)"
+    prev_exit_trap="$(trap -p EXIT)"
+    _cleanup_chroma_tmp() {
+        if [ -n "${_CHROMA_TMP_BIN:-}" ] && [ -e "$_CHROMA_TMP_BIN" ]; then
+            rm -f "$_CHROMA_TMP_BIN"
+        fi
+        _CHROMA_TMP_BIN=""
+    }
+    _restore_chroma_traps() {
+        trap - RETURN
+        if [ -n "$prev_int_trap" ]; then eval "$prev_int_trap"; else trap - INT; fi
+        if [ -n "$prev_term_trap" ]; then eval "$prev_term_trap"; else trap - TERM; fi
+        if [ -n "$prev_exit_trap" ]; then eval "$prev_exit_trap"; else trap - EXIT; fi
+    }
+    trap '_cleanup_chroma_tmp; _restore_chroma_traps' RETURN
+    trap '_cleanup_chroma_tmp; exit 130' INT
+    trap '_cleanup_chroma_tmp; exit 143' TERM
+    trap '_cleanup_chroma_tmp' EXIT
+
+    if ! tmp_bin="$(mktemp "${target_dir}/chroma.tmp.XXXXXX")"; then
+        echo "  ⚠ Could not create temporary file in $target_dir for standalone ChromaDB binary." >&2
+        return 1
+    fi
+    _CHROMA_TMP_BIN="$tmp_bin"
+    local url="https://github.com/chroma-core/chroma/releases/download/${CHROMA_CLI_TAG}/${asset}"
+    echo "▶ Downloading standalone ChromaDB server (${CHROMA_CLI_TAG}, ${asset})..."
+    if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 "$url" -o "$tmp_bin"; then
+        _cleanup_chroma_tmp
+        echo "  ⚠ Could not download standalone ChromaDB binary (offline or GitHub unavailable)."
+        return 1
+    fi
+    if ! printf '%s  %s\n' "$expected_sha" "$tmp_bin" | shasum -a 256 -c - >/dev/null 2>&1; then
+        _cleanup_chroma_tmp
+        echo "  ⚠ Checksum verification failed for ${asset}; refusing to run unverified binary."
+        return 1
+    fi
+    if ! chmod 0755 "$tmp_bin"; then
+        _cleanup_chroma_tmp
+        echo "  ⚠ Failed to set executable permissions on ${tmp_bin}; refusing to run unverified binary." >&2
+        return 1
+    fi
+    if ! mv "$tmp_bin" "$target_bin"; then
+        _cleanup_chroma_tmp
+        echo "  ⚠ Failed to install verified standalone ChromaDB binary at ${target_bin}; refusing to run unverified binary." >&2
+        return 1
+    fi
+    _CHROMA_TMP_BIN=""
+    CHROMA_BIN="$target_bin"
+    return 0
+}
+
+CHROMA_BIN=""
 if (exec 3<>"/dev/tcp/127.0.0.1/$CHROMA_PORT") 2>/dev/null; then
     echo "▶ ChromaDB already running on 127.0.0.1:$CHROMA_PORT - using it."
 elif [ -z "$CHROMA_BIND" ]; then
     echo "▶ CHROMADB_HOST=$CHROMA_HOST is remote - not starting a local ChromaDB."
-elif [ -x "$CHROMA_BIN" ]; then
+elif ensure_standalone_chroma_bin && [ -x "$CHROMA_BIN" ]; then
     CHROMA_LOG="${TMPDIR:-/tmp}/odysseus-chromadb.log"
-    echo "▶ Starting ChromaDB in the background on $CHROMA_BIND:$CHROMA_PORT…"
+    echo "▶ Starting standalone ChromaDB in the background on $CHROMA_BIND:$CHROMA_PORT..."
     echo "  logging to $CHROMA_LOG"
     nohup "$CHROMA_BIN" run --host "$CHROMA_BIND" --port "$CHROMA_PORT" --path "$PWD/data/chroma" >"$CHROMA_LOG" 2>&1 &
     CHROMA_PID=$!
 else
-    echo "▶ ChromaDB CLI not found in venv; skipping (tool index will be degraded)."
+    echo "▶ Standalone ChromaDB binary unavailable; skipping (tool index and RAG will run in keyword-only mode)."
 fi
 
 # 5. Launch. Bind to loopback by default; opt into LAN/Tailscale with

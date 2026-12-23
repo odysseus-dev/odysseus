@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from tests.helpers.stylesheets import app_css
+from tests.helpers.js_modules import document_library_source
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,10 +79,10 @@ def test_library_select_follows_tidy():
 
 
 def test_library_filter_chips_match_skills_count_markup():
-    source = (ROOT / "static" / "js" / "documentLibrary.js").read_text()
+    source = document_library_source()
     css = app_css()
 
-    assert "function _setLibraryCountChipContent" in source
+    assert "export function setLibraryCountChipContent" in source
     assert "chip.replaceChildren(text, value)" in source
     assert source.count("className = 'skills-summary-chip'") >= 4
     assert "label + ' (' + count + ')'" not in source

@@ -20,6 +20,7 @@ from routes.cookbook_helpers import _powershell_serve_statement, _validate_serve
 
 SRC = Path(__file__).resolve().parent.parent / "static/js/cookbook.js"
 SERVE_SRC = Path(__file__).resolve().parent.parent / "static/js/cookbookServe.js"
+GGUF_FILES_SRC = Path(__file__).resolve().parent.parent / "static/js/cookbook/domain/serve/ggufFiles.js"
 ROOT = SRC.parent.parent.parent
 ROUTES_SRC = ROOT / "routes/cookbook_routes.py"
 
@@ -233,8 +234,12 @@ def test_serve_panel_keeps_row_markup_and_launch_cmd_assignment_executable():
 
 def test_llamacpp_vision_uses_scanned_projector_instead_of_runtime_find():
     text = SERVE_SRC.read_text(encoding="utf-8")
+    gguf_files = GGUF_FILES_SRC.read_text(encoding="utf-8")
 
-    assert "function _projectorGgufFiles(model)" in text
+    assert "export function _projectorGgufFiles(model)" in gguf_files
+    assert "_projectorGgufFiles, _ggufFileLabel," in text
+    assert "} from './cookbook/domain/serve/ggufFiles.js';" in text
+    assert "function _projectorGgufFiles(" not in text
     assert "const selectedProjector = _projectorGgufFiles(m)[0];" in text
     assert "f._mmproj_path = selectedProjector ? _selectedGgufExpr(m, repo, selectedProjector.rel_path) : '';" in text
     assert "const missingVisionProjector = backend === 'llamacpp' && !!f.vision && !f._mmproj_path;" in text

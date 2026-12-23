@@ -5,7 +5,8 @@ Security and data-integrity invariants:
    NEVER inferred from display names like `"Nobody"` or `"Incognito"`.
 2. Non-startup cleanup is strictly owner-scoped (fail-closed when owner is empty
    and single-user mode is disabled).
-3. Active streams (`routes.chat_routes._active_streams`), active agent runs
+3. Active streams (`src.agent_runs.foreground_http_streams`, the registry the chat
+   route records foreground streams in), active agent runs
    (`src.agent_runs.is_active`), explicitly protected `active_incognito_id`,
    `is_important` sessions, and recently active sessions are never deleted.
 4. All database mutations for a batch execute inside a single transaction under a
@@ -70,8 +71,8 @@ def is_session_live(
             return True
     else:
         try:
-            from routes.chat_routes import _active_streams as live_streams
-            if session_id in live_streams:
+            from src import agent_runs
+            if session_id in agent_runs.foreground_http_streams:
                 return True
         except Exception:
             pass

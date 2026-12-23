@@ -11,7 +11,7 @@ from src.agent_tools.web_tools import (
 
 
 def test_long_report_preserves_late_source_through_tool_and_runtime(monkeypatch):
-    from src.clean_agent_preview import preview_tool_result_text
+    from backend.agent.compact_responses import preview_tool_result_text
     sources = [{'title': f'Page {i}', 'url': f'https://example.org/{i}'} for i in range(1, 6)]
     report = '```sources\n' + '\n'.join(
         f'[{i}] {s["title"]}\n    {s["url"]}' for i, s in enumerate(sources, 1)

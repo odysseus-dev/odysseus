@@ -26,10 +26,26 @@ def _assigned_value(tree, name):
     raise AssertionError(f"{name} assignment not found")
 
 
+def _dict_entry(node, key):
+    if isinstance(node, ast.Dict):
+        for k, v in zip(node.keys, node.values):
+            if isinstance(k, ast.Constant) and k.value == key:
+                return v
+    return None
+
+
 def _schema_tool_names():
     src = open(os.path.join(ROOT, "src", "tool_schemas.py"), encoding="utf-8").read()
     value = _assigned_value(ast.parse(src), "FUNCTION_TOOL_SCHEMAS")
-    return {item["function"]["name"] for item in ast.literal_eval(value)}
+    # Read only each literal function name: some parameter schemas are derived
+    # from the native capability registry and are not literals.
+    names = set()
+    for item in value.elts:
+        name = _dict_entry(_dict_entry(item, "function"), "name")
+        assert isinstance(name, ast.Constant) and isinstance(name.value, str), (
+            f"FUNCTION_TOOL_SCHEMAS entry on line {item.lineno} has no literal function name")
+        names.add(name.value)
+    return names
 
 
 def _indexed_tool_names():

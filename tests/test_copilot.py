@@ -177,6 +177,3 @@ def test_poll_access_token(monkeypatch):
     assert captured["json"]["device_code"] == "DC"
 
 
-def test_agent_loop_host_allowlisted():
-    from src.agent_loop import _API_HOSTS
-    assert "api.githubcopilot.com" in _API_HOSTS

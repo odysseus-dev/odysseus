@@ -448,14 +448,20 @@ and configure everything else inside **Settings**.
 
 ## Troubleshooting & Advanced Setup
 
-### `chromadb-client` conflicts with embedded ChromaDB
-If `chromadb-client` (the lightweight HTTP-only package) is installed alongside the full `chromadb` package, Odysseus starts but ChromaDB silently falls back to HTTP-only mode and fails.
+### Upgrading native installs to remove `chromadb-client` and `orjson`
+Odysseus now talks directly to ChromaDB's `/api/v2` HTTP API using its built-in `httpx` client (`src/chroma_http.py`) and no longer depends on the third-party `chromadb-client` or `chromadb` Python packages (which pulled in vulnerable `orjson`). Do **not** run `pip install chromadb` or `pip install chromadb-client` in the Odysseus virtual environment.
 
-**Fix:** uninstall `chromadb-client` and force-reinstall the full package:
+- **Docker deployments:** Rebuild or pull the updated image (`docker compose up -d --build`). Existing `chromadb-data` volumes stay intact and require no data migration; the pinned `chromadb/chroma:1.5.9` sidecar is a standalone Rust binary with no Python or `orjson`.
+- **macOS (`./start-macos.sh`) and Windows (`launch-windows.ps1`):** Re-running the launcher automatically detects stale `chromadb`/`chromadb-client`/`orjson` in the app-managed `venv`, cleanly recreates `venv` while retaining `.env`, `data/`, and `logs/`, and verifies the new environment with `scripts/check_no_orjson.py --installed`. On macOS, `./start-macos.sh` provisions the verified standalone Rust `chroma` CLI (`cli-1.4.4`) into `data/bin/chroma` against your existing `data/chroma` store.
+- **Manual Python virtual environments:** `pip install -r requirements.txt` does not remove previously installed packages from an existing venv. Recreate your virtual environment (retaining `.env`, `data/`, and `logs/`) and verify removal:
 ```bash
-./venv/bin/pip uninstall chromadb-client -y
-./venv/bin/pip install --force-reinstall chromadb
+rm -rf venv
+python3 -m venv venv
+./venv/bin/pip install --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
+./venv/bin/pip install -r requirements.txt
+./venv/bin/python scripts/check_no_orjson.py --installed
 ```
+- **Rollback note:** ChromaDB storage format and collections are unchanged, so rolling back Odysseus to a prior revision works against the same ChromaDB volume without data migration. However, **rolling back to a revision that installs `chromadb-client` or `chromadb` reintroduces vulnerable `orjson`**, so rollback should be treated as emergency-only.
 
 ### HTTPS + LAN/Tailscale exposure
 To expose Odysseus on a local network or Tailscale with HTTPS:

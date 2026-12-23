@@ -53,6 +53,18 @@ static/js/shared/ui/confetti.js text eol=lf
 # Document editor deployment modules.
 static/js/document/** text eol=lf
 
+# Cookbook deployment modules.
+static/js/cookbook/** text eol=lf
+
+# Guided tour deployment modules.
+static/js/tours/** text eol=lf
+
+# Gallery deployment modules.
+static/js/gallery/** text eol=lf
+
+# Email Library deployment modules.
+static/js/emailLibrary/domain/** text eol=lf
+
 # Existing runtime paths of maintained shared infrastructure.
 static/js/modelSort.js text eol=lf
 static/js/appConfig.js text eol=lf

@@ -547,6 +547,11 @@ def estimate_tokens(messages: List[Dict]) -> int:
     total = 0
     for msg in messages:
         total += 4  # per-message overhead (role, separators)
+        # Some adapters require reasoning on prior assistant tool calls.
+        # Budget what the request actually retains, without exposing it.
+        reasoning = msg.get("reasoning_content")
+        if isinstance(reasoning, str):
+            total += estimate_text_tokens(reasoning)
         content = msg.get("content", "")
         if isinstance(content, str):
             total += estimate_text_tokens(content)

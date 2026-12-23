@@ -8,6 +8,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Optional
 
 from core.models import ChatMessage
@@ -19,6 +20,7 @@ from src.context_compactor import maybe_compact, trim_for_context
 from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
 from src.prompt_security import untrusted_context_message
+from src.tool_history import project_tool_history, replay_enabled
 from src.attachment_refs import attachment_ref
 from routes.prefs_routes import _load_for_user as load_prefs_for_user
 
@@ -347,12 +349,20 @@ def strip_tui_local_context(content: Any) -> Any:
     return re.sub(r"\s*<local_context\b[^>]*>.*?</local_context>\s*", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
 
 
-def _spawn_bg(coro) -> asyncio.Task:
-    """Schedule a background task and hold a strong reference until it finishes."""
-    task = asyncio.create_task(coro)
+def _spawn_bg(coro, *, name):
+    """Own optional post-turn tasks until they settle or shutdown joins them."""
+    from src.shutdown import is_shutting_down
+
+    if is_shutting_down():
+        coro.close()
+        return
+    task = asyncio.create_task(coro, name=name)
     _BG_TASKS.add(task)
     task.add_done_callback(_BG_TASKS.discard)
-    return task
+
+
+def chat_tasks_for_shutdown():
+    return tuple(_BG_TASKS)
 
 
 def _prune_incognito_contexts(now: float | None = None):
@@ -739,13 +749,12 @@ async def auto_name_session(session_manager, sess):
 async def auto_name_session_after_stream(session_id: str, session_manager, sess):
     """Delay chat title generation until the first response stream is settled."""
     try:
-        waited = 0.0
-        while _is_session_stream_active(session_id) and waited < 30.0:
-            await asyncio.sleep(0.25)
-            waited += 0.25
-        # Let the final SSE chunk/message_saved bookkeeping clear before any
-        # title model call can contend with the user's visible response.
+        if not await _wait_for_session_idle(session_id, 30):
+            return
+        # Give terminal SSE and saved-message bookkeeping time to settle.
         await asyncio.sleep(0.5)
+        if _is_session_stream_active(session_id):
+            return
         try:
             sess = session_manager.get_session(session_id)
         except Exception as e:
@@ -1142,6 +1151,13 @@ def selected_notes_context_message(selected_notes_context: str, *, arm_tool_gate
     )
 
 
+def _attach_history_coordinates(context_msgs: list, history: list) -> list:
+    """Tag context messages with their index and identity in session.history."""
+    from src.context_compactor import _attach_history_coordinates as _attach_coords
+
+    return _attach_coords(context_msgs, history)
+
+
 async def build_chat_context(
     sess,
     request,
@@ -1354,7 +1370,10 @@ async def build_chat_context(
     # Build messages. In Nobody/incognito mode, never read saved session
     # history: the session id may be a temporary wrapper or, in buggy clients, a
     # stale normal session id. Only the ephemeral incognito transcript is safe.
-    messages = preface + (_incognito_messages(session_id) if incognito else sess.get_context_messages())
+    context_msgs = _incognito_messages(session_id) if incognito else sess.get_context_messages()
+    if not incognito and getattr(sess, "history", None):
+        context_msgs = _attach_history_coordinates(context_msgs, sess.history)
+    messages = preface + context_msgs
 
     # Current date/time — injected as a standalone *user*-role context message
     # placed immediately before the latest user turn, NOT folded into the
@@ -1404,6 +1423,15 @@ async def build_chat_context(
     _after_trim_tokens = estimate_tokens(messages)
     _context_trimmed = _after_trim_messages < _before_trim_messages or _after_trim_tokens < _before_trim_tokens
 
+    # Show the agent the tool calls it made in earlier turns. This is a copy
+    # for the request and must follow compaction: compaction addresses
+    # ``sess.history`` by message position, so extra messages in its input
+    # would misalign what it removes. The agent loop trims each route's request
+    # to its own budget afterwards.
+    if agent_mode and not incognito and replay_enabled():
+        messages = project_tool_history(messages)
+        route_messages = project_tool_history(route_messages)
+
     return ChatContext(
         preface=preface,
         rag_sources=rag_sources,
@@ -1427,7 +1455,7 @@ async def build_chat_context(
     )
 
 
-def accumulate_token_usage(session_id: str, metrics: dict):
+def accumulate_token_usage(session_id: str, metrics: dict, *, session_identity=None):
     """Add input/output token counts (and USD cost) to the session's totals."""
     in_t = metrics.get("input_tokens", 0)
     out_t = metrics.get("output_tokens", 0)
@@ -1442,13 +1470,19 @@ def accumulate_token_usage(session_id: str, metrics: dict):
         return
     db = SessionLocal()
     try:
-        db_s = db.query(DBSession).filter(DBSession.id == session_id).first()
-        if db_s:
-            db_s.total_input_tokens = (db_s.total_input_tokens or 0) + in_t
-            db_s.total_output_tokens = (db_s.total_output_tokens or 0) + out_t
-            if cost:
-                db_s.total_cost_usd = (db_s.total_cost_usd or 0.0) + cost
-            db.commit()
+        from sqlalchemy import func
+        query = db.query(DBSession).filter(DBSession.id == session_id)
+        if session_identity is not None:
+            owner, incarnation = session_identity
+            query = query.filter(DBSession.owner == owner, DBSession.incarnation == incarnation)
+        fields = {
+            DBSession.total_input_tokens: func.coalesce(DBSession.total_input_tokens, 0) + in_t,
+            DBSession.total_output_tokens: func.coalesce(DBSession.total_output_tokens, 0) + out_t,
+        }
+        if cost:
+            fields[DBSession.total_cost_usd] = func.coalesce(DBSession.total_cost_usd, 0.0) + cost
+        query.update(fields, synchronize_session=False)
+        db.commit()
     except Exception:
         db.rollback()
     finally:
@@ -1677,6 +1711,7 @@ def save_assistant_response(
     do_research: bool = False,
     tool_events: list = None,
     incognito: bool = False,
+    append_message=None,
 ):
     """Add assistant response to session history.
 
@@ -1716,9 +1751,14 @@ def save_assistant_response(
     # The streaming route may have forwarded textual DSML/XML tool calls as
     # deltas before the agent loop parsed them. Strip them again at the
     # persistence boundary so raw tool markup cannot survive in history.
+    # Canonical turns execute only native calls and <tool_call> markup, so a
+    # Markdown code fence in their answer is display text that streamed and
+    # must persist; every form of tool markup is still removed.
     try:
         from src.tool_parsing import strip_tool_blocks
-        full_response = strip_tool_blocks(str(full_response or "")).strip()
+        full_response = strip_tool_blocks(
+            str(full_response or ""), skip_fenced=md.get("canonical_engine_candidate") is True,
+        ).strip()
     except Exception:
         full_response = str(full_response or "")
     full_response = clean_repeated_assistant_content(full_response)
@@ -1736,10 +1776,13 @@ def save_assistant_response(
     if incognito:
         _append_incognito_message(session_id, "assistant", _content, md)
         return None
-    sess.add_message(ChatMessage("assistant", _content, metadata=md))
-
-    from core.database import update_session_last_accessed
-    update_session_last_accessed(session_id)
+    reply = ChatMessage("assistant", _content, metadata=md)
+    if append_message is None:
+        sess.add_message(reply)
+        from core.database import update_session_last_accessed
+        update_session_last_accessed(session_id)
+    else:
+        append_message(reply)
     session_manager.save_sessions()
 
     # Return the persisted message's DB id so the stream can wire it onto the
@@ -1771,49 +1814,31 @@ def save_assistant_response(
 
 
 def _is_session_stream_active(session_id: str) -> bool:
-    """Best-effort check for "is a chat completion currently streaming for
-    this session?" — used to keep background extraction from overlapping a
-    main completion and competing for the local backend's processing slots
-    (issue #2927). Lazily imports the route module's live registry to avoid
-    a circular import (chat_routes imports this module at load time)."""
-    try:
-        from routes import chat_routes as _cr
-        return session_id in getattr(_cr, "_active_streams", {})
-    except Exception:
-        return False
+    """Avoid overlapping background extraction with an active HTTP stream."""
+    from src.agent_runs import foreground_http_streams
+
+    return session_id in foreground_http_streams
+
+
+async def _wait_for_session_idle(session_id: str, timeout: float) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while _is_session_stream_active(session_id):
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return False
+        await asyncio.sleep(min(0.25, remaining))
+    return True
 
 
 async def _run_extraction_jobs_sequentially(session_id: str, jobs: list, max_wait_s: float = 120.0):
-    """Run queued background-extraction coroutines one at a time, only once
-    no chat completion is actively streaming for this session.
-
-    As diagnosed in issue #2927, firing memory/skill extraction concurrently
-    with the main chat completion (or with each other) makes them compete for
-    the local backend's limited processing slots, evicting the main
-    conversation's cached KV-cache checkpoint and forcing a full prompt
-    re-evaluation on the next turn. Waiting for the stream to go idle and then
-    running the jobs strictly in sequence keeps at most one "side" request in
-    flight against the backend at any time, and never alongside the user's
-    own conversation.
-    """
-    # Wait for the triggering turn's own stream to finish winding down (it
-    # almost always already has by the time this task gets scheduled — this
-    # is a small safety margin, not the primary mechanism).
-    waited = 0.0
-    poll = 0.25
-    while _is_session_stream_active(session_id) and waited < max_wait_s:
-        await asyncio.sleep(poll)
-        waited += poll
-
-    for name, job in jobs:
-        # Re-check before each job: a fast follow-up message from the user
-        # may have started a new stream for this session while we waited.
-        waited = 0.0
-        while _is_session_stream_active(session_id) and waited < max_wait_s:
-            await asyncio.sleep(poll)
-            waited += poll
+    """Start an optional extraction only while its conversation is idle."""
+    for name, start_job in jobs:
+        if not await _wait_for_session_idle(session_id, max_wait_s):
+            return
         try:
-            await job
+            logger.debug("[bg-extract] Starting %s extraction for session %s", name, session_id)
+            await start_job()
         except Exception:
             logger.warning("[bg-extract] %s extraction job failed for session %s", name, session_id, exc_info=True)
 
@@ -1841,22 +1866,13 @@ def run_post_response_tasks(
     allow_background_extraction: bool = True,
     preset_manager=None,
     persona_memory_schema: str = "general",
+    session_identity=None,
 ):
-    """Fire background tasks after a completed response: memory extraction, webhooks, auto-name, skill extraction.
-
-    Memory/skill extraction are queued to run *sequentially*, after the main
-    completion stream for this session has fully wound down — never
-    concurrently with it or with each other. As diagnosed in issue #2927,
-    firing these "side" LLM calls in parallel with the main chat completion
-    makes them compete for the local backend's limited processing slots
-    (llama.cpp defaults to 4), evicting the main conversation's cached
-    checkpoint and forcing a full prompt re-evaluation on the next turn. By
-    the time this function runs the main response is already saved, but the
-    extraction calls themselves are still async — queuing them through
-    ``_queue_background_extraction`` keeps them from overlapping the *next*
-    turn's request too.
-    """
+    """Run post-response bookkeeping and schedule optional work on settled turns."""
     _extraction_jobs: list = []
+    decision = (last_metrics or {}).get("completion_decision") or {}
+    awaiting_user = decision.get("status") == "awaiting_user"
+    allow_background_extraction = allow_background_extraction and not awaiting_user
 
     # Memory extraction — only every 4th message pair to avoid excess LLM calls
     _msg_count = len(sess.history) if hasattr(sess, 'history') else 0
@@ -1868,8 +1884,8 @@ def run_post_response_tasks(
         t_url, t_model, t_headers = resolve_task_endpoint(
             sess.endpoint_url, sess.model, sess.headers, owner=owner,
         )
-        _extraction_jobs.append(("memory", extract_and_store(
-            sess, memory_manager, memory_vector,
+        _extraction_jobs.append(("memory", partial(
+            extract_and_store, sess, memory_manager, memory_vector,
             t_url, t_model, t_headers,
         )))
 
@@ -1888,8 +1904,8 @@ def run_post_response_tasks(
             p_url, p_model, p_headers = resolve_task_endpoint(
                 sess.endpoint_url, sess.model, sess.headers, owner=owner,
             )
-            _extraction_jobs.append(("persona-memory", update_persona_memory(
-                sess, preset_manager, character_name,
+            _extraction_jobs.append(("persona-memory", partial(
+                update_persona_memory, sess, preset_manager, character_name,
                 p_url, p_model, p_headers,
                 schema=persona_memory_schema,
             )))
@@ -1932,19 +1948,19 @@ def run_post_response_tasks(
                 sess.endpoint_url, sess.model, sess.headers, owner=owner,
             )
             logger.debug("[skill-extract] dispatching extractor (model=%s)", s_model)
-            _extraction_jobs.append(("skill", maybe_extract_skill(
-                sess, skills_manager,
+            _extraction_jobs.append(("skill", partial(
+                maybe_extract_skill, sess, skills_manager,
                 s_url, s_model, s_headers,
                 agent_rounds, agent_tool_calls,
                 owner=owner,
             )))
 
     if _extraction_jobs:
-        _spawn_bg(_run_extraction_jobs_sequentially(session_id, _extraction_jobs))
+        _spawn_bg(_run_extraction_jobs_sequentially(session_id, _extraction_jobs), name="chat-extraction")
 
     # Token accumulation
     if last_metrics:
-        accumulate_token_usage(session_id, last_metrics)
+        accumulate_token_usage(session_id, last_metrics, session_identity=session_identity)
 
     # Webhook
     if webhook_manager and not compare_mode:
@@ -1954,5 +1970,5 @@ def run_post_response_tasks(
         })
 
     # Auto-name
-    if needs_auto_name(sess.name):
-        _spawn_bg(auto_name_session_after_stream(session_id, session_manager, sess))
+    if not awaiting_user and needs_auto_name(sess.name):
+        _spawn_bg(auto_name_session_after_stream(session_id, session_manager, sess), name="chat-title")
