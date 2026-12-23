@@ -1537,6 +1537,7 @@ def setup_shell_routes() -> APIRouter:
                     pkg["status_note"] = package_status.status_note(pkg["name"], probe) or None
 
             # llama_cpp partial-state probe: when the package is installed
+                    pkg["details"] = probe
             # but the wheel was built CPU-only AND the target has NVIDIA
             # hardware, mark the row as partial (yellow/orange) with a
             # one-click upgrade to the CUDA wheel. Without this the row

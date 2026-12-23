@@ -118,8 +118,8 @@ function _wireServerColorPicker(entry) {
 }
 
 // Pre-launch: ask the deps API whether the chosen backend is present on
-// the target server. Returns true if it's good to go, false if we should
-// block and route the user into Dependencies.
+// the target server and new enough for the model. Returns true if it's good to
+// go, false if we should block and route the user into Dependencies.
 async function _ensureBackendInstalled(runBackend, host, port, envPath, modelData) {
   const modelName = typeof modelData === 'string' ? modelData : modelData?.name;
   const pkgName = _dependencyPkgForModel(runBackend, modelData);
@@ -139,7 +139,14 @@ async function _ensureBackendInstalled(runBackend, host, port, envPath, modelDat
     const d = await r.json();
     const pkg = (d.packages || []).find(p => p.name === pkgName);
     // null means that the server could not be asked.
-    if (!pkg || pkg.installed || (pkg.installed === null && pkg.applicable !== false)) return true;
+    if (!pkg || pkg.installed || (pkg.installed === null && pkg.applicable !== false)) {
+      const found = pkg?.details?.dists?.[pkgName];
+      const needed = _minBackendVersion(modelName, runBackend);
+      if (!found || !needed || _cmpSemver(found, needed) >= 0) return true;
+      uiModule.showError(`Can't launch: ${modelName} needs ${pkgName} ${needed} or newer, but ${host || 'this server'} has ${found}. Update it in Dependencies.`);
+      openCookbookDependencies(pkgName, { expandRecipe: pkgName, model: modelName });
+      return false;
+    }
   } catch (_) {
     // If we can't tell, don't block — the server's own serve route will
     // surface a clearer error anyway.
@@ -1866,63 +1873,6 @@ export function _expandModelRow(row, modelData) {
         if (!_sys.has_gpu || !(_sys.gpu_count > 0)) {
           uiModule.showError(`Can't launch: no GPU detected by nvidia-smi. ${_qrRunBackend === 'vllm' ? 'vLLM' : 'SGLang'} needs a working CUDA or ROCm device.`);
           return;
-        }
-      }
-
-      // ─── Pre-launch install + version check ─────────────────────────
-      // Catches:
-      //   a) "command not found" (binary not in PATH)
-      //   b) "version too old" (model needs e.g. vllm >= 0.10.0 for the
-      //      reasoning/tool parser registered for it).
-      // Both cases would otherwise fail 10s-3min into the launch with a
-      // cryptic shell error. Best-effort: a venv activated only by the
-      // launch wrapper can false-negative the PATH check, in which case
-      // the launch proceeds and the existing diagnosis layer handles it.
-      if (_qrRunBackend === 'vllm' || _qrRunBackend === 'sglang') {
-        try {
-          const _qrHostStr = _envState.remoteHost || '';
-          const _coreCheck = _qrRunBackend === 'vllm'
-            ? "command -v vllm >/dev/null 2>&1 && vllm --version 2>&1 | grep -oE '[0-9]+\\.[0-9]+(\\.[0-9]+)?' | head -1 || echo MISSING"
-            : "python3 -c 'import sglang, sys; sys.stdout.write(sglang.__version__)' 2>/dev/null || echo MISSING";
-          const _wrappedCheck = _qrHostStr
-            ? `ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new ${_qrHostStr} "bash -lc ${JSON.stringify(_coreCheck)}"`
-            : `bash -lc ${JSON.stringify(_coreCheck)}`;
-          const _chkRes = await _fetchHwfitWithTimeout('/api/shell/exec', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ command: _wrappedCheck, timeout: 10 }),
-          });
-          if (_chkRes.ok) {
-            const _chk = await _chkRes.json();
-            const _stdout = String(_chk.stdout || '').trim();
-            const _stderr = String(_chk.stderr || '').trim();
-            const _out = `${_stdout}\n${_stderr}`;
-            if (_out.includes('MISSING')) {
-              const _pkg = _qrRunBackend === 'vllm' ? 'vLLM' : 'SGLang';
-              const _hint = _qrRunBackend === 'vllm'
-                ? 'uv pip install -U vllm --torch-backend auto'
-                : "pip install -U 'sglang[all]'";
-              uiModule.showError(`Can't launch: ${_pkg} isn't installed${_qrHostStr ? ' on ' + _qrHostStr : ''}. Install it first:\n${_hint}`);
-              return;
-            }
-            // Version-floor check. _minBackendVersion returns null when this
-            // model has no known requirement — in which case any installed
-            // version passes.
-            const _minVer = _minBackendVersion(modelData.name, _qrRunBackend);
-            const _verMatch = _stdout.match(/(\d+\.\d+(?:\.\d+)?)/);
-            const _curVer = _verMatch ? _verMatch[1] : '';
-            if (_minVer && _curVer && _cmpSemver(_curVer, _minVer) < 0) {
-              const _pkg = _qrRunBackend === 'vllm' ? 'vLLM' : 'SGLang';
-              const _hint = _qrRunBackend === 'vllm'
-                ? 'uv pip install -U vllm --torch-backend auto'
-                : "pip install -U 'sglang[all]'";
-              uiModule.showError(`Can't launch: ${modelData.name} needs ${_pkg} ≥ ${_minVer}, but ${_curVer} is installed${_qrHostStr ? ' on ' + _qrHostStr : ''}. Upgrade:\n${_hint}`);
-              return;
-            }
-          }
-        } catch (_e) {
-          // Network/exec failed — fall through and let the launch try.
         }
       }
 
