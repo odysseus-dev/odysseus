@@ -374,9 +374,9 @@ class WebSearchTool:
                 text, sources = _format_search_metadata(query, results)
                 if sources:
                     output = text[:MAX_OUTPUT_CHARS] if len(text) > MAX_OUTPUT_CHARS else text
-                    output += "\n\n<!-- SOURCES:" + json.dumps(sources) + " -->"
                     return {
                         "output": output,
+                        "web_sources": sources,
                         "exit_code": 0,
                         "evidence_status": "available",
                         "degraded_mode": "metadata_after_content_timeout",
@@ -434,9 +434,7 @@ class WebSearchTool:
         from src.search_passages import bounded_search_observation
         text = bounded_search_observation(text, MAX_OUTPUT_CHARS)
         output = text[:MAX_OUTPUT_CHARS] if len(text) > MAX_OUTPUT_CHARS else text
-        if sources:
-            output += "\n\n<!-- SOURCES:" + json.dumps(sources) + " -->"
-        return {"output": output, "exit_code": 0,
+        return {"output": output, "exit_code": 0, "web_sources": sources,
                 "evidence_status": "available" if sources else "empty"}
 
 class WebFetchTool:

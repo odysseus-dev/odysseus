@@ -28,7 +28,7 @@ def test_long_report_preserves_late_source_through_tool_and_runtime(monkeypatch)
         assert f'[CONTENT {i}] From:' in observation
         assert f'Unique evidence for page {i}.' in observation
     assert 'Repeated body summary' not in observation
-    assert json.loads(result['output'].split('<!-- SOURCES:')[1].split(' -->')[0]) == sources
+    assert result['web_sources'] == sources
 
 
 @pytest.mark.parametrize('sources,status', [([], 'empty'),
@@ -120,7 +120,7 @@ def test_scholarly_metadata_query_skips_full_page_fetch(monkeypatch):
     assert "10.1109/cvpr52734.2025.00018" in result["output"]
     assert "Formal publication:" in result["output"]
     assert "FETCHED PAGE CONTENT" not in result["output"]
-    assert "<!-- SOURCES:" in result["output"]
+    assert result["web_sources"]
 
 
 def test_official_site_lookup_skips_full_page_fetch(monkeypatch):
@@ -207,3 +207,30 @@ def test_general_web_search_degrades_to_metadata_when_content_fetch_times_out(mo
     assert result["evidence_status"] == "available"
     assert result["degraded_mode"] == "metadata_after_content_timeout"
     assert "https://www.rfc-editor.org/rfc/rfc9110.html" in result["output"]
+
+
+def test_sources_reach_the_page_and_not_the_model(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.agent.compact_responses import preview_tool_result_text
+    from src.agent_runtime.canonical_results import result_events
+
+    sources = [{"title": "Lighthouse", "url": "https://example.org/lighthouse"}]
+    monkeypatch.setattr(search, "comprehensive_web_search", lambda *a, **kw: ("Built in 1857.", sources))
+    result = asyncio.run(WebSearchTool().execute(json.dumps({"query": "lighthouse history"}), {}))
+
+    block = SimpleNamespace(tool_type="web_search", content="")
+    assert result_events(block, result) == [{"type": "web_sources", "data": sources}]
+    assert preview_tool_result_text(result, "web_search", {}) == "Built in 1857."
+    assert result_events(block, {"output": "Nothing found.", "exit_code": 0, "web_sources": []}) == []
+
+
+def test_sources_of_several_searches_are_collected_once():
+    from routes.chat_helpers import merge_web_sources
+
+    first, second, third = ({"title": name, "url": f"https://example.org/{name}"} for name in "abc")
+    known = [first, second]
+    assert merge_web_sources(known, [{**second, "title": "again"}, third]) == [first, second, third]
+    assert known == [first, second]
+    assert merge_web_sources(None, None) == []
+    assert merge_web_sources([first], [{"title": "no address"}, "not a source"]) == [first]

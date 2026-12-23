@@ -1352,11 +1352,9 @@ async def build_chat_context(
     # YouTube transcripts
     for transcript in preprocessed.youtube_transcripts:
         preface.append(untrusted_context_message("youtube transcript", transcript))
-    for source in youtube_prefetch_sources(
+    web_sources = merge_web_sources(web_sources, youtube_prefetch_sources(
         preprocessed.text_for_context, preprocessed.youtube_transcripts
-    ):
-        if not any(existing.get("url") == source["url"] for existing in web_sources):
-            web_sources.append(source)
+    ))
 
     # Normalize model ID. Prefer cached endpoint models so group chat does not
     # re-hit slow local /models endpoints on every participant turn.
@@ -1682,6 +1680,15 @@ def clean_thinking_for_save(content: str, metadata: dict | None = None) -> tuple
 
 
 def save_assistant_response(
+def merge_web_sources(known: Optional[list], found: Optional[list]) -> list:
+    """Add the sources whose address is not listed yet, in the order they were found."""
+    merged = {}
+    for source in [*(known or []), *(found or [])]:
+        if isinstance(source, dict) and source.get("url"):
+            merged.setdefault(source["url"], source)
+    return list(merged.values())
+
+
     sess,
     session_manager,
     session_id: str,

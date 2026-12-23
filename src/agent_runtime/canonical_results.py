@@ -87,6 +87,8 @@ def result_events(block, result):
         return []
     if block.tool_type == 'update_plan' and 'plan_update' in result:
         return [{'type': 'plan_update', 'data': result['plan_update']}]
+    if block.tool_type == 'web_search' and result.get('web_sources'):
+        return [{'type': 'web_sources', 'data': result['web_sources']}]
     if block.tool_type == 'suggest_document' and result.get('reviewed_revision'):
         from backend.agent.compact_editor import document_suggestions_event
 

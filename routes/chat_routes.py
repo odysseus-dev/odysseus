@@ -75,6 +75,7 @@ from routes.chat_helpers import (
     build_chat_context,
     save_assistant_response,
     run_post_response_tasks,
+    merge_web_sources,
     accumulate_token_usage,
     clean_thinking_for_save,
     clean_repeated_assistant_content,
@@ -5372,8 +5373,10 @@ def setup_chat_routes(
                                     _stream_set(session, partial=full_response)
                                     yield chunk
                                 elif data.get("type") == "web_sources":
-                                    web_sources = data.get("data", [])
-                                    yield chunk
+                                    # One event per search. The page shows the last
+                                    # event, so each one carries all sources so far.
+                                    web_sources = merge_web_sources(web_sources, data.get("data"))
+                                    yield f'data: {json.dumps({"type": "web_sources", "data": web_sources})}\n\n'
                                 elif data.get("type") in (
                                     "tool_start", "tool_output", "agent_step", "prompt_progress",
                                     "doc_stream_open", "doc_stream_delta",
