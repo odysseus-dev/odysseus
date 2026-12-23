@@ -27,7 +27,7 @@ def test_session_restore_rehydrates_existing_tab_content_without_http_cache():
 
 
 def test_closing_active_document_clears_stale_restore_pointer():
-    assert "_forgetActiveDoc(doc?.sessionId || _lastSessionId, docId);" in DOC_JS
+    assert "_forgetActiveDoc(doc.sessionId || _lastSessionId, docId);" in DOC_JS
 
 
 def test_explicit_document_open_clears_minimized_dock_state():

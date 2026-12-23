@@ -70,8 +70,10 @@ export function _detachDocFromSession(docId, { toast = false } = {}) {
     _cancelAutoSave(docId);
     _cancelPdfPaneSave(docId);
     _syncPdfPaneToDoc(docId, { markDirty: false });
-    const hasContent = doc && (doc._visualSyncBlocked || (doc.content || '').trim().length > 0);
-    if (hasContent) {
+    const title = (doc?.title || '').trim();
+    // Closing discards only a document nobody named or wrote in.
+    const keep = doc && (doc._visualSyncBlocked || (doc.content || '').trim() || (title && title !== 'Untitled'));
+    if (keep) {
       _saveClosingDraft(docId, doc);
       if (toast && uiModule) uiModule.showToast('Document closed');
     } else {
