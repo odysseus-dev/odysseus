@@ -51,6 +51,7 @@ from src.foreground_model_routing import (
     resolve_foreground_model_policy,
 )
 from src.session_search import search_session_messages
+from src.prompt_layout import retrieved_context_beside_latest_turn
 from src.prompt_security import untrusted_context_message
 from core.exceptions import SessionNotFoundError
 from src.auth_helpers import (
@@ -2750,12 +2751,10 @@ def setup_chat_routes(
                     message, _r_ep, _r_model, llm_headers=_r_headers
                 )
                 research_message = untrusted_context_message("research context", research_ctx)
-                ctx.messages.insert(len(ctx.preface), research_message)
+                ctx.messages = retrieved_context_beside_latest_turn([research_message, *ctx.messages])
                 if foreground_policy.enabled:
-                    getattr(ctx, "route_messages", ctx.messages).insert(
-                        len(ctx.preface),
-                        research_message,
-                    )
+                    ctx.route_messages = retrieved_context_beside_latest_turn(
+                        [research_message, *getattr(ctx, "route_messages", ctx.messages)])
             except Exception as e:
                 logger.error(f"Research failed: {e}")
 

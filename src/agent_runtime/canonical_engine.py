@@ -44,9 +44,11 @@ from .journal import execute_action
 from .provider_stream import UsageAccumulator, parse_usage_observation
 from .resource_arbitration import ResourceArbitrationOverloaded, ResourceArbitrationUnavailable
 from .round_usage import _usage_bucket, round_token_usage
+from .tool_menu import tool_menus
 from .tool_task import ToolTask
 from .tool_policy_authority import ToolPolicyError
 from core.log_safety import safe_error_message
+from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
 
 logger = logging.getLogger(__name__)
 
@@ -302,7 +304,7 @@ _NOTE_CHANGES_WITHOUT_BODY = frozenset({
 
 def validate_batch(round_result, schemas, dispatched_ids, *, external_names=frozenset(),
                    required_read=None, round_number=1, denial_inventory=(), denial_authority=None,
-                   note_body_required=False):
+                   note_body_required=False, withheld=frozenset()):
     """All or nothing, before conversion can repair/coerce malformed arguments."""
     from src.tool_parsing import _strict_json_loads
     from src.tool_schemas import function_call_to_tool_block, normalize_native_function_args, unsupported_field_error
@@ -342,6 +344,10 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
         denial_only = schema is None
         if denial_only:
             schema = denial_schemas.get(name)
+        if schema is None and name in withheld:
+            raise RunValidationError(
+                f'{name} was not run: the current request does not ask for it. Continue without it, '
+                'or ask the user whether to use it')
         if schema is None:
             raise RunValidationError('Tool is outside the offered schema')
         if not isinstance(raw, str) or not raw.strip():
@@ -781,6 +787,15 @@ async def stream_execution(options, profile):
         last_user = next((message_content_text(message) for message in reversed(options['messages'])
                           if message.get('role') == 'user' and is_direct_conversation_message(message)), '')
         note_body_required = _requests_note_body(last_user)
+        # Explicitly narrowed turns keep exactly the tools they were given.
+        chat = (owner, session_id or '')
+        steady_menu = bool(
+            hook is None and d13 is None and session_id and not profile.compact
+            and contract is not None and contract.selection_mode == 'canonical'
+            and not external and not forced and options.get('relevant_tools') is None
+            and not guide_only and not (policy and policy.block_all_tool_calls)
+            and not options.get('plan_mode') and not options.get('delegated_credential')
+            and not options.get('_is_teacher_run'))
         ui_state = (options.get('client_runtime_context') or {}).get('web_ui_state')
         if (hook is None and d13 is None and last_user and not guide_only
                 and not (policy and policy.block_all_tool_calls)
@@ -799,6 +814,7 @@ async def stream_execution(options, profile):
             return
         if (hook is None and not forced and not (contract is not None and contract.required)
                 and not options.get('exact_approval') and not options.get('relevant_tools')
+                and not (steady_menu and tool_menus.known(chat))
                 and re.fullmatch(r'\s*(?:hi|hey|hello|helo|hiya|thanks|thank you|good morning|good evening)[\s!.?]*',
                                  last_user, re.I)):
             schemas = []
@@ -846,8 +862,24 @@ async def stream_execution(options, profile):
         native_denials = ({schema['function']['name'] for schema in denial_inventory} - allowed_native
                           if allowed_native is not None else set())
         submission = None
+        menu = schemas
+        if steady_menu and schemas:
+            from src.generation_budget import estimate_tool_schema_tokens
+
+            menu = tool_menus.present(
+                chat, schemas,
+                still_available=lambda earlier: filter_schemas(
+                    earlier, effective_authority, approval_supported=approval_supported, request_scoped=False),
+                fits=lambda extra: not options.get('context_length')
+                or estimate_tool_schema_tokens(extra) <= options['context_length'] // 16,
+            )
         if d13 is None:
-            history, schemas, temperature = profile.prepare(options, schemas, raw_history, owner=owner)
+            history, shown, temperature = profile.prepare(options, menu, raw_history, owner=owner)
+            if menu is schemas:
+                schemas = shown
+            menu = shown
+            if hook is None:
+                history = [history[0], *with_time_context(retrieved_context_beside_latest_turn(history[1:]))]
         else:
             prefix, schemas, temperature = profile.fixed_prompt(options, schemas)
             provider = d13.enrollment.provider
@@ -945,8 +977,10 @@ async def stream_execution(options, profile):
         route_context_lengths = {}
         defer_context = bool(options.get('defer_context_shaping'))
         native_transport = not options.get('force_textual_tool_transport') and spec_answer_mode != 'empty_menu'
+        # What the model is shown can be wider than what this request may run.
         round_schemas = schemas
-        transport_schemas = schemas if native_transport else None
+        shown_schemas = menu if d13 is None else schemas
+        transport_schemas = shown_schemas if native_transport else None
 
         requested_output_tokens = options.get('max_tokens', 4096)
         recovering_answer = None
@@ -990,10 +1024,10 @@ async def stream_execution(options, profile):
             if approval_exchange is not None and context_budget and not defer_context:
                 reserved = max(0, int(options.get('max_tokens', 4096) or 0))
                 messages = trim_for_context(messages, max(1, int(context_budget) - reserved))
-            if options.get('force_textual_tool_transport') and not recovering_answer and round_schemas:
+            if options.get('force_textual_tool_transport') and not recovering_answer and shown_schemas:
                 prefix = dict(messages[0])
                 prefix['content'] += '\nOffered tool schemas: ' + json.dumps(
-                    round_schemas, ensure_ascii=False, separators=(',', ':'))
+                    shown_schemas, ensure_ascii=False, separators=(',', ':'))
                 messages = [prefix, *messages[1:]]
             if defer_context:
                 from src.generation_budget import estimate_tool_schema_tokens, fit_output_token_budget
@@ -1407,7 +1441,9 @@ async def stream_execution(options, profile):
                     effective_authority = invocation.authority.restrict(policy, disabled)
                     round_schemas = filter_schemas(
                         schemas, effective_authority, approval_supported=approval_supported)
-                    transport_schemas = round_schemas if native_transport else None
+                    shown_schemas = round_schemas if menu is schemas else filter_schemas(
+                        menu, effective_authority, approval_supported=approval_supported, request_scoped=False)
+                    transport_schemas = shown_schemas if native_transport else None
                 state.transition(Phase.MODEL)
                 state.rounds += 1
                 state.usage.begin_round()
@@ -1539,6 +1575,8 @@ async def stream_execution(options, profile):
                 try:
                     batch = validate_batch(result, round_schemas, state.dispatched_ids,
                                            note_body_required=note_body_required,
+                                           withheld={s['function']['name'] for s in shown_schemas}
+                                           - {s['function']['name'] for s in round_schemas},
                                            external_names=frozenset(external),
                                            required_read=getattr(contract, 'required_read_operation', None),
                                            round_number=state.rounds, denial_inventory=denial_inventory,

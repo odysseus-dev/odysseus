@@ -283,7 +283,8 @@ class _ObservabilityAndBudgetProvider:
                     elif "[case:held-ws]" in user_text:
                         tc = {"id": "call_held_ws", "type": "function", "function": {"name": "get_workspace", "arguments": "{}"}}
                     elif "[case:turn-" in user_text:
-                        reply = f"REPLY_TO:{user_text.strip()}"
+                        # The date may precede the text in the same user message.
+                        reply = f"REPLY_TO:{user_text[user_text.index('[case:turn-'):].strip()}"
                         chunks = [
                             {"id": "c1", "choices": [{"index": 0, "delta": {"role": "assistant", "content": reply}, "finish_reason": None}]},
                             {"id": "c2", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 4}},

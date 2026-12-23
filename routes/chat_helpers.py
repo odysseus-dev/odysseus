@@ -19,6 +19,7 @@ from src.endpoint_resolver import normalize_base
 from src.context_compactor import maybe_compact, trim_for_context
 from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
+from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
 from src.prompt_security import untrusted_context_message
 from src.tool_history import project_tool_history, replay_enabled
 from src.attachment_refs import attachment_ref
@@ -1375,26 +1376,6 @@ async def build_chat_context(
         context_msgs = _attach_history_coordinates(context_msgs, sess.history)
     messages = preface + context_msgs
 
-    # Current date/time — injected as a standalone *user*-role context message
-    # placed immediately before the latest user turn, NOT folded into the
-    # system prompt. Its text changes every minute, and local OpenAI-compatible
-    # backends (llama.cpp / LM Studio) key their KV-cache prefix off the
-    # system message byte-for-byte; mixing ever-changing timestamp text into
-    # it would invalidate the cached prefix on every request (issue #2927).
-    # Placing it at the tail also keeps it out of the stable
-    # preface+history prefix, so that prefix stays byte-identical turn over
-    # turn (modulo the genuinely new history entries) and the cache survives.
-    if not agent_mode:
-        try:
-            from src.user_time import current_datetime_context_message
-            _dt_msg = current_datetime_context_message()
-            if messages and messages[-1].get("role") == "user":
-                messages.insert(len(messages) - 1, _dt_msg)
-            else:
-                messages.append(_dt_msg)
-        except Exception:
-            logger.debug("Failed to add current date/time context", exc_info=True)
-
     route_messages = list(messages)
     # Explicit fallback routing must shape from the same route-neutral prompt
     # for every candidate. Running selected-model compaction here would mutate
@@ -1431,6 +1412,10 @@ async def build_chat_context(
     if agent_mode and not incognito and replay_enabled():
         messages = project_tool_history(messages)
         route_messages = project_tool_history(route_messages)
+    elif not agent_mode:
+        # The agent engine does this itself, once it has checked the history.
+        messages = with_time_context(retrieved_context_beside_latest_turn(messages))
+        route_messages = with_time_context(retrieved_context_beside_latest_turn(route_messages))
 
     return ChatContext(
         preface=preface,

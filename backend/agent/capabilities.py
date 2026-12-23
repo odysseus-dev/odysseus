@@ -578,8 +578,13 @@ def approval_eligible(authority, operation, *, security=None, contract=None):
     return requires_exact_operation(operation.tool, operation.input, authority)
 
 
-def filter_schemas(schemas, authority, *, approval_supported=True):
-    """Last presentation seam for non-contract and engine fallback inventories."""
+def filter_schemas(schemas, authority, *, approval_supported=True, request_scoped=True):
+    """Last presentation seam for non-contract and engine fallback inventories.
+
+    ``request_scoped=False`` skips only the limits taken from the wording of the
+    current request. Account, policy, connection and workspace limits still apply.
+    Use it to decide what may stay listed, never what may run.
+    """
     from src.agent_runtime.authority import ExactOperation
     from src.agent_runtime.execution_policy import active_binding
     from src.agent_runtime.remote_resources import mcp_dispatch_name, resolve_backend
@@ -615,7 +620,7 @@ def filter_schemas(schemas, authority, *, approval_supported=True):
         if (authority.restricted(operation) or (not admin and is_public_blocked_tool(name))
                 or (operation.tool in BUILTIN_EMAIL_TOOLS and operation.tool not in email_backends)):
             continue
-        if operation.tool not in grants and not (
+        if request_scoped and operation.tool not in grants and not (
                 approval_supported and not authority.inherited and operation.tool in authority.approvable
                 and requires_exact_operation(operation.tool, operation.input, authority)):
             continue
@@ -648,7 +653,7 @@ def filter_schemas(schemas, authority, *, approval_supported=True):
         action = properties.get("action") or {}
         advertised = action.get("enum")
         enabled = grants.get(operation.tool, ())
-        if (operation.tool in CANONICAL_OBSERVATION_MANAGERS and advertised and enabled
+        if (request_scoped and operation.tool in CANONICAL_OBSERVATION_MANAGERS and advertised and enabled
                 and not (approval_supported and not authority.inherited and operation.tool in authority.approvable)
                 and all(grant.actions is not None for grant in enabled)):
             allowed = frozenset().union(*(grant.actions for grant in enabled))
