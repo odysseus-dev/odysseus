@@ -204,6 +204,27 @@ class _PinnedAsyncBackend(httpcore.AsyncNetworkBackend):
         return await self._real.sleep(seconds)
 
 
+# Delivery only reads the response status code, so buffering an
+# unbounded body from a webhook endpoint is pure memory risk: a
+# hostile or broken endpoint streaming forever (or returning a
+# multi-GB body) would OOM the whole app. Cap what the transport
+# buffers and drop the rest of the stream.
+_MAX_RESPONSE_BYTES = 64 * 1024
+
+
+async def _read_capped_body(core_resp, max_bytes: int = _MAX_RESPONSE_BYTES) -> bytes:
+    """Read a response body up to *max_bytes*, discarding any excess."""
+    chunks = []
+    total = 0
+    async for chunk in core_resp.aiter_stream():
+        if total + len(chunk) > max_bytes:
+            chunks.append(chunk[: max_bytes - total])
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
 class _PinnedAsyncTransport(httpx.AsyncBaseTransport):
     """httpx transport that pins the TCP connect to a pre-resolved public IP.
 
@@ -236,16 +257,22 @@ class _PinnedAsyncTransport(httpx.AsyncBaseTransport):
         )
         try:
             core_resp = await self._pool.handle_async_request(core_req)
-            content = b"".join([chunk async for chunk in core_resp.aiter_stream()])
-            await core_resp.aclose()
+            try:
+                content = await _read_capped_body(core_resp)
+            finally:
+                await core_resp.aclose()
         except Exception as exc:
             mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
             if mapped is not None:
                 raise mapped(str(exc)) from exc
             raise
+        headers = [
+            (name, value) for name, value in core_resp.headers
+            if name.lower() != b"content-length"
+        ]
         return httpx.Response(
             status_code=core_resp.status,
-            headers=core_resp.headers,
+            headers=headers,
             content=content,
             extensions=core_resp.extensions,
         )
