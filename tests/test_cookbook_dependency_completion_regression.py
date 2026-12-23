@@ -1127,7 +1127,7 @@ async def test_generated_runner_preflight_retires_stale_shim_before_backend_sele
     assert res.returncode == 0
     assert not stale_shim.exists(), "Stale ~/bin/llama-server must have been retired by the generated preflight"
     assert "RUN_NATIVE: -m /dummy/model.gguf --port 8085" in res.stdout
-    assert "Native llama-server not found — building from source" not in res.stdout
+    assert "Native llama-server not found" not in res.stdout
 
 
 def test_broken_first_native_candidate_healthy_second_candidate_executes_healthy(tmp_path):
@@ -1341,7 +1341,7 @@ async def test_generated_runner_broken_first_healthy_second_e2e(monkeypatch, tmp
     assert not stale_shim.exists(), "Stale shim must have been retired"
     assert "RUN_NATIVE: -m /dummy/model.gguf --port 8090" in res.stdout
     assert "error: missing libllama.so" not in res.stdout
-    assert "Native llama-server not found — building from source" not in res.stdout
+    assert "Native llama-server not found" not in res.stdout
 
 
 async def _generate_linux_llama_runner(monkeypatch, tmp_path) -> str:
@@ -1406,7 +1406,9 @@ async def test_generated_runner_clones_llama_cpp_into_missing_or_empty_dir(
         line.strip() for line in runner.splitlines()
         if "git clone --depth 1 https://github.com/ggml-org/llama.cpp" in line
     ]
-    assert len(clone_lines) == 1
+    # One for macOS and one for Linux, where an official build is tried first.
+    assert len(clone_lines) == 2 and len(set(clone_lines)) == 1
+    clone_lines = clone_lines[:1]
 
     fake_home = tmp_path / "fake_home"
     fake_home.mkdir()

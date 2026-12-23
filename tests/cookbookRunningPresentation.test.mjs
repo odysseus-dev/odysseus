@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   _isFinishedDownload, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
@@ -87,28 +88,9 @@ test('serve and other task names retain field precedence and raw text for DOM es
 });
 
 test('serve log phases retain priority and output fields', () => {
-  const cases = [
-    [null, {}],
-    ['', {}],
-    ['unrelated log', {}],
-    ['Loading safetensors 25%\nLoading safetensors 45%', {phase: 'loading 45%', status: 'running', pct: 45}],
-    ['Fetching 10%\nDownloading 33%\nFetching 50%', {phase: 'downloading 33%', status: 'running', pct: 33}],
-    ['Fetching 20%', {phase: 'downloading 20%', status: 'running', pct: 20}],
-    ['GPU KV cache', {phase: 'warming up', status: 'running'}],
-    ['GPU KV cache usage', {}],
-    ['Loading weights took 1s', {phase: 'initializing', status: 'running'}],
-    ['Application startup complete\nGPU KV cache', {phase: 'ready', status: 'ready'}],
-    ['Ollama API ready on port 11434', {phase: 'ready', status: 'ready'}],
-    ['GET /v1/models HTTP/1.1" 200', {phase: 'idle', status: 'ready'}],
-    ['Native llama-server not found\nCloning into llama.cpp', {phase: 'cloning llama.cpp', status: 'running'}],
-    ['Native llama-server not found\nCMake Error', {}],
-    ['Native llama-server not found\nDetecting CXX', {phase: 'configuring llama.cpp', status: 'running'}],
-    ['[ 80%] Linking', {phase: 'building llama.cpp 80%', status: 'running', pct: 80}],
-    ['[ 120%] Building', {phase: 'building llama.cpp 100%', status: 'running', pct: 100}],
-    ['Application startup complete\nAvg generation throughput: 12.5 tokens/s, Running: 1 reqs\nGPU KV cache usage', {phase: '12.5 tok/s', status: 'ready', tps: 12.5, reqs: 1}],
-    ['generation throughput: 0.0 tokens/s, Running: 0 reqs', {phase: 'idle', status: 'ready', tps: 0, reqs: 0}],
-  ];
-  for (const [snapshot, expected] of cases) assert.deepEqual(_parseServePhase(snapshot), expected);
+  const cases = JSON.parse(readFileSync(new URL('./fixtures/serve_phase_cases.json', import.meta.url), 'utf8'));
+  assert.deepEqual(_parseServePhase(null), {});
+  for (const [snapshot, expected] of cases) assert.deepEqual(_parseServePhase(snapshot), expected, snapshot);
   assert.throws(() => _parseServePhase(1), TypeError);
 });
 
