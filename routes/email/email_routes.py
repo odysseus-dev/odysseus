@@ -7189,7 +7189,15 @@ def setup_email_routes():
             account_id = None
         if account_id:
             _assert_owns_account(account_id, owner)
-        cfg = _get_email_config(account_id, owner=owner)
+        try:
+            cfg = _get_email_config(account_id, owner=owner)
+        except EmailNotConfiguredError as exc:
+            if exc.__cause__ is not None:
+                raise HTTPException(503, "Email accounts could not be read") from exc
+            if account_id:
+                raise HTTPException(404, "Email account not found") from exc
+            # No account yet. The preferences below do not need one.
+            cfg = {"account_id": None, "smtp_password": "", "imap_password": ""}
         cfg["smtp_password"] = "***" if cfg["smtp_password"] else ""
         cfg["imap_password"] = "***" if cfg["imap_password"] else ""
         # `_get_email_config` includes encrypted OAuth fields for the server's
