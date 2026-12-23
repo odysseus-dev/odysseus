@@ -700,6 +700,10 @@
       "deployment": "js/cookbook/domain/serve/contextMemory.js"
     },
     {
+      "source": "features/cookbook/domain/serve/commandText.js",
+      "deployment": "js/cookbook/domain/serve/commandText.js"
+    },
+    {
       "source": "features/tours/domain/tourDefinitions.js",
       "deployment": "js/tours/domain/tourDefinitions.js"
     },

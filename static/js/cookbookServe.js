@@ -27,6 +27,7 @@ import {
   _serveTaskDisplayName,
 } from './cookbook/domain/serve/ggufFiles.js';
 import { contextGbPerToken } from './cookbook/domain/serve/contextMemory.js';
+import { formatServeCommand, serveCommandToRun } from './cookbook/domain/serve/commandText.js';
 import { _isLiveTask } from './cookbook/domain/running/taskPresentation.js';
 
 // Shared state/functions injected by init()
@@ -252,144 +253,6 @@ function _allGpuIds(count) {
   const n = Number(count || 0);
   if (!Number.isFinite(n) || n <= 0) return '';
   return Array.from({ length: Math.floor(n) }, (_, i) => String(i)).join(',');
-}
-
-function _shellSplitForPreview(cmd) {
-  const s = String(cmd || '');
-  const out = [];
-  let cur = '';
-  let quote = '';
-  let escNext = false;
-  for (const ch of s) {
-    if (escNext) {
-      cur += ch;
-      escNext = false;
-      continue;
-    }
-    if (ch === '\\') {
-      cur += ch;
-      escNext = true;
-      continue;
-    }
-    if (quote) {
-      cur += ch;
-      if (ch === quote) quote = '';
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (cur) {
-        out.push(cur);
-        cur = '';
-      }
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur) out.push(cur);
-  return out;
-}
-
-function _formatServeCmdPreview(cmd) {
-  let raw = String(cmd || '');
-  const mlxDeepSeekV4Compat = /\bmlx_lm\.server\b/i.test(raw)
-    && /--model\s+['"]?mlx-community\/[^'"\s]*deepseek-v4/i.test(raw);
-  if (mlxDeepSeekV4Compat) {
-    const modelMatch = raw.match(/--model\s+(['"]?)(mlx-community\/[^'"\s]*deepseek-v4[^'"\s]*)\1/i);
-    const homeMatch = raw.match(/((?:\/Users|\/home)\/[^/\s'"]+)/);
-    const shortName = modelMatch?.[2]?.split('/').pop();
-    if (homeMatch && shortName) {
-      const shimPath = `${homeMatch[1]}/.cache/odysseus/mlx-shims/${shortName}`;
-      raw = raw.replace(
-        /--model\s+(['"]?)mlx-community\/[^'"\s]*deepseek-v4[^'"\s]*\1/i,
-        `--model '${shimPath}'`
-      );
-    }
-  }
-  if (raw.startsWith('MODEL_FILE=$({')) {
-    const marker = /&&\s+([A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)?(?:llama-server|python3?\s+-m\s+llama_cpp\.server)\b/;
-    const match = raw.match(marker);
-    if (match && match.index > 0) {
-      const prelude = raw.slice(0, match.index).replace(/\s+/g, ' ').trim();
-      const rest = raw.slice(match.index).replace(/^\s*&&\s*/, '');
-      return `${prelude}\n&&\n${_formatServeCmdPreview(rest)}`;
-    }
-  }
-  const tokens = _shellSplitForPreview(cmd);
-  if (tokens.length <= 4) return String(cmd || '');
-  const lines = [];
-  let i = 0;
-  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) {
-    lines.push(`export ${tokens[i]}`);
-    i++;
-  }
-  if (tokens[i]) {
-    const head = [tokens[i++]];
-    if (tokens[i] && !tokens[i].startsWith('--') && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) head.push(tokens[i++]);
-    if (tokens[i] && !tokens[i].startsWith('--') && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) head.push(tokens[i++]);
-    lines.push(head.join(' '));
-  }
-  while (i < tokens.length) {
-    const t = tokens[i++];
-    if (t.startsWith('--')) {
-      const vals = [];
-      while (i < tokens.length && !tokens[i].startsWith('--') && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) {
-        vals.push(tokens[i++]);
-      }
-      lines.push([t, ...vals].join(' '));
-    } else {
-      lines.push(t);
-    }
-  }
-  const envCount = lines.findIndex(line => !line.startsWith('export '));
-  const firstCmdLine = envCount < 0 ? lines.length : envCount;
-  const formatted = lines.map((line, idx) => {
-    const isCommandPart = idx >= firstCmdLine;
-    const hasNextCommandPart = lines.slice(idx + 1).some(next => !next.startsWith('export '));
-    return isCommandPart && hasNextCommandPart ? `${line} \\` : line;
-  }).join('\n');
-  if (mlxDeepSeekV4Compat) {
-    return [
-      '# Odysseus runtime compatibility: using sanitized MLX DeepSeek-V4 shim.',
-      formatted,
-    ].join('\n');
-  }
-  return formatted;
-}
-
-function _normalizeServeCmdForLaunch(cmd) {
-  let raw = String(cmd || '');
-  const lines = raw.split(/\r?\n/)
-    .map(s => s.trim().replace(/\s*\\$/, '').trim())
-    .filter(s => s && !s.startsWith('#'));
-  if (lines.some(line => /^(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=/.test(line))) {
-    const env = [];
-    const body = [];
-    for (const line of lines) {
-      const m = line.match(/^export\s+([A-Za-z_][A-Za-z0-9_]*=.*)$/);
-      if (m) {
-        env.push(m[1]);
-      } else if (/^[A-Za-z_][A-Za-z0-9_]*=\S+$/.test(line)) {
-        env.push(line);
-      } else {
-        body.push(line);
-      }
-    }
-    raw = [...env, ...body].join(' ');
-  }
-  return raw
-    .replace(/MODEL_FILE=\$\(\{\s+/g, 'MODEL_FILE=$({ ')
-    .replace(/\s+\}\s+\|\s+head\s+-1\)/g, ' } | head -1)')
-    .replace(/\s*;\s*/g, '; ')
-    .replace(/\s*\|\|\s*/g, ' __ODY_OR__ ')
-    .replace(/\s*\|\s*/g, ' | ')
-    .replace(/\s+__ODY_OR__\s+/g, ' || ')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 const _LLAMA_GPU_BACKENDS = new Set(['cuda', 'rocm', 'vulkan', 'metal', 'mps', 'apple']);
@@ -759,6 +622,7 @@ async function _fetchServeRuntimePackage(panel, backend) {
     if (target.venv) params.set('venv', target.venv);
   }
   if (repo) params.set('model_hint', repo);
+  params.set('only', packageName);
   const res = await _fetchCookbookWithTimeout('/api/cookbook/packages' + (params.toString() ? '?' + params.toString() : ''), { credentials: 'same-origin' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
@@ -1786,7 +1650,7 @@ function _rerenderCachedModels() {
         panel._visionMissingProjector = missingVisionProjector;
         const _visionWarn = panel.querySelector('.hwfit-serve-vision-warn');
         if (_visionWarn) _visionWarn.style.display = missingVisionProjector ? 'flex' : 'none';
-        const _ce2 = panel.querySelector('.hwfit-serve-cmd'); _ce2.value = _formatServeCmdPreview(cmd); _ce2.style.height = 'auto'; _ce2.style.height = _ce2.scrollHeight + 'px';
+        const _ce2 = panel.querySelector('.hwfit-serve-cmd'); _ce2.value = formatServeCommand(cmd); _ce2.style.height = 'auto'; _ce2.style.height = _ce2.scrollHeight + 'px';
         panel._cmd = cmd;
         panel._host = f.host || '';
         return cmd;
@@ -2386,7 +2250,7 @@ function _rerenderCachedModels() {
         // Compute the current launch command first so we can detect a no-op save.
         if (!_cmdManuallyEdited) updateCmd();
         const cmdBox = panel.querySelector('.hwfit-serve-cmd');
-        const cmd = _normalizeServeCmdForLaunch((_cmdManuallyEdited && cmdBox) ? cmdBox.value : panel._cmd);
+        const cmd = serveCommandToRun((_cmdManuallyEdited && cmdBox) ? cmdBox.value : panel._cmd);
         // Already saved? If an existing preset for this model has the identical
         // launch command, don't make a duplicate — tell the user via a popup.
         const _norm = s => String(s || '').replace(/\s+/g, ' ').trim();
@@ -2620,7 +2484,7 @@ function _rerenderCachedModels() {
             const cmdBox = panel.querySelector('.hwfit-serve-cmd');
             const cmd = (_cmdManuallyEdited && cmdBox)
               ? cmdBox.value
-              : _formatServeCmdPreview(panel._cmd || cmdBox?.value || '');
+              : formatServeCommand(panel._cmd || cmdBox?.value || '');
             _copyText(cmd).then(() => uiModule.showToast('Launch command copied'));
           }));
           menu.appendChild(mk('Schedule', '', () => {
@@ -3157,7 +3021,7 @@ function _rerenderCachedModels() {
       const _savedManualCmd = String(svm('_manual_cmd', '') || '').trim();
       if (_cmdTextarea && _savedManualCmd) {
         panel._cmd = _savedManualCmd;
-        _cmdTextarea.value = _formatServeCmdPreview(_savedManualCmd);
+        _cmdTextarea.value = formatServeCommand(_savedManualCmd);
         _cmdTextarea.style.height = 'auto';
         _cmdTextarea.style.height = _cmdTextarea.scrollHeight + 'px';
         _cmdManuallyEdited = true;
@@ -3264,7 +3128,7 @@ function _rerenderCachedModels() {
         // all whitespace to single spaces before launch — same effect as the
         // user manually re-flowing the textarea, no behavior change.
         const _rawLaunchCmd = (_cmdManuallyEdited && _cmdTextarea) ? _cmdTextarea.value : panel._cmd;
-        let launchCmd = _normalizeServeCmdForLaunch(_rawLaunchCmd);
+        let launchCmd = serveCommandToRun(_rawLaunchCmd);
         const serveState = {};
         let launchAnyway = false;
         panel.querySelectorAll('.hwfit-sf').forEach(el => {
@@ -3662,7 +3526,7 @@ function _rerenderCachedModels() {
         // copying collapses the whole serve panel mid-flight.
         e.preventDefault();
         e.stopPropagation();
-        const cmd = _cmdManuallyEdited ? panel.querySelector('.hwfit-serve-cmd').value : _formatServeCmdPreview(panel._cmd);
+        const cmd = _cmdManuallyEdited ? panel.querySelector('.hwfit-serve-cmd').value : formatServeCommand(panel._cmd);
         _copyText(cmd).then(() => {
           const btn = panel.querySelector('.hwfit-serve-copy');
           const origHtml = btn.innerHTML;

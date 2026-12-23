@@ -1399,6 +1399,8 @@ def _validate_serve_cmd(
     # `\` — that's a safe shell/shlex continuation, so the command stays ONE
     # logical invocation and the leading-token allowlist below still governs.
     v = re.sub(r"\\[ \t]*\r?\n[ \t]*", " ", v).strip()
+    # A break that lost its line would join the next option into one word.
+    v = re.sub(r"(^|\s)\\(?=\s)", r"\1", v)
     # Backticks and raw newlines are never legitimate here.
     if any(c in v for c in ("`", "\n", "\r")):
         raise HTTPException(400, "Invalid characters in cmd")

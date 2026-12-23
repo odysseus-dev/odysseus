@@ -600,8 +600,7 @@ def _cookbook_default_launch_cmd(repo_id: str, engine: str, *, port: int = 8000,
     if engine in {"llama.cpp", "llamacpp", "llama"}:
         siblings = [str(s) for s in ((info or {}).get("siblings") or []) if str(s).lower().endswith(".gguf")]
         if siblings:
-            # llama-server accepts HF repo + filename separately on recent builds.
-            return f"llama-server -hf {safe_repo} -hfr {siblings[0]} --host 0.0.0.0 --port {port}"
+            return f"llama-server -hf {safe_repo} -hff {siblings[0]} --host 0.0.0.0 --port {port}"
         return f"llama-server -hf {safe_repo} --host 0.0.0.0 --port {port}"
     return f"vllm serve {safe_repo} --host 0.0.0.0 --port {port}"
 
