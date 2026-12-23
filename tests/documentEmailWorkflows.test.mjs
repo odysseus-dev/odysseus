@@ -40,6 +40,7 @@ import {
 } from '../frontend/src/features/documents/application/documentCommands.js';
 
 import {
+  _htmlToPlainText,
   _isRichTextLang
 } from '../frontend/src/features/documents/domain/documentKinds.js';
 
@@ -289,7 +290,7 @@ function setupMockDOM() {
       if (tag.toLowerCase() === 'template') {
         el.content = { textContent: '' };
         Object.defineProperty(el, 'innerHTML', {
-          set(v) { el.content.textContent = String(v).replace(/<[^>]+>/g, ''); }
+          set(v) { el.content.textContent = _htmlToPlainText(v); }
         });
       }
       return el;
@@ -346,7 +347,7 @@ function setupMockDOM() {
     sanitizeAllowedHtml: (t) => t
   };
   globalThis._emailPlainTextToHtml = (t) => String(t || '').replace(/\n/g, '<br>');
-  globalThis._emailHtmlToPlainText = (h) => String(h || '').replace(/<[^>]+>/g, '');
+  globalThis._emailHtmlToPlainText = (h) => _htmlToPlainText(h);
   globalThis.syncHighlighting = () => {};
 
   globalThis.isLibraryOpen = () => false;

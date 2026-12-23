@@ -7,13 +7,14 @@ _REPO = Path(__file__).resolve().parent.parent
 
 
 def test_document_library_research_preview_whitelists_source_hrefs():
-    src = (_REPO / "static" / "js" / "documentLibrary.js").read_text(encoding="utf-8")
+    src = (_REPO / "static" / "js" / "document" / "ui" / "library" / "researchView.js").read_text(encoding="utf-8")
 
-    assert "function _safeResearchHref(raw)" in src
+    assert "export function safeResearchHref(raw, esc)" in src
     assert "parsed.protocol === 'http:' || parsed.protocol === 'https:'" in src
-    assert "const url = _safeResearchHref(src.url);" in src
+    assert "const url = safeResearchHref(src.url, esc);" in src
+    assert 'href="${esc(url)}"' not in src
     assert 'href="${_esc(url)}"' not in src
-    assert "Failed to load: ${_esc(e.message)}" in src
+    assert "Failed to load: ${esc(e.message)}" in src
     assert "Failed to load: ${e.message}" not in src
 
 

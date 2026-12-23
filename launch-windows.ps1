@@ -62,7 +62,7 @@ function Find-GitBash {
     return $null
 }
 
-# 1. Locate a Python interpreter (3.11+ required)
+# 1. Locate a Python interpreter (3.11.5+ required; current maintained patch release recommended)
 Write-Step "Checking for Python"
 function Get-PythonVersionText($launcher, $launcherArgs) {
     try {
@@ -72,15 +72,29 @@ function Get-PythonVersionText($launcher, $launcherArgs) {
     }
 }
 
+function Test-SupportedPythonVersion($ver) {
+    if (-not $ver) { return $false }
+    $parts = $ver.Split('.')
+    if ($parts.Length -lt 3) { return $false }
+    try {
+        $major = [int]$parts[0]
+        $minor = [int]$parts[1]
+        $patch = [int]$parts[2]
+    } catch {
+        return $false
+    }
+    return ($major -gt 3) -or ($major -eq 3 -and $minor -gt 11) -or ($major -eq 3 -and $minor -eq 11 -and $patch -ge 5)
+}
+
 $pyExe = $null
 $pyArgs = @()
 $pyVersion = $null
 
 $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
 if ($pyLauncher) {
-    foreach ($v in @("-3.13", "-3.12", "-3.11")) {
+    foreach ($v in @("-3.14", "-3.13", "-3.12", "-3.11")) {
         $ver = Get-PythonVersionText $pyLauncher.Source @($v)
-        if ($ver) {
+        if (Test-SupportedPythonVersion $ver) {
             $pyExe = $pyLauncher.Source
             $pyArgs = @($v)
             $pyVersion = $ver
@@ -93,14 +107,9 @@ if (-not $pyExe) {
     $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
     if ($pythonCmd) {
         $ver = Get-PythonVersionText $pythonCmd.Source @()
-        if ($ver) {
-            $versionParts = $ver.Split('.')
-            $major = [int]$versionParts[0]
-            $minor = [int]$versionParts[1]
-            if ($major -gt 3 -or ($major -eq 3 -and $minor -ge 11)) {
-                $pyExe = $pythonCmd.Source
-                $pyVersion = $ver
-            }
+        if (Test-SupportedPythonVersion $ver) {
+            $pyExe = $pythonCmd.Source
+            $pyVersion = $ver
         }
     }
 }
@@ -108,33 +117,141 @@ if (-not $pyExe) {
 if ($pyExe -like "*WindowsApps*python.exe") {
     $pyCmd = Get-Command py -ErrorAction SilentlyContinue
     if ($pyCmd) {
-        $pyExe = $pyCmd.Source
-        $pyArgs = @("-3.11")
+        $ver = Get-PythonVersionText $pyCmd.Source @("-3.11")
+        if (Test-SupportedPythonVersion $ver) {
+            $pyExe = $pyCmd.Source
+            $pyArgs = @("-3.11")
+            $pyVersion = $ver
+        }
     }
 }
 
 if (-not $pyExe) {
-    Fail "Couldn't find Python 3.11+ for Windows setup. Install Python 3.11+ (or open the Python launcher with 'py -3.11') from https://www.python.org/downloads/, then re-run this script."
+    Fail "Couldn't find Python 3.11.5+ for Windows setup (required for patched soupsieve>=4.0.0; a current maintained Python patch release is recommended). Install from https://www.python.org/downloads/, then re-run this script."
 }
 $pythonLabel = ("Using Python {0}: {1} {2}" -f $pyVersion, $pyExe, ($pyArgs -join ' ')).TrimEnd()
 Write-Host $pythonLabel
 
-# 2. Create the virtualenv if missing
-$venvPy = Join-Path $PSScriptRoot "venv\Scripts\python.exe"
-if (-not (Test-Path $venvPy)) {
-    Write-Step "Creating virtual environment (venv)"
-    & $pyExe @pyArgs -m venv venv
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPy)) { Fail "Failed to create the virtual environment." }
-} else {
-    Write-Host "venv already exists - skipping creation."
+# 2. Create the virtualenv if missing (and verify existing venv meets 3.11.5+ and has no deprecated orjson/chromadb packages)
+$venvDir = Join-Path $PSScriptRoot "venv"
+$venvPy = Join-Path $venvDir "Scripts\python.exe"
+
+# --- BEGIN_APP_VENV_HELPERS ---
+function Invoke-NoOrjsonGuard($targetPy) {
+    $guardScript = Join-Path "scripts" "check_no_orjson.py"
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $global:LASTEXITCODE = 0
+        $out = & $targetPy $guardScript --installed 2>&1
+        $rc = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    return @{ ExitCode = $rc; Output = (($out | Out-String).Trim()) }
 }
 
-# 3. Install / update dependencies
-Write-Step "Installing dependencies (first run can take a few minutes)"
-& $venvPy -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
-if ($LASTEXITCODE -ne 0) { Fail "TLS dependency bootstrap failed." }
-& $venvPy -m pip install -r requirements.txt
-if ($LASTEXITCODE -ne 0) { Fail "Dependency install failed. Scroll up for the pip error." }
+function Install-AppRequirements($targetPy) {
+    $global:LASTEXITCODE = 0
+    & $targetPy -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt | Out-Host
+    $bootstrapExit = $LASTEXITCODE
+    if ($bootstrapExit -ne 0) {
+        return @{ Ok = $false; Error = "TLS dependency bootstrap failed." }
+    }
+    $global:LASTEXITCODE = 0
+    & $targetPy -m pip install -r requirements.txt | Out-Host
+    $installExit = $LASTEXITCODE
+    if ($installExit -ne 0) {
+        return @{ Ok = $false; Error = "Dependency install failed. Scroll up for the pip error." }
+    }
+    return @{ Ok = $true; Error = $null }
+}
+
+function Ensure-AppVenv($basePy, $basePyArgs, $venvDir, $venvPy) {
+    $venvRebuilt = $false
+    if (Test-Path $venvPy) {
+        $venvVer = Get-PythonVersionText $venvPy @()
+        if (-not (Test-SupportedPythonVersion $venvVer)) {
+            $detected = if ($venvVer) { $venvVer } else { "unknown" }
+            Fail ("Existing venv uses Python {0}, which is below the minimum supported 3.11.5 (required for patched soupsieve>=4.0.0). Remove the venv folder and re-run this script with a current maintained Python release." -f $detected)
+        }
+        $guard = Invoke-NoOrjsonGuard $venvPy
+        if ($guard.ExitCode -eq 0) {
+            Write-Host ("venv already exists (Python {0}) - skipping creation." -f $venvVer)
+        } elseif ($guard.ExitCode -eq 3) {
+            $venvBackup = Join-Path (Split-Path -Parent $venvDir) ("venv.backup." + $PID + "." + [guid]::NewGuid().ToString("N").Substring(0, 8))
+            Write-Step "Rebuilding app-managed virtual environment at its final path (removing forbidden chromadb/orjson packages while preserving .env, data, and logs)"
+            Move-Item -Path $venvDir -Destination $venvBackup
+            $rebuildError = $null
+            try {
+                $global:LASTEXITCODE = 0
+                & $basePy @basePyArgs -m venv $venvDir | Out-Host
+                $venvExit = $LASTEXITCODE
+                if ($venvExit -ne 0 -or -not (Test-Path $venvPy)) {
+                    $rebuildError = "Failed to create replacement virtual environment."
+                } else {
+                    $installResult = Install-AppRequirements $venvPy
+                    if (-not $installResult.Ok) {
+                        $rebuildError = $installResult.Error
+                    } else {
+                        $post = Invoke-NoOrjsonGuard $venvPy
+                        if ($post.ExitCode -ne 0) {
+                            $rebuildError = ("Replacement venv failed dependency guard (exit {0}): {1}" -f $post.ExitCode, $post.Output)
+                        }
+                    }
+                }
+            } catch {
+                $rebuildError = $_.Exception.Message
+            }
+            if ($rebuildError) {
+                $cleanupError = $null
+                if (Test-Path $venvDir) {
+                    try {
+                        Remove-Item -Recurse -Force $venvDir -ErrorAction Stop
+                    } catch {
+                        $cleanupError = $_.Exception.Message
+                    }
+                }
+                if (Test-Path $venvDir) {
+                    $cleanupNote = if ($cleanupError) { " Partial venv cleanup also failed ($cleanupError)." } else { " Partial venv directory still exists." }
+                    Fail ("{0}{1} Could not restore backup from {2} because {3} is still present; backup remains on disk and .env, data, and logs were untouched. Odysseus will not launch with a contaminated environment." -f $rebuildError, $cleanupNote, $venvBackup, $venvDir)
+                }
+                try {
+                    Move-Item -Path $venvBackup -Destination $venvDir -ErrorAction Stop
+                } catch {
+                    Fail ("{0} Additionally, failed to restore backup from {1} ({2}); backup remains on disk and .env, data, and logs were untouched. Odysseus will not launch with a contaminated environment." -f $rebuildError, $venvBackup, $_.Exception.Message)
+                }
+                Fail ("{0} Previous venv was restored and .env, data, and logs were untouched. Odysseus will not launch with a contaminated environment." -f $rebuildError)
+            }
+            Remove-Item -Recurse -Force $venvBackup
+            $venvRebuilt = $true
+        } else {
+            Fail ("Dependency guard failed unexpectedly (exit {0}); leaving venv untouched. Output: {1}" -f $guard.ExitCode, $guard.Output)
+        }
+    }
+
+    if (-not $venvRebuilt) {
+        if (-not (Test-Path $venvPy)) {
+            Write-Step "Creating virtual environment (venv)"
+            $global:LASTEXITCODE = 0
+            & $basePy @basePyArgs -m venv $venvDir | Out-Host
+            $venvExit = $LASTEXITCODE
+            if ($venvExit -ne 0 -or -not (Test-Path $venvPy)) { Fail "Failed to create the virtual environment." }
+        }
+
+        # 3. Install / update dependencies
+        Write-Step "Installing dependencies (first run can take a few minutes)"
+        $installResult = Install-AppRequirements $venvPy
+        if (-not $installResult.Ok) { Fail $installResult.Error }
+        $final = Invoke-NoOrjsonGuard $venvPy
+        if ($final.ExitCode -ne 0) {
+            Fail ("Dependency verification failed (exit {0}): {1}" -f $final.ExitCode, $final.Output)
+        }
+    }
+}
+# --- END_APP_VENV_HELPERS ---
+
+Ensure-AppVenv $pyExe $pyArgs $venvDir $venvPy
 
 # 4. First-time setup (creates data dirs, DB, .env, admin user)
 Write-Step "Running first-time setup"

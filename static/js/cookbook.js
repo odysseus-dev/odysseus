@@ -573,9 +573,11 @@ export function _psQuote(value) {
 // Apple Metal don't take an index env var at all (and CUDA_VISIBLE_DEVICES
 // is a silent no-op on those, which silently hides "wrong backend" config
 // bugs). Returns 'cmd ' style prefix ('CUDA_VISIBLE_DEVICES=0 ') or '' when
-// the backend doesn't support pinning. Pass isWindows=true to get PowerShell
-// `$env:` syntax instead. backend defaults to whatever hwfit detected.
-function _gpuEnvVarName() {
+// the backend doesn't support pinning. Remote Windows hosts use the same
+// prefix: the serve route renders leading NAME=value words as `$env:`
+// assignments in the PowerShell runner. backend defaults to whatever hwfit
+// detected.
+function _gpuEnvVarName(targetHost = _envState.remoteHost) {
   // Only emit a pinning env var when we POSITIVELY know the backend AND
   // the hwfit scan was actually run against the currently-targeted host.
   // Without the target-match guard, switching the server picker from an
@@ -584,19 +586,18 @@ function _gpuEnvVarName() {
   // launches that don't have an NVIDIA GPU at all. Default to "" when
   // unsure — the user sees a clean command and is prompted to scan.
   const cachedHost = String(_hwfitCache?._scannedHost || '');
-  const currentHost = String(_envState.remoteHost || '');
+  const currentHost = String(targetHost || '');
   if (cachedHost !== currentHost) return '';
   const sb = String(_hwfitCache?.system?.backend || '').toLowerCase();
   if (sb === 'cuda') return 'CUDA_VISIBLE_DEVICES';
   if (sb === 'rocm') return 'HIP_VISIBLE_DEVICES';
   return ''; // vulkan / metal / mps / apple / cpu / generic / unknown — no env-var pinning
 }
-function _gpuEnvPrefix(gpuId, isWindows = false) {
+function _gpuEnvPrefix(gpuId, targetHost) {
   const id = String(gpuId || '').trim();
   if (!id) return '';
-  const varName = _gpuEnvVarName();
+  const varName = _gpuEnvVarName(targetHost);
   if (!varName) return '';
-  if (isWindows) return `$env:${varName}="${id}"; `;
   return `${varName}=${id} `;
 }
 
@@ -812,15 +813,13 @@ export function _buildServeCmd(f, modelName, backend) {
     const _isCudaTarget = (_sb === 'cuda') && (_hwfitHost === _curHost);
     const lcPrefix = (() => {
       let p = '';
-      if (f.unified_mem && !_cpuOnly && (!_isWin || _localWindows) && _isCudaTarget) p += `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 `;
+      if (f.unified_mem && !_cpuOnly && _isCudaTarget) p += `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 `;
       // No GPU env var in CPU mode - `-ngl 0` already disables offload
       // so CUDA_VISIBLE_DEVICES / HIP_VISIBLE_DEVICES would be misleading
       // clutter ("why is CUDA pinned for a CPU run?").
-      if ((!_isWin || _localWindows) && !_cpuOnly) p += _gpuEnvPrefix(gpuId);
+      if (!_cpuOnly) p += _gpuEnvPrefix(gpuId, _targetHost);
       return p;
     })();
-    if (f.unified_mem && !_cpuOnly && _isWin && !_localWindows && _isCudaTarget) cmd += `$env:GGML_CUDA_ENABLE_UNIFIED_MEMORY="1"; `;
-    if (_isWin && !_localWindows && !_cpuOnly) cmd += _gpuEnvPrefix(gpuId, true);
     const needsGgufPrelude = /^\$\(\{\s*find\s/.test(String(ggufPath || ''));
     const modelArg = needsGgufPrelude ? '"$MODEL_FILE"' : `"${ggufPath}"`;
     // Prefer native llama-server. The backend bootstrap resolves/builds the

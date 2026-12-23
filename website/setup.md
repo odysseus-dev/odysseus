@@ -67,10 +67,25 @@ pip install -r requirements.txt
 python setup.py
 python -m uvicorn app:app --host 127.0.0.1 --port 7000
 ```
-Requirements: Python 3.11+. Cookbook also needs `tmux` for background model
+Requirements: Python 3.11.5+. Cookbook also needs `tmux` for background model
 downloads and serves. The app itself is lightweight; local model serving is the
 heavy part and depends on the model, runtime, GPU, and VRAM, so small hosts can
 connect to API or remote model servers instead. Use `--host 0.0.0.0` only when you intentionally want LAN/reverse-proxy access.
+
+**Debian 12 (bookworm):** the system Python is 3.11.2, below the floor, so
+`pip install -r requirements.txt` stops with `No matching distribution found
+for soupsieve>=4.0.0` before `setup.py` can print its version message. Create
+the venv from a newer interpreter instead, for example with
+[uv](https://docs.astral.sh/uv/):
+
+```bash
+uv venv venv --python 3.12
+source venv/bin/activate
+uv pip install -r requirements.txt
+```
+
+Ask for 3.12 or newer, not `3.11`: uv can satisfy `--python 3.11` with the
+system 3.11.2. A pyenv-built 3.11.5+ works too.
 
 ### Apple Silicon
 Docker on macOS cannot use the Metal GPU. For GPU-accelerated Cookbook on an
@@ -119,6 +134,14 @@ Odysseus SSH key and add the public key to the remote server's
 ```bash
 ssh-copy-id -i data/ssh/id_ed25519.pub user@server
 ```
+
+**Serve commands.** Cookbook uses POSIX-style quoting even for Windows targets.
+Use forward slashes or single-quote Windows paths (including UNC paths) to
+preserve backslashes. Direct operator launches support target-side HOME,
+MODEL_FILE and the existing bounded GGUF discovery templates. Agent tools and
+scheduled launches require explicit literal model paths and activation paths;
+resolve them first and approve the concrete command. Exact tool approvals do
+not authorize path values discovered later in a target shell.
 
 **Host Docker access (explicit opt-in).** Default Docker Compose intentionally
 does not mount `/var/run/docker.sock`. You can still connect Odysseus to
@@ -397,7 +420,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 7000
 ```
 
 If `python` points at an older interpreter, use `py -3.12` (or another installed
-3.11+ version) for the venv step.
+3.11.5+ version) for the venv step.
 
 **Exposing on a LAN/Tailscale (Windows):** the launcher binds to `127.0.0.1` and
 does **not** read `APP_BIND` / `ODYSSEUS_HOST` from `.env`, so editing `.env`
@@ -412,7 +435,7 @@ The manual `uvicorn` command takes the same address as `--host 0.0.0.0`. Bind
 outside loopback only for a trusted LAN/VPN such as Tailscale: keep
 `AUTH_ENABLED=true` and do not expose the port directly to the public internet.
 
-**Requirements:** Python 3.11+. The core app (chat, agent, memory, documents,
+**Requirements:** Python 3.11.5+. The core app (chat, agent, memory, documents,
 email, calendar, deep research) runs fully native. For full **Cookbook** background
 model downloads and the agent shell tool, also install
 [Git for Windows](https://git-scm.com/download/win) (provides `bash.exe`).
@@ -425,14 +448,20 @@ and configure everything else inside **Settings**.
 
 ## Troubleshooting & Advanced Setup
 
-### `chromadb-client` conflicts with embedded ChromaDB
-If `chromadb-client` (the lightweight HTTP-only package) is installed alongside the full `chromadb` package, Odysseus starts but ChromaDB silently falls back to HTTP-only mode and fails.
+### Upgrading native installs to remove `chromadb-client` and `orjson`
+Odysseus now talks directly to ChromaDB's `/api/v2` HTTP API using its built-in `httpx` client (`src/chroma_http.py`) and no longer depends on the third-party `chromadb-client` or `chromadb` Python packages (which pulled in vulnerable `orjson`). Do **not** run `pip install chromadb` or `pip install chromadb-client` in the Odysseus virtual environment.
 
-**Fix:** uninstall `chromadb-client` and force-reinstall the full package:
+- **Docker deployments:** Rebuild or pull the updated image (`docker compose up -d --build`). Existing `chromadb-data` volumes stay intact and require no data migration; the pinned `chromadb/chroma:1.5.9` sidecar is a standalone Rust binary with no Python or `orjson`.
+- **macOS (`./start-macos.sh`) and Windows (`launch-windows.ps1`):** Re-running the launcher automatically detects stale `chromadb`/`chromadb-client`/`orjson` in the app-managed `venv`, cleanly recreates `venv` while retaining `.env`, `data/`, and `logs/`, and verifies the new environment with `scripts/check_no_orjson.py --installed`. On macOS, `./start-macos.sh` provisions the verified standalone Rust `chroma` CLI (`cli-1.4.4`) into `data/bin/chroma` against your existing `data/chroma` store.
+- **Manual Python virtual environments:** `pip install -r requirements.txt` does not remove previously installed packages from an existing venv. Recreate your virtual environment (retaining `.env`, `data/`, and `logs/`) and verify removal:
 ```bash
-./venv/bin/pip uninstall chromadb-client -y
-./venv/bin/pip install --force-reinstall chromadb
+rm -rf venv
+python3 -m venv venv
+./venv/bin/pip install --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
+./venv/bin/pip install -r requirements.txt
+./venv/bin/python scripts/check_no_orjson.py --installed
 ```
+- **Rollback note:** ChromaDB storage format and collections are unchanged, so rolling back Odysseus to a prior revision works against the same ChromaDB volume without data migration. However, **rolling back to a revision that installs `chromadb-client` or `chromadb` reintroduces vulnerable `orjson`**, so rollback should be treated as emergency-only.
 
 ### HTTPS + LAN/Tailscale exposure
 To expose Odysseus on a local network or Tailscale with HTTPS:
@@ -475,7 +504,7 @@ Install the optional set only when you need these features:
 pip install -r requirements-optional.txt
 ```
 
-The default Docker image currently uses Python 3.14, while Kokoro 0.9.4 declares Python `>=3.10,<3.13`. Odysseus itself continues to support Python 3.11+, but this pinned optional local-TTS feature requires a native Python 3.11 or 3.12 environment. Kokoro declares `torch`, but the local provider only activates when that torch build has CUDA and a GPU is visible; install the CUDA build appropriate for your host. Browser and configured endpoint TTS remain available on Python 3.13+ and in the container image.
+The default Docker image currently uses Python 3.14, while Kokoro 0.9.4 declares Python `>=3.10,<3.13`. Odysseus itself continues to support Python 3.11.5+, but this pinned optional local-TTS feature requires a native Python 3.11 or 3.12 environment. Kokoro declares `torch`, but the local provider only activates when that torch build has CUDA and a GPU is visible; install the CUDA build appropriate for your host. Browser and configured endpoint TTS remain available on Python 3.13+ and in the container image.
 
 ### Faster, reproducible installs with uv (optional)
 [uv](https://docs.astral.sh/uv/) works as a drop-in replacement for the

@@ -845,7 +845,7 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
       if (thinkingMode === 'off') {
         const thinkingState = document.createElement('span');
         thinkingState.className = 'response-thinking-state';
-        thinkingState.textContent = (footerMetrics.textContent ? ' | ' : '') + 'Thinking off';
+        thinkingState.textContent = (footerMetrics.textContent ? ' | ' : '') + 'Thinking hidden';
         footerMetrics.appendChild(thinkingState);
       }
       footerMetrics.dataset.action = 'settings';

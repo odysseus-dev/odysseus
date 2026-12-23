@@ -84,8 +84,8 @@ from routes.document_helpers import (
 def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
     router = APIRouter(tags=["documents"])
 
-    def _reserve_document_uploads(user: Optional[str], content: str) -> None:
-        missing_id = reserve_upload_references(upload_handler, user, content)
+    def _reserve_document_uploads(db, user: Optional[str], content: str) -> None:
+        missing_id = reserve_upload_references(upload_handler, user, content, db=db)
         if missing_id:
             raise HTTPException(
                 409,
@@ -138,7 +138,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             if _looks_like_email_document(req.content, req.title):
                 language = "email"
 
-            _reserve_document_uploads(user, req.content)
+            _reserve_document_uploads(db, user, req.content)
             _assert_pdf_marker_upload_owned(request, req.content, user, upload_handler)
 
             # Reply drafts are keyed to the source email. If a UI/tool path tries
@@ -236,6 +236,13 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         with a `pdf_source` marker so the viewer renders the pages without
         overlays.
         """
+        from src.auth_helpers import require_privilege
+        from src.upload_reference_guard import run_upload_lifecycle
+
+        user = require_privilege(request, "can_use_documents")
+        return await run_upload_lifecycle(request, user, upload_handler, _import_pdf_sync, request, file, session_id, user)
+
+    def _import_pdf_sync(request, file, session_id, user):
         from src.pdf_forms import has_form_fields, extract_fields
         from src.pdf_form_doc import (
             save_field_sidecar,
@@ -244,9 +251,6 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         )
         from src.document_processor import _process_pdf, strip_pdf_content_marker
         import os
-
-        from src.auth_helpers import require_privilege
-        user = require_privilege(request, "can_use_documents")
 
         # session_id is optional — a library import isn't tied to a chat. When
         # given, validate it; otherwise the PDF becomes a session-less library
@@ -338,10 +342,15 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         paper preview through Mammoth.
         """
         from src.auth_helpers import require_privilege
+        from src.upload_reference_guard import run_upload_lifecycle
+
+        user = require_privilege(request, "can_use_documents")
+        return await run_upload_lifecycle(request, user, upload_handler, _import_docx_sync, request, file, session_id, user)
+
+    def _import_docx_sync(request, file, session_id, user):
         from src.markitdown_runtime import convert_to_markdown
         from src.office_doc import create_office_document
 
-        user = require_privilege(request, "can_use_documents")
         if session_id:
             db = SessionLocal()
             try:
@@ -365,7 +374,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         if not path:
             raise HTTPException(500, "Saved DOCX could not be located")
         try:
-            extracted = await asyncio.to_thread(convert_to_markdown, path) or ""
+            extracted = convert_to_markdown(path) or ""
         except Exception as exc:
             logger.warning("DOCX text extraction failed for %s: %s", path, exc)
             extracted = ""
@@ -854,8 +863,18 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 raise HTTPException(404, "Document not found")
             _verify_doc_owner(db, doc, user)
 
+            if (review := req.reviewed_revision) is not None:
+                from src.tool_approvals import document_content_digest
+
+                if (not doc.is_active or review.doc_id != doc.id or review.session_id != doc.session_id
+                        or review.version != doc.version_count or review.draft != doc.current_content
+                        or review.digest != document_content_digest(doc.current_content)):
+                    raise HTTPException(409, "Suggestions are stale. Review the current document again.")
+
             incoming_content = req.content
-            from src.agent_tools.document_tools import _coerce_email_document_content, _looks_like_email_document
+            from src.agent_tools.document_tools import (
+                _coerce_email_document_content, _looks_like_email_document, update_document_if_current,
+            )
             is_email_doc = (
                 (doc.language or "").lower() == "email"
                 or _looks_like_email_document(doc.current_content or "", doc.title or "")
@@ -863,14 +882,13 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             )
             if is_email_doc:
                 incoming_content = _coerce_email_document_content(doc.current_content or "", req.content)
-                doc.language = "email"
 
             # Skip if content is identical unless the caller explicitly wants
             # a checkpoint version from the current editor state.
             if doc.current_content == incoming_content and not req.force_version:
                 return _doc_to_dict(doc)
 
-            _reserve_document_uploads(user, incoming_content)
+            _reserve_document_uploads(db, user, incoming_content)
             _assert_pdf_marker_upload_owned(request, incoming_content, user, upload_handler)
 
             # Check if we can coalesce with the latest version
@@ -893,8 +911,9 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                         latest_ver.summary = req.summary
                     coalesced = True
 
+            new_ver = doc.version_count
             if not coalesced:
-                new_ver = doc.version_count + 1
+                new_ver += 1
                 ver = DocumentVersion(
                     id=str(uuid.uuid4()),
                     document_id=doc_id,
@@ -903,13 +922,21 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                     summary=req.summary or "Manual edit",
                     source="user",
                 )
-                doc.version_count = new_ver
                 db.add(ver)
 
-            doc.current_content = incoming_content
-            db.commit()
+            if not update_document_if_current(
+                db, doc, content=incoming_content, version=new_ver,
+                language="email" if is_email_doc else doc.language,
+            ):
+                raise HTTPException(409, "Document changed. Reload the current revision before saving.")
+            # Snapshot this transaction's response, not a later writer's state.
             db.refresh(doc)
-            return _doc_to_dict(doc)
+            result = _doc_to_dict(doc)
+            if review:
+                result['reviewed_revision'] = {'doc_id': doc_id, 'session_id': doc.session_id,
+                                               'version': new_ver, 'digest': document_content_digest(incoming_content)}
+            db.commit()
+            return result
         except HTTPException:
             raise
         except Exception as e:

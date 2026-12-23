@@ -114,11 +114,13 @@ table for coverage of everything it does not mention. `DECLARED_GAPS` in
 - **Rendering and layout** are pinned by the computed-style snapshot.
 
 `Documents (RAG)` is the one covered area that can report `SKIP` on a
-clean checkout: `requirements.txt` pins `chromadb-client`, the HTTP
-client, and the ChromaDB *server* is a separate install. Without one
-reachable, the upload route returns a deliberate 503 and the row reads
-`SKIP` with that reason. Install `chromadb` in the venv and it goes
-green.
+clean checkout: Odysseus connects to ChromaDB over HTTP v2 using its built-in
+client (`src/chroma_http.py`), and the ChromaDB *server* is a separate
+standalone service. Without one reachable, the upload route returns a
+deliberate 503 and the row reads `SKIP` with that reason. Start a standalone
+ChromaDB v2 server (for example `docker compose up -d chromadb` or the
+standalone Rust `chroma` binary via `ODYSSEUS_CHROMA_BIN`) and it goes green.
+Do not `pip install chromadb` into the Python venv.
 
 ## Reading the report
 

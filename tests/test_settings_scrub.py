@@ -1,15 +1,21 @@
-"""Security tests for the /api/auth/settings secret scrubbing.
+"""Security tests for settings secret scrubbing and non-admin allowlist projection.
 
-The /settings endpoint is auth-exempt (the frontend + the pre-login page read it
-for keybinds / TTS prefs), so non-admin and unauthenticated callers receive a
-*scrubbed* copy. Secrets must never leak to them — load-bearing when the app is
-reachable over a Cloudflare tunnel / reverse proxy. These pin the scrub: deep
-(nested), broad secret-key coverage, and no collateral damage to real prefs.
+When AUTH_ENABLED=true, /api/auth/settings requires authentication and projects
+authenticated non-admin callers to USER_SETTINGS_ALLOWLIST via
+project_user_settings, with scrub_settings providing deep defense-in-depth
+masking of secret-shaped keys and sensitive capability handles.
 
 Imports the stdlib-only `src.settings_scrub` directly, so the test does not pull
 in the FastAPI / auth / database import chain.
 """
-from src.settings_scrub import is_secret_key, scrub_settings
+import pytest
+
+from src.settings_scrub import (
+    USER_SETTINGS_ALLOWLIST,
+    is_secret_key,
+    project_user_settings,
+    scrub_settings,
+)
 
 
 def test_top_level_secrets_blanked():
@@ -92,3 +98,34 @@ def test_camel_case_secret_keys_blanked():
 def test_non_object_settings_return_empty_mapping():
     assert scrub_settings(["not", "settings"]) == {}
     assert scrub_settings("not settings") == {}
+
+
+def test_project_user_settings_omits_reminder_ntfy_topic():
+    assert "reminder_ntfy_topic" not in USER_SETTINGS_ALLOWLIST
+    projected = project_user_settings({
+        "keybinds": {"send": "Enter"},
+        "reminder_ntfy_topic": "private-ops-alerts",
+        "reminder_webhook_integration_id": "wh-1",
+    })
+    assert projected == {"keybinds": {"send": "Enter"}}
+
+
+# Non-secret display defaults that static/js reads from /api/auth/settings for
+# every signed-in user: the search provider label (static/js/search.js), the
+# email reminder bell (static/js/emailLibrary/index.js) and the Deep Research
+# panel defaults (static/js/research/panel.js).
+_USER_VISIBLE_DEFAULTS = {
+    "search_provider": "brave",
+    "reminder_channel": "email",
+    "research_endpoint_id": "ep-research",
+    "research_model": "qwen3:8b",
+}
+
+
+@pytest.mark.parametrize(("key", "value"), sorted(_USER_VISIBLE_DEFAULTS.items()))
+def test_project_user_settings_keeps_frontend_display_defaults(key, value):
+    projected = project_user_settings({
+        key: value,
+        "reminder_ntfy_topic": "private-ops-alerts",
+    })
+    assert projected == {key: value}

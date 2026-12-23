@@ -35,6 +35,11 @@ export function describeSectionScope(scope, access) {
         locked: false,
       };
   }
+  if (scope === 'writing-style') {
+    return access.canManage
+      ? { badge: 'Admin style', title: 'Used only by administrators, not inherited by members.', locked: false }
+      : { badge: 'Just you', title: 'Saved to your account only. Other users are not affected.', locked: false };
+  }
   if (scope === 'server') {
     return access.canManage
       ? {

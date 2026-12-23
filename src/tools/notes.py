@@ -11,6 +11,8 @@ import re
 from collections import OrderedDict
 from typing import Dict, Optional
 
+from sqlalchemy import inspect as sa_inspect
+
 from src.tools._common import _parse_tool_args
 from src.tool_utils import get_upload_handler
 from src.upload_handler import reserve_upload_references
@@ -89,6 +91,29 @@ def _same_as_stored(note, field: str, value) -> bool:
     return type(value) is type(stored) and value == stored
 
 
+# What an update can carry, in the order the no-change result names them.
+_UPDATE_FIELDS = ("content", "checklist_items", "title", "note_type", "color", "label",
+                  "due_date", "pinned", "archived")
+
+
+def _will_write(note) -> bool:
+    """Whether the loaded row has a column change pending, as commit_if_unchanged reads it."""
+    state = sa_inspect(note)
+    return any(state.attrs[attr.key].history.has_changes() for attr in state.mapper.column_attrs)
+
+
+def _no_change_response(note, args: dict) -> str:
+    """An update that stored nothing must not read as a write: a model that
+    left the body out of the call otherwise takes "Note updated" as proof."""
+    sent = [field for field in _UPDATE_FIELDS
+            if args.get(field) is not None or (field == "checklist_items" and args.get("items") is not None)]
+    title = note.title or "(untitled)"
+    why = (f'"{title}" already has the values this update sent ({", ".join(sent)})' if sent
+           else f'this update carried no field for "{title}"')
+    return (f"No change: {why}, so nothing was saved. To change the note, send a new value in "
+            f"{', '.join(_UPDATE_FIELDS[:-1])} or {_UPDATE_FIELDS[-1]}.")
+
+
 def _search_tokens(value: str) -> list[str]:
     """Normalize lightweight singular/plural variants without fuzzy matching."""
     tokens = []
@@ -101,6 +126,32 @@ def _search_tokens(value: str) -> list[str]:
             token = token[:-1]
         tokens.append(token)
     return tokens
+
+
+def note_revision(note):
+    from src.agent_runtime.identity import digest
+
+    return digest([note.updated_at, note.title, note.content, note.items, note.note_type,
+                   note.color, note.label, note.pinned, note.archived, note.due_date])
+
+
+def _record_note_commit(note, action, written_at=None, *, guarded=False):
+    """Attach a committed manage_notes write to its journaled dispatch.
+
+    Called after the commit, on the refreshed row: the guarded compare-and-swap
+    writes the row itself, so the receipt names the committed state that the
+    completion evidence later compares with the live note. For a guarded write
+    the refreshed row is this dispatch's own revision only while it still
+    carries the `updated_at` the write committed; once another writer has
+    moved it on, no receipt is attached rather than one naming their change.
+    """
+    from src.agent_runtime.journal import ResourceCommit, current_action_receipt, record_resource_commit
+
+    if guarded and (written_at is None or note.updated_at != written_at):
+        return
+    dispatch = current_action_receipt()
+    if dispatch is not None and dispatch.tool == "manage_notes" and dispatch.execution_attempted:
+        record_resource_commit(ResourceCommit("note", note.owner, note.id, note_revision(note), note.title, action))
 
 
 async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
@@ -555,6 +606,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 owner,
                 stored_content,
                 args.get("color"),
+                db=db,
             )
             if missing_id:
                 return {
@@ -584,14 +636,21 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 return {"error": exc.message, "exit_code": 1}
             db.refresh(note)
             _remember_version(owner, note)
+            _record_note_commit(note, "create")
             # Return note_id so the chat-side renderer can build a real
             # "View note" button that opens the notes modal at this id.
             # Previously the create response only included a prose
             # confirmation; the model would type "View note" as a markdown
             # link with no target, leaving the user with a click that
             # did nothing and uncertainty about whether the note was made.
+            created = f"{'Reminder' if due_iso else 'Note'} created: \"{title or '(untitled)'}\" (id: {note.id[:8]})"
+            if note_type == "note" and items_raw is None and not due_iso and not str(stored_content or "").strip():
+                # Some models send the title and leave the body out of the
+                # call. Say so in the result, so the turn can still add it.
+                created += (" The note has no body: no content was supplied. If the user gave text for it, "
+                            "call update with this id and that text as content.")
             return {
-                "response": f"{'Reminder' if due_iso else 'Note'} created: \"{title or '(untitled)'}\" (id: {note.id[:8]})",
+                "response": created,
                 "note_id": note.id,
                 "note_title": title or "",
                 "open_url": f"/#open=notes&note={note.id}",
@@ -737,14 +796,16 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             if too_big:
                 db.rollback()
                 return _own({"error": f"{too_big['message']} Nothing was saved.", "exit_code": 1}, note)
-            missing_id = reserve_upload_ids(get_upload_handler(), owner, _stored_upload_refs() - present)
+            missing_id = reserve_upload_ids(get_upload_handler(), owner, _stored_upload_refs() - present, db=db)
             if missing_id:
                 db.rollback()
                 return _own({
                     "error": f"Referenced upload is no longer available: {missing_id}",
                     "exit_code": 1,
                 }, note)
-            if scope is not None:
+            # Read before the Undo record, which is a column of its own: an
+            # update that changes nothing must not become a write through it.
+            if scope is not None and _will_write(note):
                 record_agent_edit(note, before, scope.session_id)
             # Every agent write keeps the note as it was, from any chat; see core.note_versions.
             record_version(db, note, before, SOURCE_AGENT, author=owner, session_id=agent_session_id())
@@ -754,9 +815,9 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     db.rollback()
                     raise NoteChanged(note.id)
                 if _callable_accepts_user(commit_if_unchanged):
-                    commit_if_unchanged(db, note, stamp, user=owner)
+                    written_at = commit_if_unchanged(db, note, stamp, user=owner)
                 else:
-                    commit_if_unchanged(db, note, stamp)
+                    written_at = commit_if_unchanged(db, note, stamp)
             except NotePermissionRevoked as exc:
                 db.rollback()
                 if "inactive or pending deletion" in exc.message.lower() or "authentication service unavailable" in exc.message.lower():
@@ -770,12 +831,19 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                                       "view it again and retry.", "conflict": True, "exit_code": 1}, note)
             db.refresh(note)
             _remember_version(owner, note)
+            # No receipt for an update that wrote nothing (no written stamp).
+            _record_note_commit(note, "update", written_at, guarded=True)
             result = {"response": f"Note updated: \"{note.title or '(untitled)'}\"",
                       "note_id": note.id, "note_title": note.title or "",
                       "open_url": f"/#open=notes&note={note.id}", "exit_code": 0}
+            if written_at is None:
+                # The call was valid and the note holds what it asked for, so
+                # this is not an error; it is not an edit either.
+                result.update(response=_no_change_response(note, args), no_change=True)
             if scope is not None:
                 scope.saw(note)
-                result["agent_edit"] = True
+                if written_at is not None:
+                    result["agent_edit"] = True
             return _own(result, note)
 
         elif action == "delete":
@@ -881,7 +949,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     if not guard_note_body(db, note, expected_body, user=owner):
                         db.rollback()
                         raise NoteChanged(note.id)
-                    commit_if_unchanged(db, note, stamp, user=owner)
+                    written_at = commit_if_unchanged(db, note, stamp, user=owner)
                 except NoteChanged:
                     return _own({"error": "The note changed while this item was being saved. Nothing was saved; "
                                           "view it again and retry.", "conflict": True, "exit_code": 1}, note)
@@ -890,6 +958,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     return _own({"error": exc.message, "exit_code": 1}, note)
                 db.refresh(note)
                 _remember_version(owner, note)
+                _record_note_commit(note, "update", written_at, guarded=True)
                 if scope is not None:
                     scope.saw(note)
                     mark = "done" if item["done"] else "undone"

@@ -849,6 +849,7 @@ import { invalidateSettings } from './appConfig.js';
     thinkingToggle.className = `chat-context-toggle${thinkingOn ? ' active' : ''}`;
     thinkingToggle.setAttribute('role', 'switch');
     thinkingToggle.setAttribute('aria-label', 'Thinking for this chat');
+    thinkingRow.title = 'Off hides thinking and requests that the provider disable it. Some models require reasoning.';
     thinkingToggle.setAttribute('aria-checked', thinkingOn ? 'true' : 'false');
     thinkingToggle.addEventListener('click', async (event) => {
       event.stopPropagation();
@@ -858,7 +859,7 @@ import { invalidateSettings } from './appConfig.js';
         thinkingToggle.classList.toggle('active', next);
         thinkingToggle.setAttribute('aria-checked', next ? 'true' : 'false');
         thinkingRow.querySelector('.chat-context-toggle-state').textContent = next ? 'On' : 'Off';
-        uiModule.showToast(`Thinking ${next ? 'on' : 'off'} for this chat`);
+        uiModule.showToast(next ? 'Thinking on for this chat' : 'Thinking hidden. Some models require reasoning.');
       }
       thinkingToggle.disabled = false;
     });
@@ -1253,7 +1254,8 @@ import { invalidateSettings } from './appConfig.js';
       const hashId = String(window.location.hash || '').replace(/^#/, '').trim();
       if (!hashId) return '';
       if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) return '';
-      return hashId;
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(hashId)) return '';
+      return encodeURIComponent(hashId);
     } catch (_) {
       return '';
     }
@@ -1809,18 +1811,19 @@ import { invalidateSettings } from './appConfig.js';
   }
 
   function _persistQueuedRequests() {
-    const all = _readPersistedQueuedRequests();
+    const allMap = new Map(Object.entries(_readPersistedQueuedRequests()));
     const touched = new Set(_queuedAgentRequests.map(item => String(item.sessionId || '')).filter(Boolean));
     const currentSid = _queuedSessionId();
     if (currentSid) touched.add(currentSid);
     for (const sid of touched) {
+      if (sid === '__proto__' || sid === 'constructor' || sid === 'prototype') continue;
       const rows = _queuedAgentRequests
         .filter(item => item.sessionId === sid)
         .map(({ id, message, createdAt }) => ({ id, message, createdAt }));
-      if (rows.length) all[sid] = rows;
-      else delete all[sid];
+      if (rows.length) allMap.set(sid, rows);
+      else allMap.delete(sid);
     }
-    try { localStorage.setItem(QUEUED_AGENT_REQUESTS_KEY, JSON.stringify(all)); } catch (_) {}
+    try { localStorage.setItem(QUEUED_AGENT_REQUESTS_KEY, JSON.stringify(Object.fromEntries(allMap))); } catch (_) {}
   }
 
   function _restoreQueuedRequestsForCurrentSession() {
@@ -3248,6 +3251,7 @@ import { invalidateSettings } from './appConfig.js';
         finishEditorButton = button;
       };
       let roundFinalized = false;     // Whether current round's text is finalized
+      let approvalQuestion = '';
       let terminalFinalResponseRendered = false; // final_response already rendered the canonical bubble
       let roundFinalization = null;   // Terminal owner/result for the current round
       let lastContentRoundHolder = null; // Last non-empty round for an empty continuation Stop
@@ -3321,7 +3325,6 @@ import { invalidateSettings } from './appConfig.js';
           const scrollSnapshot = uiModule.captureHistoryScroll?.();
           const rendered = _renderTerminalAnswer(saved.content, _savedAssistantMessageId, saved.metadata?.render_owner, saved.metadata?.replacement_scope);
           uiModule.restoreHistoryScroll?.(scrollSnapshot);
-          if (rendered) _streamTurnMarker.remove();
           return rendered;
         } catch (err) {
           console.warn('Failed to reconcile saved assistant answer:', err);
@@ -4902,7 +4905,9 @@ import { invalidateSettings } from './appConfig.js';
                           }
                           continue;
                         }
-                        const _card = _aw.querySelector('.attach-card[data-name="' + (_att.name || '').replace(/"/g, '\\"') + '"]');
+                        const _card = window.CSS?.escape
+                          ? _aw.querySelector(`.attach-card[data-name="${CSS.escape(String(_att.name || ''))}"]`)
+                          : null;
                         const _iw = document.createElement('div');
                         _iw.className = 'attach-image-preview';
                         _iw.dataset.fileId = _att.id;
@@ -4927,7 +4932,9 @@ import { invalidateSettings } from './appConfig.js';
                         }
                         if (_card) _card.replaceWith(_iw); else _aw.appendChild(_iw);
                       } else {
-                        const _card = _aw.querySelector('.attach-card[data-name="' + (_att.name || '').replace(/"/g, '\\"') + '"]');
+                        const _card = window.CSS?.escape
+                          ? _aw.querySelector(`.attach-card[data-name="${CSS.escape(String(_att.name || ''))}"]`)
+                          : null;
                         if (_card && _att.id) {
                           _card.dataset.fileId = _att.id;
                           _card.style.cursor = 'pointer';
@@ -5079,7 +5086,7 @@ import { invalidateSettings } from './appConfig.js';
                   // Skip hidden (empty) bubbles and thinking spinners
                   if (child.style.display === 'none' || child.classList.contains('agent-thinking-dots')) continue;
                   // Stop if we hit a visible message bubble (has real content between tools)
-                  if (child.classList.contains('msg')) break;
+                  if (child.classList.contains('msg') || child.classList.contains('ask-user-card')) break;
                 }
                 if (threadWrap) {
                   // Continuing an existing thread — remove has-bottom (agent_step may have set it
@@ -5206,6 +5213,8 @@ import { invalidateSettings } from './appConfig.js';
                   window.dispatchEvent(new CustomEvent('odysseus:agent-tool-output', { detail: json }));
                 } catch (_) {}
                 if (_isBg) continue;
+                // Deferred batch members have no start event of their own.
+                if (json.deferred) continue;
                 // --- Update the current thread node ---
                 if (currentToolBubble) {
                   // Stop wave animation + the per-second cooking ticker
@@ -5217,7 +5226,8 @@ import { invalidateSettings } from './appConfig.js';
                     clearInterval(currentToolBubble._elapsedTicker);
                     currentToolBubble._elapsedTicker = null;
                   }
-                  const ok = (json.exit_code === 0 || json.exit_code == null);
+                  const status = chatRenderer.toolPresentation(json);
+                  const ok = status.ok;
                   const cmd = json.command || '';
                   let outHtml = '';
                   if (!_suppressRawToolOutput(json.tool, ok) && json.output && json.output.trim()) {
@@ -5263,8 +5273,8 @@ import { invalidateSettings } from './appConfig.js';
                     outHtml = _privateBrowserPreviewHtml(cmd, json.screenshot) + outHtml;
                   }
 	                  const _wasOpen = currentToolBubble.classList.contains('open') || browserTool;
-                  currentToolBubble.className = 'agent-thread-node' + (ok ? '' : ' error') + (_wasOpen ? ' open' : '') + (browserTool ? ' browser-preview-node' : '');
-                  currentToolBubble.innerHTML = `<div class="agent-thread-dot"></div><div class="agent-thread-header"><span class="agent-thread-icon">${ok ? '\u2713' : '\u2717'}</span>${toolIcon2}<span class="agent-thread-tool">${esc(toolInfo2.label || json.tool)}</span>${toolHeaderAction2}<span class="agent-thread-status">${ok ? 'done' : 'failed'}</span><span class="agent-thread-chevron" aria-hidden="true"></span></div><div class="agent-thread-content">${cmdHtml2}${outHtml}${diffHtml}</div>`;
+                  currentToolBubble.className = 'agent-thread-node' + status.className + (_wasOpen ? ' open' : '') + (browserTool ? ' browser-preview-node' : '');
+                  currentToolBubble.innerHTML = `<div class="agent-thread-dot"></div><div class="agent-thread-header"><span class="agent-thread-icon">${status.icon}</span>${toolIcon2}<span class="agent-thread-tool">${esc(toolInfo2.label || json.tool)}</span>${toolHeaderAction2}<span class="agent-thread-status">${status.label}</span><span class="agent-thread-chevron" aria-hidden="true"></span></div><div class="agent-thread-content">${cmdHtml2}${outHtml}${diffHtml}</div>`;
                   // Reset so thinking spinner between tools says "Thinking" not the old tool's label
                   _lastToolName = '';
                   uiModule.scrollHistory();
@@ -5412,7 +5422,10 @@ import { invalidateSettings } from './appConfig.js';
                 // versions have identical behavior.
                 _cancelThinkingTimer();
                 _removeThinkingSpinner();
-                chatRenderer.renderAskUserCard(json.data || {});
+                const card = chatRenderer.renderAskUserCard(json.data || {});
+                if (card && json.data?.kind === 'tool_approval') {
+                  approvalQuestion = json.data.question;
+                }
 
               } else if (json.type === 'plan_update') {
                 if (_isBg) continue;
@@ -5654,7 +5667,7 @@ import { invalidateSettings } from './appConfig.js';
         // resume mechanism as the user-stop "[Message interrupted]" button.
         try {
           const _usedTools = holder.querySelector('.agent-thread-node');
-          const _proseLen = (accumulated || '').replace(/<[^>]*>/g, '').trim().length;
+          const _proseLen = String(accumulated || '').trim().length;
           if (_usedTools && _proseLen < 24 && !holder.querySelector('.agent-continue-btn')) {
             const _stall = document.createElement('div');
             _stall.className = 'stopped-indicator';
@@ -5926,7 +5939,7 @@ import { invalidateSettings } from './appConfig.js';
             await _replaceLiveTurnWithSavedAssistantMessage();
           }
           if (_streamTurnMarker && _streamTurnMarker.parentNode) {
-            _turnRendering.settle();
+            _turnRendering.settle(approvalQuestion);
             _streamTurnMarker.remove();
           }
         }
@@ -6782,17 +6795,17 @@ import { invalidateSettings } from './appConfig.js';
     };
 
     const finishReplayTool = (json) => {
-      if (!currentToolBubble) return;
-      const ok = json.exit_code === 0 || json.exit_code == null;
+      if (!currentToolBubble || json.deferred) return;
+      const status = chatRenderer.toolPresentation(json);
       const command = String(json.command || json.args || '');
       const output = String(json.output || '');
       const label = String(json.label || json.tool || 'Tool');
       const icon = renderToolIcon(json.tool || '', command, json) || '';
-      currentToolBubble.className = 'agent-thread-node' + (ok ? '' : ' error');
+      currentToolBubble.className = 'agent-thread-node' + status.className;
       currentToolBubble.innerHTML = '<div class="agent-thread-dot"></div><div class="agent-thread-header">' +
-        '<span class="agent-thread-icon">' + (ok ? '✓' : '✗') + '</span>' + icon +
+        '<span class="agent-thread-icon">' + status.icon + '</span>' + icon +
         '<span class="agent-thread-tool">' + uiModule.esc(label) + '</span>' +
-        '<span class="agent-thread-status">' + (ok ? 'done' : 'failed') + '</span>' +
+        '<span class="agent-thread-status">' + status.label + '</span>' +
         '<span class="agent-thread-chevron" aria-hidden="true"></span></div>' +
         '<div class="agent-thread-content">' +
         (command ? '<pre class="agent-thread-cmd">' + uiModule.esc(command) + '</pre>' : '') +
@@ -7027,10 +7040,10 @@ import { invalidateSettings } from './appConfig.js';
       }
       if (metricsData) displayMetrics(target, metricsData);
     }
-    replayRendering.settle();
+    replayRendering.settle(replayAskUser?.kind === 'tool_approval' ? replayAskUser.question : '');
     replayMarker.remove();
     uiModule.restoreHistoryScroll?.(scrollSnapshot);
-    if (replayAskUser && !replayAskUser.resolved) chatRenderer.renderAskUserCard(replayAskUser);
+    if (replayAskUser) chatRenderer.renderAskUserCard(replayAskUser, { history: true });
     return true;
   }
 
@@ -8270,7 +8283,10 @@ import { invalidateSettings } from './appConfig.js';
         if (!res.ok) throw new Error('Server error ' + res.status);
 
         // Re-render body with markdown
-        body.innerHTML = markdownModule.processWithThinking(markdownModule.squashOutsideCode(newContent));
+        markdownModule.replaceWithProcessedMarkdown(
+          body,
+          markdownModule.squashOutsideCode(newContent),
+        );
         msgElement.dataset.raw = newContent;
 
         // Add edited indicator if not already present

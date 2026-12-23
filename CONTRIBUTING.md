@@ -56,14 +56,24 @@ docker compose up -d --build
 </details>
 
 <details>
-<summary><strong>Manual Python development (Python 3.11+)</strong></summary>
+<summary><strong>Manual Python development (Python 3.11.5+; current maintained patch release recommended)</strong></summary>
 
 ```bash
 python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 python -m uvicorn app:app --host 127.0.0.1 --port 7000
 ```
+
+Debian 12 (bookworm) ships Python 3.11.2, which is below the floor. There the install stops inside pip with `No matching distribution found for soupsieve>=4.0.0`, before Odysseus can print its own version message. Use a newer interpreter for the venv instead of the system one, for example with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv venv venv --python 3.12
+source venv/bin/activate
+uv pip install -r requirements-dev.txt
+```
+
+Ask for 3.12 or newer, not `3.11`: uv can satisfy `--python 3.11` with the system 3.11.2. A pyenv-built 3.11.5+ works too.
 
 </details>
 

@@ -5,6 +5,7 @@ server downloads, parses, and caches. Soft cap by default with a truncation
 notice, per-call override clamped to the hard cap, and a pre-buffer refusal
 when Content-Length already exceeds the hard ceiling.
 """
+import gzip
 import json
 import ipaddress
 from contextlib import contextmanager
@@ -81,7 +82,7 @@ class _FakeStream:
             self.headers["content-length"] = str(content_length)
         self.body_reads = 0
 
-    def iter_bytes(self):
+    def iter_raw(self):
         for i in range(0, len(self._body), self._chunk):
             self.body_reads += 1
             yield self._body[i:i + self._chunk]
@@ -133,6 +134,21 @@ def test_body_over_soft_cap_truncates_with_flags(monkeypatch, no_cache):
     assert r["fetched_bytes"] == WEB_FETCH_SOFT_MAX_BYTES
     assert r["total_bytes"] == len(body)
     assert len(r["content"]) == WEB_FETCH_SOFT_MAX_BYTES
+
+
+@pytest.mark.parametrize("declared", [None, 1])
+def test_missing_or_inaccurate_content_length_still_enforces_runtime_cap(
+    monkeypatch, no_cache, declared
+):
+    body = b"x" * (WEB_FETCH_SOFT_MAX_BYTES + 50_000)
+    fake = _patch_stream(
+        monkeypatch,
+        _FakeStream(body, content_length=declared, chunk=4096),
+    )
+    result = content_mod.fetch_webpage_content("https://example.com/lying.txt")
+    assert result["truncated"] is True
+    assert result["fetched_bytes"] == WEB_FETCH_SOFT_MAX_BYTES
+    assert fake.body_reads < len(body) // 4096 + 1
 
 
 def test_max_bytes_override_raises_budget(monkeypatch, no_cache):
@@ -249,8 +265,7 @@ def test_pdf_truncated_by_decoded_soft_cap_retries_full_budget(monkeypatch, no_c
 
 
 def test_fetch_does_not_force_identity_encoding(monkeypatch, no_cache):
-    # iter_bytes() is capped after decoding, so valid compressed pages should
-    # not be rejected merely because a server ignores identity.
+    # Advertise only encodings with a bounded decoder.
     seen = {}
 
     @contextmanager
@@ -260,13 +275,14 @@ def test_fetch_does_not_force_identity_encoding(monkeypatch, no_cache):
     monkeypatch.setattr(content_mod.httpx, "stream", fake_stream)
 
     content_mod.fetch_webpage_content("https://example.com/a.txt")
-    assert "Accept-Encoding" not in seen["headers"]
+    assert seen["headers"]["Accept-Encoding"] == "gzip, deflate"
 
 
 def test_accepts_compressed_response_and_caps_decoded_body(monkeypatch, no_cache):
     # Content-Length describes compressed wire bytes; the decoded stream still
     # obeys the normal soft cap.
-    fake = _FakeStream(b"x" * 5000, content_length=40)
+    encoded = gzip.compress(b"x" * 5000)
+    fake = _FakeStream(encoded, content_length=len(encoded))
     fake.headers["content-encoding"] = "gzip"
     _patch_stream(monkeypatch, fake)
     r = content_mod.fetch_webpage_content("https://example.com/a.txt")

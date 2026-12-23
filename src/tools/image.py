@@ -98,13 +98,13 @@ async def do_edit_image(content: str, owner: Optional[str] = None, *, incognito:
                 )
             else:
                 try:
-                    from rembg import remove
+                    from src.gallery_model_loading import remove_background_verified
+                    image = remove_background_verified(image)
                 except ImportError:
                     return {
-                        "error": "Background removal is not installed. Install the rembg optional dependency.",
+                        "error": "Background removal is not installed. Install rembg with u2net_custom session support.",
                         "exit_code": 1,
                     }
-                image = remove(image)
 
             output = io.BytesIO()
             image.save(output, format="PNG")

@@ -101,10 +101,17 @@ export function createTurnRendering({ root, start }) {
     }
   }
 
-  function settle() {
+  function settle(approvalQuestion = '') {
     const candidates = bodies();
     if (renderOwner === 'structured' && candidates.includes(structuredBody)) {
       candidates.filter(body => body !== structuredBody).forEach(removeAnswer);
+    }
+    // The exact approval card owns its question. Keep any distinct answer,
+    // reasoning or sources and stay inside this turn's markers.
+    if (approvalQuestion) {
+      for (const body of bodies()) {
+        if (body.textContent.trim() === approvalQuestion) removeAnswer(body);
+      }
     }
     for (const element of elements()) {
       element.classList.remove('streaming');
