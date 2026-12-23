@@ -443,6 +443,21 @@ Local GPU *serving* of vLLM/SGLang needs Linux/WSL2; for a local model on Window
 [Ollama](https://ollama.com/download) is the easiest path — point Odysseus at
 `http://localhost:11434/v1` in Settings.
 
+**Cookbook model storage on Windows:** Hugging Face downloads use the standard
+user cache by default, which on native Windows is
+`C:\Users\<username>\.cache\huggingface\hub`. To keep large model files on another
+drive, set `HF_HOME` (and optionally `HUGGINGFACE_HUB_CACHE`) before launching
+Odysseus. For the current user, run this once in PowerShell:
+
+```powershell
+[System.Environment]::SetEnvironmentVariable("HF_HOME", "D:\huggingface", "User")
+```
+
+Close and reopen your terminal so the new variable is visible, then restart
+Odysseus. You can also add a folder and redirect downloads per Cookbook server
+under **Cookbook -> Settings -> Servers -> Model Directory**; Docker installs
+keep using the `./data/huggingface` volume instead.
+
 Open `http://localhost:7000`, log in with the generated admin password,
 and configure everything else inside **Settings**.
 
