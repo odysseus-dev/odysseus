@@ -1765,16 +1765,16 @@ def _apply_local_cache_affinity(payload: Dict, url: str, session_id: Optional[st
     api.openai.com or other cloud providers, which reject unrecognized
     top-level request fields).
     """
-    if not session_id:
-        return
     if not _is_self_hosted_openai_compatible(url):
         return
-    payload.setdefault("session_id", str(session_id))
-    payload.setdefault("cache_prompt", True)
     if payload.get("stream"):
         # llama.cpp then says how much of the prompt it has read, which tells a
         # slow server from a stuck one. Other servers ignore the field.
         payload.setdefault("return_progress", True)
+    if not session_id:
+        return
+    payload.setdefault("session_id", str(session_id))
+    payload.setdefault("cache_prompt", True)
 
 
 def _prompt_progress(payload: Dict) -> Optional[Dict[str, int]]:
@@ -3324,6 +3324,48 @@ async def llm_call_async_with_route_fallback(
     raise HTTPException(503, "All fallback candidates failed")
 
 
+async def _collect_streamed_text(events, model: str) -> tuple[str, str]:
+    """The visible text of a streamed reply, and the model that wrote it."""
+    from src.text_helpers import strip_think
+
+    parts: List[str] = []
+    async with aclosing(events):
+        async for chunk in events:
+            event_is_error = False
+            for line in str(chunk).splitlines():
+                if line.startswith("event:"):
+                    event_is_error = line[6:].strip() == "error"
+                    continue
+                raw = line[5:].strip() if line.startswith("data:") else ""
+                if raw == "[DONE]":
+                    return strip_think("".join(parts), prompt_echo=False), model
+                try:
+                    data = json.loads(raw) if raw else None
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                if data.get("error") == TRUNCATED_PROVIDER_ROUND and parts:
+                    # Most of a report is better than none.
+                    break
+                if event_is_error or data.get("error") or (data.get("status") and data.get("text")):
+                    status = int(data.get("status") or 502)
+                    text = data.get("text") or data.get("error") or "The model did not complete its reply"
+                    raise (
+                        _FallbackIneligibleHTTPException
+                        if data.get("fallback_eligible") is False
+                        else HTTPException
+                    )(status, text)
+                if data.get("type") == "model_actual":
+                    reported = data.get("model")
+                    if isinstance(reported, str) and reported.strip():
+                        model = reported.strip()
+                delta = data.get("delta")
+                if isinstance(delta, str) and not data.get("thinking"):
+                    parts.append(delta)
+    return strip_think("".join(parts), prompt_echo=False), model
+
+
 async def llm_call_async(
     url: str,
     model: str,
@@ -3340,8 +3382,14 @@ async def llm_call_async(
     return_model_metadata: bool = False,
     thinking_mode: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
+    stream: bool = False,
 ) -> str | tuple[str, str]:
-    """Asynchronous LLM call using httpx with connection pooling, timeout, retry logic, and performance logging."""
+    """Asynchronous LLM call using httpx with connection pooling, timeout, retry logic, and performance logging.
+
+    ``timeout`` limits the whole reply, because the server sends nothing until
+    it is finished. With ``stream`` the text is read as it is written and the
+    limit applies to silence, which suits long replies from slow local models.
+    """
     temperature = model_customization.resolve_temperature(url, model, temperature)
     provider = _detect_provider(url)
     messages_copy = _sanitize_llm_messages(messages)
@@ -3389,67 +3437,33 @@ async def llm_call_async(
             return cached_response, (_get_cached_response_model(cache_key) or model)
         return cached_response
 
-    if provider == "chatgpt-subscription":
-        # ChatGPT/Codex requires streamed Responses requests even for callers
-        # that want a plain string (auto-title, memory extraction, etc.).
-        # Reuse stream_llm's validated Codex SSE path and collect deltas.
-        parts: List[str] = []
-        actual_model = model
-        async for chunk in stream_llm(
-            url,
-            model,
-            messages_copy,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            headers=headers,
-            timeout=timeout,
-            workload=workload,
-            thinking_mode=thinking_mode,
-            reasoning_effort=reasoning_effort,
-        ):
-            event_is_error = False
-            for line in str(chunk).splitlines():
-                if line.startswith("event:"):
-                    event_is_error = line[6:].strip() == "error"
-                    continue
-                if not line.startswith("data:"):
-                    continue
-                raw = line[5:].strip()
-                if not raw:
-                    continue
-                if raw == "[DONE]":
-                    response = "".join(parts)
-                    _set_cached_response(
-                        cache_key,
-                        response,
-                        actual_model=actual_model,
-                    )
-                    return (
-                        (response, actual_model)
-                        if return_model_metadata
-                        else response
-                    )
-                try:
-                    data = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                if event_is_error or data.get("error") or (data.get("status") and data.get("text")):
-                    status = int(data.get("status") or 502)
-                    text = data.get("text") or data.get("error") or "ChatGPT Subscription request failed"
-                    error_type = (
-                        _FallbackIneligibleHTTPException
-                        if data.get("fallback_eligible") is False
-                        else HTTPException
-                    )
-                    raise error_type(status, text)
-                if data.get("type") == "model_actual":
-                    reported_model = data.get("model")
-                    if isinstance(reported_model, str) and reported_model.strip():
-                        actual_model = reported_model.strip()
-                delta = data.get("delta")
-                if isinstance(delta, str):
-                    parts.append(delta)
-        response = "".join(parts)
+    # ChatGPT/Codex requires streamed Responses requests even for callers that
+    # want a plain string (auto-title, memory extraction, etc.).
+    if stream or provider == "chatgpt-subscription":
+        attempts = max_retries if stream else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                response, actual_model = await _collect_streamed_text(stream_llm(
+                    url,
+                    model,
+                    messages_copy,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    headers=headers,
+                    timeout=timeout,
+                    workload=workload,
+                    thinking_mode=thinking_mode,
+                    reasoning_effort=reasoning_effort,
+                    # Without a session there is no cache affinity to leave out.
+                    _retry_silent_local=False,
+                ), model)
+                break
+            except HTTPException as error:
+                # 504 means that the server went silent. Asking again would
+                # start the same work from the beginning.
+                if error.status_code not in (429, 502, 503) or attempt == attempts or not getattr(error, "fallback_eligible", True):
+                    raise
+                await asyncio.sleep(LLMConfig.RETRY_DELAY)
         _set_cached_response(cache_key, response, actual_model=actual_model)
         return (response, actual_model) if return_model_metadata else response
 
@@ -3580,8 +3594,10 @@ async def llm_call_async(
         except httpx.ReadTimeout as e:
             duration = time.time() - start
             logger.warning(f"LLM async read timed out after {duration:.2f}s: {e}")
-            if attempt >= max_retries:
-                raise HTTPException(504, f"POST {target_url} timed out after {max_retries} attempts")
+            # A local model was still writing. The same request would take as
+            # long again, while other work waits for the model.
+            if attempt >= max_retries or _is_managed_stream_endpoint(target_url):
+                raise HTTPException(504, f"POST {target_url} timed out after {attempt} attempts")
             await asyncio.sleep(LLMConfig.RETRY_DELAY)
         except httpx.PoolTimeout as e:
             duration = time.time() - start
@@ -4252,11 +4268,11 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                      tool_choice_none: bool = False, workload: str = "foreground",
                      thinking_mode: Optional[str] = None, reasoning_effort: Optional[str] = None,
                      _d13_submission=None, _completion=StreamCompletion.TEXT_COMPATIBILITY,
-                     _strict_retry=None):
+                     _strict_retry=None, _retry_silent_local: bool = True):
     target_url = _stream_target_url(url)
     try:
         async with _local_model_slot(target_url, model, workload), AsyncExitStack() as stack:
-            strict_options = {}
+            strict_options = {} if _retry_silent_local else {"_retry_silent_local": False}
             if _completion is not StreamCompletion.TEXT_COMPATIBILITY:
                 strict_options["_completion"] = _completion
             if _d13_submission is not None:
@@ -5973,6 +5989,9 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
         candidate_kwargs = kwargs
         if candidate_request_factory is not None:
             try:
+                # The factory fits the messages to the window. Look it up here,
+                # where waiting for the model server does not stop other requests.
+                await asyncio.to_thread(get_context_length, url, model)
                 request = candidate_request_factory(i, url, model, headers) or {}
                 if hasattr(request, "__await__"):
                     request = await request
@@ -5989,9 +6008,6 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                         if isinstance(eligibility_override, bool)
                         else status in eligible_statuses
                     )
-                # The factory fits the messages to the window. Look it up here,
-                # where waiting for the model server does not stop other requests.
-                await asyncio.to_thread(get_context_length, url, model)
                 )
                 error_chunk = _request_factory_error_chunk(error, status)
                 if not is_last and eligible:

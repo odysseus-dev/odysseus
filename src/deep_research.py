@@ -626,7 +626,7 @@ class DeepResearcher:
     # ------------------------------------------------------------------
     async def _llm(self, messages: List[Dict], temperature: float = 0.3,
                    max_tokens: int = 4096, timeout: int = 60,
-                   thinking_mode: Optional[str] = None) -> str:
+                   thinking_mode: Optional[str] = None, stream: bool = False) -> str:
         """Call the LLM asynchronously and strip thinking tags."""
         from src.llm_core import llm_call_async
         response = await llm_call_async(
@@ -638,6 +638,7 @@ class DeepResearcher:
             headers=self.llm_headers,
             timeout=timeout,
             thinking_mode=thinking_mode,
+            stream=stream,
         )
         return strip_thinking(response)
 
@@ -1722,11 +1723,10 @@ class DeepResearcher:
                 [{"role": "user", "content": prompt}],
                 temperature=0.3,
                 max_tokens=self.max_report_tokens,
-                # Synthesis is a heavy generation call like the final report
-                # (which gets 180s); a slow local model (e.g. a 20B served from
-                # LM Studio) routinely needs >60s for it. The old 60s cap timed
-                # out mid-stream and discarded the round's findings (#1551).
+                # Writing a report takes a slow local model several minutes, so
+                # only silence counts (#1551, #6986). The run has its own limit.
                 timeout=180,
+                stream=True,
             )
         except Exception as e:
             logger.error(f"Synthesis failed: {e}")
@@ -1789,6 +1789,7 @@ class DeepResearcher:
                 temperature=0.3,
                 max_tokens=self.max_report_tokens,
                 timeout=180,
+                stream=True,
             )
 
             # If report is too short, ask the LLM to expand it
@@ -1812,6 +1813,7 @@ class DeepResearcher:
                     temperature=0.4,
                     max_tokens=self.max_report_tokens,
                     timeout=180,
+                    stream=True,
                 )
                 if len(expanded.split()) > len(result.split()):
                     return expanded
