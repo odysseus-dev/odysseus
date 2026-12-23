@@ -126,8 +126,9 @@ def _detect_nvidia():
     gpus = []
     # Devices nvidia-smi lists with a real name but a non-numeric memory.total.
     unified = []
-    # nvidia-smi lists GPUs in index order (0,1,2,...), so the row position is
-    # the CUDA device index we'd pass to CUDA_VISIBLE_DEVICES.
+    # nvidia-smi lists GPUs by PCI slot, so the row position is the index for
+    # CUDA_VISIBLE_DEVICES once CUDA counts the same way: the serve runner sets
+    # CUDA_DEVICE_ORDER=PCI_BUS_ID, because CUDA's default is fastest first.
     for idx, line in enumerate(out.strip().split("\n")):
         parts = [p.strip() for p in line.split(",")]
         if len(parts) >= 2:
@@ -202,6 +203,15 @@ def classify_amd_gfx(gfx):
     return gfx, "unknown"
 
 
+def drm_card_names(names):
+    """The graphics cards among *names* from /sys/class/drm, in card order.
+
+    The directory itself has no order, and by name card10 comes before card2.
+    """
+    cards = [m for m in (re.fullmatch(r"card(\d+)", name) for name in names) if m]
+    return [m.group(0) for m in sorted(cards, key=lambda m: int(m.group(1)))]
+
+
 def _detect_amd():
     """Detect AMD GPUs. Handles both discrete cards (with mem_info_vram_total)
     and APUs / unified-memory SoCs like Strix Halo (which expose
@@ -221,9 +231,9 @@ def _detect_amd():
             out = _run(["ls", "/sys/class/drm"])
             if not out:
                 return []
-            return [e for e in out.split() if e.startswith("card") and "-" not in e]
+            return drm_card_names(out.split())
         try:
-            return [e for e in os.listdir("/sys/class/drm") if e.startswith("card") and "-" not in e]
+            return drm_card_names(os.listdir("/sys/class/drm"))
         except Exception:
             return []
 
@@ -241,11 +251,14 @@ def _detect_amd():
     try:
         cards = []
         is_apu = False
-        for _cidx, entry in enumerate(_list_drm_cards()):
+        # HIP counts AMD GPUs only, so another vendor's card takes no number.
+        _cidx = -1
+        for entry in _list_drm_cards():
             base = f"/sys/class/drm/{entry}/device"
             vendor = _read(f"{base}/vendor")
             if vendor != "0x1002":
                 continue
+            _cidx += 1
             # Discrete cards usually report real VRAM in mem_info_vram_total,
             # while some AMD APUs / Docker views expose a tiny vram_total and
             # the usable pool in vis_vram_total. Use the larger of those two;

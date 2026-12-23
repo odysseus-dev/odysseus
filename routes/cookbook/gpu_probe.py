@@ -4,6 +4,8 @@ import asyncio
 import shlex
 from collections.abc import Awaitable, Callable
 
+from services.hwfit.hardware import drm_card_names
+
 _ShellRunner = Callable[..., Awaitable[tuple[str | None, str | None]]]
 
 
@@ -146,13 +148,13 @@ async def _probe_amd_sysfs(run_shell: _ShellRunner) -> list[dict]:
         # detected (e.g. minimal sysfs read on a fresh box).
         _amd_runtime = "rocm"
     gpus = []
-    for entry in out.split():
-        if not entry.startswith("card") or "-" in entry:
-            continue
+    amd_index = -1
+    for entry in drm_card_names(out.split()):
         base = f"/sys/class/drm/{entry}/device"
         vendor = await _gpu_read_file(f"{base}/vendor", run_shell)
         if vendor != "0x1002":
             continue
+        amd_index += 1
         vram_raw = await _gpu_read_file(f"{base}/mem_info_vram_total", run_shell)
         vis_raw = await _gpu_read_file(f"{base}/mem_info_vis_vram_total", run_shell)
         gtt_raw = await _gpu_read_file(f"{base}/mem_info_gtt_total", run_shell)
@@ -184,7 +186,7 @@ async def _probe_amd_sysfs(run_shell: _ShellRunner) -> list[dict]:
         gtt_used_raw = await _gpu_read_file(f"{base}/mem_info_gtt_used", run_shell)
         gtt_used_mb = max(0, int(int(gtt_used_raw) / (1024 * 1024))) if (gtt_used_raw and gtt_used_raw.isdigit()) else 0
         gpus.append({
-            "index": len(gpus), "name": name, "uuid": entry,
+            "index": amd_index, "name": name, "uuid": entry,
             "free_mb": free_mb, "total_mb": total_mb, "used_mb": used_mb,
             "gtt_used_mb": gtt_used_mb,
             "util_pct": 0, "busy": bool(total_mb and (free_mb / total_mb) < 0.85),

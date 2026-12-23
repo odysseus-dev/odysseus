@@ -1831,6 +1831,8 @@ def setup_cookbook_routes() -> APIRouter:
                 ps_lines.append(f"$env:HF_TOKEN = '{_ps_squote(req.hf_token)}'")
             if req.gpus:
                 ps_lines.append(f"$env:CUDA_VISIBLE_DEVICES = '{req.gpus}'")
+            # Count GPUs by slot, like nvidia-smi and the numbers on the page.
+            ps_lines.append("$env:CUDA_DEVICE_ORDER = 'PCI_BUS_ID'")
             if req.env_prefix:
                 ps_lines.append(_safe_env_prefix(req.env_prefix))
             # Auto-install ollama if the command uses it
@@ -1906,6 +1908,9 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append(f"export HF_TOKEN='{_bash_squote(req.hf_token)}'")
             if req.gpus:
                 runner_lines.append(f"export CUDA_VISIBLE_DEVICES='{req.gpus}'")
+            # Count GPUs by slot, like nvidia-smi and the numbers on the page.
+            # CUDA's own default is fastest first, which can pick another card.
+            runner_lines.append("export CUDA_DEVICE_ORDER=PCI_BUS_ID")
             if req.env_prefix:
                 runner_lines.append(_safe_env_prefix(_local_windows_bash_env_prefix(req.env_prefix) if local_windows else req.env_prefix))
             else:
