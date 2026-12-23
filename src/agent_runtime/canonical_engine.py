@@ -677,6 +677,7 @@ async def stream_execution(options, profile):
                 options['messages'], options.get('history_session'),
                 authority=invocation.authority, project_id=options.get('project_id'),
                 load_persisted=getattr(hook, 'load_persisted_history', None),
+                messages_hold_history=options.get('messages_hold_history') is True,
             )
         else:
             snapshot, register, recheck = hook.capture_d13(options, profile)

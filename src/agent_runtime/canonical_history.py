@@ -43,6 +43,7 @@ def validate_raw_history(
     project_id: str | None = None,
     authority: RequestAuthority | None = None,
     load_persisted: Callable[[], list[dict[str, Any]]] | None = None,
+    messages_hold_history: bool = False,
 ) -> list[dict[str, Any]]:
     """Validate and combine legitimate raw multi-turn conversation history.
 
@@ -53,6 +54,9 @@ def validate_raw_history(
     - Rejects unauthorized owner or project history substitution.
     - Rejects unsupported destructive compaction directives.
     - Rejects malformed or orphaned tool results.
+
+    With ``messages_hold_history`` the caller built *messages* from the session.
+    What it left out was trimmed or summarized and must not be added again.
     """
     effective_owner = authority.owner if isinstance(authority, RequestAuthority) else None
     effective_session = authority.session_id if isinstance(authority, RequestAuthority) else None
@@ -157,6 +161,8 @@ def validate_raw_history(
         # (potentially with stripped/normalized metadata). Preserve authoritative
         # session_messages for the matched span without duplicating history.
         combined = matched
+    elif messages_hold_history:
+        combined = incoming
     elif combined and incoming and combined[-1].get("role") == "user" and incoming[0].get("role") == "user" and (
         (
             persisted_id(combined[-1]) is not None

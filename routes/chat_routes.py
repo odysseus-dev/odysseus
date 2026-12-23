@@ -5315,6 +5315,7 @@ def setup_chat_routes(
                         session_id=session,
                         history_session=sess,
                         disabled_tools=disabled_tools if disabled_tools else None,
+                        messages_hold_history=True,
                         tool_policy=tool_policy,
                         owner=_user,
                         fallbacks=_foreground_candidates[1:],

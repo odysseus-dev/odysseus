@@ -256,6 +256,8 @@ async def stream_agent_loop(
     client_runtime_context: Optional[Dict[str, Any]] = None,
     _is_teacher_run: bool = False,
     history_session=None,
+    # True when messages were already built from history_session.
+    messages_hold_history: bool = False,
     defer_context_shaping: bool = False,
     external_tool_schemas: Optional[List[Dict[str, Any]]] = None,
     force_textual_tool_transport: bool = False,
