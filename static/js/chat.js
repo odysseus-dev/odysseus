@@ -36,7 +36,9 @@ import {
   applyModelRouteEventState,
   inheritModelRouteState,
 } from './chatModelProvenance.js';
-import { createTerminalStreamError, isRecoverableStreamError } from './chatStreamErrors.js';
+import {
+  createTerminalStreamError, httpErrorText, isRecoverableStreamError, reportsMissingToolSupport,
+} from './chatStreamErrors.js';
 import { loadPanel } from './panels.js?v=20260909movepicklayer1';
 import { invalidateSettings } from './appConfig.js';
 
@@ -3162,16 +3164,8 @@ import { invalidateSettings } from './appConfig.js';
           if (sessionModule) await sessionModule.loadSessions();
           return;
         }
-        let errText = `Error ${res.status}`;
-        try {
-          const errBody = await res.text();
-          // Parse nested JSON error if present
-          const m = errBody.match(/"message"\s*:\s*"([^"]+)"/);
-          if (m) errText = m[1].replace(/\\"/g, '"');
-          else if (errBody.length < 200) errText = errBody;
-        } catch {}
-        // Auto-switch to chat mode for tool-related errors
-        if (errText.includes('tool') || errText.includes('auto')) {
+        let errText = httpErrorText(res.status, await res.text().catch(() => ''));
+        if (reportsMissingToolSupport(errText)) {
           errText = 'This model doesn\'t support agent tools — switched to Chat mode. Try again.';
           const _ab = document.getElementById('mode-agent-btn');
           const _cb = document.getElementById('mode-chat-btn');
@@ -6185,8 +6179,7 @@ import { invalidateSettings } from './appConfig.js';
               || document.querySelector('.msg-ai:last-of-type .body');
             if (errorHolder) {
               let errMsg = `Error: ${err.message}`;
-              // Add hint for tool-call errors
-              if (err.message && (err.message.includes('tool') || err.message.includes('auto'))) {
+              if (reportsMissingToolSupport(err.message)) {
                 errMsg += '\n\nThis model may not support tools — try switching to Chat mode.';
               }
               typewriterInto(errorHolder, errMsg);
