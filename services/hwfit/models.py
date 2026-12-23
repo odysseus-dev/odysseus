@@ -2,6 +2,8 @@ import json
 import os
 import re
 
+from services.hwfit.kv_cache import GB, bytes_per_token
+
 QUANT_HIERARCHY = ["Q8_0", "Q6_K", "Q5_K_M", "Q4_K_M", "Q3_K_M", "Q2_K"]
 
 QUANT_BPP = {
@@ -195,8 +197,12 @@ def estimate_memory_gb(model, quant, ctx):
     KV cache scales with active params for MoE (only active experts have KV state)."""
     pb = params_b(model)
     bpp = QUANT_BPP.get(quant, 0.58)
-    kv_params = _active_params_b(model)
-    return pb * bpp + 0.000008 * kv_params * ctx + 0.5
+    return pb * bpp + context_memory_gb(model, ctx) + 0.5
+
+
+def context_memory_gb(model, ctx, cache_type=None):
+    """Memory for ``ctx`` tokens of context, at the server's default precision."""
+    return bytes_per_token(model, _active_params_b(model), cache_type) * ctx / GB
 
 
 def _active_params_b(model):

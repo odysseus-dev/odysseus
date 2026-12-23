@@ -1413,6 +1413,9 @@ def setup_cookbook_routes() -> APIRouter:
 	                    "is_video": m.get("is_video", False),
 	                    "is_adapter": m.get("is_adapter", False),
 	                }
+                entry["size_bytes"] = m["size_bytes"]
+                # Attention layout and trained context, read from the model files.
+                entry.update(m.get("layout") or {})
                 if m.get("is_local_dir"):
                     entry["is_local_dir"] = True
                 if m.get("is_gguf"):

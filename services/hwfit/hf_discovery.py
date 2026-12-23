@@ -178,7 +178,10 @@ def _quant_bytes_per_param(quant):
 
 def _infer_context(repo_id, pipeline_tag):
     text = f"{repo_id or ''} {pipeline_tag or ''}".lower()
-    if any(k in text for k in ("whisper", "asr", "speech-recognition", "tts", "audio", "image", "video", "diffusion")):
+    # "image-text-to-text" and the like are chat models that also accept media.
+    chats = str(pipeline_tag or "").lower().endswith("text-to-text")
+    if not chats and any(k in text for k in (
+            "whisper", "asr", "speech-recognition", "tts", "audio", "image", "video", "diffusion")):
         return 4096
     if any(k in text for k in ("glm-5.2", "deepseek-v4", "minimax-m3")):
         return 1_000_000

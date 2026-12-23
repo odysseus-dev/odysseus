@@ -26,6 +26,7 @@ import {
   _ggufFilesForModel, _runnableGgufFiles, _selectedGgufSizeGb, _projectorGgufFiles, _ggufFileLabel,
   _serveTaskDisplayName,
 } from './cookbook/domain/serve/ggufFiles.js';
+import { contextGbPerToken } from './cookbook/domain/serve/contextMemory.js';
 
 // Shared state/functions injected by init()
 let _envState;
@@ -390,6 +391,18 @@ function _normalizeServeCmdForLaunch(cmd) {
     .trim();
 }
 
+const _LLAMA_GPU_BACKENDS = new Set(['cuda', 'rocm', 'vulkan', 'metal', 'mps', 'apple']);
+
+// Parameters used per token, for models whose attention layout is unknown.
+function _activeParamsB(model, modelGb) {
+  const name = `${model?.repo_id || ''} ${model?.name || ''} ${model?.quant || ''}`;
+  const lower = name.toLowerCase();
+  const total = _parseParamsB(name) || Math.max(1, modelGb / 0.58);
+  const active = parseFloat(lower.match(/\ba(\d+(?:\.\d+)?)b\b/)?.[1]) || 0;
+  if (active) return active;
+  return /\bmoe\b|a\d+b|minimax|deepseek|mixtral|kimi-k2|glm-4\.5/.test(lower) ? Math.min(total, 32) : total;
+}
+
 function _estimateVllmContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, fitSystem = null) {
   const sys = fitSystem || _hwfitCache?.system || {};
   const isMiniMaxM3 = _isMiniMaxM3Model(model);
@@ -438,20 +451,11 @@ function _estimateVllmContextFit(model, fields, modelCtxMax, modelWeightsGb = 0,
     };
   }
 
-  const name = `${model?.repo_id || ''} ${model?.name || ''} ${model?.quant || ''}`;
-  const lower = name.toLowerCase();
-  const isMoE = /\bmoe\b|a\d+b|minimax|deepseek|mixtral|kimi-k2|glm-4\.5/.test(lower);
-  const totalParams = _parseParamsB(name) || Math.max(1, modelGb / 0.58);
-  const activeFromName = (() => {
-    const m = lower.match(/\ba(\d+(?:\.\d+)?)b\b/);
-    return m ? parseFloat(m[1]) : 0;
-  })();
-  const activeParams = activeFromName || (isMoE ? Math.min(totalParams, 32) : totalParams);
+  const lower = `${model?.repo_id || ''} ${model?.name || ''} ${model?.quant || ''}`.toLowerCase();
+  const activeParams = _activeParamsB(model, modelGb);
   const effectiveActiveParams = (/minimax/.test(lower) && /\bm3\b/.test(lower)) ? 23 : activeParams;
   const kvDtype = String(fields.vllm_kv_cache_dtype || '').toLowerCase();
-  const kvFactor = kvDtype === 'fp8' ? 0.55 : 1;
-  const kvGbPerTokenTotal = Math.max(0.00002, 0.000008 * effectiveActiveParams * kvFactor);
-  const kvGbPerToken = kvGbPerTokenTotal / Math.max(1, tp);
+  const kvGbPerToken = contextGbPerToken(model, effectiveActiveParams, kvDtype) / Math.max(1, tp);
   const perGpuBudgetGb = perGpuGb * gpuUtil;
   const modelShardGb = modelGb / Math.max(1, tp);
   const fixedOverheadGb = Math.max(1.5, perGpuBudgetGb * 0.035);
@@ -477,20 +481,8 @@ function _estimateVllmContextFit(model, fields, modelCtxMax, modelWeightsGb = 0,
   };
 }
 
-function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, fitSystem = null, profileData = null) {
-  const profiles = Array.isArray(profileData?.profiles) ? profileData.profiles : [];
-  const preferred = profiles.find(p => String(p?.key || '').toLowerCase() === 'balanced')
-    || profiles.find(p => Number(p?.ctx) > 0)
-    || null;
+function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, fitSystem = null) {
   const modelMax = Math.max(1024, _modelContextMaxForServe(model, modelCtxMax));
-  if (preferred && Number(preferred.ctx) > 0) {
-    const ctx = Math.min(modelMax, Number(preferred.ctx));
-    return {
-      ctx,
-      reason: `profile ${preferred.label || preferred.key || 'fit'} fits scanned hardware`,
-    };
-  }
-
   const sys = fitSystem || _hwfitCache?.system || {};
   const modelGb = _modelSizeGb(model, modelWeightsGb);
   const backend = String(fields.backend || '').toLowerCase();
@@ -542,9 +534,7 @@ function _estimateLlamaContextFit(model, fields, modelCtxMax, modelWeightsGb = 0
     ? Math.max(1, unifiedPoolGb - Math.max(2.0, unifiedPoolGb * 0.08))
     : Math.max(1, totalVramGb - Math.max(1.0, selectedCount * 0.6));
   const freeForKv = usableGb - modelGb;
-  const kv = String(fields.cache_type || '').toLowerCase();
-  const kvFactor = kv === 'q4_0' ? 0.55 : (kv === 'q8_0' ? 1 : (kv === 'f16' ? 1.9 : 1));
-  const kvGbPerToken = Math.max(0.00008, (modelGb / 7.5) * 0.0007 * kvFactor);
+  const kvGbPerToken = contextGbPerToken(model, _activeParamsB(model, modelGb), fields.cache_type);
   if (freeForKv <= 0) {
     return {
       ctx: Math.min(modelMax, 8192),
@@ -615,13 +605,9 @@ function _estimateMlxContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, 
 
   const usableGb = Math.max(1, unifiedPoolGb - Math.max(4.0, unifiedPoolGb * 0.10));
   const freeForKv = usableGb - modelGb;
-  const name = `${model?.repo_id || ''} ${model?.name || ''} ${model?.quant || ''}`.toLowerCase();
-  const totalParams = _parseParamsB(name) || Math.max(1, modelGb / 0.58);
-  const activeMatch = name.match(/\ba(\d+(?:\.\d+)?)b\b/);
-  const activeParams = activeMatch ? parseFloat(activeMatch[1]) : (/moe|minimax|deepseek|mixtral|kimi-k2/.test(name) ? Math.min(totalParams, 32) : totalParams);
   // MLX uses unified memory. This is intentionally conservative because the
   // server exposes max generation tokens, not a hard prefill context length.
-  const kvGbPerToken = Math.max(0.00002, 0.0000065 * activeParams);
+  const kvGbPerToken = contextGbPerToken(model, _activeParamsB(model, modelGb));
   if (freeForKv <= 0) {
     return {
       ctx: Math.min(modelMax, 2048),
@@ -1411,7 +1397,7 @@ function _rerenderCachedModels() {
         // (cpu_x86 / generic / unscanned) or the cache is stale.
         const _hwBackend = String(_hwfitCache?.system?.backend || '').toLowerCase();
         const _hwScanMatch = String(_hwfitCache?._scannedHost || '') === String(_envState.remoteHost || '');
-        const _llamaModeDefault = (_hwScanMatch && ['cuda', 'rocm', 'vulkan', 'metal', 'mps', 'apple'].includes(_hwBackend)) ? 'gpu' : 'cpu';
+        const _llamaModeDefault = (_hwScanMatch && _LLAMA_GPU_BACKENDS.has(_hwBackend)) ? 'gpu' : 'cpu';
         const _savedUnified = !!sv('unified_mem', false);
         const _llamaModeRaw = sv('llama_mode', _llamaModeDefault);
         const _llamaMode = _savedUnified && _llamaModeRaw !== 'cpu' ? 'unified' : _llamaModeRaw;
@@ -1461,10 +1447,10 @@ function _rerenderCachedModels() {
       // follows Context per the "request-shape" cluster.
       panelHtml += `<label class="hwfit-backend-vllm hwfit-backend-sglang hwfit-backend-llamacpp">${_l('Dtype','Data type for weights. auto picks best for GPU')}<select class="hwfit-sf" data-field="dtype">${dtypeOpts}</select></label>`;
       panelHtml += `<label class="hwfit-backend-vllm hwfit-backend-sglang">${_l('TP','Tensor Parallelism — split model across N GPUs')}<select class="hwfit-sf" data-field="tp">${tpOpts}</select></label>`;
-      // ctx resets to the model's max on every panel open (the real ctx slider
-      // lives in the Scan/Download toolbar — see cookbook.js .hwfit-ctx-control).
+      // Room for a long chat without reserving memory for the model's full limit,
+      // which can be a million tokens. "Calculate" suggests what the GPU can hold.
       const _knownCtxDefault = _knownModelContextMax({ ...m, repo_id: repo });
-      const _ctxDefault = _knownCtxDefault ? String(_knownCtxDefault) : (m.context_length || m.context || '20000');
+      const _ctxDefault = String(_knownCtxDefault || Math.min(20000, m.context_length || m.context || 20000));
       const _ctxSavedValue = sv('ctx', _ctxDefault);
       const _ctxValue = _isMiniMaxMSeries && ['20000', '32768'].includes(String(_ctxSavedValue)) ? _ctxDefault : _ctxSavedValue;
       panelHtml += `<label class="hwfit-context-label">${_l('Context','Max tokens per request. Calculate suggests a value from model limit + selected GPU VRAM; edit manually to override.')}<span class="hwfit-context-control"><input type="text" class="hwfit-sf" data-field="ctx" value="${esc(_ctxValue)}" /><button type="button" class="hwfit-context-calc-btn cookbook-btn" title="Calculate and use suggested context from scanned hardware">Auto</button></span><span class="hwfit-auto-ctx-note"></span></label>`;
@@ -1814,14 +1800,13 @@ function _rerenderCachedModels() {
       //  - panel._modelCtxMax: the model's actual trained limit (set by the
       //    profiles fetch below) — a tighter, model-specific cap when known.
       const ABSOLUTE_CTX_MAX = 1048576;   // 1M tokens — above any real n_ctx_train
-      panel._modelCtxMax = panel._modelCtxMax || _knownModelContextMax(m) || 0;
+      panel._modelCtxMax = panel._modelCtxMax || _knownModelContextMax(m) || Number(m.context_length) || 0;
       panel._modelWeightsGb = panel._modelWeightsGb || 0;
       panel._fitSystem = panel._fitSystem || null;
       const _ctxEl0 = panel.querySelector('[data-field="ctx"]');
       const _ctxAutoNote = panel.querySelector('.hwfit-auto-ctx-note');
       const _ctxCalcBtn = panel.querySelector('.hwfit-context-calc-btn');
       if (_ctxEl0) _ctxEl0.dataset.autoCtx = '0';
-      panel._contextProfileData = panel._contextProfileData || null;
       function _collectServeFields() {
         const f = {};
         panel.querySelectorAll('.hwfit-sf').forEach(el => {
@@ -1841,7 +1826,7 @@ function _rerenderCachedModels() {
           fit = _estimateMlxContextFit(m, f, panel._modelCtxMax, panel._modelWeightsGb, panel._fitSystem);
         } else if (backend === 'llamacpp' || backend === 'ollama') {
           const ggufGb = _selectedGgufSizeGb(m, f.gguf_file);
-          fit = _estimateLlamaContextFit(m, f, panel._modelCtxMax, ggufGb || panel._modelWeightsGb, panel._fitSystem, panel._contextProfileData);
+          fit = _estimateLlamaContextFit(m, f, panel._modelCtxMax, ggufGb || panel._modelWeightsGb, panel._fitSystem);
         } else {
           if (_ctxAutoNote) _ctxAutoNote.textContent = '';
           return;
@@ -1857,6 +1842,7 @@ function _rerenderCachedModels() {
           }
           return;
         }
+        panel._ctxThatFits = fit.ctx;
         if (_ctxAutoNote) {
           _ctxAutoNote.textContent = `Auto ${fit.ctx.toLocaleString()} · ${fit.reason}`;
           const _llamaMemoryLabel = String(f.llama_mode || '').toLowerCase() === 'unified' || f.unified_mem
@@ -1889,12 +1875,12 @@ function _rerenderCachedModels() {
         }
         const res = await _fetchCookbookWithTimeout(`/api/hwfit/profiles?${params}`, {}, 30000);
         const data = await res.json();
-        const ctxMax = Number(data && data.model_ctx_max) || 0;
+        // The model's own file knows its limit better than the catalog does.
+        const ctxMax = Number(m.context_length) || Number(data && data.model_ctx_max) || 0;
         const weightsGb = Number(data && data.model_weights_gb) || 0;
         if (data && data.system && typeof data.system === 'object' && !data.system.error) {
           panel._fitSystem = data.system;
         }
-        panel._contextProfileData = data || null;
         if (weightsGb > 0) panel._modelWeightsGb = weightsGb;
         if (ctxMax > 0) {
           panel._modelCtxMax = Math.max(ctxMax, _knownModelContextMax(m) || 0);
@@ -1979,8 +1965,20 @@ function _rerenderCachedModels() {
       // the rest of the serve panel was off — but this clamp is essential.
       (async () => {
         try {
-          const { ctxMax, weightsGb } = await _loadContextProfile();
+          const { ctxMax, weightsGb, data } = await _loadContextProfile();
+          // The panel can open before the hardware scan ends and then starts in
+          // CPU mode. Move to the GPU once one is known to be there.
+          const mode = panel.querySelector('[data-field="llama_mode"]');
+          if (mode?.value === 'cpu' && sv('llama_mode', '') === '' && !panel._llamaModeChosen
+              && _LLAMA_GPU_BACKENDS.has(String(data?.system?.backend || '').toLowerCase())) {
+            panel.querySelector('[data-llama-mode="gpu"]')?.click();
+          }
           if (ctxMax > 0 || weightsGb > 0) _updateRecommendedCtx(false);
+          // Nobody chose this value yet, so do not start with one that cannot fit.
+          if (_ctxEl0 && sv('ctx', '') === '' && _ctxEl0.value === _ctxDefault && panel._ctxThatFits < Number(_ctxDefault)) {
+            _ctxEl0.value = String(panel._ctxThatFits);
+            updateCmd();
+          }
         } catch { /* clamp falls back to the static default */ }
       })();
 
@@ -3087,6 +3085,7 @@ function _rerenderCachedModels() {
             e.preventDefault(); e.stopPropagation();
             const want = btn.dataset.llamaMode;
             if (!want) return;
+            if (e.isTrusted) panel._llamaModeChosen = true;
             group.querySelectorAll('.mode-toggle-btn').forEach(b => {
               const isActive = b.dataset.llamaMode === want;
               b.classList.toggle('active', isActive);
@@ -3371,14 +3370,9 @@ function _rerenderCachedModels() {
             && !serveState.llama_cpu_overflow) {
           try {
             const _ctx = Math.max(1, parseInt(serveState.ctx, 10) || 8192);
-            // Model size on disk — close enough for GPU footprint of a GGUF.
-            const _modelBytes = Number(m?.size_bytes || 0) || Math.round((Number(m?.size_gb || 0)) * 1024 * 1024 * 1024);
-            const _modelGb = _modelBytes / (1024 ** 3);
-            // KV cache heuristic. ~0.7MB / token / 7.5GB-of-model at fp16
-            // KV, scaled linearly by model size. Imperfect but covers
-            // the common 7B–70B range within ~20% — good enough to catch
-            // overflow before it silently happens.
-            const _kvGbPerToken = _modelGb > 0 ? (_modelGb / 7.5) * 0.0007 : 0.0007;
+            // Size on disk of the chosen file: close enough for its GPU footprint.
+            const _modelGb = _selectedGgufSizeGb(m, serveState.gguf_file) || _modelSizeGb(m);
+            const _kvGbPerToken = contextGbPerToken(m, _activeParamsB(m, _modelGb), serveState.cache_type);
             const _kvGb = _ctx * _kvGbPerToken;
             const _needGb = _modelGb + _kvGb;
             const _selStr = (serveState.gpus || '').trim();

@@ -177,6 +177,9 @@ def _inspect_model_path(model_path: str, host: str = "", ssh_port: str = "") -> 
             cfg = json.loads(raw_config)
         except Exception:
             cfg = {}
+        if isinstance(cfg.get("text_config"), dict):
+            # Vision models describe their language half separately.
+            cfg = {**cfg, **cfg["text_config"]}
         for key in ("context_length", "max_position_embeddings", "n_ctx_train", "model_max_length", "max_seq_len"):
             value = cfg.get(key)
             if isinstance(value, (int, float)) and value > 0:
