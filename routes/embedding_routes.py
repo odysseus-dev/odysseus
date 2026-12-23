@@ -174,7 +174,7 @@ def setup_embedding_routes():
             cache = _cache_dir()
             await loop.run_in_executor(
                 None,
-                lambda: TextEmbedding(model_name=model_name, cache_dir=cache),
+                lambda: TextEmbedding(model_name=model_name, cache_dir=cache, cuda=False),
             )
             return {"status": "downloaded", "model": model_name}
         except Exception as e:
