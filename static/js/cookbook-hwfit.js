@@ -699,6 +699,52 @@ function _ollamaToHwfitRows(libModels, vramAvail, ramAvail) {
   return out;
 }
 
+// Order the fetched models by the active column. 1st click on a column = highest
+// first; clicking it again = lowest first. Sorting is a table operation: it never
+// needs the server.
+function _sortModels(models) {
+  const sortSel = document.getElementById('hwfit-sort');
+  const sortKey = sortSel?.value || 'newest';
+  const asc = sortSel?.dataset.reverse === '1';   // reversed → ascending (lowest first)
+  if (sortKey === 'fit') {
+    // fit_level is categorical (perfect→good→marginal→too_tight), not numeric,
+    // so rank it explicitly instead of falling through to the score column.
+    // Tie-break by score so rows within one fit tier stay meaningfully ordered.
+    const fitRank = { perfect: 4, good: 3, marginal: 2, too_tight: 1, no_fit: 0 };
+    models.sort((a, b) => {
+      const ar = fitRank[a.fit_level] ?? -1, br = fitRank[b.fit_level] ?? -1;
+      if (ar !== br) return asc ? ar - br : br - ar;
+      const as = Number(a.score) || 0, bs = Number(b.score) || 0;
+      return asc ? as - bs : bs - as;
+    });
+  } else if (sortKey === 'newest') {
+    // release_date is an ISO-ish "YYYY-MM-DD" string — lexical sort is
+    // chronological. Default direction: newest first (reverse=undefined).
+    models.sort((a, b) => {
+      const ad = String(a.release_date || ''), bd = String(b.release_date || '');
+      if (ad === bd) return 0;
+      // Empty dates land last regardless of direction so the column never
+      // floats undated rows above real releases.
+      if (!ad) return 1;
+      if (!bd) return -1;
+      return asc ? (ad < bd ? -1 : 1) : (ad < bd ? 1 : -1);
+    });
+  } else {
+    const field = { score: 'score', vram: 'required_gb', speed: 'speed_tps', params: 'params_b', context: 'context' }[sortKey] || 'score';
+    models.sort((a, b) => {
+      const av = Number(a[field]) || 0, bv = Number(b[field]) || 0;
+      return asc ? av - bv : bv - av;
+    });
+  }
+}
+
+function _resortList() {
+  const list = document.getElementById('hwfit-list');
+  if (!list || !Array.isArray(_hwfitCache?.models)) { _hwfitFetch(); return; }
+  if (document.getElementById('hwfit-usecase')?.value !== 'image_gen') _sortModels(_hwfitCache.models);
+  _hwfitRenderList(list, _applyEngineFilter(_hwfitCache.models));
+}
+
 export async function _hwfitFetch(fresh = false, opts = {}) {
   const _tk = ++_hwfitFetchToken;
   _hwfitRequestController?.abort();
@@ -973,44 +1019,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
     if (!remoteHost && data.system && data.system.platform) {
       _envState.platform = data.system.platform;
     }
-    // Sort client-side by the active column so the highest↔lowest toggle is
-    // deterministic (the previous array .reverse() didn't reliably flip).
-    // 1st click on a column = highest first; clicking it again = lowest first.
-    if (!isImageMode) {
-      const sortSel = document.getElementById('hwfit-sort');
-      const sortKey = sortSel?.value || 'newest';
-      const asc = sortSel?.dataset.reverse === '1';   // reversed → ascending (lowest first)
-      if (sortKey === 'fit') {
-        // fit_level is categorical (perfect→good→marginal→too_tight), not numeric,
-        // so rank it explicitly instead of falling through to the score column.
-        // Tie-break by score so rows within one fit tier stay meaningfully ordered.
-        const fitRank = { perfect: 4, good: 3, marginal: 2, too_tight: 1, no_fit: 0 };
-        data.models.sort((a, b) => {
-          const ar = fitRank[a.fit_level] ?? -1, br = fitRank[b.fit_level] ?? -1;
-          if (ar !== br) return asc ? ar - br : br - ar;
-          const as = Number(a.score) || 0, bs = Number(b.score) || 0;
-          return asc ? as - bs : bs - as;
-        });
-      } else if (sortKey === 'newest') {
-        // release_date is an ISO-ish "YYYY-MM-DD" string — lexical sort is
-        // chronological. Default direction: newest first (reverse=undefined).
-        data.models.sort((a, b) => {
-          const ad = String(a.release_date || ''), bd = String(b.release_date || '');
-          if (ad === bd) return 0;
-          // Empty dates land last regardless of direction so the column never
-          // floats undated rows above real releases.
-          if (!ad) return 1;
-          if (!bd) return -1;
-          return asc ? (ad < bd ? -1 : 1) : (ad < bd ? 1 : -1);
-        });
-      } else {
-        const field = { score: 'score', vram: 'required_gb', speed: 'speed_tps', params: 'params_b', context: 'context' }[sortKey] || 'score';
-        data.models.sort((a, b) => {
-          const av = Number(a[field]) || 0, bv = Number(b[field]) || 0;
-          return asc ? av - bv : bv - av;
-        });
-      }
-    }
+    if (!isImageMode) _sortModels(data.models);
     _hwfitRenderList(list, _applyEngineFilter(data.models));
     // Persist this result so the next page load can paint it instantly.
     _writeScanCache(_sig, data);
@@ -1588,7 +1597,7 @@ export function _hwfitRenderList(el, models) {
         // buries qwen/gemma-sized rows below absurd impossible footprints.
         sel.dataset.reverse = sortKey === 'vram' ? '1' : '0';
       }
-      _hwfitFetch();
+      _resortList();
     });
   });
 }
@@ -2274,7 +2283,7 @@ export function _hwfitInit() {
   }
   if (sort && !sort.dataset.hwfitScanBound) {
     sort.dataset.hwfitScanBound = '1';
-    sort.addEventListener('change', () => _hwfitFetch());
+    sort.addEventListener('change', _resortList);
   }
   if (qpref && !qpref.dataset.hwfitScanBound) {
     qpref.dataset.hwfitScanBound = '1';
