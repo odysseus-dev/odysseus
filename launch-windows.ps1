@@ -127,7 +127,7 @@ if ($pyExe -like "*WindowsApps*python.exe") {
 }
 
 if (-not $pyExe) {
-    Fail "Couldn't find Python 3.11.5+ for Windows setup (required for patched soupsieve>=4.0.0; a current maintained Python patch release is recommended). Install from https://www.python.org/downloads/, then re-run this script."
+    Fail "Couldn't find Python 3.11.5+ for Windows setup (required for patched soupsieve>=4.0.0; a current maintained Python patch release is recommended). Install from https://www.python.org/downloads/ (check 'py -0' for what the Python launcher sees), then re-run this script."
 }
 $pythonLabel = ("Using Python {0}: {1} {2}" -f $pyVersion, $pyExe, ($pyArgs -join ' ')).TrimEnd()
 Write-Host $pythonLabel
