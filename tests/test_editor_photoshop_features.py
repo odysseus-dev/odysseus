@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text()
 WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
-EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text()
 
 
 def test_image_menu_items_present():
@@ -44,9 +44,9 @@ def test_wire_branches_present():
 
 
 def test_document_trim_op_present():
-    assert "'document.trim': {" in EDITOR
-    assert "_cropDocument(state, rect);" in EDITOR
+    assert "'document.trim': {" in CONTROL_COMMANDS
+    assert "_cropDocument(state, rect);" in CONTROL_COMMANDS
 
 
 def test_smart_sharpen_alias_present():
-    assert "'smart-sharpen': 'unsharp-mask'" in EDITOR
+    assert "'smart-sharpen': 'unsharp-mask'" in CONTROL_COMMANDS

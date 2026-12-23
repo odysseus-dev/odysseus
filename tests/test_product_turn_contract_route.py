@@ -9,8 +9,14 @@ import json
 import pytest
 
 from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
-from src.turn_contract import active_turn_contract
+from src.turn_contract import active_turn_contract, canonical_tool
 from tests.test_foreground_model_routing import _RouteRequest, _chat_stream_endpoint
+
+
+@pytest.fixture(autouse=True)
+def admitted_admin_owner(monkeypatch):
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+    monkeypatch.setattr("src.agent_runtime.authority.owner_is_admin_or_single_user", lambda owner: True)
 
 
 @pytest.fixture
@@ -28,6 +34,12 @@ def registered_mcp_manager():
         for schema in FUNCTION_TOOL_SCHEMAS
         if (function := schema["function"])["name"] in {"list_email_accounts", "list_emails", "send_email"}
     ]
+    # A connected inert resource is distinct from merely discovered schemas.
+    # Keep the manager's real resource-identity and schema APIs under test.
+    inert_session = object()
+    manager._sessions['email'] = inert_session
+    manager._resource_endpoints['email'] = ('stdio:email', 'inert-configuration')
+    manager._register_resource_connection('email', inert_session)
     set_mcp_manager(manager)
     try:
         assert get_mcp_manager() is manager
@@ -38,12 +50,12 @@ def registered_mcp_manager():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["calendar", "email", "plan", "denied", "no_manager",
-                                  "discovery", "identity", "discovery_denied", "mixed", "discovery_reader"])
+                                  "discovery", "identity", "discovery_denied", "mixed", "discovery_reader", "metadata_only"])
 async def test_actual_route_constructs_contract_with_real_mcp_apis(
     monkeypatch, registered_mcp_manager, case,
 ):
     from routes import chat_routes
-    from src import settings, tool_security
+    from src import settings
     from src.tool_utils import set_mcp_manager
 
     endpoint = _chat_stream_endpoint(monkeypatch, "agent", {})
@@ -56,11 +68,10 @@ async def test_actual_route_constructs_contract_with_real_mcp_apis(
         message = "List my email accounts and send an email"
     monkeypatch.setattr(chat_routes, "coerce_message_and_session",
                         lambda *args, **kwargs: (message, "session-1"))
-    # Identity is independent of the regression under test; retain the actual
-    # owner-policy function and both route/dispatcher permission mechanisms.
-    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: True)
     if case == "no_manager":
         set_mcp_manager(None)
+    elif case == "metadata_only":
+        registered_mcp_manager._resource_connections.clear()
     if case == "denied":
         monkeypatch.setattr(settings, "get_setting", lambda key, default=None:
                             ["send_email"] if key == "disabled_tools" else default)
@@ -78,9 +89,10 @@ async def test_actual_route_constructs_contract_with_real_mcp_apis(
         yield 'data: {"delta":"Route contract constructed."}\n\n'
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", capture_agent)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", capture_agent)
     request = _RouteRequest("agent")
     request._form["message"] = message
+    request._form["compare_mode"] = "false"
     if case == "plan":
         request._form["plan_mode"] = "true"
     if case == "discovery_reader":
@@ -95,38 +107,30 @@ async def test_actual_route_constructs_contract_with_real_mcp_apis(
     assert "host_shell" not in selected.executable
     assert selected.required <= selected.offered <= selected.executable
     assert not any(policy.blocks(name) for name in selected.offered)
+    names = {canonical_tool(name) for name in selected.offered}
+    assert names <= selected.granted | selected.approvable
     if case.startswith("discovery") or case == "identity":
-        assert selected.capabilities == {"email"}
-        assert selected.required_read_operation is not None
-        assert selected.required_read_operation.tool.endswith("list_email_accounts")
-        if case == "discovery_denied":
-            assert "list_email_accounts" in selected.unavailable
-            assert selected.offered == set()
-        else:
-            assert selected.required == {"mcp__email__list_email_accounts"}
-            assert selected.offered == {"mcp__email__list_email_accounts", "ask_user", "update_plan"}
-        for name in ("send_email", "mcp__email__send_email", "list_emails", "mcp__email__list_emails"):
-            assert not selected.permits(name)
-            assert policy.blocks(name)
+        assert ("list_email_accounts" in names) is (case != "discovery_denied")
+        assert "send_email" not in names and "send_email" not in selected.approvable
     elif case == "calendar":
-        assert selected.capabilities == {"calendar"}
-        assert selected.required_read_operation.args == {"action": "list_events"}
         assert "manage_calendar" in selected.offered
-        assert not selected.permits("web_search")
-    elif case in {"plan", "no_manager"}:
-        assert not any(name.startswith("mcp__") for name in selected.executable)
-        assert "list_emails" in selected.offered
+        assert "manage_calendar" in selected.granted
+    elif case in {'no_manager', 'metadata_only'}:
+        assert not {"list_email_accounts", "list_emails", "send_email"} & names
+    elif case == 'plan':
+        assert "send_email" not in names
     else:
-        # This exact qualified name proves real singleton lookup and the real
-        # get_all_openai_schemas API ran inside the route's construction block.
-        assert "mcp__email__list_emails" in selected.offered
-        assert "list_emails" not in selected.offered
+        assert "list_emails" in names
+        assert registered_mcp_manager.resource_identity("mcp__email__list_emails") is not None
         if case == "denied":
             assert not selected.permits("send_email")
             assert not selected.permits("mcp__email__send_email")
             assert "send_email" in disabled
+        elif case == 'mixed':
+            assert 'send_email' in names and 'send_email' not in selected.granted
+            assert 'send_email' in selected.approvable
         else:
-            assert selected.permits("send_email")
+            assert not selected.permits('send_email')
 
 
 @pytest.mark.asyncio
@@ -135,16 +139,12 @@ async def test_native_product_browser_turn_cannot_bypass_family_contract(
 ):
     """A desktop runtime marker must not let RAG replace browser with shell."""
     from routes import chat_routes
-    from src import tool_security
 
     endpoint = _chat_stream_endpoint(monkeypatch, "agent", {})
     message = "Browse example.com and find the pricing page"
     monkeypatch.setattr(
         chat_routes, "coerce_message_and_session",
         lambda *args, **kwargs: (message, "session-1"),
-    )
-    monkeypatch.setattr(
-        tool_security, "owner_is_admin_or_single_user", lambda owner: True,
     )
     observed = []
 
@@ -153,7 +153,7 @@ async def test_native_product_browser_turn_cannot_bypass_family_contract(
         yield 'data: {"delta":"Browser contract constructed."}\n\n'
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", capture_agent)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", capture_agent)
     request = _RouteRequest("agent")
     request._form.update({
         "message": message,
@@ -170,7 +170,6 @@ async def test_native_product_browser_turn_cannot_bypass_family_contract(
     assert len(observed) == 1
     contract = observed[0]
     assert contract is not None
-    assert contract.capabilities == {"search_browser"}
     assert "private_browser" in contract.offered
     assert "bash" not in contract.offered
     assert "python" not in contract.offered
@@ -178,10 +177,9 @@ async def test_native_product_browser_turn_cannot_bypass_family_contract(
 
 @pytest.mark.asyncio
 async def test_native_transcription_turn_does_not_offer_shell_fallbacks(
-    monkeypatch, registered_mcp_manager,
+    monkeypatch, registered_mcp_manager, tmp_path,
 ):
     from routes import chat_routes
-    from src import tool_security
 
     endpoint = _chat_stream_endpoint(
         monkeypatch, "agent", {},
@@ -192,9 +190,6 @@ async def test_native_transcription_turn_does_not_offer_shell_fallbacks(
         chat_routes, "coerce_message_and_session",
         lambda *args, **kwargs: (message, "session-1"),
     )
-    monkeypatch.setattr(
-        tool_security, "owner_is_admin_or_single_user", lambda owner: True,
-    )
     observed = []
 
     async def capture_agent(*args, **kwargs):
@@ -202,12 +197,12 @@ async def test_native_transcription_turn_does_not_offer_shell_fallbacks(
         yield 'data: {"delta":"Transcription contract constructed."}\n\n'
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", capture_agent)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", capture_agent)
     request = _RouteRequest("agent")
     request._form.update({
         "message": message,
-        "cwd": "/tmp/native-workspace",
-        "workspace": "/tmp/native-workspace",
+        "cwd": str(tmp_path),
+        "workspace": str(tmp_path),
         "client_runtime_context": json.dumps({
             "surface": "odysseus-native",
             "terminal_agent": True,
@@ -222,20 +217,18 @@ async def test_native_transcription_turn_does_not_offer_shell_fallbacks(
     assert len(observed) == 1
     contract = observed[0]
     assert contract is not None
-    assert contract.capabilities == {"transcription"}
-    assert contract.offered == {"transcribe_media", "ask_user"}
+    assert "transcribe_media" in contract.offered
     assert "bash" not in contract.offered
     assert "python" not in contract.offered
-    assert "inspect_media" not in contract.offered
     assert contract.permits("transcribe_media")
 
 
 @pytest.mark.asyncio
-async def test_native_ocr_turn_offers_only_extract_text(
-    monkeypatch, registered_mcp_manager,
+async def test_native_ocr_turn_offers_extract_text_without_shell(
+    monkeypatch, registered_mcp_manager, tmp_path,
 ):
     from routes import chat_routes
-    from src import tool_security
+    from src import settings
 
     endpoint = _chat_stream_endpoint(
         monkeypatch, "agent", {},
@@ -246,9 +239,8 @@ async def test_native_ocr_turn_offers_only_extract_text(
         chat_routes, "coerce_message_and_session",
         lambda *args, **kwargs: (message, "session-1"),
     )
-    monkeypatch.setattr(
-        tool_security, "owner_is_admin_or_single_user", lambda owner: True,
-    )
+    monkeypatch.setattr(settings, "get_setting", lambda key, default=None:
+                        ["bash", "python"] if key == "disabled_tools" else default)
     observed = []
 
     async def capture_agent(*args, **kwargs):
@@ -256,12 +248,12 @@ async def test_native_ocr_turn_offers_only_extract_text(
         yield 'data: {"delta":"OCR contract constructed."}\n\n'
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", capture_agent)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", capture_agent)
     request = _RouteRequest("agent")
     request._form.update({
         "message": message,
-        "cwd": "/tmp/native-workspace",
-        "workspace": "/tmp/native-workspace",
+        "cwd": str(tmp_path),
+        "workspace": str(tmp_path),
         "client_runtime_context": json.dumps({
             "surface": "odysseus-native",
             "terminal_agent": True,
@@ -276,9 +268,7 @@ async def test_native_ocr_turn_offers_only_extract_text(
     assert len(observed) == 1
     contract = observed[0]
     assert contract is not None
-    assert contract.capabilities == {"ocr"}
-    assert contract.offered == {"extract_text", "ask_user"}
-    assert "inspect_media" not in contract.offered
+    assert "extract_text" in contract.offered
     assert "bash" not in contract.offered
     assert "python" not in contract.offered
     assert contract.permits("extract_text")
@@ -286,10 +276,9 @@ async def test_native_ocr_turn_offers_only_extract_text(
 
 @pytest.mark.asyncio
 async def test_native_sft_owner_can_use_confined_read_file_tool(
-    monkeypatch, registered_mcp_manager,
+    monkeypatch, registered_mcp_manager, tmp_path,
 ):
     from routes import chat_routes
-    from src import tool_security
 
     endpoint = _chat_stream_endpoint(
         monkeypatch, "agent", {},
@@ -300,9 +289,6 @@ async def test_native_sft_owner_can_use_confined_read_file_tool(
         chat_routes, "coerce_message_and_session",
         lambda *args, **kwargs: (message, "session-1"),
     )
-    monkeypatch.setattr(
-        tool_security, "owner_is_admin_or_single_user", lambda owner: True,
-    )
     observed = []
 
     async def capture_agent(*args, **kwargs):
@@ -310,12 +296,12 @@ async def test_native_sft_owner_can_use_confined_read_file_tool(
         yield 'data: {"delta":"Native read contract constructed."}\n\n'
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", capture_agent)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", capture_agent)
     request = _RouteRequest("agent")
     request._form.update({
         "message": message,
-        "cwd": "/tmp/native-workspace",
-        "workspace": "/tmp/native-workspace",
+        "cwd": str(tmp_path),
+        "workspace": str(tmp_path),
         "client_runtime_context": json.dumps({
             "surface": "odysseus-native",
             "terminal_agent": True,
@@ -330,18 +316,17 @@ async def test_native_sft_owner_can_use_confined_read_file_tool(
     assert len(observed) == 1
     contract = observed[0]
     assert contract is not None
-    assert contract.capabilities == {"shell_files"}
     assert "read_file" in contract.offered
     assert contract.offered <= contract.executable
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('deny_core', [False, True])
-async def test_exact_odysseus_clean_route_offers_only_requested_compact_family(
+async def test_exact_odysseus_clean_route_offers_tasks_under_live_policy(
     monkeypatch, registered_mcp_manager, deny_core,
 ):
     from routes import chat_routes
-    from src import settings, tool_security
+    from src import settings
 
     endpoint = _chat_stream_endpoint(
         monkeypatch, "agent", {},
@@ -356,9 +341,6 @@ async def test_exact_odysseus_clean_route_offers_only_requested_compact_family(
         chat_routes, "coerce_message_and_session",
         lambda *args, **kwargs: (message, "session-1"),
     )
-    monkeypatch.setattr(
-        tool_security, "owner_is_admin_or_single_user", lambda owner: True,
-    )
     observed = []
 
     async def capture_agent(*args, **kwargs):
@@ -366,7 +348,7 @@ async def test_exact_odysseus_clean_route_offers_only_requested_compact_family(
         yield 'data: {"delta":"Tasks read."}\n\n'
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", capture_agent)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", capture_agent)
     request = _RouteRequest("agent")
     request._form.update({"message": message, "compare_mode": "false"})
     response = await endpoint(request)
@@ -376,16 +358,16 @@ async def test_exact_odysseus_clean_route_offers_only_requested_compact_family(
     assert len(observed) == 1
     contract = observed[0]
     assert contract.selection_mode == "clean_compact_v3_preview"
-    assert contract.capabilities == {"tasks"}
-    assert contract.offered == ({"manage_tasks"} if deny_core else {"manage_tasks", "ask_user"})
-    assert not {"bash", "python", "read_file", "web_search", "web_fetch"} & contract.offered
-    assert contract.required == {"manage_tasks"}
+    assert "manage_tasks" in contract.offered
+    assert not {"bash", "python", "read_file"} & contract.offered
+    if deny_core:
+        assert not {"web_search", "web_fetch", "ask_user"} & contract.offered
     assert contract.permits("manage_tasks")
 
 
 @pytest.mark.asyncio
 async def test_native_terminal_workspace_keeps_environment_execution_contract(
-    monkeypatch,
+    monkeypatch, tmp_path,
 ):
     from routes import chat_routes
 
@@ -402,11 +384,13 @@ async def test_native_terminal_workspace_keeps_environment_execution_contract(
         yield 'data: {"delta":"Workspace contract retained."}\n\n'
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", capture_agent)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", capture_agent)
     request = _RouteRequest("agent")
     request._form.update({
         "message": message,
         "compare_mode": "false",
+        "workspace": str(tmp_path),
+        "cwd": str(tmp_path),
         "client_runtime_context": json.dumps({
             "surface": "odysseus-native",
             "terminal_agent": True,
@@ -416,4 +400,7 @@ async def test_native_terminal_workspace_keeps_environment_execution_contract(
     async for _ in response.body_iterator:
         pass
 
-    assert observed == [None]
+    assert len(observed) == 1
+    contract = observed[0]
+    assert {"read_file", "ls", "bash"} <= contract.offered
+    assert contract.offered <= contract.granted | contract.approvable

@@ -42,7 +42,7 @@ Use the project's configured Python environment, not an unrelated system Python:
 ```sh
 python -m pytest -q \
   tests/test_turn_contract.py tests/test_turn_contract_integration.py \
-  tests/test_agent_turn_contract_boundaries.py tests/test_turn_rendering_js.py \
+  tests/test_canonical_execution_candidate.py tests/test_turn_rendering_js.py \
   tests/test_contract_prompt_conversation.py tests/test_product_turn_contract_route.py \
   tests/test_contract_explicit_fallback.py \
   tests/test_history_resume_rendering_js.py \

@@ -9,6 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = (ROOT / "static/js/editor/tools/eyedropper.js").read_text(encoding="utf-8")
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+CURSOR_LOUPE = (ROOT / "static/js/editor/cursor-loupe.js").read_text(encoding="utf-8")
+DRAW_DISPATCH = (ROOT / "static/js/editor/draw-dispatch.js").read_text(encoding="utf-8")
 CSS = (ROOT / "static/css/13-image-editor.css").read_text(encoding="utf-8")
 
 
@@ -19,14 +21,14 @@ def test_eyedropper_passes_the_event_to_the_preview():
 
 
 def test_editor_builds_a_floating_cursor_loupe():
-    assert "el.className = 'ge-eyedropper-cursor-loupe';" in EDITOR
-    assert "function _drawEyedropperLoupe(canvas, sample)" in EDITOR
-    assert "_cursorLoupeEl.classList.toggle('is-visible', _cursorLoupeVisible);" in EDITOR
+    assert "el.className = 'ge-eyedropper-cursor-loupe';" in CURSOR_LOUPE
+    assert "function _drawEyedropperLoupe(canvas, sample)" in CURSOR_LOUPE
+    assert "_cursorLoupeEl.classList.toggle('is-visible', _cursorLoupeVisible);" in CURSOR_LOUPE
 
 
 def test_cursor_loupe_shows_on_press_and_hides_on_release():
-    assert "if (state.tool === 'eyedropper') { _setCursorLoupe(true, e); return _eyedropperTool.pick(e); }" in EDITOR
-    assert "if (_cursorLoupeVisible) _setCursorLoupe(false);" in EDITOR
+    assert "if (state.tool === 'eyedropper') { _setCursorLoupe(true, e); return _eyedropperTool.pick(e); }" in DRAW_DISPATCH
+    assert "if (_isCursorLoupeVisible()) _setCursorLoupe(false);" in DRAW_DISPATCH
 
 
 def test_cursor_loupe_css_is_a_pointer_tracking_circle():

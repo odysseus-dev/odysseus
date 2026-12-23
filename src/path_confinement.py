@@ -168,11 +168,16 @@ def confine(root, candidate, *, allow_root: bool = True) -> str:
     :raises PathEscape: the candidate resolves outside the root.
     """
     base = canonical_root(root)
-    resolved = _canonical_candidate(base, candidate)
+    resolved = os.path.normpath(_canonical_candidate(base, candidate))
 
-    if resolved == base:
+    is_exact_root = (
+        os.path.normcase(resolved) == os.path.normcase(base)
+        if os.name == "nt"
+        else resolved == base
+    )
+    if is_exact_root:
         if allow_root:
-            return resolved
+            return base
         raise PathEscape(base, candidate, "the root itself, not a path inside it")
 
     # normcase folds case on Windows and is the identity elsewhere; it is
@@ -184,5 +189,10 @@ def confine(root, candidate, *, allow_root: bool = True) -> str:
         # candidate is not under the root.
         raise PathEscape(base, candidate) from None
     if common != os.path.normcase(base):
+        raise PathEscape(base, candidate)
+    prefix = base if base.endswith(os.sep) else base + os.sep
+    if not os.path.normcase(resolved).startswith(os.path.normcase(prefix)):
+        raise PathEscape(base, candidate)
+    if os.name != "nt" and not resolved.startswith(prefix):
         raise PathEscape(base, candidate)
     return resolved

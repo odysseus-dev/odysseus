@@ -13,19 +13,25 @@ Covers:
 """
 
 import os
-import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from tests.approval_security_helpers import security_admin  # noqa: F401 (fixture)
 from tests.runtime_evidence_helpers import server_authorized_executor
 
 
-@pytest.fixture(autouse=True)
-def standalone_dispatch_authority(monkeypatch):
-    from src import tool_execution
-    monkeypatch.setattr(tool_execution, "execute_tool_block",
-                        server_authorized_executor(tool_execution.execute_tool_block))
+@pytest.fixture
+def admin_dispatch(monkeypatch, security_admin):
+    """Bind the standalone grant to the disposable administrator's live account."""
+    from core import auth
+    from src.tool_execution import execute_tool_block
+
+    manager = auth.AuthManager()
+    monkeypatch.setattr(auth, "_DEFAULT_AUTH_MANAGER", manager)
+    stamp = manager.get_user_created_stamp("alice")
+    assert stamp is not None
+    return server_authorized_executor(execute_tool_block, owner_created=stamp)
 
 
 def _native(path: str) -> str:
@@ -237,28 +243,13 @@ def test_extra_root_still_blocks_sensitive(tmp_path):
 # ── Integration: dispatch-level tests ────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_read_file_dispatch_blocks_etc_shadow(monkeypatch):
+async def test_read_file_dispatch_blocks_etc_shadow(admin_dispatch):
     """End-to-end: read_file dispatch must reject /etc/shadow."""
-    auth_mod = sys.modules.get("core.auth")
-    if auth_mod is None:
-        import core.auth as _real_auth
-        auth_mod = _real_auth
+    from src.tool_execution import NO_TOOL_SECURITY_CONTEXT
 
-    class _AdminAuth:
-        is_configured = True
-        def is_admin(self, username):
-            return True
-
-    monkeypatch.setattr(auth_mod, "AuthManager", lambda: _AdminAuth())
-    monkeypatch.setattr(
-        "src.tool_execution.owner_is_admin_or_single_user",
-        lambda owner: True,
-    )
-
-    from src.tool_execution import NO_TOOL_SECURITY_CONTEXT, execute_tool_block
-    desc, result = await execute_tool_block(
+    desc, result = await admin_dispatch(
         _make_block("read_file", "/etc/shadow"),
-        owner="admin-user",
+        owner="alice",
         security_context=NO_TOOL_SECURITY_CONTEXT,
     )
     assert result.get("failure_kind") == "resource_identity_denied"
@@ -268,28 +259,13 @@ async def test_read_file_dispatch_blocks_etc_shadow(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_write_file_dispatch_blocks_authorized_keys(monkeypatch):
+async def test_write_file_dispatch_blocks_authorized_keys(admin_dispatch):
     """End-to-end: write_file dispatch must reject ~/.ssh/authorized_keys."""
-    auth_mod = sys.modules.get("core.auth")
-    if auth_mod is None:
-        import core.auth as _real_auth
-        auth_mod = _real_auth
+    from src.tool_execution import NO_TOOL_SECURITY_CONTEXT
 
-    class _AdminAuth:
-        is_configured = True
-        def is_admin(self, username):
-            return True
-
-    monkeypatch.setattr(auth_mod, "AuthManager", lambda: _AdminAuth())
-    monkeypatch.setattr(
-        "src.tool_execution.owner_is_admin_or_single_user",
-        lambda owner: True,
-    )
-
-    from src.tool_execution import NO_TOOL_SECURITY_CONTEXT, execute_tool_block
-    desc, result = await execute_tool_block(
+    desc, result = await admin_dispatch(
         _make_block("write_file", "~/.ssh/authorized_keys\nssh-rsa AAAAB3..."),
-        owner="admin-user",
+        owner="alice",
         security_context=NO_TOOL_SECURITY_CONTEXT,
     )
     assert result.get("failure_kind") == "resource_identity_denied"
@@ -299,28 +275,13 @@ async def test_write_file_dispatch_blocks_authorized_keys(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_write_file_dispatch_rejects_empty_directory_like_workspace_path(monkeypatch, tmp_path):
+async def test_write_file_dispatch_rejects_empty_directory_like_workspace_path(admin_dispatch, tmp_path):
     """End-to-end: benchmark agents must not turn a directory path into an empty file."""
-    auth_mod = sys.modules.get("core.auth")
-    if auth_mod is None:
-        import core.auth as _real_auth
-        auth_mod = _real_auth
+    from src.tool_execution import NO_TOOL_SECURITY_CONTEXT
 
-    class _AdminAuth:
-        is_configured = True
-        def is_admin(self, username):
-            return True
-
-    monkeypatch.setattr(auth_mod, "AuthManager", lambda: _AdminAuth())
-    monkeypatch.setattr(
-        "src.tool_execution.owner_is_admin_or_single_user",
-        lambda owner: True,
-    )
-
-    from src.tool_execution import NO_TOOL_SECURITY_CONTEXT, execute_tool_block
-    desc, result = await execute_tool_block(
+    desc, result = await admin_dispatch(
         _make_block("write_file", "/workspace/papers"),
-        owner="admin-user",
+        owner="alice",
         workspace=str(tmp_path),
         security_context=NO_TOOL_SECURITY_CONTEXT,
     )
@@ -333,28 +294,13 @@ async def test_write_file_dispatch_rejects_empty_directory_like_workspace_path(m
 
 
 @pytest.mark.asyncio
-async def test_write_file_dispatch_blocks_cron(monkeypatch):
+async def test_write_file_dispatch_blocks_cron(admin_dispatch):
     """End-to-end: write_file to /etc/cron.d must be rejected."""
-    auth_mod = sys.modules.get("core.auth")
-    if auth_mod is None:
-        import core.auth as _real_auth
-        auth_mod = _real_auth
+    from src.tool_execution import NO_TOOL_SECURITY_CONTEXT
 
-    class _AdminAuth:
-        is_configured = True
-        def is_admin(self, username):
-            return True
-
-    monkeypatch.setattr(auth_mod, "AuthManager", lambda: _AdminAuth())
-    monkeypatch.setattr(
-        "src.tool_execution.owner_is_admin_or_single_user",
-        lambda owner: True,
-    )
-
-    from src.tool_execution import NO_TOOL_SECURITY_CONTEXT, execute_tool_block
-    desc, result = await execute_tool_block(
+    desc, result = await admin_dispatch(
         _make_block("write_file", "/etc/cron.d/agent-payload\n* * * * * root /tmp/p\n"),
-        owner="admin-user",
+        owner="alice",
         security_context=NO_TOOL_SECURITY_CONTEXT,
     )
     assert result.get("failure_kind") == "resource_identity_denied"

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 GEOMETRY = ROOT / "static/js/editor/path-geometry.js"
 TEXT = ROOT / "static/js/editor/text-layer.js"
-GALLERY = ROOT / "static/js/galleryEditor.js"
+CONTROL_COMMANDS = ROOT / "static/js/editor/control-commands.js"
 TOPBAR = ROOT / "static/js/editor/build/topbar.js"
 EXTRA_WIRE = ROOT / "static/js/editor/wire-extra-menus.js"
 
@@ -65,20 +65,20 @@ def test_path_text_centres_the_run_on_the_path():
 
 
 def test_gallery_editor_wires_curve_ops():
-    src = _read(GALLERY)
-    assert "cubicBezierPoints as _cubicBezierPoints" in src
-    assert "ellipsePoints as _ellipsePoints" in src
-    assert "smoothPathPoints as _smoothPathPoints" in src
+    control_commands = _read(CONTROL_COMMANDS)
+    assert "cubicBezierPoints as _cubicBezierPoints" in control_commands
+    assert "ellipsePoints as _ellipsePoints" in control_commands
+    assert "smoothPathPoints as _smoothPathPoints" in control_commands
     for op in ["'path.addCurve':", "'text.onCircle':", "'text.attachToPath':"]:
-        assert op in src, op
+        assert op in control_commands, op
     # addCurve flattens each supported analytic curve type.
-    assert "throw new Error('unknown curve type: ' + type)" in src
-    assert "_cubicBezierPoints(c[0], c[1], c[2], c[3])" in src
-    assert "_quadraticBezierPoints(c[0], c[1], c[2])" in src
-    assert "_smoothPathPoints(Array.isArray(p.points) ? p.points : [])" in src
+    assert "throw new Error('unknown curve type: ' + type)" in control_commands
+    assert "_cubicBezierPoints(c[0], c[1], c[2], c[3])" in control_commands
+    assert "_quadraticBezierPoints(c[0], c[1], c[2])" in control_commands
+    assert "_smoothPathPoints(Array.isArray(p.points) ? p.points : [])" in control_commands
     # onCircle builds a ring and attaches the text.
-    assert "const pts = _ellipsePoints(cx, cy, radius, radius, { start: Math.PI / 2, end: Math.PI / 2 + Math.PI * 2 });" in src
-    assert "const result = _attachTextToPath(textLayer, layer);" in src
+    assert "const pts = _ellipsePoints(cx, cy, radius, radius, { start: Math.PI / 2, end: Math.PI / 2 + Math.PI * 2 });" in control_commands
+    assert "const result = _attachTextToPath(textLayer, layer);" in control_commands
 
 
 def test_type_menu_and_wiring_for_circle():

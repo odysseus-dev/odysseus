@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_persistence_snapshots_metadata_and_guards_late_callbacks():
-    source = (ROOT / "static/js/galleryEditor.js").read_text()
+    source = (ROOT / "static/js/editor/draft-persistence.js").read_text()
     persist = source[source.index("async function _persistDraft"):source.index("async function _loadDraftById")]
 
     assert "const sessionToken = state.editorSessionToken;" in persist

@@ -47,9 +47,11 @@ def test_right_panel_mounts_dock_on_desktop():
 def test_gallery_switches_dock_to_options_on_tool_select():
     src = GALLERY.read_text(encoding="utf-8")
     assert "layerPanel, dock } = buildRightPanel({" in src
+    wire_toolbar = (ROOT / "static/js/editor/wire-toolbar.js").read_text(encoding="utf-8")
     # Tool Options moved to the options bar, so selecting the move/transform
     # tools reveals the Properties group (where X/Y/W/H now live) instead.
-    assert "if (dock && (toolId === 'move' || toolId === 'transform')) dock.show('properties');" in src
+    assert "if (getDock() && (toolId === 'move' || toolId === 'transform')) getDock().show('properties');" in wire_toolbar
+    assert "getDock: () => dock," in src
 
 
 def test_gallery_registers_each_dock_panel_once():

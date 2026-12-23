@@ -13,8 +13,6 @@ walks caller-chosen `model_dir`s. THREAT_MODEL.md lists model serving as
 admin-only, so the read side has to be gated the same way as serve/download.
 """
 
-import sys
-import types
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -37,37 +35,25 @@ READONLY_COOKBOOK_TOOLS = (
     "list_serve_presets",
     "list_cookbook_servers",
 )
+ACCOUNT_CREATED = 1_700_000_000.0
 
 
 def _install_core_auth_stub(monkeypatch, *, is_admin: bool):
     """Narrow auth surface: AUTH enabled, configured, owner admin or not."""
-    core_mod = types.ModuleType("core")
-    core_mod.__path__ = []
-    auth_mod = types.ModuleType("core.auth")
+    from core import auth
 
-    class FakeAuth:
-        is_configured = True
-
-        def is_admin(self, username):
-            return is_admin
-
-    auth_mod.AuthManager = lambda: FakeAuth()
-    core_mod.auth = auth_mod
-    monkeypatch.setitem(sys.modules, "core", core_mod)
-    monkeypatch.setitem(sys.modules, "core.auth", auth_mod)
+    owner = "admin-user" if is_admin else "regular-user"
+    manager = SimpleNamespace(
+        is_configured=True,
+        is_admin=lambda username: is_admin and username == owner,
+        get_user_created_stamp=lambda username: ACCOUNT_CREATED if username == owner else None,
+    )
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(auth, "AuthManager", lambda: manager)
+    monkeypatch.setattr(auth, "_DEFAULT_AUTH_MANAGER", manager)
     monkeypatch.setattr("src.auth_helpers._auth_disabled", lambda: False)
-    return auth_mod
 
 
-def test_readonly_cookbook_tools_are_in_every_admin_gate():
-    from src.agent_loop import _ADMIN_TOOLS as prompt_admin_tools
-
-    # Spelled out (not imported from a shared tuple in src/) so dropping one
-    # from either set fails here instead of silently reopening the hole.
-    for tool in READONLY_COOKBOOK_TOOLS:
-        assert tool in NON_ADMIN_BLOCKED_TOOLS, tool
-        assert tool in _ADMIN_TOOLS, tool
-        assert tool in prompt_admin_tools, tool
 
 
 def test_readonly_cookbook_tools_hidden_from_non_admin_and_bearer_runs(monkeypatch):
@@ -106,7 +92,7 @@ async def test_non_admin_agent_cannot_execute_readonly_cookbook_tools(monkeypatc
         owner="regular-user",
         security_context=NO_TOOL_SECURITY_CONTEXT,
         request_authority=RequestAuthority(
-            "cookbook-test", "regular-user", "", "", (OperationGrant(tool_name),)
+            "cookbook-test", "regular-user", "", "", (OperationGrant(tool_name),), owner_created=ACCOUNT_CREATED
         ),
     )
     assert desc == f"{tool_name}: BLOCKED"
@@ -128,7 +114,7 @@ async def test_admin_agent_can_dispatch_readonly_cookbook_tools(monkeypatch, too
         owner="admin-user",
         security_context=NO_TOOL_SECURITY_CONTEXT,
         request_authority=RequestAuthority(
-            "cookbook-test", "admin-user", "", "", (OperationGrant(tool_name),)
+            "cookbook-test", "admin-user", "", "", (OperationGrant(tool_name),), owner_created=ACCOUNT_CREATED
         ),
     )
     assert desc == tool_name

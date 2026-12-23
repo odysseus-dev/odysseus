@@ -3,6 +3,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CSS = (ROOT / "static/css/13-image-editor.css").read_text(encoding="utf-8")
 GALLERY = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
+ADJUSTMENT_LAYERS = (ROOT / "static/js/editor/adjustment-layers.js").read_text(encoding="utf-8")
 STUDIO = (ROOT / "static/js/editor/panels/studio-panels.js").read_text(encoding="utf-8")
 
 
@@ -26,4 +27,4 @@ def test_on_add_adjustment_forwards_the_anchor():
 
 
 def test_open_adj_popup_prefers_the_clicked_anchor():
-    assert "_openAdjPopup(layer, type, anchorEl || row, layer.adjustment);" in GALLERY
+    assert "_openAdjPopup(layer, type, anchorEl || row, layer.adjustment);" in ADJUSTMENT_LAYERS

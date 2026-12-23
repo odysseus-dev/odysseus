@@ -7,7 +7,7 @@ the editor now shows a busy veil while that final render runs.
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-JS = (ROOT / "static/js/galleryEditor.js").read_text()
+JS = (ROOT / "static/js/editor/filters/filter-prompt.js").read_text()
 CSS = (ROOT / "static/css/13-image-editor.css").read_text()
 
 

@@ -145,8 +145,8 @@ export function init(apiBase) {
   }
 
 function _maybeOpenDocFromHash() {
-    const m = (window.location.hash || '').match(/^#document-(.+)$/);
-    if (m) loadDocument(m[1]);
+    const m = (window.location.hash || '').match(/^#document-([A-Za-z0-9_-]{1,128})$/);
+    if (m) loadDocument(encodeURIComponent(m[1]));
   }
 
 installEscapeLayering();

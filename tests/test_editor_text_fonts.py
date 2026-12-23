@@ -68,7 +68,7 @@ def test_options_bar_font_select_lists_webfonts():
 
 
 def test_wire_text_controls_loads_and_prunes_fonts():
-    js = _read("static/js/galleryEditor.js")
+    js = _read("static/js/editor/text-controls.js")
     assert "_loadEditorFonts" in js
     assert "_availableEditorFonts" in js
     assert "Array.from(_fontSel.options).forEach" in js

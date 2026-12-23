@@ -3,6 +3,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITOR = ROOT / "static/js/galleryEditor.js"
+QUICK_EDIT = ROOT / "static/js/editor/quick-edit/quick-edit.js"
 
 
 def _selection_block(src):
@@ -12,7 +13,7 @@ def _selection_block(src):
 
 
 def test_cut_and_delete_selection_are_deterministic_local_ops():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     block = _selection_block(src)
     assert "if (/\\bcut\\b/.test(p)) {" in block
     assert "await _runQuickControlOp('selection.copy', { cut: true });" in block
@@ -21,7 +22,7 @@ def test_cut_and_delete_selection_are_deterministic_local_ops():
 
 
 def test_fill_selection_uses_the_marquee_not_a_centre_flood():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     fill_start = src.index("if (/\\bfill\\b|\\bflood\\s*fill\\b|\\bpaint\\s*bucket\\b/.test(p) && (fillWith || _fillFgBg)) {")
     fill_block = src[fill_start:src.index("// --- Selection commands", fill_start)]
     sel_branch = fill_block.index("if (/\\bselection\\b|\\bselected\\b/.test(p) && state.wandMask) {")
@@ -32,7 +33,7 @@ def test_fill_selection_uses_the_marquee_not_a_centre_flood():
 
 
 def test_cut_and_delete_come_after_contract_and_before_subject():
-    src = EDITOR.read_text(encoding="utf-8")
+    src = QUICK_EDIT.read_text(encoding="utf-8")
     contract = src.index("if (/\\bcontract\\b|\\bshrink\\b|\\btighten\\b|\\breduce\\b/.test(p)) {")
     cut = src.index("if (/\\bcut\\b/.test(p)) {")
     delete = src.index("if (/\\bdelete\\b/.test(p)) {")

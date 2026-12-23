@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TOPBAR = (ROOT / "static/js/editor/build/topbar.js").read_text()
 WIRE = (ROOT / "static/js/editor/wire-topbar-menus.js").read_text()
 EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+CONTROL_COMMANDS = (ROOT / "static/js/editor/control-commands.js").read_text()
+FILTER_COMMANDS = (ROOT / "static/js/editor/filters/filter-commands.js").read_text()
 EFFECTS = (ROOT / "static/js/editor/filters/effects.js").read_text()
 
 IDS = (
@@ -102,7 +104,7 @@ def test_more9_filter_apply_deps_are_threaded():
 
 def test_more9_gallery_defines_new_apply_wrappers():
     for name in ("Grain", "Texturizer", "Patchwork", "Craquelure", "Crosshatch"):
-        assert f"function _apply{name}(" in EDITOR, name
+        assert f"function _apply{name}(" in FILTER_COMMANDS, name
 
 
 def test_more9_effects_module_exports_new_renderers():
@@ -112,7 +114,7 @@ def test_more9_effects_module_exports_new_renderers():
 
 def test_more9_gallery_imports_new_renderers():
     for alias in ("_grain", "_texturizer", "_patchwork", "_craquelure", "_crosshatch"):
-        assert alias in EDITOR, alias
+        assert alias in FILTER_COMMANDS, alias
 
 
 def test_more9_filter_aliases_registered():
@@ -128,12 +130,12 @@ def test_more9_filter_aliases_registered():
         "'brush-crosshatch': 'brush-crosshatch'",
         "crosshatch: 'brush-crosshatch'",
     ):
-        assert line in EDITOR, line
+        assert line in CONTROL_COMMANDS, line
 
 
 def test_more9_renderers_reuse_live_filter_dialog():
     for renderer in ("_grain", "_texturizer", "_patchwork", "_craquelure", "_crosshatch"):
-        assert f"renderer: {renderer}," in EDITOR, renderer
+        assert f"renderer: {renderer}," in FILTER_COMMANDS, renderer
 
 
 def test_more9_grain_is_seeded_monochrome_lcg():

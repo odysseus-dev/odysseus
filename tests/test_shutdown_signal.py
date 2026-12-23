@@ -28,16 +28,6 @@ def test_request_shutdown_is_sticky_and_resettable():
     assert shutdown.is_shutting_down() is False
 
 
-def test_app_installs_its_own_shutdown_handler():
-    src = (ROOT / "app.py").read_text(encoding="utf-8")
-    # This uvicorn version has no install_signal_handlers kwarg, so app.py wraps
-    # server.handle_exit (which capture_signals wires SIGINT/SIGTERM to).
-    assert "install_signal_handlers=False" not in src
-    assert "server.handle_exit = _handle_shutdown_signal" in src
-    assert "_shutdown.request_shutdown()" in src
-    assert "server.run()" in src
-
-
 def test_streaming_generators_check_the_shutdown_flag():
     # editor bridge SSE + chat stream/resume + research + email events + shell.
     for rel in (

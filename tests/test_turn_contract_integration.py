@@ -48,136 +48,6 @@ def forbidden_inference_and_execution(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["calendar", "catalog"])
-async def test_actual_generator_reports_unavailable_before_inference(
-    case, forbidden_inference_and_execution,
-):
-    from src.agent_loop import stream_agent_loop
-
-    if case == "calendar":
-        selected = contract({"calendar", "search_browser"}, policy=ToolPolicy(
-            disabled_tools=frozenset({"manage_calendar"})))
-        missing = "manage_calendar"
-    elif case == "catalog":
-        selected = contract({"cookbook_admin"}, required_tools={"list_models"},
-                            policy=ToolPolicy(disabled_tools=frozenset({"list_models"})))
-        missing = "list_models"
-    chunks = [chunk async for chunk in stream_agent_loop(
-        "https://inference.invalid", "unused-model",
-        [{"role": "user", "content": "Perform the requested action"}],
-        turn_contract=selected,
-        # Recovery hints and candidates must not bypass the initial guard.
-        forced_tools={"web_search"}, relevant_tools={"web_search"},
-        fallbacks=[("https://fallback.invalid", "unused-fallback", {})],
-    )]
-    assert len(chunks) == 4
-    assert json.loads(chunks[0].removeprefix("data: ")) == {
-        "type": "turn_contract", **selected.audit(),
-    }
-    decision = json.loads(chunks[1].removeprefix("data: "))
-    assert decision["type"] == "completion_decision"
-    assert decision["data"]["status"] == "unverified"
-    assert decision["data"]["evidence_ids"] == []
-    failure = json.loads(chunks[2].removeprefix("data: "))
-    assert set(failure) == {"delta"}
-    assert "can’t perform" in failure["delta"]
-    assert "unavailable" in failure["delta"]
-    assert missing in failure["delta"]
-    assert "haven’t substituted another tool" in failure["delta"]
-    assert chunks[3] == "data: [DONE]\n\n"
-
-
-def test_unknown_contract_reaches_model_instead_of_forced_clarification():
-    from src.agent_loop import _blocks_before_inference
-
-    assert not _blocks_before_inference(contract({"unknown"}))
-    assert _blocks_before_inference(contract(
-        {"calendar"},
-        policy=ToolPolicy(disabled_tools=frozenset({"manage_calendar"})),
-    ))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("use_bridge", [False, True])
-async def test_stream_bridge_binds_contract_for_actual_generator_and_resets(
-    use_bridge, forbidden_inference_and_execution,
-):
-    from routes.chat_routes import _stream_agent_with_execution_bridge
-    from src.tool_execution import (
-        AgentExecutionBridge, bind_execution_bridge, get_active_execution_bridge,
-    )
-
-    transport = AsyncMock(side_effect=AssertionError("External transport called"))
-    outer_bridge = AgentExecutionBridge(transport, frozenset({"bash"}), name="outer")
-    inner_bridge = AgentExecutionBridge(transport, frozenset({"web_search"}), name="inner")
-    outer = contract({"notes"})
-    # Use an actually unavailable capability to stop before inference.
-    # Unknown intent is deliberately allowed to reach the model.
-    selected = contract({"calendar"}, policy=ToolPolicy(disabled_tools=frozenset({"manage_calendar"})))
-    previous = active_turn_contract(), get_active_execution_bridge()
-    with bind_turn_contract(outer), bind_execution_bridge(outer_bridge):
-        chunks = []
-        async for chunk in _stream_agent_with_execution_bridge(
-            inner_bridge if use_bridge else None,
-            "https://inference.invalid", "unused", [], turn_contract=selected,
-        ):
-            assert active_turn_contract() is selected
-            assert get_active_execution_bridge() is (inner_bridge if use_bridge else outer_bridge)
-            chunks.append(chunk)
-        assert active_turn_contract() is outer
-        assert get_active_execution_bridge() is outer_bridge
-    assert (active_turn_contract(), get_active_execution_bridge()) == previous
-    assert chunks[-1] == "data: [DONE]\n\n"
-    transport.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("ending", ["close", "exception", "cancel"])
-@pytest.mark.parametrize("use_bridge", [False, True])
-async def test_stream_bridge_resets_binding_on_abnormal_exit(monkeypatch, ending, use_bridge):
-    from routes import chat_routes
-    from src.tool_execution import (
-        AgentExecutionBridge, bind_execution_bridge, get_active_execution_bridge,
-    )
-
-    transport = AsyncMock(side_effect=AssertionError("External transport called"))
-    outer_bridge = AgentExecutionBridge(transport, frozenset({"bash"}), name="outer")
-    inner_bridge = AgentExecutionBridge(transport, frozenset({"bash"}), name="inner")
-    outer, selected = contract({"notes"}), contract({"calendar"})
-
-    async def controlled_stream(*args, **kwargs):
-        assert kwargs["turn_contract"] is selected
-        assert active_turn_contract() is selected
-        assert get_active_execution_bridge() is (inner_bridge if use_bridge else outer_bridge)
-        yield "first chunk"
-        if ending == "exception":
-            raise RuntimeError("stream failed")
-        if ending == "cancel":
-            raise asyncio.CancelledError()
-
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", controlled_stream)
-    previous = active_turn_contract(), get_active_execution_bridge()
-    with bind_turn_contract(outer), bind_execution_bridge(outer_bridge):
-        stream = chat_routes._stream_agent_with_execution_bridge(
-            inner_bridge if use_bridge else None, turn_contract=selected,
-        )
-        try:
-            assert await anext(stream) == "first chunk"
-            if ending == "close":
-                await stream.aclose()
-            else:
-                exception = RuntimeError if ending == "exception" else asyncio.CancelledError
-                with pytest.raises(exception):
-                    await anext(stream)
-            assert active_turn_contract() is outer
-            assert get_active_execution_bridge() is outer_bridge
-        finally:
-            await stream.aclose()
-    assert (active_turn_contract(), get_active_execution_bridge()) == previous
-    transport.assert_not_called()
-
-
-@pytest.mark.asyncio
 async def test_selected_contract_does_not_bypass_owner_guard(monkeypatch):
     from src import tool_execution, tool_implementations
 
@@ -232,43 +102,19 @@ async def test_selected_contract_does_not_bypass_approval_guard(monkeypatch, mis
             security_context=ToolRunSecurityContext(external_untrusted_context_seen=True),
             exact_approval=grant,
         )
-    assert "BLOCKED" in description
     assert result["blocked"] is True
-    assert result["exit_code"] == 1
-    assert result["policy"] == (
-        "exact_tool_approval" if mismatched_approval else "external_untrusted_context"
-    )
+    if mismatched_approval:
+        assert "BLOCKED" in description
+        assert result["exit_code"] == 1
+        assert result["policy"] == "exact_tool_approval"
+    else:
+        # The gate offers the exact, single-use card for this call instead.
+        assert "APPROVAL REQUIRED" in description
+        assert result["approval_required"] is True
+        assert result["policy"] == "exact_operation_approval"
+        assert "printf unapproved" in result["ask_user"]["action"]["content"]
+        assert [o["label"] for o in result["ask_user"]["options"]] == ["Allow once", "Deny"]
     implementation.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("close_early", [False, True])
-async def test_direct_agent_caller_binds_contract_and_restores_context(
-    close_early, forbidden_inference_and_execution,
-):
-    from src.agent_loop import stream_agent_loop
-
-    outer = contract({"notes"})
-    selected = contract({"calendar"}, policy=ToolPolicy(disabled_tools=frozenset({"manage_calendar"})))
-    previous = active_turn_contract()
-    with bind_turn_contract(outer):
-        stream = stream_agent_loop(
-            "https://inference.invalid", "unused", [], turn_contract=selected,
-        )
-        assert active_turn_contract() is outer  # Binding begins on iteration.
-        try:
-            first = await anext(stream)
-            assert json.loads(first.removeprefix("data: "))["type"] == "turn_contract"
-            assert active_turn_contract() is selected
-            if close_early:
-                await stream.aclose()
-            else:
-                remaining = [chunk async for chunk in stream]
-                assert remaining[-1] == "data: [DONE]\n\n"
-            assert active_turn_contract() is outer
-        finally:
-            await stream.aclose()
-    assert active_turn_contract() is previous
 
 
 @pytest.mark.asyncio

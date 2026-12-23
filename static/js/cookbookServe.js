@@ -18,6 +18,14 @@ import { openCookbookDependencies } from './cookbook-diagnosis.js';
 import { _hwfitCache } from './cookbook-hwfit.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import { normalizeCookbookModelDir } from './cookbookModelDirectories.js';
+import {
+  _repoLooksAwqLike, _repoLooksGgufLike, _modelSizeGb, _parseParamsB, _knownModelContextMax,
+  _isMiniMaxM3Model, _isMiniMaxM2Model, _modelContextMaxForServe, _sortCachedModels, _classifyCachedModel,
+} from './cookbook/domain/serve/modelMetadata.js';
+import {
+  _ggufFilesForModel, _runnableGgufFiles, _selectedGgufSizeGb, _projectorGgufFiles, _ggufFileLabel,
+  _serveTaskDisplayName,
+} from './cookbook/domain/serve/ggufFiles.js';
 
 // Shared state/functions injected by init()
 let _envState;
@@ -204,20 +212,6 @@ function _toggleServeFavorite(repo) {
   return next;
 }
 
-function _repoLooksAwqLike(model, repo) {
-  const q = String(model?.quant || '').toUpperCase();
-  const n = `${repo || ''} ${model?.repo_id || ''} ${model?.name || ''} ${model?.path || ''}`.toLowerCase();
-  return /^AWQ|^GPTQ/.test(q) || q === 'FP8' || /\b(awq|gptq|fp8)\b/i.test(n);
-}
-
-function _repoLooksGgufLike(model, repo) {
-  const q = String(model?.quant || '').toUpperCase();
-  const n = `${repo || ''} ${model?.repo_id || ''} ${model?.name || ''} ${model?.path || ''}`.toLowerCase();
-  const hasGgufFile = Array.isArray(model?.gguf_files)
-    && model.gguf_files.some(f => f && typeof f.rel_path === 'string' && /\.gguf$/i.test(f.rel_path));
-  return !!model?.is_gguf || hasGgufFile || /^Q[2-8]/.test(q) || /^IQ/.test(q) || q === 'GGUF' || n.includes('gguf');
-}
-
 function _serveBackendWarning(model, repo, backend, fields = {}) {
   const awqLike = _repoLooksAwqLike(model, repo);
   const ggufLike = _repoLooksGgufLike(model, repo);
@@ -394,86 +388,6 @@ function _normalizeServeCmdForLaunch(cmd) {
     .replace(/\s+__ODY_OR__\s+/g, ' || ')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-function _modelSizeGb(model, explicitGb = 0) {
-  const explicit = Number(explicitGb || 0);
-  if (Number.isFinite(explicit) && explicit > 0) return explicit;
-  const bytes = Number(model?.size_bytes || 0);
-  if (Number.isFinite(bytes) && bytes > 0) return bytes / (1024 ** 3);
-  const gb = Number(
-    model?.size_gb
-    || model?.required_gb
-    || model?.vram_needed
-    || model?.min_vram_gb
-    || model?.recommended_ram_gb
-    || model?.min_ram_gb
-    || 0
-  );
-  if (Number.isFinite(gb) && gb > 0) return gb;
-  if (_isMiniMaxM3Model(model)) return 240;
-  return 0;
-}
-
-function _parseParamsB(text) {
-  const s = String(text || '');
-  const m = s.match(/(\d+(?:\.\d+)?)\s*([bBmMtT])\b/);
-  if (!m) return 0;
-  const n = parseFloat(m[1]);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  const unit = m[2].toLowerCase();
-  if (unit === 't') return n * 1000;
-  if (unit === 'b') return n;
-  if (unit === 'm') return n / 1000;
-  return 0;
-}
-
-function _knownModelContextMax(model) {
-  if (_isMiniMaxM3Model(model)) return 1048576;
-  return 0;
-}
-
-function _modelIdentityText(model) {
-  return [
-    model?.repo_id,
-    model?.quant_repo,
-    model?.name,
-    model?.id,
-    model?.path,
-    model?.model_path,
-    model?.served_model_name,
-    model?.quant,
-    model?.format,
-  ].filter(Boolean).join(' ').toLowerCase();
-}
-
-function _isMiniMaxM3Model(model) {
-  const name = _modelIdentityText(model);
-  return (
-    (/minimax/.test(name) && /\bm3\b/.test(name))
-    || /minimax-m3/.test(name)
-    || /models--cyankiwi--minimax-m3-awq-int4/.test(name)
-    || /cyankiwi\/minimax-m3-awq-int4/.test(name)
-  );
-}
-
-function _isMiniMaxM2Model(model) {
-  const name = _modelIdentityText(model);
-  return /minimax/.test(name) && /\bm2(?:\.\d+)?\b/.test(name);
-}
-
-function _modelContextMaxForServe(model, explicitMax) {
-  const explicit = Number(explicitMax || 0);
-  if (Number.isFinite(explicit) && explicit > 0) return explicit;
-  const known = _knownModelContextMax(model);
-  if (known > 0) return known;
-  for (const key of ['context_length', 'max_position_embeddings', 'n_ctx_train', 'model_max_length', 'max_seq_len']) {
-    const value = Number(model?.[key] || 0);
-    if (Number.isFinite(value) && value > 0) return value;
-  }
-  const catalogCtx = Number(model?.context || 0);
-  if (Number.isFinite(catalogCtx) && catalogCtx > 0) return catalogCtx;
-  return 131072;
 }
 
 function _estimateVllmContextFit(model, fields, modelCtxMax, modelWeightsGb = 0, fitSystem = null) {
@@ -935,71 +849,6 @@ function _isIncompleteCachedModel(model) {
   );
 }
 
-function _formatGgufSize(bytes) {
-  const n = Number(bytes || 0);
-  if (!Number.isFinite(n) || n <= 0) return '';
-  if (n >= 1024 ** 3) return `${(n / (1024 ** 3)).toFixed(1)} GB`;
-  if (n >= 1024 ** 2) return `${Math.round(n / (1024 ** 2))} MB`;
-  return `${Math.max(1, Math.round(n / 1024))} KB`;
-}
-
-function _ggufFilesForModel(model) {
-  return Array.isArray(model?.gguf_files)
-    ? model.gguf_files.filter(f => f && typeof f.rel_path === 'string' && f.rel_path)
-    : [];
-}
-
-function _runnableGgufFiles(model) {
-  const files = _ggufFilesForModel(model);
-  const primary = files.filter(f => (f.role || 'model') === 'model');
-  return primary.length ? primary : files;
-}
-
-function _selectedGgufSizeGb(model, relPath) {
-  const file = _runnableGgufFiles(model).find(f => f.rel_path === relPath);
-  const bytes = Number(file?.size_bytes || 0);
-  if (!Number.isFinite(bytes) || bytes <= 0) return 0;
-  return bytes / (1024 ** 3);
-}
-
-function _projectorGgufFiles(model) {
-  return _ggufFilesForModel(model)
-    .filter(f => (f.role || '') === 'projector' || /(^|\/)mmproj[^/]*\.gguf$/i.test(f.rel_path || f.name || ''))
-    .sort((a, b) => String(a.rel_path || a.name || '').localeCompare(String(b.rel_path || b.name || '')));
-}
-
-function _ggufFileLabel(file) {
-  const base = (file.name || file.rel_path || '').split('/').pop();
-  const size = _formatGgufSize(file.size_bytes);
-  const quant = file.quant ? `${file.quant} ` : '';
-  const parts = Number(file.parts || 0);
-  const split = parts > 1 ? `, ${parts} parts` : '';
-  const role = file.role && file.role !== 'model' ? ` ${file.role}` : '';
-  return `${quant}${base}${size || split ? ` (${[size, split.replace(/^, /, '')].filter(Boolean).join(', ')})` : ''}${role}`;
-}
-
-function _ggufTaskDisplayPart(model, relPath) {
-  const rel = String(relPath || '');
-  if (!rel) return '';
-  const file = _ggufFilesForModel(model).find(f => f.rel_path === rel);
-  if (file?.quant) return String(file.quant).toUpperCase().replace(/^UD-/, '');
-  const parts = rel.split('/').filter(Boolean);
-  const base = parts[parts.length - 1] || '';
-  const parent = parts.length > 1 ? parts[parts.length - 2] : '';
-  const text = `${parent} ${base}`;
-  const quant = text.match(/\b(?:UD-)?(?:IQ[1-8]_[A-Z0-9]+|Q[2-8]_K_[MLS]|Q[2-8]_[0-9A-Z]+|Q[2-8])\b/i);
-  if (quant) return quant[0].toUpperCase().replace(/^UD-/, '');
-  return base.replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/i, '');
-}
-
-function _serveTaskDisplayName(shortName, model, fields) {
-  const name = String(shortName || '').trim();
-  const backend = String(fields?.backend || '').toLowerCase();
-  if (backend !== 'llamacpp' && backend !== 'ollama') return name;
-  const part = _ggufTaskDisplayPart(model, fields?.gguf_file);
-  return part && !name.includes(` · ${part}`) ? `${name} · ${part}` : name;
-}
-
 function _safeGgufRelPath(relPath) {
   const rel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
   if (!rel || rel.startsWith('../') || rel.includes('/../') || rel === '..') return '';
@@ -1134,17 +983,8 @@ function _rerenderCachedModels() {
   const searchVal = (document.getElementById('serve-search')?.value || '').toLowerCase().trim();
 
   const sortVal = document.getElementById('serve-sort')?.value || 'name';
-  const _parseSize = (s) => { const m = (s || '').match(/([\d.]+)\s*(GB|MB|KB)/i); if (!m) return 0; const n = parseFloat(m[1]); if (m[2] === 'GB') return n * 1024; if (m[2] === 'MB') return n; return n / 1024; };
-  if (sortVal === 'name') allModels.sort((a, b) => (a.repo_id || '').localeCompare(b.repo_id || ''));
-  else if (sortVal === 'size-desc') allModels.sort((a, b) => _parseSize(b.size) - _parseSize(a.size));
-  else if (sortVal === 'size-asc') allModels.sort((a, b) => _parseSize(a.size) - _parseSize(b.size));
-  else if (sortVal === 'recent') allModels.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
   const favorites = _loadServeFavorites();
-  allModels.sort((a, b) => {
-    const af = favorites.has(String(a.repo_id || '')) ? 1 : 0;
-    const bf = favorites.has(String(b.repo_id || '')) ? 1 : 0;
-    return bf - af;
-  });
+  _sortCachedModels(allModels, sortVal, favorites);
 
   let html = '';
   let visibleCount = 0;
@@ -1544,7 +1384,7 @@ function _rerenderCachedModels() {
       panelHtml += `<div class="hwfit-serve-vision-warn" style="display:none;margin:0 0 8px;padding:6px 10px;border-radius:5px;font-size:11px;background:color-mix(in srgb, var(--color-warning, #f0ad4e) 14%, transparent);border:1px solid color-mix(in srgb, var(--color-warning, #f0ad4e) 40%, transparent);color:var(--color-warning, #f0ad4e);gap:6px;align-items:flex-start;line-height:1.4;"><span aria-hidden="true">⚠</span><span>Vision is enabled, but no mmproj GGUF projector was found in the cached model scan. Download an mmproj-*.gguf for this model, then refresh the cached model list before launching.</span></div>`;
       // Row 1: Engine + Server + Env
       panelHtml += `<div class="hwfit-serve-row">`;
-      const backendOpts = _backendChoices.map(([v,l]) => `<option value="${v}"${defaultBackend===v?' selected':''}>${l}</option>`).join('');
+      const backendOpts = _backendChoices.map(([v,l]) => `<option value="${esc(v)}"${defaultBackend===v?' selected':''}>${esc(l)}</option>`).join('');
       // Custom Backend picker — native <select> can't host SVG inside
       // options, so we render a button + menu that show the backend logo
       // beside its name. The hidden <select.hwfit-sf data-field="backend">
@@ -1733,7 +1573,7 @@ function _rerenderCachedModels() {
       // hard gate. User asked to keep these visible regardless so that
       // a borderline-undetected MoE/reasoning model can still toggle
       // them without dropping back to the raw command box.
-      panelHtml += `<label class="hwfit-sf-cb hwfit-backend-vllm hwfit-backend-sglang"><input type="checkbox" class="hwfit-sf" data-field="reasoning_parser" data-parser="${_rp_name || ''}"${sv('reasoning_parser',_reasoningDefault)?' checked':''} /> Reasoning Parser${_rp_name ? ` <span class="hwfit-parser-tag">${_rp_name}</span>` : ''}${_h('SGLang/vLLM: splits thinking tokens into a reasoning channel using the detected parser.')}</label>`;
+      panelHtml += `<label class="hwfit-sf-cb hwfit-backend-vllm hwfit-backend-sglang"><input type="checkbox" class="hwfit-sf" data-field="reasoning_parser" data-parser="${esc(_rp_name || '')}"${sv('reasoning_parser',_reasoningDefault)?' checked':''} /> Reasoning Parser${_rp_name ? ` <span class="hwfit-parser-tag">${esc(_rp_name)}</span>` : ''}${_h('SGLang/vLLM: splits thinking tokens into a reasoning channel using the detected parser.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="enforce_eager"${sv('enforce_eager',false)?' checked':''} /> Disable CUDA Graphs${_h('vLLM: --enforce-eager. SGLang: --disable-cuda-graph. Slower, but useful for graph-capture crashes.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="prefix_cache"${sv('prefix_cache',false)?' checked':''} /> Prefix / Radix Cache${_h('vLLM: prefix caching. SGLang: RadixAttention prefix cache; when off Odysseus adds --disable-radix-cache.')}</label>`;
       // Inline the previously-second vLLM checks row so Expert Parallel /
@@ -1746,12 +1586,14 @@ function _rerenderCachedModels() {
       panelHtml += `<label class="hwfit-sf-cb hwfit-backend-vllm"><input type="checkbox" class="hwfit-sf" data-field="disable_custom_all_reduce"${sv('disable_custom_all_reduce',_isMiniMaxM3)?' checked':''} /> Disable Custom All Reduce${_h('vLLM --disable-custom-all-reduce. Useful for some 8-GPU/nightly configurations.')}</label>`;
       {
         const _specDef = _opts2_row3.spec || { method: 'mtp', tokens: 3 };
-        const _specMethod = sv('spec_method', _specDef.method);
-        const _specTokens = sv('spec_tokens', String(_specDef.tokens));
+        const _specMethod = String(sv('spec_method', _specDef.method) ?? _specDef.method);
+        const _specTokens = String(sv('spec_tokens', String(_specDef.tokens)) ?? _specDef.tokens);
         const _specMethods = ['mtp', 'qwen3_next_mtp', 'eagle', 'medusa', 'ngram'];
         if (!_specMethods.includes(_specMethod)) _specMethods.unshift(_specMethod);
-        const _specOpts = _specMethods.map(m =>
-          `<option value="${m}"${m === _specMethod ? ' selected' : ''}>${m}</option>`).join('');
+        const _specOpts = _specMethods.map(m => {
+          const safeMethod = String(m ?? '');
+          return `<option value="${esc(safeMethod)}"${safeMethod === _specMethod ? ' selected' : ''}>${esc(safeMethod)}</option>`;
+        }).join('');
         panelHtml += `<label class="hwfit-sf-cb hwfit-backend-vllm hwfit-spec-group"><input type="checkbox" class="hwfit-sf" data-field="speculative" /> Speculative <select class="hwfit-sf hwfit-spec-method" data-field="spec_method" title="vLLM --speculative-config method">${_specOpts}</select><input type="number" class="hwfit-sf hwfit-spec-tokens hwfit-spec-tokens-bare" data-field="spec_tokens" value="${esc(_specTokens)}" min="1" max="10" title="num_speculative_tokens" style="width:44px;" /><span class="hwfit-help-chip hwfit-help-chip-inline" title="MTP / speculative decoding is supported on a few model families only — turn it on when the model card explicitly recommends it. On supported models it can boost inference throughput up to ~3×; on unsupported models it will either be ignored or fail to launch." style="margin-left:6px;">?</span></label>`;
       }
       // Always-render MoE Env Vars — the env vars dict is empty for
@@ -1811,7 +1653,7 @@ function _rerenderCachedModels() {
       panelHtml += `<label class="hwfit-sf-cb cookbook-llama-gpu-only"><input type="checkbox" class="hwfit-sf" data-field="vision"${sv('vision',false)?' checked':''} /> Vision${_h('Serve with the vision encoder so the model can read images. Auto-finds an mmproj-*.gguf next to the model. Adds ~1 GB VRAM.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="llama_no_mmap"${sv('llama_no_mmap',false)?' checked':''} /> No mmap${_h('Adds --no-mmap. Useful for some high-context/local-storage setups.')}</label>`;
       panelHtml += `<label class="hwfit-sf-cb"><input type="checkbox" class="hwfit-sf" data-field="llama_no_warmup"${sv('llama_no_warmup',false)?' checked':''} /> Skip warmup${_h('Adds --no-warmup. Reduces startup memory spikes; llama.cpp defaults to warming up.')}</label>`;
-      panelHtml += `<label class="hwfit-sf-cb hwfit-spec-group"><input type="checkbox" class="hwfit-sf" data-field="llama_speculative_mtp"${sv('llama_speculative_mtp',false)?' checked':''} /> MTP Spec${_h('llama.cpp native MTP speculative decoding: --spec-type draft-mtp. Requires a GGUF with MTP heads.')} <input type="number" class="hwfit-sf hwfit-spec-tokens hwfit-spec-tokens-bare" data-field="llama_spec_tokens" value="${esc(sv('llama_spec_tokens', '3'))}" min="1" max="10" title="--spec-draft-n-max" /></label>`;
+      panelHtml += `<label class="hwfit-sf-cb hwfit-spec-group"><input type="checkbox" class="hwfit-sf" data-field="llama_speculative_mtp"${sv('llama_speculative_mtp',false)?' checked':''} /> MTP Spec${_h('llama.cpp native MTP speculative decoding: --spec-type draft-mtp. Requires a GGUF with MTP heads.')} <input type="number" class="hwfit-sf hwfit-spec-tokens hwfit-spec-tokens-bare" data-field="llama_spec_tokens" value="${esc(String(sv('llama_spec_tokens', '3') ?? '3'))}" min="1" max="10" title="--spec-draft-n-max" /></label>`;
       panelHtml += `</div>`;
       // Row 3b: Checkboxes (diffusers)
       panelHtml += `<div class="hwfit-serve-checks hwfit-backend-diffusers hwfit-backend-mlx_image hwfit-diff-checks-row">`;
@@ -2865,20 +2707,19 @@ function _rerenderCachedModels() {
         });
       }
       const _withSpinner = async (btn, fn) => {
-        const origHtml = btn.innerHTML;
+        const origNodes = Array.from(btn.childNodes, node => node.cloneNode(true));
+        const origText = btn.textContent;
         btn.disabled = true;
         const wp = spinnerModule.createWhirlpool(14);
         wp.element.style.cssText = 'display:inline-block;vertical-align:middle;position:relative;top:-1px;margin:0 4px 0 0;width:14px;height:14px;';
-        btn.innerHTML = '';
-        btn.appendChild(wp.element);
         const lbl = document.createElement('span');
-        lbl.textContent = origHtml.replace(/<[^>]*>/g, '').trim() || '…';
+        lbl.textContent = String(origText || '').trim() || '…';
         lbl.style.cssText = 'vertical-align:middle;';
-        btn.appendChild(lbl);
+        btn.replaceChildren(wp.element, lbl);
         try { return await fn(); }
         finally {
           wp.destroy();
-          btn.innerHTML = origHtml;
+          btn.replaceChildren(...origNodes);
           btn.disabled = false;
         }
       };
@@ -4178,33 +4019,12 @@ function _renderCachedModelsData(list, data, host) {
   // Auto-detect type + family tags
   const _tagMap = {};
   const _familyMap = {};
-  const _families = [
-    [/qwen/i, 'qwen'], [/llama/i, 'llama'], [/mistral|mixtral/i, 'mistral'],
-	    [/deepseek/i, 'deepseek'], [/gemma/i, 'gemma'], [/phi/i, 'phi'],
-	    [/minimax/i, 'minimax'], [/glm/i, 'glm'],
-	    [/whisper/i, 'whisper'], [/command|cohere/i, 'cohere'],
-    [/yi-/i, 'yi'], [/intern/i, 'intern'], [/falcon/i, 'falcon'],
-  ];
   for (const m of allModels) {
-    const n = (m.repo_id || '').toLowerCase();
-    let tag = 'other';
-    if (m.backend === 'ollama' || m.is_ollama) tag = 'llm';
-		    else if (m.is_diffusion || m.is_video || m.is_image_gen || /(?:^|[-_/])(diffusion|image)(?:[-_/]|$)/i.test(n)) tag = 'image';
-    else if (/whisper|stt|asr/i.test(n)) tag = 'stt';
-    else if (/tts|cosyvoice|parler/i.test(n)) tag = 'tts';
-    else if (/embed|bge|minilm|e5-/i.test(n)) tag = 'embedding';
-    else if (/lora|adapter/i.test(n)) tag = 'lora';
-    else tag = 'llm';
+    const { tag, family } = _classifyCachedModel(m);
     m._tag = tag;
     _tagMap[tag] = (_tagMap[tag] || 0) + 1;
-    m._family = '';
-    for (const [re, fam] of _families) {
-      if (re.test(n)) { m._family = fam; _familyMap[fam] = (_familyMap[fam] || 0) + 1; break; }
-    }
-    if ((m.backend === 'ollama' || m.is_ollama) && !m._family) {
-      m._family = 'ollama';
-      _familyMap.ollama = (_familyMap.ollama || 0) + 1;
-    }
+    m._family = family;
+    if (family) _familyMap[family] = (_familyMap[family] || 0) + 1;
   }
 
   // Render tag chips

@@ -24,7 +24,7 @@ file. A clean run needs all of:
 
 ```bash
 python3.11 -m venv venv
-./venv/bin/python -m pip install -r requirements.txt
+./venv/bin/python -m pip install -r requirements-dev.txt
 npm ci                              # the browser tests shell out to node
 npx playwright install chromium     # ~30 tests drive a real browser
 mkdir -p data                       # SQLite lives at ./data/app.db

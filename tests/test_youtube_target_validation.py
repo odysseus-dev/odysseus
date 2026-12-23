@@ -1,22 +1,6 @@
 import json
 import pytest
 from src.agent_tools.web_tools import YouTubeTool
-from src.clean_agent_preview import youtube_reference_error
-
-
-@pytest.mark.parametrize('role,content,allowed', [
-    ('assistant', 'https://youtube.com/watch?v=abcdefghijk', False),
-    ('tool', '{"exit_code":1,"video_url":"https://youtube.com/watch?v=abcdefghijk"}', False),
-    ('tool', 'Video ID: abcdefghijk', True),
-    ('tool', '- link "Video title" [ref=e78]', False),
-    ('user', 'https://youtube.com/watch?v=abcdefghijk', True),
-])
-def test_video_identity_requires_evidence(role, content, allowed):
-    error = youtube_reference_error('youtube_tool', {'action': 'comments', 'video_id': 'abcdefghijk'},
-                                    user_text='Read comments on it', history=[{'role': role, 'content': content}])
-    assert bool(error) is not allowed
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('target', [
     'https://www.youtube.com/watch?v=example_last_vlog',

@@ -67,7 +67,7 @@ async def _turn(monkeypatch, db, session_id, *, mode="agent", message="go", sele
     async def agent_stream(*args, **kwargs):
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", agent_stream)
+    monkeypatch.setattr("src.agent_runtime.canonical_adapter.stream_application_turn", agent_stream)
     monkeypatch.setattr(chat_routes, "SessionLocal", db)
     monkeypatch.setattr(chat_routes, "coerce_message_and_session", lambda *a, **kw: (message, session_id))
     request = _RouteRequest(mode)
@@ -249,7 +249,7 @@ async def test_an_ordinary_chat_keeps_the_composers_mode(monkeypatch, db):
     assert built["interaction_mode"] == "chat"
 
 
-def test_the_skills_index_alone_lets_reads_through_and_still_holds_writes(db):
+def test_an_explicitly_armed_skills_index_lets_reads_through_and_still_holds_writes(db):
     """An agent turn also carries the owner's skills index. Like the skills
     block itself it is control-plane context: a read on a private note's chat
     goes through, a change outside the scope or a send still asks."""
@@ -268,3 +268,16 @@ def test_the_skills_index_alone_lets_reads_through_and_still_holds_writes(db):
     mixed = ToolRunSecurityContext()
     mixed.observe_messages([index, shared])
     assert mixed.decision_for("manage_notes", SEARCH).allowed is False
+
+def test_note_chat_requires_calendar_consent_even_with_unarmed_index():
+    from src.prompt_security import untrusted_context_message
+    gate = ToolRunSecurityContext()
+    index = untrusted_context_message("available skills index", "skills", arm_tool_gate=False)
+    gate.observe_messages([index, selected_notes_context_message("my note", arm_tool_gate=False)])
+    assert not gate.external_untrusted_context_seen
+    token = scope_mod.bind_note_edit_scope(scope_mod.NoteEditScope(session_id=SID, note_id=MINE))
+    try:
+        assert gate.decision_for("manage_calendar", {"action": "list_events"}).allowed
+        assert not gate.decision_for("manage_calendar", {"action": "create_event"}).allowed
+    finally:
+        scope_mod.unbind_note_edit_scope(token)

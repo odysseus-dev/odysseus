@@ -215,7 +215,7 @@ def known_tool_names() -> Set[str]:
     except Exception:
         pass
     try:
-        from src.agent_loop import TOOL_SECTIONS
+        from backend.agent.prompt_tools import TOOL_SECTIONS
 
         names.update(TOOL_SECTIONS.keys())
     except Exception:
@@ -261,8 +261,11 @@ def build_effective_tool_policy(
             disable_mcp=True,
         )
 
+    from src.tool_security import PLAN_MODE_UNQUALIFIED_DENY
+
     return ToolPolicy(
         disabled_tools=frozenset(disabled),
         hidden_tools=frozenset(hidden),
         reasons=MappingProxyType(dict(reasons)),
+        disable_mcp=PLAN_MODE_UNQUALIFIED_DENY in disabled,
     )

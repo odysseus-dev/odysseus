@@ -69,6 +69,8 @@ jobs:
           context: .
           pull: true
           platforms: ${{ matrix.platform }}
+          build-args: |
+            ODYSSEUS_SOURCE_COMMIT=${{ github.sha }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
@@ -104,8 +106,17 @@ jobs:
         run: |
           v=$(grep -E '^APP_VERSION' src/constants.py | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
           [ -n "$v" ] || { echo "APP_VERSION not found"; exit 1; }
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          short="${GITHUB_SHA::7}"
+          if [[ "$v" == *-* ]]; then
+            dev_pin="${v}.${short}"
+          else
+            dev_pin="${v}-dev.${short}"
+          fi
+          {
+            echo "version=$v"
+            echo "short=$short"
+            echo "dev_pin=$dev_pin"
+          } >> "$GITHUB_OUTPUT"
       - name: Download digests
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
@@ -130,7 +141,7 @@ jobs:
             type=raw,value=${{ steps.ver.outputs.version }},enable=${{ github.ref == 'refs/heads/main' }}
             type=raw,value=${{ steps.ver.outputs.version }}-${{ steps.ver.outputs.short }},enable=${{ github.ref == 'refs/heads/main' }}
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
-            type=raw,value=${{ steps.ver.outputs.version }}-dev.${{ steps.ver.outputs.short }},enable=${{ github.ref == 'refs/heads/dev' }}
+            type=raw,value=${{ steps.ver.outputs.dev_pin }},enable=${{ github.ref == 'refs/heads/dev' }}
       - name: Create manifest list + push tags
         working-directory: /tmp/digests
         run: |

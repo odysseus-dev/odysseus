@@ -9,7 +9,7 @@ This spec covers development and validation surfaces in:
 - `tests/`, `tests/conftest.py`, `tests/*.mjs`, and `tests/bombadil-spec.ts`;
 - `tests/run_focus.py`, `tests/run_order_report.py`, `tests/_taxonomy.py`, `tests/TESTING_STANDARD.md`, and `tests/LAYOUT_INVENTORY.md`;
 - `pyproject.toml`;
-- `requirements.txt` and `requirements-optional.txt`;
+- `requirements.txt`, `requirements-dev.txt`, and `requirements-optional.txt`;
 - `package.json` and `package-lock.json`;
 - `Dockerfile`, `docker-compose.yml`, `docker/gpu.nvidia.yml`, `docker/gpu.amd.yml`, `docker/host-docker.yml`, top-level standalone GPU compose files, and `docker/entrypoint.sh`;
 - `scripts/`, `scripts/odysseus`, `scripts/_lib/cli.py`, `scripts/_completion/*`, `scripts/pr_blocker_audit.py`, and `scripts/odysseus-*`;
@@ -57,18 +57,20 @@ Use `node --check static/js/<changed-file>.js` for syntax checks on changed JS f
 
 ## Dependencies
 
-`requirements.txt` owns core runtime and test dependencies, including `psycopg2-binary`, pytest, pytest-asyncio, MCP, Chroma HTTP client, fastembed, qrcode, and core parsing/search/calendar dependencies.
+`requirements.txt` owns core runtime dependencies, including `psycopg2-binary`, `soupsieve>=4.0.0` (enforcing the Python 3.11.5 minimum compatibility floor for Soup Sieve DoS advisories; current maintained patch releases are recommended), MCP, Chroma HTTP client, fastembed, qrcode, and core parsing/search/calendar dependencies.
+
+`requirements-dev.txt` extends `requirements.txt` with test and development tooling (`pytest`, `pytest-asyncio`, `httpx2`, `pytest-xdist`, and `playwright`).
 
 `requirements-optional.txt` owns optional feature dependencies:
 
-- `faster-whisper` for local STT;
+- `faster-whisper` and `av==18.1.1` for local STT (`av==18.1.1` replaces yanked `av==18.1.0` for PyAV#2444 double-free memory corruption under the issue #485 security-fix exception);
 - `kokoro==0.9.4` and `soundfile` for local TTS on Python 3.11-3.12 only; Kokoro is deliberately skipped on Python 3.13+ because its package metadata excludes those runtimes, and a CUDA-capable torch/GPU is still required at runtime;
 - `ddgs` for DDG library support, while provider code can fall back to HTML scraping;
 - `rapidocr==3.9.2` and `onnxruntime>=1.20,<2` for local OCR, and `psd-tools` for PSD previews/layer inspection;
 - `PyMuPDF` for PDF forms/rendering with AGPL implications for a network-served app;
 - `markitdown[docx,pptx,xlsx,xls]` for Office/EPUB extraction, pinned to a release older than 30 days.
 
-Optional dependencies should produce clear degraded behavior when absent unless intentionally promoted to core. MarkItDown and PyMuPDF already have focused degraded-path coverage; local STT missing-`faster-whisper` behavior is a remaining coverage gap. Core runtime requirements include `httpx2` where compatibility tests depend on it. The official Docker image additionally installs `libmagic1` plus `python-magic==0.4.27` for content-based upload MIME sniffing; that pairing is image-owned because `python-magic` needs the system shared library at import time.
+Optional dependencies should produce clear degraded behavior when absent unless intentionally promoted to core. MarkItDown and PyMuPDF already have focused degraded-path coverage; local STT missing-`faster-whisper` behavior is also verified so missing optional STT dependencies fail cleanly with install guidance. Development requirements (`requirements-dev.txt`) include `httpx2` where compatibility tests depend on it. The official Docker image additionally installs `libmagic1` plus `python-magic==0.4.27` for content-based upload MIME sniffing; that pairing is image-owned because `python-magic` needs the system shared library at import time.
 
 Chroma has two compatibility modes:
 
@@ -91,9 +93,9 @@ docker compose logs --tail=120 odysseus
 
 Compose variants forward `ODYSSEUS_TTS_CACHE_MAX_BYTES`, defaulting in the service to 500 MiB, and run the mounted `scripts/migrate_searxng_settings.py` helper so retained SearXNG YAML gains default inheritance without replacement. The helper preserves file metadata and formatting where possible and writes atomically; migration failure is non-fatal to the wrapper command. MCP OAuth callback setup follows `OAUTH_REDIRECT_BASE_URL`, `APP_PUBLIC_URL`, or the launcher/bind `APP_PORT`, so externally remapped deployments should set a public base explicitly.
 
-`Dockerfile` builds a Python 3.14 slim image with Node/npm, tmux, OpenSSH client, git/cmake, the pinned Docker CLI `29.6.2`, `gosu`, `libmagic1`, and the image-only `python-magic` wrapper.
+`Dockerfile` builds a Python 3.14.10 slim image with Node/npm, tmux, OpenSSH client, git/cmake, SHA-256-verified Docker CLI `29.10.1`, `gosu`, `libmagic1`, the image-only `python-magic` wrapper, a pre-created `odysseus` (`1000:1000`) account for direct `--user 1000:1000` opt-in, and an IPv4/IPv6 proxy-bypassing `HEALTHCHECK` targeting `/api/health`.
 
-`docker/entrypoint.sh` owns writable path ownership repair, PUID/PGID user/group creation and privilege drop, optional host-Docker socket group handling, vLLM/CUDA environment defaults, idempotent `setup.py`, and final uvicorn execution.
+`docker/entrypoint.sh` validates positive `PUID`/`PGID`, maps the service account without a home traversal, and uses `docker/repair_ownership.py` to align only fixed directory roots. The helper uses descriptor mount IDs and never walks persistent contents. The service runs setup and the server under the non-root identity. Setup failure stops startup. See the [container startup guide](../docs/container-startup.md) for ownership, migration, credentials and recovery. The explicit host Docker socket overlay grants access to the host daemon.
 
 Docker does not mount the host Docker socket by default. Mounting it would grant powerful host access and is outside the default trust boundary. `docker/host-docker.yml` is the explicit opt-in overlay and sets `ODYSSEUS_ENABLE_HOST_DOCKER=true`; tests guard that the default and GPU compose files do not enable host Docker accidentally.
 
@@ -118,7 +120,7 @@ AMD helper behavior:
 
 Native platform launchers:
 
-- `launch-windows.ps1` requires Python 3.11+, creates `venv`, installs `requirements.txt`, runs `setup.py`, discovers per-user Git Bash installs where possible, warns when Git Bash is missing, and starts uvicorn on port 7000 by default.
+- `launch-windows.ps1` requires Python 3.11.5+ (current maintained patch release recommended), creates `venv`, verifies existing `venv` patch compatibility, installs `requirements.txt`, runs `setup.py`, discovers per-user Git Bash installs where possible, warns when Git Bash is missing, and starts uvicorn on port 7000 by default.
 - `launcher.py`, `Odysseus.spec`, and `build-windows-portable.ps1` own the PyInstaller-style portable Windows launcher path, including app-root/data-dir differences covered by `src.runtime_paths`.
 - `start-macos.sh` reads `.env`, defaults to port 7860 to avoid AirPlay conflicts, prefers Homebrew arm64 Python, installs/tolerates Homebrew Cookbook deps, handles Chroma package conflicts, starts ChromaDB for native runs, runs `setup.py`, and starts uvicorn.
 - `build-macos-app.sh` builds a launcher app around the existing repo venv and logs to `logs/odysseus-app.log`.
@@ -148,7 +150,7 @@ When route/API behavior changes, check whether a matching CLI script depends on 
 
 ## GitHub Metadata
 
-`.github/` owns issue/PR templates, a copyable PR review template, description-check workflows, security/governance workflows, Docker publishing, and CI. Current CI runs on pushes to `main` and `dev` plus pull requests, compiles Python, checks committed frontend outputs, validates frontend architecture/syntax, emits report-only focused-test guidance, and partitions pytest across four file-based shards through `tests/_shards.py`. Pytest setup requires functional bubblewrap PID/mount containment, FFmpeg and Chromium. Its prose-only bypass excludes `website/` and `assets/branding/`; those published-file contracts remain tested.
+`.github/` owns issue/PR templates, a copyable PR review template, description-check workflows, security/governance workflows, Docker publishing, and CI. Current CI runs on pushes to `main` and `dev` plus pull requests, compiles Python, checks committed frontend outputs, validates frontend architecture/syntax, emits report-only focused-test guidance, and partitions pytest across six file-based shards through `tests/_shards.py`. Pytest setup requires functional bubblewrap PID/mount containment, FFmpeg and Chromium. Its prose-only bypass excludes `website/` and `assets/branding/`. Those published-file contracts remain tested.
 
 `CONTRIBUTING.md` owns the branch model: PRs target `dev`; `main` is the curated user-running branch fast-forwarded from stable `dev` commits. Contributors who accidentally target `main` should retarget the PR base without rebasing.
 
@@ -243,7 +245,8 @@ Notes tests include domain/characterization/application/infrastructure/reminder/
 - Fresh install smoke coverage across Linux native, Docker, macOS native/app, Windows native, WSL/Git Bash, missing Node/npm, missing Chroma service, and GPU overlays remains a roadmap item.
 - Frontend source/output and architecture gates exist; they do not establish full browser or platform correctness.
 - Real deployment, GPU and cross-platform install verification still require separate runs beyond CI gates.
-- Optional dependency behavior is broad; remaining gaps include local STT missing-`faster-whisper`, Kokoro's Python/GPU degraded matrix, and provider/OAuth combinations not covered by focused tests.
+- Optional dependency behavior is broad; remaining gaps include Kokoro's Python/GPU degraded matrix and provider/OAuth combinations not covered by focused tests.
+- Container supply-chain limitations tracked separately: upstream `searxng/searxng` strips its OS package database (Trivy scans its Python venv only, not OS packages); Real-ESRGAN's `basicsr==1.4.2` (`CVE-2024-27763`) is hardened in Docker via `docker/build-realesrgan-wheels.sh` and on native installs via `src/realesrgan_wheel_builder.py` (with zero silent fallback to unpatched upstream PyPI `basicsr`); and unfixed Debian Trixie `nodejs`/`npm` transitive advisories remain until a separate Node.js distribution follow-up is evaluated.
 - GitHub description-check scripts and `scripts/pr_blocker_audit.py` need continued local fixtures for section parsing, placeholder stripping, label swaps, workflow-safe behavior, and duplicate/hot-file heuristics.
 - Spec bootstrap rules lack meta tests for reading `_readme.md`, spec shape, `.env*` handling, draft/report placement, and shared helper conventions.
 - NVIDIA helper install/`.env` mutation paths and real Docker/GPU startup are not covered by local tests.

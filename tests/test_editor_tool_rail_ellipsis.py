@@ -7,9 +7,9 @@ ellipsis, so it clearly reads as "more tools" rather than a menu.
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = (ROOT / "static/js/galleryEditor.js").read_text()
+EDITOR_CHROME = (ROOT / "static/js/editor/editor-chrome.js").read_text()
 
 
 def test_tool_rail_more_is_a_chevron():
-    assert "toolbarMore.textContent = '\\u203A';" in EDITOR
-    assert "toolbarMore.textContent = '\\u2026';" not in EDITOR
+    assert "toolbarMore.textContent = '\\u203A';" in EDITOR_CHROME
+    assert "toolbarMore.textContent = '\\u2026';" not in EDITOR_CHROME
