@@ -3519,6 +3519,11 @@ def setup_chat_routes(
                     _workspace_agent_intent = True
                     allow_bash = "true"
                     logger.info("chat→agent auto-escalation: explicit path workspace=%s", workspace)
+            # An approved operation still runs: the user has just allowed it.
+            _model_tools_off = _effective_tool_schema_mode == "none" and exact_tool_approval is None
+            if _model_tools_off:
+                chat_mode = "chat"
+                auto_escalated = False
         except SessionNotFoundError as e:
             raise HTTPException(404, str(e))
         except (ValueError, ValidationError):
@@ -3758,6 +3763,7 @@ def setup_chat_routes(
         if (
             active_doc
             and chat_mode == "chat"
+            and not _model_tools_off
             and isinstance(message, str)
             and re.search(
                 r"\b(?:make|sound|rewrite|revise|rework|edit|update|change|polish|professional|fun|formal|casual|shorter|longer|friendlier|warmer|clearer)\b",

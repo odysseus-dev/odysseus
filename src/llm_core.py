@@ -2032,10 +2032,25 @@ def _is_openai_hosted_chat_url(url: str) -> bool:
     return _host_match(url, "openai.com") and path.endswith("/chat/completions")
 
 
-def _model_disallows_reasoning_effort_with_chat_tools(model: str) -> bool:
-    """OpenAI GPT 5.x variants reject reasoning_effort + tools on chat completions."""
-    m = (model or "").strip().lower()
-    return bool(re.match(r"^(?:openai/)?gpt-5(?:[.\-]\d+)?(?:[-_:].*)?$", m))
+_OPENAI_GPT = re.compile(r"^(?:openai/)?gpt-(\d+)(?:\.(\d+))?(?:[-_:].*)?$")
+
+
+def _openai_gpt_version(model: str) -> Tuple[int, int]:
+    """(6, 1) for "gpt-6.1-sol", (0, 0) for a name of another kind."""
+    match = _OPENAI_GPT.match((model or "").strip().lower())
+    return (int(match[1]), int(match[2] or 0)) if match else (0, 0)
+
+
+def refuses_native_tools(url: str, model: str) -> bool:
+    """Whether this provider can never take function schemas for *model*.
+
+    ChatGPT Subscription requests carry no tools at all. OpenAI rejects tools
+    for GPT-6 on Chat Completions: most of these models only take them on the
+    Responses API, the others only with reasoning switched off.
+    """
+    if _detect_provider(url) == "chatgpt-subscription":
+        return True
+    return _openai_gpt_version(model)[0] >= 6 and _is_openai_hosted_chat_url(_normalize_openai_chat_url(url))
 
 
 # gpt-oss (harmony) ships BUILT-IN tools named `python` and `browser`, invoked
@@ -2094,9 +2109,12 @@ def _scrub_openai_chat_tool_reasoning(payload: Dict, target_url: str, model: str
         return
     if not _is_openai_hosted_chat_url(target_url):
         return
-    if not _model_disallows_reasoning_effort_with_chat_tools(model):
-        return
-    payload["reasoning_effort"] = "none"
+    version = _openai_gpt_version(model)
+    if version == (5, 0):
+        # The first GPT-5 models take tools at any effort, but not "none".
+        payload.pop("reasoning_effort", None)
+    elif version[0] >= 5:
+        payload["reasoning_effort"] = "none"
 
 
 def _apply_deepseek_v4_reasoning_defaults(
@@ -2296,7 +2314,7 @@ def _format_upstream_error(status: int, body: bytes | str, url: str) -> str:
     return f"{provider} returned HTTP {status}" + (f": {detail}" if detail else "")
 
 # Models that require max_completion_tokens instead of max_tokens
-_MAX_COMPLETION_TOKENS_MODELS = {"o1", "o3", "o4", "gpt-4.5", "gpt-5"}
+_MAX_COMPLETION_TOKENS_MODELS = {"o1", "o3", "o4", "gpt-4.5", "gpt-5", "gpt-6"}
 
 def _uses_max_completion_tokens(model: str) -> bool:
     """Check if a model requires max_completion_tokens instead of max_tokens."""
@@ -2305,14 +2323,14 @@ def _uses_max_completion_tokens(model: str) -> bool:
     m = model.lower()
     return any(m.startswith(p) or f"/{p}" in m for p in _MAX_COMPLETION_TOKENS_MODELS)
 
-# OpenAI reasoning models (o1, o3, o4, gpt-5 families) only accept the default
+# OpenAI reasoning models (o1, o3, o4, gpt-5, gpt-6) only accept the default
 # temperature. Sending any explicit value — even 0.0 — returns HTTP 400
 # ("Only the default (1) value is supported"). That otherwise breaks chat when a
 # preset sets a non-default temperature, and makes endpoint probing report a
 # perfectly good model as failing. For these models we omit the field and let
 # the API use its required default. (gpt-4.5 is intentionally excluded — it is
 # not a reasoning model and accepts temperature normally.)
-_FIXED_TEMPERATURE_MODELS = ("o1", "o3", "o4", "gpt-5", "kimi-for-coding")
+_FIXED_TEMPERATURE_MODELS = ("o1", "o3", "o4", "gpt-5", "gpt-6", "kimi-for-coding")
 
 def _restricts_temperature(model: str) -> bool:
     """Check if a model rejects any non-default temperature."""
@@ -5561,23 +5579,18 @@ def _debug_llm_request_shape(payload: Dict, *, provider: str, target_url: str) -
     )
 
 
-def _native_tool_transport_rejected(err_chunk: Optional[str]) -> bool:
-    """Return True when a provider rejects the request's tool-call transport."""
+_NATIVE_TOOLS_REJECTED = re.compile(
+    r"enable-auto-tool-choice|tool[-_]call[-_]parser|requires --jinja|"
+    r"(?:tools?|tool[ _]choice|(?:tool|function)[ _]calling) (?:is|are) not (?:supported|enabled)|"
+    r"does not support (?:tools?|tool use|(?:tool|function) calling)\b|"
+    r"no endpoints found that support tool use|"
+    r"function tools with reasoning_effort are not supported")
 
-    text = _stream_error_text(err_chunk).lower()
-    if not text:
-        return False
-    explicit_markers = (
-        "enable-auto-tool-choice",
-        "tool-call-parser",
-        "tool_call_parser",
-        "tool choice is not supported",
-        "tool_choice is not supported",
-        "tools are not supported",
-        "function calling is not supported",
-        "function_calling is not supported",
-    )
-    return any(marker in text for marker in explicit_markers)
+
+def native_tools_rejected(err_chunk: Optional[str]) -> bool:
+    """Whether a provider refused the request because of its function schemas."""
+    text = _stream_error_text(err_chunk).lower().replace("`", "")
+    return bool(_NATIVE_TOOLS_REJECTED.search(text))
 
 
 async def _stream_candidate_with_context_recovery(
@@ -5586,7 +5599,6 @@ async def _stream_candidate_with_context_recovery(
     messages: List[Dict],
     headers: Optional[Dict],
     kwargs: Dict,
-    capability_recovery_factory=None,
     retry_degenerate_stream_once: bool = False,
     retry_transient_precontent: bool = False,
     requested_max_tokens: Optional[int] = None,
@@ -5605,7 +5617,6 @@ async def _stream_candidate_with_context_recovery(
     candidate_kwargs = dict(kwargs)
     context_recovery_attempts = 0
     recovery_context_limit: Optional[int] = None
-    capability_recovery_attempted = False
     degenerate_recovery_attempted = False
     availability_recovery_attempted = False
     # The part of the provider's token count that our estimate sees.
@@ -5779,32 +5790,6 @@ async def _stream_candidate_with_context_recovery(
                         retry = True
                         break
 
-                if (
-                    chunk.startswith("event: error")
-                    and not emitted
-                    and not capability_recovery_attempted
-                    and candidate_kwargs.get("tools")
-                    and capability_recovery_factory is not None
-                    and _native_tool_transport_rejected(chunk)
-                ):
-                    capability_recovery_attempted = True
-                    recovered = capability_recovery_factory(chunk)
-                    if hasattr(recovered, "__await__"):
-                        recovered = await recovered
-                    if recovered:
-                        candidate_messages = recovered.get("messages", candidate_messages)
-                        candidate_kwargs = {
-                            **candidate_kwargs,
-                            **(recovered.get("kwargs") or {}),
-                        }
-                        logger.warning(
-                            "[tool-capability] provider rejected native tools for model=%s; "
-                            "retrying with textual tool transport",
-                            model,
-                        )
-                        retry = True
-                        break
-
                 if substantive and not emitted:
                     if hold_attempt:
                         held_output.extend(pending)
@@ -5960,10 +5945,6 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
     fallback_statuses = kwargs.pop("fallback_statuses", None)
     fallback_on_empty = bool(kwargs.pop("fallback_on_empty", True))
     candidate_request_factory = kwargs.pop("candidate_request_factory", None)
-    candidate_capability_recovery_factory = kwargs.pop(
-        "candidate_capability_recovery_factory",
-        None,
-    )
     candidate_route_descriptors = kwargs.pop("candidate_route_descriptors", None)
     retry_degenerate_stream_once = bool(
         kwargs.pop("retry_degenerate_stream_once", False)
@@ -6066,20 +6047,6 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
             headers=headers,
             kwargs=candidate_kwargs,
             requested_max_tokens=requested_max_tokens,
-            capability_recovery_factory=(
-                (
-                    lambda error_chunk, _i=i, _url=url, _model=model, _headers=headers:
-                    candidate_capability_recovery_factory(
-                        _i,
-                        _url,
-                        _model,
-                        _headers,
-                        error_chunk,
-                    )
-                )
-                if candidate_capability_recovery_factory is not None
-                else None
-            ),
             retry_degenerate_stream_once=retry_degenerate_stream_once,
             retry_transient_precontent=len(cands) == 1,
         )

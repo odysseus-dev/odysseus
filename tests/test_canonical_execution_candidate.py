@@ -723,10 +723,8 @@ async def test_strict_textual_calls_use_same_dispatch_and_completion(monkeypatch
         frames(answer='The file contains textual evidence.')])
     chunks, events = await run(options, entry)
     assert requests[0][0]['tools'] is None
-    encoded = requests[0][0]['messages'][0]['content'].split('Offered tool schemas: ')[1]
-    schemas = json.loads(encoded)
-    assert [s['function']['name'] for s in schemas] == ['read_file']
-    assert encoded == json.dumps(schemas, ensure_ascii=False, separators=(',', ':'))
+    listed = requests[0][0]['messages'][0]['content'].partition('<tools>\n')[2].partition('\n</tools>')[0]
+    assert [json.loads(line)['function']['name'] for line in listed.splitlines()] == ['read_file']
     assert len([e for e in events if e.get('type') == 'tool_start']) == 1
     assert not any(chunk.startswith('event: error') for chunk in chunks), chunks
     evidence = requests[1][0]['messages'][-1]
