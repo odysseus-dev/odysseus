@@ -73,6 +73,9 @@ def _apply_manual_hardware(system, manual_mode="", manual_gpu_count="", manual_v
         system["available_ram_gb"] = round(override_ram_gb, 1)
         system["total_ram_gb"] = round(override_ram_gb, 1)
     system["manual_hardware"] = True
+    # These describe the card that is really installed.
+    for fact in ("gpu_arch", "gpu_family", "compute_capability"):
+        system.pop(fact, None)
 
     if manual_mode == "ram":
         # RAM-only simulation — wipe GPU entirely so the ranker uses

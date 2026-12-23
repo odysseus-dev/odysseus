@@ -773,6 +773,12 @@ def rank_models(system, use_case=None, limit=50, search=None, sort="score", quan
     gpu_family = (system.get("gpu_family") or "").lower()
     consumer_amd = system_backend == "rocm" and gpu_family == "rdna"
 
+    # vLLM needs compute capability 7.5 (Turing) since it moved to CUDA 13, and
+    # SGLang's default attention kernels need the same. Pascal and Volta cards
+    # are served by llama.cpp, whose CUDA 12 build supports them.
+    old_nvidia = system_backend == "cuda" and 0 < (system.get("compute_capability") or 0) < 7.5
+    gguf_only = apple_silicon or consumer_amd or is_windows or old_nvidia
+
     for m in models:
         native_q = _native_quant(m)
         is_mlx = _is_mlx_model(m, native_q)
@@ -806,7 +812,7 @@ def rank_models(system, use_case=None, limit=50, search=None, sort="score", quan
         # Windows is the same: Odysseus only supports llama.cpp on Windows,
         # which requires GGUF. vLLM/SGLang are explicitly blocked, so AWQ/GPTQ
         # models without a GGUF source are unservable there.
-        if (apple_silicon or consumer_amd or is_windows) and not is_mlx and not (m.get("is_gguf") or m.get("gguf_sources")):
+        if gguf_only and not is_mlx and not (m.get("is_gguf") or m.get("gguf_sources")):
             continue
 
         # Format filter: AWQ tab -> only AWQ models, FP4 tab -> FP4-family models, etc.
@@ -837,7 +843,7 @@ def rank_models(system, use_case=None, limit=50, search=None, sort="score", quan
         # native AWQ rows only on accelerator servers that can serve them.
         if (
             quant == "Q4_K_M"
-            and not (apple_silicon or consumer_amd or is_windows)
+            and not gguf_only
             and native_q == "AWQ-4bit"
         ):
             model_quant = native_q

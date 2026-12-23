@@ -81,10 +81,10 @@ def _group_gpus(gpus):
     return out
 
 
-def _detect_nvidia():
-    global _last_gpu_error
-    _last_gpu_error = None
-    out = _run(["nvidia-smi", "--query-gpu=memory.total,name", "--format=csv,noheader,nounits"])
+def _query_nvidia(fields):
+    """Ask nvidia-smi for some fields of every GPU, or None without an answer."""
+    query = f"--query-gpu={fields}"
+    out = _run(["nvidia-smi", query, "--format=csv,noheader,nounits"])
     # Fallback: a non-interactive shell (or WSL) often has a minimal PATH
     # that omits where nvidia-smi lives (/usr/bin, /usr/local/cuda/bin,
     # /usr/lib/wsl/lib), so the first call silently returns nothing →
@@ -93,7 +93,7 @@ def _detect_nvidia():
     if not out and _remote_host:
         out = _run(
             f"bash -lc '{SSH_PATH_OVERRIDE}"
-            "nvidia-smi --query-gpu=memory.total,name --format=csv,noheader,nounits'"
+            f"nvidia-smi {query} --format=csv,noheader,nounits'"
         )
     # Last resort: call nvidia-smi by absolute path. Some hosts have a login
     # shell that isn't bash (or a profile that errors), so the bash -lc retry
@@ -105,11 +105,28 @@ def _detect_nvidia():
             # Use list form so subprocess.run (local) resolves the absolute path
             # correctly instead of treating the whole string as an executable name.
             if _remote_host:
-                out = _run(f"{_p} --query-gpu=memory.total,name --format=csv,noheader,nounits")
+                out = _run(f"{_p} {query} --format=csv,noheader,nounits")
             else:
-                out = _run([_p, "--query-gpu=memory.total,name", "--format=csv,noheader,nounits"])
+                out = _run([_p, query, "--format=csv,noheader,nounits"])
             if out:
                 break
+    return out
+
+
+def _newest_compute_capability():
+    """The CUDA compute capability of the newest GPU, such as 8.9, or None.
+
+    A separate question, because an old nvidia-smi that does not know the field
+    refuses the whole query.
+    """
+    found = re.findall(r"^\s*(\d+\.\d+)\s*$", _query_nvidia("compute_cap") or "", re.MULTILINE)
+    return max(map(float, found), default=None)
+
+
+def _detect_nvidia():
+    global _last_gpu_error
+    _last_gpu_error = None
+    out = _query_nvidia("memory.total,name")
     if not out:
         return None
 
@@ -173,6 +190,7 @@ def _detect_nvidia():
         "gpu_groups": groups,
         "homogeneous": len(groups) <= 1,
         "backend": "cuda",
+        "compute_capability": _newest_compute_capability(),
     }
 
 
@@ -895,6 +913,11 @@ def detect_system(host="", ssh_port="", platform="", fresh=False):
             "gpu_groups": gpu_info.get("gpu_groups", []),
             "homogeneous": gpu_info.get("homogeneous", True),
             "backend": gpu_info["backend"],
+            # What the ranking needs to know to leave out formats that the
+            # card cannot serve.
+            "gpu_arch": gpu_info.get("gpu_arch"),
+            "gpu_family": gpu_info.get("gpu_family"),
+            "compute_capability": gpu_info.get("compute_capability"),
             # Apple Silicon / AMD APUs share system RAM with the GPU — carry the
             # flag through so callers can tell unified from discrete VRAM.
             "unified_memory": gpu_info.get("unified_memory", False),
