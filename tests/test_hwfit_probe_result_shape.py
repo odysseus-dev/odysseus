@@ -12,8 +12,7 @@ WINDOWS_PROBE = hardware._detect_windows
 @pytest.fixture(autouse=True)
 def probe(monkeypatch):
     monkeypatch.setattr(hardware, "_cache_by_host", {})
-    for name in ("_remote_host", "_remote_port", "_remote_platform", "_last_gpu_error"):
-        monkeypatch.setattr(hardware, name, None)
+    monkeypatch.setattr(hardware.remote_facts, "gather", lambda host, port: {"uname -s": "Linux"})
     monkeypatch.setattr(hardware, "_get_ram_gb", lambda: 64.0)
     monkeypatch.setattr(hardware, "_get_available_ram_gb", lambda: 48.0)
     monkeypatch.setattr(hardware, "_get_cpu_count", lambda: 16)
@@ -84,4 +83,4 @@ def test_remote_probe_clears_all_connection_context(monkeypatch, path):
         assert result["backend"] == "cuda"
     else:
         assert result["has_gpu"] is False
-    assert (hardware._remote_host, hardware._remote_port, hardware._remote_platform) == (None, None, None)
+    assert hardware._scan.get().host is None

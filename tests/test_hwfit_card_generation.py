@@ -16,12 +16,11 @@ RTX_4090 = "24564, NVIDIA GeForce RTX 4090"
 def machine(monkeypatch, cards="", compute_cap=None, rocminfo=""):
     """detect_system() for a server that gives these answers over SSH."""
     monkeypatch.setattr(hardware, "_cache_by_host", {})
-    asked = []
+    monkeypatch.setattr(hardware.remote_facts, "gather", lambda host, port: {})
 
     def run(command):
         words = shlex.split(command) if isinstance(command, str) else command
         line = " ".join(words)
-        asked.append(line)
         if "nvidia-smi" in line:
             return compute_cap if "compute_cap" in line else cards or None
         if "rocminfo" in line:
@@ -34,9 +33,7 @@ def machine(monkeypatch, cards="", compute_cap=None, rocminfo=""):
                 }.get(words[-1], "Linux" if words[0] == "uname" else None)
 
     monkeypatch.setattr(hardware, "_run", run)
-    system = hardware.detect_system(host="gpu-box", platform="linux")
-    system["asked"] = asked
-    return system
+    return hardware.detect_system(host="gpu-box", platform="linux")
 
 
 def for_vllm_only(system):

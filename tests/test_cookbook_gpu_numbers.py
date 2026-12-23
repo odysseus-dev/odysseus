@@ -1,4 +1,5 @@
 """The GPU number chosen on the page means the same card when a model starts."""
+from contextvars import ContextVar
 from types import SimpleNamespace
 
 import pytest
@@ -31,7 +32,7 @@ def test_the_hardware_scan_numbers_amd_cards_only(monkeypatch):
             return "\n".join([*CARDS, "card1-DP-1", "renderD128"])
         return read(cmd[1]) if cmd[0] == "cat" else None
 
-    monkeypatch.setattr(hardware, "_remote_host", "box")
+    monkeypatch.setattr(hardware, "_scan", ContextVar("scan", default=hardware.Scan(host="box")))
     monkeypatch.setattr(hardware, "_run", run)
     assert [(card["index"], card["vram_gb"]) for card in hardware._detect_amd()["gpus"]] == EXPECTED
 

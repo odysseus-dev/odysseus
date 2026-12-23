@@ -2734,7 +2734,7 @@ def setup_cookbook_routes() -> APIRouter:
         if not host and sys.platform == "darwin":
             try:
                 from services.hwfit.hardware import detect_system
-                info = detect_system(fresh=True)
+                info = await asyncio.to_thread(detect_system, fresh=True)
                 backend = str(info.get("backend") or "").lower()
                 if backend in {"metal", "mps", "apple"} and info.get("gpu_count", 0) > 0:
                     total_mb = int(float(info.get("gpu_vram_gb") or info.get("total_ram_gb") or 0) * 1024)
