@@ -839,6 +839,28 @@ class TestPackageProbeStatus:
         assert module.__name__ == "realesrgan"
         assert calls == ["realesrgan"]
 
+    def test_status_import_maps_office_docs_to_markitdown(self, monkeypatch):
+        """office_docs is a feature bundle, not an importable module."""
+        import routes.shell_routes as shell_routes
+
+        attempted = []
+
+        def fake_import(name):
+            attempted.append(name)
+            if name == "office_docs":
+                raise ImportError("No module named 'office_docs'")
+            return SimpleNamespace(__name__=name)
+
+        monkeypatch.setattr(
+            shell_routes, "prepare_optional_dependency_import", lambda name: None
+        )
+        monkeypatch.setattr(shell_routes.importlib, "import_module", fake_import)
+
+        module = _import_optional_dependency_for_status("office_docs")
+
+        assert module.__name__ == "markitdown"
+        assert attempted == ["markitdown"]
+
 
 class TestSshBaseArgv:
     def test_basic_host_no_port(self):
