@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
+from src.tool_utils import clip_middle
 from src.turn_contract import note_read_intent
 from backend.agent.compact_editor import editor_batch_continues
 from backend.agent.compact_tool_surface import canonical
@@ -1057,6 +1058,26 @@ def bounded_search_observation(output, budget=8000):
     return compact(output, budget)
 
 
+#: Tools whose output is a log: the reason for a failure is at its end.
+COMMAND_TOOLS = frozenset({'bash', 'python', 'host_shell', 'manage_bg_jobs'})
+
+
+def _command_observation(output, budget=8000):
+    """Fit a command's result in the budget without losing the end of its output."""
+    if isinstance(output, str):
+        return clip_middle(output, budget)
+    texts = [key for key in ('output', 'stdout', 'stderr', 'error') if isinstance(output.get(key), str)]
+    room = budget
+    while True:
+        # Encoding makes text longer by an amount that depends on the text, so
+        # shorten the output until the whole record fits.
+        encoded = json.dumps({**output, **{key: clip_middle(output[key], room) for key in texts}},
+                             ensure_ascii=False)
+        if len(encoded) <= budget or room < 200:
+            return encoded
+        room = min(room - 100, room * budget // len(encoded))
+
+
 def preview_tool_result_text(result, tool, args):
     """Preserve failure evidence before applying the observation budget."""
     if result.get('settlement_message'):
@@ -1118,6 +1139,8 @@ def preview_tool_result_text(result, tool, args):
         # entries before the observation cap can cut inside a quoted string,
         # leaving neither the model nor canonical renderer usable evidence.
         output = result['results']
+    if canonical(tool) in COMMAND_TOOLS:
+        output = _command_observation(output)
     output = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
     if canonical(tool) == 'web_search' and not result.get('error') and result.get('exit_code') in (None, 0):
         output = bounded_search_observation(output)

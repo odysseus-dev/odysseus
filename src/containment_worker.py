@@ -89,7 +89,7 @@ async def supervise(payload: dict) -> None:
                   "timed_out": result.timed_out}
         report["containment"]["executed"] = True
         if result.output_truncated:
-            output = "\n…[output truncated by containment capture limit]…\n"
+            output = "\n…[output truncated by containment capture limit]…\n" + result.stdout_rest + result.stderr_rest
     except BaseException as exc:
         record = containment._load_records().get(grant.id, {})
         if not record.get("pid") and not record.get("release"):

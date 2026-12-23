@@ -44,7 +44,7 @@ from src.constants import (
     WORKSPACE_MOUNT,
 )
 from src.path_confinement import canonical_root, confine, is_inside
-from src.tool_utils import _truncate, get_mcp_manager
+from src.tool_utils import _truncate, clip_middle, get_mcp_manager
 from src.tool_types import ToolBlock
 from src.agent_runtime.resource_binding import (
     NATIVE_FILESYSTEM_TOOLS, active_resource_operation, bind_resource_operation,
@@ -2986,4 +2986,5 @@ def format_tool_result(description: str, result: Dict) -> str:
     # External execution bridges are allowed to return canonical result shapes
     # without using the built-in tools' output cap. Bound the final model-facing
     # text here so one verbose command cannot consume the next request window.
-    return _truncate("\n".join(parts))
+    # The end goes with the start: it holds the exit code and usually the reason.
+    return clip_middle("\n".join(parts))

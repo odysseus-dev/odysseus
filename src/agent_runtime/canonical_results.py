@@ -56,8 +56,13 @@ def operation_outcome_fields(action):
 
 def result_projection(block, result, call_id):
     is_document = block.tool_type in {'create_document', 'edit_document', 'update_document'}
-    output = render_tool_output(block, result, is_doc_tool=is_document,
-                                _truncate=lambda value: str(value)[:8000])
+    from backend.agent.compact_responses import COMMAND_TOOLS
+    from src.tool_utils import clip_middle
+
+    is_command = block.tool_type in COMMAND_TOOLS
+    output = render_tool_output(
+        block, result, is_doc_tool=is_document,
+        _truncate=lambda value: clip_middle(str(value), 8000) if is_command else str(value)[:8000])
     fields = tool_output_fields(block, result, full_command=block.content,
                                 tool_call_id=call_id, is_doc_tool=is_document,
                                 _pending_ask_user_event=result.get('ask_user'))

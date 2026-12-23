@@ -17,6 +17,7 @@ import httpx
 
 from src import containment
 from src.constants import AGENT_ISOLATED_TMP_DIRNAME, MAX_OUTPUT_CHARS, WORKSPACE_MOUNT
+from src.tool_utils import clip_middle
 
 logger = logging.getLogger(__name__)
 
@@ -552,7 +553,7 @@ def _adhoc_http_guard_result(tool: str, legacy_message: str) -> dict:
 async def _run_owned_command(command, ctx: dict, *, tool: str, timeout: int, argv: bool = False,
                              readonly_extra: tuple = ()) -> dict:
     from src.agent_runtime.journal import current_action_receipt, record_dispatch_result
-    from src.tool_execution import agent_cwd, _truncate
+    from src.tool_execution import agent_cwd
 
     grant = None
     launch = None
@@ -619,37 +620,35 @@ async def _run_owned_command(command, ctx: dict, *, tool: str, timeout: int, arg
     boundary = result.grant.to_dict()
     boundary["executed"] = True
     teardown = result.release.to_dict() if result.release else {"dead": False}
-    output = result.stdout.rstrip()
-    if result.stderr.rstrip():
-        output = (output + "\nSTDERR: " + result.stderr.rstrip()).strip()
+    stdout, stderr = result.stdout + result.stdout_rest, result.stderr + result.stderr_rest
+    output = stdout.rstrip()
+    if stderr.rstrip():
+        output = (output + "\nSTDERR: " + stderr.rstrip()).strip()
     truncated = result.output_truncated or len(output) > MAX_OUTPUT_CHARS
     capture_note = " Captured output was truncated." if truncated else ""
     common = {"containment": boundary, "teardown": teardown, "output_truncated": truncated}
     if not teardown["dead"]:
         return attest({**common, "error": f"{tool}: process teardown could not verify death.{capture_note}",
                 "failure_kind": "process_teardown_failed", "exit_code": 1,
-                "stdout": _truncate(result.stdout, MAX_OUTPUT_CHARS),
-                "stderr": _truncate(result.stderr, MAX_OUTPUT_CHARS)})
+                "stdout": clip_middle(stdout),
+                "stderr": clip_middle(stderr)})
     if result.timed_out:
         return attest({**common, "error": f"{tool}: timed out after {timeout}s; process tree terminated.{capture_note}",
-                "exit_code": 124, "timed_out": True, "stdout": _truncate(result.stdout, MAX_OUTPUT_CHARS),
-                "stderr": _truncate(result.stderr, MAX_OUTPUT_CHARS)})
+                "exit_code": 124, "timed_out": True, "stdout": clip_middle(stdout),
+                "stderr": clip_middle(stderr)})
     if tool == "python":
-        child_failure = _python_child_runtime_failure(result.stdout, result.stderr, result.exit_code)
+        child_failure = _python_child_runtime_failure(stdout, stderr, result.exit_code)
         if child_failure:
-            return attest({**common, "error": _truncate("python: a child operation failed despite a zero Python exit status:\n" + child_failure, MAX_OUTPUT_CHARS),
-                    "exit_code": 1, "stderr": _truncate(result.stderr, MAX_OUTPUT_CHARS)})
-    if truncated:
-        note = "\n…[output truncated by containment capture limit]…"
-        output = output[:MAX_OUTPUT_CHARS - len(note)] + note
-    return attest({**common, "output": _truncate(output, MAX_OUTPUT_CHARS) or "(no output)",
+            return attest({**common, "error": clip_middle("python: a child operation failed despite a zero Python exit status:\n" + child_failure),
+                    "exit_code": 1, "stderr": clip_middle(stderr)})
+    return attest({**common, "output": clip_middle(output) or "(no output)",
                    "exit_code": result.exit_code if result.exit_code is not None else 1},
                   succeeded=result.exit_code == 0)
 
 
 class BashTool:
     async def execute(self, content: str, ctx: dict) -> dict:
-        from src.tool_execution import agent_cwd, _truncate
+        from src.tool_execution import agent_cwd
         if isinstance(content, dict):
             content = str(content.get("command") or content.get("cmd") or content.get("code") or "")
         content = str(content or "").strip()
@@ -704,7 +703,6 @@ class BashTool:
 
 class HostShellTool:
     async def execute(self, content: str, ctx: dict) -> dict:
-        from src.tool_execution import _truncate
 
         try:
             args = json.loads(content) if str(content or "").strip().startswith("{") else {}
@@ -841,7 +839,7 @@ class HostShellTool:
             return {"error": "host_shell: bridge returned invalid payload", "exit_code": 1, "containment": boundary}
         if data.get("error"):
             return {
-                "error": _truncate(str(data["error"]), MAX_OUTPUT_CHARS),
+                "error": clip_middle(str(data["error"])),
                 "exit_code": 1,
                 "host_bridge": "tui",
                 "containment": boundary,
@@ -866,7 +864,7 @@ class HostShellTool:
             output = (output + "\nSTDERR: " + stderr.strip()).strip() if output else "STDERR: " + stderr.strip()
         boundary["executed"] = True
         result = {
-            "output": _truncate(output, MAX_OUTPUT_CHARS) or "(no output)",
+            "output": clip_middle(output) or "(no output)",
             "exit_code": exit_code,
             "host_bridge": "tui",
             "containment": boundary,
@@ -948,7 +946,7 @@ def _python_with_configured_import_paths(content: str, env: dict | None) -> str:
 
 class PythonTool:
     async def execute(self, content: str, ctx: dict) -> dict:
-        from src.tool_execution import agent_cwd, _truncate
+        from src.tool_execution import agent_cwd
         if re.search(
             r"\b(?:requests\.(?:get|post|put|delete|request)|urllib\.request(?:\.\w+)?|httpx\.(?:get|post|request))\s*\(",
             content,

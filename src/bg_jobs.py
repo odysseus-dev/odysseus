@@ -38,6 +38,7 @@ from core.platform_compat import (
 
 from src import process_ownership
 from src.constants import BG_JOBS_DIR, BG_JOBS_FILE
+from src.tool_utils import clip_middle
 
 _JOBS_DIR = Path(BG_JOBS_DIR)
 _STORE = Path(BG_JOBS_FILE)
@@ -202,10 +203,7 @@ def _read_output(rec: Dict[str, Any]) -> str:
     except Exception:
         return ""
     if len(txt) > _MAX_OUTPUT_CHARS:
-        # Keep head + tail — the interesting bits are usually at both ends.
-        head = txt[: _MAX_OUTPUT_CHARS // 2]
-        tail = txt[-_MAX_OUTPUT_CHARS // 2:]
-        txt = head + "\n…[truncated]…\n" + tail
+        txt = clip_middle(txt, _MAX_OUTPUT_CHARS)
     return txt
 
 

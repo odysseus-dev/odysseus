@@ -74,6 +74,7 @@ from src.constants import (
     MAX_OUTPUT_CHARS,
     WORKSPACE_MOUNT,
 )
+from src.tool_utils import left_out_note
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +285,10 @@ class ContainmentResult:
     output_truncated: bool
     grant: ContainmentGrant
     release: Optional["ReleaseOutcome"] = None
+    #: What came after the capture limit, at most as long again: its end, with a
+    #: note in front when even that did not hold everything.
+    stdout_rest: str = ""
+    stderr_rest: str = ""
 
 
 #: The termination receipt is generic lifecycle evidence, not a containment
@@ -1016,14 +1021,33 @@ def _spawn_kwargs(grant: ContainmentGrant) -> dict[str, Any]:
     return kwargs
 
 
-async def _drain(stream, buffer: list[str], budget: list[int], output_cb=None) -> None:
+class _Rest:
+    """The end of the text that arrived after a stream's capture limit."""
+
+    def __init__(self, limit: int):
+        self._limit = limit
+        self._text = ""
+        self._left_out = 0
+
+    def feed(self, text: str) -> None:
+        self._text += text
+        extra = len(self._text) - self._limit
+        if extra > 0:
+            self._left_out += extra
+            self._text = self._text[extra:]
+
+    def __str__(self) -> str:
+        return (left_out_note(self._left_out) if self._left_out else "") + self._text
+
+
+async def _drain(stream, buffer: list[str], budget: list[int], rest: _Rest, output_cb=None) -> None:
     """Read a stream to EOF, keeping at most ``budget[0]`` bytes.
 
-    Reading past the cap and discarding is deliberate: stopping the read would
-    block the child on a full pipe, which turns an output cap into a hang.
-    ``budget[0]`` is set to -1 once anything has actually been dropped, so the
-    caller reports truncation only when bytes were lost — output that exactly
-    fills the cap is not truncated.
+    Reading past the cap is deliberate: stopping the read would block the child
+    on a full pipe, which turns an output cap into a hang. ``rest`` keeps the
+    end of what came after it, where a failing command says why.
+    ``budget[0]`` is set to -1 once anything went past the cap, so output that
+    exactly fills it is not reported as truncated.
     Each stream gets its own budget so the split between stdout and stderr does
     not depend on which reader happened to be scheduled first.
     """
@@ -1043,16 +1067,16 @@ async def _drain(stream, buffer: list[str], budget: list[int], output_cb=None) -
     while True:
         line = await stream.read(65536)
         if not line:
-            emit(decoder.decode(b"", final=True))
+            (emit if budget[0] >= 0 else rest.feed)(decoder.decode(b"", final=True))
             break
-        if budget[0] < 0:
-            continue
-        chunk = line[:budget[0]]
-        if chunk:
-            emit(decoder.decode(chunk))
-            if budget[0] < 0:
-                continue
-        budget[0] = budget[0] - len(line) if len(line) <= budget[0] else -1
+        kept = max(budget[0], 0)
+        if kept:
+            emit(decoder.decode(line[:kept]))
+        if len(line) > kept:
+            budget[0] = -1
+            rest.feed(decoder.decode(line[kept:]))
+        elif budget[0] >= 0:
+            budget[0] -= len(line)
 
 
 async def run(
@@ -1159,8 +1183,9 @@ async def run(
     err_buf: list[str] = []
     out_budget = [int(spec.max_output_bytes)]
     err_budget = [int(spec.max_output_bytes)]
+    out_rest, err_rest = _Rest(int(spec.max_output_bytes)), _Rest(int(spec.max_output_bytes))
     started = time.time()
-    readers = [asyncio.create_task(_drain(proc.stderr, err_buf, err_budget, output_cb))]
+    readers = [asyncio.create_task(_drain(proc.stderr, err_buf, err_budget, err_rest, output_cb))]
     ready = marker is None
     execution_started = marker is None
     async def _wait() -> None:
@@ -1191,7 +1216,7 @@ async def run(
             execution_started = True
             proc.stdin.write(expected)
             await proc.stdin.drain()
-        readers.append(asyncio.create_task(_drain(proc.stdout, out_buf, out_budget, output_cb)))
+        readers.append(asyncio.create_task(_drain(proc.stdout, out_buf, out_budget, out_rest, output_cb)))
         # Pipe backpressure is execution time too. Feeding a child that never
         # reads stdin must remain inside the same timeout/cancellation scope.
         if (stdin is not None or marker is not None) and proc.stdin is not None:
@@ -1210,7 +1235,8 @@ async def run(
             await asyncio.sleep(2.0)
             if progress_cb:
                 try:
-                    tail = "\n".join(("".join(out_buf) + "".join(err_buf)).splitlines()[-12:])[-8192:]
+                    captured = "".join([*out_buf, str(out_rest), *err_buf, str(err_rest)])
+                    tail = "\n".join(captured.splitlines()[-12:])[-8192:]
                     await progress_cb({"elapsed_s": round(time.time() - started, 1), "tail": tail})
                 except Exception:
                     pass
@@ -1262,6 +1288,8 @@ async def run(
         output_truncated=out_budget[0] < 0 or err_budget[0] < 0,
         grant=live,
         release=outcome,
+        stdout_rest=str(out_rest),
+        stderr_rest=str(err_rest),
     )
 
 
