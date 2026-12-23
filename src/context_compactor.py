@@ -189,6 +189,9 @@ def keep_recent_image_turns(messages: List[Dict], *, keep: int = 2) -> List[Dict
 
 COMPACT_THRESHOLD = 0.85  # Trigger compaction at 85% of context window
 SUMMARY_MAX_TOKENS = 1024
+# Summaries may take up to one part in this many of the context window.
+SUMMARY_CONTEXT_SHARE = 8
+_SUMMARY_HEADING = "[Conversation summary"
 SMALL_CONTEXT_LIMIT = 8192  # Models with context <= this get aggressive trimming
 
 
@@ -262,6 +265,51 @@ def _adjust_split_point_for_tool_groups(msgs: List[Dict], split_point: int) -> i
         else:
             i += 1
     return split_point
+
+
+def _split_before_user_message(msgs: List[Dict], split_point: int) -> int:
+    """Move split_point to the nearest message that starts an exchange.
+
+    The kept messages must start with a user message: the agent engine and many
+    chat templates refuse a conversation that starts with an assistant message
+    or a tool result. 0 means that there is nothing to split.
+    """
+    starts = [
+        index for index, msg in enumerate(msgs)
+        if index and isinstance(msg, Mapping) and msg.get("role") == "user"
+    ]
+    # The later one of two equally near messages frees more room.
+    return min(starts, key=lambda index: (abs(index - split_point), -index), default=0)
+
+
+def start_with_user_message(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Put a note before a conversation that starts with an assistant message.
+
+    That happens when the first message was deleted or did not fit any more.
+    """
+    first = next((i for i, m in enumerate(messages) if m.get("role") != "system"), None)
+    if first is None or messages[first].get("role") != "assistant":
+        return messages
+    note = {"role": "user", "content": "[Earlier messages of this conversation are not shown.]"}
+    return [*messages[:first], note, *messages[first:]]
+
+
+def _is_summary(msg: Mapping[str, Any]) -> bool:
+    return msg.get("role") == "system" and _content_as_text(msg.get("content")).startswith(_SUMMARY_HEADING)
+
+
+def _summaries_to_replace(system_msgs: List[Dict], context_length: int) -> List[Dict]:
+    """Earlier summaries that the next one must take in.
+
+    Several detailed summaries are better than one, as long as they leave room
+    for the conversation. In a small window they would otherwise fill it, and
+    every message would start another summary.
+    """
+    summaries = [msg for msg in system_msgs if _is_summary(msg)]
+    room = context_length // SUMMARY_CONTEXT_SHARE
+    if summaries and estimate_tokens(summaries) + SUMMARY_MAX_TOKENS > room:
+        return summaries
+    return []
 
 
 def _sanitize_one_tool_call(call: Any) -> Optional[Dict[str, Any]]:
@@ -1350,6 +1398,9 @@ async def maybe_compact(
         else:
             convo_msgs.append(msg)
 
+    # Safe mode keeps the current request by itself, so it may split a long turn.
+    find_split = _adjust_split_point_for_tool_groups if safe_mode else _split_before_user_message
+
     # Establish one authoritative stored-history selection for both summary input
     # and persisted deletion boundaries whenever stored history is tracked.
     history_split_index: Optional[int] = None
@@ -1383,7 +1434,7 @@ async def maybe_compact(
             return messages, context_length, False
 
         hist_convo_dicts = [_record_to_dict(m) for _, m in convo_in_hist]
-        half = _adjust_split_point_for_tool_groups(
+        half = find_split(
             hist_convo_dicts, len(hist_convo_dicts) // 2
         )
         if half <= 0 or half >= len(convo_in_hist):
@@ -1422,7 +1473,7 @@ async def maybe_compact(
             return messages, context_length, False
 
         coord_dicts = [m for _, m in coord_convo]
-        half = _adjust_split_point_for_tool_groups(
+        half = find_split(
             coord_dicts, len(coord_dicts) // 2
         )
         if half <= 0 or half >= len(coord_convo):
@@ -1450,7 +1501,9 @@ async def maybe_compact(
         if len(convo_msgs) < 4:
             return messages, context_length, False
         split_point = len(convo_msgs) // 2
-        split_point = _adjust_split_point_for_tool_groups(convo_msgs, split_point)
+        split_point = find_split(convo_msgs, split_point)
+        if split_point <= 0:
+            return messages, context_length, False
         older = convo_msgs[:split_point]
         recent = convo_msgs[split_point:]
 
@@ -1478,8 +1531,13 @@ async def maybe_compact(
     if source_snapshot is not None:
         source_snapshot["split"] = history_split_index
 
+    replaced = [] if safe_mode else _summaries_to_replace(system_msgs, context_length)
+
     # Build the text to summarize
-    convo_text = "\n".join(_format_convo_turn_for_summary(msg) for msg in older)
+    convo_text = "\n".join([
+        *(f"EARLIER SUMMARY: {_content_as_text(msg.get('content'))}" for msg in replaced),
+        *(_format_convo_turn_for_summary(msg) for msg in older),
+    ])
 
     # Count prior compactions from existing summary messages
     compaction_count = sum(
@@ -1504,6 +1562,11 @@ async def maybe_compact(
     ).replace(
         "{n}", str(compaction_count + 1)
     )
+    if replaced:
+        prompt += (
+            "\n\nThe text starts with the summary of what came before. Your summary replaces it, "
+            "so carry over everything in it that still matters."
+        )
     summary_messages = [
         {"role": "system", "content": prompt},
         {"role": "user", "content": convo_text},
@@ -1534,7 +1597,8 @@ async def maybe_compact(
     ):
         return messages, context_length, False
 
-    summary_untrusted = _summary_is_untrusted(older)
+    summary_untrusted = _summary_is_untrusted([*replaced, *older])
+    kept_system_msgs = [msg for msg in system_msgs if msg not in replaced]
     summary_msg = {
         "role": "system",
         "content": f"[Conversation summary — earlier messages were compacted]\n{summary}",
@@ -1549,7 +1613,7 @@ async def maybe_compact(
         compacted = copy.deepcopy(_strip_internal_history_keys(system_msgs + [summary_msg] + recent))
     else:
         compacted = _strip_internal_history_keys(
-            _sanitize_tool_messages(system_msgs + [summary_msg] + recent)
+            _sanitize_tool_messages(kept_system_msgs + [summary_msg] + recent)
         )
 
     if compaction_state is not None:
@@ -1559,6 +1623,7 @@ async def maybe_compact(
             "summary_untrusted": summary_untrusted,
             "system_msg_count": len(system_msgs),
             "history_split_index": history_split_index,
+            "replaced_summaries": len(replaced),
             "planned_state": planned_state,
             # The caller's chosen mode is part of the plan itself, whether the
             # plan is applied now (persist) or deferred. A deferred plan that
@@ -1577,6 +1642,7 @@ async def maybe_compact(
             system_msg_count=len(system_msgs),
             summary_untrusted=summary_untrusted,
             history_split_index=history_split_index,
+            replaced_summaries=len(replaced),
             planned_state=planned_state,
             nondestructive=safe_mode,
             source_snapshot=source_snapshot,
@@ -1629,6 +1695,7 @@ def apply_compaction_state(
         "summary_untrusted": state.get("summary_untrusted") is True,
         "history_split_index": history_split_index if isinstance(history_split_index, int) else None,
         "nondestructive": nondestructive,
+        "replaced_summaries": state.get("replaced_summaries", 0),
     }
     if isinstance(planned_state, dict):
         call_kwargs["planned_state"] = planned_state
@@ -1672,6 +1739,7 @@ def _update_session_history(
     summary_untrusted: bool = False,
     *,
     history_split_index: Optional[int] = None,
+    replaced_summaries: int = 0,
     planned_state: Optional[Dict[str, Any]] = None,
     nondestructive: bool = False,
     source_snapshot: Optional[Dict[str, Any]] = None,
@@ -1791,6 +1859,13 @@ def _update_session_history(
 
     # Keep leading system messages only from real persisted system messages
     system_prefix = list(session.history[:real_system_count])
+    earlier = [m for m in system_prefix if _is_summary(_record_to_dict(m))]
+    if replaced_summaries:
+        if len(earlier) != replaced_summaries:
+            return False
+        system_prefix = [m for m in system_prefix if m not in earlier]
+    else:
+        earlier = []
     recent_history = session.history[effective_split:]
     excluded_prefix = [
         m for m in session.history[real_system_count:effective_split]
@@ -1802,12 +1877,14 @@ def _update_session_history(
         content=f"[Conversation summary]\n{summary}",
         metadata={
             "compacted": True,
-            "summarized_count": effective_split - real_system_count - len(excluded_prefix),
+            "summarized_count": effective_split - real_system_count - len(excluded_prefix) + sum(
+                _msg_metadata(m).get("summarized_count") or 0 for m in earlier
+            ),
             **_summary_gate_metadata(
                 summary_untrusted
                 or _summary_is_untrusted([
                     item.to_dict() if hasattr(item, "to_dict") else item
-                    for item in session.history[real_system_count:effective_split]
+                    for item in [*earlier, *session.history[real_system_count:effective_split]]
                     if _msg_metadata(item).get("source") != "slash"
                 ])
             ),

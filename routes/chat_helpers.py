@@ -16,7 +16,7 @@ from core.database import SessionLocal
 from core.database import Session as DBSession, ModelEndpoint
 from src.llm_core import normalize_model_id
 from src.endpoint_resolver import normalize_base
-from src.context_compactor import maybe_compact, trim_for_context
+from src.context_compactor import maybe_compact, start_with_user_message, trim_for_context
 from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
 from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
@@ -1397,7 +1397,8 @@ async def build_chat_context(
     _before_trim_messages = len(messages)
     _before_trim_tokens = estimate_tokens(messages)
     if not defer_context_shaping:
-        messages = trim_for_context(messages, context_length)
+        messages = start_with_user_message(trim_for_context(messages, context_length))
+    route_messages = start_with_user_message(route_messages)
     _after_trim_messages = len(messages)
     _after_trim_tokens = estimate_tokens(messages)
     _context_trimmed = _after_trim_messages < _before_trim_messages or _after_trim_tokens < _before_trim_tokens
@@ -1679,7 +1680,6 @@ def clean_thinking_for_save(content: str, metadata: dict | None = None) -> tuple
     return content, md
 
 
-def save_assistant_response(
 def merge_web_sources(known: Optional[list], found: Optional[list]) -> list:
     """Add the sources whose address is not listed yet, in the order they were found."""
     merged = {}
@@ -1689,6 +1689,7 @@ def merge_web_sources(known: Optional[list], found: Optional[list]) -> list:
     return list(merged.values())
 
 
+def save_assistant_response(
     sess,
     session_manager,
     session_id: str,

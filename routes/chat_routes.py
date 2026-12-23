@@ -41,6 +41,7 @@ from src.model_context import estimate_tokens
 from src.context_compactor import (
     apply_compaction_state,
     maybe_compact,
+    start_with_user_message,
     trim_for_context,
 )
 from src.chat_helpers import coerce_message_and_session
@@ -74,8 +75,8 @@ from routes.chat_helpers import (
     resolve_session_auth,
     build_chat_context,
     save_assistant_response,
-    run_post_response_tasks,
     merge_web_sources,
+    run_post_response_tasks,
     accumulate_token_usage,
     clean_thinking_for_save,
     clean_repeated_assistant_content,
@@ -1760,7 +1761,7 @@ def _chat_candidate_request_factory(
         )
         if not context_length:
             context_length = fallback_context_length
-        request_messages = trim_for_context(candidate_messages, context_length)
+        request_messages = start_with_user_message(trim_for_context(candidate_messages, context_length))
         state["requests"][index] = request_messages
         state["context_lengths"][index] = context_length
         state["compactions"][index] = compaction_state
@@ -5314,8 +5315,8 @@ def setup_chat_routes(
                         active_email=active_email_ctx,
                         session_id=session,
                         history_session=sess,
-                        disabled_tools=disabled_tools if disabled_tools else None,
                         messages_hold_history=True,
+                        disabled_tools=disabled_tools if disabled_tools else None,
                         tool_policy=tool_policy,
                         owner=_user,
                         fallbacks=_foreground_candidates[1:],
