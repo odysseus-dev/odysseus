@@ -674,6 +674,10 @@
       "deployment": "js/cookbook/domain/running/servePhase.js"
     },
     {
+      "source": "features/cookbook/domain/running/stoppedServer.js",
+      "deployment": "js/cookbook/domain/running/stoppedServer.js"
+    },
+    {
       "source": "features/documents/ui/panel/panelLifecycle.js",
       "deployment": "js/document/ui/panel/panelLifecycle.js",
       "legacyImports": [
@@ -690,6 +694,10 @@
     {
       "source": "features/cookbook/domain/serve/ggufFiles.js",
       "deployment": "js/cookbook/domain/serve/ggufFiles.js"
+    },
+    {
+      "source": "features/cookbook/domain/serve/contextMemory.js",
+      "deployment": "js/cookbook/domain/serve/contextMemory.js"
     },
     {
       "source": "features/tours/domain/tourDefinitions.js",
