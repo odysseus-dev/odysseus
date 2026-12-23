@@ -32,6 +32,7 @@ from core.platform_compat import (
     find_bash,
     kill_process_tree,
     pid_alive,
+    posix_shell_command,
     safe_chmod,
     which_tool,
 )
@@ -283,7 +284,7 @@ async def _remote_binary_available(
             "StrictHostKeyChecking=no",
             *port_args,
             remote,
-            check,
+            check if windows else posix_shell_command(check),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -308,7 +309,7 @@ def _remote_tmux_command(*args: str) -> str:
         'if [ -z "$ODYSSEUS_TMUX" ]; then echo "tmux not found" >&2; exit 127; fi; '
     )
     quoted = " ".join(shlex.quote(str(arg)) for arg in args)
-    return f'{_remote_posix_path_prefix()}{tmux}"$ODYSSEUS_TMUX" {quoted}'
+    return posix_shell_command(f'{_remote_posix_path_prefix()}{tmux}"$ODYSSEUS_TMUX" {quoted}')
 
 
 def _remote_tmux_launch_command(session_id: str, runner: str) -> str:
@@ -324,7 +325,7 @@ def _remote_tmux_launch_command(session_id: str, runner: str) -> str:
     sid = shlex.quote(str(session_id))
     runner_q = shlex.quote(str(runner))
     runner_exec = shlex.quote(f"./{runner}")
-    return (
+    return posix_shell_command(
         f'{_remote_posix_path_prefix()}{tmux}'
         f'chmod +x {runner_q} && '
         f'"$ODYSSEUS_TMUX" set-option -g history-limit 100000 2>/dev/null; '
@@ -1465,7 +1466,7 @@ def setup_cookbook_routes() -> APIRouter:
             try:
                 import subprocess
                 r = subprocess.run(
-                    ssh_base + [host_arg, script],
+                    ssh_base + [host_arg, posix_shell_command(script, shell="bash")],
                     capture_output=True, text=True, timeout=8,
                 )
                 if r.returncode == 0:
@@ -2618,6 +2619,8 @@ def setup_cookbook_routes() -> APIRouter:
             )
 
         try:
+            if platform != "windows":
+                setup_script = posix_shell_command(setup_script)
             _, stdout, stderr = await run_ssh_command_async(host, port, setup_script, timeout=120)
             output = stdout.decode(errors="replace") + stderr.decode(errors="replace")
             ok = "OK" in output

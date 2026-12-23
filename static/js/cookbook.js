@@ -36,6 +36,7 @@ import {
 import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import { normalizeCookbookModelDir } from './cookbookModelDirectories.js';
+import { sshScript } from './cookbook/domain/server/remoteCommand.js';
 import { withClipboardTextarea } from './shared/platform/clipboard.js';
 
 const STORAGE_KEY = 'cookbook-presets';
@@ -280,10 +281,9 @@ function _buildServerOpts(excludeLocal = false) {
   return html;
 }
 
-/** Wrap a command in SSH for a remote host, with proper single-quote escaping. */
+/** Run a POSIX command on a remote host. */
 export function _sshCmd(host, cmd, port) {
-  const portFlag = port && port !== '22' ? `-p ${port} ` : '';
-  return `ssh ${portFlag}${host} '${cmd.replace(/'/g, "'\\''")}'`;
+  return sshScript(host, cmd, { port });
 }
 
 /** Get SSH port for a given host (or task object) */
@@ -3793,17 +3793,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // ── Initialize sub-modules ──
 
-// Shared SSH-port resolver — sub-modules use this via the shared bundle
-// instead of redefining it. Kept here as the single source of truth.
-function _sshPrefix(port) {
-  return port && port !== '22' ? `-p ${port} ` : '';
-}
-
 const shared = {
   _envState,
   _sshCmd,
   _getPort,
-  _sshPrefix,
   _serverByVal,
   _serverKey,
   _selectedServer,

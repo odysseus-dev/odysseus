@@ -7,12 +7,15 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 import pytest
 
 from routes import shell_routes
 from routes.cookbook import package_status
 from routes.cookbook.package_probe import PACKAGES, probe
+
+LOGIN_SHELL = Path(__file__).parent / "helpers/login_shell.py"
 
 
 @pytest.fixture
@@ -24,7 +27,7 @@ def packages(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr(shell_routes, "_require_admin", lambda request: None)
     monkeypatch.setattr(shell_routes, "_reject_cross_site", lambda request: None)
-    monkeypatch.setattr(shell_routes, "_ssh_base_argv", lambda host, port: ["bash", "-c"])
+    monkeypatch.setattr(shell_routes, "_ssh_base_argv", lambda host, port: [sys.executable, str(LOGIN_SHELL)])
     monkeypatch.setattr(shell_routes, "_PACKAGE_STATUS_CACHE", {})
     monkeypatch.setattr(package_status, "_loaded", {})
     endpoint = next(route.endpoint for route in shell_routes.setup_shell_routes().routes

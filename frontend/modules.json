@@ -704,6 +704,10 @@
       "deployment": "js/cookbook/domain/serve/commandText.js"
     },
     {
+      "source": "features/cookbook/domain/server/remoteCommand.js",
+      "deployment": "js/cookbook/domain/server/remoteCommand.js"
+    },
+    {
       "source": "features/tours/domain/tourDefinitions.js",
       "deployment": "js/tours/domain/tourDefinitions.js"
     },

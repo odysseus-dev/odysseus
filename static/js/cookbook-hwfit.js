@@ -39,6 +39,7 @@ import spinnerModule from './spinner.js';
 import { _loadTasks, _tmuxGracefulKill, _nextAvailablePort, _taskPort } from './cookbookRunning.js';
 import { openCookbookDependencies } from './cookbook-diagnosis.js';
 import { _isLiveTask } from './cookbook/domain/running/taskPresentation.js';
+import { shellQuote, sshScript } from './cookbook/domain/server/remoteCommand.js';
 
 // Map a serve-backend code (vllm / sglang / llamacpp / mlx) → the package name
 // the Dependencies API reports. Used to look up "is this backend installed
@@ -2450,21 +2451,16 @@ export function _hwfitInit() {
     }
   }
 
-  function _singleQuote(value) {
-    return `'${String(value || '').replace(/'/g, `'\"'\"'`)}'`;
-  }
-
   function _serverKeyCommand(host, port, publicKey) {
-    const pf = port && port !== '22' ? `-p ${port} ` : '';
     const remote = [
-      `KEY=${_singleQuote(publicKey)}`,
+      `KEY=${shellQuote(publicKey)}`,
       'mkdir -p ~/.ssh',
       'chmod 700 ~/.ssh',
       'touch ~/.ssh/authorized_keys',
       '(grep -qxF "$KEY" ~/.ssh/authorized_keys || printf "%s\\n" "$KEY" >> ~/.ssh/authorized_keys)',
       'chmod 600 ~/.ssh/authorized_keys',
     ].join(' && ');
-    return `ssh -o StrictHostKeyChecking=accept-new ${pf}${host} ${_singleQuote(remote)}`;
+    return sshScript(host, remote, { port, options: '-o StrictHostKeyChecking=accept-new' });
   }
 
   async function _fetchCookbookSshKey(generate = false) {

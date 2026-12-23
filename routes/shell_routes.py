@@ -16,7 +16,7 @@ import time
 from collections import namedtuple
 from pathlib import Path
 from typing import Dict, Any
-from core.platform_compat import IS_APPLE_SILICON, which_tool
+from core.platform_compat import IS_APPLE_SILICON, posix_shell_command, which_tool
 from core.middleware import INTERNAL_TOOL_USER
 from src.host_docker_access import (
     HOST_DOCKER_ACCESS_HINT,
@@ -110,6 +110,10 @@ def _ssh_base_argv(host: str, ssh_port: str | None) -> list[str]:
         argv += ["-p", port]
     argv.append(str(host).strip())
     return argv
+
+
+def _ssh_script_argv(host: str, ssh_port: str | None, script: str) -> list[str]:
+    return [*_ssh_base_argv(host, ssh_port), posix_shell_command(script)]
 
 
 def _venv_activate_prefix(venv: str | None) -> str:
@@ -1362,7 +1366,7 @@ def setup_shell_routes() -> APIRouter:
                 # the remote; quoting it breaks ~/venv activation.
                 src = _venv_activate_prefix(venv)
                 inner = src + package_status.probe_command(remote_names)
-                argv = _ssh_base_argv(host, ssh_port) + [inner]
+                argv = _ssh_script_argv(host, ssh_port, inner)
                 proc = await asyncio.create_subprocess_exec(
                     *argv,
                     stdout=asyncio.subprocess.PIPE,
@@ -1391,7 +1395,7 @@ def setup_shell_routes() -> APIRouter:
                         '$HOME/llama.cpp/build/bin:$HOME/llama.cpp/build-vulkan/bin:$PATH"; '
                         "command -v llama-server 2>/dev/null || true"
                     )
-                    argv = _ssh_base_argv(host, ssh_port) + [inner]
+                    argv = _ssh_script_argv(host, ssh_port, inner)
                     proc = await asyncio.create_subprocess_exec(
                         *argv,
                         stdout=asyncio.subprocess.PIPE,
@@ -1432,7 +1436,7 @@ def setup_shell_routes() -> APIRouter:
                     )
                 checks.append("echo '---OSREL---'; cat /etc/os-release 2>/dev/null || { [ \"$(uname -s 2>/dev/null)\" = \"Darwin\" ] && echo ID=macos; } || true")
                 inner = " ; ".join(checks)
-                argv = _ssh_base_argv(host, ssh_port) + [inner]
+                argv = _ssh_script_argv(host, ssh_port, inner)
                 proc = await asyncio.create_subprocess_exec(
                     *argv,
                     stdout=asyncio.subprocess.PIPE,
@@ -1533,11 +1537,11 @@ def setup_shell_routes() -> APIRouter:
                     pkg["installed"] = None
                     pkg["status_note"] = pkg["probe_error"] = "The packages of this server could not be checked."
                 else:
+                    pkg["details"] = probe
                     pkg["installed"] = package_status.is_installed(pkg["name"], probe)
                     pkg["status_note"] = package_status.status_note(pkg["name"], probe) or None
 
             # llama_cpp partial-state probe: when the package is installed
-                    pkg["details"] = probe
             # but the wheel was built CPU-only AND the target has NVIDIA
             # hardware, mark the row as partial (yellow/orange) with a
             # one-click upgrade to the CUDA wheel. Without this the row
@@ -1575,7 +1579,7 @@ def setup_shell_routes() -> APIRouter:
                             '&& nvidia-smi -L 2>/dev/null | grep -q "GPU " '
                             '&& echo nvidia=1 || echo nvidia=0'
                         )
-                        argv = _ssh_base_argv(host, ssh_port) + [probe]
+                        argv = _ssh_script_argv(host, ssh_port, probe)
                         proc = await asyncio.create_subprocess_exec(
                             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                         )
@@ -1811,7 +1815,7 @@ def setup_shell_routes() -> APIRouter:
         )
         try:
             if host:
-                argv = _ssh_base_argv(host, ssh_port) + [script]
+                argv = _ssh_script_argv(host, ssh_port, script)
             else:
                 argv = ["bash", "-lc", script]
         except ValueError as e:
@@ -1870,7 +1874,7 @@ def setup_shell_routes() -> APIRouter:
         cmd = _llama_cpp_rebuild_cmd(update_source=update_source)
         try:
             argv = (
-                (_ssh_base_argv(host, ssh_port) + [cmd])
+                _ssh_script_argv(host, ssh_port, cmd)
                 if host
                 else ["bash", "-lc", cmd]
             )

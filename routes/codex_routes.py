@@ -17,6 +17,7 @@ from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from core.middleware import require_admin
+from core.platform_compat import posix_shell_command
 from src.auth_helpers import require_authenticated_request, require_user
 from src.tool_implementations import do_manage_notes
 from core.notes_markdown import null_folded_field_error
@@ -702,7 +703,7 @@ def setup_codex_routes(
             )
             try:
                 rc, stdout_b, stderr_b = await run_ssh_command_async(
-                    host, ssh_port, inner, timeout=15.0
+                    host, ssh_port, posix_shell_command(inner), timeout=15.0
                 )
                 result = {
                     "exit_code": rc,

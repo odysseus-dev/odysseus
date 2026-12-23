@@ -15,6 +15,7 @@ import {
   _isFinishedDownload, _isLiveTask, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
 } from './cookbook/domain/running/taskPresentation.js';
 import { _parseServePhase } from './cookbook/domain/running/servePhase.js';
+import { shellQuote as _shQuote, sshCommand, sshScript } from './cookbook/domain/server/remoteCommand.js';
 import { _describeStoppedServer, _serverWorkedUntilItExited } from './cookbook/domain/running/stoppedServer.js';
 
 export { _parseServePhase };
@@ -252,7 +253,6 @@ function _buildCrashReport(task, outputText) {
 let _envState;
 let _sshCmd;
 let _getPort;
-let _sshPrefix;
 let _getPlatform;
 let _isWindows;
 let _buildEnvPrefix;
@@ -851,67 +851,53 @@ function _taskRemoteHost(task) {
   return task?.remoteHost || task?.payload?.remote_host || '';
 }
 
-function _remoteTmuxPrefix() {
-  return 'PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; ';
+function _onTaskHost(task, script) {
+  const host = _taskRemoteHost(task);
+  return host ? sshScript(host, script, { port: _getPort(task) }) : script;
 }
 
 export function _tmuxCmd(task, tmuxArgs) {
   if (_isWindows(task)) {
     return _winSessionCmd(task, tmuxArgs);
   }
-  const host = _taskRemoteHost(task);
-  if (host) {
-    return `ssh ${_sshPrefix(_getPort(task))}${host} '${_remoteTmuxPrefix()}tmux ${tmuxArgs}' 2>/dev/null`;
-  }
-  return `tmux ${tmuxArgs} 2>/dev/null`;
+  return `${_onTaskHost(task, `tmux ${tmuxArgs}`)} 2>/dev/null`;
+}
+
+// A session's file on a Windows host. The variable stays outside the quotes:
+// PowerShell does not expand it inside single quotes.
+function _winSessionFile(task, extension) {
+  const folder = _taskRemoteHost(task) ? 'odysseus-sessions' : 'odysseus-tmux';
+  return `(Join-Path $env:TEMP '${folder}\\${task.sessionId}.${extension}')`;
 }
 
 function _winSessionCmd(task, tmuxArgs) {
-  const host = _taskRemoteHost(task);
-  const sd = host ? '$env:TEMP\\odysseus-sessions' : '$env:TEMP\\odysseus-tmux';
-  const sid = task.sessionId;
-  const pf = _sshPrefix(_getPort(task));
   if (tmuxArgs.includes('capture-pane')) {
     const lines = tmuxArgs.match(/-S\s*-?(\d+)/)?.[1] || '200';
-    const ps = host
-      ? `Get-Content '${sd}\\${sid}.log' -Tail ${lines} -ErrorAction SilentlyContinue`
-      : `Get-Content (Join-Path $env:TEMP 'odysseus-tmux\\${sid}.log') -Tail ${lines} -ErrorAction SilentlyContinue`;
-    return _winPowerShellCmd(task, ps);
+    return _winPowerShellCmd(task, `Get-Content ${_winSessionFile(task, 'log')} -Tail ${lines} -ErrorAction SilentlyContinue`);
   }
+  const readPid = `$p = Get-Content ${_winSessionFile(task, 'pid')} -ErrorAction SilentlyContinue`;
   if (tmuxArgs.includes('has-session')) {
-    const ps = host
-      ? `$p = Get-Content '${sd}\\${sid}.pid' -ErrorAction SilentlyContinue; if ($p) { Get-Process -Id $p -ErrorAction SilentlyContinue | Out-Null; if ($?) { exit 0 } else { exit 1 } } else { exit 1 }`
-      : `$p = Get-Content (Join-Path $env:TEMP 'odysseus-tmux\\${sid}.pid') -ErrorAction SilentlyContinue; if ($p) { Get-Process -Id $p -ErrorAction SilentlyContinue | Out-Null; if ($?) { exit 0 } else { exit 1 } } else { exit 1 }`;
-    return _winPowerShellCmd(task, ps);
+    return _winPowerShellCmd(task, `${readPid}; if ($p) { Get-Process -Id $p -ErrorAction SilentlyContinue | Out-Null; if ($?) { exit 0 } else { exit 1 } } else { exit 1 }`);
   }
   if (tmuxArgs.includes('kill-session')) {
-    const ps = _winSessionStopTreePs(task);
-    return _winPowerShellCmd(task, ps);
+    return _winPowerShellCmd(task, _winSessionStopTreePs(task));
   }
   if (tmuxArgs.includes('send-keys') && tmuxArgs.includes('C-c')) {
-    const ps = host
-      ? `$p = Get-Content '${sd}\\${sid}.pid' -ErrorAction SilentlyContinue; if ($p) { Stop-Process -Id $p -ErrorAction SilentlyContinue }`
-      : `$p = Get-Content (Join-Path $env:TEMP 'odysseus-tmux\\${sid}.pid') -ErrorAction SilentlyContinue; if ($p) { Stop-Process -Id $p -ErrorAction SilentlyContinue }`;
-    return _winPowerShellCmd(task, ps);
+    return _winPowerShellCmd(task, `${readPid}; if ($p) { Stop-Process -Id $p -ErrorAction SilentlyContinue }`);
   }
-  return host ? `ssh ${pf}${host} '${_remoteTmuxPrefix()}tmux ${tmuxArgs}' 2>/dev/null` : `tmux ${tmuxArgs} 2>/dev/null`;
+  return `${_onTaskHost(task, `tmux ${tmuxArgs}`)} 2>/dev/null`;
 }
 
 function _winPowerShellCmd(task, ps) {
   const command = `powershell -Command "${ps}"`;
   const host = _taskRemoteHost(task);
   if (!host) return command;
-  return `ssh ${_sshPrefix(_getPort(task))}${host} ${_shQuote(command)}`;
+  return sshCommand(host, command, { port: _getPort(task) });
 }
 
 function _winSessionStopTreePs(task) {
-  const host = _taskRemoteHost(task);
-  const sd = host ? '$env:TEMP\\odysseus-sessions' : '$env:TEMP\\odysseus-tmux';
-  const sid = task.sessionId;
   const stopTree = `function Stop-Tree([int]$Id) { Get-CimInstance Win32_Process -Filter ('ParentProcessId = ' + $Id) -ErrorAction SilentlyContinue | ForEach-Object { Stop-Tree ([int]$_.ProcessId) }; Stop-Process -Id $Id -Force -ErrorAction SilentlyContinue }`;
-  return host
-    ? `${stopTree}; $p = Get-Content '${sd}\\${sid}.pid' -ErrorAction SilentlyContinue; if ($p -match '^\\d+$') { Stop-Tree ([int]$p) }; Remove-Item '${sd}\\${sid}.*' -Force -ErrorAction SilentlyContinue`
-    : `${stopTree}; $p = Get-Content (Join-Path $env:TEMP 'odysseus-tmux\\${sid}.pid') -ErrorAction SilentlyContinue; if ($p -match '^\\d+$') { Stop-Tree ([int]$p) }; Remove-Item (Join-Path $env:TEMP 'odysseus-tmux\\${sid}.*') -Force -ErrorAction SilentlyContinue`;
+  return `${stopTree}; $p = Get-Content ${_winSessionFile(task, 'pid')} -ErrorAction SilentlyContinue; if ($p -match '^\\d+$') { Stop-Tree ([int]$p) }; Remove-Item ${_winSessionFile(task, '*')} -Force -ErrorAction SilentlyContinue`;
 }
 
 export function _tmuxGracefulKill(task) {
@@ -919,11 +905,7 @@ export function _tmuxGracefulKill(task) {
     const ps = _winSessionStopTreePs(task);
     return _winPowerShellCmd(task, ps);
   }
-  const host = _taskRemoteHost(task);
-  if (host) {
-    return `ssh ${_sshPrefix(_getPort(task))}${host} '${_remoteTmuxPrefix()}tmux send-keys -t ${task.sessionId} C-c 2>/dev/null; sleep 2; tmux kill-session -t ${task.sessionId} 2>/dev/null'`;
-  }
-  return `tmux send-keys -t ${task.sessionId} C-c 2>/dev/null; sleep 2; tmux kill-session -t ${task.sessionId} 2>/dev/null`;
+  return _onTaskHost(task, `tmux send-keys -t ${task.sessionId} C-c 2>/dev/null; sleep 2; tmux kill-session -t ${task.sessionId} 2>/dev/null`);
 }
 
 // Force-kill escalation: SIGKILL the tmux pane's owning PID and any children,
@@ -946,11 +928,7 @@ export function _tmuxForceKill(task) {
     `  done; ` +
     `fi; ` +
     `tmux kill-session -t ${sid} 2>/dev/null`;
-  const host = _taskRemoteHost(task);
-  if (host) {
-    return `ssh ${_sshPrefix(_getPort(task))}${host} ${_shQuote(_remoteTmuxPrefix() + inner)}`;
-  }
-  return inner;
+  return _onTaskHost(task, inner);
 }
 
 // Returns a shell snippet that prints "ALIVE" if the tmux session still
@@ -963,15 +941,7 @@ export function _tmuxIsAliveCheck(task) {
   }
   const sid = task.sessionId;
   const inner = `if tmux has-session -t ${sid} 2>/dev/null; then echo ALIVE; else echo DEAD; fi`;
-  const host = _taskRemoteHost(task);
-  if (host) {
-    return `ssh ${_sshPrefix(_getPort(task))}${host} ${_shQuote(_remoteTmuxPrefix() + inner)}`;
-  }
-  return inner;
-}
-
-function _shQuote(value) {
-  return "'" + String(value ?? '').replace(/'/g, "'\\''") + "'";
+  return _onTaskHost(task, inner);
 }
 
 function _taskLooksOllama(task, outputText = '') {
@@ -1000,11 +970,7 @@ function _ollamaUnloadCommand(task, outputText = '') {
   const base = _ollamaBaseUrlForTask(task, outputText);
   const body = JSON.stringify({ model, prompt: '', keep_alive: 0, stream: false });
   const inner = `curl -sf -X POST ${_shQuote(base + '/api/generate')} -H 'Content-Type: application/json' -d ${_shQuote(body)} >/dev/null 2>&1 || true`;
-  const host = _taskRemoteHost(task);
-  if (host) {
-    return `ssh ${_sshPrefix(_getPort(task))}${host} ${_shQuote(inner)}`;
-  }
-  return inner;
+  return _onTaskHost(task, inner);
 }
 
 function _endpointUrlForTask(task, outputText = '') {
@@ -2593,11 +2559,7 @@ export function _renderRunningTab() {
         }
         // ── Copy section ────────────────────────────────────────────
         if (_isWindows(task)) {
-          const host = task.remoteHost;
-          const sd = host ? '$env:TEMP\\odysseus-sessions' : '$env:TEMP\\odysseus-tmux';
-          const logCmd = host
-            ? `ssh ${_sshPrefix(_getPort(task))}${host} "powershell -Command \\"Get-Content '${sd}\\${task.sessionId}.log' -Wait\\""`
-            : `powershell -Command "Get-Content (Join-Path $env:TEMP 'odysseus-tmux\\${task.sessionId}.log') -Wait"`;
+          const logCmd = _winPowerShellCmd(task, `Get-Content ${_winSessionFile(task, 'log')} -Wait`);
           items.push({ group: 'copy', label: 'Copy log cmd', action: 'copy-tmux', custom: () => {
             _copyText(logCmd);
           }});
@@ -4327,7 +4289,6 @@ export function initRunning(shared) {
   _envState = shared._envState;
   _sshCmd = shared._sshCmd;
   _getPort = shared._getPort;
-  _sshPrefix = shared._sshPrefix;
   _getPlatform = shared._getPlatform;
   _isWindows = shared._isWindows;
   _buildEnvPrefix = shared._buildEnvPrefix;

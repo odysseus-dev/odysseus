@@ -4,6 +4,7 @@ import asyncio
 import shlex
 from collections.abc import Awaitable, Callable
 
+from core.platform_compat import posix_shell_command
 from services.hwfit.hardware import drm_card_names
 
 _ShellRunner = Callable[..., Awaitable[tuple[str | None, str | None]]]
@@ -53,17 +54,10 @@ async def _run_gpu_shell(
         return None, "POSIX GPU probe unavailable on native Windows"
     try:
         if host:
-            quoted_cmd = shlex.quote(cmd_text)
-            remote_cmd = (
-                f"if command -v sh >/dev/null 2>&1; then sh -lc {quoted_cmd}; "
-                f"elif command -v bash >/dev/null 2>&1; then bash -lc {quoted_cmd}; "
-                f"elif command -v zsh >/dev/null 2>&1; then zsh -lc {quoted_cmd}; "
-                "else echo 'No POSIX shell found for GPU probe' >&2; exit 127; fi"
-            )
             rc, stdout, stderr = await run_ssh(
                 host,
                 ssh_port,
-                remote_cmd,
+                posix_shell_command(cmd_text, shell="sh -l"),
                 timeout=timeout,
                 connect_timeout=5,
                 strict_host_key_checking=False,

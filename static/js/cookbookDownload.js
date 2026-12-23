@@ -588,10 +588,8 @@ export async function _runModelDownload(panel, model, backend, hostOverride) {
       const _zh = zombieCandidate.remoteHost || '';
       const _zPort = (_serverByVal?.(zombieCandidate.remoteServerKey || zombieCandidate.payload?.remote_server_key || _zh)
         || (_envState.servers || []).find(s => s.host === _zh) || {}).port;
-      const _sshPf = _zh ? `ssh ${_zPort && _zPort !== '22' ? `-p ${_zPort} ` : ''}${_zh} '` : '';
-      const _sshSf = _zh ? `'` : '';
-      const _probePrefix = _zh ? 'PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; ' : '';
-      const _probeCmd = `${_sshPf}${_probePrefix}tmux has-session -t ${zombieCandidate.sessionId} 2>/dev/null${_sshSf}`;
+      const _alive = `tmux has-session -t ${zombieCandidate.sessionId} 2>/dev/null`;
+      const _probeCmd = _zh ? _sshCmd(_zh, _alive, _zPort) : _alive;
       const _r = await _fetchDownloadControlWithTimeout('/api/shell/exec', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },

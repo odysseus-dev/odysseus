@@ -27,6 +27,7 @@ import {
   _serveTaskDisplayName,
 } from './cookbook/domain/serve/ggufFiles.js';
 import { contextGbPerToken } from './cookbook/domain/serve/contextMemory.js';
+import { sshCommand, sshScript } from './cookbook/domain/server/remoteCommand.js';
 import { formatServeCommand, serveCommandToRun } from './cookbook/domain/serve/commandText.js';
 import { _isLiveTask } from './cookbook/domain/running/taskPresentation.js';
 
@@ -34,7 +35,6 @@ import { _isLiveTask } from './cookbook/domain/running/taskPresentation.js';
 let _envState;
 let _sshCmd;
 let _getPort;
-let _sshPrefix;
 let _serverByVal;
 let _serverKey;
 let _getPlatform;
@@ -3401,7 +3401,7 @@ function _rerenderCachedModels() {
             const _portHost = (launchTarget.host || '').trim();
             const _checkInner = `ss -tlnp 2>/dev/null | awk '$4 ~ /:${_port}$/ {print; exit}' || netstat -tlnp 2>/dev/null | awk '$4 ~ /:${_port}$/ {print; exit}'`;
             const _cmd = _portHost
-              ? `ssh -o ConnectTimeout=4 -o StrictHostKeyChecking=no ${_sshPrefix(launchTarget.port)}${_portHost} ${JSON.stringify(_checkInner)}`
+              ? sshScript(_portHost, _checkInner, { port: launchTarget.port, options: '-o ConnectTimeout=4 -o StrictHostKeyChecking=no' })
               : _checkInner;
             const _res = await _fetchCookbookWithTimeout('/api/shell/exec', {
               method: 'POST', credentials: 'same-origin',
@@ -3614,23 +3614,23 @@ async function _deleteCachedModel(repo, itemEl, skipConfirm = false, model = nul
   let cmd;
   if (_isWindows()) {
     const _psSingleQuote = (value) => `'${String(value || '').replace(/'/g, "''")}'`;
-    const winTarget = target.startsWith('~')
-      ? target.replace(/^~/, '$env:USERPROFILE').replace(/\//g, '\\')
-      : target.replace(/\//g, '\\');
+    const winTarget = target.replace(/\//g, '\\');
+    // PowerShell does not expand a variable inside single quotes.
+    const _psPath = path => (path.startsWith('~\\')
+      ? `(Join-Path $env:USERPROFILE ${_psSingleQuote(path.slice(2))})`
+      : _psSingleQuote(path));
     if (deleteChoice.mode === 'files') {
       const targets = deleteChoice.files
         .map(f => _safeGgufRelPath(f.rel_path))
         .filter(Boolean)
         .map(rel => `${winTarget}\\${rel.replace(/\//g, '\\')}`);
       if (!targets.length) return;
-      cmd = targets.map(p => `Remove-Item -Force ${_psSingleQuote(p)} -ErrorAction SilentlyContinue`).join('; ');
+      cmd = targets.map(p => `Remove-Item -Force ${_psPath(p)} -ErrorAction SilentlyContinue`).join('; ');
     } else {
-      cmd = `Remove-Item -Recurse -Force ${_psSingleQuote(winTarget)} -ErrorAction SilentlyContinue`;
+      cmd = `Remove-Item -Recurse -Force ${_psPath(winTarget)} -ErrorAction SilentlyContinue`;
     }
-    if (host) {
-      const pf = _sshPrefix(_getPort(host));
-      cmd = `ssh ${pf}${host} "powershell -Command \\"${cmd}\\""`;
-    }
+    cmd = `powershell -Command "${cmd}"`;
+    if (host) cmd = sshCommand(host, cmd, { port: _getPort(host) });
   } else {
     // $HOME expands inside double quotes; ~ would not, so normalize the
     // fallback. Quoting also handles spaces in custom model-dir paths.
@@ -4116,7 +4116,6 @@ export function initServe(shared) {
   _envState = shared._envState;
   _sshCmd = shared._sshCmd;
   _getPort = shared._getPort;
-  _sshPrefix = shared._sshPrefix;
   _serverByVal = shared._serverByVal;
   _serverKey = shared._serverKey;
   _getPlatform = shared._getPlatform;

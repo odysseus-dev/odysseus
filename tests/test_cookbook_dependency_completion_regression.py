@@ -34,17 +34,6 @@ def test_background_status_poll_reconciles_into_local_tasks():
     assert "completedDeps.forEach(t => _refreshDepsAfterInstall(t));" in source
 
 
-def test_windows_session_commands_use_shared_powershell_wrapper_and_local_log_dir():
-    source = _read("static/js/cookbookRunning.js")
-
-    assert "const host = task.remoteHost;" in source
-    assert "host ? '$env:TEMP\\\\odysseus-sessions' : '$env:TEMP\\\\odysseus-tmux'" in source
-    assert "function _winPowerShellCmd(task, ps)" in source
-    assert "const command = `powershell -Command \"${ps}\"`;" in source
-    assert "if (!host) return command;" in source
-    assert "return `ssh ${_sshPrefix(_getPort(task))}${host} ${_shQuote(command)}`;" in source
-
-
 def test_dep_install_success_recognized_from_exit_sentinel():
     """A pip dependency install reports success via the runner's exit-0
     sentinel / pip's "Successfully installed" line, not the HuggingFace

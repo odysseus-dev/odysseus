@@ -60,8 +60,10 @@ const module = new vm.SourceTextModule(source, { context });
 const real = new Map();
 await module.link(async specifier => {
   // Its own modules are real, also when one of them imports another.
-  const file = 'static/js/cookbook/domain/running/' + specifier.split('/').pop();
-  if (fs.existsSync(file)) {
+  const file = ['running', 'server']
+    .map(folder => `static/js/cookbook/domain/${folder}/${specifier.split('/').pop()}`)
+    .find(path => fs.existsSync(path));
+  if (file) {
     if (!real.has(file)) real.set(file, new vm.SourceTextModule(fs.readFileSync(file, 'utf8'), { context, identifier: file }));
     return real.get(file);
   }
@@ -83,10 +85,9 @@ await module.link(async specifier => {
 await module.evaluate();
 module.namespace.initRunning({
   _envState: { servers: [] },
-  _isWindows: () => false,
+  _isWindows: () => input.kind === 'windows-commands',
   _getPlatform: () => '',
   _getPort: () => '',
-  _sshPrefix: () => '',
   _loadPresets: () => [],
   _savePresets() {},
   _persistEnvState() {},
@@ -99,6 +100,14 @@ module.namespace.initRunning({
 // Let the empty-state bootstrap finish before seeding the case's real tasks.
 await new Promise(resolve => setImmediate(resolve));
 store.set('cookbook-tasks', JSON.stringify(input.tasks || []));
+if (input.kind === 'windows-commands') {
+  const { _tmuxCmd, _tmuxGracefulKill } = module.namespace;
+  console.log(JSON.stringify([
+    _tmuxCmd(input.task, 'capture-pane -t x -p -S -300'), _tmuxCmd(input.task, 'has-session -t x'),
+    _tmuxCmd(input.task, 'send-keys -t x C-c'), _tmuxGracefulKill(input.task),
+  ]));
+  process.exit(0);
+}
 if (input.kind === 'reconnect') {
   reconnect = true;
   const wrap = { classList: { contains: () => false } };

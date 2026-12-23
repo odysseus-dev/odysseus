@@ -490,6 +490,17 @@ def _validate_ssh_target(remote: str, ssh_port: str | None) -> tuple[str, str | 
     return remote_value, port_value
 
 
+def posix_shell_command(script: str, *, shell: str = "sh") -> str:
+    """One command line that runs ``script`` in a POSIX shell on any server.
+
+    SSH hands the command to the login shell of the account, and fish does not
+    understand ``NAME=value`` or ``if ...; then``. Fish also reads backslashes
+    inside single quotes, so they are written outside the quotes here.
+    """
+    quoted = script.replace("\\", "\0").replace("'", "'\\''").replace("\0", "'\\\\'")
+    return f"{shell} -c '{quoted}'"
+
+
 def _ssh_exec_argv(
     remote: str,
     ssh_port: str | None,
