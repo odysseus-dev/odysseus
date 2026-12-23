@@ -84,6 +84,7 @@ load_dotenv(encoding="utf-8-sig")
 
 import asyncio
 import logging
+import hashlib
 import secrets
 from datetime import datetime, timezone
 from typing import Dict
@@ -393,10 +394,17 @@ if AUTH_ENABLED:
     _token_cache: dict = {}
     _token_cache_lock = _asyncio.Lock()
     _token_cache_dirty = True
+    # SHA-256 of a presented token → its cache entry, once bcrypt has accepted it.
+    # Tokens are 256-bit random strings, so a fast digest is safe to look up. The
+    # map is replaced with the token cache, so any invalidation forgets it.
+    _verified_tokens: dict = {}
+    # bcrypt releases the GIL; bound it so bad tokens cannot occupy every core.
+    _token_check_slots = _asyncio.Semaphore(2)
 
     def _token_cache_invalidate():
-        nonlocal_dict = app.state.__dict__
-        nonlocal_dict["_token_cache_dirty"] = True
+        # Assign through State: writing to its __dict__ would shadow the attribute
+        # and leave the cache dirty for good.
+        app.state._token_cache_dirty = True
     app.state.invalidate_token_cache = _token_cache_invalidate
     app.state._token_cache = _token_cache
     app.state._token_cache_dirty = True
@@ -405,7 +413,7 @@ if AUTH_ENABLED:
 
     def _refresh_token_cache():
         """Rebuild the prefix→[(id,hash)] map from the DB."""
-        global _token_cache
+        global _token_cache, _verified_tokens
         from collections import defaultdict
         new_map = defaultdict(list)
         db = SessionLocal()
@@ -430,8 +438,59 @@ if AUTH_ENABLED:
         finally:
             db.close()
         _token_cache = dict(new_map)
+        _verified_tokens = {}
         app.state._token_cache = _token_cache
         app.state._token_cache_dirty = False
+
+    async def _refresh_token_cache_if_stale():
+        dirty_marker = Path(DATA_DIR) / "tokens.dirty"
+        if dirty_marker.exists():
+            try:
+                if dirty_marker.stat().st_mtime > getattr(app.state, "_token_cache_mtime", 0.0):
+                    app.state._token_cache_dirty = True
+            except Exception:
+                pass
+        auth_mgr = getattr(app.state, "auth_manager", None)
+        if auth_mgr and hasattr(auth_mgr, "_last_loaded_mtime"):
+            if getattr(app.state, "_token_cache_auth_mtime", 0.0) != auth_mgr._last_loaded_mtime:
+                app.state._token_cache_dirty = True
+
+        if app.state._token_cache_dirty:
+            async with _token_cache_lock:
+                if app.state._token_cache_dirty:
+                    await _asyncio.to_thread(_refresh_token_cache)
+                    app.state._token_cache_mtime = time.time()
+                    if auth_mgr and hasattr(auth_mgr, "_last_loaded_mtime"):
+                        app.state._token_cache_auth_mtime = auth_mgr._last_loaded_mtime
+
+    async def _match_api_token(raw_token: str):
+        """Return the active (id, hash, owner, scopes, generation) for a token, or None.
+
+        bcrypt takes about 200 ms, so it runs off the event loop and only until a
+        token is first accepted. Tokens can be revoked meanwhile, so a match
+        counts only if the cache it came from is still current afterwards.
+        """
+        digest = hashlib.sha256(raw_token.encode()).digest()
+        for _ in range(3):
+            await _refresh_token_cache_if_stale()
+            cache, verified = _token_cache, _verified_tokens
+            if digest in verified:
+                return verified[digest]
+            match = None
+            for entry in cache.get(raw_token[:8], ()):
+                async with _token_check_slots:
+                    accepted = await _asyncio.to_thread(
+                        _bcrypt.checkpw, raw_token.encode(), entry[1].encode(),
+                    )
+                if accepted:
+                    match = entry
+                    break
+            await _refresh_token_cache_if_stale()
+            if cache is _token_cache:
+                if match:
+                    verified[digest] = match
+                return match
+        return None
 
     # Headers that prove a request was forwarded by a proxy/tunnel (cloudflared,
     # nginx, Caddy, Tailscale Funnel, …). cloudflared connects to the app FROM
@@ -517,38 +576,11 @@ if AUTH_ENABLED:
                 # Sanity check: tokens are "ody_" + 43 chars of base64
                 if len(raw_token) < 12 or len(raw_token) > 100:
                     return JSONResponse(status_code=401, content={"error": "Invalid API token"})
-                prefix = raw_token[:8]
                 try:
-                    dirty_marker = Path(DATA_DIR) / "tokens.dirty"
-                    if dirty_marker.exists():
-                        try:
-                            if dirty_marker.stat().st_mtime > getattr(app.state, "_token_cache_mtime", 0.0):
-                                app.state._token_cache_dirty = True
-                        except Exception:
-                            pass
-                    auth_mgr = getattr(app.state, "auth_manager", None)
-                    if auth_mgr and hasattr(auth_mgr, "_last_loaded_mtime"):
-                        if getattr(app.state, "_token_cache_auth_mtime", 0.0) != auth_mgr._last_loaded_mtime:
-                            app.state._token_cache_dirty = True
-
-                    if app.state._token_cache_dirty:
-                        async with _token_cache_lock:
-                            if app.state._token_cache_dirty:
-                                await _asyncio.to_thread(_refresh_token_cache)
-                                app.state._token_cache_mtime = time.time()
-                                if auth_mgr and hasattr(auth_mgr, "_last_loaded_mtime"):
-                                    app.state._token_cache_auth_mtime = auth_mgr._last_loaded_mtime
-                    candidates = list(_token_cache.get(prefix, ()))
-                    matched_id = None
-                    matched_owner = None
-                    matched_scopes = []
-                    for tid, thash, owner, scopes, generation in candidates:
-                        if _bcrypt.checkpw(raw_token.encode(), thash.encode()):
-                            matched_id = tid
-                            matched_owner = owner
-                            matched_scopes = scopes or []
-                            break
-                    if matched_id:
+                    match = await _match_api_token(raw_token)
+                    if match:
+                        matched_id, _hash, matched_owner, scopes, generation = match
+                        matched_scopes = scopes or []
                         auth_mgr = getattr(app.state, "auth_manager", None) or auth_manager
                         if auth_mgr.get_user_created_stamp(matched_owner) != generation:
                             app.state._token_cache_dirty = True
