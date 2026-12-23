@@ -23,6 +23,10 @@ Security fixes are handled on the default branch until formal releases are cut.
 - Treat shell, model-serving, MCP, email, calendar, and vault features as privileged admin functionality.
 - Common internal-only ports are Odysseus `7000`, SearXNG `8080`, ntfy `8091`, ChromaDB `8100`, Ollama `11434`, and local model/provider APIs such as `8000-8020`.
 
+## API Tokens and Admin Endpoints
+
+When authentication is enabled, admin-only HTTP routes (gated by `require_admin`, such as `/api/mcp/servers`, token management, webhooks, backups, and app settings) require an admin **cookie session**. Odysseus API tokens (`ody_...`, managed under `/api/tokens`) authenticate as a separate non-admin API principal with explicit scopes (`chat`, todos, documents, email, calendar, memory, and cookbook) and return `403` on admin-only routes, even when the token belongs to an admin. Use an authenticated admin web session for administrative API calls; API tokens are not admin credentials.
+
 ## Publishing A Fork
 
 Before pushing a public fork, run:
