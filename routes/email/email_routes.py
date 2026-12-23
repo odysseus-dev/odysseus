@@ -50,6 +50,7 @@ from src.imap_expunge import copy_then_delete_uids, delete_uids, expunge_uids, m
 from src.llm_core import llm_call_async
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTES
+from core.guard_deco import content_type, no_waf, usage_monitor
 
 from .email_helpers import (
     _strip_think, _extract_reply, _apply_email_style_mechanics, require_owner, require_user,
@@ -5620,6 +5621,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/compose-upload")
+    @no_waf()
     async def compose_upload(file: UploadFile = File(...), owner: str = Depends(require_email_browser_session)):
         """Upload a file for attaching to a compose email. Returns a token."""
         try:
@@ -5892,6 +5894,8 @@ def setup_email_routes():
         _cleanup_compose_uploads(attachments)
 
     @router.post("/schedule")
+    @content_type(["application/json"])
+    @usage_monitor(5, 3600, "log")
     async def schedule_email(req: dict, owner: str = Depends(require_email_send)):
         """Schedule an email to be sent at a specific time. ISO8601 UTC."""
         import sqlite3
@@ -6024,6 +6028,7 @@ def setup_email_routes():
             return {"pending": [], "error": "Mail operation failed"}
 
     @router.post("/pending/{sid}/approve")
+    @usage_monitor(30, 3600, "log")
     async def approve_agent_draft(sid: str, owner: str = Depends(require_email_browser_session)):
         """Approve a draft staged by the agent: flip status → pending and
         backdate send_at so the scheduled-send poller picks it up
@@ -6117,6 +6122,8 @@ def setup_email_routes():
             return {"contacts": [], "error": "Mail operation failed"}
 
     @router.post("/send")
+    @content_type(["application/json"])
+    @usage_monitor(5, 3600, "log")
     async def send_email(req: SendEmailRequest, background_tasks: BackgroundTasks, owner: str = Depends(require_email_send)):
         """Queue an email for SMTP delivery. Returns immediately; send runs in background.
 
@@ -6353,6 +6360,7 @@ def setup_email_routes():
         }
 
     @router.post("/draft")
+    @content_type(["application/json"])
     async def save_draft(req: SendEmailRequest, owner: str = Depends(require_email_draft)):
         """Save email as draft in IMAP Drafts folder.
 
@@ -6432,6 +6440,7 @@ def setup_email_routes():
         return {"success": True, "message": "Draft saved", "draft_folder": draft_folder, "draft_uid": draft_uid}
 
     @router.post("/extract-style")
+    @content_type(["application/json"])
     async def extract_writing_style(
         req: ExtractStyleRequest,
         account_id: str | None = Query(None),
@@ -6546,6 +6555,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/summarize")
+    @content_type(["application/json"])
     async def summarize_email(data: dict, owner: str = Depends(require_email_read)):
         """Generate a quick AI summary of an email body."""
         try:
@@ -6821,6 +6831,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/ai-reply")
+    @content_type(["application/json"])
     async def ai_reply(data: dict, owner: str = Depends(require_email_draft)):
         """Generate an AI-drafted reply to an email using the user's writing style."""
         if data.get('stream'):
@@ -7163,6 +7174,7 @@ def setup_email_routes():
         return {"style": _get_email_writing_style_for_account(settings, account_id, owner)}
 
     @router.put("/style")
+    @content_type(["application/json"])
     async def update_writing_style(
         data: dict,
         account_id: str | None = Query(None),
@@ -7223,6 +7235,8 @@ def setup_email_routes():
         return cfg
 
     @router.put("/config")
+    @content_type(["application/json"])
+    @usage_monitor(5, 3600, "log")
     async def update_email_config(
         data: dict,
         account_id: str | None = Query(None),
@@ -7372,6 +7386,8 @@ def setup_email_routes():
             db.close()
 
     @router.post("/accounts")
+    @content_type(["application/json"])
+    @usage_monitor(5, 3600, "log")
     async def create_email_account(data: dict, owner: str = Depends(require_email_browser_session)):
         """Create a new email account."""
         from core.database import SessionLocal, EmailAccount
@@ -7432,6 +7448,8 @@ def setup_email_routes():
             db.close()
 
     @router.put("/accounts/{account_id}")
+    @content_type(["application/json"])
+    @usage_monitor(5, 3600, "log")
     async def update_email_account(account_id: str, data: dict, owner: str = Depends(require_email_browser_session)):
         """Update an email account. Passwords only overwrite if non-empty."""
         # Path param account_id — dep validated via Query, re-check the path-param value.
@@ -7653,6 +7671,8 @@ def setup_email_routes():
         }
 
     @router.post("/accounts/test")
+    @content_type(["application/json"])
+    @usage_monitor(10, 3600, "log")
     async def test_account_config(req: Request, owner: str = Depends(require_email_browser_session)):
         """Try to actually connect to the provided IMAP (and optionally SMTP)
         server with the given credentials. Lets the user verify a config
