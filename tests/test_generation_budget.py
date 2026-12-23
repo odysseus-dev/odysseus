@@ -1,4 +1,7 @@
 import asyncio
+import json
+
+import pytest
 
 from src import llm_core
 from src.generation_budget import (
@@ -331,3 +334,66 @@ def test_context_recovery_retries_transport_wrapper_after_overflow(monkeypatch):
     assert trim_budgets[1][0] < trim_budgets[0][0]
     assert any("recovered" in chunk for chunk in chunks)
     assert not any(chunk.startswith("event: error") for chunk in chunks)
+
+
+LLAMACPP_OVERFLOW = (
+    'local endpoint returned HTTP 400: request ({used} tokens) exceeds the available '
+    "context size ({limit} tokens), try increasing it"
+)
+
+
+def test_llamacpp_overflow_is_understood():
+    details = parse_context_error(LLAMACPP_OVERFLOW.format(used=12345, limit=8192))
+    assert (details.input_tokens, details.context_limit) == (12345, 8192)
+    assert details.input_tokens_is_lower_bound is False
+
+
+@pytest.mark.parametrize("failed, requested, limit, allowance", [
+    (0, 0, 8192, 1024),        # provider default
+    (1, 4096, 8192, 1024),     # fitted down to one token by the full window
+    (1, 64, 8192, 64),
+    (1, 1, 8192, 1),           # really wanted one token
+    (1, None, 8192, 1),
+    (2000, 4096, 8192, 1024),
+    (0, 0, 2048, 512),         # a small window keeps room for the question
+])
+def test_a_prompt_that_is_too_long_still_leaves_room_to_answer(failed, requested, limit, allowance):
+    plan = plan_context_recovery(
+        LLAMACPP_OVERFLOW.format(used=limit * 2, limit=limit), failed,
+        [{"role": "user", "content": "work"}], requested_max_tokens=requested)
+    assert plan.max_tokens == allowance
+
+
+def test_history_is_trimmed_by_what_the_provider_counted(monkeypatch):
+    """Digits cost three times our estimate; one retry must be enough."""
+    from src import llm_core
+    from src.model_context import estimate_tokens
+
+    limit, factor, attempts = 8192, 3, []
+
+    async def provider(url, model, messages, **options):
+        used = estimate_tokens(messages) * factor
+        attempts.append((used, options["max_tokens"], len(messages)))
+        if used + 1 > limit:
+            yield 'event: error\ndata: ' + json.dumps(
+                {"status": 400, "text": LLAMACPP_OVERFLOW.format(used=used, limit=limit)}) + "\n\n"
+            return
+        yield 'data: {"delta": "answer"}\n\n'
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(llm_core, "stream_llm", provider)
+    monkeypatch.setattr(llm_core, "get_context_length", lambda url, model: limit)
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": "31415926 " * 120} for i in range(24)]
+    history.append({"role": "user", "content": "the question"})
+
+    async def run():
+        return [chunk async for chunk in llm_core.stream_llm_with_fallback(
+            [("http://127.0.0.1:1/v1", "m", {})], history, max_tokens=4096)]
+
+    chunks = asyncio.run(run())
+    assert any("answer" in chunk for chunk in chunks)
+    assert len(attempts) == 2
+    used, allowance, kept = attempts[1]
+    assert allowance == 1024
+    assert limit // 3 < used <= limit - allowance  # uses the window, and leaves room to answer
+    assert kept > 2

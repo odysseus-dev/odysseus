@@ -5569,12 +5569,14 @@ async def _stream_candidate_with_context_recovery(
     capability_recovery_factory=None,
     retry_degenerate_stream_once: bool = False,
     retry_transient_precontent: bool = False,
+    requested_max_tokens: Optional[int] = None,
 ):
     """Retry recoverable pre-content request-shape rejections once per kind."""
 
     from src.generation_budget import (
         context_safety_margin,
         estimate_multimodal_image_tokens,
+        estimate_shortfall,
         estimate_tool_schema_tokens,
         plan_context_recovery,
     )
@@ -5586,6 +5588,29 @@ async def _stream_candidate_with_context_recovery(
     capability_recovery_attempted = False
     degenerate_recovery_attempted = False
     availability_recovery_attempted = False
+    # The part of the provider's token count that our estimate sees.
+    shortfall = 1.0
+
+    def trimmed(source: List[Dict], limit: int, max_images: Optional[int], share: float) -> List[Dict]:
+        """Fit a rejected history into *share* of the window the provider reported."""
+        from src.context_compactor import prune_multimodal_images, trim_for_context
+
+        if max_images is not None:
+            source = prune_multimodal_images(source, max_images=max_images)
+        # The trim sees text only. The provider adds tool definitions and image
+        # patches later, so their cost comes off the room for messages first.
+        window = int(share * max(
+            1,
+            limit
+            - estimate_tool_schema_tokens(candidate_kwargs.get("tools"))
+            - estimate_multimodal_image_tokens(source),
+        ))
+        reserve = int(candidate_kwargs.get("max_tokens") or 1) + context_safety_margin(limit)
+        room = window - reserve
+        if room > 0:
+            # The trim counts in our estimate, the limit in the provider's tokens.
+            window = reserve + int(room * shortfall)
+        return trim_for_context(source, max(1, window), reserve_tokens=reserve)
 
     while True:
         emitted = False
@@ -5660,31 +5685,9 @@ async def _stream_candidate_with_context_recovery(
                     # protocol wrapper as an unrelated endpoint failure. Drop
                     # inline pixels (tool text/provenance remains) and trim
                     # text more deeply; never loop this path indefinitely.
-                    from src.context_compactor import (
-                        prune_multimodal_images,
-                        trim_for_context,
-                    )
-
                     context_recovery_attempts += 1
-                    candidate_messages = prune_multimodal_images(
-                        candidate_messages,
-                        max_images=0,
-                    )
-                    tool_tokens = estimate_tool_schema_tokens(candidate_kwargs.get("tools"))
-                    message_context = max(
-                        1,
-                        recovery_context_limit
-                        - tool_tokens
-                        - estimate_multimodal_image_tokens(candidate_messages),
-                    )
-                    candidate_messages = trim_for_context(
-                        candidate_messages,
-                        max(1, int(message_context * 0.5)),
-                        reserve_tokens=(
-                            int(candidate_kwargs.get("max_tokens") or 1)
-                            + context_safety_margin(recovery_context_limit)
-                        ),
-                    )
+                    candidate_messages = trimmed(
+                        candidate_messages, recovery_context_limit, max_images=0, share=0.5)
                     logger.warning(
                         "[context-recovery] retrying model=%s after post-overflow transport "
                         "error with no inline images attempt=%s",
@@ -5723,49 +5726,26 @@ async def _stream_candidate_with_context_recovery(
                         failed_max,
                         candidate_messages,
                         candidate_kwargs.get("tools"),
+                        requested_max_tokens=requested_max_tokens,
                     )
                     if plan is not None:
                         context_recovery_attempts += 1
                         recovery_context_limit = plan.context_limit
                         candidate_kwargs["max_tokens"] = plan.max_tokens
                         if plan.context_limit:
-                            from src.context_compactor import (
-                                prune_multimodal_images,
-                                trim_for_context,
-                            )
-
-                            tool_tokens = estimate_tool_schema_tokens(candidate_kwargs.get("tools"))
-                            if context_recovery_attempts > 1:
-                                # Provider tokenizers can exceed our estimate
-                                # substantially for media/tool-heavy prompts.
-                                # A second overflow gets one bounded visual
-                                # prune and a deeper text trim.
-                                candidate_messages = prune_multimodal_images(
-                                    candidate_messages,
-                                    max_images=4,
-                                )
-                            # ``trim_for_context`` estimates text history. The
-                            # provider adds VL patch tokens later, so carry the
-                            # same visual reserve used by proactive output
-                            # budgeting into every recovery trim. Otherwise a
-                            # request rejected for context can be retried with
-                            # its text shortened but its image cost unchanged.
-                            message_context = max(
-                                1,
-                                plan.context_limit
-                                - tool_tokens
-                                - estimate_multimodal_image_tokens(candidate_messages),
-                            )
-                            if context_recovery_attempts > 1:
-                                message_context = max(1, int(message_context * 0.7))
-                            candidate_messages = trim_for_context(
+                            shortfall = estimate_shortfall(
+                                plan.observed_input_tokens,
                                 candidate_messages,
-                                message_context,
-                                reserve_tokens=(
-                                    plan.max_tokens
-                                    + context_safety_margin(plan.context_limit)
-                                ),
+                                candidate_kwargs.get("tools"),
                             )
+                            # Provider tokenizers can exceed our estimate
+                            # substantially for media/tool-heavy prompts, so a
+                            # second overflow gets one bounded visual prune and
+                            # a deeper text trim.
+                            again = context_recovery_attempts > 1
+                            candidate_messages = trimmed(
+                                candidate_messages, plan.context_limit,
+                                max_images=4 if again else None, share=0.7 if again else 1.0)
                         logger.warning(
                             "[context-recovery] retrying model=%s max_tokens=%s -> %s "
                             "context=%s observed_input=%s attempt=%s",
@@ -6062,6 +6042,7 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
             candidate_messages,
             headers=headers,
             kwargs=candidate_kwargs,
+            requested_max_tokens=requested_max_tokens,
             capability_recovery_factory=(
                 (
                     lambda error_chunk, _i=i, _url=url, _model=model, _headers=headers:
