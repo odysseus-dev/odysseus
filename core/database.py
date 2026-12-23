@@ -3052,6 +3052,19 @@ def _migrate_backfill_task_folders():
                 f"Backfilled folder='Tasks' on {res.rowcount} task/research sessions")
 
 
+# message_id is UNINDEXED in the FTS table, so filtering on it reads every
+# indexed message. FTS5 keeps those rows in its documented %_content table,
+# where c1 is message_id, and SQLite can index that like any other table.
+_CHAT_FTS_MESSAGE_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS ix_chat_messages_fts_message_id "
+    "ON chat_messages_fts_content(c1)"
+)
+_CHAT_FTS_DELETE_MESSAGE_SQL = (
+    "DELETE FROM chat_messages_fts WHERE rowid IN "
+    "(SELECT id FROM chat_messages_fts_content WHERE c1 = {message_id})"
+)
+
+
 def _migrate_chat_messages_fts():
     """Create and backfill the session transcript FTS index for SQLite."""
     db_path = _sqlite_db_path(make_url(DATABASE_URL))
@@ -3102,17 +3115,23 @@ def _migrate_chat_messages_fts():
 
             CREATE TRIGGER IF NOT EXISTS chat_messages_fts_ad
             AFTER DELETE ON chat_messages BEGIN
-                DELETE FROM chat_messages_fts WHERE message_id = old.id;
+                {_CHAT_FTS_DELETE_MESSAGE_SQL.format(message_id="old.id")};
             END;
 
             CREATE TRIGGER IF NOT EXISTS chat_messages_fts_au
             AFTER UPDATE ON chat_messages BEGIN
-                DELETE FROM chat_messages_fts WHERE message_id = old.id;
+                {_CHAT_FTS_DELETE_MESSAGE_SQL.format(message_id="old.id")};
                 INSERT INTO chat_messages_fts(content, message_id, session_id, role)
                 VALUES ({fts_content_expr_new}, new.id, new.session_id, new.role);
             END;
             """
         )
+        try:
+            conn.execute(_CHAT_FTS_MESSAGE_INDEX_SQL)
+        except sqlite3.Error as e:
+            # Only speed depends on this index; the triggers are correct without it.
+            logging.getLogger(__name__).warning(f"chat_messages FTS message index skipped: {e}")
+
         # message_id is deliberately UNINDEXED in the FTS table.  A correlated
         # NOT EXISTS against it therefore becomes quadratic once the transcript
         # grows large, even when there is nothing left to backfill.  Build a
@@ -3170,7 +3189,7 @@ def _scrub_legacy_chat_message_fts_media(conn) -> None:
             """
         ).fetchall()
         for message_id, session_id, role, content in rows:
-            conn.execute("DELETE FROM chat_messages_fts WHERE message_id = ?", (message_id,))
+            conn.execute(_CHAT_FTS_DELETE_MESSAGE_SQL.format(message_id="?"), (message_id,))
             conn.execute(
                 """
                 INSERT INTO chat_messages_fts(content, message_id, session_id, role)
