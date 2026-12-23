@@ -115,5 +115,6 @@ def test_empty_catalog_returns_before_count_parsing(ranked_systems, monkeypatch)
     result = _get_models()(gpu_count="abc", manual_mode="gpu", manual_gpu_count="abc")
     assert result["models"] == []
     assert "Model catalog is empty" in result["error"]
+    assert result["catalog_empty"] is True
     assert ranked_systems == []
     assert "detected_gpu_count" not in result["system"]

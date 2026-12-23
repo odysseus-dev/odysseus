@@ -245,6 +245,7 @@ def setup_hwfit_routes():
             return {
                 "system": system,
                 "models": [],
+                "catalog_empty": True,
                 "error": "Model catalog is empty. Use Rescan in Cookbook while online to populate runtime model data; offline recommendations require a previously populated cache.",
                 **({"catalog_refresh": catalog_refresh} if catalog_refresh is not None else {}),
             }

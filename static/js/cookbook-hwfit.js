@@ -551,14 +551,13 @@ function _writeScanCache(sig, data) {
 // underlying reason (small), and a Retry button that forces a fresh probe. Used
 // for both the backend-reported error (SSH/probe failure) and network failures,
 // instead of dumping a raw one-line message.
-function _hwfitShowError(list, host, detail) {
+function _hwfitShowError(list, host, detail, title = `Couldn't scan ${host || 'this machine'}`) {
   if (!list) return;
-  const where = host ? esc(host) : 'this machine';
   const div = document.createElement('div');
   div.className = 'hwfit-loading';
   div.style.cssText = 'flex-direction:column;gap:8px;text-align:center;';
   div.innerHTML =
-    `<div style="color:var(--red);font-weight:600;">Couldn't scan ${where}</div>`
+    `<div style="color:var(--red);font-weight:600;">${esc(title)}</div>`
     + (detail ? `<div style="opacity:0.6;font-size:11px;max-width:340px;line-height:1.4;">${esc(detail)}</div>` : '')
     + `<button type="button" class="hwfit-gpu-btn" id="hwfit-retry" style="margin-top:2px;height:26px;">↻ Retry</button>`;
   list.innerHTML = '';
@@ -901,6 +900,13 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
     }
     let data = await res.json();
     if (_tk !== _hwfitFetchToken) { try { wp.destroy(); } catch {} return; }
+    if (data.catalog_empty && !params.has('refresh_catalog')) {
+      // First visit: there is no model list yet, so get it instead of asking for a Rescan.
+      params.set('refresh_catalog', '1');
+      const firstRes = await _fetchHwfitWithTimeout(`/api/hwfit/models?${params}`, { signal: _requestController.signal }, 60000);
+      if (_tk !== _hwfitFetchToken) { try { wp.destroy(); } catch {} return; }
+      if (firstRes.ok) data = await firstRes.json();
+    }
     if (!isImageMode && quantPref && !data.error && Array.isArray(data.models) && data.models.length === 0) {
       const fallbackParams = new URLSearchParams(params);
       fallbackParams.delete('quant');
@@ -936,7 +942,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
     if (data.error) {
       // Keep the instantly-painted cache if we had one — don't replace good data
       // with an error on a transient probe failure (stale-while-revalidate).
-      if (!_cached) { _hwfitShowError(list, remoteHost, data.error); if (hw) hw.innerHTML = ''; }
+      if (!_cached) { _hwfitShowError(list, remoteHost, data.error, data.catalog_empty ? 'No model list yet' : undefined); if (hw) hw.innerHTML = ''; }
       return;
     }
     // Merge Ollama library rows into the main list so they appear with the
