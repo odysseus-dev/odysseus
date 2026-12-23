@@ -527,7 +527,7 @@ def _answering_fallback(options, fallback_route):
 
 def _build_tool_event(block, description, output, text, *, round_num,
                       approved=False, approval_digest=None, execution_path=None,
-                      operation_outcome=None, provenance=None, screenshot=None):
+                      operation_outcome=None, provenance=None, screenshot=None, doc_id=None):
     item = {
         'round': round_num,
         'tool': block.tool_type,
@@ -552,8 +552,8 @@ def _build_tool_event(block, description, output, text, *, round_num,
     for key in ('image_url', 'image_prompt', 'image_model', 'image_size', 'image_quality', 'diff'):
         if output.get(key):
             item[key] = output[key]
-    if output.get('doc_id'):
-        item['doc_id'] = output['doc_id']
+    if doc_id or output.get('doc_id'):
+        item['doc_id'] = doc_id or output['doc_id']
         item['doc_title'] = output.get('title', '')
     if block.tool_type == 'manage_calendar' and item.get('operation_succeeded'):
         uid = output.get('uid')
@@ -1169,7 +1169,7 @@ async def stream_execution(options, profile):
                 block, description, output, text, round_num=round_num,
                 execution_path=execution_path,
                 operation_outcome=operation_outcome,
-                screenshot=fields.get('screenshot'),
+                screenshot=fields.get('screenshot'), doc_id=fields.get('doc_id'),
                 provenance=_observation_provenance(effective_authority, block, output, text),
             ))
             card = output.get('ask_user')
@@ -1266,7 +1266,7 @@ async def stream_execution(options, profile):
                     round_num=0, approved=True, approval_digest=approved.digest[:16],
                     execution_path=execution_path,
                     operation_outcome=operation_outcome,
-                    screenshot=fields.get('screenshot'),
+                    screenshot=fields.get('screenshot'), doc_id=fields.get('doc_id'),
                     provenance=_observation_provenance(
                         effective_authority, approved_block, approved_result, text),
                 ))
