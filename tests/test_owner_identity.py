@@ -100,3 +100,25 @@ def test_default_local_owner_is_reserved_auth_name_but_valid_storage_owner():
     assert effective_storage_owner(DEFAULT_LOCAL_OWNER, auth_is_disabled=False) == DEFAULT_LOCAL_OWNER
     assert effective_storage_owner(DEFAULT_LOCAL_OWNER, auth_is_disabled=True) == DEFAULT_LOCAL_OWNER
     assert is_default_local_owner(f" {DEFAULT_LOCAL_OWNER.upper()} ")
+
+
+@pytest.mark.parametrize(
+    "auth_enabled,left,right,expected",
+    [
+        ("false", None, "", True),
+        ("false", "", None, True),
+        ("true", None, "", False),
+        ("true", "", None, False),
+        ("false", "alice", "alice", True),
+        ("true", "alice", "alice", True),
+        ("false", None, "alice", False),
+        ("false", "alice", "", False),
+        ("false", "alice", "bob", False),
+    ],
+)
+def test_same_owner_joins_none_and_empty_only_with_auth_off(monkeypatch, auth_enabled, left, right, expected):
+    from src.owner_identity import same_owner
+
+    monkeypatch.setenv("AUTH_ENABLED", auth_enabled)
+
+    assert same_owner(left, right) is expected

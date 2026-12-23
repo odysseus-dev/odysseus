@@ -6,6 +6,7 @@ import re
 import uuid
 
 from core import database
+from src.owner_identity import same_owner
 from src.prompt_security import untrusted_context_message
 
 logger = logging.getLogger(__name__)
@@ -40,7 +41,7 @@ class BackgroundToolJobs:
             raise ValueError('Invalid job ID')
         with database.SessionLocal() as db:
             session = db.get(database.Session, session_id)
-            if session is None or session.owner != owner:
+            if session is None or not same_owner(session.owner, owner):
                 raise ValueError('Origin chat not found')
             previous = db.get(database.BackgroundToolJob, job_id)
             if previous:
@@ -67,7 +68,7 @@ class BackgroundToolJobs:
     def list_for_chat(self, session_id, owner):
         with database.SessionLocal() as db:
             session = db.get(database.Session, session_id)
-            if session is None or session.owner != owner:
+            if session is None or not same_owner(session.owner, owner):
                 return []
             rows = db.query(database.BackgroundToolJob).filter_by(session_id=session_id, owner=owner).order_by(database.BackgroundToolJob.created_at).all()
             result = []
@@ -141,7 +142,7 @@ class BackgroundToolJobs:
                     if job.status != 'ready' or self.is_busy(job.session_id):
                         continue
                     session = db.get(database.Session, job.session_id)
-                    if not session or session.owner != job.owner:
+                    if not session or not same_owner(session.owner, job.owner):
                         job.status = 'discarded'
                         db.commit()
                         continue
@@ -166,7 +167,7 @@ class BackgroundToolJobs:
                         continue
                     db.expire_all()
                     session = db.get(database.Session, job.session_id)
-                    if not session or session.owner != job.owner:
+                    if not session or not same_owner(session.owner, job.owner):
                         continue
                     message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'odysseus:background:{job.id}:{job.session_id}'))
                     if not db.get(database.ChatMessage, message_id):

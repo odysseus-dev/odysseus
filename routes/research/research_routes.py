@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from core.middleware import INTERNAL_TOOL_USER
 from src.endpoint_resolver import resolve_endpoint
 from src.auth_helpers import _auth_disabled, get_current_user
-from src.owner_identity import REQUEST_SENTINEL_OWNERS
+from src.owner_identity import REQUEST_SENTINEL_OWNERS, same_owner
 from src.constants import DEEP_RESEARCH_DIR
 from src import shutdown as _shutdown
 
@@ -569,7 +569,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             from core.database import SessionLocal, Session as DbSession
             with SessionLocal() as db:
                 origin = db.get(DbSession, body.origin_chat_id)
-                if origin is None or origin.owner != user:
+                if origin is None or not same_owner(origin.owner, user):
                     raise HTTPException(404, 'Origin chat not found')
             if delivery is None:
                 raise HTTPException(503, 'Background chat delivery is unavailable')

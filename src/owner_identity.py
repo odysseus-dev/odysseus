@@ -30,6 +30,15 @@ def owner_key(owner: str | None) -> Optional[str]:
     return normalized.lower() if normalized else None
 
 
+def same_owner(left: str | None, right: str | None) -> bool:
+    """Compare two owners, treating ``None`` and ``""`` as one only with auth off.
+
+    In no-login mode a chat is stored without an owner, while ``require_user()``
+    returns ``""`` for the operator who created it.
+    """
+    return left == right or (not left and not right and auth_disabled())
+
+
 def is_request_sentinel_owner(owner: str | None) -> bool:
     return owner_key(owner) in REQUEST_SENTINEL_OWNERS
 
