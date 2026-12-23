@@ -12,9 +12,10 @@ import { portOf, nextFreePort } from './cookbookPorts.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 
 import {
-  _isFinishedDownload, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
+  _isFinishedDownload, _isLiveTask, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
 } from './cookbook/domain/running/taskPresentation.js';
 import { _parseServePhase } from './cookbook/domain/running/servePhase.js';
+import { _describeStoppedServer, _serverWorkedUntilItExited } from './cookbook/domain/running/stoppedServer.js';
 
 export { _parseServePhase };
 
@@ -48,8 +49,7 @@ function _downloadOutputLooksActive(task) {
 }
 
 function _canClearTask(task) {
-  if (!task || task.status === 'running') return false;
-  if (task.type === 'serve' && (task.status === 'ready' || (!['error', 'crashed', 'failed', 'completed'].includes(task.status) && _serveOutputLooksReady(task)))) return false;
+  if (!task || _isLiveTask(task)) return false;
   // If the tmux output still shows an in-flight download, the task isn't
   // actually finished — hide the clear/check pill so it doesn't show on a
   // task that's still doing work. (The next render will reflect this and
@@ -152,6 +152,8 @@ function _terminalServeDiagnosis(task, outputText) {
   // stopped before the server became reachable" toast while the server
   // is right there serving requests.
   if (_serveOutputLooksReady(task)) return null;
+  // Somebody stopped a server that worked, so there is nothing to explain.
+  if (task.status === 'stopped' && _serverWorkedUntilItExited(out)) return null;
   // Pip tasks (Reinstall vLLM, Upgrade torch, etc.) ride on the serve task
   // type so they get a tmux session + show up in Running tab — but they are
   // NOT serve invocations. Their output is pip's own; the generic
@@ -181,12 +183,7 @@ function _terminalServeDiagnosis(task, outputText) {
     };
   }
   return _diagnose(out) || {
-    message: /Native llama-server not found|building llama-server|llama\.cpp/i.test(out)
-      ? 'llama.cpp build stopped before the server became reachable.'
-      : 'Serve stopped before the model became reachable.',
-    suggestion: /Native llama-server not found|building llama-server|llama\.cpp/i.test(out)
-      ? 'Suggested action: copy the troubleshooting bundle, then edit serve settings. For the quickest local/CPU path, use Ollama or a prebuilt llama-server; source builds can take several minutes and fail if build dependencies are incomplete.'
-      : 'Suggested action: copy the troubleshooting bundle, then edit serve settings or relaunch with a CPU/backend fallback.',
+    ..._describeStoppedServer(out),
     fixes: [{ label: 'Edit serve', action: (panel) => _openServeEditForTask(task) }],
   };
 }
@@ -361,7 +358,7 @@ function _nextAvailablePort() {
   const presets = _loadPresets();
   const usedPorts = new Set();
   tasks.forEach(t => {
-    if (t.type === 'serve' && (t.status === 'running' || t.status === 'queued')) {
+    if (t.type === 'serve' && (_isLiveTask(t) || t.status === 'queued')) {
       const p = _taskPort(t);
       if (p) usedPorts.add(parseInt(p));
     }
@@ -597,10 +594,8 @@ async function _startQueuedDownload(task) {
 
 function _serveOutputLooksReady(task) {
   const out = String(task?.output || '');
-  return !!task?._serveReady
-    || /Application startup complete/i.test(out)
-    || /Ollama API ready on port\s+\d+/i.test(out)
-    || /(?:GET|POST)\s+\/[^\s]*\s+HTTP\/[\d.]+"\s*2\d\d/i.test(out);
+  if (_parseServePhase(out).status === 'ready') return true;
+  return !!task?._serveReady && !out.includes('=== Process exited with code');
 }
 
 function _normalizeTaskForDisplay(task) {
@@ -812,7 +807,7 @@ function _updateTask(sessionId, updates) {
   if ('status' in updates || '_unreachable' in updates) {
     _refreshServerDots();
   }
-  if (updates.status && updates.status !== 'running') {
+  if (updates.status && !_isLiveTask(updates)) {
     const el = document.querySelector(`.cookbook-task[data-task-id="${sessionId}"]`);
     if (el) {
       if (el._uptimeInterval) { clearInterval(el._uptimeInterval); el._uptimeInterval = null; }
@@ -1936,7 +1931,7 @@ export function _renderRunningTab() {
   // event but the matching clear only ran on modal-open, so the highlight
   // persisted indefinitely after tasks finished in the background.
   try {
-    const _activeTasks = _loadPrunedTasks().filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'error');
+    const _activeTasks = _loadPrunedTasks().filter(t => _isLiveTask(t) || t.status === 'queued' || t.status === 'error');
     if (!_activeTasks.length) _clearCookbookNotif();
   } catch {}
 
@@ -1988,7 +1983,7 @@ export function _renderRunningTab() {
   // 'crashed' (before auto-reconnect catches it) would read as "Running 0"
   // even when the model is actively downloading on the host.
   const activeCount = tasks.filter(t =>
-    t.status === 'running'
+    _isLiveTask(t)
     || t.status === 'queued'
     || _downloadOutputLooksActive(t)
   ).length;
@@ -2142,7 +2137,7 @@ export function _renderRunningTab() {
       // every task on this server is still running (nothing finished to
       // clear yet) — the previous behavior looked like the button was dead.
       if (!toRemove.length) {
-        const stillRunning = allTasks.filter(t => _taskServerKey(t) === host && t.status === 'running').length;
+        const stillRunning = allTasks.filter(t => _taskServerKey(t) === host && _isLiveTask(t)).length;
         const _msg = stillRunning
           ? `No finished tasks on ${_serverName(host)} — ${stillRunning} still running. Stop them first to clear.`
           : `No finished tasks on ${_serverName(host)}.`;
@@ -2191,7 +2186,7 @@ export function _renderRunningTab() {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();  // don't toggle the section collapse
       const host = btn.dataset.stopServer;
-      const running = _loadTasks().filter(t => _taskServerKey(t) === host && t.status === 'running');
+      const running = _loadTasks().filter(t => _taskServerKey(t) === host && _isLiveTask(t));
       if (!running.length) { uiModule.showToast(`Nothing running on ${_serverName(host)}`); return; }
       if (!await window.styledConfirm(`Stop ${running.length} running task${running.length > 1 ? 's' : ''} on ${_serverName(host)}?`, { confirmText: 'Stop all' })) return;
       // Mark every task as user-stopped BEFORE firing the kills so that the
@@ -2253,7 +2248,7 @@ export function _renderRunningTab() {
       }
       // Indicator: spinning wave while running, green check when finished.
       const wave = el.querySelector('.cookbook-task-wave');
-      if (wave) wave.style.display = task.status === 'running' ? '' : 'none';
+      if (wave) wave.style.display = _isLiveTask(task) ? '' : 'none';
       const check = el.querySelector('.cookbook-task-check');
       if (check) {
         check.style.display = _canClearTask(task) ? '' : 'none';
@@ -2292,30 +2287,30 @@ export function _renderRunningTab() {
     if (existingIds.has(task.sessionId)) continue;
 
     const el = document.createElement('div');
-    el.className = 'cookbook-task' + (task._unreachable && task.status === 'running' ? ' cookbook-task-unreachable' : '');
+    el.className = 'cookbook-task' + (task._unreachable && _isLiveTask(task) ? ' cookbook-task-unreachable' : '');
     el.dataset.taskId = task.sessionId;
     el.dataset.status = task.status;
     el.dataset.type = task.type || '';
 
     const _bdg = _taskBadge(task);
-    const _bdgTitle = (task._unreachable && task.status === 'running') ? ' title="Server not responding — it may have crashed"' : '';
+    const _bdgTitle = (task._unreachable && _isLiveTask(task)) ? ' title="Server not responding — it may have crashed"' : '';
     const displayName = _taskDisplayName(task);
     const logoName = task.type === 'download' ? (task.payload?.repo_id || task.name) : task.name;
     el.innerHTML = `
       <div class="cookbook-task-header">
         <span class="cookbook-task-type${_isFinishedDownload(task.status, task.type) ? ' cookbook-task-type-done' : ''}" data-type="${esc(task.type)}">${esc(_isFinishedDownload(task.status, task.type) ? 'finished' : task.type)}</span>
         <span class="cookbook-task-name">${modelLogo(logoName)}${esc(displayName)}</span>
-        <span class="cookbook-task-indicator"><span class="cookbook-task-wave" style="display:${task.status === 'running' ? '' : 'none'}"></span>${_canLaunchDownloadedTask(task) ? '<button type="button" class="cookbook-task-serve-btn" title="Open in Launch"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Launch</span></button>' : ''}<span class="cookbook-task-check" title="Clear" style="display:${_canClearTask(task) ? '' : 'none'}"><svg class="cookbook-task-check-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#50fa7b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><svg class="cookbook-task-clear-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span class="cookbook-task-done-label">${esc(_clearPillLabel(task))}</span><span class="cookbook-task-clear-label">clear</span></span></span>
+        <span class="cookbook-task-indicator"><span class="cookbook-task-wave" style="display:${_isLiveTask(task) ? '' : 'none'}"></span>${_canLaunchDownloadedTask(task) ? '<button type="button" class="cookbook-task-serve-btn" title="Open in Launch"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Launch</span></button>' : ''}<span class="cookbook-task-check" title="Clear" style="display:${_canClearTask(task) ? '' : 'none'}"><svg class="cookbook-task-check-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#50fa7b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><svg class="cookbook-task-clear-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span class="cookbook-task-done-label">${esc(_clearPillLabel(task))}</span><span class="cookbook-task-clear-label">clear</span></span></span>
         <button type="button" class="cookbook-task-start-now" title="Start this queued download now" style="display:${(task.type === 'download' && task.status === 'queued') ? '' : 'none'}"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="8 5 19 12 8 19 8 5"/></svg><span>start now</span></button>
         <span class="cookbook-task-status ${_bdg.cls}"${_bdgTitle}>${esc(_bdg.text)}</span>
         <button type="button" class="cookbook-task-menu-btn" title="Actions">&#8942;</button>
       </div>
-      <div class="cookbook-task-sub"><span class="cookbook-task-session">${esc(task.sessionId)}</span><span class="cookbook-task-uptime" style="display:${((task.type === 'serve' || task.type === 'download') && task.status === 'running') ? '' : 'none'}"></span>${(task.type === 'download') ? `<span class="cookbook-task-dldir" title="Download destination" style="font-size:9px;color:var(--fg-muted);font-family:'Fira Code',monospace;opacity:0.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40ch;">Dir: ${esc(task.payload?.local_dir || '~/.cache/huggingface/hub')}</span>` : ''}</div>
+      <div class="cookbook-task-sub"><span class="cookbook-task-session">${esc(task.sessionId)}</span><span class="cookbook-task-uptime" style="display:${((task.type === 'serve' || task.type === 'download') && _isLiveTask(task)) ? '' : 'none'}"></span>${(task.type === 'download') ? `<span class="cookbook-task-dldir" title="Download destination" style="font-size:9px;color:var(--fg-muted);font-family:'Fira Code',monospace;opacity:0.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40ch;">Dir: ${esc(task.payload?.local_dir || '~/.cache/huggingface/hub')}</span>` : ''}</div>
       <div class="cookbook-output-wrap cookbook-task-collapsible${(_mobileCollapseDefault && !_shouldAutoExpandTaskOutput(task)) ? ' cookbook-task-collapsed' : ''}"><pre class="cookbook-output-pre">${esc(task.output || '')}</pre><button type="button" class="copy-code cookbook-output-copy"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
     `;
 
     const _waveEl = el.querySelector('.cookbook-task-wave');
-    if (_waveEl && task.status === 'running') _registerWaveEl(_waveEl);
+    if (_waveEl && _isLiveTask(task)) _registerWaveEl(_waveEl);
 
     const terminalDiag = _terminalServeDiagnosis(task, task.output || '');
     if (terminalDiag) _showDiagnosis(el, terminalDiag, task.output || '');
@@ -2324,7 +2319,7 @@ export function _renderRunningTab() {
     }
 
     const _uptimeEl = el.querySelector('.cookbook-task-uptime');
-    if (_uptimeEl && (task.type === 'serve' || task.type === 'download') && task.status === 'running') {
+    if (_uptimeEl && (task.type === 'serve' || task.type === 'download') && _isLiveTask(task)) {
       const _startedAt = task.ts || Date.now();
       const _prefix = task.type === 'download' ? 'downloading' : 'uptime';
       el._uptimeInterval = setInterval(() => {
@@ -2527,7 +2522,7 @@ export function _renderRunningTab() {
             _renderRunningTab();
           }});
         }
-        if (task.status !== 'running' && task.status !== 'queued') {
+        if (!_isLiveTask(task) && task.status !== 'queued') {
           items.push({ group: 'run', label: 'Reconnect tmux', action: 'reconnect' });
         }
         items.push({ group: 'run', label: 'Restart', action: 'retry' });
@@ -2636,7 +2631,7 @@ export function _renderRunningTab() {
         // matching model-endpoint, THEN animates the task card out.
         // Just "Remove" hid that it stops the live serve too.
         // ── Danger section ──────────────────────────────────────────
-        const _isLive = task.type === 'serve' && ['running', 'ready', 'loading', 'warming', 'starting'].includes(task.status || '');
+        const _isLive = task.type === 'serve' && _isLiveTask(task);
         items.push({
           group: 'danger',
           label: _isLive ? 'Stop and remove' : 'Remove',
@@ -2816,7 +2811,7 @@ export function _renderRunningTab() {
     // row disappeared from the UI.
     el.querySelector('.cookbook-task-action-kill').addEventListener('click', async () => {
       const outputText = el.querySelector('.cookbook-output-pre')?.textContent || task.output || '';
-      const isLive = task.type === 'serve' && ['running', 'ready', 'loading', 'warming', 'starting'].includes(task.status || '');
+      const isLive = task.type === 'serve' && _isLiveTask(task);
       const ollamaUnload = _ollamaUnloadCommand(task, outputText);
       if (ollamaUnload) {
         try {
@@ -2901,21 +2896,9 @@ export function _renderRunningTab() {
     const targetBody = document.getElementById(serverBodyId);
     if (targetBody) targetBody.appendChild(el);
     else group.appendChild(el);
-
-    // Auto-attach the tmux output stream for any task whose underlying
-    // session could still be alive — not just 'running'. Scheduler-
-    // launched serves transition to 'ready' as soon as /v1/models
-    // responds; without this, the user opens the Running tab and sees
-    // only the placeholder ("Launched by scheduled task …") because
-    // _reconnectTask never fires for status 'ready'/'loading'/'warming'.
-    const _wrapForStream = el.querySelector('.cookbook-output-wrap');
-    const _streamExpanded = _wrapForStream && !_wrapForStream.classList.contains('cookbook-task-collapsed');
-    if (_isRunningTabVisible() && _streamExpanded && task.sessionId && ['serve', 'download'].includes(task.type || '')) {
-      _reconnectTask(el, task);
-    }
   }
 
-  if (tasks.some(t => t.status === 'running')) _startWaveSync();
+  if (tasks.some(_isLiveTask)) _startWaveSync();
 
   // Re-apply captured expansion state so re-renders don't fold open tasks/sections.
   _collapsedTaskIds.forEach((id) => {
@@ -2937,6 +2920,15 @@ export function _renderRunningTab() {
     const chevron = hdr?.querySelector('.cookbook-section-chevron');
     if (chevron) { chevron.style.transform = 'rotate(-90deg)'; chevron.style.opacity = ''; }
   });
+
+  // Follow the output of every open card. A launch draws its card before this
+  // tab is shown, so cards that already existed need this too. A finished task
+  // is followed once when its card is new, in case its session is still open.
+  for (const task of tasks) {
+    if (!task.sessionId || !['serve', 'download'].includes(task.type || '')) continue;
+    if (existingIds.has(task.sessionId) && !_isLiveTask(task)) continue;
+    _reconnectTask(body.querySelector(`.cookbook-task[data-task-id="${CSS.escape(task.sessionId)}"]`), task);
+  }
 }
 
 // ── Reconnect task (polling loop) ──
@@ -3058,16 +3050,10 @@ async function _reconnectTask(el, task) {
               }
             } else if (task.type === 'serve') {
               const diag = _diagnose(lastOutput) || {
-                message: _serveTaskLooksAwqOnLocalBackend(task, lastOutput)
-                  ? 'AWQ/GPTQ/FP8 cannot be served through llama.cpp/Ollama unified-memory mode.'
-                  : /Native llama-server not found|building llama-server|llama\.cpp/i.test(lastOutput)
-                  ? 'llama.cpp build stopped before the server became reachable.'
-                  : 'Serve stopped before the model became reachable.',
-                suggestion: _serveTaskLooksAwqOnLocalBackend(task, lastOutput)
-                  ? 'Suggested action: use vLLM/SGLang on a compatible CUDA/ROCm GPU server, or download a GGUF version for llama.cpp/Ollama/unified-memory serving.'
-                  : /Native llama-server not found|building llama-server|llama\.cpp/i.test(lastOutput)
-                  ? 'Suggested action: copy the troubleshooting bundle, then edit serve settings. For the quickest local/CPU path, use Ollama or a prebuilt llama-server; source builds can take several minutes and fail if build dependencies are incomplete.'
-                  : 'Suggested action: copy the troubleshooting bundle, then edit serve settings or relaunch with a CPU/backend fallback.',
+                ...(_serveTaskLooksAwqOnLocalBackend(task, lastOutput) ? {
+                  message: 'AWQ/GPTQ/FP8 cannot be served through llama.cpp/Ollama unified-memory mode.',
+                  suggestion: 'Suggested action: use vLLM/SGLang on a compatible CUDA/ROCm GPU server, or download a GGUF version for llama.cpp/Ollama/unified-memory serving.',
+                } : _describeStoppedServer(lastOutput)),
                 fixes: [{ label: 'Edit serve', action: (panel) => _openServeEditForTask(task) }],
               };
               _showDiagnosis(el, diag, lastOutput);
@@ -3613,25 +3599,27 @@ async function _reconnectTask(el, task) {
               uiModule.showError(`Auto-register endpoint error: ${e.message || e}. Use ⋮ → Register endpoint to retry.`);
             })
             .finally(() => { task._endpointAddInFlight = false; });
-          _updateTask(task.sessionId, { status: 'running' });
-          const badge = el.querySelector('.cookbook-task-status');
-          if (badge) { badge.textContent = 'running'; badge.className = 'cookbook-task-status cookbook-task-running'; }
+          _updateTask(task.sessionId, { status: 'ready' });
           _showCookbookNotif();
         }
         // Detect process exit
-        if (snapshot.includes('=== Process exited with code')) {
-          const codeMatch = snapshot.match(/=== Process exited with code (\d+)/);
-          const code = codeMatch ? parseInt(codeMatch[1]) : -1;
-          // Serve tasks that exit without reaching ready state are always errors —
-          // a serve process should run indefinitely
-          const status = (task.type === 'serve' && !task._serveReady) ? 'error'
-            : (code === 0 ? 'done' : 'error');
-          _updateTask(task.sessionId, { status });
+        const exited = snapshot.match(/=== Process exited with code\s+(-?\d+)/);
+        const hasExited = !!exited && _parseServePhase(snapshot).status !== 'ready';
+        if (hasExited) {
+          // A server is meant to keep running, so any exit is a failure, also
+          // after it was ready.
+          const status = task.type !== 'serve' && exited[1] === '0' ? 'done' : 'error';
+          task._serveReady = false;
+          _updateTask(task.sessionId, { status, _serveReady: false });
           const badge = el.querySelector('.cookbook-task-status');
           if (badge) { badge.textContent = status; badge.className = `cookbook-task-status cookbook-task-${status}`; }
           _renderRunningTab();
         }
         _updateTask(task.sessionId, { output: snapshot.slice(-5000) });
+        if (hasExited) {
+          controller.abort();  // only an idle shell is left, so stop asking for its output
+          break;
+        }
       }
     } catch {
       failCount++;
@@ -3656,9 +3644,8 @@ const BG_LEADER_TTL_MS = 15000;
 function _hasLiveTasks(tasks = null) {
   const list = tasks || _loadTasks();
   return list.some(t =>
-    t.status === 'running'
+    _isLiveTask(t)
     || t.status === 'queued'
-    || t.status === 'ready'
     || _downloadOutputLooksActive(t)
   );
 }
@@ -3743,7 +3730,7 @@ async function _checkServeReachability() {
   _serveReachabilityLastAt = now;
   let serveTasks;
   try {
-    serveTasks = _loadTasks().filter(t => t.type === 'serve' && t.status === 'running');
+    serveTasks = _loadTasks().filter(t => t.type === 'serve' && _isLiveTask(t));
   } catch {
     _serveReachabilityInFlight = false;
     return;
@@ -3909,6 +3896,8 @@ async function _selfHealStaleTasksImpl(opts = {}) {
     // reports the session as up). This was the main source of finished↔
     // downloading oscillation on a flaky connection.
     if (t.status === 'done' && /DOWNLOAD_OK|\/snapshots\//.test(t.output || '')) return false;
+    // The same goes for one that said it failed: only its shell is still open.
+    if (/DOWNLOAD_FAILED|=== Process exited with code/.test(t.output || '')) return false;
     // Cooldown: never flip the same task more than once every 45s. A flapping
     // SSH connection used to drive the badge back-and-forth on every probe
     // cycle; this enforces a stable view between flaps.
@@ -4068,6 +4057,11 @@ async function _pollBackgroundStatus() {
     if (!res.ok) return;
     const data = await res.json();
     const tasks = data.tasks || [];
+    // The server could not reach the host, which says nothing about the task.
+    const knownStatus = new Map(_loadTasks().map(t => [t.sessionId, t.status]));
+    for (const t of tasks) {
+      if (t.status === 'unknown') t.status = knownStatus.get(t.session_id) || 'running';
+    }
 
     // Reconcile the authoritative tmux/process status back into the persisted
     // client task list. The Running-tab reconnect loop also does this, but it
@@ -4131,8 +4125,7 @@ async function _pollBackgroundStatus() {
         // which can be printed mid-stream for multi-file downloads.
         const downloadDone = task.type === 'download'
           && String(combinedOutput || '').includes('DOWNLOAD_OK');
-        const serveReady = task.type === 'serve'
-          && (live.status === 'ready' || _serveOutputLooksReady({ ...task, output: live.output_tail || task.output || '' }));
+        const serveReady = task.type === 'serve' && live.status === 'ready';
         const completedByOutput = depDone || downloadDone;
         const nextStatus = completedByOutput
           ? 'done'
@@ -4151,6 +4144,8 @@ async function _pollBackgroundStatus() {
         }
         if (serveReady && !task._serveReady) {
           updates._serveReady = true;
+        } else if (task._serveReady && (live.status === 'error' || live.status === 'stopped')) {
+          updates._serveReady = false;
         }
         if ((live.status === 'running' || live.status === 'ready') && task.status !== live.status && !serveReady && !completedByOutput) {
           updates.status = live.status === 'ready' ? 'ready' : 'running';

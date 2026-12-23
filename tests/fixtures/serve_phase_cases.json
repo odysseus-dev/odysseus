@@ -29,5 +29,6 @@
   ["0.49.781.161 I slot print_timing: id  0 | task 3 | n_gen =    100, tg =  10.78 t/s, tg_3s =  10.89 t/s\n0.04.046.364 I slot      release: id  0 | task 0 | stop processing: n_tokens = 13, truncated = 0\n", {"phase": "idle", "status": "ready"}],
   ["0.49.781.161 I slot print_timing: id  0 | task 3 | n_gen =    100, tg =  10.78 t/s, tg_3s =  10.89 t/s\n0.04.046.364 I slot      release: id  0 | task 0 | stop processing: n_tokens = 13, truncated = 0\n0.49.781.161 I slot print_timing: id  0 | task 3 | n_gen =    100, tg =  10.78 t/s, tg_3s =  10.89 t/s\n", {"phase": "10.78 tok/s", "status": "ready", "tps": 10.78}],
   ["0.00.445.671 I srv  server_on_li: listening on http://localhost:9900\n\n=== Process exited with code 1 ===", {}],
+  ["\n=== Process exited with code 0 ===\n[odysseus] Ollama sidecar model is available; keeping Cookbook task attached to the persistent Ollama daemon.", {"phase": "ready", "status": "ready"}],
   ["Application startup complete\n=== Process exited with code 137 ===\nuser@host:~$", {}]
 ]

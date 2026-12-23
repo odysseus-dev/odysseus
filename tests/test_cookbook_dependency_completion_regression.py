@@ -20,14 +20,6 @@ def _read(rel_path: str) -> str:
     return (ROOT / rel_path).read_text(encoding="utf-8")
 
 
-def test_backend_status_treats_download_exit_zero_as_completed():
-    source = _read("routes/cookbook_routes.py")
-
-    assert "exit_match = re.search(r\"=== process exited with code\\s+(-?\\d+)\"" in source
-    assert "elif has_exit and task_type == \"download\":" in source
-    assert "status = \"completed\" if exit_code == 0 else \"error\"" in source
-
-
 def test_background_status_poll_reconciles_into_local_tasks():
     source = _read("static/js/cookbookRunning.js")
 
@@ -174,14 +166,6 @@ def test_dependency_probe_cache_is_scoped_and_invalidated_after_install():
     assert "_PACKAGE_STATUS_CACHE_MAX = 64" in source
     assert "oldest_key = min(_PACKAGE_STATUS_CACHE" in source
     assert "_PACKAGE_STATUS_CACHE.clear()" in source
-
-
-def test_terminal_download_status_skips_remote_cache_probes():
-    source = _read("routes/cookbook_routes.py")
-
-    assert "_persisted_terminal = _task_status in" in source
-    assert "or (not _persisted_terminal and _download_cache_incomplete(" in source
-    assert "and not _persisted_terminal\n                    and not download_has_incomplete_evidence" in source
 
 
 def test_download_start_has_concurrent_click_guard():

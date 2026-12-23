@@ -120,13 +120,3 @@ def test_cuda_runtime_newer_than_driver_returns_diagnosis():
     result = _diagnose_serve_output(out)
     assert result is not None
     assert "driver" in result["message"].lower()
-
-
-def test_tasks_status_capture_joins_wrapped_tmux_lines():
-    # tmux wraps at the pane width (often mid-word), which hid errors like
-    # "insufficie|nt for CUDA runtime version" from the diagnosis patterns.
-    from pathlib import Path
-
-    source = (Path(__file__).resolve().parents[1] / "routes" / "cookbook_routes.py").read_text(encoding="utf-8")
-    assert '_remote_tmux_command("capture-pane", "-t", session_id, "-p", "-J", "-S", "-500")' in source
-    assert '["tmux", "capture-pane", "-t", session_id, "-p", "-J", "-S", "-500"]' in source

@@ -4,6 +4,8 @@ export function _parseServePhase(snapshot) {
   if (!snapshot) return {};
   // Strip newlines so tmux line-wrapping doesn't break regex matching
   const flat = snapshot.replace(/\s+/g, ' ');
+  // Cookbook only checked this model: the Ollama container keeps serving it.
+  if (/Ollama sidecar model is available/i.test(flat)) return { phase: 'ready', status: 'ready' };
   // Whatever it said before, a server that exited is not up.
   if (/=== Process exited with code/i.test(flat)) return {};
   const loadMatches = [...flat.matchAll(/Loading safetensors.*?(\d+)%/g)];

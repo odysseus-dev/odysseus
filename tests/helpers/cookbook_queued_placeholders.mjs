@@ -53,10 +53,13 @@ const context = vm.createContext({
 const source = fs.readFileSync('static/js/cookbookRunning.js', 'utf8')
   + '\nexport { _pollBackgroundStatus, _reconnectTask };\n';
 const module = new vm.SourceTextModule(source, { context });
+const real = new Map();
 await module.link(async specifier => {
-  if (/^\.\/cookbook\/domain\/running\/[\w-]+\.js$/.test(specifier)) {
-    const code = fs.readFileSync('static/js/' + specifier, 'utf8');
-    return new vm.SourceTextModule(code, { context, identifier: specifier });
+  // Its own modules are real, also when one of them imports another.
+  const file = 'static/js/cookbook/domain/running/' + specifier.split('/').pop();
+  if (fs.existsSync(file)) {
+    if (!real.has(file)) real.set(file, new vm.SourceTextModule(fs.readFileSync(file, 'utf8'), { context, identifier: file }));
+    return real.get(file);
   }
   const ports = specifier.includes('ui.js')
     ? { default: { showToast() {}, showError() {} } }

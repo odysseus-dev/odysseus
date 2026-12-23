@@ -27,6 +27,7 @@ import {
   _serveTaskDisplayName,
 } from './cookbook/domain/serve/ggufFiles.js';
 import { contextGbPerToken } from './cookbook/domain/serve/contextMemory.js';
+import { _isLiveTask } from './cookbook/domain/running/taskPresentation.js';
 
 // Shared state/functions injected by init()
 let _envState;
@@ -113,7 +114,7 @@ function _nextServeLaunchPort(currentPort, runningMod, host, serverKey) {
   try {
     for (const t of (runningMod?._loadTasks ? runningMod._loadTasks() : [])) {
       if (!t || t.type !== 'serve') continue;
-      if (!(t.status === 'queued' || t.status === 'running' || t.status === 'ready' || t._serveReady)) continue;
+      if (t.status !== 'queued' && !_isLiveTask(t)) continue;
       const sameTarget = ((t.remoteHost || '') === (host || ''))
         || ((t.remoteServerKey || '') === (serverKey || ''));
       if (!sameTarget) continue;
@@ -821,7 +822,7 @@ function _isActivelyServing(repoId) {
   try {
     const tasks = JSON.parse(localStorage.getItem('cookbook-tasks')) || [];
     const short = (repoId || '').split('/').pop();
-    return tasks.some(t => t.type === 'serve' && t.status === 'running'
+    return tasks.some(t => t.type === 'serve' && _isLiveTask(t)
       && (t.payload?.repo_id === repoId || t.name === repoId || t.name === short
           || (t.payload?.repo_id || '').split('/').pop() === short));
   } catch { return false; }
@@ -3294,7 +3295,7 @@ function _rerenderCachedModels() {
           const _active = (_runningMod._loadTasks ? _runningMod._loadTasks() : []).filter(t =>
             t && t.type === 'serve'
             && ((t.remoteHost || '') === _hostStr || (t.remoteServerKey || '') === _serverKeyStr)
-            && (t.status === 'running' || t.status === 'ready' || t._serveReady)
+            && _isLiveTask(t)
           );
           // Only block when the new model's port genuinely collides with
           // a running serve. Different ports coexist fine (issue #4507).

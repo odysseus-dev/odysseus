@@ -4,9 +4,30 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  _isFinishedDownload, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
+  _isFinishedDownload, _isLiveTask, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
 } from '../static/js/cookbook/domain/running/taskPresentation.js';
 import { _parseServePhase } from '../static/js/cookbook/domain/running/servePhase.js';
+import { _describeStoppedServer, _serverWorkedUntilItExited } from '../static/js/cookbook/domain/running/stoppedServer.js';
+
+test('a server that answers is still running, and looks like it', () => {
+  for (const status of ['running', 'ready', 'loading']) assert.equal(_isLiveTask({ status }), true);
+  for (const status of ['queued', 'done', 'stopped', 'error', 'crashed', '', undefined]) assert.equal(_isLiveTask({ status }), false);
+  assert.equal(_isLiveTask(null), false);
+  assert.deepEqual(_taskBadge({ type: 'serve', status: 'ready' }), { text: 'ready', cls: 'cookbook-task-running' });
+  assert.deepEqual(_taskBadge({ type: 'serve', status: 'ready', _unreachable: true }), { text: 'unreachable', cls: 'cookbook-task-error' });
+});
+
+test('a stopped server is explained by what it did before it stopped', () => {
+  const up = 'srv  server_on_li: listening on http://127.0.0.1:9900\n';
+  const exit = code => `\n=== Process exited with code ${code} ===\nuser@host:~$`;
+  assert.match(_describeStoppedServer(up + exit(137)).message, /while it was running \(exit code 137\)/);
+  assert.match(_describeStoppedServer(up + exit(137)).suggestion, /memory ran out/);
+  assert.doesNotMatch(_describeStoppedServer(up + exit(1)).suggestion, /memory/);
+  assert.match(_describeStoppedServer('loading' + exit(1)).message, /before the model became reachable/);
+  assert.match(_describeStoppedServer('Compiling llama-server from source' + exit(2)).message, /build stopped/);
+  assert.equal(_serverWorkedUntilItExited(up + exit(0)), true);
+  for (const output of [up, 'loading' + exit(1), '', undefined]) assert.equal(_serverWorkedUntilItExited(output), false);
+});
 
 test('download completion and status labels retain the existing distinctions', () => {
   for (const type of ['download', 'serve', 'dependency', undefined]) {
@@ -41,7 +62,7 @@ test('badges preserve live progress, terminal classes and unreachable precedence
     [{type: 'serve', status: 'error', _unreachable: true}, 'stopped', 'error'],
     [{type: 'serve', status: 'failed'}, 'failed', 'failed'],
     [{type: 'serve', status: 'crashed'}, 'crashed', 'crashed'],
-    [{type: 'serve', status: 'ready'}, 'ready', 'ready'],
+    [{type: 'serve', status: 'ready'}, 'ready', 'running'],
     [{}, '', 'undefined'],
   ];
   for (const [task, text, suffix] of cases) {

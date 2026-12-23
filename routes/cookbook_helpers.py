@@ -1879,6 +1879,9 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
         return {}
     # Strip newlines so tmux line-wrapping doesn't break regex matching
     flat = re.sub(r'\s+', ' ', snapshot)
+    # Cookbook only checked this model: the Ollama container keeps serving it.
+    if re.search(r'Ollama sidecar model is available', flat, re.I):
+        return {"phase": "ready", "status": "ready"}
     # Whatever it said before, a server that exited is not up.
     if re.search(r'=== Process exited with code', flat, re.I):
         return {}
