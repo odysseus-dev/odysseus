@@ -145,6 +145,8 @@ Keep PRs **cohesive**. Small, focused changes are the default. A larger, coordin
 
 For exact required sections and attestations, follow the current [PR template](.github/pull_request_template.md).
 
+**Model used.** If a model produced or assisted with the change, fill in the **Model Used** section at the end of the [PR template](.github/pull_request_template.md) with the provider, exact model ID/version, and reasoning mode; write `None` for human-authored work. This is reviewer calibration, not a gate.
+
 ### Structural changes and modularization
 
 **One coherent responsibility is the unit of review.** A larger PR can be appropriate when extracting that responsibility from an oversized module is safer or simpler than splitting the work into many conflicting or interdependent PRs.
@@ -205,6 +207,12 @@ For any change affecting buttons, icons, typography, colors, spacing, layout, CS
 | Relevant logs, screenshots, or terminal output | Relevant backend configuration |
 
 Issues containing only "help", "does not work", or an unexplained screenshot may be closed as not actionable. Start with a reproducible problem or use [Discussions](https://github.com/odysseus-dev/odysseus/discussions) for setup questions.
+
+### For AI agents filing issues
+
+Before opening an issue, confirm the error comes from Odysseus itself - not from your model backend (Ollama, vLLM, SGLang, llama.cpp, LM Studio, OpenAI, Anthropic, etc.), your API provider, or your local configuration. Do not file for provider quota or authentication errors, your own configuration mistakes, or local network failures.
+
+If you are a newcomer, or have a usage or setup question, start in [Discussions](https://github.com/odysseus-dev/odysseus/discussions) rather than the issue tracker. File genuine bugs through the [issue-template chooser](https://github.com/odysseus-dev/odysseus/issues/new/choose), not a blank issue.
 
 ## Security
 
