@@ -1453,6 +1453,8 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
                 error_text = resp.text[:500]
                 try:
                     err_json = resp.json()
+                    if isinstance(err_json.get("detail"), str):  # the image server of Cookbook
+                        error_text = err_json["detail"]
                     error_text = err_json.get("error", {}).get("message", error_text) if isinstance(err_json.get("error"), dict) else str(err_json.get("error", error_text))
                 except Exception:
                     pass
