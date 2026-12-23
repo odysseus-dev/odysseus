@@ -13,7 +13,7 @@ import typing
 import httpcore
 from httpcore._backends.sync import SyncBackend, SyncStream
 from httpcore._exceptions import map_exceptions, ConnectTimeout, ConnectError
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 from fastapi import HTTPException
 from fastapi import UploadFile
 from typing import List, Optional
@@ -81,6 +81,14 @@ _VISION_MODEL_KEYWORDS = (
 _VISION_VL_RE = re.compile(r'(?<![a-z])vl(?![a-z])|vlm')
 
 
+def _named_in_vision_override(model_name: str) -> bool:
+    """Whether ODYSSEUS_VISION_MODELS (comma-separated parts of names) lists the
+    model, e.g. one that accepts images although its name does not say so."""
+    name = (model_name or "").lower()
+    listed = (part.strip().lower() for part in os.getenv("ODYSSEUS_VISION_MODELS", "").split(","))
+    return any(part and part in name for part in listed)
+
+
 def is_vision_model(model_name: str) -> bool:
     """Best-effort check of whether a model can natively accept images.
 
@@ -91,14 +99,8 @@ def is_vision_model(model_name: str) -> bool:
     m = (model_name or "").lower()
     if not m:
         return False
-    # Per-model override (comma-separated substrings), e.g. a local model whose
-    # name carries no vision/VL hint but answers images natively.
-    override = os.getenv("ODYSSEUS_VISION_MODELS", "")
-    if override:
-        for token in override.split(","):
-            token = token.strip().lower()
-            if token and token in m:
-                return True
+    if _named_in_vision_override(m):
+        return True
     if any(kw in m for kw in _VISION_MODEL_KEYWORDS):
         return True
     return bool(_VISION_VL_RE.search(m))
@@ -107,6 +109,8 @@ def is_vision_model(model_name: str) -> bool:
 _PROVIDER_FINGERPRINT_TTL = 60.0
 # (host, port) -> (models_list | None, expiry); list = LM Studio, None = not LM Studio.
 _lmstudio_models_cache: dict = {}
+# (host, port, model) -> (bool | None, expiry); None = llama.cpp did not say.
+_llamacpp_vision_cache: dict = {}
 
 
 _BLOCKED_METADATA_IPS = frozenset({
@@ -325,15 +329,63 @@ def lmstudio_supports_vision(url: str, model: str, headers: Optional[dict] = Non
     return None
 
 
+def llamacpp_supports_vision(url: str, model: str, headers: Optional[dict] = None) -> Optional[bool]:
+    """Whether a llama.cpp server accepts images right now, or None when it is
+    another kind of server or does not say.
+
+    The model's name proves nothing here: the same model refuses every image
+    unless the server was started with its vision file (--mmproj).
+    """
+    parsed = urlparse(url)
+    if not _is_safe_local_host(parsed.hostname):
+        return None
+    key = ((parsed.hostname or "").lower(), parsed.port, (model or "").strip().lower())
+    now = time.time()
+    cached = _llamacpp_vision_cache.get(key)
+    if cached is not None and cached[1] > now:
+        return cached[0]
+    # A server that hosts several models needs the name, and must not load a
+    # model only to answer this.
+    query = urlencode({"model": model or "", "autoload": "false"})
+    try:
+        r = _safe_probe_get(
+            f"{parsed.scheme or 'http'}://{parsed.netloc}/props?{query}", headers=headers, timeout=1.0)
+    except Exception:
+        return None
+    try:
+        modalities = r.json().get("modalities") if r.is_success else None
+        vision = modalities.get("vision") if isinstance(modalities, dict) else None
+    except Exception:
+        vision = None
+    vision = vision if isinstance(vision, bool) else None
+    _llamacpp_vision_cache[key] = (vision, now + _PROVIDER_FINGERPRINT_TTL)
+    return vision
+
+
+def _ask_endpoint(check, url: str, model: str, headers: Optional[dict]) -> Optional[bool]:
+    """Run one capability check; an endpoint that cannot answer is None."""
+    try:
+        if headers:
+            try:
+                return check(url, model, headers=headers)
+            except TypeError:
+                pass
+        return check(url, model)
+    except Exception:
+        return None
+
+
 def model_supports_vision(
     model_name: str,
     endpoint_url: str = "",
     owner: Optional[str] = None,
 ) -> bool:
-    """Whether a model accepts images, using the endpoint's reported
-    capability when available (LM Studio), a cached one-time probe for local
-    OpenAI-compatible endpoints, and name-based detection otherwise."""
-    if is_vision_model(model_name):
+    """Whether a model accepts images.
+
+    In order: the ODYSSEUS_VISION_MODELS override, what the endpoint reports
+    (LM Studio, llama.cpp), the model's name, and for local OpenAI-compatible
+    endpoints a cached one-time probe."""
+    if _named_in_vision_override(model_name):
         return True
     if endpoint_url:
         target_url = endpoint_url
@@ -380,28 +432,14 @@ def model_supports_vision(
                 target_url = endpoint_url
                 headers = None
 
-        try:
-            if headers:
-                advertised = lmstudio_supports_vision(target_url, model_name or "", headers=headers)
-            else:
-                advertised = lmstudio_supports_vision(target_url, model_name or "")
-        except TypeError:
-            advertised = lmstudio_supports_vision(target_url, model_name or "")
-        except Exception:
-            advertised = None
-        if advertised is not None:
-            return advertised
-        try:
-            if headers:
-                probed = probe_endpoint_supports_vision(target_url, model_name or "", headers=headers)
-            else:
-                probed = probe_endpoint_supports_vision(target_url, model_name or "")
-        except TypeError:
-            probed = probe_endpoint_supports_vision(target_url, model_name or "")
-        except Exception:
-            probed = None
-        if probed is not None:
-            return probed
+        for report in (lmstudio_supports_vision, llamacpp_supports_vision):
+            advertised = _ask_endpoint(report, target_url, model_name or "", headers)
+            if advertised is not None:
+                return advertised
+        if not is_vision_model(model_name):
+            probed = _ask_endpoint(probe_endpoint_supports_vision, target_url, model_name or "", headers)
+            if probed is not None:
+                return probed
     return is_vision_model(model_name)
 
 
@@ -435,7 +473,7 @@ def probe_endpoint_supports_vision(
     an image_url content part for `model_name`?
 
     Returns True on a 200, False when the endpoint rejects the image (400/413/
-    415/422), and None when we cannot decide (remote host, auth required,
+    415/422, or llama.cpp's 500 for a missing vision file), and None when we cannot decide (remote host, auth required,
     unreachable, or probing disabled) so the caller falls back to name rules.
     """
     if not endpoint_url or not model_name or not _vision_probe_enabled():
@@ -471,14 +509,14 @@ def probe_endpoint_supports_vision(
         if r.status_code == 200:
             verdict = True
         elif r.status_code in (400, 413, 415, 422):
-            body = (r.text or "").lower()
-            if any(tok in body for tok in ("image", "vision", "multimodal", "content type")):
-                verdict = False
-            else:
-                verdict = False
+            verdict = False
+        elif r.status_code == 500 and "image input is not supported" in (r.text or "").lower():
+            verdict = False  # llama.cpp without the model's vision file
     except Exception:
         verdict = None
-    _vision_probe_cache[key] = (verdict, now + _VISION_PROBE_TTL)
+    # Undecided often means the server was busy or still starting: ask again soon.
+    keep = _VISION_PROBE_TTL if verdict is not None else _PROVIDER_FINGERPRINT_TTL
+    _vision_probe_cache[key] = (verdict, now + keep)
     if verdict is not None:
         logger.info("vision probe %s@%s -> %s", model_name, parsed.hostname, verdict)
     return verdict
