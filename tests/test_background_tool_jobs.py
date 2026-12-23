@@ -14,7 +14,7 @@ def store(tmp_path, monkeypatch):
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(database, 'SessionLocal', factory)
     with factory() as db:
-        for sid, owner in [('origin', 'alice'), ('other', 'alice'), ('foreign', 'bob')]:
+        for sid, owner in [('origin', 'alice'), ('other', 'alice'), ('foreign', 'bob'), ('ownerless', None)]:
             db.add(database.Session(id=sid, owner=owner, name=sid, model='test', endpoint_url='http://model.test'))
         db.commit()
     yield factory
@@ -115,6 +115,30 @@ async def test_foreign_or_deleted_chat_never_receives_result(store):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('during_summary', [False, True])
+async def test_result_is_discarded_when_its_chat_changes_owner(store, during_summary):
+    from src.background_tool_jobs import BackgroundToolJobs
+    def hand_over():
+        with store() as db:
+            db.get(database.Session, 'origin').owner = 'bob'
+            db.commit()
+    async def summarize(session, payload):
+        hand_over()
+        return 'Quick findings.'
+    jobs = BackgroundToolJobs(is_busy=lambda sid: False, summarize=summarize)
+    jobs.register('rp-moved', 'origin', 'alice', 'research', 'query', 2)
+    jobs.complete('rp-moved', 'body', [])
+    if not during_summary:
+        hand_over()
+    await jobs.tick()
+    await jobs.tick()  # a chat that moved during the summary is discarded on the next pass
+    assert jobs.list_for_chat('origin', 'alice') == []
+    with store() as db:
+        assert db.get(database.BackgroundToolJob, 'rp-moved').status == 'discarded'
+        assert db.query(database.ChatMessage).count() == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('origin,requested,expected', [('origin', None, 2), ('origin', 0, 20), (None, None, 20)])
 async def test_research_start_binds_owner_and_uses_quick_chat_default_only(store, monkeypatch, origin, requested, expected):
     from fastapi import FastAPI
@@ -146,6 +170,72 @@ async def test_research_start_binds_owner_and_uses_quick_chat_default_only(store
         blocked = await client.post('/api/research/start', json={'query': 'fixture', 'origin_chat_id': 'foreign'})
         assert blocked.status_code == 404
         assert len(started) == 1
+
+
+def research_app(monkeypatch, jobs, user=None):
+    """The real research routes, signed in as `user` or as nobody, plus what they started."""
+    from fastapi import FastAPI
+    from routes.research import research_routes
+    monkeypatch.setattr(research_routes, 'resolve_endpoint', lambda *a, **kw: ('http://model.test', 'test', {}))
+    started = []
+    class ResearchService:
+        def start_research(self, **kwargs): started.append(kwargs)
+    app = FastAPI()
+    app.state.background_tool_jobs = jobs
+    @app.middleware('http')
+    async def identify(request, call_next):
+        if user: request.state.current_user = user
+        return await call_next(request)
+    app.include_router(research_routes.setup_research_routes(ResearchService()))
+    return app, started
+
+
+@pytest.mark.asyncio
+async def test_research_from_a_chat_with_auth_off_is_delivered_to_that_chat(store, monkeypatch):
+    """Nobody signs in with auth off: the request is owner '' and its chat is stored with NULL."""
+    import httpx
+    from core import session_manager
+    from src import llm_core
+    from src.background_tool_jobs import BackgroundToolJobs
+    monkeypatch.setenv('AUTH_ENABLED', 'false')
+    monkeypatch.setattr(session_manager, 'SessionLocal', store)
+    async def model_reply(*args, **kwargs): return 'The trial measured a 17% improvement.'
+    monkeypatch.setattr(llm_core, 'llm_call_async', model_reply)
+    # No summarize= here: tick() hides a failing default summary behind a fallback text.
+    jobs = BackgroundToolJobs(is_busy=lambda sid: False, session_manager=session_manager.SessionManager())
+    app, started = research_app(monkeypatch, jobs)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        response = await client.post('/api/research/start', json={'query': 'trial', 'origin_chat_id': 'ownerless'})
+        assert response.status_code == 200, response.text
+        job_id = response.json()['session_id']
+        started[0]['on_complete'](job_id, 'Results: 17% improvement.', [{'url': 'https://example.org/trial'}], [])
+        await jobs.tick()
+        rows = (await client.get('/api/research/chat-jobs/ownerless')).json()['jobs']
+    assert [(row['id'], row['status']) for row in rows] == [(job_id, 'delivered')]
+    assert rows[0]['message']['content'] == (
+        f'The trial measured a 17% improvement.\n\n[Open research report](#research-{job_id})')
+    with store() as db:
+        saved = db.query(database.ChatMessage).one()
+        assert (saved.session_id, saved.content) == ('ownerless', rows[0]['message']['content'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('auth_enabled,user,origin', [
+    ('false', None, 'foreign'),
+    ('false', 'alice', 'ownerless'),
+    ('true', None, 'ownerless'),  # first-run loopback is also owner '', but auth is not off
+])
+async def test_research_start_rejects_a_chat_the_caller_does_not_own(store, monkeypatch, auth_enabled, user, origin):
+    import httpx
+    from src.background_tool_jobs import BackgroundToolJobs
+    monkeypatch.setenv('AUTH_ENABLED', auth_enabled)
+    app, started = research_app(monkeypatch, BackgroundToolJobs(is_busy=lambda sid: False), user)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        response = await client.post('/api/research/start', json={'query': 'trial', 'origin_chat_id': origin})
+    assert (response.status_code, response.json()) == (404, {'detail': 'Origin chat not found'})
+    assert started == []
+    with store() as db:
+        assert db.query(database.BackgroundToolJob).count() == 0
 
 
 @pytest.mark.asyncio
