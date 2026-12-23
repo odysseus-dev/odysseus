@@ -63,3 +63,9 @@ Fixes #
 ### Screenshots / clips
 
 <!-- Drag and drop images or a screen recording here. Required for any UI/visual change. -->
+
+## Model Used
+
+<!-- If a model produced or assisted with this change, name the provider, exact model ID/version
+     (for example, `claude-opus-4-8`), and reasoning mode. Write `None` if no model was used.
+     This is a calibration signal for reviewers, not a gate. -->
