@@ -882,7 +882,9 @@ class _DegenerateStreamGuard:
     browser memory, and GPU time. Keep the guard conservative: only fire on long
     same-token runs or a very dominant repeated token in the recent window.
     Repetition made only of numbers is data (a zero or identity matrix, a
-    padded buffer), so it only stops at a long all-numeric backstop.
+    padded buffer), so it only stops at a long all-numeric backstop. The same
+    holds for markup inside a fenced code block (a board of identical cells,
+    an empty table): there a block must fill the whole window before it stops.
     """
 
     def __init__(self, model: str):
@@ -894,8 +896,34 @@ class _DegenerateStreamGuard:
         self.periodic_tokens: List[str] = []
         self.total_chars = 0
         self._buffer = ""
+        self.in_code_fence = False
+        self._fence_tail = ""
 
     def check(self, text: str) -> Optional[str]:
+        if not text:
+            return None
+        pieces = (self._fence_tail + text).split("```")
+        # Hold back trailing backticks: a fence can be split across chunks.
+        last = pieces[-1]
+        held = min(len(last) - len(last.rstrip("`")), 2)
+        self._fence_tail = last[len(last) - held:] if held else ""
+        pieces[-1] = last[:len(last) - held]
+        for index, piece in enumerate(pieces):
+            if index:
+                self._toggle_code_fence()
+            reason = self._check_text(piece)
+            if reason:
+                return reason
+        return None
+
+    def _toggle_code_fence(self) -> None:
+        # Code and prose are judged separately, so neither carries the
+        # other's repetition across the fence.
+        self.in_code_fence = not self.in_code_fence
+        self.last_token, self.same_run = "", 0
+        self.recent_tokens, self.periodic_tokens = [], []
+
+    def _check_text(self, text: str) -> Optional[str]:
         if not text:
             return None
         self.total_chars += len(text)
@@ -933,7 +961,9 @@ class _DegenerateStreamGuard:
             self.periodic_tokens = self.periodic_tokens[-2048:]
 
         reason = None
-        if self.same_run >= 28 and self.total_chars >= 100 and not _is_numeric_token(self.last_token):
+        if self.in_code_fence:
+            pass  # only the full-window block check below applies to code
+        elif self.same_run >= 28 and self.total_chars >= 100 and not _is_numeric_token(self.last_token):
             reason = f"repeated '{self.last_token}' {self.same_run} times"
         elif len(self.recent_tokens) >= 72:
             top = max(set(self.recent_tokens), key=self.recent_tokens.count)
@@ -942,6 +972,7 @@ class _DegenerateStreamGuard:
                 reason = f"repeated '{top}' {count}/{len(self.recent_tokens)} recent tokens"
         if (
             not reason
+            and not self.in_code_fence
             and len(self.recent_tokens) >= 48
             # A window that is mostly numbers is matrix/table data; its
             # periodicity is real. Mixed loops still hit the exact-block check.
@@ -982,6 +1013,8 @@ class _DegenerateStreamGuard:
                     continue
                 period = current_anchor - previous
                 if period < 24 or len(history) < period * 2 or self.numeric_run >= period:
+                    continue
+                if self.in_code_fence and (len(history) < 2048 or history[period:] != history[:-period]):
                     continue
                 if history[-2 * period:-period] == history[-period:] and not all(_is_numeric_token(t) for t in history[-period:]):
                     reason = f"repeated an exact {period}-token block twice"
