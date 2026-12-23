@@ -45,6 +45,10 @@ const context = vm.createContext({
     if (url === '/api/cookbook/tasks/status') {
       return jsonResponse({ tasks: input.live || [] });
     }
+    if (url === '/api/model/download') {
+      calls.push(JSON.parse(init.body));
+      return jsonResponse({ ok: true, session_id: `cookbook-started-${calls.length}` });
+    }
     return jsonResponse({ tasks: [] });
   },
 });
@@ -106,6 +110,7 @@ if (input.kind === 'reconnect') {
   await module.namespace._reconnectTask(element, input.task);
 } else {
   await module.namespace._pollBackgroundStatus();
+  await new Promise(resolve => setImmediate(resolve));
 }
 console.log(JSON.stringify({
   tasks: JSON.parse(store.get('cookbook-tasks') || '[]'), calls,

@@ -2452,16 +2452,6 @@ function _wireTabEvents(body) {
       const fileQuant = file.match(/(?:^|[-_.\/])((?:I?Q\d(?:_[A-Z0-9]+){0,3})|(?:UD-[A-Z0-9_]+))(?=(?:[-_.]|\.gguf|$))/i);
       return fileQuant ? fileQuant[1].toUpperCase() : '';
     }
-    function _ggufIncludeForQuant(files, quant) {
-      const matches = files.filter(f => _ggufQuantFromPath(f) === quant);
-      if (!matches.length) return '';
-      const dirs = Array.from(new Set(matches.map(f => f.includes('/') ? f.split('/').slice(0, -1).join('/') : '')));
-      if (dirs.length === 1) {
-        const prefix = dirs[0] ? `${dirs[0]}/` : '';
-        return `${prefix}*${quant}*.gguf`;
-      }
-      return `*${quant}*.gguf`;
-    }
     function _hideGgufPicker(message = '') {
       if (dlGgufRow) dlGgufRow.style.display = 'none';
       if (dlGgufQuant) {
@@ -2481,6 +2471,8 @@ function _wireTabEvents(body) {
         _hideGgufPicker();
         return false;
       }
+      // Leaving the input scans too. Keep the choice when nothing changed.
+      if (dlGgufQuant.dataset.repo === repo && dlGgufQuant.value) return true;
       dlGgufRow.style.display = 'flex';
       dlGgufQuant.innerHTML = '<option value="">Scanning...</option>';
       dlGgufQuant.dataset.repo = repo;
@@ -2491,33 +2483,24 @@ function _wireTabEvents(body) {
         const data = await res.json();
         if (!data.ok) throw new Error(data.error || 'scan failed');
         if (dlGgufQuant.dataset.repo !== repo) return false;
-        const files = (data.files || [])
-          .map(s => String(s || ''))
-          .filter(name => /\.gguf$/i.test(name));
-        const byQuant = new Map();
-        files.forEach(name => {
-          const quant = _ggufQuantFromPath(name);
-          if (!quant) return;
-          if (!byQuant.has(quant)) byQuant.set(quant, []);
-          byQuant.get(quant).push(name);
-        });
-        if (!byQuant.size) {
+        const sizes = new Map((data.quants || []).map(q => [q.quant, q.size]));
+        if (!sizes.size) {
           _hideGgufPicker('No GGUF quants found');
           return false;
         }
         const quantRank = q => {
-          const m = q.match(/^I?Q(\d)/i);
+          const m = q.match(/^(?:UD-)?[IT]?Q(\d)/i);
           return m ? Number(m[1]) : 99;
         };
-        const quants = Array.from(byQuant.keys()).sort((a, b) => quantRank(a) - quantRank(b) || a.localeCompare(b));
+        const quants = Array.from(sizes.keys()).sort((a, b) => quantRank(a) - quantRank(b) || a.localeCompare(b));
+        // The usual balance of size and quality, instead of the smallest file.
+        const usual = quants.find(q => q === 'Q4_K_M') || quants.find(q => /^(?:UD-)?Q4_K/.test(q)) || quants[0];
         dlGgufQuant.innerHTML = quants.map(q => {
-          const include = _ggufIncludeForQuant(files, q);
-          const count = byQuant.get(q).length;
-          return `<option value="${esc(include)}">${esc(q)} (${count})</option>`;
+          const size = sizes.get(q) ? ` · ${(sizes.get(q) / 1e9).toFixed(1)} GB` : '';
+          return `<option value="*${esc(q)}*"${q === usual ? ' selected' : ''}>${esc(q)}${size}</option>`;
         }).join('');
-        const first = dlGgufQuant.options[0];
-        dlGgufNote.textContent = first ? first.value : '';
-        return !!(first && first.value);
+        dlGgufNote.textContent = '';
+        return true;
       } catch (err) {
         _hideGgufPicker(`GGUF scan failed: ${err.message || err}`);
         return false;
@@ -2641,6 +2624,7 @@ function _wireTabEvents(body) {
         : shortName;
       _retryDownload(displayName, payload);
       dlInput.value = '';
+      _hideGgufPicker();
     };
     dlBtn.addEventListener('click', triggerDownload);
     dlInput.addEventListener('keydown', (e) => {
@@ -2653,9 +2637,6 @@ function _wireTabEvents(body) {
     };
     dlInput.addEventListener('input', _scheduleGgufScan);
     dlInput.addEventListener('blur', () => _scanGgufRepo(dlInput.value));
-    dlGgufQuant?.addEventListener('change', () => {
-      if (dlGgufNote) dlGgufNote.textContent = dlGgufQuant.value || '';
-    });
   }
 
   // Latest HF models that fit — collapsible card list

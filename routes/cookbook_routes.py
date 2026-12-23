@@ -15,6 +15,7 @@ import uuid
 from functools import partial
 from pathlib import Path
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request, Depends
 
 from src.auth_helpers import require_user
@@ -23,6 +24,7 @@ from core.optional_json import read_optional_json
 from pydantic import BaseModel
 
 from core.middleware import require_admin
+from services.cookbook import gguf_files
 from routes._validators import validate_remote_host, validate_ssh_port
 from core.platform_compat import (
     IS_WINDOWS,
@@ -979,14 +981,32 @@ def setup_cookbook_routes() -> APIRouter:
         # cache survives SSL ReadError mid-stream by reusing <sha>.incomplete,
         # local_dir does not. See issue #2722.
         _dl_hf_home_shell = _shell_path(req.local_dir.rstrip("/")) if req.local_dir else None
-        _dl_pyarg = ""  # snapshot_download honors the env vars too — no kwarg needed
 
         # Build the hf download command. Redirection to suppress the interactive
         # "update available? [Y/n]" prompt is added per-platform further down
         # (< /dev/null on bash, $null | on PowerShell).
         hf_download_args = f"download {shlex.quote(req.repo_id)}"
-        if req.include:
-            hf_download_args += f" --include {shlex.quote(req.include)}"
+        files, note = [], ""
+        in_gguf_repo = "gguf" in req.repo_id.lower() or bool(gguf_files.wanted_quant(req.include))
+        if not is_ollama_download and in_gguf_repo and (not req.include or "*" in req.include):
+            try:
+                choice = gguf_files.choose(await gguf_files.list_files(req.repo_id, req.hf_token), req.include)
+            except gguf_files.NoMatchingFile as e:
+                return {"ok": False, "error": str(e)}
+            except (httpx.HTTPError, ValueError) as e:
+                logger.warning("Could not list the files of %s: %s", req.repo_id, type(e).__name__)
+                choice = None
+                quant = gguf_files.wanted_quant(req.include)
+                req.include = gguf_files.pattern_for(quant) if quant else req.include
+            if choice:
+                files, note = choice.files, choice.note
+        if len(files) > 1:
+            hf_download_args += " " + " ".join(shlex.quote(name) for name in files)
+        elif files or req.include:
+            hf_download_args += f" --include {shlex.quote(files[0] if files else req.include)}"
+        # snapshot_download honors the env vars too, so it only needs the files.
+        only = files or ([req.include] if req.include else [])
+        _dl_pyarg = f", allow_patterns={only}" if only else ""
         hf_cmd = f"hf {hf_download_args}"
         ollama_cmd = f"ollama pull {shlex.quote(req.repo_id)}"
 
@@ -1297,7 +1317,7 @@ def setup_cookbook_routes() -> APIRouter:
         except Exception:
             pass
 
-        return {"ok": True, "session_id": session_id, "remote": remote or "local"}
+        return {"ok": True, "session_id": session_id, "remote": remote or "local", "files": files, "note": note}
 
     @router.get("/api/model/cached")
     async def model_cached(request: Request, host: str | None = None, model_dir: str | None = None, ssh_port: str | None = None, platform: str | None = None):
@@ -3402,29 +3422,20 @@ def setup_cookbook_routes() -> APIRouter:
     @router.get("/api/cookbook/hf-gguf-files")
     async def hf_gguf_files(repo_id: str, owner: str = Depends(require_user)):
         """List GGUF files in a HuggingFace repo for the direct-download picker."""
-        import httpx
-
         repo_id = _validate_repo_id(repo_id)
-        url = f"https://huggingface.co/api/models/{repo_id}"
         try:
-            headers = {}
-            token = _load_stored_hf_token()
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-            async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
-                resp = await client.get(url, headers=headers)
-                if resp.status_code != 200:
-                    return {"ok": False, "files": [], "error": f"HF API HTTP {resp.status_code}"}
-                data = resp.json()
-        except Exception:
+            files = await gguf_files.list_files(repo_id, _load_stored_hf_token())
+        except httpx.HTTPStatusError as e:
+            return {"ok": False, "files": [], "error": f"HF API HTTP {e.response.status_code}"}
+        except (httpx.HTTPError, ValueError):
             logger.exception("HF GGUF file scan failed for %s", repo_id)
             return {"ok": False, "files": [], "error": "HF API request failed"}
-        files = [
-            str(s.get("rfilename") or "")
-            for s in data.get("siblings", [])
-            if str(s.get("rfilename") or "").lower().endswith(".gguf")
+        quants = [
+            {"quant": quant, "size": sum(files[path] for path in paths)}
+            for quant, paths in gguf_files.models_by_quant(files).items() if quant
         ]
-        return {"ok": True, "repo_id": repo_id, "files": files}
+        return {"ok": True, "repo_id": repo_id, "quants": quants,
+                "files": [name for name in files if name.lower().endswith(".gguf")]}
 
     # In-memory cache for the Ollama library scrape. ollama.com is a public
     # site, but it doesn't expose a stable JSON listing — we fetch the HTML

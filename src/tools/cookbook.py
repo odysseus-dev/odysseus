@@ -425,6 +425,7 @@ async def _cookbook_register_task(
     *,
     endpoint_added: bool = False,
     endpoint_id: str = "",
+    include: str | None = None,
 ) -> bool:
     """Append a task entry to cookbook_state.json after the agent
     launches via /api/model/serve or /api/model/download. The route
@@ -471,7 +472,8 @@ async def _cookbook_register_task(
         "status": "running",
         "output": placeholder,
         "ts": int(_time.time() * 1000),
-        "payload": {"repo_id": model, "remote_host": host or "", "_cmd": cmd},
+        "payload": {"repo_id": model, "remote_host": host or "", "_cmd": cmd,
+                    **({"include": include} if include else {})},
         "remoteHost": host or "",
         "sshPort": "",
         "platform": "linux",
@@ -791,13 +793,18 @@ async def do_download_model(content: str, owner: Optional[str] = None) -> Dict:
             registered = await _cookbook_register_task(
                 session_id=sid, model=repo_id, host=host,
                 cmd=(f"ollama pull {repo_id}" if backend == "ollama" else f"hf download {repo_id}"),
+                include=payload.get("include"),
                 task_type="download",
             )
             note = "" if registered else " (state-write failed — download may not show in UI)"
             where = host or "local"
             default_note = " (defaulted to the cookbook's selected server — pass host= or local=true to override)" if _host_defaulted else ""
+            files = data.get("files") or []
+            chosen = f"\nFiles: {', '.join(files[:5])}{f' and {len(files) - 5} more' if len(files) > 5 else ''}" if files else ""
+            if data.get("note"):
+                chosen += f"\n{data['note']}"
             return {
-                "output": f"Download started: {repo_id} on {where} (session: {sid}){note}{default_note}",
+                "output": f"Download started: {repo_id} on {where} (session: {sid}){note}{default_note}{chosen}",
                 "session_id": sid,
                 "host": host,
                 "task_type": "download",

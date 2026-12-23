@@ -643,7 +643,8 @@ function _downloadDedupeKey(task) {
   if (!task || task.type !== 'download') return '';
   const repo = _downloadRepoKey(task);
   if (!repo) return '';
-  return `${_downloadHostKey(task)}\n${repo}`;
+  // Two quants of one repository are two downloads.
+  return `${_downloadHostKey(task)}\n${repo}\n${task?.payload?.include || ''}`;
 }
 
 function _pruneQueuedDownloadDuplicates(tasks) {
@@ -1419,7 +1420,7 @@ async function _retryDownload(name, payload, replaceSessionId = '') {
     } else {
       _addTask(data.session_id, name, 'download', _payload);
     }
-    uiModule.showToast(`Downloading ${name}...`);
+    uiModule.showToast(`Downloading ${name}...${data.note ? ` ${data.note}` : ''}`, data.note ? 9000 : undefined);
   } catch (e) {
     uiModule.showToast('Download failed: ' + e.message);
     if (replaceSessionId) _updateTask(replaceSessionId, { status: 'crashed', _retrying: false });
@@ -4184,6 +4185,8 @@ async function _pollBackgroundStatus() {
         completedDeps.forEach(t => _refreshDepsAfterInstall(t));
       }
     } catch (_) { /* non-fatal: background status should never break polling */ }
+    // The cards also do this, but only while they are on screen.
+    _processQueue();
 
     const statusEl = document.getElementById('cookbook-bg-status');
     const activeTasks = tasks.filter(t => t.status === 'running' || t.status === 'ready');

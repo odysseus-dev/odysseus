@@ -1382,7 +1382,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "repo_id": {"type": "string", "description": "HuggingFace repo (e.g. 'Qwen/Qwen3-8B')"},
                     "host": {"type": "string", "description": "Target server — use the friendly NAME from list_cookbook_servers (e.g. 'gpu-box', 'workstation') or a raw user@host. Omit to use the cookbook's selected default server."},
                     "local": {"type": "boolean", "description": "Force download to THIS machine (localhost) instead of the default remote server."},
-                    "include": {"type": "string", "description": "Glob filter for specific files (e.g. '*Q4_K_M*')"},
+                    "include": {"type": "string", "description": "Which files to download. For a GGUF repo, the quant as '*Q4_K_M*': one version of the model is downloaded, with its vision file if it has one. Otherwise a glob."},
                 },
                 "required": ["repo_id"]
             }

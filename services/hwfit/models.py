@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 from services.hwfit.kv_cache import GB, bytes_per_token
 
@@ -296,12 +297,14 @@ def refresh_dynamic_catalogs(force=False):
         refresh_mlx_community_cache,
     )
 
-    refreshed = {
-        "mlx_community": len(refresh_mlx_community_cache(force=force)),
-        "hf_collections": len(refresh_hf_collection_models_cache(force=force)),
-    }
-    reset_model_cache()
-    return refreshed
+    try:
+        # Together, so that neither waits for the other or is skipped if it fails.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            mlx = pool.submit(refresh_mlx_community_cache, force=force)
+            collections = pool.submit(refresh_hf_collection_models_cache, force=force)
+        return {"mlx_community": len(mlx.result()), "hf_collections": len(collections.result())}
+    finally:
+        reset_model_cache()
 
 def get_models():
     global _models_cache

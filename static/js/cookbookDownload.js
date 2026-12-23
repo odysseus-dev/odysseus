@@ -89,6 +89,7 @@ function _ggufDownloadSource(model, backend) {
 
 function _ggufIncludePattern(model, source) {
   if (source?.file) return source.file;
+  // The server turns a quant into the files that hold it.
   if (model?.quant) return `*${model.quant}*`;
   return '*.gguf';
 }
@@ -567,7 +568,8 @@ export async function _runModelDownload(panel, model, backend, hostOverride) {
     if (!t || t.type !== 'download') return false;
     const tRepo = t?.payload?.repo_id || t?.repo_id || t?.repo || t?.name || '';
     const tHost = t?.remoteHost || t?.payload?.remote_host || 'local';
-    return String(tRepo) === String(payload.repo_id) && String(tHost || 'local') === String(targetHost);
+    return String(tRepo) === String(payload.repo_id) && String(tHost || 'local') === String(targetHost)
+      && (t?.payload?.include || '') === (payload.include || '');
   };
   const duplicate = tasks.find(t => sameDownload(t) && (t.status === 'running' || t.status === 'queued'));
   if (duplicate) {
@@ -628,7 +630,7 @@ export async function _runModelDownload(panel, model, backend, hostOverride) {
   // The task list is persisted only after the POST returns. Guard the gap so
   // rapid clicks (or two touch events) cannot start duplicate downloads before
   // either request has registered its task.
-  const startKey = `${targetHost}\n${payload.repo_id}`;
+  const startKey = `${targetHost}\n${payload.repo_id}\n${payload.include || ''}`;
   if (_downloadStartsInFlight.has(startKey)) {
     uiModule.showToast(`${shortName} download is already starting`);
     return;
@@ -653,7 +655,7 @@ export async function _runModelDownload(panel, model, backend, hostOverride) {
       return;
     }
     _addTask(data.session_id, taskName, 'download', payload);
-    uiModule.showToast(`Downloading ${taskName}...`);
+    uiModule.showToast(`Downloading ${taskName}...${data.note ? ` ${data.note}` : ''}`, data.note ? 9000 : undefined);
   } catch (e) {
     uiModule.showToast('Download failed: ' + e.message, 9000);
   } finally {
