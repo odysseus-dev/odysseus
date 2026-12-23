@@ -3706,7 +3706,10 @@ class OpenAIStreamTermination:
         return _native_stream_calls_valid(list(calls))
 
 
-TRUNCATED_PROVIDER_ROUND = "Provider output was truncated. Reduce the size of the call or increase the output limit."
+TRUNCATED_PROVIDER_ROUND = (
+    "The reply reached the output limit before it was finished. "
+    "Ask the model to continue, or ask for a shorter answer."
+)
 
 
 def _incomplete_stream_event(*, truncated=False):

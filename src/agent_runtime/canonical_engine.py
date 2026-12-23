@@ -41,6 +41,7 @@ from .durability.contracts import Conflict, DurabilityError
 from .invocation import current_invocation
 from .runtime_selection import NATIVE_WORKSPACE_TOOLS, native_workspace_runtime, unattended_native_runtime
 from .journal import execute_action
+from .provider_error import parse_provider_failure
 from .provider_stream import UsageAccumulator, parse_usage_observation
 from .resource_arbitration import ResourceArbitrationOverloaded, ResourceArbitrationUnavailable
 from .round_usage import _usage_bucket, round_token_usage
@@ -509,24 +510,6 @@ def _observation_provenance(authority, block, output, text):
         return None
     return sign_event(owner=authority.owner, workspace=authority.workspace,
                       tool=block.tool_type, command=block.content, output=text)
-
-
-def _terminal_failure(error):
-    """The failed run's provider status, accepted only as an exact HTTP status."""
-    from src.llm_core import _normalize_http_status
-
-    status = None
-    for line in str(error or '').splitlines():
-        if line.startswith('data: '):
-            try:
-                payload = json.loads(line[6:])
-            except ValueError:
-                payload = None
-            if isinstance(payload, dict):
-                status = _normalize_http_status(payload.get('status'))
-            break
-    message = f'Model request failed (HTTP {status})' if status is not None else 'Model request failed'
-    return {'status': status, 'message': message}
 
 
 def _answering_fallback(options, fallback_route):
@@ -1773,7 +1756,7 @@ async def stream_execution(options, profile):
         'usage_buckets': list(state.usage_buckets),
         'usage_missing_rounds': state.billable_rounds - sum(
             bucket['usage_source'] == 'real' for bucket in state.usage_buckets),
-        **({'failed': True, 'failure': _terminal_failure(error)} if error else {}),
+        **({'failed': True, 'failure': parse_provider_failure(error).as_dict()} if error else {}),
         **state.usage.speed_metrics(perf_counter() - started),
         **terminal_cost_and_cleanup_details(state),
     }})

@@ -20,7 +20,6 @@ from pydantic import ValidationError
 from core.models import ChatMessage
 from src.request_models import ChatRequest
 from src.llm_core import (
-    _normalize_http_status,
     llm_call_async,
     llm_call_async_with_route_fallback,
     stream_llm,
@@ -30,6 +29,7 @@ from src.agent_loop import (
     _local_media_needs_browser_render,
     _looks_like_workspace_coding_request,
 )
+from src.agent_runtime.provider_error import ProviderFailure, parse_provider_failure
 from src.agent_runtime.model_tool_surface import (
     _configured_model_tool_surface,
     _configured_model_tool_surface_raw,
@@ -1641,20 +1641,6 @@ def _annotate_chat_cost(metrics: Optional[dict], sess) -> None:
     if est is not None:
         metrics["cost_usd"] = round(est, 6)
         metrics["cost_source"] = "estimated"
-
-
-def _stream_failure_status(chunk: str) -> Optional[int]:
-    """Extract a provider status without retaining provider-supplied detail."""
-
-    try:
-        for line in str(chunk or "").splitlines():
-            if not line.startswith("data: "):
-                continue
-            status = json.loads(line[6:]).get("status")
-            return _normalize_http_status(status)
-    except json.JSONDecodeError:
-        return None
-    return None
 
 
 def _reject_delegated_tool_approval(request: Request) -> None:
@@ -5061,18 +5047,14 @@ def setup_chat_routes(
                                 yield chunk
                         elif chunk.startswith("event: error"):
                             logger.warning(f"Stream error for {sess.model} on {sess.endpoint_url}: {chunk!r}")
+                            _failure = parse_provider_failure(chunk)
                             if (
                                 not _chat_terminal_saved
-                                and (full_response.strip() or thinking_response.strip())
+                                and (full_response.strip() or thinking_response.strip()
+                                     or _failure.output_limit)
                             ):
-                                _failure_status = _stream_failure_status(chunk)
-                                _failure_message = (
-                                    f"Model request failed (HTTP {_failure_status})"
-                                    if _failure_status is not None
-                                    else "Model request failed"
-                                )
                                 _terminal_content = full_response.strip()
-                                _failure_note = f"[Response stopped: {_failure_message}]"
+                                _failure_note = f"[Response stopped: {_failure.message}]"
                                 _terminal_content = (
                                     f"{_terminal_content}\n\n{_failure_note}"
                                     if _terminal_content
@@ -5115,10 +5097,7 @@ def setup_chat_routes(
                                     })
                                 _terminal_metrics.update({
                                     "failed": True,
-                                    "failure": {
-                                        "status": _failure_status,
-                                        "message": _failure_message,
-                                    },
+                                    "failure": _failure.as_dict(),
                                     "model": _actual_model or _answered_by or _requested_model,
                                     "requested_model": _requested_model,
                                     "endpoint_id": _actual_route.get("endpoint_id"),
@@ -5291,8 +5270,7 @@ def setup_chat_routes(
                 _agent_round_endpoint_ids = {1: _agent_actual_endpoint_id}
                 _agent_round_endpoint_labels = {1: _agent_actual_endpoint_label}
                 _terminal_saved = False
-                _pending_failure = False
-                _pending_failure_status = None
+                _pending_failure = None
                 _agent_stream = None
                 try:
                     from src.settings import get_setting
@@ -5463,21 +5441,10 @@ def setup_chat_routes(
                                     if thinking_mode == "off":
                                         terminal_metadata.pop("thinking", None)
                                     last_metrics = terminal_metadata
-                                    failure = terminal_metadata.get("failure") or {}
-                                    failure_status = _normalize_http_status(
-                                        failure.get("status")
-                                    )
-                                    failure_message = (
-                                        f"Model request failed (HTTP {failure_status})"
-                                        if failure_status is not None
-                                        else "Model request failed"
-                                    )
-                                    terminal_metadata["failure"] = {
-                                        "status": failure_status,
-                                        "message": failure_message,
-                                    }
+                                    failure = ProviderFailure.from_dict(terminal_metadata.get("failure"))
+                                    terminal_metadata["failure"] = failure.as_dict()
                                     terminal_content = full_response.strip()
-                                    failure_note = f"[Agent stopped: {failure_message}]"
+                                    failure_note = f"[Agent stopped: {failure.message}]"
                                     if terminal_content:
                                         terminal_content = f"{terminal_content}\n\n{failure_note}"
                                     else:
@@ -5593,9 +5560,8 @@ def setup_chat_routes(
                             # send its recovered answer or agent_terminal
                             # after the error; the save waits for the end of
                             # the stream so that answer is the one kept.
-                            if note_edit_scope is not None and not _pending_failure:
-                                _pending_failure = True
-                                _pending_failure_status = _stream_failure_status(chunk)
+                            if note_edit_scope is not None and _pending_failure is None:
+                                _pending_failure = parse_provider_failure(chunk)
                             yield chunk
                         elif chunk.startswith("event: "):
                             yield chunk
@@ -5666,13 +5632,7 @@ def setup_chat_routes(
                         # what the loop answered (text before the error, or
                         # the answer it recovered after it) and why it
                         # stopped. Not post-processed, not completed.
-                        failure_status = _pending_failure_status
-                        failure_message = (
-                            f"Model request failed (HTTP {failure_status})"
-                            if failure_status is not None
-                            else "Model request failed"
-                        )
-                        failure_note = f"[Agent stopped: {failure_message}]"
+                        failure_note = f"[Agent stopped: {_pending_failure.message}]"
                         terminal_content = full_response.strip()
                         terminal_content = (
                             f"{terminal_content}\n\n{failure_note}"
@@ -5682,10 +5642,7 @@ def setup_chat_routes(
                         terminal_metadata = _render_state.metadata({
                             **(last_metrics or {}),
                             "failed": True,
-                            "failure": {
-                                "status": failure_status,
-                                "message": failure_message,
-                            },
+                            "failure": _pending_failure.as_dict(),
                             "model": _actual_model or _answered_by or _requested_model,
                             "requested_model": _requested_model,
                             "endpoint_id": _agent_actual_endpoint_id,

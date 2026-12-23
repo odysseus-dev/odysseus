@@ -27,6 +27,7 @@ from .authority import active_request_authority
 from .effect_log import EffectLog
 from .invocation import ExecutionInvocation, InvocationBudget, bind_invocation
 from .journal import ActionJournal, current_journal
+from .provider_error import OUTPUT_LIMIT_MESSAGE, parse_provider_failure
 
 if TYPE_CHECKING:
     from .invocation_holder import ExecutionInvocationHolder
@@ -550,8 +551,9 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
             ledger = _ledger(journal, requirements)
             decision = ledger.evaluate(exhausted=exhausted, awaiting_user=awaiting)
             if provider_error:
-                decision = replace(decision, status=CompletionStatus.FAILED,
-                                   can_complete=False, reason='Model request failed')
+                reached_limit = parse_provider_failure(provider_error).output_limit
+                decision = replace(decision, status=CompletionStatus.FAILED, can_complete=False,
+                                   reason=OUTPUT_LIMIT_MESSAGE if reached_limit else 'Model request failed')
             # Exhaustion limits execution; factual source synthesis can remain
             # useful and must not be replaced merely because the budget ended.
             synthesis = exhausted and not provider_error and not _BARE_RESOURCE_ACK.fullmatch(answer.strip())

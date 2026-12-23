@@ -132,7 +132,7 @@ class _RouteRequest:
 )
 def test_stream_failure_status_uses_exact_http_statuses(status, expected):
     chunk = f'event: error\ndata: {json.dumps({"status": status})}\n\n'
-    assert chat_routes._stream_failure_status(chunk) == expected
+    assert chat_routes.parse_provider_failure(chunk).status == expected
 
 
 def _chat_stream_endpoint(

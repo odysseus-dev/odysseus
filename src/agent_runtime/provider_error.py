@@ -39,7 +39,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Optional
 
-from src.llm_core import _normalize_http_status
+from src.llm_core import TRUNCATED_PROVIDER_ROUND, _normalize_http_status
 
 # A read-before-edit round can consume most of a small local server's real
 # window, so one retry gets a bounded coding budget. A compact route may start
@@ -52,6 +52,10 @@ NO_OUTPUT_AFTER_WORKSPACE_READ_TEXT = (
     "The model provider returned no usable output after inspecting the workspace. "
     "No file was changed. Retry the request; the workspace bridge is still connected."
 )
+
+
+# Not a failed request: the model ran out of the room it was given to answer.
+OUTPUT_LIMIT_MESSAGE = "The reply reached the output limit"
 
 
 class ProviderErrorAction(Enum):
@@ -83,21 +87,34 @@ class FailureTextSource(Enum):
 class ProviderFailure:
     """The sanitized public shape of a provider failure.
 
-    Only the normalized HTTP status survives. Provider detail text is forwarded
-    verbatim by the coordinator as the already sanitized error event and is
-    never copied into terminal metadata or failure text.
+    Only the normalized HTTP status survives, and whether the reply ran into its
+    output limit. Provider detail text is forwarded verbatim by the coordinator
+    as the already sanitized error event and is never copied into terminal
+    metadata or failure text.
     """
 
     status: Optional[int]
+    output_limit: bool = False
 
     @property
     def message(self) -> str:
+        if self.output_limit:
+            return OUTPUT_LIMIT_MESSAGE
         if self.status is not None:
             return f"Model request failed (HTTP {self.status})"
         return "Model request failed"
 
     def as_dict(self) -> dict:
         return {"message": self.message, "status": self.status}
+
+    @classmethod
+    def from_dict(cls, value) -> "ProviderFailure":
+        """Rebuild a failure from metadata without trusting its message text."""
+        value = value if isinstance(value, dict) else {}
+        return cls(
+            status=_normalize_http_status(value.get("status")),
+            output_limit=value.get("message") == OUTPUT_LIMIT_MESSAGE,
+        )
 
 
 @dataclass(frozen=True)
@@ -122,7 +139,7 @@ class ProviderErrorDecision:
 
 
 def parse_provider_failure(chunk: str) -> ProviderFailure:
-    """Extract the normalized status from an ``event: error`` SSE chunk.
+    """Extract the public facts from an ``event: error`` SSE chunk.
 
     Any malformed payload yields a failure with no status; it never raises.
     """
@@ -130,10 +147,13 @@ def parse_provider_failure(chunk: str) -> ProviderFailure:
         error_line = next(
             line[6:] for line in chunk.splitlines() if line.startswith("data: ")
         )
-        status = _normalize_http_status(json.loads(error_line).get("status"))
+        payload = json.loads(error_line)
+        return ProviderFailure(
+            status=_normalize_http_status(payload.get("status")),
+            output_limit=payload.get("error") == TRUNCATED_PROVIDER_ROUND,
+        )
     except Exception:
-        status = None
-    return ProviderFailure(status=status)
+        return ProviderFailure(status=None)
 
 
 def decide_workspace_read_retry(
