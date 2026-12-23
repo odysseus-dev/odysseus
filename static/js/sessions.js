@@ -2659,7 +2659,23 @@ export function createDirectChat(url, modelId, endpointId, opts = {}) {
   }
 }
 
-/** Actually create the session in the DB. Called on first message send. */
+/** Prepare an empty chat on explicit policy selection, preserving the composer. */
+export async function preparePolicySession() {
+  if (currentSessionId) return false;
+  if (!_pendingChat) {
+    const nav = _sessionNavToken;
+    const dc = await _getPreferredDefaultChat();
+    if (nav !== _sessionNavToken || currentSessionId || _pendingChat) return false;
+    if (!dc?.endpoint_url || !dc.model) {
+      uiModule.showToast('Select a model before choosing permissions.');
+      return false;
+    }
+    _pendingChat = { url: dc.endpoint_url, modelId: dc.model, endpointId: dc.endpoint_id, source: 'default' };
+  }
+  return materializePendingSession();
+}
+
+/** Create the session in the DB on first send or explicit policy selection. */
 export async function materializePendingSession() {
   if (_pendingMaterializePromise) return _pendingMaterializePromise;
   const pending = _pendingChat;
