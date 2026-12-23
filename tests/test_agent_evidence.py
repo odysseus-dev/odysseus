@@ -941,3 +941,68 @@ def test_exhaustion_and_awaiting_user_are_non_completion_states():
     ledger = EvidenceLedger()
     assert ledger.evaluate(exhausted=True).status == CompletionStatus.EXHAUSTED
     assert ledger.evaluate(awaiting_user=True).status == CompletionStatus.AWAITING_USER
+
+
+_DIRECTORY_TASK = """Create a temporary directory named sample in
+the repository root. Stop if it already exists.
+
+1. Create calculator.py containing a Calculator class.
+2. Create test_calculator.py containing unit tests.
+3. Execute the tests using Python unittest.
+4. Edit calculator.py to add exponentiation.
+5. Update the tests and execute them again.
+"""
+
+
+def test_named_directory_scopes_created_files_and_later_edits():
+    req = infer_completion_requirements(_DIRECTORY_TASK)
+    assert req.required_artifacts == ("sample/calculator.py", "sample/test_calculator.py")
+    assert req.verifier_required
+
+
+def test_named_directory_requires_exact_writes_and_a_successful_verifier(tmp_path):
+    from dataclasses import replace
+
+    req = replace(infer_completion_requirements(_DIRECTORY_TASK), workspace_root=str(tmp_path))
+    (tmp_path / "sample").mkdir()
+    for name in req.required_artifacts:
+        (tmp_path / name).write_text("valid content\n")
+    writes = [dict(round=i, tool="write_file", command=name, output="written", exit_code=0)
+              for i, name in enumerate(req.required_artifacts, 1)]
+    verify = dict(round=3, tool="bash", command="cd sample && python3 -m unittest -v test_calculator",
+                  output="Ran 6 tests\nOK", exit_code=0)
+
+    def complete(events):
+        return EvidenceLedger.from_tool_events(events, req).evaluate().can_complete
+
+    assert complete([*writes, verify])
+    assert not complete([verify])
+    assert not complete([writes[0], verify])
+    assert not complete([*writes, dict(verify, exit_code=1, output="FAILED")])
+    for wrong in ("calculator.py", "other/calculator.py"):
+        assert not complete([dict(writes[0], command=wrong), writes[1], verify])
+
+
+def test_directory_context_does_not_override_explicit_locations():
+    intro = "Create a directory named demo in the workspace root.\n"
+    for command, expected in [
+        ("1. Create another/file.py", "another/file.py"),
+        ("1. Edit existing.py", "existing.py"),
+        ("1. Create file.py at the repository root.", "file.py"),
+        ("1. Create file.py in another folder.", "file.py"),
+        ("1. Create a folder called second.\n2. Create file.py", "file.py"),
+    ]:
+        assert infer_completion_requirements(intro + command).required_artifacts == (expected,)
+
+
+def test_directory_context_rejects_unsafe_or_negated_declarations():
+    for prefix in ("Do not create a directory named demo", "Create a directory named ..",
+                   "Create a folder called ../elsewhere"):
+        text = prefix + " in the project root.\n1. Create output.py"
+        assert infer_completion_requirements(text).required_artifacts == ("output.py",)
+
+
+def test_directory_scope_leaves_mixed_explicit_and_bare_targets_unchanged():
+    text = ("Create a folder named sample in the project root.\n"
+            "1. Create module.py\n2. Edit src/existing.py")
+    assert infer_completion_requirements(text).required_artifacts == ("module.py", "src/existing.py")

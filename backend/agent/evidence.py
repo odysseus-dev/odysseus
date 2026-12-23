@@ -389,6 +389,50 @@ def requested_commands_in(instruction: str) -> "VerificationRequests":
 _requested_commands = requested_commands_in
 
 
+def _scope_directory_outputs(text: str, paths: list[str]) -> list[str]:
+    """Resolve bare creations in a single named workspace-root directory task.
+
+    Never match by basename at verification time. Keep explicit paths and
+    existing-file edits intact, and decline ambiguous directory instructions.
+    """
+    if not paths or any("/" in p for p in paths):
+        return paths
+    declarations = list(re.finditer(
+        r"(?im)^[ \t]*(?:please\s+)?(?:create|make)\s+(?:a\s+)?(?:new\s+)?"
+        r"(?:temporary\s+)?(?:directory|folder)\s+(?:named|called)\s+"
+        r"(?P<dir>[a-z0-9_-]+)\s+(?:in|at)\s+(?:the\s+)?"
+        r"(?:repository|repo|workspace|project)\s+root(?=[.:;!\s]|$)", text))
+    if len(declarations) != 1:
+        return paths
+    declaration = declarations[0]
+    # A second directory, a change of location, or an explicitly targeted
+    # output takes precedence over the implicit context.
+    tail = text[declaration.end():]
+    if re.search(
+        r"(?i)\b(?:directory|folder)\s+(?:named|called)|"
+        r"\b(?:create|make)\b[^\n.]{0,48}\b(?:directory|folder)\b|"
+        r"\b(?:root|elsewhere|outside|instead|cd)\b|"
+        r"\b(?:in|under|inside|into|at)\s+(?:the\s+)?(?:[./]|[\w-]+/)", tail):
+        return paths
+    creations = set()
+    bare = set(paths)
+    for match in re.finditer(
+        rf"(?im)^[ \t]*(?:\d+[.)]|[-*])\s+(?:create|write|make)\s+"
+        rf"(?P<name>{_ARTIFACT_PATH})(?=[ \t\r\n,;:]|[.](?:\s|$)|$)", tail
+    ):
+        name = match.group("name")
+        if name in bare:
+            if re.compile(r"(?i)\s+(?:in|under|inside|into|at|outside)\b").match(tail, match.end()):
+                return paths
+            creations.add(name)
+    if creations != bare:
+        return paths
+    if creations.intersection(re.findall(_ARTIFACT_PATH, text[:declaration.start()])):
+        return paths
+    directory = declaration.group("dir")
+    return [f"{directory}/{p}" for p in paths]
+
+
 def infer_completion_requirements(
     instruction: str,
     *,
@@ -442,6 +486,7 @@ def infer_completion_requirements(
             if _workspace_path_identity(path) not in input_identities
             or _known_input_is_explicit_mutation_target(text, path)
         ]
+    paths = _scope_directory_outputs(text, paths)
     # When the instruction names an absolute output directory and then gives
     # relative example filenames (for example ``1.tex, 2.tex, ...``), the
     # directory is the actual completion contract.  Treating the first example
