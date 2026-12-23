@@ -62,6 +62,8 @@ def test_llamacpp_gpu_prefix_matches_launch_target_and_mode():
           cpu: await build('winbox', 'winbox', '', 'cpu'),
           stale: await build('winbox', 'other', '', 'unified'),
           linux: await build('', '', '', 'unified'),
+          linuxGpu: await build('', '', '', 'gpu'),
+          linuxCpu: await build('', '', '', 'cpu'),
           localWin: await build('', '', 'windows', 'unified'),
         };
         scanBackend = 'rocm';
@@ -87,6 +89,10 @@ def test_llamacpp_gpu_prefix_matches_launch_target_and_mode():
     for mode in ("linux", "localWin"):
         assert cmds[mode].startswith("GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 CUDA_VISIBLE_DEVICES=0,2 llama-server ")
         assert _validate_serve_cmd(cmds[mode])
+        assert " -ngl 99 " in cmds[mode]
+    # llama.cpp fits the layers to the GPU, but only when no number is given.
+    assert " -ngl" not in cmds["linuxGpu"] and _validate_serve_cmd(cmds["linuxGpu"])
+    assert " -ngl 0 " in cmds["linuxCpu"]
     assert _powershell_serve_statement(_validate_serve_cmd(cmds["unified"])).startswith(
         "$env:GGML_CUDA_ENABLE_UNIFIED_MEMORY = '1'; $env:CUDA_VISIBLE_DEVICES = '0,2'; "
         "& 'python' '-m' 'llama_cpp.server' '--model' 'C:/Models/m.gguf' "

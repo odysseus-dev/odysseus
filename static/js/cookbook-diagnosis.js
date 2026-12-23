@@ -348,6 +348,16 @@ export const ERROR_PATTERNS = [
     ],
   },
   {
+    pattern: /(?:failed|unable) to allocate (?:compute|(?:CUDA|Vulkan|ROCm|SYCL|MTL|Metal)\w*) |ggml_vulkan: Device memory allocation/i,
+    message: 'The model and its context do not fit in GPU memory.',
+    suggestion: 'Suggested action: let llama.cpp keep the layers that do not fit on the CPU, or use a shorter context. Other programs may be using the GPU too.',
+    fixes: [
+      { label: 'Retry with the layers that fit', action: (panel) => _serveAutoRetryRemove(panel, '-ngl') },
+      { label: 'Retry with context 4096', action: (panel) => _serveAutoRetryReplace(panel, '-c', '4096') },
+      { label: 'Edit serve', action: (panel) => _openServeEditFromDiagnosis(panel) },
+    ],
+  },
+  {
     pattern: /CUDA out of memory|torch\.cuda\.OutOfMemoryError|CUDA error: out of memory/i,
     message: 'GPU ran out of memory. Try more GPUs (higher TP) or lower context.',
     fixes: [

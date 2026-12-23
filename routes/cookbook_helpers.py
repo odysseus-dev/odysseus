@@ -1758,6 +1758,24 @@ def _append_llama_server_shim_definition_lines(runner_lines: list[str]) -> None:
     runner_lines.append('}')
 
 
+def append_llama_gpu_layer_lines(runner_lines: list[str], cmd: str) -> None:
+    """Let llama.cpp choose how many layers go on the GPU, unless the command says so.
+
+    Builds from before ``--fit``, and the Python fallback server, do not choose.
+    Some of them stay on the CPU when they are not told, so they get all layers.
+    """
+    if "llama-server" not in cmd or re.search(r"\s(?:-ngl|--gpu-layers|--n-gpu-layers)[\s=]", cmd):
+        return
+    runner_lines += [
+        # llama.cpp keeps 1 GiB free by default. Cookbook's own estimate already
+        # leaves room, so a model that just fits stays on the GPU.
+        'export LLAMA_ARG_FIT_TARGET="${LLAMA_ARG_FIT_TARGET:-512}"',
+        "if ! llama-server --help 2>&1 | grep -q -e '--fit'; then",
+        '  llama-server() { command llama-server "$@" -ngl 99; }',
+        "fi",
+    ]
+
+
 def _append_llama_server_shim_reconciliation_lines(runner_lines: list[str]) -> None:
     """Reconcile an existing ~/bin/llama-server if it is owned by Odysseus Cookbook.
 
@@ -2103,6 +2121,14 @@ def _diagnose_serve_output(text: str) -> dict | None:
             [
                 {"label": "retry with GPU memory utilization 0.95", "op": "replace", "flag": "--gpu-memory-utilization", "value": "0.95"},
                 {"label": "retry with context 2048", "op": "replace", "flag": "--max-model-len", "value": "2048"},
+            ],
+        ),
+        (
+            r"(?:failed|unable) to allocate (?:compute|(?:CUDA|Vulkan|ROCm|SYCL|MTL|Metal)\w*) |ggml_vulkan: Device memory allocation",
+            "The model and its context do not fit in GPU memory.",
+            [
+                {"label": "retry with the GPU layers that fit", "op": "remove", "flag": "-ngl"},
+                {"label": "retry with context 4096", "op": "replace", "flag": "-c", "value": "4096"},
             ],
         ),
         (

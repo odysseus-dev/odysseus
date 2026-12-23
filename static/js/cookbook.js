@@ -798,10 +798,15 @@ export function _buildServeCmd(f, modelName, backend) {
     if (_llamaMode === 'unified') f.unified_mem = true;
     if (_llamaMode === 'cpu') {
       f.ngl = '0';
-    } else if (['gpu', 'unified'].includes(_llamaMode) && (!f.ngl || String(f.ngl).trim() === '0')) {
-      f.ngl = '99';
+    } else if (['gpu', 'unified'].includes(_llamaMode) && String(f.ngl ?? '').trim() === '0') {
+      f.ngl = '';
     }
-    const _cpuOnly = String(f.ngl).trim() === '0';
+    const _ngl = String(f.ngl ?? '').trim();
+    const _cpuOnly = _ngl === '0';
+    // Left out, llama.cpp puts as many layers on the GPU as fit and keeps the
+    // rest in main memory. A fixed number switches that off, and a model that is
+    // slightly too big then fails to load. Unified memory has no such limit.
+    const _layers = _ngl || (f.unified_mem ? '99' : '');
     // GGML_CUDA_* env vars are no-ops on Vulkan/ROCm/Metal/CPU. Only emit
     // them when the detected backend is actually CUDA AND the hwfit scan
     // was run against the currently-targeted host, so a saved preset
@@ -891,8 +896,8 @@ export function _buildServeCmd(f, modelName, backend) {
       // llama-cpp-python takes the projector via --clip_model_path.
       _lcpExtra += ` --clip_model_path "${f._mmproj_path}"`;
     }
-    const _lcServer = `${lcPrefix}llama-server --model ${modelArg} --host 0.0.0.0 --port ${f.port || '8080'} -ngl ${f.ngl || '99'} -c ${f.ctx || '8192'}${_lcExtra}`;
-    const _lcpServer = `${lcPrefix}${py} -m llama_cpp.server --model ${modelArg} --host 0.0.0.0 --port ${f.port || '8080'} --n_gpu_layers ${f.ngl || '99'} --n_ctx ${f.ctx || '8192'}${_lcpExtra}`;
+    const _lcServer = `${lcPrefix}llama-server --model ${modelArg} --host 0.0.0.0 --port ${f.port || '8080'}${_layers ? ` -ngl ${_layers}` : ''} -c ${f.ctx || '8192'}${_lcExtra}`;
+    const _lcpServer = `${lcPrefix}${py} -m llama_cpp.server --model ${modelArg} --host 0.0.0.0 --port ${f.port || '8080'} --n_gpu_layers ${_ngl || '99'} --n_ctx ${f.ctx || '8192'}${_lcpExtra}`;
     if (_localWindows) {
       // Local Windows serve is launched through Git Bash, so use the native
       // llama-server shape and let PATH resolve the CUDA Release wrapper.
