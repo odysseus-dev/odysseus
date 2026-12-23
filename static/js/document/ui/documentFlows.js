@@ -67,12 +67,13 @@ export function _closeWithoutDeleting(deleteDoc = false) {
 
 export function _detachDocFromSession(docId, { toast = false } = {}) {
     const doc = docs.get(docId);
+    if (!doc) return; // Already closed: its content is unknown, so it is not ours to discard.
     _cancelAutoSave(docId);
     _cancelPdfPaneSave(docId);
     _syncPdfPaneToDoc(docId, { markDirty: false });
-    const title = (doc?.title || '').trim();
+    const title = (doc.title || '').trim();
     // Closing discards only a document nobody named or wrote in.
-    const keep = doc && (doc._visualSyncBlocked || (doc.content || '').trim() || (title && title !== 'Untitled'));
+    const keep = doc._visualSyncBlocked || (doc.content || '').trim() || (title && title !== 'Untitled');
     if (keep) {
       _saveClosingDraft(docId, doc);
       if (toast && uiModule) uiModule.showToast('Document closed');
@@ -81,7 +82,7 @@ export function _detachDocFromSession(docId, { toast = false } = {}) {
       markDeleted(docId);
       fetch(`${API_BASE}/api/document/${docId}`, { method: 'DELETE' }).catch(() => {});
     }
-    _forgetActiveDoc(doc?.sessionId || _lastSessionId, docId);
+    _forgetActiveDoc(doc.sessionId || _lastSessionId, docId);
     removeDocument(docId);
     _syncDocIndicator();
   }

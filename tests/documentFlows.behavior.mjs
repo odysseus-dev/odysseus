@@ -165,6 +165,16 @@ describe('documentFlows navigation', () => {
       assert.deepEqual(requests, deleted ? [['DELETE', `${apiBase}/api/document/closing`]] : []);
     });
   }
+  it('closing the same tab twice does not delete the document', async () => {
+    const requests = [];
+    globalThis.fetch = async (url, options) => { requests.push([options?.method, url]); return { ok: true }; };
+    docs.set('twice', { id: 'twice', title: '', content: 'keep this', sessionId: 'session-1' });
+    active = 'twice'; stateModule.setExport('activeDocId', active);
+    await api.closeTab('twice');
+    await api.closeTab('twice');
+    assert.equal(deletedIds.has('twice'), false);
+    assert.deepEqual(requests, []);
+  });
   it('deletes through the authoritative tombstone and document-removal operations', async () => {
     docs.set('delete-me', { id: 'delete-me', title: 'Delete me', content: '', sessionId: 'session-1' });
     active = 'delete-me'; stateModule.setExport('activeDocId', active);
