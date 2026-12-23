@@ -2319,38 +2319,43 @@ def _omit_temperature(provider: str, model: str) -> bool:
     )
 
 
-# Anthropic removed the sampling parameters (temperature, top_p, top_k) starting
-# with Claude Opus 4.7. On Opus 4.7 and later, sending `temperature` at all —
-# even 0.0 — returns HTTP 400. Earlier Claude models (Opus 4.6 and below, every
-# Sonnet/Haiku) still accept temperature in [0.0, 1.0], so the omission must be
-# version-gated rather than applied to all `claude-*` models.
-def _anthropic_rejects_temperature(model: str) -> bool:
-    """Check if a native-Anthropic model rejects the temperature field (Opus 4.7+)."""
-    if not isinstance(model, str) or not model:
-        return False
-    # `(?<![a-z])` anchors "opus" to a word boundary so a substring match like
-    # `oct-opus`/`octopus-4-8` can't be read as Opus (it would otherwise strip
-    # temperature). Both version components are capped at 1-2 digits and forbid a
-    # trailing digit, so an 8-digit date can never be read as a version number:
-    # `claude-opus-4-20250514` (Opus 4.0) parses as major-only rather than reading
-    # `20250514` as a giant minor, and `claude-3-opus-20240229` (legacy Claude 3
-    # Opus, date directly after "opus-") fails to match at all rather than reading
-    # the date as a giant major. Dated 4.7+ snapshots (`claude-opus-4-7-20260201`)
-    # keep their explicit minor and are still matched.
-    #
-    # The minor is optional and a missing minor reads as `.0`, so major-only ids
-    # like `claude-opus-5` are correctly treated as >= 4.7 (issue #5753). Without
-    # this, every Opus 5 call kept `temperature` and failed with HTTP 400 — visible
-    # only on paths that pass a temperature, e.g. scheduled tasks inheriting
-    # `stream_agent_loop`'s 0.3 default, which returned empty responses.
-    match = re.search(
-        r"(?<![a-z])opus[-_]?(\d{1,2})(?!\d)(?:[-_.](\d{1,2})(?!\d))?", model.lower()
-    )
+# `claude-<family>-<major>[-<minor>]`, or a bare family name behind a proxy
+# prefix. The lookbehind keeps `octopus-4-8` from reading as Opus. Both version
+# parts are capped at two digits so a snapshot date is never read as a version:
+# `claude-opus-4-20250514` is 4.0, and version-first ids such as
+# `claude-3-opus-20240229` do not match at all.
+_ANTHROPIC_VERSION_RE = re.compile(
+    r"(?<![a-z])(?:claude[-_][a-z]+|opus|sonnet|haiku|fable|mythos)"
+    r"[-_]?(\d{1,2})(?!\d)(?:[-_.](\d{1,2})(?!\d))?"
+)
+
+
+def _anthropic_version(model: str) -> Tuple[int, int]:
+    """Return (major, minor) for a family-first Claude id, or (0, 0)."""
+    match = _ANTHROPIC_VERSION_RE.search(model.lower()) if isinstance(model, str) else None
     if not match:
-        return False
-    major = int(match.group(1))
-    minor = int(match.group(2)) if match.group(2) else 0
-    return (major, minor) >= (4, 7)
+        return (0, 0)
+    return (int(match.group(1)), int(match.group(2) or 0))
+
+
+def _anthropic_rejects_temperature(model: str) -> bool:
+    """Claude 4.7 and later, in every family, answer HTTP 400 to `temperature`."""
+    return _anthropic_version(model) >= (4, 7)
+
+
+def _anthropic_thinks_by_default(model: str) -> bool:
+    """Claude 5 thinks unless told otherwise, and some models always do.
+
+    Thinking is spent from `max_tokens`, so a limit sized for the visible answer
+    can run out before the answer starts.
+    """
+    return _anthropic_version(model) >= (5, 0)
+
+
+# Room added for thinking when a limit was sized for the visible answer alone.
+_ANTHROPIC_THINKING_RESERVE = 4096
+# Largest `max_tokens` every Claude 5 model accepts.
+_ANTHROPIC_MAX_OUTPUT_TOKENS = 128000
 
 # Reasoning effort level sent to Mistral thinking-capable models. Mistral's
 # API accepts "high", "medium", "low", "none" — see
@@ -2455,7 +2460,8 @@ def _convert_openai_content_to_anthropic(content):
     return converted
 
 
-def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=False, tools=None):
+def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=False, tools=None,
+                             thinking_mode=None):
     """Convert OpenAI-style messages to Anthropic format."""
     system_parts = []
     chat_messages = []
@@ -2510,13 +2516,22 @@ def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=Fa
     # — don't hard-break every Claude request. OpenAI's own path is left untouched.
     if temperature is not None:
         temperature = max(0.0, min(temperature, 1.0))
+    thinks = _anthropic_thinks_by_default(model)
+    if not max_tokens or max_tokens <= 0:
+        max_tokens = LLMConfig.DEFAULT_MAX_TOKENS if thinks else 4096
+    elif thinks and (thinking_mode == "off" or not stream):
+        # Titles, labels, search queries and probes pass limits as small as 5.
+        # A streamed chat limit is the user's own setting and is sent unchanged.
+        max_tokens = min(max_tokens + _ANTHROPIC_THINKING_RESERVE, _ANTHROPIC_MAX_OUTPUT_TOKENS)
     payload = {
         "model": model,
         "messages": chat_messages,
-        "max_tokens": max_tokens if max_tokens and max_tokens > 0 else 4096,
+        "max_tokens": max_tokens,
     }
-    # Opus 4.7+ removed the sampling parameters — sending `temperature` (even 0.0)
-    # returns HTTP 400. Omit it for those models; older Claude models still take it.
+    if thinks and thinking_mode == "off":
+        # Most Claude 5 models reject `thinking: disabled`; low effort is the
+        # closest request that all of them accept.
+        payload["output_config"] = {"effort": "low"}
     if not _anthropic_rejects_temperature(model):
         payload["temperature"] = temperature
     if system_parts:
@@ -2575,6 +2590,23 @@ def _parse_anthropic_response(data: dict) -> str:
         for block in data.get("content", [])
         if isinstance(block, dict) and block.get("type") == "text"
     )
+
+
+def _anthropic_reply_text(data: dict) -> str:
+    """Return the reply text, or raise when the model stopped before writing any.
+
+    Both cases are HTTP 200, so returning "" would pass a failure off as an answer.
+    """
+    text = _parse_anthropic_response(data)
+    if not text:
+        reason = data.get("stop_reason")
+        if reason == "max_tokens":
+            raise _FallbackIneligibleHTTPException(
+                502, "The model used its whole output limit before answering. Increase the output limit.",
+            )
+        if reason == "refusal":
+            raise _FallbackIneligibleHTTPException(502, "The model declined to answer this request.")
+    return text
 
 
 def _as_content_blocks(content) -> List[Dict]:
@@ -3000,7 +3032,9 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
-        payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens)
+        payload = _build_anthropic_payload(
+            model, messages_copy, temperature, max_tokens, thinking_mode=thinking_mode,
+        )
     elif provider == "ollama":
         target_url = _normalize_ollama_url(url)
         payload = _build_ollama_payload(
@@ -3043,13 +3077,15 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
     data = r.json()
     try:
         if provider == "anthropic":
-            response = _parse_anthropic_response(data)
+            response = _anthropic_reply_text(data)
         elif provider == "ollama":
             response = _parse_ollama_response(data)
         else:
             response = _nonstream_openai_response_text(data["choices"][0]["message"])
         _set_cached_response(cache_key, response)
         return response
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(502, f"Unexpected schema from {target_url}: {str(data)[:400]}")
 
@@ -3396,7 +3432,9 @@ async def llm_call_async(
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
-        payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens)
+        payload = _build_anthropic_payload(
+            model, messages_copy, temperature, max_tokens, thinking_mode=thinking_mode,
+        )
     elif provider == "ollama":
         target_url = _normalize_ollama_url(url)
         h = {"Content-Type": "application/json"}
@@ -3485,7 +3523,7 @@ async def llm_call_async(
                     else model
                 )
                 if provider == "anthropic":
-                    response = _parse_anthropic_response(data)
+                    response = _anthropic_reply_text(data)
                 elif provider == "ollama":
                     response = _parse_ollama_response(data)
                 else:
@@ -4381,7 +4419,10 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         if provider == "anthropic":
             target_url = _normalize_anthropic_url(url)
             h = _build_anthropic_headers(headers)
-            payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens, stream=True, tools=tools)
+            payload = _build_anthropic_payload(
+                model, messages_copy, temperature, max_tokens, stream=True, tools=tools,
+                thinking_mode=thinking_mode,
+            )
         elif provider == "ollama":
             target_url = _normalize_ollama_url(url)
             h = {"Content-Type": "application/json"}
