@@ -2758,6 +2758,8 @@ mark.doc-find-mark.current {
   body.doc-view.email-front #email-lib-modal,
   body.doc-view.email-front .modal[id^="email-reader-"] { z-index: 300 !important; }
   body.doc-view:not(.email-front) .doc-editor-pane { z-index: 10010 !important; }
+  /* Version history opens over the pane it belongs to. */
+  body.doc-view:not(.email-front) .doc-version-panel { z-index: 10011; }
   body.doc-view:not(.email-front) #email-lib-modal,
   body.doc-view:not(.email-front) .modal[id^="email-reader-"] { z-index: 10000 !important; }
   /* Hide new-session button and hamburger when doc editor is open on mobile */
