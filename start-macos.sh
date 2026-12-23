@@ -1,7 +1,8 @@
 #!/bin/bash
 # Odysseus — one-command quick start for macOS (Apple Silicon).
 #
-#   ./start-macos.sh
+#   ./start-macos.sh            # install what's missing, then launch
+#   ./start-macos.sh --mlx-lm   # also install mlx-lm, so Cookbook can serve MLX models
 #
 # Installs everything Odysseus needs via Homebrew, sets up a local Python
 # environment, and launches the app — so a generic Mac user can run it without
@@ -12,6 +13,29 @@
 # runs on, and Docker on macOS is a Linux VM with no access to the Metal GPU.
 # Running natively lets Cookbook detect and use your Mac's GPU.
 set -e
+
+INSTALL_MLX_LM=""
+for arg in "$@"; do
+    case "$arg" in
+        --mlx-lm) INSTALL_MLX_LM=1 ;;
+        -h|--help)
+            echo "Usage: ./start-macos.sh [--mlx-lm]"
+            echo "  --mlx-lm  also install mlx-lm into the venv (Apple Silicon only), so"
+            echo "            Cookbook can serve MLX models with mlx_lm.server"
+            exit 0 ;;
+        *)
+            echo "✗ Unknown option: $arg  (see ./start-macos.sh --help)"
+            exit 1 ;;
+    esac
+done
+
+# Homebrew refuses to run as root, and a root-owned venv/ and data/ would break
+# every later run as your normal user. Run this script without sudo.
+if [ "$(id -u)" = "0" ]; then
+    echo "✗ Don't run start-macos.sh with sudo or as root. Run it as your normal user:"
+    echo "    ./start-macos.sh $*"
+    exit 1
+fi
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO_DIR"
@@ -273,6 +297,24 @@ ensure_app_venv() {
 # --- END_APP_VENV_HELPERS ---
 
 ensure_app_venv "$PY" "$VENV_PY"
+
+# Optional: mlx-lm (--mlx-lm). Cookbook launches MLX text models with
+# `python3 -m mlx_lm.server`, which resolves to this venv's python3. MLX needs
+# the Metal GPU, so it's Apple Silicon only. A failure warns but doesn't stop
+# the launch — it can also be installed later from Cookbook → Dependencies.
+if [ -n "$INSTALL_MLX_LM" ]; then
+    if [ "$(uname -m)" != "arm64" ]; then
+        echo "▶ --mlx-lm ignored: MLX needs an Apple Silicon Mac."
+    elif "$VENV_PY" -c 'import mlx_lm' >/dev/null 2>&1; then
+        echo "▶ mlx-lm already installed ($("$VENV_PY" -m pip show mlx-lm 2>/dev/null | awk '/^Version:/{print $2}'))"
+    else
+        echo "▶ Installing mlx-lm…"
+        if ! "$VENV_PY" -m pip install mlx-lm; then
+            echo "  ⚠ Couldn't install mlx-lm right now. Odysseus will still start; retry with"
+            echo "    ./start-macos.sh --mlx-lm   or from Cookbook → Dependencies."
+        fi
+    fi
+fi
 
 # 4. First-run setup: creates data dirs and prints an initial admin password
 #    the first time (idempotent — does nothing if already set up). Suppress its
