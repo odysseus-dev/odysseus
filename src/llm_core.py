@@ -1810,6 +1810,11 @@ def _normalize_thinking_mode(value: Optional[str]) -> str:
     return mode if mode in {"on", "off"} else ""
 
 
+def _is_qwen_omni_model(model: str) -> bool:
+    """Qwen-Omni chat templates have no thinking switch; they always think."""
+    return bool(re.search(r"qwen[\d.]*-?omni", str(model or "").lower()))
+
+
 def _apply_local_qwen_thinking_mode(
     payload: Dict,
     url: str,
@@ -1827,6 +1832,10 @@ def _apply_local_qwen_thinking_mode(
     if not mode:
         return
     if not is_local_endpoint(url):
+        return
+    if _is_qwen_omni_model(model):
+        # Sending enable_thinking to a template that has no such variable
+        # makes llama.cpp return an empty or echoed reply.
         return
     if not (_supports_thinking(model) or _is_odysseus_qwen_tool_router_model(model)):
         return
