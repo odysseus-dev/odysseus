@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1209-pr40-editor-precache';
+const CACHE_NAME = 'odysseus-v1210-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -595,20 +595,32 @@ self.addEventListener('activate', (e) => {
   );
 });
 
+// Pages name scripts and styles by version (src/static_assets.py). This cache
+// keeps one copy of each, under the plain address that the lists above use.
+const plainAddress = url => url.pathname.replace(/^\/static\/v-[0-9a-f]+\//, '/static/') + url.search;
+
 // Offline fallback for /static/ JS/CSS. /static is a public, unauthenticated
 // mount whose bytes do not depend on the request, but CORS adds `Vary: Origin`
 // and module imports send an Origin header that install-time fetches omit, so a
 // strict match hides the precached copy. Ignore Vary only for entries in this
 // worker's own cache whose sole Vary header is Origin.
-async function cachedStaticFile(request) {
+async function cachedStaticFile(url) {
   const cache = await caches.open(CACHE_NAME);
+  const request = plainAddress(url);
   const exact = await cache.match(request);
-  if (exact) return exact;
+  if (exact) return atRequestedAddress(exact);
   const variesOnlyOnOrigin = response => (response.headers.get('Vary') || '')
     .split(',').map(name => name.trim().toLowerCase()).filter(Boolean)
     .every(name => name === 'origin');
   const candidates = await cache.matchAll(request, { ignoreVary: true });
-  return candidates.find(variesOnlyOnOrigin) || Response.error();
+  const found = candidates.find(variesOnlyOnOrigin);
+  return found ? atRequestedAddress(found) : Response.error();
+}
+
+// A stored response remembers the address it came from, and a module resolves
+// its imports against that. A new response takes the address of the request.
+function atRequestedAddress(stored) {
+  return new Response(stored.body, { status: stored.status, statusText: stored.statusText, headers: stored.headers });
 }
 
 self.addEventListener('fetch', (e) => {
@@ -645,10 +657,10 @@ self.addEventListener('fetch', (e) => {
       fetch(e.request).then(res => {
         if (res && res.ok) {
           const copy = res.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(e.request, copy)).catch(() => {});
+          caches.open(CACHE_NAME).then(cache => cache.put(plainAddress(url), copy)).catch(() => {});
         }
         return res;
-      }).catch(() => cachedStaticFile(e.request))
+      }).catch(() => cachedStaticFile(url))
     );
     return;
   }
