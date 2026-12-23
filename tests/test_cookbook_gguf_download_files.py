@@ -138,3 +138,13 @@ async def test_other_repositories_are_downloaded_whole_without_a_lookup(download
     answer, command = await download(AssertionError("must not be asked"), repo_id="org/Model")
     assert answer["ok"] is True
     assert command == ["hf", "download", "org/Model"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(cookbook_routes.IS_WINDOWS, reason="reads the bash runner")
+async def test_a_retry_fetches_fewer_files_at_a_time(download, tmp_path):
+    answer, command = await download([], repo_id="org/Model", disable_hf_transfer=True)
+    assert answer["ok"] is True
+    assert command == ["hf", "download", "org/Model", "--max-workers", "4"]
+    script = "".join(path.read_text() for path in tmp_path.glob("*.sh"))
+    assert "install -q hf_transfer" not in script

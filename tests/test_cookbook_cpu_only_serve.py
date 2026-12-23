@@ -102,7 +102,7 @@ def test_llamacpp_gpu_prefix_matches_launch_target_and_mode():
 def test_diffusers_is_not_blocked_on_windows_dependencies_panel():
     text = SRC.read_text(encoding="utf-8")
 
-    assert "const _winUnsupported = new Set(['hf_transfer', 'vllm', 'rembg', 'gfpgan']);" in text
+    assert "const _winUnsupported = new Set(['vllm', 'rembg', 'gfpgan']);" in text
     assert "new Set(['diffusers'" not in text
 
 

@@ -237,11 +237,6 @@ def _package_installed_from_probe(name: str, probe: dict) -> bool:
         return bool(dists.get("PyMuPDF") or modules.get("fitz", {}).get("real_module"))
     if name == "libreoffice":
         return bool(binaries.get("soffice") or binaries.get("libreoffice"))
-    if name == "hf_transfer":
-        return bool(
-            dists.get("hf-transfer")
-            or modules.get("hf_transfer", {}).get("real_module")
-        )
     return bool(dists.get(name) or modules.get(name, {}).get("real_module"))
 
 
@@ -458,7 +453,6 @@ dist_names={{
 	    'psd_tools':['psd-tools'],
 	    'pymupdf':['PyMuPDF'],
 	    'libreoffice':[],
-	    'hf_transfer':['hf-transfer','hf_transfer'],
 	}}
 	bin_names={{
     'vllm':['vllm'],
@@ -1432,7 +1426,7 @@ def setup_shell_routes() -> APIRouter:
         """Check which optional packages are installed.
 
         Local-target packages are checked in-process. Remote-target packages
-        (vllm, sglang, llama_cpp, diffusers, hf_transfer) are checked on the SELECTED
+        (vllm, sglang, llama_cpp, diffusers) are checked on the SELECTED
         server over SSH, inside its venv — otherwise installing on a remote box
         never reflected because the check only ever looked at the local host.
         """
@@ -1505,13 +1499,6 @@ def setup_shell_routes() -> APIRouter:
             # cluttering the panel with raw OS package names that aren't
             # meaningful product-level dependencies on their own.
             # ── LLM ── installs on GPU servers for model serving/downloading
-            {
-                "name": "hf_transfer",
-                "pip": "hf_transfer",
-                "desc": "Fast model downloads from HuggingFace",
-                "category": "Tools",
-                "target": "remote",
-            },
             {
                 "name": "llama_cpp",
                 "pip": "llama-cpp-python[server]",
@@ -2049,7 +2036,6 @@ def setup_shell_routes() -> APIRouter:
         # Validate against known packages to prevent arbitrary pip install
         known = {
             "rembg[gpu]",
-            "hf_transfer",
             "llama-cpp-python[server]",
             "sglang[all]",
             "diffusers",

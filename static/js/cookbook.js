@@ -1136,7 +1136,7 @@ async function _fetchDependencies() {
     list.dataset.cookbookDepsScanSig = scanSig;
     const pkgs = data.packages || [];
     if (!pkgs.length) { list.innerHTML = '<div class="hwfit-loading">No packages found</div>'; return; }
-    const _winUnsupported = new Set(['hf_transfer', 'vllm', 'rembg', 'gfpgan']);
+    const _winUnsupported = new Set(['vllm', 'rembg', 'gfpgan']);
     const _systemInstallable = new Set(['tmux', 'libreoffice']);
 
     const _statusTag = (pkg, isLocal, isSystemDep, winBlocked) => {
@@ -1162,7 +1162,7 @@ async function _fetchDependencies() {
     // Per-package inline glyphs — same accent-coloured marks used in the
     // Backend picker on the Run page, so the Dependencies row visually
     // matches the engine you're configuring. Unknown packages get no
-    // icon (the name alone is fine for librosa, hf_transfer, etc.).
+    // icon (the name alone is fine for librosa etc.).
     const _DEP_GLYPHS = {
       vllm: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l7 16 7-16"/><path d="M14 4l4 9 3-9"/></svg>',
       sglang: '',
@@ -1312,7 +1312,7 @@ async function _fetchDependencies() {
     const _depCategoryOrder = ['System', 'Tools', 'LLM', 'Image', 'Audio', 'Other'];
     const _pkgOrder = {
       System: ['tmux', 'docker'],
-      Tools: ['hf_transfer', 'playwright', 'office_docs', 'pymupdf', 'libreoffice'],
+      Tools: ['playwright', 'office_docs', 'pymupdf', 'libreoffice'],
       LLM: ['llama_cpp', 'sglang', 'vllm', 'mlx_lm', 'APFEL'],
       Image: ['diffusers', 'krea_diffusers', 'mflux', 'boogu_image_mlx', 'mlx_lama_swift', 'mlx_ddcolor_swift', 'mlx_vlm', 'transformers', 'sam_mask', 'rembg', 'realesrgan', 'psd_tools'],
     };

@@ -1378,9 +1378,8 @@ async function _retryTask(el, task) {
 
 async function _retryDownload(name, payload, replaceSessionId = '') {
   try {
-    // A retry means the fast hf_transfer path already failed once — fall back to
-    // the plain, reliable downloader for this and any further attempt (it resumes
-    // from the cached .incomplete files, so no progress is lost).
+    // A retry fetches fewer files at a time. It resumes from the cached
+    // .incomplete files, so no progress is lost.
     const _payload = { ...(payload || {}), disable_hf_transfer: true };
     const res = await _fetchWithTimeout('/api/model/download', {
       method: 'POST', credentials: 'same-origin',
@@ -3228,7 +3227,7 @@ async function _reconnectTask(el, task) {
             const lastPct = pctMatches.length ? pctMatches[pctMatches.length - 1][1] : null;
             const speedMatch = [...snapshot.matchAll(/([\d.]+)(?:MB|GB)\/s/g)];
             const lastSpeed = speedMatch.length ? speedMatch[speedMatch.length - 1][0] : null;
-            // hf_transfer prints "Downloading (incomplete total...): 73% | 1.81G/2.49G"
+            // The hf CLI prints "Downloading (incomplete total...): 73% | 1.81G/2.49G"
             // — the real aggregate byte progress. The "Fetching N files" line (often
             // last in the output) sits at 0%, so lastPct/_fetchPct can read 0 even at
             // 73% done. Prefer this aggregate when present.
@@ -3238,7 +3237,7 @@ async function _reconnectTask(el, task) {
             // Stale download detection.
             // Use the DOWNLOADED-BYTE count ("1.81G" from "1.81G/2.49G") as the
             // progress signal: it climbs continuously while transferring (even when
-            // the % plateaus during a big hf_transfer chunk) and FREEZES when stuck.
+            // the % plateaus during a big chunk) and FREEZES when stuck.
             // The % alone plateaus (false stall), and a frozen frame still shows a
             // stale speed/ETA — so keying off speed masked real stalls (that's why a
             // 97%-stuck download went undetected). Bytes are the honest signal; fall
@@ -3292,7 +3291,7 @@ async function _reconnectTask(el, task) {
                   ? { ...task.payload }
                   : { repo_id: task.repo || task.name, remote_host: task.remoteHost || '' };
                 if (_envState.hfToken) dlPayload.hf_token = _envState.hfToken;
-                // Stalled with hf_transfer — restart on the reliable downloader.
+                // Stalled: restart with fewer files at a time.
                 dlPayload.disable_hf_transfer = true;
                 // Don't overwrite env_prefix — task.payload already has the correct
                 // "source <path>" form. The bare envPath would miss the `source` and
@@ -3322,7 +3321,7 @@ async function _reconnectTask(el, task) {
             // When the snapshot includes a shard-of-N marker (e.g.
             // "model-00006-of-00082.safetensors"), TRUE overall progress is
             // ((shard-1) + currentShardFraction) / totalShards. Before, _dlAgg
-            // (hf_transfer's per-current-shard aggregate, e.g. 53% of shard 6)
+            // (the per-current-shard aggregate, e.g. 53% of shard 6)
             // was treated as overall and the row read "53%" while only 5 of
             // 82 shards were actually done.
             const _shardPat = [...snapshot.matchAll(/model-(\d+)-of-(\d+)\.(?:safetensors|bin)/g)];
