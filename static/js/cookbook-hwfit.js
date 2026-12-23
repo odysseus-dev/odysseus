@@ -128,6 +128,7 @@ async function _ensureBackendInstalled(runBackend, host, port, envPath, modelDat
     const params = new URLSearchParams();
     if (runBackend) params.set('backend', runBackend);
     if (modelName) params.set('model_hint', modelName);
+    params.set('only', pkgName);
     if (host) {
       params.set('host', host);
       if (port) params.set('ssh_port', String(port));
@@ -137,7 +138,8 @@ async function _ensureBackendInstalled(runBackend, host, port, envPath, modelDat
     if (!r.ok) return true; // An unavailable probe must not falsely block launch.
     const d = await r.json();
     const pkg = (d.packages || []).find(p => p.name === pkgName);
-    if (pkg && pkg.installed) return true;
+    // null means that the server could not be asked.
+    if (!pkg || pkg.installed || (pkg.installed === null && pkg.applicable !== false)) return true;
   } catch (_) {
     // If we can't tell, don't block — the server's own serve route will
     // surface a clearer error anyway.
