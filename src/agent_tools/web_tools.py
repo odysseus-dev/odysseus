@@ -2096,7 +2096,13 @@ class YouTubeTool:
                     "exit_code": 1,
                     "untrusted_content": True,
                 }
-            return {"output": self._format_transcript(transcript_data, url), "exit_code": 0, "untrusted_content": True}
+            offset = args.get("offset", args.get("start", 0))
+            max_chars = args.get("max_chars", args.get("limit"))
+            return {
+                "output": self._format_transcript(transcript_data, url, offset=offset, max_chars=max_chars),
+                "exit_code": 0,
+                "untrusted_content": True,
+            }
 
         return await self._metadata(url)
 
@@ -2178,23 +2184,44 @@ class YouTubeTool:
         output = "\n".join(lines)
         return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
 
-    def _format_transcript(self, data: dict, url: str) -> str:
-        lines = [
-            f"YouTube transcript for {url}",
-            f"Video ID: {data.get('video_id') or ''}",
-            f"Language: {data.get('language') or 'unknown'}",
-            "",
-        ]
+    def _format_transcript(self, data: dict, url: str, offset=0, max_chars=None) -> str:
+        body_lines = []
         segments = data.get("segments") or []
         if segments:
             for seg in segments:
                 if not isinstance(seg, dict):
                     continue
-                lines.append(f"[{seg.get('timestamp') or '??:??'}] {seg.get('text') or ''}")
+                body_lines.append(f"[{seg.get('timestamp') or '??:??'}] {seg.get('text') or ''}")
         else:
-            lines.append(str(data.get("transcript") or ""))
-        output = "\n".join(lines)
-        return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
+            body_lines.append(str(data.get("transcript") or ""))
+        body = "\n".join(body_lines)
+        total = len(body)
+        try:
+            start = max(0, int(offset or 0))
+        except (TypeError, ValueError):
+            start = 0
+        try:
+            limit = int(max_chars) if max_chars else (MAX_OUTPUT_CHARS - 1000)
+        except (TypeError, ValueError):
+            limit = MAX_OUTPUT_CHARS - 1000
+        limit = max(1000, min(limit, MAX_OUTPUT_CHARS - 1000))
+        start = min(start, total)
+        end = min(total, start + limit)
+        chunk = body[start:end]
+        header = [
+            f"YouTube transcript for {url}",
+            f"Video ID: {data.get('video_id') or ''}",
+            f"Language: {data.get('language') or 'unknown'}",
+            f"Transcript characters: {start}-{end} of {total}",
+            "",
+        ]
+        output = "\n".join(header) + chunk
+        if end < total:
+            output += (
+                "\n\n[...transcript continues; call youtube_tool again with "
+                f"action=\"transcript\", same video, offset={end} to read more]"
+            )
+        return output
 
     @staticmethod
     def _fmt_count(value) -> str:

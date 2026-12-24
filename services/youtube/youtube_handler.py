@@ -142,7 +142,7 @@ async def extract_transcript_async(
                 })
 
             full_text = " ".join(e["text"] for e in formatted)
-            max_len = 8000
+            max_len = 200000
             if len(full_text) > max_len:
                 full_text = full_text[:max_len] + "... [transcript truncated]"
 
