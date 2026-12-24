@@ -90,7 +90,12 @@ export function createStreamRenderer(contentEl, { render, hljs } = {}) {
     pendingTail = tailText;
     if (tailRaf !== null) return;
     const generation = tailGeneration;
-    tailRaf = requestAnimationFrame(() => {
+    // Growing single paragraphs/lists can make the live tail thousands of chars;
+    // re-parsing and rebuilding it every animation frame becomes the bottleneck
+    // on long answers. Coalesce longer tails to ~18fps while keeping short ones
+    // at frame rate.
+    const delay = pendingTail.length > 1200 ? 55 : 16;
+    tailRaf = setTimeout(() => {
       if (generation !== tailGeneration) return;
       tailRaf = null;
       // The container may have been rewritten out from under us (chat.js writes
@@ -101,11 +106,11 @@ export function createStreamRenderer(contentEl, { render, hljs } = {}) {
           renderTail(pendingTail);
         } catch (err) {
           degraded = true;
-          console.error('streamingRenderer: falling back to full render in rAF', err);
+          console.error('streamingRenderer: falling back to full render', err);
           safeFullRender(lastText);
         }
       }
-    });
+    }, delay);
   }
 
   // Stream the body of an unterminated code fence by appending only the new
@@ -180,7 +185,7 @@ export function createStreamRenderer(contentEl, { render, hljs } = {}) {
   function cancelPendingTail() {
     tailGeneration++;
     if (tailRaf !== null) {
-      cancelAnimationFrame(tailRaf);
+      clearTimeout(tailRaf);
       tailRaf = null;
     }
     pendingTail = '';
