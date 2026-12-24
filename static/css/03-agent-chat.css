@@ -1322,6 +1322,14 @@ body.fullwidth-chat .chat-history {
 }
 
 /* ===== SLASH COMMAND RESPONSES ===== */
+/* A quiet line between two messages, such as "X took over as the teacher". */
+.chat-turn-note {
+  margin: 10px 0;
+  padding: 2px 10px;
+  border-left: 2px solid var(--border);
+  font-size: 12px;
+  color: color-mix(in srgb, var(--fg) 65%, transparent);
+}
 .msg.msg-system {
   padding: 6px 12px; margin: 4px auto 4px 8px;
   max-width: 85%; background: none; border-left: 2px solid var(--border);

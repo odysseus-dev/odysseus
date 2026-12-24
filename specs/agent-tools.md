@@ -95,6 +95,8 @@ Long-running bash jobs can be detached with background markers. `src.bg_jobs` ow
 
 Loop-breaker final-answer rounds, explicit repeated-tool/intent-nudge guard events, round-cap continuation signals, optional verifier retries, and teacher escalation are recovery behavior owned by `agent_loop` and `src.teacher_escalation`.
 
+Teacher takeover is off by default and set by an administrator (`teacher_enabled`, `teacher_model`). `failure_reason()` starts it only for a failure the run itself shows: the completion decision, the last call failing or being rejected, a claim without any call, or an answer that says the model cannot do it. A policy denial, a question back, or a pending approval is not a failure. The teacher runs once, with the student's permissions and a record of its calls; both answers are saved, and the second carries `takeover` metadata. When the teacher used tools, it writes a skill that is saved only after the user approves its exact text.
+
 Approval replay injects the sealed first tool result before the resumed model round. If that replay round has neither assistant prose nor reasoning, `_append_tool_results()` omits the empty assistant spacer so Anthropic-compatible payloads do not contain a rejected non-final empty assistant message; reasoning-only carriers remain a documented compatibility edge.
 
 ## Security And Policy

@@ -3298,6 +3298,18 @@ export function renderAskUserCard(payload, options) {
   return card;
 }
 
+/** A quiet line between two messages of a chat. */
+export function turnNote(text) {
+  const note = document.createElement('div');
+  note.className = 'chat-turn-note';
+  note.textContent = text;
+  return note;
+}
+
+export function takeoverNote({ model, student_failure: reason }) {
+  return turnNote(`The first model failed: ${reason}. ${shortModel(model)} took over as the teacher.`);
+}
+
 /**
  * Add a message to the chat history.
  */
@@ -3312,6 +3324,8 @@ export function addMessage(role, content, modelName, metadata) {
     // refresh: assistant turn renders the question, next user turn stamps the
     // answer onto that card instead of deleting it.
     if (role === 'user') _answerAskUserCards(box, Array.isArray(content) ? markdownModule.renderContent(content) : content);
+
+    if (role === 'assistant' && metadata?.takeover) box.appendChild(takeoverNote(metadata.takeover));
 
     var esc = uiModule.esc;
     const textRaw = Array.isArray(content) ? markdownModule.renderContent(content) : content;
@@ -4004,6 +4018,8 @@ const chatRenderer = {
   createMsgFooter,
   displayMetrics,
   addMessage,
+  turnNote,
+  takeoverNote,
   buildAttachCards,
   updateMessageAttachments,
 };

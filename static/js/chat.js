@@ -1543,6 +1543,20 @@ import { invalidateSettings } from './appConfig.js';
     return now;
   }
 
+  /** Redraw a chat from what was saved, once its stream has fully ended. */
+  function _showSavedChatAfterStream(sessionId) {
+    // Let the stream's finally block clear foreground state before
+    // reselecting; otherwise selectSession would detach the already
+    // terminal reader and leave a stale background-stream marker.
+    setTimeout(async () => {
+      if (sessionModule.getCurrentSessionId() === sessionId) {
+        await sessionModule.selectSession(sessionId, { showLoading: false });
+      } else {
+        await sessionModule.loadSessions();
+      }
+    }, 0);
+  }
+
   /** Stable cost identity for one logical metrics segment within a run. */
   function _metricsCostRecordId(runId, event) {
     if (!runId) return '';
@@ -2523,6 +2537,7 @@ import { invalidateSettings } from './appConfig.js';
     let holder = null;
     let finalMeta = null;
     let _canonicalTerminalSaved = false;
+    let _teacherTookOver = false;
     let _streamSawDone = false;
     let spinner = null;
     let timedOut = false;
@@ -3386,6 +3401,63 @@ import { invalidateSettings } from './appConfig.js';
         _roundDisplayProjector.reset();
         _replyDisplayProjector.reset();
         _docFenceOpened = false;
+      }
+      /** Continue below the last tool or note in a fresh answer bubble. */
+      function _startNextRound() {
+        // Mark thread as connected to bubble below
+        const _activeThread = document.querySelector('.agent-thread.streaming');
+        if (_activeThread) {
+          _activeThread.classList.add('has-bottom');
+        }
+        // --- New round: create fresh AI bubble with spinner ---
+        currentToolBubble = null;
+        roundFinalized = false;
+        terminalFinalResponseRendered = false;
+        roundFinalization = null;
+        isThinking = false;
+        roundReplyText = null;
+        _thinkingMode = null;
+        _thinkingRecheckAt = 0;
+        _thinkingAnalysisGate.reset();
+        _roundDisplayProjector.reset();
+        _replyDisplayProjector.reset();
+        _docFenceOpened = false;
+        const box = document.getElementById('chat-history');
+        const newWrap = document.createElement('div');
+        newWrap.className = 'msg msg-ai msg-continuation streaming';
+        // Add model name label
+        const newRole = document.createElement('div');
+        newRole.className = 'role';
+        const metaS = sessionModule.getSessions().find(s => s.id === streamSessionId);
+        inheritModelRouteState(holder, roundHolder, newWrap, metaS?.model || modelName);
+        const _roundRequested = newWrap._requestedModel;
+        const _roundActual = newWrap._actualModel;
+        newRole.textContent = _modelRouteLabel(
+          _roundRequested,
+          _roundActual,
+          newWrap._requestedEndpointLabel,
+          newWrap._actualEndpointLabel,
+          newWrap._requestedEndpointId,
+          newWrap._actualEndpointId,
+        ) || '';
+        _applyModelColor(newRole, _roundActual);
+        newWrap.appendChild(newRole);
+        const newBody = document.createElement('div');
+        newBody.className = 'body';
+        newWrap.appendChild(newBody);
+        box.appendChild(newWrap);
+        roundHolder = newWrap;
+        roundText = '';
+        // Destroy any previous spinner before creating new one
+        if (spinner && spinner.element) spinner.destroy();
+        // Show spinner while waiting for text (skip for research — has its own progress)
+        if (!_researchingStreamIds.has(streamSessionId)) {
+          spinner = spinnerModule.create('Generating response', 'right', 'wave');
+          newBody.appendChild(spinner.createElement());
+          spinner.start();
+        }
+        if (streamingTTS) window.aiTTSManager._streamSentencesSent = 0;
+        uiModule.scrollHistory();
       }
       const esc = uiModule.esc;
       // Remove thinking spinner helper
@@ -5450,60 +5522,7 @@ import { invalidateSettings } from './appConfig.js';
                   _cancelLiveThinkingWork();
                 }
                 _finalizeRoundRender();
-                // Mark thread as connected to bubble below
-                const _activeThread = document.querySelector('.agent-thread.streaming');
-                if (_activeThread) {
-                  _activeThread.classList.add('has-bottom');
-                }
-                // --- New round: create fresh AI bubble with spinner ---
-                currentToolBubble = null;
-                roundFinalized = false;
-                terminalFinalResponseRendered = false;
-                roundFinalization = null;
-                isThinking = false;
-                roundReplyText = null;
-                _thinkingMode = null;
-                _thinkingRecheckAt = 0;
-                _thinkingAnalysisGate.reset();
-                _roundDisplayProjector.reset();
-                _replyDisplayProjector.reset();
-                _docFenceOpened = false;
-                const box = document.getElementById('chat-history');
-                const newWrap = document.createElement('div');
-                newWrap.className = 'msg msg-ai msg-continuation streaming';
-                // Add model name label
-                const newRole = document.createElement('div');
-                newRole.className = 'role';
-                const metaS = sessionModule.getSessions().find(s => s.id === streamSessionId);
-                inheritModelRouteState(holder, roundHolder, newWrap, metaS?.model || modelName);
-                const _roundRequested = newWrap._requestedModel;
-                const _roundActual = newWrap._actualModel;
-                newRole.textContent = _modelRouteLabel(
-                  _roundRequested,
-                  _roundActual,
-                  newWrap._requestedEndpointLabel,
-                  newWrap._actualEndpointLabel,
-                  newWrap._requestedEndpointId,
-                  newWrap._actualEndpointId,
-                ) || '';
-                _applyModelColor(newRole, _roundActual);
-                newWrap.appendChild(newRole);
-                const newBody = document.createElement('div');
-                newBody.className = 'body';
-                newWrap.appendChild(newBody);
-                box.appendChild(newWrap);
-                roundHolder = newWrap;
-                roundText = '';
-                // Destroy any previous spinner before creating new one
-                if (spinner && spinner.element) spinner.destroy();
-                // Show spinner while waiting for text (skip for research — has its own progress)
-                if (!_researchingStreamIds.has(streamSessionId)) {
-                  spinner = spinnerModule.create('Generating response', 'right', 'wave');
-                  newBody.appendChild(spinner.createElement());
-                  spinner.start();
-                }
-                if (streamingTTS) window.aiTTSManager._streamSentencesSent = 0;
-                uiModule.scrollHistory();
+                _startNextRound();
               } else if (json.type === 'budget_exceeded') {
                 if (_isBg) continue;
                 _cancelThinkingTimer();
@@ -5531,49 +5550,20 @@ import { invalidateSettings } from './appConfig.js';
                 }
 
               } else if (json.type === 'teacher_takeover') {
-                if (!_turnRendering.accepts(json)) continue;
                 if (_isBg) continue;
+                _teacherTookOver = true;
+                _closeOpenThinkingMarkup(_isBg);
                 _cancelThinkingTimer();
                 _removeThinkingSpinner();
-                // Finalize any in-flight bubble so the takeover banner
-                // separates student attempt from teacher attempt.
-                if (spinner && spinner.element) { try { spinner.destroy(); } catch(_){} spinner = null; }
-                const chatBox = document.getElementById('chat-history');
-                const banner = document.createElement('div');
-                banner.className = 'teacher-takeover-banner';
-                banner.style.cssText = 'margin:10px 0;padding:8px 12px;border-left:3px solid #c08a3e;background:rgba(192,138,62,0.08);font-size:12px;color:var(--fg);border-radius:4px;';
-                const teacherName = json.teacher_model || 'teacher';
-                const why = json.student_failure ? ` &mdash; <span style="opacity:0.7">${esc(json.student_failure)}</span>` : '';
-                banner.innerHTML = `<strong>Teacher takeover:</strong> escalating to <code>${esc(teacherName)}</code>${why}`;
-                chatBox.appendChild(banner);
-                // Reset round bubble state so the teacher's first text starts a new bubble
-                roundHolder = null;
-                roundText = '';
-                roundFinalized = false;
-                terminalFinalResponseRendered = false;
-                roundFinalization = null;
-                currentToolBubble = null;
-                uiModule.scrollHistory();
+                _finalizeRoundRender();
+                document.getElementById('chat-history').appendChild(chatRenderer.takeoverNote(json));
+                roundHolder = { _requestedModel: json.model }; // what follows is the teacher's
+                _startNextRound();
 
-              } else if (json.type === 'skill_saved') {
+              } else if (json.type === 'escalation_failed') {
                 if (_isBg) continue;
-                const chatBox = document.getElementById('chat-history');
-                const note = document.createElement('div');
-                note.className = 'skill-saved-note';
-                note.style.cssText = 'margin:6px 0;padding:6px 10px;border-left:3px solid #4a8a4a;background:rgba(74,138,74,0.07);font-size:12px;color:var(--fg);border-radius:4px;';
-                note.innerHTML = `<strong>Skill learned:</strong> <code>${esc(json.name || '')}</code>${json.category ? ` <span style="opacity:0.6">[${esc(json.category)}]</span>` : ''}`;
-                chatBox.appendChild(note);
-                uiModule.scrollHistory();
-
-              } else if (json.type === 'escalation_failed' || json.type === 'skill_save_failed') {
-                if (_isBg) continue;
-                const chatBox = document.getElementById('chat-history');
-                const note = document.createElement('div');
-                note.className = 'escalation-failed-note';
-                note.style.cssText = 'margin:6px 0;padding:6px 10px;border-left:3px solid #8a4a4a;background:rgba(138,74,74,0.07);font-size:12px;color:var(--fg);border-radius:4px;';
-                const label = json.type === 'escalation_failed' ? 'Teacher could not solve it' : 'Skill not saved';
-                note.innerHTML = `<strong>${label}:</strong> <span style="opacity:0.75">${esc(json.reason || '')}</span>`;
-                chatBox.appendChild(note);
+                document.getElementById('chat-history').appendChild(
+                  chatRenderer.turnNote(`The teacher could not solve it either. ${json.reason || ''}`));
                 uiModule.scrollHistory();
 
               } else if (json.error) {
@@ -5942,6 +5932,8 @@ import { invalidateSettings } from './appConfig.js';
             _streamTurnMarker.remove();
           }
         }
+        // Two models answered: show the two messages as they were saved.
+        if (_teacherTookOver) _showSavedChatAfterStream(streamSessionId);
       } // end if (!_isBgFinal)
 
     } catch (err) {
@@ -6160,16 +6152,7 @@ import { invalidateSettings } from './appConfig.js';
           if (!(isRecoverableStreamError(err) && _tryAutoRecover(_catchViewHolder, accumulated, streamSessionId))) {
             if (err.terminalStreamError) {
               if (_canonicalTerminalSaved) {
-                // Let this stream's finally block clear foreground state before
-                // reselecting; otherwise selectSession would detach the already
-                // terminal reader and leave a stale background-stream marker.
-                setTimeout(async () => {
-                  if (sessionModule.getCurrentSessionId() === streamSessionId) {
-                    await sessionModule.selectSession(streamSessionId, { showLoading: false });
-                  } else {
-                    await sessionModule.loadSessions();
-                  }
-                }, 0);
+                _showSavedChatAfterStream(streamSessionId);
               } else {
                 // Streamed text is not evidence of a saved terminal record.
                 // Reloading here erases partial replies when an upstream
@@ -6958,6 +6941,11 @@ import { invalidateSettings } from './appConfig.js';
                 }
                 progress.textContent = String(json.tail || json.message || '');
               }
+            } else if (json.type === 'teacher_takeover') {
+              const note = chatRenderer.takeoverNote(json);
+              box.appendChild(note);
+              replayNodes.push(note);
+              startReplayRound();
             } else if (json.type === 'agent_step') {
               if (replayRendering.accepts(json) && startsContinuationRound(json)) startReplayRound();
             }

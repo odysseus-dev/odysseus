@@ -965,6 +965,7 @@ async def stream_execution(options, profile):
         recovering_answer = None
         reminded = False
         answer_before_reminder = None  # until the model makes a call
+        call_rejected = False  # the last call was not valid and never ran
 
         approval_exchange = None
 
@@ -1606,6 +1607,7 @@ async def stream_execution(options, profile):
                             'content': f'Tool call validation error: {err_msg}. Use only offered tools with valid JSON arguments.',
                         })
                     consecutive_invalid_batches += 1
+                    call_rejected = True
                     if consecutive_invalid_batches >= 2:
                         recovering_answer = AnswerRecovery.TOOL_FAILURE
                     continue
@@ -1668,6 +1670,7 @@ async def stream_execution(options, profile):
                             yield event({'delta': suffix})
                     break
                 answer_before_reminder = None
+                call_rejected = False
                 from .authority import ExactOperation
 
                 operations = tuple(ExactOperation.normalize(block.tool_type, block.content) for _, block in batch)
@@ -1809,8 +1812,9 @@ async def stream_execution(options, profile):
 
         # The outer adapter starts the child after the student's gate closes.
         request_teacher_takeover(
-            student_endpoint_url=options['endpoint_url'], student_messages=raw_history,
-            student_tool_events=state.tool_events, student_reply=answer, owner=owner, session_id=session_id,
+            student_endpoint_url=options['endpoint_url'], student_model=options['model'], student_messages=raw_history,
+            student_tool_events=state.tool_events, student_reply=answer, student_call_rejected=call_rejected,
+            owner=owner, session_id=session_id,
             workspace=options.get('workspace'), disabled_tools=disabled, tool_policy=policy,
             turn_contract=contract, request_authority=invocation.authority,
             active_document=options.get('active_document'), active_email=options.get('active_email'),

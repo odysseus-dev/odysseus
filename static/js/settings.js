@@ -137,7 +137,7 @@ function initAll() {
   bindSettingsPeekToggle(modalEl);
   initialized = true;
   initDefaultChat({ catalog: _catalog, cards: _cards });
-  initTeacherModel({ catalog: _catalog });
+  initTeacherModel({ catalog: _catalog, restricted: _access.restricted });
   initUtilityModel({ catalog: _catalog, cards: _cards });
   initImageSettings({ restricted: _access.restricted });
   initVisionSettings({ catalog: _catalog });

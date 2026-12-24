@@ -147,6 +147,13 @@ export const SETTINGS_PANELS = Object.freeze([
         keywords: ['research', 'deep research', 'model', 'endpoint'],
       },
       {
+        id: 'teacher-model',
+        scope: 'server',
+        label: 'Teacher model',
+        description: 'Stronger model that takes over when an Agent answer fails.',
+        keywords: ['teacher', 'escalation', 'takeover', 'skills', 'learn', 'model', 'endpoint'],
+      },
+      {
         id: 'image-generation',
         label: 'Image generation',
         description: 'Model and quality for generated and edited images.',

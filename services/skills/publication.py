@@ -4,28 +4,15 @@ import logging
 import re
 from typing import Optional
 
+from services.memory.skills import approval_policy
+
 from .dependencies import AuditDependencies
 
 logger = logging.getLogger(__name__)
 
 def auto_publish_policy(owner) -> tuple[bool, float]:
     """Return (auto_publish_enabled, minimum_confidence) for audit finalization."""
-    try:
-        from routes.prefs_routes import _load_for_user
-        prefs = _load_for_user(owner) or {}
-    except Exception:
-        prefs = {}
-    try:
-        from src.settings import get_setting
-        default_min = get_setting("skill_autosave_min_confidence", 0.85)
-    except Exception:
-        default_min = 0.85
-    enabled = bool(prefs.get("auto_approve_skills", True))
-    try:
-        min_conf = float(prefs.get("skill_min_confidence", default_min))
-    except (TypeError, ValueError):
-        min_conf = 0.85
-    return enabled, max(0.0, min(1.0, min_conf))
+    return approval_policy(owner)
 
 
 def duplicate_blocker(skills_manager, name: str, owner) -> Optional[str]:

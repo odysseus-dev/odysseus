@@ -203,8 +203,8 @@ JSON events are dispatched by "type":
   message_saved      → store database id on the message element
   budget_exceeded    → show budget banner
   rounds_exhausted   → show Continue button for step-limit hits
-  teacher_takeover   → insert escalation banner, reset round state
-  skill_saved        → show skill-learned banner
+  teacher_takeover   → note that the teacher answers now, start its message
+  escalation_failed  → note that the teacher failed as well
 ```
 
 Foreground vs background streams:

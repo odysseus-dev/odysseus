@@ -427,7 +427,8 @@ def _native_runtime_requires_local_browser(client_runtime_context):
 class _AgentRenderState:
     """Track replacement snapshots versus resumed synthesis at the SSE boundary."""
 
-    def __init__(self):
+    def __init__(self, takeover=None):
+        self.takeover = takeover  # why a teacher answers instead of the chosen model
         self.owner = "streamed"
         self.content = ""
         self.replaced_turn = False
@@ -470,6 +471,8 @@ class _AgentRenderState:
         result["render_owner"] = self.owner
         if self.replaced_turn:
             result["replacement_scope"] = "turn"
+        if self.takeover:
+            result["takeover"] = self.takeover
         return result
 
     def message_saved(self, message_id):
@@ -506,6 +509,18 @@ def _visible_response_text_for_save(text: object) -> str:
         flags=re.DOTALL,
     )
     return value
+
+
+def _answer_to_save(metadata: dict, streamed: str) -> str:
+    """The visible answer of a turn. Its last visible round is brought in line with it."""
+    rounds = metadata.get("round_texts") or []
+    last = next((i for i in reversed(range(len(rounds))) if _visible_response_text_for_save(rounds[i])), None)
+    answer = _visible_response_text_for_save(streamed)
+    if last is not None:
+        answer = rounds[last] = answer or _visible_response_text_for_save(rounds[last])
+    return answer
+
+
 def _is_personal_data_search_without_web_target(text: str) -> bool:
     """Prevent generic ``search`` wording from disabling personal tools."""
     text = str(text or "")
@@ -5430,6 +5445,33 @@ def setup_chat_routes(
                                     elif data.get("type") == "tool_start":
                                         _agent_tool_calls += 1
                                     yield chunk
+                                elif data.get("type") == "teacher_takeover":
+                                    # The first answer stays a message of its own,
+                                    # as on the page. What follows is the teacher's.
+                                    _metrics_to_save = _render_state.metadata(last_metrics)
+                                    if _response_to_save := _answer_to_save(_metrics_to_save, full_response):
+                                        _saved_id = _save_stream_response(
+                                            sess, session_manager, session, _response_to_save, _metrics_to_save,
+                                            character_name=ctx.preset.character_name,
+                                            web_sources=web_sources,
+                                            rag_sources=ctx.rag_sources,
+                                            used_memories=ctx.used_memories,
+                                            incognito=incognito,
+                                        )
+                                        if _saved_id:
+                                            yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
+                                    _render_state = _AgentRenderState(takeover={
+                                        key: data.get(key) for key in ("model", "student_failure")})
+                                    _requested_model = data.get("model") or _requested_model
+                                    _agent_requested_route = {}
+                                    _agent_actual_endpoint_id = _agent_actual_endpoint_label = None
+                                    full_response = thinking_response = ""
+                                    last_metrics = None
+                                    web_sources = []
+                                    _actual_model = _answered_by = None
+                                    yield chunk
+                                elif data.get("type") == "escalation_failed":
+                                    yield chunk
                                 elif data.get("type") == "fallback":
                                     # Selected model failed; a fallback answered.
                                     # Forward the notice and remember the real
@@ -5514,65 +5556,6 @@ def setup_chat_routes(
                                     # teacher segments distinct.
                                     if data.get("teacher") is True:
                                         _metrics_event["teacher"] = True
-                                    _metrics_round_texts = last_metrics.get("round_texts") or []
-                                    _metrics_fallback_response = next(
-                                        (
-                                            _visible_response_text_for_save(_item)
-                                            for _item in reversed(_metrics_round_texts)
-                                            if _visible_response_text_for_save(_item)
-                                        ),
-                                        "",
-                                    )
-                                    _saveable_no_tool_response = (
-                                        _visible_response_text_for_save(full_response) or _metrics_fallback_response
-                                    )
-                                    if (
-                                        (
-                                            last_metrics.get("direct_low_signal")
-                                            or not last_metrics.get("tool_events")
-                                        )
-                                        and _saveable_no_tool_response
-                                        and not _terminal_saved
-                                    ):
-                                        _metrics_to_save = dict(last_metrics)
-                                        if thinking_response.strip() and not _metrics_to_save.get("thinking"):
-                                            _metrics_to_save["thinking"] = thinking_response.strip()
-                                        _saved_id = _save_stream_response(
-                                            sess,
-                                            session_manager,
-                                            session,
-                                            _saveable_no_tool_response,
-                                            _metrics_to_save,
-                                            character_name=ctx.preset.character_name,
-                                            web_sources=web_sources,
-                                            rag_sources=ctx.rag_sources,
-                                            used_memories=ctx.used_memories,
-                                            incognito=incognito,
-                                        )
-                                        _terminal_saved = True
-                                        if _saved_id:
-                                            yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
-                                        _require_stream_session()
-                                        run_post_response_tasks(
-                                            sess, session_manager, session, message, _saveable_no_tool_response,
-                                            _metrics_to_save, ctx.uprefs, memory_manager, memory_vector, webhook_manager,
-                                            incognito=incognito, compare_mode=compare_mode,
-                                            character_name=ctx.preset.character_name,
-                                            agent_rounds=_agent_rounds,
-                                            agent_tool_calls=_agent_tool_calls,
-                                            skills_manager=skills_manager,
-                                            owner=_user,
-                                            session_identity=_session_identity,
-                                            extract_skills=(
-                                                user_requested_agent
-                                                and not tool_approval_continuation
-                                            ),
-                                            allow_background_extraction=_post_response_extraction_allowed(
-                                                tools_blocked=tool_policy.block_all_tool_calls,
-                                                tool_approval_continuation=tool_approval_continuation,
-                                                client_runtime_context=client_runtime_context,
-                                            ),
-                                        )
                                     yield f'data: {json.dumps(_render_state.client_event(_metrics_event, REPLAY_ONLY_EVENT_KEYS))}\n\n'
                             except json.JSONDecodeError:
                                 yield chunk
@@ -5589,32 +5572,13 @@ def setup_chat_routes(
                         elif chunk.startswith("event: "):
                             yield chunk
                         elif chunk == "data: [DONE]\n\n":
-                            _has_tool_events = bool((last_metrics or {}).get("tool_events"))
-                            if not _terminal_saved and (full_response or _has_tool_events):
-                                _metrics_to_save = _render_state.metadata(last_metrics)
-                                _round_texts = _metrics_to_save.get("round_texts") or []
-                                _final_round_text = next(
-                                    (
-                                        _visible_response_text_for_save(_item)
-                                        for _item in reversed(_round_texts)
-                                        if _visible_response_text_for_save(_item)
-                                    ),
-                                    "",
-                                )
-                                _visible_full_response = _visible_response_text_for_save(full_response)
-                                _response_to_save = (
-                                    _visible_full_response
-                                    or _final_round_text
-                                    or "The model ended without a visible answer."
-                                )
-                                if not (_visible_full_response or _final_round_text):
+                            _metrics_to_save = _render_state.metadata(last_metrics)
+                            _response_to_save = _answer_to_save(_metrics_to_save, full_response)
+                            if not _terminal_saved and (
+                                    full_response or _response_to_save or _metrics_to_save.get("tool_events")):
+                                if not _response_to_save:
+                                    _response_to_save = "The model ended without a visible answer."
                                     yield f'data: {json.dumps({"type": "final_response", "content": _response_to_save})}\n\n'
-                                if _response_to_save and _round_texts:
-                                    for _idx in range(len(_round_texts) - 1, -1, -1):
-                                        if _visible_response_text_for_save(_round_texts[_idx]):
-                                            _round_texts[_idx] = _response_to_save
-                                            _metrics_to_save["round_texts"] = _round_texts
-                                            break
                                 if thinking_response.strip() and not _metrics_to_save.get("thinking"):
                                     _metrics_to_save["thinking"] = thinking_response.strip()
                                 _saved_id = _save_stream_response(
@@ -5633,7 +5597,7 @@ def setup_chat_routes(
                                     _metrics_to_save, ctx.uprefs, memory_manager, memory_vector, webhook_manager,
                                     incognito=incognito, compare_mode=compare_mode,
                                     character_name=ctx.preset.character_name,
-                                                            agent_rounds=_agent_rounds,
+                                    agent_rounds=_agent_rounds,
                                     agent_tool_calls=_agent_tool_calls,
                                     skills_manager=skills_manager,
                                     owner=_user,
