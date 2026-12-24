@@ -166,3 +166,17 @@ async def test_a_disabled_tool_leaves_the_list_immediately(monkeypatch, security
     (listed, *_), = await _turns(monkeypatch, security_admin, ({"read_file", "ls"}, [answer]))
 
     assert listed == [["ls"]]
+
+
+def test_new_chats_share_the_start_of_the_list(menus):
+    """The first difference decides how much of the prompt a model server can reuse."""
+    steady = [tool("list_models"), tool("search_chats"), tool("web_search")]
+    asked = [tool("create_document"), tool("manage_notes", ["list", "add"]), *steady]
+    read = [tool("manage_notes", ["list"]), *steady]
+
+    first = show(menus, asked, chat=("alice", "chat-1"))
+    second = show(menus, read, chat=("alice", "chat-2"))
+
+    assert names(first)[-2:] == ["manage_notes", "create_document"]
+    assert first[:len(steady)] == second[:len(steady)]
+    assert names(first)[:len(steady)] == ["list_models", "search_chats", "web_search"]

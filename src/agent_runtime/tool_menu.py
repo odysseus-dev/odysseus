@@ -7,6 +7,9 @@ difference made the model server process the whole conversation again.
 A tool shown earlier in the chat therefore stays listed. Listing is not permission:
 each call is still checked against what this request may use, and tools removed by
 policy, account or connection disappear at once.
+
+New chats share the start of the list too: tools that every request gets come first,
+those whose presence or actions depend on the request come last.
 """
 from __future__ import annotations
 
@@ -22,6 +25,16 @@ Schema = dict[str, Any]
 
 def _name(schema: Mapping[str, Any]) -> str:
     return schema["function"]["name"]
+
+
+def menu_order(schema: Mapping[str, Any]) -> tuple[int, str]:
+    """Sort key: what changes least from request to request comes first."""
+    from backend.agent.capabilities import CANONICAL_OBSERVATION_MANAGERS, canonical_observation_tools
+
+    name = _name(schema)
+    if name in CANONICAL_OBSERVATION_MANAGERS:
+        return 1, name
+    return (0 if name in canonical_observation_tools(workspace_bound=False) else 2), name
 
 
 def _actions(schema: Mapping[str, Any]) -> list[str] | None:
@@ -89,7 +102,7 @@ class ToolMenus:
                 menu[_name(schema)] = _widest(schema, current)
         if fits(extra):
             menu.update({_name(schema): schema for schema in extra})
-        result = [menu[name] for name in sorted(menu)]
+        result = sorted(menu.values(), key=menu_order)
         # The same definitions recur in every chat, so share one copy of each.
         self._shown[chat] = tuple(sys.intern(json.dumps(schema)) for schema in result)
         self._shown.move_to_end(chat)

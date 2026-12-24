@@ -45,7 +45,7 @@ from .provider_error import parse_provider_failure
 from .provider_stream import UsageAccumulator, parse_usage_observation
 from .resource_arbitration import ResourceArbitrationOverloaded, ResourceArbitrationUnavailable
 from .round_usage import _usage_bucket, round_token_usage
-from .tool_menu import tool_menus
+from .tool_menu import menu_order, tool_menus
 from .tool_task import ToolTask
 from .tool_transport import (TextCallError, read_text_calls, remember_native_tools_rejected, takes_tools_as_text,
                              text_tools_prompt, tries_a_text_call, without_text_calls)
@@ -808,7 +808,7 @@ async def stream_execution(options, profile):
             contract = constrain_contract(contract, effective_authority, approval_supported=approval_supported)
         schemas = sorted(filter_schemas(schemas, effective_authority,
                                         approval_supported=approval_supported),
-                         key=lambda schema: schema['function']['name'])
+                         key=menu_order)
         available = {schema['function']['name'] for schema in schemas}
         explicitly_unavailable = not guide_only and not tools_off and (
             invalid_selection or (explicit_selection and not schemas) or not required <= available)

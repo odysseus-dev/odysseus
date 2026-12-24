@@ -1228,7 +1228,7 @@ async def test_canonical_offer_independent_of_lexical_family(
 
     assert len(requests) == 1, chunks
     names = [schema['function']['name'] for schema in requests[0][0]['tools']]
-    assert names == sorted(set(names))
+    assert len(names) == len(set(names))
     assert {'read_file', 'ls', 'grep', 'glob', 'get_workspace', 'pdf_extract',
             'manage_documents', 'manage_memory', 'todowrite', 'app_api'} <= set(names)
     assert set(names) <= ({grant.tool for grant in authority.grants} | authority.approvable) - disabled
