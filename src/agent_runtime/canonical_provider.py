@@ -112,14 +112,14 @@ class CandidateRound:
     text_calls: TextCallFilter = field(default_factory=TextCallFilter)
 
     def observe(self, chunk: str, *, hold_answer: bool = False, round_number: int = 1,
-                tools_as_text: bool = False) -> list[str]:
+                hide_text_calls: bool = False) -> list[str]:
         event = classify_stream_chunk(chunk)
         data = event.data or {}
         if chunk.strip() == 'data: [DONE]':
             if self.done:
                 raise RunValidationError('Duplicate completion event')
             self.done = True
-            if tools_as_text and not hold_answer and (rest := self.text_calls.finish()):
+            if hide_text_calls and not hold_answer and (rest := self.text_calls.finish()):
                 return ['data: ' + json.dumps({'delta': rest}, ensure_ascii=False) + '\n\n']
         elif event.kind is StreamEventKind.UNCONFIRMED_EOF:
             self.error = self.error or llm_core._incomplete_stream_event()
@@ -195,7 +195,7 @@ class CandidateRound:
             if hold_answer and 'delta' in data and data.get('thinking') is not True:
                 return []
             shown = {key: data[key] for key in ('delta', 'thinking') if key in data}
-            if tools_as_text and data.get('thinking') is not True and isinstance(shown.get('delta'), str):
+            if hide_text_calls and data.get('thinking') is not True and isinstance(shown.get('delta'), str):
                 shown['delta'] = self.text_calls.feed(shown['delta'])
                 if not shown['delta'] and 'thinking' not in shown:
                     return []

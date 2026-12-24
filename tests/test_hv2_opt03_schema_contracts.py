@@ -489,7 +489,7 @@ def test_an_answer_that_names_a_tool_call_format_is_prose(answer):
 
 @pytest.mark.parametrize("answer", [
     '<invoke name="read_file"></invoke>',
-    '<｜｜DSML｜｜tool_calls><｜｜DSML｜｜invoke name="read_file"></｜｜DSML｜｜invoke></｜｜DSML｜｜tool_calls>',
+    '<｜｜DSML｜｜tool_calls><｜｜DSML｜｜invoke name="read_file"></｜｜DSML｜｜invoke>',
     '<|DSML|invoke name="read_file">',
     '[TOOL_CALL] read_file({"path":"x"})',
     '[TOOL_CALL]{tool: "shell", command: "ls"}[/TOOL_CALL]',

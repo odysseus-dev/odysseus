@@ -47,7 +47,8 @@ from .resource_arbitration import ResourceArbitrationOverloaded, ResourceArbitra
 from .round_usage import _usage_bucket, round_token_usage
 from .tool_menu import tool_menus
 from .tool_task import ToolTask
-from .tool_transport import remember_native_tools_rejected, takes_tools_as_text, text_tools_prompt
+from .tool_transport import (TextCallError, read_text_calls, remember_native_tools_rejected, takes_tools_as_text,
+                             text_tools_prompt, tries_a_text_call, without_text_calls)
 from .tool_policy_authority import ToolPolicyError
 from core.log_safety import safe_error_message
 from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
@@ -258,38 +259,6 @@ def _argument_diagnostic(error):
     return f"{path}: violates the {constraint} constraint in the offered schema"
 
 
-# Mask display text at its original offsets. Decode a real envelope from
-# the original bytes so Markdown inside a JSON string stays intact.
-_CODE_SPAN = re.compile(
-    r'^[ \t]*(?P<fence>`{3,}|~{3,})[^\n]*(?:\n.*?^[ \t]*(?P=fence)[`~]*[ \t]*$|.*\Z)'
-    r'|^[ \t]*>[^\n]*|(?<!`)(?P<ticks>`+)(?!`).*?(?P=ticks)(?!`)'
-    r'|["“\x27]<tool_call>.*?</tool_call>["”\x27]', re.S | re.M)
-_TEXTUAL_CALL = re.compile(r'<tool_call>(.*?)</tool_call>', re.S)
-
-
-def _protocol_text(text):
-    return _CODE_SPAN.sub(lambda match: ' ' * len(match.group()), text)
-
-
-def _direct_answer(text):
-    """Keep Spec prose and examples while discarding unoffered proposals."""
-    parts = []
-    start = 0
-    for match in _TEXTUAL_CALL.finditer(_protocol_text(text)):
-        parts.append(text[start:match.start()])
-        start = match.end()
-    parts.append(text[start:])
-    return ' '.join(parts).strip()
-
-
-# Textual call formats this engine does not execute. Each needs the opening of
-# an actual call, not the bare name of the format.
-_UNSUPPORTED_TEXTUAL_CALL = re.compile(
-    r'<\|tool_call\|>|<｜tool▁call▁begin｜>|<(?:function_call|function_model)>\s*\{|'
-    r'\bcall:[\w.-]+\s*\{|<\s*invoke\s+name\s*=|[｜|]\s*DSML\s*[｜|]|\[/TOOL_CALL\]|</tool_code>|'
-    r'(?:\[TOOL_CALL\]|<tool_code>)\s*(?:\{|[\w.-]+\s*\()', re.I)
-
-
 def _requests_note_body(message):
     """Only explicit body instructions narrow an otherwise optional field."""
     if not re.search(r"\b(?:notes?|manage_notes)\b", message, re.I):
@@ -318,18 +287,13 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
     denial_schemas = {s['function']['name']: s['function'] for s in denial_inventory}
     calls = copy.deepcopy(round_result.calls)
     if not round_result.native_seen:
-        text = round_result.text
-        prose = _protocol_text(text)
-        matches = list(_TEXTUAL_CALL.finditer(prose))
-        if (prose.count('<tool_call') != len(matches) or prose.count('</tool_call>') != len(matches)
-                or _UNSUPPORTED_TEXTUAL_CALL.search(_TEXTUAL_CALL.sub(' ', prose))):
-            raise RunValidationError('Incomplete or unsupported textual tool batch')
-        for index, match in enumerate(matches):
-            item = _strict_json_loads(text[match.start(1):match.end(1)])
-            if not isinstance(item, dict) or not isinstance(item.get('arguments'), dict):
-                raise RunValidationError('Textual arguments must be an explicit object')
-            calls.append({'id': f'text:{round_number}:{index}', 'name': item.get('name'),
-                          'arguments': json.dumps(item['arguments'], allow_nan=False)})
+        try:
+            written = read_text_calls(round_result.text, offered)
+        except TextCallError as exc:
+            raise RunValidationError(str(exc)) from exc
+        calls += [{'id': f'text:{round_number}:{index}', 'name': call['name'],
+                   'arguments': json.dumps(call['arguments'], allow_nan=False)}
+                  for index, call in enumerate(written)]
     elif not calls:
         raise RunValidationError('Empty native tool batch')
     validated, ids, operations = [], set(), set()
@@ -1521,7 +1485,7 @@ async def stream_execution(options, profile):
                         while (payload := await provider.next_progress(finish=finish)) is not None:
                             for chunk in result.observe(payload['chunk'], hold_answer=bool(spec_answer_mode or recovering_answer),
                                                         round_number=state.rounds,
-                                                        tools_as_text=text_tool_routes.get(attempted_route, False)):
+                                                        hide_text_calls=bool(round_schemas)):
                                 yield chunk
                         provider.generation_failed = bool(result.error)
                         if finish is not None and finish.is_set() and not result.error:
@@ -1576,12 +1540,9 @@ async def stream_execution(options, profile):
                 if recovering_answer or spec_answer_mode:
                     # Recovery has no tool offer. Do not present an action envelope
                     # as an answer, even when it uses an unsupported spelling.
-                    answer = result.text.strip() if recovering_answer else _direct_answer(result.text)
-                    prose = _protocol_text(answer)
+                    answer = result.text.strip() if recovering_answer else without_text_calls(result.text)
                     attempted = ((recovering_answer and (result.native_seen or result.calls))
-                                 or '<tool_call' in prose
-                                 or _UNSUPPORTED_TEXTUAL_CALL.search(prose)
-                                 or '</tool_call>' in prose)
+                                 or tries_a_text_call(answer))
                     if attempted:
                         answer = ''
                 if recovering_answer:
@@ -1607,7 +1568,7 @@ async def stream_execution(options, profile):
                                            denial_authority=effective_authority.restrict(
                                                disabled_tools=native_denials))
                 except ValueError as exc:
-                    if hook is not None or not (result.calls or '<tool_call' in _protocol_text(result.text or '')):
+                    if hook is not None or not (result.calls or tries_a_text_call(result.text or '')):
                         raise
                     state.transition(Phase.EXECUTING)
                     err_msg = _validation_message(exc)
