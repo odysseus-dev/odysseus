@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1530-mobileautoscroll1';
+const CACHE_NAME = 'odysseus-v1531-scrollbudget1';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -66,7 +66,7 @@ const PRECACHE = [
   '/static/js/storage.js',
   '/static/js/appConfig.js',
   '/static/js/authStatus.js',
-  '/static/js/ui.js?v=20261221mobileautoscroll1',
+  '/static/js/ui.js?v=20261221scrollbudget1',
   '/static/js/shared/domain/html.js',
   '/static/js/shared/domain/urlSchemes.js',
   '/static/js/shared/domain/relativeTime.js',

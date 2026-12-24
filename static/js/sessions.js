@@ -4,7 +4,7 @@
 import { formatArchiveAge } from './shared/domain/relativeTime.js';
 import { withClipboardTextarea } from './shared/platform/clipboard.js';
 import Storage from './storage.js';
-import uiModule, { autoResize, styledPrompt } from './ui.js?v=20261221mobileautoscroll1';
+import uiModule, { autoResize, styledPrompt } from './ui.js?v=20261221scrollbudget1';
 import chatRenderer from './chatRenderer.js?v=20261220notesrowspace1';
 import { providerLogo } from './providers.js';
 import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20261103imagefix1';

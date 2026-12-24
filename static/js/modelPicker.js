@@ -1,7 +1,7 @@
 // Model Picker — chatbox model selector dropdown
 // Extracted from sessions.js
 
-import uiModule from './ui.js?v=20261221mobileautoscroll1';
+import uiModule from './ui.js?v=20261221scrollbudget1';
 import settingsModule from './settings.js?v=20261206gallerydefaults1';
 import { providerLogo, providerLabel } from './providers.js';
 import { sortModelObjects } from './modelSort.js';

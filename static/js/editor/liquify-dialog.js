@@ -7,7 +7,7 @@ import {
   renderLiquifyField,
   warpLiquifyResampled,
 } from './liquify-field.js';
-import { showToast } from '../ui.js?v=20261221mobileautoscroll1';
+import { showToast } from '../ui.js?v=20261221scrollbudget1';
 
 /**
  * Filter ▸ Liquify… — modal workspace modelled on Photoshop's Liquify.

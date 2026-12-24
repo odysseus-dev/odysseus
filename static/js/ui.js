@@ -23,6 +23,7 @@ let _lastPointerClientY = null;
 
 // Smooth scroll state
 let _scrollRafId = null;
+let _mobileFollowUsed = 0;
 let _scrollBox = null;
 
 function _isTextEditingTarget(target) {
@@ -639,16 +640,6 @@ export function scrollHistory(options = {}) {
   if (!_scrollBox || !_scrollBox.isConnected) {
     _scrollBox = document.getElementById('chat-history');
   }
-  if (!options.force && _scrollBox && window.innerWidth <= 768
-      && _scrollBox.scrollHeight > _scrollBox.clientHeight + 8) {
-    // Mobile: follow only while the conversation still fits on the page.
-    // Once the page is full, stop pulling the viewport so the reader is not
-    // dragged down by every streamed token.
-    autoScrollEnabled = false;
-    if (_scrollRafId) { cancelAnimationFrame(_scrollRafId); _scrollRafId = null; }
-    if (_scrollThrottleTimer) { clearTimeout(_scrollThrottleTimer); _scrollThrottleTimer = null; }
-    return;
-  }
   if (options.force) {
     if (_scrollThrottleTimer) {
       clearTimeout(_scrollThrottleTimer);
@@ -738,7 +729,24 @@ function _smoothScrollStep() {
 
   // Lerp: gentle catch-up
   const factor = window.innerWidth <= 768 ? 0.4 : 0.2;
-  box.scrollTop = current + diff * factor;
+  if (window.innerWidth <= 768) {
+    // Mobile: give each new message about one screen of auto-follow. Once the
+    // streamed answer has filled that much of the page, stop chasing it so the
+    // reader is not dragged down by every token. Sending again or tapping the
+    // scroll-to-bottom button resets the budget.
+    const budget = Math.max(240, box.clientHeight * 0.85);
+    if (_mobileFollowUsed >= budget) {
+      autoScrollEnabled = false;
+      _scrollRafId = null;
+      _markProgrammaticScroll(200);
+      return;
+    }
+    const step = diff * factor;
+    _mobileFollowUsed += Math.abs(step);
+    box.scrollTop = current + step;
+  } else {
+    box.scrollTop = current + diff * factor;
+  }
   _scrollRafId = requestAnimationFrame(_smoothScrollStep);
 }
 
@@ -760,6 +768,7 @@ export function scrollHistoryInstant() {
       _scrollThrottleTimer = null;
     }
     _markProgrammaticScroll(300);
+    _mobileFollowUsed = 0;
     _scrollBox.scrollTop = _scrollBox.scrollHeight;
   }
 }
@@ -771,6 +780,7 @@ export function setAutoScroll(enabled) {
   const next = !!enabled;
   if (autoScrollEnabled === next) return;
   autoScrollEnabled = next;
+  if (next) _mobileFollowUsed = 0;
   if (!next) {
     if (_scrollRafId) { cancelAnimationFrame(_scrollRafId); _scrollRafId = null; }
     if (_scrollThrottleTimer) { clearTimeout(_scrollThrottleTimer); _scrollThrottleTimer = null; }

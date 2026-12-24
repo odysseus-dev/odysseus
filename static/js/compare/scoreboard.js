@@ -3,7 +3,7 @@ import Storage from '../storage.js';
 import state from './state.js';
 import { VOTES_STORAGE_KEY } from './icons.js?v=20260908compareprompts1';
 import themeModule from '../theme.js?v=20261119appicon1';
-import uiModule from '../ui.js?v=20261221mobileautoscroll1';
+import uiModule from '../ui.js?v=20261221scrollbudget1';
 
 const escapeHtml = uiModule.esc;
 

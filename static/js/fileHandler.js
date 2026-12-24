@@ -4,7 +4,7 @@
  * File attachment and upload handling
  */
 
-import uiModule from './ui.js?v=20261221mobileautoscroll1';
+import uiModule from './ui.js?v=20261221scrollbudget1';
 import spinnerModule from './spinner.js';
 
 let pendingFiles = [];

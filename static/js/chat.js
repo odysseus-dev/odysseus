@@ -7,7 +7,7 @@ import { effectiveTemperature, temperatureHint } from './sessionTemperature.js';
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
-import uiModule from './ui.js?v=20261221mobileautoscroll1';
+import uiModule from './ui.js?v=20261221scrollbudget1';
 import sessionModule from './sessions.js';
 import chatRenderer, { renderToolIcon, noteEditCommandHtml, linkifyEmailReferences } from './chatRenderer.js?v=20261220notesrowspace1';
 import { generatedImageResult } from './generatedImageResult.js';
@@ -9061,7 +9061,7 @@ import { invalidateSettings } from './appConfig.js';
       }
     } catch (e) {
       console.error('open attachment as document failed', e);
-      import('./ui.js?v=20261221mobileautoscroll1').then(m => m.showError && m.showError('Could not open attachment')).catch(() => {});
+      import('./ui.js?v=20261221scrollbudget1').then(m => m.showError && m.showError('Could not open attachment')).catch(() => {});
       window.open(url, '_blank');  // fallback so the file is still reachable
     }
   }
