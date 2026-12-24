@@ -760,6 +760,25 @@ limits, a few security switches - and the complete list, generated from the code
 with the default each one falls back to, is in the
 [configuration reference](configuration-reference.md).
 
+### When the agent asks first
+
+This is how a chat in Agent mode behaves by default ("Ask"). You can pick Auto or
+YOLO for a chat, which ask less.
+
+A change that you ask for in plain words is made directly. The agent shows a card
+and waits for your approval when it wants to do something that your message did
+not announce, and when it wants to change, send, download or run something after
+it has read text from outside, such as a web page or an email.
+
+Looking something up in your own notes, calendar, contacts, documents, chats and
+mail does not ask, also not in scheduled tasks. Passwords and access tokens do.
+The agent can also stop model servers and downloads that Odysseus started, after
+you approve it on a card.
+
+An answer in Agent mode appears while it is being written. When it is complete,
+Odysseus checks what it says against what really happened, for example a note
+that the agent says it created, and replaces the text if the two do not match.
+
 ### Built-in MCP servers (optional setup)
 
 Odysseus auto-registers a few built-in MCP servers at startup. The npx-based ones (currently the browser server, `@playwright/mcp`) only start when their npm package is already in the local npx cache. If a package isn't cached, that server is skipped with a startup log message explaining what to do, so a fresh install does not block on a multi-minute npm download or hang if Playwright system deps are missing.

@@ -111,7 +111,7 @@ Current exposure path:
 - `src.tool_security` blocks all `mcp__*` tools for non-admin/public users;
 - `src.tool_execution` dispatches received `mcp__*` calls to `McpManager.call_tool()`.
 
-Per-server disabled MCP tools currently hide tools from prompts/schemas while listings still return tools with disabled metadata. They are not a complete execution-time gate if a disabled qualified name reaches tool execution. Plan mode additionally asks `McpManager.plan_mode_blocked_mcp()` to hide write/unknown MCP tools and add qualified names to the runtime disabled set for that turn.
+Tools that are disabled for a server are left out of prompts and schemas, while listings still return them with disabled metadata. A call that names one anyway is refused when it is bound to the server (`src.agent_runtime.remote_resources`). Plan mode offers no MCP tools at all (`PLAN_MODE_UNQUALIFIED_DENY`).
 
 After model-visible external/workspace context, arbitrary MCP actions classify fail-high and require an exact one-use approval unless a specific low-impact capability classification says otherwise. The reading tools of a server that an administrator trusts have such a classification (see `specs/agent-tools.md`). MCP results are marked external-untrusted for continuation security even when a call returns a failed status with remote payload.
 

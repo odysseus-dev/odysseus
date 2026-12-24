@@ -20,7 +20,7 @@ This spec covers calendar, reminders, tasks, assistant runs, and notes in:
 - scoped Codex wrappers in `routes/codex_routes.py`;
 - database models `CalendarCal`, `CalendarEvent`, `ScheduledTask`, `TaskRun`, `Note`, `NoteShare`, and `CrewMember`;
 - direct DB CLIs `scripts/odysseus-calendar`, `scripts/odysseus-notes`, and `scripts/odysseus-tasks`;
-- frontend modules `static/js/calendar.js`, `static/js/calendar/*`, `static/js/tasks.js`, the `static/js/notes.js` compatibility facade and maintained `frontend/src/features/notes/` graph deployed under `static/js/features/notes/`, and `static/js/assistant.js`;
+- frontend modules `static/js/calendar.js`, `static/js/calendar/*`, `static/js/tasks.js`, the `static/js/notes.js` compatibility facade and maintained `frontend/src/features/notes/` graph deployed under `static/js/features/notes/`;
 - tests covering calendar routes/utilities, CalDAV, recurrence, timezone handling, scheduler behavior, task webhooks, notes CLI/tool behavior, and task CLI behavior.
 
 ## Calendar
@@ -62,7 +62,9 @@ Task webhook paths are auth-exempt at the app middleware layer only for `/api/ta
 Task runtime behavior:
 
 - task runs move through queued/running/success/error/skipped/aborted states;
-- scheduler/background execution can wait for `src.interactive_gate` to report a quiet foreground window, and running background work can use browser heartbeat/chat-stream activity as a cancellation/defer signal where implemented;
+- scheduler/background execution waits for `src.interactive_gate` to report a quiet foreground window, and activity in the browser can defer or cancel running background work. `cookbook_serve` is the exception: a scheduled model server starts on time and activity does not interrupt its start;
+- a task keeps the permission it was given when it was saved. Built-in tasks without a stored permission get it when the scheduler starts; a task that a person wrote in an earlier version waits until its owner allows it;
+- a task may read its owner's own data (notes, calendar, mail and the like) after it has read the web. Changes that the task did not announce stop it. The reading tools of an MCP server that an administrator trusts are added when the run starts and are never stored with the task;
 - output targets include chat sessions, notifications, email, and MCP delivery paths;
 - LLM and research tasks can carry a built-in `character_id` persona prompt that the scheduler prepends at execution time;
 - task-created chat sessions can be foldered under `Tasks`, and startup migration backfills task/research folders for legacy sessions;

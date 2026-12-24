@@ -75,7 +75,7 @@ initialization in new APIs, and helpers grouped by convenience instead of purpos
 
 | Contract | Verified source |
 | --- | --- |
-| Static URL and revalidation | `app.py`: `register_static_mime_types`, `_RevalidatingStatic`, `/static` mount. JS MIME is `text/javascript`; JS/CSS/HTML have `Cache-Control: no-cache`. |
+| Static URL and revalidation | `app.py`: `register_static_mime_types`, `/static` mount; `src/static_assets.py`: `CachedStaticFiles`. JS MIME is `text/javascript`. Pages name scripts and styles under `/static/v-<version>/`, which the browser keeps; under any other address JS, CSS and HTML have `Cache-Control: no-cache`. |
 | App paths | `src/constants.py` and `src/runtime_paths.py`: checkout root in native mode, PyInstaller `_MEIPASS` in frozen mode; static assets follow app root, persisted data follows data-directory policy. |
 | CSP | `core/middleware.py`: same-origin scripts, nonce and jsDelivr allowance; `src/app_helpers.py` injects HTML nonces. No CSP relaxation is needed for the proof. |
 | Integrity | No `integrity=` attributes were found in the shell. Proof output is byte-identical and emits no source maps; no existing SRI or vendored artifacts change. |
