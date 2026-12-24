@@ -1589,3 +1589,25 @@ def test_visible_models_empty_cached_returns_empty(monkeypatch):
 
     result = _visible_models([], None)
     assert result == []
+
+
+@pytest.mark.parametrize("user, allowed", [("internal-tool", True), (None, False), ("member", False)])
+def test_admin_check_needs_the_identity_set_by_the_sign_in_check(monkeypatch, user, allowed):
+    """The token of the agent's tools is only valid where the sign-in check accepted it."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from core import middleware
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    manager = SimpleNamespace(is_configured=True, is_admin=lambda name: False)
+    request = SimpleNamespace(
+        headers={middleware.INTERNAL_TOOL_HEADER: middleware.INTERNAL_TOOL_TOKEN},
+        state=SimpleNamespace(current_user=user),
+        app=SimpleNamespace(state=SimpleNamespace(auth_manager=manager)))
+    if allowed:
+        assert middleware.require_admin(request) is None
+    else:
+        with pytest.raises(HTTPException):
+            middleware.require_admin(request)

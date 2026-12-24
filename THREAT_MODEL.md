@@ -48,8 +48,8 @@ Non-admin defaults are in `core/auth.py:DEFAULT_PRIVILEGES`, and every privilege
 Agent tool calls reach admin-gated HTTP routes over an in-process HTTP loopback. The mechanism:
 
 1. At app startup, `core/middleware.py` generates a random `INTERNAL_TOOL_TOKEN` via `secrets.token_hex(32)`. It is never persisted and never sent to clients.
-2. Loopback requests carry `X-Odysseus-Internal-Token: <token>` or have `request.state.current_user` already set to `"internal-tool"` by the auth middleware.
-3. `require_admin` recognises either signal and grants access without checking the session user.
+2. Loopback requests carry `X-Odysseus-Internal-Token: <token>`. The auth middleware checks the token and that the request comes from this machine, then sets `request.state.current_user` to `"internal-tool"`, or to the account the request names.
+3. `require_admin` accepts `"internal-tool"`. A named account needs its own admin rights. The header alone grants nothing.
 
 The agent may be running in a non-admin user's session, but tool dispatch first calls `src/tool_security.py:owner_is_admin_or_single_user` to verify the session owner is an admin before issuing any loopback call. Non-admin users cannot invoke admin tools even via the agent.
 
