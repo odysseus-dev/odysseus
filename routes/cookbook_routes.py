@@ -1004,13 +1004,13 @@ def setup_cookbook_routes() -> APIRouter:
         if not is_ollama_download and in_gguf_repo and (not req.include or "*" in req.include):
             try:
                 choice = gguf_files.choose(await gguf_files.list_files(req.repo_id, req.hf_token), req.include)
-            except gguf_files.NoMatchingFile as e:
-                return {"ok": False, "error": str(e)}
             except (httpx.HTTPError, ValueError) as e:
                 logger.warning("Could not list the files of %s: %s", req.repo_id, type(e).__name__)
                 choice = None
                 quant = gguf_files.wanted_quant(req.include)
                 req.include = gguf_files.pattern_for(quant) if quant else req.include
+            if choice and choice.problem:
+                return {"ok": False, "error": choice.problem}
             if choice:
                 files, note = choice.files, choice.note
         if len(files) > 1:

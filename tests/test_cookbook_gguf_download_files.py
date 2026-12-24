@@ -9,7 +9,7 @@ import pytest
 from routes import cookbook_routes
 from routes.cookbook_helpers import ModelDownloadRequest, _validate_include
 from services.cookbook import gguf_files
-from services.cookbook.gguf_files import NoMatchingFile, choose, pattern_for, quant_of, wanted_quant
+from services.cookbook.gguf_files import choose, pattern_for, quant_of, wanted_quant
 
 # File names as publishers use them.
 PLAIN = ["README.md", "Coder-7B-Q4_K_M.gguf", "Coder-7B-Q6_K.gguf", "Coder-7B-Q6_K_L.gguf", "Coder-7B-Q8_0.gguf"]
@@ -55,8 +55,8 @@ def test_a_missing_quant_is_replaced_by_one_of_the_same_size(files, include, cho
 @pytest.mark.parametrize("files, include", [
     (["m-Q8_0.gguf", "m-F16.gguf"], "*Q4_K_M*"), (["m-F16.gguf"], "*Q4_K_M*"), (PLAIN, None), (PLAIN, "*nothing*")])
 def test_a_larger_version_is_offered_and_not_chosen(files, include):
-    with pytest.raises(NoMatchingFile, match="It has: "):
-        choose(files, include)
+    choice = choose(files, include)
+    assert choice.files == [] and "It has: " in choice.problem
 
 
 @pytest.mark.parametrize("files, include", [

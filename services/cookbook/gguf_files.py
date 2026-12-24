@@ -25,15 +25,12 @@ _USABLE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.+=/-]*\.gguf", re.I)
 _SIZES = ("K_M", "K_XL", "K_L", "K_S", "K")
 
 
-class NoMatchingFile(ValueError):
-    """The repository has GGUF models, but not the one asked for."""
-
-
 @dataclass(frozen=True)
 class Choice:
     files: list[str]
     quant: str
     note: str = ""
+    problem: str = ""  # why none of the repository's models was chosen
 
 
 async def list_files(repo_id: str, token: str = "", timeout: float = 15) -> dict[str, int]:
@@ -131,12 +128,12 @@ def choose(files: Iterable[str], include: str | None) -> Choice | None:
             label = quant or include.strip("*")
             quant = _closest(label.upper(), available)
             if quant is None:
-                raise NoMatchingFile(f"This repository has no {label} file. It has: {names}.")
+                return Choice([], "", problem=f"This repository has no {label} file. It has: {names}.")
             note = f"There is no {label} file here, so {quant or 'the only version'} is used."
     elif len(available) == 1:
         quant = next(iter(available))
     else:
-        raise NoMatchingFile(
+        return Choice([], "", problem=(
             f"This repository holds the model in several versions. Choose one, for example "
-            f"'*{next(quant for quant in available if quant)}*', or '*' for all of them. It has: {names}.")
+            f"'*{next(quant for quant in available if quant)}*', or '*' for all of them. It has: {names}."))
     return Choice(sorted(available[quant]) + _projector(files), quant, note)
