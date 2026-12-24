@@ -1,4 +1,5 @@
 # routes/session_routes.py
+import asyncio
 import re
 import html
 import json
@@ -20,6 +21,7 @@ from src.auth_helpers import (
     is_delegated_credential,
     require_chat_api_token_scope,
 )
+from src.owner_identity import DEFAULT_LOCAL_OWNER
 from src.session_image_cleanup import _generated_image_path_for_cleanup, session_image_refs
 from src.session_actions import is_session_recently_active
 from src.upload_handler import reserve_message_upload_references
@@ -212,13 +214,15 @@ def _reject_compact_during_active_run(session_id: str) -> None:
 
 
 def _verify_session_owner(request: Request, session_id: str, session_manager=None):
-    """Verify ownership and return the persisted row's owner and incarnation.
+    """Verify ownership and return the chat's identity: its owner and incarnation.
 
     Authenticated requests must match the stored DB or in-memory owner. When
     auth is disabled and no user is present, treat the app as single-user mode:
     verify that the session exists, but do not compare its stored owner. This
     keeps QA/dev instances with AUTH_ENABLED=false from rejecting owner-stamped
-    rows created while auth was previously enabled.
+    rows created while auth was previously enabled. The identity then names the
+    local operator, so it stays the same when the hourly sweep gives the chat to
+    an account while it is being answered.
     """
     user = effective_user(request)
     if not user and not _auth_disabled():
@@ -231,7 +235,7 @@ def _verify_session_owner(request: Request, session_id: str, session_manager=Non
     if row is not None:
         if user and row.owner != user:
             raise HTTPException(404, f"Session {session_id} not found")
-        return row.owner, row.incarnation
+        return (row.owner if user else DEFAULT_LOCAL_OWNER), row.incarnation
     # No DB row — allow the caller to act on an in-memory ghost they own.
     if session_manager is not None:
         ghost = getattr(session_manager, "sessions", {}).get(session_id)
@@ -1737,7 +1741,7 @@ def setup_session_routes(
             }
         try:
             from src.model_context import get_context_length
-            ctx = get_context_length(session.endpoint_url, session.model)
+            ctx = await asyncio.to_thread(get_context_length, session.endpoint_url, session.model)
             return {
                 "context_length": ctx,
                 "model": session.model,

@@ -189,3 +189,17 @@ def test_build_anthropic_payload_alternating_roles():
     assert anth_messages[0]["role"] == "user"
     assert anth_messages[0]["content"] == "web search results\n\nuser query"
 
+
+
+def test_every_tool_round_keeps_its_reasoning():
+    """DeepSeek rejects a history in which a tool call lost its reasoning.
+
+    A round with an invalid call used to remove the reasoning of all earlier rounds.
+    """
+    messages = [{"role": "user", "content": "compare the two files"}]
+    for number in (1, 2):
+        call = {"id": f"call_{number}", "name": "read_file", "arguments": "{}"}
+        append_tool_results(messages, "", [call], [{}], ["text"], True, number,
+                            round_reasoning=f"thought {number}")
+    sent = [m for m in _sanitize_llm_messages(messages) if m["role"] == "assistant"]
+    assert [m["reasoning_content"] for m in sent] == ["thought 1", "thought 2"]

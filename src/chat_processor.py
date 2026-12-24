@@ -5,6 +5,7 @@ import re
 import time
 from collections import Counter
 from typing import List, Dict, Any, Optional, Tuple
+from services.memory.facts import alike, asks_about_themselves, content_words
 from src.chat_helpers import extract_urls
 from src.youtube_handler import is_youtube_url
 from src.search import comprehensive_web_search, fetch_webpage_content
@@ -126,10 +127,10 @@ _STOPWORDS = frozenset(
     "that's there's here's what's who's how's let's can't".split()
 )
 
-def _content_tokens(text: str) -> list:
-    """Extract meaningful content words: no stopwords, min 3 chars, lowercase."""
-    words = re.findall(r'[a-z0-9]+(?:[-_][a-z0-9]+)*', text.lower())
-    return [w for w in words if len(w) >= 3 and w not in _STOPWORDS]
+
+def _content_tokens(text: str) -> set:
+    """Meaningful words of a message or a memory, in any language."""
+    return {word for word in content_words(text) if word not in _STOPWORDS}
 
 
 class ChatProcessor:
@@ -142,6 +143,9 @@ class ChatProcessor:
     # Minimum similarity score for RAG results to be injected
     RAG_SIMILARITY_THRESHOLD = 0.35
     MEMORY_CONTEXT_LIMIT = 5
+    # For a question about the user, whose words often differ from the memory:
+    # "What car do I drive?" and "User has a red Honda".
+    ABOUT_USER_LIMIT = 40
     PINNED_MEMORY_LIMIT = MEMORY_CONTEXT_LIMIT
     CORE_MEMORY_AUTO_INJECT_LIMIT = 5
 
@@ -223,6 +227,7 @@ class ChatProcessor:
             return []
 
         now = time.time()
+        msg_lower = message.lower()
         query_tokens = _content_tokens(message)
 
         # If the query has no meaningful tokens, skip keyword retrieval entirely
@@ -233,27 +238,20 @@ class ChatProcessor:
 
         # ── Build IDF from the memory corpus ──
         N = len(mem_entries)
-        doc_freq = Counter()  # token -> how many memories contain it
-        mem_token_cache = {}  # mem_id -> set of content tokens
-        for mem in mem_entries:
-            toks = set(_content_tokens(mem["text"]))
-            mem_token_cache[mem["id"]] = toks
-            for t in toks:
-                doc_freq[t] += 1
+        mem_words = {mem["id"]: _content_tokens(mem["text"]) for mem in mem_entries}
+        # The words of the message that each known word stands for: "cats" for "cat".
+        meant = {word: {qt for qt in query_tokens if alike(word, qt)} for word in set().union(*mem_words.values())}
+        matches = {mem_id: set().union(*(meant[word] for word in found)) for mem_id, found in mem_words.items()}
+        doc_freq = Counter(qt for found in matches.values() for qt in found)
+        avg_len = max(sum(map(len, mem_words.values())) / N, 1)
 
-        def _bm25_score(query_toks, mem_id):
+        def _bm25_score(mem_id):
             """BM25-inspired score between query and a memory."""
-            mem_toks = mem_token_cache.get(mem_id, set())
-            if not mem_toks or not query_toks:
-                return 0.0
             score = 0.0
-            mem_len = len(mem_toks)
-            avg_len = max(sum(len(v) for v in mem_token_cache.values()) / N, 1)
+            mem_len = len(mem_words[mem_id])
             k1, b = 1.5, 0.75
-            for qt in query_toks:
-                if qt not in mem_toks:
-                    continue
-                df = doc_freq.get(qt, 0)
+            for qt in matches[mem_id]:
+                df = doc_freq[qt]
                 idf = math.log((N - df + 0.5) / (df + 0.5) + 1)
                 tf = 1  # binary presence (memory entries are short)
                 tf_norm = (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * mem_len / avg_len))
@@ -275,14 +273,13 @@ class ChatProcessor:
         for mem in mem_entries:
             mid = mem["id"]
             vs = vector_scores.get(mid, 0.0)
-            kw = _bm25_score(query_tokens, mid)
+            kw = _bm25_score(mid)
 
             # Normalize BM25 to roughly 0-1 range (cap at a reasonable max)
             kw_norm = min(kw / 6.0, 1.0) if kw > 0 else 0.0
 
             # Category-aware boost for identity/contact queries
             category = mem.get("category", "fact")
-            msg_lower = message.lower()
             mem_lower = mem["text"].lower()
             cat_boost = 1.0
             if any(w in msg_lower for w in ["name", "who am i", "my name"]):
@@ -404,13 +401,18 @@ class ChatProcessor:
             remaining_memory_slots = max(self.MEMORY_CONTEXT_LIMIT - len(self._last_used_memories), 0)
             if extended and remaining_memory_slots:
                 relevant = self._hybrid_retrieve(message, extended, k=remaining_memory_slots)
+                # In Agent mode the model can look into the memories itself.
+                if not agent_mode and asks_about_themselves(message):
+                    newest = sorted(extended, key=lambda m: m.get("timestamp") or 0, reverse=True)
+                    relevant += [m for m in newest if m not in relevant][:self.ABOUT_USER_LIMIT - len(relevant)]
                 if relevant:
+                    relevant.sort(key=lambda m: m.get("timestamp") or 0)
                     ext_text = "\n".join([f"- {m['text']}" for m in relevant])
                     preface.append(untrusted_context_message(
                         "saved memory: retrieved context",
                         (
-                            "Memory context. Do not reference unless the user asks "
-                            f"about these topics.\n{ext_text}"
+                            "Memory context, oldest first. If two entries disagree, the later one is true. "
+                            f"Do not reference unless the user asks about these topics.\n{ext_text}"
                         ),
                     ))
                     for m in relevant:

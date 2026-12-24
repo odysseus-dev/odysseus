@@ -8,6 +8,7 @@ Provides token estimation for context usage tracking.
 import ipaddress
 import logging
 import sys
+import time
 from typing import Dict, List, Optional, Tuple
 
 from urllib.parse import urlparse
@@ -111,10 +112,22 @@ REQUEST_TIMEOUT = 5
 # Substring matching — use the shortest unique prefix so variants get caught.
 KNOWN_CONTEXT_WINDOWS = {
     # --- Anthropic ---
-    'claude-sonnet-4-5': 200000,
-    'claude-sonnet-4-6': 200000,
-    'claude-sonnet-4': 200000,
+    'claude-fable-5-2': 1000000,
+    'claude-fable-5': 1000000,
+    'claude-mythos-5-2': 1000000,
+    'claude-mythos-5': 1000000,
+    'claude-opus-5-6': 1000000,
+    'claude-opus-5-5': 1000000,
+    'claude-opus-5': 1000000,
+    'claude-opus-4-8': 1000000,
+    'claude-opus-4-7': 1000000,
+    'claude-opus-4-6': 1000000,
+    'claude-opus-4-5': 200000,
     'claude-opus-4': 200000,
+    'claude-sonnet-5': 1000000,
+    'claude-sonnet-4-6': 1000000,
+    'claude-sonnet-4': 200000,
+    'claude-haiku-5-5': 1000000,
     'claude-haiku-4': 200000,
     'claude-haiku-3-5': 200000,
     'claude-3-5-sonnet': 200000,
@@ -124,7 +137,25 @@ KNOWN_CONTEXT_WINDOWS = {
     'claude-3-haiku': 200000,
 
     # --- OpenAI ---
+    'gpt-6-astra': 1050000,
+    'gpt-6.2-astra': 1050000,
+    'gpt-6.3-astra': 1050000,
+    'gpt-6-sol': 1050000,
+    'gpt-6.1-sol': 1050000,
+    'gpt-6.2-sol': 1050000,
+    'gpt-6.1-terra': 1050000,
+    'gpt-6-luna': 1050000,
+    'gpt-5.6-sol': 1050000,
+    'gpt-5.6-terra': 1050000,
+    'gpt-5.6-luna': 1050000,
+    'gpt-5.5': 1050000,
+    'gpt-5.4': 1050000,
+    'gpt-5.4-mini': 400000,
+    'gpt-5.4-nano': 400000,
+    'gpt-5.2': 400000,
     'gpt-5': 400000,
+    'gpt-5-mini': 400000,
+    'gpt-5-nano': 400000,
     'gpt-4.1': 1047576,
     'gpt-4.1-mini': 1047576,
     'gpt-4.1-nano': 1047576,
@@ -241,6 +272,11 @@ KNOWN_CONTEXT_WINDOWS = {
 # Cache
 # ---------------------------------------------------------------------------
 _context_cache: Dict[Tuple[str, str], Tuple[int, bool]] = {}
+# A local server can restart with another window under the same model name, and a
+# server that did not answer may answer later. Those results are kept only long
+# enough to serve the lookups of one chat turn.
+_RECENT_CONTEXT_SECONDS = 5.0
+_recent_context_cache: Dict[Tuple[str, str], Tuple[float, Tuple[int, bool]]] = {}
 
 
 def _get_context_length_cached(endpoint_url: str, model: str) -> Tuple[int, bool]:
@@ -255,13 +291,17 @@ def _get_context_length_cached(endpoint_url: str, model: str) -> Tuple[int, bool
     cache_key = (endpoint_url, model)
     if not is_local and cache_key in _context_cache:
         return _context_cache[cache_key]
+    recent = _recent_context_cache.get(cache_key)
+    if recent and time.monotonic() - recent[0] < _RECENT_CONTEXT_SECONDS:
+        return recent[1]
 
     ctx, known = _query_context_length(endpoint_url, model)
-    # Only cache non-default values to allow retry on next request.
-    # Local endpoints can restart with a different --max-model-len while keeping
-    # the same model id, so always re-query them instead of serving stale cache.
     if not is_local and (ctx != DEFAULT_CONTEXT or configured_kind in ("api", "proxy")):
         _context_cache[cache_key] = (ctx, known)
+    else:
+        if len(_recent_context_cache) > 256:
+            _recent_context_cache.clear()
+        _recent_context_cache[cache_key] = (time.monotonic(), (ctx, known))
     logger.info(f"Context length for {model}: {ctx}")
     return ctx, known
 
@@ -282,6 +322,10 @@ def get_context_length(endpoint_url: str, model: str) -> int:
     Queries /v1/models on the endpoint and looks for context_length
     or context_window fields. Caches result per (endpoint, model).
     Falls back to DEFAULT_CONTEXT if unavailable.
+
+    This waits for the network. Async code has to call it through
+    ``asyncio.to_thread``, or a model server that does not answer stops every
+    other request.
     """
     override = _configured_context_window(endpoint_url, model)
     if override:
@@ -319,22 +363,9 @@ def budget_context_for_model(endpoint_url: str, model: str, *, fallback: int = 0
 
 
 def _lookup_known(model: str) -> Optional[int]:
-    """Check known context windows by substring match.
-
-    Picks the LONGEST matching key so a short key never shadows a more specific
-    one. Without this, 'o1' (200k) precedes 'o1-mini' (128k) in the table and a
-    first-match return would report o1-mini's window as 200k.
-    """
-    name = model.lower()
-    basename = name.split("/")[-1] if "/" in name else name
-    basename = basename.split(":")[0]  # strip :free, :extended etc.
-    best_key: Optional[str] = None
-    best_ctx: Optional[int] = None
-    for key, ctx in KNOWN_CONTEXT_WINDOWS.items():
-        if key in basename or key in name:
-            if best_key is None or len(key) > len(best_key):
-                best_key, best_ctx = key, ctx
-    return best_ctx
+    """The known context window whose name is the longest one found in ``model``."""
+    from src.model_pricing import match_model_key
+    return KNOWN_CONTEXT_WINDOWS.get(match_model_key(model, KNOWN_CONTEXT_WINDOWS))
 
 
 def _model_ctx_from_entry(m: dict) -> Optional[int]:
@@ -450,6 +481,10 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
                     if n_ctx and isinstance(n_ctx, int) and n_ctx > 0:
                         logger.info(f"llama.cpp /slots reports n_ctx={n_ctx} for {model}")
                         return n_ctx, True
+        except (httpx.TimeoutException, httpx.ConnectError) as e:
+            # The other addresses are on the same server.
+            logger.info(f"No answer from {base} about the context window of {model}: {type(e).__name__}")
+            return (known, True) if known else (DEFAULT_CONTEXT, False)
         except Exception:
             pass
         # llama-server only exposes /slots when started with --slots. Its

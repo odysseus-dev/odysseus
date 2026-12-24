@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, Pattern
+from typing import Pattern
 
 
 @dataclass(frozen=True)
@@ -214,10 +214,6 @@ _ROUTING_PATTERNS: tuple[tuple[str, str, Pattern[str]], ...] = tuple(
     )
 )
 
-_TOOL_INTENT_PATTERNS: tuple[Pattern[str], ...] = tuple(
-    pattern for _, _, pattern in _ROUTING_PATTERNS
-)
-
 
 def classify_tool_intent(text: str) -> ToolIntent:
     """Classify whether a chat message should be promoted to agent mode."""
@@ -229,14 +225,3 @@ def classify_tool_intent(text: str) -> ToolIntent:
         if pattern.search(text):
             return ToolIntent(True, category=category, reason=reason)
     return ToolIntent(False, reason="no tool-action pattern matched")
-
-
-def message_needs_tools(text: str, patterns: Iterable[Pattern[str]] = _TOOL_INTENT_PATTERNS) -> bool:
-    """Return True when a plain chat message should be promoted to agent mode."""
-    if not text:
-        return False
-    if _EXPLANATORY_PREFIX.search(text):
-        return False
-    if patterns is _TOOL_INTENT_PATTERNS:
-        return classify_tool_intent(text).needs_tools
-    return any(pattern.search(text) for pattern in patterns)

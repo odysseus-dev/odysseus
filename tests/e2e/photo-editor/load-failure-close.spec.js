@@ -18,7 +18,6 @@ test.beforeEach(async ({ page }) => {
     await route.fulfill({ json: { logs: [], notifications: [] } });
   });
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await page.evaluate(() => localStorage.setItem('ge-preflight-dismissed', '1'));
   await page.locator('#tool-gallery-btn').waitFor({ state: 'attached', timeout: 20_000 });
   // Import in one evaluate, call from a second, synchronous one, as
   // openBlankEditor() does in helpers.js. An async evaluate that awaits the

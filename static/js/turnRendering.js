@@ -130,13 +130,21 @@ export function createTurnRendering({ root, start }) {
     return wanted !== EMPTY && bodies().includes(body) && signature(body, true) === wanted;
   }
 
-  function render({ body, html, raw, messageId, render_owner = renderOwner, replacement_scope }) {
+  function render({ body, html, raw, messageId, render_owner = renderOwner, replacement_scope, drop_reasoning = false }) {
     const candidates = bodies();
     if (!candidates.includes(body)) return { changed: false, accepted: false };
     if (!accepts({ type: 'final_response', render_owner, replacement_scope })) return { changed: false, accepted: false };
     const wanted = expected(html);
     const changed = !isVisible(body, html);
-    if (changed) body.innerHTML = html;
+    if (drop_reasoning) {
+      for (const candidate of candidates) candidate.querySelectorAll('.thinking-section').forEach(node => node.remove());
+    }
+    if (changed) {
+      // A replaced answer keeps the reasoning that led to it.
+      const reasoning = [...body.querySelectorAll('.thinking-section')];
+      body.innerHTML = html;
+      if (!body.querySelector('.thinking-section')) body.prepend(...reasoning);
+    }
     const holder = body.closest('.msg-ai');
     holder.dataset.raw = raw;
     if (messageId) holder.dataset.dbId = messageId;

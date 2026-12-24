@@ -25,7 +25,6 @@ def scheduled(monkeypatch, tmp_path, inert_email_backend):
     """Run one persisted scheduled LLM task through the real scheduler and loop."""
     import core.database as database
     import src.context_compactor as context_compactor
-    import src.integrations as integrations
     import src.llm_core as llm_core
     import src.model_context as model_context
     import src.tool_index as tool_index
@@ -33,7 +32,6 @@ def scheduled(monkeypatch, tmp_path, inert_email_backend):
     from tests.helpers.database import disposable_database
 
     monkeypatch.setattr(tool_index, "get_tool_index", lambda: None)
-    monkeypatch.setattr(integrations, "get_integrations_prompt", lambda: "")
     monkeypatch.setattr(context_compactor, "get_context_length", lambda *a, **k: 128_000)
     monkeypatch.setattr(model_context, "_query_context_length", lambda *a, **k: (128_000, True))
     monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: default)

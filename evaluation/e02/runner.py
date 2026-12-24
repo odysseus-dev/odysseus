@@ -123,8 +123,6 @@ async def run_task(task, strategy='native', trial=0, fault='none', agent=None, m
                 return True
             if key == 'teacher_model':
                 return 'e02-teacher-fixture'
-            if key == 'teacher_tier2_enabled':
-                return False
         return default
 
     async def _mock_call_teacher(*a, **k):

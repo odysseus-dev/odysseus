@@ -668,6 +668,28 @@ def image_http_client(*, timeout, model_endpoint=False):
     )
 
 
+async def post_notification(url: str, *, timeout: float = 10.0, **request):
+    """POST to the address of a reminder channel, or raise ValueError when it is not allowed.
+
+    Link-local and metadata addresses are always refused.
+    REMINDER_WEBHOOK_BLOCK_PRIVATE_IPS=true also refuses private ones, for
+    locked-down deployments.
+    """
+    import httpx
+
+    block_private = os.getenv("REMINDER_WEBHOOK_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+    allowed, reason = check_outbound_url(url, block_private=block_private)
+    if not allowed:
+        raise ValueError(f"URL rejected: {reason}")
+    async with httpx.AsyncClient(
+        timeout=timeout,
+        transport=SafeAsyncTransport(block_private=block_private),
+        trust_env=False,
+        follow_redirects=False,
+    ) as client:
+        return await client.post(url, **request)
+
+
 def safe_httpx_request(
     method: str,
     url: str,

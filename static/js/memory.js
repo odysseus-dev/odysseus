@@ -11,8 +11,6 @@ import { topPortalZ } from './toolWindowZOrder.js';
 import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from './actionMenuOrder.js';
 import { bindMenuDismiss } from './escMenuStack.js';
 
-var escapeHtml = uiModule.esc;
-
 let memories = [];
 let activeCategory = 'all';
 let sortOrder = 'newest';
@@ -210,7 +208,6 @@ async function syncToggles() {
   await syncPrefToggle('auto-skills-toggle', 'auto_skills', 'Auto-extract skills enabled', 'Auto-extract skills disabled', false);
   await syncPrefToggle('auto-approve-skills-toggle', 'auto_approve_skills', 'Auto-approve skills enabled', 'Auto-approve skills disabled', false);
   await syncPrefSlider('skill-confidence-slider', 'skill_min_confidence', 'skill-confidence-label', 0.85);
-  await syncPrefNumber('skill-max-input', 'skill_max_injected', 3);
 
   // Reflect the header toggle into the sidebar dim + modal body opacity.
   const headerToggle = document.getElementById('memory-enabled-header-toggle');
@@ -392,48 +389,6 @@ async function syncPrefSlider(elementId, prefKey, labelId, defaultVal) {
   }
 }
 
-/** Load/save an integer-valued pref backed by a <input type="number">. */
-async function syncPrefNumber(elementId, prefKey, defaultVal) {
-  const input = document.getElementById(elementId);
-  if (!input) return;
-  const clamp = (raw) => {
-    let v = parseInt(raw, 10);
-    if (isNaN(v)) v = defaultVal;
-    const lo = Number(input.min), hi = Number(input.max);
-    if (!isNaN(lo)) v = Math.max(lo, v);
-    if (!isNaN(hi)) v = Math.min(hi, v);
-    return v;
-  };
-  try {
-    const res = await fetch(`${window.location.origin}/api/prefs/${prefKey}`);
-    if (res.ok) {
-      const data = await res.json();
-      input.value = String((data.value === undefined || data.value === null) ? defaultVal : clamp(data.value));
-    }
-  } catch (e) {
-    console.error(`Failed to load ${prefKey} pref:`, e);
-  }
-  if (!input.dataset.bound) {
-    input.dataset.bound = '1';
-    input.addEventListener('change', async () => {
-      const v = clamp(input.value);
-      input.value = String(v);
-      try {
-        const res = await fetch(`${window.location.origin}/api/prefs/${prefKey}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ value: v })
-        });
-        if (!res.ok) { showError('Failed to save preference'); return; }
-        showToast(v === 0 ? 'No skills injected' : `Max injected skills: ${v}`);
-      } catch (e) {
-        console.error(`Failed to save ${prefKey} pref:`, e);
-        showError('Failed to save preference');
-      }
-    });
-  }
-}
-
 async function syncPrefToggle(elementId, prefKey, onMsg, offMsg, dimBelow = true) {
   const toggle = document.getElementById(elementId);
   if (!toggle) return;
@@ -604,6 +559,51 @@ async function bulkDelete() {
   showToast(`Deleted ${deleted} ${deleted === 1 ? 'memory' : 'memories'}`);
 }
 
+// ---- Earlier versions ----
+
+const HISTORY_REASONS = { changed: 'until', edited: 'edited', merged: 'merged', restored: 'replaced' };
+
+function earlierVersions(memory) {
+  const details = document.createElement('details');
+  details.className = 'memory-history';
+  const summary = document.createElement('summary');
+  summary.textContent = memory.history.length === 1 ? 'Earlier version' : `${memory.history.length} earlier versions`;
+  details.appendChild(summary);
+
+  memory.history.forEach((earlier, position) => {
+    const row = document.createElement('div');
+    row.className = 'memory-history-row';
+    const text = document.createElement('span');
+    text.textContent = earlier.text;
+    const when = document.createElement('span');
+    when.className = 'memory-item-time';
+    when.textContent = `${HISTORY_REASONS[earlier.reason] || 'until'} ${new Date(earlier.until * 1000).toLocaleDateString()}`;
+    const restore = document.createElement('button');
+    restore.type = 'button';
+    restore.className = 'memory-item-btn';
+    restore.textContent = 'restore';
+    restore.setAttribute('aria-label', `Restore "${earlier.text}"`);
+    restore.addEventListener('click', () => restoreVersion(memory.id, position, earlier.text));
+    row.append(text, when, restore);
+    details.insertBefore(row, summary.nextSibling); // newest first
+  });
+  return details;
+}
+
+async function restoreVersion(memoryId, position, text) {
+  try {
+    const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(memoryId)}/restore`, {
+      method: 'POST',
+      body: new URLSearchParams({ position, text }),
+    });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || 'Restore failed');
+    showToast('Memory restored');
+  } catch (error) {
+    showError(error.message);
+  }
+  await loadMemories();
+}
+
 // ---- Tidy (audit) ----
 
 export async function tidyMemories() {
@@ -673,10 +673,10 @@ export async function tidyMemories() {
     renderMemoryList();
     updateMemoryCount();
 
-    showToast(`Tidied: ${data.removed} removed (${data.before} \u2192 ${data.after})`);
+    showToast(`Merged ${data.removed} (${data.before} \u2192 ${data.after} memories)`);
   } catch (error) {
     console.error('Tidy failed:', error);
-    showError('Tidy failed — check console');
+    showError(error.message || 'Tidy failed');
   } finally {
     if (tidySpinner) tidySpinner.destroy();
     if (tidyBtn) {
@@ -903,6 +903,7 @@ export function renderMemoryList() {
 
     content.appendChild(textSpan);
     content.appendChild(meta);
+    if (memory.history?.length && !selectMode) content.appendChild(earlierVersions(memory));
 
     if (memory.pinned) item.classList.add('memory-pinned');
 
@@ -1264,9 +1265,11 @@ export async function addNewMemory() {
     });
 
     if (response.ok) {
+      const { outcome, earlier } = await response.json();
       input.value = '';
       await loadMemories();
-      showToast('Memory added');
+      showToast(outcome === 'known' ? 'Already in memory'
+        : outcome === 'changed' ? `Memory updated. Before: ${earlier}` : 'Memory added');
     } else {
       const errorData = await response.json();
       console.error('Server error details:', errorData);
@@ -1276,16 +1279,6 @@ export async function addNewMemory() {
     console.error('Error adding memory:', error);
     showError('Failed to add memory');
   }
-}
-
-export async function editMemory(id) {
-  const memory = memories.find(m => m.id === id);
-  if (!memory) return;
-
-  const newText = prompt('Edit memory:', memory.text);
-  if (!newText || newText === memory.text) return;
-
-  await saveInlineEdit(id, newText);
 }
 
 async function togglePin(id, pinned) {
@@ -1327,76 +1320,6 @@ export async function deleteMemory(id) {
   } catch (error) {
     showError('Failed to delete memory');
   }
-}
-
-export async function extractMemory(sessionId) {
-  const res = await fetch(`${window.location.origin}/api/memory/extract`, {
-    method: 'POST',
-    body: new URLSearchParams({ session: sessionId })
-  });
-  if (!res.ok) {
-    showError('Failed to extract memory suggestions');
-    return;
-  }
-  const data = await res.json();
-  const suggestions = data.suggestions || [];
-
-  const modal = document.getElementById('memory-modal');
-  const body = document.getElementById('memory-suggestions-body');
-  if (!body) {
-    console.error('memory-suggestions-body element not found');
-    return;
-  }
-
-  body.innerHTML = '';
-  body.classList.remove('hidden');
-
-  const memList = document.getElementById('memory-list');
-  if (memList) memList.classList.add('hidden');
-
-  if (suggestions.length === 0) {
-    body.innerHTML = '<div class="memory-empty">No useful information detected.</div>';
-  } else {
-    const header = document.createElement('div');
-    header.className = 'memory-suggestions-header';
-    header.innerHTML = '<span>Suggested memories</span>';
-    const backBtn = document.createElement('button');
-    backBtn.className = 'memory-item-btn';
-    backBtn.textContent = 'back';
-    backBtn.addEventListener('click', () => {
-      body.classList.add('hidden');
-      body.innerHTML = '';
-      if (memList) memList.classList.remove('hidden');
-    });
-    header.appendChild(backBtn);
-    body.appendChild(header);
-
-    suggestions.forEach(s => {
-      const div = document.createElement('div');
-      div.className = 'memory-suggestion-item';
-      const txt = document.createElement('span');
-      txt.className = 'memory-item-text';
-      txt.textContent = s;
-      const btn = document.createElement('button');
-      btn.className = 'memory-item-btn save';
-      btn.textContent = 'save';
-      btn.addEventListener('click', async () => {
-        await fetch(`${window.location.origin}/api/memory/add`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: s })
-        });
-        btn.disabled = true;
-        btn.textContent = 'saved';
-        showToast('Saved to memory');
-      });
-      div.appendChild(txt);
-      div.appendChild(btn);
-      body.appendChild(div);
-    });
-  }
-
-  openMemoryModal('browse');
 }
 
 // ---- Export ----
@@ -1675,9 +1598,7 @@ const memoryModule = {
   renderMemoryList,
   updateMemoryCount,
   addNewMemory,
-  editMemory,
   deleteMemory,
-  extractMemory,
   buildCategoryChips,
   tidyMemories,
   importMemories,

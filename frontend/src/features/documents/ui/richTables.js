@@ -393,37 +393,6 @@ export function _splitRichTableCell(rich, cell) {
 }
 
 /**
- * Set vertical alignment on a table cell ('top', 'middle', 'bottom').
- */
-export function _setRichTableCellAlignment(rich, cell, align) {
-  if (!['top', 'middle', 'bottom'].includes(align)) return false;
-  if (!cell && rich && (rich.tagName === 'TD' || rich.tagName === 'TH')) {
-    cell = rich;
-    rich = null;
-  }
-  if (!cell) return false;
-  if (!rich) {
-    if (align === 'top') cell.style.removeProperty('vertical-align');
-    else cell.style.verticalAlign = align;
-    if (!cell.getAttribute('style')) cell.removeAttribute('style');
-    return true;
-  }
-  const original = cell.closest('table');
-  if (!original) return false;
-  const clone = original.cloneNode(true);
-  const headerModes = _richTableHeaderModes(clone);
-  const rowIndex = cell.parentElement.rowIndex;
-  const cellIndex = cell.cellIndex;
-  const target = clone.rows[rowIndex]?.cells[cellIndex];
-  if (!target) return false;
-  if (align === 'top') target.style.removeProperty('vertical-align');
-  else target.style.verticalAlign = align;
-  if (!target.getAttribute('style')) target.removeAttribute('style');
-  _applyRichTableHeaderModes(clone, headerModes);
-  return _replaceRichTable(rich, original, clone, rowIndex, cellIndex);
-}
-
-/**
  * Append or insert a row above/below an existing cell, or at the end of a table.
  */
 export function _appendRichTableRow(rich, cellOrTable, before) {
@@ -456,79 +425,6 @@ export function _appendRichTableRow(rich, cellOrTable, before) {
   }
   _applyRichTableHeaderModes(clone, headerModes);
   return _replaceRichTable(rich, original, clone, clone.rows.length - 1, 0);
-}
-
-/**
- * Append or insert a column to the left or right of a cell.
- */
-export function _appendRichTableColumn(rich, cell, before) {
-  const original = cell?.tagName === 'TABLE' ? cell : cell?.closest?.('table');
-  if (!original?.rows?.length) return false;
-  const clone = original.cloneNode(true);
-  const headerModes = _richTableHeaderModes(clone);
-  const rowIndex = cell?.parentElement?.rowIndex ?? 0;
-  const cellIndex = cell?.cellIndex ?? (clone.rows[0]?.cells?.length ? clone.rows[0].cells.length - 1 : 0);
-  const insertAt = before ? cellIndex : cellIndex + 1;
-
-  Array.from(clone.rows).forEach(row => {
-    const reference = row.cells[insertAt] || null;
-    const newCell = document.createElement('td');
-    newCell.innerHTML = '<br>';
-    row.insertBefore(newCell, reference);
-  });
-
-  _applyRichTableHeaderModes(clone, headerModes);
-  return _replaceRichTable(rich, original, clone, rowIndex, insertAt);
-}
-
-/**
- * Delete the row containing cell, or the table if it only has 1 row.
- */
-export function _deleteRichTableRow(rich, cell) {
-  const original = cell?.tagName === 'TABLE' ? cell : cell?.closest?.('table');
-  if (!original?.rows?.length) return false;
-  const clone = original.cloneNode(true);
-  const headerModes = _richTableHeaderModes(clone);
-  const rowIndex = cell?.parentElement?.rowIndex ?? 0;
-  const cellIndex = cell?.cellIndex ?? 0;
-
-  if (clone.rows.length <= 1) {
-    _replaceRichTable(rich, original, null);
-    return true;
-  }
-  clone.deleteRow(rowIndex);
-  const targetRow = Math.min(rowIndex, clone.rows.length - 1);
-  const targetCell = Math.min(cellIndex, clone.rows[targetRow].cells.length - 1);
-
-  _applyRichTableHeaderModes(clone, headerModes);
-  return _replaceRichTable(rich, original, clone, targetRow, targetCell);
-}
-
-/**
- * Delete the column containing cell, or the table if it only has 1 column.
- */
-export function _deleteRichTableColumn(rich, cell) {
-  const original = cell?.tagName === 'TABLE' ? cell : cell?.closest?.('table');
-  if (!original?.rows?.length) return false;
-  const clone = original.cloneNode(true);
-  const headerModes = _richTableHeaderModes(clone);
-  const rowIndex = cell?.parentElement?.rowIndex ?? 0;
-  const cellIndex = cell?.cellIndex ?? 0;
-
-  const rowLengths = Array.from(clone.rows).map(row => row.cells.length);
-  const maxColumns = rowLengths.length ? Math.max(...rowLengths) : 0;
-  if (maxColumns <= 1) {
-    _replaceRichTable(rich, original, null);
-    return true;
-  }
-  Array.from(clone.rows).forEach(row => {
-    if (row.cells[cellIndex]) row.deleteCell(cellIndex);
-  });
-  const targetRow = Math.min(rowIndex, clone.rows.length - 1);
-  const targetCell = Math.max(0, Math.min(cellIndex, maxColumns - 2));
-
-  _applyRichTableHeaderModes(clone, headerModes);
-  return _replaceRichTable(rich, original, clone, targetRow, targetCell);
 }
 
 /**

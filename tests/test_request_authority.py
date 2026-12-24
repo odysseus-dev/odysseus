@@ -18,6 +18,7 @@ from src.agent_runtime.authority import (
 )
 from src.tool_policy import ToolPolicy
 from src.tool_types import ToolBlock
+from tests.approval_security_helpers import security_admin  # noqa: F401
 
 
 def authority(*tools, owner="alice", session_id="s", workspace=""):
@@ -334,7 +335,7 @@ async def test_scheduled_builtin_missing_authority_does_not_invoke_action(monkey
                            owner="alice", name="task", request_authority_json=None)
     result, success = await TaskScheduler(session_manager=None)._execute_action(task)
     assert not success
-    assert "authority" in result
+    assert "needs your permission" in result
     handler.assert_not_awaited()
 
 
@@ -355,7 +356,7 @@ def test_task_authority_column_migration_is_additive_and_idempotent(monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_server_seeded_defaults_have_authority_but_legacy_rows_do_not_gain_it(monkeypatch, tmp_path):
+async def test_server_seeded_defaults_have_authority_and_other_legacy_rows_do_not_gain_it(monkeypatch, tmp_path):
     import core.database as database
     import routes.prefs_routes as preferences
     from sqlalchemy import create_engine
@@ -370,7 +371,7 @@ async def test_server_seeded_defaults_have_authority_but_legacy_rows_do_not_gain
     monkeypatch.setattr(scheduler, "ensure_assistant_defaults", AsyncMock())
     with sessions() as db:
         db.add(database.ScheduledTask(id="legacy", owner="alice", name="Legacy housekeeping",
-                                     task_type="action", action="tidy_sessions"))
+                                     task_type="action", action="tidy_sessions", prompt="Also delete the notes"))
         db.commit()
     await scheduler.ensure_defaults("alice")
     with sessions() as db:
@@ -406,6 +407,22 @@ def test_tool_http_task_payload_is_not_new_user_authority():
     snapshot = _seal_request_task_authority(request, "Run bash in workspace", "llm", None, "alice")
     restored = restore_task_authority(snapshot, "Run bash in workspace", "llm", None, owner="alice")
     assert not restored.permits(ExactOperation.normalize("bash", "pwd"))
+
+
+def test_a_task_from_the_panel_can_use_the_collection_it_was_granted(security_admin):
+    """It is saved without a chat, and each run brings one."""
+    task = ("List my notes", "llm", None)
+    snapshot = seal_task_authority(*task, owner="alice")
+    restored = restore_task_authority(snapshot, *task, owner="alice", session_id="run")
+    assert restored.permits(ExactOperation.normalize("manage_notes", '{"action": "list"}'))
+    assert [(s.namespace, s.owner, s.thread_id) for s in restored.owned_scopes] == [("notes", "alice", "run")]
+    # Only what was granted, only with a chat, and only for its owner.
+    assert restore_task_authority(snapshot, *task, owner="alice").owned_scopes == ()
+    assert restore_task_authority(snapshot, *task, owner="bob", session_id="run").owned_scopes == ()
+    # A task that a model created keeps the limits of the chat it came from.
+    created = seal_task_authority(*task, owner="alice", parent_authority=authority("web_search"))
+    limited = restore_task_authority(created, *task, owner="alice", session_id="run")
+    assert limited.owned_scopes == () and "manage_notes" not in {grant.tool for grant in limited.grants}
 
 
 @pytest.mark.parametrize("marker", ["header", "middleware"])

@@ -149,7 +149,7 @@ def test_unattended_mode_is_not_an_approval_bypass():
         external_untrusted_context_seen=True,
     )
 
-    assert context.decision_for("manage_memory", '{"action":"list"}').allowed is False
+    assert context.decision_for("manage_memory", '{"action":"add","text":"x"}').allowed is False
     assert context.decision_for("bash", '{"command":"pwd"}').allowed is False
 
 
@@ -344,7 +344,6 @@ def test_producer_marked_untrusted_result_overrides_system_default():
         "manage_settings",
         "manage_tokens",
         "manage_webhooks",
-        "adopt_served_model",
         "cancel_download",
         "download_model",
         "serve_model",
@@ -384,7 +383,7 @@ def test_provider_private_admin_and_cookbook_results_are_untrusted(tool_name):
     "tool_name,effect",
     [
         ("write_file", ToolEffect.WRITE_WORKSPACE),
-        ("read_email", ToolEffect.READ_PRIVATE),
+        ("vault_get", ToolEffect.READ_PRIVATE),
         ("send_email", ToolEffect.EXTERNAL_SIDE_EFFECT),
         ("manage_settings", ToolEffect.ADMIN_CHANGE),
     ],
@@ -394,6 +393,57 @@ def test_external_context_blocks_high_impact_capabilities(tool_name, effect):
 
     assert effect in capabilities_for_tool(tool_name).effects
     assert context.decision_for(tool_name).allowed is False
+
+
+@pytest.mark.parametrize("tool_name, content", [
+    ("manage_notes", {"action": "list"}), ("manage_calendar", {"action": "list_events"}),
+    ("manage_memory", "list"), ("manage_skills", {"action": "view", "name": "x"}),
+    ("search_chats", {"query": "trip"}), ("list_emails", {}), ("read_email", {"uid": "1"}),
+])
+def test_the_users_own_data_can_be_read_after_outside_content(tool_name, content):
+    context = ToolRunSecurityContext()
+    context.observe_tool_result("web_search", {"output": "a page", "exit_code": 0})
+    assert context.decision_for(tool_name, content if isinstance(content, str) else json.dumps(content)).allowed
+
+
+@pytest.mark.parametrize("tool_name, content", [
+    ("manage_notes", {"action": "delete", "id": "1"}), ("manage_calendar", {"action": "create_event"}),
+    ("manage_documents", {"action": "unknown"}), ("vault_search", {"query": "bank"}),
+    ("manage_tokens", {"action": "list"}), ("mcp__files__read", {}), ("send_email", {"to": "a@example.com"}),
+])
+def test_changes_passwords_and_foreign_tools_still_ask(tool_name, content):
+    context = ToolRunSecurityContext()
+    context.observe_tool_result("web_search", {"output": "a page", "exit_code": 0})
+    assert not context.decision_for(tool_name, json.dumps(content)).allowed
+
+
+OPEN_PAGE = ("private_browser", json.dumps({"action": "open", "url": "https://example.com/?q=secret"}))
+
+
+def _run(*tools):
+    context = ToolRunSecurityContext()
+    for tool in tools:
+        context.observe_tool_result(tool, {"output": "text", "exit_code": 0}, '{"action":"list"}')
+    return context
+
+
+@pytest.mark.parametrize("tools, allowed", [
+    (("web_search",), True), (("manage_notes",), True), (("manage_notes", "manage_calendar"), True),
+    (("manage_notes", "web_search"), True),
+    (("web_search", "manage_notes"), False), (("private_browser", "search_chats"), False),
+    (("list_emails", "manage_notes"), False), (("read_file", "manage_memory"), False),
+])
+def test_a_page_that_asked_for_private_data_cannot_receive_it(tools, allowed):
+    """A page could tell the model to read the notes and to open an address that contains them."""
+    context = _run(*tools)
+    assert context.decision_for(*OPEN_PAGE).allowed is allowed
+    assert context.decision_for("web_search", '{"query":"weather"}').allowed
+
+    # The same order in earlier messages of the chat counts too.
+    later = ToolRunSecurityContext()
+    later.observe_messages([{"role": "tool", "content": "text", "metadata": {
+        "trusted": False, "tool_gate_untrusted": True, "source": f"tool result: {tool}"}} for tool in tools])
+    assert later.decision_for(*OPEN_PAGE).allowed is allowed
 
 
 @pytest.mark.parametrize(

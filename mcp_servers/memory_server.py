@@ -8,7 +8,6 @@ Imports MemoryManager and MemoryVectorStore from the Odysseus codebase.
 import asyncio
 import os
 import sys
-import time
 from pathlib import Path
 
 from mcp.server import Server
@@ -17,7 +16,7 @@ from mcp.types import Tool, TextContent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.memory import MemoryStoreUnreadable
+from src.memory import MemoryStoreUnreadable, rewrite_memory
 
 server = Server("memory")
 
@@ -57,35 +56,28 @@ def _owner_scoped_store(entries: list[dict]) -> bool:
     return any(_entry_owner(entry) for entry in entries if isinstance(entry, dict))
 
 
-def _scope_entries(for_update: bool = False) -> tuple[str | None, list[dict], list[dict], str | None]:
-    """Return configured owner, all entries, visible entries, and optional error.
+class _Refused(Exception):
+    """The store cannot be used for this request. The message says why."""
 
-    ``for_update=True`` is for read-modify-write callers. They save the ``all
-    entries`` list back, so an unreadable store must be reported as an error
-    instead of degrading to ``[]`` — otherwise the save writes their one new
-    entry over the whole store (issue #5673).
-    """
-    if for_update:
-        try:
-            entries = _memory_manager.load_all_for_update()
-        except MemoryStoreUnreadable as e:
-            return None, [], [], f"{_UNREADABLE_STORE_ERROR} ({e})"
-    else:
-        entries = _memory_manager.load_all()
+
+def _visible(entries: list[dict]) -> list[dict]:
+    """The entries of the configured owner, or of an ownerless store."""
     owner = _configured_owner()
     if owner is None and _owner_scoped_store(entries):
-        return None, entries, [], _OWNER_SCOPE_ERROR
-    if owner is None:
-        visible = [
-            entry for entry in entries
-            if isinstance(entry, dict) and _entry_owner(entry) is None
-        ]
-    else:
-        visible = [
-            entry for entry in entries
-            if isinstance(entry, dict) and _entry_owner(entry) == owner
-        ]
-    return owner, entries, visible, None
+        raise _Refused(_OWNER_SCOPE_ERROR)
+    return [entry for entry in entries if isinstance(entry, dict) and _entry_owner(entry) == owner]
+
+
+def _change_one(memory_id: str, edit) -> dict:
+    """Apply ``edit(entries, entry)`` to the visible memory whose id starts with ``memory_id``."""
+    def apply(entries):
+        entry = next((e for e in _visible(entries) if str(e.get("id") or "").startswith(memory_id)), None)
+        if entry is None:
+            raise _Refused(f"Error: Memory '{memory_id}' not found")
+        edit(entries, entry)
+        return entry
+
+    return _memory_manager.change(apply)
 
 
 def _text_result(text: str) -> list[TextContent]:
@@ -142,8 +134,22 @@ async def list_tools() -> list[Tool]:
 
 @server.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
+    try:
+        return await _call_tool(name, arguments)
+    except _Refused as refused:
+        return _text_result(str(refused))
+    except MemoryStoreUnreadable as error:
+        # Saving on top of a store that could not be read would write one entry
+        # over everything in it (issue #5673).
+        return _text_result(f"{_UNREADABLE_STORE_ERROR} ({error})")
+
+
+async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
     if name != "manage_memory":
         return _text_result(f"Unknown tool: {name}")
+
+    # Loaded with the first call, like the managers, to keep the start quick.
+    from services.memory.remember import index_memory, remember
 
     _ensure_init()
     if not _memory_manager:
@@ -153,9 +159,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
     if action == "list":
         category_filter = arguments.get("category", "")
-        _owner, _all_memories, memories, scope_error = _scope_entries()
-        if scope_error:
-            return _text_result(scope_error)
+        memories = _visible(_memory_manager.load_all())
         if category_filter:
             memories = [m for m in memories if m.get("category", "").lower() == category_filter.lower()]
         if not memories:
@@ -179,73 +183,37 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         category = arguments.get("category", "fact")
         if not text:
             return _text_result("Error: Memory text cannot be empty")
-        owner, memories, _visible, scope_error = _scope_entries(for_update=True)
-        if scope_error:
-            return _text_result(scope_error)
-        entry = _memory_manager.add_entry(text, source="ai_agent", category=category, owner=owner)
-        memories.append(entry)
-        _memory_manager.save(memories)
-        if _memory_vector and _memory_vector.healthy:
-            try:
-                _memory_vector.add(entry["id"], text)
-            except Exception:
-                pass
-        return _text_result(f"Memory added: [{category}] {text} (id: {entry['id'][:8]})")
+        entries = _memory_manager.load_all_for_update()
+        _visible(entries)  # refuses a store with owners when none is configured
+        kept = remember(_memory_manager, _memory_vector, text, owner=_configured_owner(), category=category,
+                        source="ai_agent")
+        short_id = kept.entry["id"][:8]
+        return _text_result({
+            "added": f"Memory added: [{category}] {text} (id: {short_id})",
+            "changed": f"Memory updated: {text} (id: {short_id}, before: {kept.earlier})",
+            "known": f"Already in memory: {kept.entry['text']} (id: {short_id})",
+        }[kept.outcome])
 
     elif action == "edit":
         memory_id = arguments.get("memory_id", "")
         new_text = arguments.get("text", "")
         if not memory_id or not new_text:
             return _text_result("Error: edit needs memory_id and text")
-        _owner, memories, visible, scope_error = _scope_entries()
-        if scope_error:
-            return _text_result(scope_error)
-        full_id = None
-        for m in visible:
-            if m.get("id", "").startswith(memory_id):
-                full_id = m["id"]
-                break
-        if not full_id:
-            return _text_result(f"Error: Memory '{memory_id}' not found")
-        for m in memories:
-            if m.get("id") == full_id:
-                m["text"] = new_text
-                m["timestamp"] = int(time.time())
-                break
-        _memory_manager.save(memories)
-        if _memory_vector and _memory_vector.healthy and full_id:
-            try:
-                _memory_vector.remove(full_id)
-                _memory_vector.add(full_id, new_text)
-            except Exception:
-                pass
+        entry = _change_one(memory_id, lambda _entries, entry: rewrite_memory(entry, new_text, reason="edited"))
+        index_memory(_memory_vector, entry)
         return _text_result(f"Memory updated: {new_text}")
 
     elif action == "delete":
         memory_id = arguments.get("memory_id", "")
         if not memory_id:
             return _text_result("Error: delete needs memory_id")
-        _owner, memories, visible, scope_error = _scope_entries()
-        if scope_error:
-            return _text_result(scope_error)
-        full_id = None
-        deleted_text = ""
-        deleted_category = ""
-        for m in visible:
-            if m.get("id", "").startswith(memory_id):
-                full_id = m["id"]
-                deleted_text = m.get("text", "")
-                deleted_category = m.get("category", "")
-                break
-        if not full_id:
-            return _text_result(f"Error: Memory '{memory_id}' not found")
-        memories = [m for m in memories if m.get("id") != full_id]
-        _memory_manager.save(memories)
-        if _memory_vector and _memory_vector.healthy and full_id:
+        entry = _change_one(memory_id, lambda entries, entry: entries.remove(entry))
+        if _memory_vector and _memory_vector.healthy:
             try:
-                _memory_vector.remove(full_id)
+                _memory_vector.remove(entry["id"])
             except Exception:
                 pass
+        deleted_text, deleted_category = entry.get("text", ""), entry.get("category", "")
         cat = f"[{deleted_category}] " if deleted_category else ""
         snippet = deleted_text if len(deleted_text) <= 120 else deleted_text[:117] + "..."
         return _text_result(f"Memory deleted: {cat}{snippet} (id: {memory_id})")
@@ -254,9 +222,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         query = arguments.get("text", "")
         if not query:
             return _text_result("Error: search needs text (query)")
-        _owner, _all_memories, memories, scope_error = _scope_entries()
-        if scope_error:
-            return _text_result(scope_error)
+        memories = _visible(_memory_manager.load_all())
         if hasattr(_memory_manager, 'get_relevant_memories'):
             results = _memory_manager.get_relevant_memories(query, memories, threshold=0.05, max_items=20)
         else:

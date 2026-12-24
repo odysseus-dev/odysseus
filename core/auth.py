@@ -22,6 +22,12 @@ def register_token_cache_invalidator(fn: Callable[[], None]) -> None:
     _TOKEN_CACHE_INVALIDATOR = fn
 
 
+def token_change_marker() -> Path:
+    """Touched when API tokens change, so that other processes load them again."""
+    from src.constants import DATA_DIR
+    return Path(DATA_DIR) / "tokens.dirty"
+
+
 def invalidate_token_cache() -> None:
     if _TOKEN_CACHE_INVALIDATOR is not None:
         try:
@@ -29,13 +35,11 @@ def invalidate_token_cache() -> None:
         except Exception:
             pass
     try:
-        from core.paths import DATA_DIR
-        dirty_path = os.path.join(DATA_DIR, "tokens.dirty")
-        os.makedirs(DATA_DIR, exist_ok=True)
-        with open(dirty_path, "a+b") as f:
-            f.write(b"1\n")
-    except Exception:
-        pass
+        marker = token_change_marker()
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    except OSError as exc:
+        logger.warning("Other processes were not told that API tokens changed: %s", exc)
 
 
 def delete_api_tokens_for_user(db, username: str) -> int:
@@ -1279,7 +1283,7 @@ class AuthManager:
             self._config["users"][username]["totp_enabled"] = True
             self._config["users"][username].pop("totp_secret_pending", None)
             # Generate backup codes
-            backup = [secrets.token_hex(4) for _ in range(8)]
+            backup = [secrets.token_hex(8) for _ in range(8)]
             self._config["users"][username]["totp_backup_codes"] = backup
             self._save()
         logger.info(f"2FA enabled for '{username}'")
@@ -1297,15 +1301,15 @@ class AuthManager:
             # auth.json). Fail closed — returning True here bypassed the second
             # factor entirely.
             return False
-        # Check backup codes first
-        backup = user.get("totp_backup_codes", [])
-        if code in backup:
-            with self._config_lock:
-                backup.remove(code)
-                self._config["users"][username]["totp_backup_codes"] = backup
+        # Check backup codes first; each one works once.
+        with self._config_lock:
+            backup = self.users.get(username, {}).get("totp_backup_codes", [])
+            used = [b for b in backup if secrets.compare_digest(b.encode(), code.encode())]
+            if used:
+                backup.remove(used[0])
                 self._save()
-            logger.info(f"Backup code used for '{username}' ({len(backup)} remaining)")
-            return True
+                logger.info(f"Backup code used for '{username}' ({len(backup)} remaining)")
+                return True
         totp = pyotp.TOTP(secret)
         return totp.verify(code, valid_window=1)
 

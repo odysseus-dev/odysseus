@@ -1,0 +1,81 @@
+"""A changed fact takes the place of the old one, and different facts stay apart."""
+import pytest
+
+from services.memory.remember import remember
+from src.memory import HISTORY_LIMIT, MemoryManager
+
+
+@pytest.fixture
+def manager(tmp_path):
+    return MemoryManager(str(tmp_path))
+
+
+def _add(manager, text, owner="alex", **kwargs):
+    return remember(manager, None, text, owner=owner, **kwargs)
+
+
+@pytest.mark.parametrize("older,newer", [
+    ("User lives in Lisbon", "User lives in Porto"),
+    ("User's favorite editor is Vim", "User's favourite editor is Zed"),
+    ("User's email is ana@contoso.com", "User's email is ana@fabrikam.com"),
+    ("User's GPU is an RTX 3090", "User's GPU is now an RTX 5090"),
+    ("User has a daughter named Rita, 6 years old", "User has a daughter named Rita, 7 years old"),
+    ("User is vegetarian", "User eats fish and is no longer vegetarian"),
+    ("Name is Alex", "Name is Alex Morgan"),
+    ("I live in Lisbon", "I live in Porto"),
+])
+def test_the_new_value_replaces_the_old_one_and_keeps_it(manager, older, newer):
+    first = _add(manager, older).entry
+    manager.change(lambda entries: entries[0].update(pinned=True, uses=4))
+
+    kept = _add(manager, newer)
+
+    assert (kept.outcome, kept.earlier) == ("changed", older)
+    [entry] = manager.load(owner="alex")
+    assert (entry["id"], entry["text"], entry["pinned"], entry["uses"]) == (first["id"], newer, True, 4)
+    assert [(item["text"], item["reason"]) for item in entry["history"]] == [(older, "changed")]
+
+
+@pytest.mark.parametrize("first,second", [
+    ("User speaks Portuguese", "User speaks English"),
+    ("User works on a project called Atlas", "User works on a project called Borealis"),
+    ("User has a dog named Rex", "User has a cat named Tom"),
+    ("User's sister is called Ana", "User's brother is called Rui"),
+    ("User's name is Alex.", "User's username is alex."),
+    ("User has a server with 64 GB of memory", "User has a laptop with 16 GB of memory"),
+])
+def test_different_facts_are_both_kept(manager, first, second):
+    _add(manager, first)
+
+    assert _add(manager, second).outcome == "added"
+    assert [entry["text"] for entry in manager.load(owner="alex")] == [first, second]
+
+
+@pytest.mark.parametrize("stored,again", [
+    ("User likes hiking", "The user likes hiking."),
+    ("Name is Alex Morgan", "User's name is Alex."),
+    ("User has a dog named Rex who barks", "User has a dog named Rex"),
+])
+def test_a_repeated_fact_is_stored_once(manager, stored, again):
+    _add(manager, stored)
+
+    assert _add(manager, again).outcome == "known"
+    assert [entry["text"] for entry in manager.load(owner="alex")] == [stored]
+
+
+def test_one_person_never_changes_the_memory_of_another(manager):
+    _add(manager, "User lives in Lisbon", owner="sam")
+    manager.change(lambda entries: entries.append({"id": "old", "text": "User lives in Faro"}))
+
+    assert _add(manager, "User lives in Porto").outcome == "added"
+    assert {entry.get("owner"): entry["text"] for entry in manager.load_all()} == {
+        "sam": "User lives in Lisbon", None: "User lives in Faro", "alex": "User lives in Porto"}
+
+
+def test_the_history_does_not_grow_for_ever(manager):
+    for number in range(HISTORY_LIMIT + 5):
+        _add(manager, f"User lives in Town{number}")
+
+    [entry] = manager.load(owner="alex")
+    assert len(entry["history"]) == HISTORY_LIMIT
+    assert entry["history"][-1]["text"] == f"User lives in Town{HISTORY_LIMIT + 3}"

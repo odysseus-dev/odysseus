@@ -11,7 +11,7 @@ Odysseus is an evolving, self-hosted AI workspace. This roadmap highlights where
 | --- | --- | --- |
 | **Stabilization** | Reliability, CI, fresh installs, security, and integrations | [Stabilization & Modularization milestone](https://github.com/odysseus-dev/odysseus/milestone/1) |
 | **Modularization** | Clearer module ownership, safer changes, and contributor onboarding | [Canonical tracker #4071](https://github.com/odysseus-dev/odysseus/issues/4071) |
-| **Agent runtime** | Active Harness V2 development, with a narrow temporary change freeze | [Coordination in #4071](https://github.com/odysseus-dev/odysseus/issues/4071) |
+| **Agent runtime** | Harness V2 has landed; reliability for small and large models comes next | [Coordination in #4071](https://github.com/odysseus-dev/odysseus/issues/4071) |
 | **Product improvements** | Local models, research, frontend experience, and operations | [Issues](https://github.com/odysseus-dev/odysseus/issues) and [feature proposals](docs/maintainers/product-and-features.md) |
 
 **Jump to:** [Stabilization](#stabilization-and-reliability) · [Modularization](#modularization-and-maintainability) · [AI and local models](#ai-local-models-and-research) · [Frontend](#frontend-and-user-experience) · [Backend](#backend-and-operations) · [Contributing](#contributing)
@@ -59,12 +59,7 @@ The goal is **clearer responsibility boundaries and safer development**, not sma
 
 ### Agent runtime and Harness V2
 
-Harness V2 is under active development.
-
-> [!CAUTION]
-> **Temporary agent-runtime freeze.** Unrelated changes to `src/agent_loop.py` and closely related execution, orchestration, authorization, and context contracts must be coordinated with maintainers while Harness V2 is developed and validated.
->
-> This does **not** freeze unrelated application modules. Urgent bug reports and security issues remain welcome. No release date is implied.
+Harness V2 is part of the application and its modules are open for changes. Changes to execution, orchestration, authorization, and context contracts affect every model and every tool, so discuss the approach in an issue first and include tests for the affected contract.
 
 ## AI, local models, and research
 
@@ -102,7 +97,6 @@ These are **areas of product interest**, not commitments to a specific implement
 - Additional themes without a demonstrated product need.
 - Broad rewrites or framework migrations without clear, measurable value.
 - Changes undertaken solely to reduce file counts.
-- Uncoordinated changes to temporarily frozen agent-runtime contracts.
 
 ---
 

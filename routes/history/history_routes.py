@@ -1,5 +1,6 @@
 """History routes — session history, truncation, fork, conversation topics."""
 
+import asyncio
 import json
 import os
 import uuid
@@ -12,6 +13,7 @@ from fastapi import APIRouter, Request, HTTPException, Depends
 from core.models import ChatMessage
 from core.database import SessionLocal, ChatMessage as DbChatMessage, Session as DbSession
 from src.auth_helpers import effective_user, require_chat_api_token_scope
+from src.owner_identity import acting_owner
 from src.topic_analyzer import analyze_topics
 from src.upload_handler import reserve_message_upload_references
 from src.tool_approval_scopes import sanitize_client_message_metadata
@@ -50,7 +52,7 @@ def _display_approvals(history, request, session_id):
             available = False
             if not card.get("resolved"):
                 pending = tool_approval_store.peek(card.get("approval_id"))
-                owner = (effective_user(request) or "").strip().casefold()
+                owner = acting_owner(effective_user(request))
                 if (pending and pending.owner == owner and pending.session_id == session_id
                         and not is_delegated_credential(request) and not is_internal_tool_request(request)
                         and pending.public_payload()["action"] == card.get("action")):
@@ -1043,7 +1045,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
 
             messages = session.get_context_messages()
             used = int(estimate_tokens(messages))
-            ctx_len = int(get_context_length(session.endpoint_url, session.model) or 0)
+            ctx_len = int(await asyncio.to_thread(get_context_length, session.endpoint_url, session.model) or 0)
             thinking_supported = supports_user_thinking_toggle(session.model)
             stored_temperature = (lookup(session.endpoint_url, session.model) or {}).get("temperature")
             override_temperature = getattr(session, "temperature_override", None)
@@ -1284,7 +1286,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             if len(session.history) < 6:
                 return {"status": "ok", "message": "Not enough messages to compact"}
 
-            ctx_len = get_context_length(session.endpoint_url, session.model)
+            ctx_len = await asyncio.to_thread(get_context_length, session.endpoint_url, session.model)
             messages_before = session.get_context_messages()
             used_before = estimate_tokens(messages_before)
             pct_before = round((used_before / ctx_len) * 100, 1) if ctx_len else 0

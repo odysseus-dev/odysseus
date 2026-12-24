@@ -549,7 +549,6 @@ export function createHistory({
     deleteSnapshot: (id) => _deleteHistorySnapshot(id),
     listSnapshots: () => _listHistorySnapshots(),
   });
-  const _jumpToHistory             = _historyPanel.jumpToHistory;
   const _toggleHistoryPanel        = _historyPanel.toggleHistoryPanel;
   const _refreshHistoryPanelIfOpen = _historyPanel.refreshHistoryPanelIfOpen;
 

@@ -23,9 +23,8 @@ Reads are found three ways, because one pattern is not enough:
 2. Calls to env-reader helpers - any function that passes one of its own
    parameters to an environment read. This is detected, not hardcoded, so a new
    helper is picked up without editing this script. It is what finds the
-   read_byte_limit_env family in src/upload_limits.py and the media-ingress
-   overrides in src/media_ingress.py, both of which a grep for `os.environ.get(`
-   misses entirely.
+   read_byte_limit_env family in src/upload_limits.py, which a grep for
+   `os.environ.get(` misses entirely.
 3. A regex sweep of the raw file text, to catch reads that the AST cannot see -
    notably a read inside a Python snippet that is itself a string literal
    (routes/cookbook_helpers.py builds an Ollama probe script that way).
@@ -232,8 +231,7 @@ def find_env_reader_helpers(tree: ast.Module) -> dict[str, int]:
     """Functions in this module that read `os.environ` from a parameter.
 
     Returns helper name -> index of the parameter holding the variable name.
-    Nested functions count: src/media_ingress.py defines its reader inside
-    limits_from_env().
+    Nested functions count.
     """
     helpers: dict[str, int] = {}
     for func in ast.walk(tree):
@@ -435,9 +433,9 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_FIRST_TOKEN_TIMEOUT": (
         "Model routing and providers", USER,
-        "Seconds to wait for the first streamed token from a local endpoint before "
-        "failing. Unset keeps the generous read timeout, which makes a stalled "
-        "backend look like a hung agent.",
+        "Seconds a local endpoint may stay silent before the first streamed token. By default 60 "
+        "plus time for a long prompt, up to the stream timeout. A server that reports reading "
+        "progress gets the full allowance again after each step. `0` turns the limit off."
     ),
     "ODYSSEUS_MISTRAL_REASONING_EFFORT": (
         "Model routing and providers", USER,
@@ -682,62 +680,14 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_PERSONAL_UPLOAD_MAX_BYTES": (
         "Upload and media limits", USER,
-        "Maximum bytes accepted for a personal-documents upload.",
+        "Maximum bytes accepted for a writing-style sample document.",
     ),
     "ODYSSEUS_EMAIL_COMPOSE_UPLOAD_MAX_BYTES": (
         "Upload and media limits", USER,
         "Maximum bytes accepted for an attachment added while composing mail.",
     ),
-    "ODYSSEUS_STT_MAX_AUDIO_BYTES": (
-        "Upload and media limits", USER,
-        "Maximum bytes accepted for an audio file submitted for transcription.",
-    ),
     "ODYSSEUS_ICS_MAX_BYTES": (
         "Upload and media limits", USER, "Maximum bytes accepted for an imported ICS file.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_FILES": (
-        "Upload and media limits", USER,
-        "How many local media files one agent turn may ingest.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_IMAGE_BYTES": (
-        "Upload and media limits", USER, "Largest source image the media pipeline will read.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_VIDEO_BYTES": (
-        "Upload and media limits", USER, "Largest source video the media pipeline will read.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_DOCUMENT_BYTES": (
-        "Upload and media limits", USER, "Largest source document the media pipeline will read.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_AUDIO_BYTES": (
-        "Upload and media limits", USER, "Largest source audio file the media pipeline will read.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_ENCODED_BYTES": (
-        "Upload and media limits", USER,
-        "Budget for the encoded payload handed to the model, counted cumulatively "
-        "across one turn's attachments rather than per file.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_DOCUMENT_CHARS": (
-        "Upload and media limits", USER,
-        "How many characters of an ingested document are inlined into the turn.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_DIMENSION": (
-        "Upload and media limits", USER,
-        "Longest edge in pixels an image is resized down to before encoding.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_PIXELS": (
-        "Upload and media limits", USER,
-        "Total pixel budget for a source image, as a decompression-bomb guard.",
-    ),
-    "ODYSSEUS_MEDIA_MAX_VIDEO_FRAMES": (
-        "Upload and media limits", USER, "How many frames are sampled from a video.",
-    ),
-    "ODYSSEUS_MEDIA_PROBE_TIMEOUT": (
-        "Upload and media limits", USER,
-        "Seconds allowed for probing a video's metadata before giving up.",
-    ),
-    "ODYSSEUS_MEDIA_FRAME_TIMEOUT": (
-        "Upload and media limits", USER,
-        "Seconds allowed for extracting frames from a video before giving up.",
     ),
 
     # -- Search -------------------------------------------------------------
@@ -1086,8 +1036,7 @@ reads three ways, because no single pattern covers the codebase:
 - Calls to env-reader helpers - any function that forwards one of its own
   parameters to an environment read. This is detected rather than hardcoded, so a
   new helper needs no change here. It is what finds the upload caps in
-  `src/upload_limits.py` and the media-ingress overrides in
-  `src/media_ingress.py`.
+  `src/upload_limits.py`.
 - A regex sweep of the raw file text, for reads the AST cannot see.
   `routes/cookbook_helpers.py` builds an Ollama probe script as a list of source
   lines, so one read lives inside a string literal.

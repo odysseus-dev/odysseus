@@ -476,6 +476,7 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
     await consumeCompareEvents(response,
       (json) => {
         try {
+          if (json.images_as_links) markdownModule.setImagesAsLinks(true);
           if (json.type === 'metrics') {
             metrics = json.data;
 

@@ -82,19 +82,6 @@ async def jeff_systemone(
         return None
 
 
-async def jeff_available(timeout: float = 1.5) -> bool:
-    """Best-effort health probe for the local jeff-serve."""
-    url = jeff_url()
-    if not url:
-        return False
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as _c:
-            resp = await _c.get(url + "/health")
-            return resp.status_code == 200
-    except Exception:
-        return False
-
-
 def score_value(answer: Optional[Dict[str, Any]]) -> Optional[float]:
     """Expected value (0..n-1) of a jeff ``score`` answer, or None."""
     if not isinstance(answer, dict):
@@ -111,11 +98,3 @@ def score_value(answer: Optional[Dict[str, Any]]) -> Optional[float]:
         return None
     # A malformed adapter reply must fall back like any other failure.
     return value if math.isfinite(value) else None
-
-
-def choice_of(answer: Optional[Dict[str, Any]]) -> Optional[str]:
-    """The winning key of a jeff ``choice`` answer, or None."""
-    if isinstance(answer, dict) and answer.get("type") == "choice":
-        c = answer.get("choice")
-        return str(c) if c is not None else None
-    return None

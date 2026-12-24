@@ -57,7 +57,7 @@ Runtime behavior:
 - Hugging Face download/setup paths can detect and persist encrypted HF tokens for later Cookbook/agent use;
 - local and remote model paths can contain spaces or non-ASCII characters when helper validation/quoting accepts them;
 - task status handles tmux, remote Windows logs, local Windows PID/log files, HF cache completion checks, stale browser-state download guards, pip dependency-install success sentinels, exit-code wrappers, serve diagnosis snapshots, and scheduled serve lifecycle hooks;
-- scheduled serve lifecycle stop attempts only persist `status=stopped`, clear `_scheduledStopAtMs`, and delete auto-registered endpoints for sessions whose tmux/remote stop command succeeded or were already gone; failed stop attempts are logged without marking unrelated expired serves as stopped.
+- every server and download that the app starts is noted in `cookbook_started.json` right after its launch, with the pid and start token of its session (local) or its host and generated session name (remote). `src/cookbook_serve_lifecycle.py` owns these notes. A scheduled serve with `end_after_min` adds its end time to the note. Stopping ends exactly that process tree, removes the registered endpoint and marks the task `stopped`; a scheduled stop asks a host that does not answer again every minute. Notes of ended local processes are removed, those of remote sessions after 30 days. The saved tasks in `cookbook_state.json` never decide what is stopped.
 
 `routes.cookbook_helpers` owns validation and command construction:
 
@@ -180,6 +180,8 @@ Kill-pid guardrails:
 - validated remote host/port;
 - frontend confirmation for TERM/KILL cleanup.
 
+A model server that Cookbook starts on this computer listens on `127.0.0.1`. When the launch goes to another host, it listens on `0.0.0.0` there, because Odysseus has to reach it over the network (`_serveBindHost` in `static/js/cookbook.js`; Ollama gets the same default on the server). A local start inside the Docker container is reached inside the same container. The command stays editable, so an operator can add `--host 0.0.0.0`; commands that were saved before keep the address they had.
+
 Shell-bound Cookbook inputs must pass helper validation before command construction. HF tokens, Cookbook state secrets, and endpoint API keys must remain encrypted or masked and must not be written back to clients in raw form. Host Docker socket access must stay opt-in and clearly distinguished from merely having a Docker CLI in the container.
 
 ## Testing Coverage
@@ -196,7 +198,7 @@ Cached-model scans pass request-owned script bytes over subprocess stdin instead
 
 ## Native Process And Catalog Limits
 
-Tool-reachable local Cookbook stop refuses legacy unadmitted tmux/process targets with resource-identity denial before scanning or killing; native model capabilities admit only the exact owner/request/backend/body and consume once. Scheduled native serving requires the sealed capability, while remote/operator HTTP flows retain their distinct validation. Procfs discovery returns empty when procfs is unavailable and cannot prove absence or authorize survivor reclamation. Shared process cleanup freezes known descendants, checks start tokens and observes death; uncertain identity is retained, with unavoidable signal/observation races rather than guaranteed portable teardown.
+A model server or download that the agent or a scheduled task starts is recorded by `services/cookbook/task_records.py`, so that Cookbook > Active shows it and the user can stop it. The record is for display and grants no control. The agent reads a task log through the read-only `GET /api/cookbook/tasks/{session_id}/log`. `stop_served_model` and `cancel_download` always ask for approval and stop only a session with a note; any other session name is refused with `resource_identity_denied` before anything is scanned or killed, and the user can stop it under Cookbook > Active; native model capabilities admit only the exact owner/request/backend/body and consume once. Scheduled native serving requires the sealed capability, while remote/operator HTTP flows retain their distinct validation. Procfs discovery returns empty when procfs is unavailable and cannot prove absence or authorize survivor reclamation. Shared process cleanup freezes known descendants, checks start tokens and observes death; uncertain identity is retained, with unavoidable signal/observation races rather than guaranteed portable teardown.
 
 Image collection refresh has a short in-memory and longer disk cache; network failure can preserve stale model data rather than force an empty catalog. Latest lookup and organization prefilters use external metadata and heuristic first-party/format/parameter sizing; fit estimates (including a 90-percent VRAM budget) are recommendations, not measured serving acceptance. Bundled HF/MLX inventories remain empty in final source, and generated inventory inspection is separate from consumer/schema review.
 

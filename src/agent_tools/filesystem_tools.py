@@ -154,7 +154,7 @@ def _edit_file_text(original: str, old: str, new: str, replace_all: bool) -> tup
 class EditFileTool:
     async def execute(self, content: str, ctx: dict) -> dict:
         from src.agent_runtime.resource_binding import active_resource_operation
-        from src.tool_execution import _display_tool_path, _resolve_tool_path
+        from src.tool_execution import _display_tool_path, _resolve_write_path
         bound = active_resource_operation()
         try:
             args = json.loads(content) if content.strip().startswith("{") else {}
@@ -176,7 +176,7 @@ class EditFileTool:
         if not isinstance(replace_all, bool):
             return {"error": "edit_file: replace_all must be a boolean", "exit_code": 1}
         try:
-            path = _resolve_tool_path(raw_path)
+            path = _resolve_write_path(raw_path)
         except ValueError as e:
             return {"error": f"edit_file: {_display_file_error(e)}", "exit_code": 1}
         display_path = _display_tool_path(path)
@@ -483,7 +483,7 @@ async def _run_file_mutation(operation):
 
 class WriteFileTool:
     async def execute(self, content: str, ctx: dict) -> dict:
-        from src.tool_execution import _display_tool_path, _resolve_tool_path
+        from src.tool_execution import _display_tool_path, _resolve_write_path
         from src.agent_runtime.resource_binding import active_resource_operation
         bound = active_resource_operation()
         original = bound.operation.input if bound is not None else content
@@ -495,7 +495,7 @@ class WriteFileTool:
         if not raw_path:
             return {"error": "write_file: path required", "exit_code": 1}
         try:
-            path = _resolve_tool_path(raw_path)
+            path = _resolve_write_path(raw_path)
         except ValueError as e:
             return {"error": f"write_file: {_display_file_error(e)}", "exit_code": 1}
         display_path = _display_tool_path(path)
@@ -870,7 +870,7 @@ class ApplyPatchTool:
         corruption when the model patches stale context.
         """
         from src.agent_runtime.journal import record_legacy_patch_progress
-        from src.tool_execution import _resolve_tool_path
+        from src.tool_execution import _resolve_write_path
 
         patch_text = content or ""
         stripped = patch_text.strip()
@@ -910,7 +910,7 @@ class ApplyPatchTool:
                 return {"error": "apply_patch: no file operations found", "exit_code": 1}
             prepared = []
             for op in ops:
-                path = _resolve_tool_path(op["path"])
+                path = _resolve_write_path(op["path"])
                 kind = op["kind"]
                 if kind == "add":
                     if os.path.exists(path):

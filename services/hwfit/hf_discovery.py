@@ -1,16 +1,23 @@
 import json
+import logging
 import os
 import re
 import time
 import urllib.parse
 import urllib.request
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
+from functools import partial
 from pathlib import Path
 
 from src.constants import DATA_DIR
 
 
+logger = logging.getLogger(__name__)
+
 HF_COLLECTIONS_URL = "https://huggingface.co/api/collections"
+HF_MODELS_URL = "https://huggingface.co/api/models"
 HW_FIT_CACHE_DIR = Path(DATA_DIR) / "hwfit"
 MLX_COMMUNITY_CACHE = HW_FIT_CACHE_DIR / "mlx_community_models.json"
 HF_COLLECTION_MODELS_CACHE = HW_FIT_CACHE_DIR / "hf_collection_models.json"
@@ -86,6 +93,12 @@ HF_COLLECTION_SOURCES = (
         "provider": "mllama",
     },
 )
+
+
+# Who converts published models to GGUF, in order of preference. The model makers
+# themselves mostly publish safetensors, which llama.cpp cannot load.
+GGUF_PUBLISHERS = ("unsloth", "ggml-org", "bartowski")
+_FETCH_WORKERS = 6
 
 
 def _format_params(raw):
@@ -178,7 +191,10 @@ def _quant_bytes_per_param(quant):
 
 def _infer_context(repo_id, pipeline_tag):
     text = f"{repo_id or ''} {pipeline_tag or ''}".lower()
-    if any(k in text for k in ("whisper", "asr", "speech-recognition", "tts", "audio", "image", "video", "diffusion")):
+    # "image-text-to-text" and the like are chat models that also accept media.
+    chats = str(pipeline_tag or "").lower().endswith("text-to-text")
+    if not chats and any(k in text for k in (
+            "whisper", "asr", "speech-recognition", "tts", "audio", "image", "video", "diffusion")):
         return 4096
     if any(k in text for k in ("glm-5.2", "deepseek-v4", "minimax-m3")):
         return 1_000_000
@@ -289,6 +305,71 @@ def _next_link(header):
     return m.group(1) if m else None
 
 
+def _fetch_pages(url, timeout, max_pages):
+    """Yield each page of a Hugging Face listing that is a list of objects."""
+    for _ in range(max_pages):
+        req = urllib.request.Request(url, headers={"User-Agent": "odysseus-hwfit/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.load(resp)
+            url = _next_link(resp.headers.get("Link"))
+        if not isinstance(payload, list):
+            return
+        yield [item for item in payload if isinstance(item, dict)]
+        if not url:
+            return
+
+
+def fetch_gguf_repos(publisher, timeout=20, max_pages=5):
+    """List a publisher's GGUF repositories with the models each says it was made from."""
+    params = urllib.parse.urlencode({
+        "author": publisher, "filter": "gguf", "sort": "downloads", "limit": "1000", "expand[]": "tags",
+    })
+    repos = {}
+    for page in _fetch_pages(f"{HF_MODELS_URL}?{params}", timeout, max_pages):
+        for item in page:
+            repo_id = str(item.get("id") or "")
+            tags = [tag for tag in item.get("tags") or [] if isinstance(tag, str)]
+            if repo_id.startswith(f"{publisher}/"):
+                repos[repo_id] = {tag.rsplit(":", 1)[-1].lower() for tag in tags if tag.startswith("base_model:")}
+    return repos
+
+
+def _model_name(repo_id):
+    """The bare model name: "bartowski/Qwen_Qwen3-8B-GGUF" and "Qwen/Qwen3-8B" are both "qwen3-8b"."""
+    name = re.sub(r"[-_.]gguf$", "", repo_id.rsplit("/", 1)[-1].lower())
+    return re.sub(r"^meta-(?=llama)", "", re.sub(r"^[a-z0-9.-]+_(?=[a-z])", "", name))
+
+
+def attach_gguf_sources(rows, repos):
+    """Give each model the GGUF repositories made from it.
+
+    What a repository declares is not enough: some fine-tunes name the original
+    as their base. The names have to agree as well.
+    """
+    by_base, by_name = defaultdict(list), defaultdict(list)
+    for repo_id, bases in repos.items():
+        by_name[_model_name(repo_id)].append(repo_id)
+        for base in bases:
+            by_base[base].append(repo_id)
+    for row in rows:
+        if row.get("is_gguf") or row.get("mlx_only"):
+            continue
+        name = _model_name(row["name"])
+        found = [
+            repo for repo in by_base[row["name"].lower()]
+            if _model_name(repo).startswith(name) or name.startswith(_model_name(repo))
+        ]
+        # Makers rename their accounts, so an older repository can declare a base
+        # under another owner. A different model there means a different model.
+        found += [
+            repo for repo in by_name[name]
+            if repo not in found and (not repos[repo] or name in {_model_name(base) for base in repos[repo]})
+        ]
+        found.sort(key=lambda repo: _model_name(repo) != name)
+        if found:
+            row["gguf_sources"] = [{"repo": repo} for repo in found[:3]]
+
+
 def fetch_collection_models(source, timeout=20, max_pages=20):
     params = urllib.parse.urlencode({
         "owner": source["owner"],
@@ -297,18 +378,8 @@ def fetch_collection_models(source, timeout=20, max_pages=20):
     })
     url = f"{HF_COLLECTIONS_URL}?{params}"
     models = {}
-    pages = 0
-    while url and pages < max_pages:
-        req = urllib.request.Request(url, headers={"User-Agent": "odysseus-hwfit/1.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.load(resp)
-            url = _next_link(resp.headers.get("Link"))
-        pages += 1
-        if not isinstance(payload, list):
-            break
-        for collection in payload:
-            if not isinstance(collection, dict):
-                continue
+    for page in _fetch_pages(url, timeout, max_pages):
+        for collection in page:
             for item in collection.get("items") or []:
                 if not isinstance(item, dict):
                     continue
@@ -370,17 +441,38 @@ def refresh_mlx_community_cache(force=False):
 def refresh_hf_collection_models_cache(force=False):
     if not force and _cache_fresh(HF_COLLECTION_MODELS_CACHE):
         return load_cached_hf_collection_models()
-    rows_by_name = {}
-    for source in HF_COLLECTION_SOURCES:
-        if source["key"] == "mlx_community":
-            continue
+
+    def attempt(fetcher, argument):
         try:
-            for row in fetch_collection_models(source):
+            return fetcher(argument)
+        except Exception as exc:
+            logger.warning("Hugging Face listing failed (%s): %s", fetcher.__name__, exc)
+            return None
+
+    sources = [source for source in HF_COLLECTION_SOURCES if source["key"] != "mlx_community"]
+    with ThreadPoolExecutor(max_workers=_FETCH_WORKERS) as pool:
+        listings = list(pool.map(partial(attempt, fetch_collection_models), sources))
+        gguf_listings = list(pool.map(partial(attempt, fetch_gguf_repos), GGUF_PUBLISHERS))
+
+    # A listing that could not be fetched says nothing, so what was known stays.
+    known = [row for row in load_cached_hf_collection_models() if isinstance(row, dict) and row.get("name")]
+    rows_by_name = {}
+    if any(listing is not None for listing in listings):
+        for source, listing in zip(sources, listings):
+            if listing is None:
+                listing = [row for row in known if row.get("_source_owner") == source["owner"]]
+            for row in listing:
                 rows_by_name.setdefault(row["name"], row)
-        except Exception:
-            # Keep partial refreshes useful. A temporary DNS/provider issue for
-            # one brand should not invalidate the other cached collection rows.
-            continue
+    repos = {}
+    for publisher, listing in zip(GGUF_PUBLISHERS, gguf_listings):
+        repos.update(listing if listing is not None else {
+            source["repo"]: {row["name"].lower()}
+            for row in known for source in row.get("gguf_sources") or []
+            if source["repo"].startswith(f"{publisher}/")
+        })
+    # A maker's own GGUF repositories are in its collections.
+    repos.update({name: set() for name, row in rows_by_name.items() if row.get("is_gguf")})
+    attach_gguf_sources(rows_by_name.values(), repos)
     rows = sorted(
         rows_by_name.values(),
         key=lambda x: (x.get("hf_downloads") or 0, x.get("release_date") or ""),

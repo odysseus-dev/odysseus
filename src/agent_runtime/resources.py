@@ -11,9 +11,13 @@ import os
 from pathlib import Path
 import stat
 import sys
+from typing import TYPE_CHECKING
 
 from src.agent_runtime.path_policy import _is_sensitive_path
 from src.path_confinement import canonical_root, confine
+
+if TYPE_CHECKING:
+    from src.process_lifecycle import ProcessIdentity
 
 
 def _text(value, label, *, optional=False):
@@ -75,6 +79,7 @@ def _control_plane_snapshot():
         "BG_JOBS_FILE", "CONTAINMENT_STATE_FILE", "APP_DB", "AUTH_FILE",
         "SETTINGS_FILE", "SESSIONS_FILE", "USER_PREFS_FILE", "VAULT_FILE",
         "SCHEDULED_EMAILS_DB", "EMAIL_CACHE_DB", "MEMORY_FILE", "INTEGRATIONS_FILE",
+        "COOKBOOK_STARTED_FILE",
     )}
     job_dirs = {canonical_root(constants.BG_JOBS_DIR), canonical_root(constants.PROCESS_RESOURCES_DIR),
                 canonical_root(constants.BROWSER_RESOURCES_DIR)}

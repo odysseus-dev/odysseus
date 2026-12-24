@@ -19,6 +19,7 @@ import cookbookModule from './cookbook.js';
 import { EVAL_PROMPTS } from './compare/index.js?v=20260909mobilepaneaddscroll1';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
 import { getSettings } from './appConfig.js';
+import markdownModule from './markdown.js';
 import { _htmlToPlainText } from './document/domain/documentKinds.js';
 import {
   COOKBOOK_TOUR,
@@ -83,7 +84,6 @@ const SETUP_PROVIDER_HINT_NAMES = SETUP_PROVIDER_NAMES.concat(SETUP_DEVICE_AUTH_
 const SETUP_PROVIDER_HINT = SETUP_PROVIDER_HINT_NAMES.slice(0, -1).join(', ') + ', or ' + SETUP_PROVIDER_HINT_NAMES[SETUP_PROVIDER_HINT_NAMES.length - 1];
 const SETUP_LOCAL_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px;"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>';
 const SETUP_API_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px;"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
-const SETUP_SETTINGS_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
 
 function _setupApiProviderChips() {
   return SETUP_PROVIDER_NAMES.map(name =>
@@ -181,10 +181,6 @@ function _clearSetupGuideMessages() {
   Storage.remove('odysseus-setup-guide-messages');
 }
 
-async function _showSetupRetryPrompt() {
-  _showSetupEndpointChoices();
-  setupMode = 'endpoint-provider-first';
-}
 
 function _showSetupUserBubble(input, isUrl) {
   const masked = isUrl ? input : maskKey(input);
@@ -337,6 +333,7 @@ function slashReply(text) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'copy-code';
+      btn.setAttribute('aria-label', 'Copy code');
       btn.setAttribute('data-code', pre.textContent);
       btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
       pre.appendChild(btn);
@@ -542,6 +539,7 @@ function typewriterBlocksReply(blocks, options = {}) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'copy-code';
+        btn.setAttribute('aria-label', 'Copy code');
         btn.setAttribute('data-code', copyText);
         btn.title = 'Copy';
         btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
@@ -1145,18 +1143,6 @@ async function _cmdSessionTruncate(args, ctx) {
   return true;
 }
 
-async function _cmdSessionList(args, ctx) {
-  const sessions = sessionModule.getSessions();
-  const active = sessions.filter(s => !s.archived);
-  if (!active.length) { slashReply('No active sessions'); return true; }
-  const lines = active.slice(0, 40).map(s => {
-    const current = s.id === ctx.sid ? ' <b>(current)</b>' : '';
-    return `${ctx.esc(s.name || 'Untitled')} <span style="opacity:0.5">${s.id.slice(0,8)}</span>${current}`;
-  });
-  if (active.length > 40) lines.push(`... and ${active.length - 40} more`);
-  slashReply(`<pre>${lines.join('\n')}</pre>`);
-  return true;
-}
 
 async function _cmdSessionSwitch(args, ctx) {
   const query = args.join(' ').toLowerCase();
@@ -1235,19 +1221,7 @@ async function _cmdSessionExport(args, ctx) {
 
 async function _cmdToggleWeb(args, ctx) { const v = (args[0]||'').toLowerCase(); if (v === 'on' || v === 'off') _applyToggle('web', v); else _quickToggle('web'); return true; }
 async function _cmdToggleBash(args, ctx) { const v = (args[0]||'').toLowerCase(); if (v === 'on' || v === 'off') _applyToggle('bash', v); else _quickToggle('bash'); return true; }
-async function _cmdToggleRag(args, ctx) { const v = (args[0]||'').toLowerCase(); if (v === 'on' || v === 'off') _applyToggle('rag', v); else _quickToggle('rag'); return true; }
 async function _cmdToggleResearch(args, ctx) { const v = (args[0]||'').toLowerCase(); if (v === 'on' || v === 'off') _applyToggle('research', v); else _quickToggle('research'); return true; }
-async function _cmdToggleIncognito(args, ctx) {
-  const sessions = sessionModule.getSessions();
-  const sess = ctx.sid ? sessions.find(s => s.id === ctx.sid) : null;
-  if (sess && sess.message_count > 0) {
-    slashReply(`Can't toggle Nobody mode mid-conversation — start a new session first`);
-    return true;
-  }
-  const v = (args[0]||'').toLowerCase();
-  if (v === 'on' || v === 'off') _applyToggle('incognito', v); else _quickToggle('incognito');
-  return true;
-}
 
 async function _cmdToggleDoc(args, ctx) {
   if (documentModule) {
@@ -2105,27 +2079,6 @@ async function _cmdCompact(args, ctx) {
 
 // ── TTS ──
 
-async function _cmdTts(args, ctx) {
-  const text = args.join(' ');
-  if (!text) { slashReply('Usage: /tts &lt;text to speak&gt;'); return true; }
-  slashReply('Synthesizing...');
-  try {
-    const res = await fetch(`${API_BASE}/api/tts/synthesize`, {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, format: 'base64' })
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.audio) {
-        const audio = new Audio('data:audio/wav;base64,' + data.audio);
-        audio.play();
-        slashReply('Playing...');
-      } else { slashReply('No audio returned'); }
-    } else { slashReply('TTS failed (is Kokoro running?)'); }
-  } catch(e) { slashReply('TTS service unavailable'); }
-  return true;
-}
 
 // ── Demo ──
 
@@ -2987,8 +2940,7 @@ async function _cmdTourTheme(args, ctx) {
   let modal = document.getElementById('theme-modal');
   if (!modal || modal.classList.contains('hidden')) {
     const opener = document.getElementById('tool-theme-btn')
-      || document.getElementById('rail-theme')
-      || document.getElementById('open-theme-btn');
+      || document.getElementById('rail-theme');
     if (opener) opener.click();
     for (let i = 0; i < 25 && run.isActive(); i++) {
       const stillActive = await run.delay(80);
@@ -3120,8 +3072,7 @@ async function _cmdTourSettings(args, ctx) {
   // Open the settings modal.
   let modal = document.getElementById('settings-modal');
   if (!modal || modal.classList.contains('hidden')) {
-    const opener = document.getElementById('rail-settings')
-      || document.getElementById('tool-settings-btn');
+    const opener = document.getElementById('rail-settings');
     if (opener) opener.click();
     for (let i = 0; i < 25 && run.isActive(); i++) {
       const stillActive = await run.delay(80);
@@ -3315,209 +3266,6 @@ async function _cmdTourGallery(args, ctx) {
   _clickTab(GALLERY_TOUR.finalTab);
   run.finish();
   await typewriterReply(GALLERY_TOUR.doneText);
-  return true;
-}
-
-// ── Notes tour ──
-async function _cmdTourNotes(args, ctx) {
-  // Clear the chat input so "/tour-notes" doesn't linger.
-  const _msgEl = document.getElementById('message');
-  if (_msgEl) {
-    _msgEl.value = '';
-    _msgEl.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent =
-      '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
-      'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
-      'font-family:inherit;font-size:0.8rem;line-height:1.5;' +
-      'box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;' +
-      'opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}' +
-      '#tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}' +
-      '#tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}' +
-      '.tour-nav{display:flex;align-items:center;justify-content:space-between}' +
-      '.tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);' +
-      'cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}' +
-      '.tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}' +
-      '.tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}' +
-      '.tour-btn-arrow:hover{opacity:1}' +
-      '.tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}' +
-      '.tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}' +
-      '.tour-btn-skip:hover{opacity:0.6}';
-    document.head.appendChild(s);
-  }
-
-  // Open the notes pane (it's a side sheet, not a .modal).
-  let pane = document.getElementById('notes-pane');
-  if (!pane) {
-    const opener = document.getElementById('tool-notes-btn')
-      || document.getElementById('rail-notes');
-    if (opener) opener.click();
-    for (let i = 0; i < 25; i++) {
-      await new Promise(r => setTimeout(r, 80));
-      pane = document.getElementById('notes-pane');
-      if (pane) break;
-    }
-  }
-  if (!pane) {
-    slashReply('Could not open Notes. Try clicking the Notes tool first.');
-    return true;
-  }
-
-  document.body.classList.add('tour-active');
-  const tooltip = document.createElement('div');
-  tooltip.id = 'tour-tooltip';
-  document.body.appendChild(tooltip);
-
-  let _halos = [];
-  function _makeHalo(target) {
-    const halo = document.createElement('div');
-    halo.className = 'tour-halo';
-    document.body.appendChild(halo);
-    const update = () => {
-      const r = target.getBoundingClientRect();
-      halo.style.top    = (r.top - 4) + 'px';
-      halo.style.left   = (r.left - 4) + 'px';
-      halo.style.width  = (r.width + 8) + 'px';
-      halo.style.height = (r.height + 8) + 'px';
-    };
-    update();
-    const _tStart = performance.now();
-    let _rafId = 0;
-    const tick = () => {
-      update();
-      if (performance.now() - _tStart < 500) _rafId = requestAnimationFrame(tick);
-    };
-    _rafId = requestAnimationFrame(tick);
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    requestAnimationFrame(() => halo.classList.add('tour-fade-in'));
-    return { destroy() {
-      if (_rafId) cancelAnimationFrame(_rafId);
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-      halo.remove();
-    } };
-  }
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
-
-  function _positionTooltip(target, placement) {
-    tooltip.style.visibility = 'hidden';
-    tooltip.style.display = '';
-    const tw = tooltip.offsetWidth || 260;
-    const th = tooltip.offsetHeight || 100;
-    if (placement === 'center-above') {
-      const top = Math.max(10, window.innerHeight * 0.32 - th / 2);
-      const left = Math.max(10, window.innerWidth / 2 - tw / 2);
-      tooltip.style.top = top + 'px';
-      tooltip.style.left = left + 'px';
-      tooltip.style.visibility = '';
-      return;
-    }
-    const r = target.getBoundingClientRect();
-    const gap = 12;
-    let top, left;
-    if (r.bottom + gap + th < window.innerHeight - 10) {
-      top = r.bottom + gap;
-      left = r.left + r.width / 2 - tw / 2;
-    } else if (r.top - gap - th > 10) {
-      top = r.top - gap - th;
-      left = r.left + r.width / 2 - tw / 2;
-    } else {
-      top = r.top + r.height / 2 - th / 2;
-      left = r.right + gap;
-      if (left + tw > window.innerWidth - 10) left = r.left - tw - gap;
-    }
-    if (left + tw > window.innerWidth - 10) left = window.innerWidth - tw - 10;
-    if (left < 10) left = 10;
-    if (top < 10) top = 10;
-    tooltip.style.top = top + 'px';
-    tooltip.style.left = left + 'px';
-    tooltip.style.visibility = '';
-  }
-
-  function _showStep(sel, text, opts) {
-    opts = opts || {};
-    const isFirst = !!opts.isFirst;
-    const isLast = !!opts.isLast;
-    const before = opts.before;
-    const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
-      if (before) { try { before(); } catch (_) {} }
-      setTimeout(() => {
-        const target = document.querySelector(sel);
-        if (!target) return resolve('skip');
-        _halos.push(_makeHalo(target));
-        target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-        tooltip.classList.remove('tour-fade-in');
-        tooltip.innerHTML =
-          '<div class="tour-text">' + text + '</div>' +
-          '<div class="tour-nav">' +
-            '<button class="tour-btn-arrow' + (isFirst ? ' disabled' : '') + '" data-act="back">←</button>' +
-            '<button class="tour-btn-skip" data-act="skip">' + (isLast ? 'done' : 'skip tour') + '</button>' +
-            '<button class="tour-btn-arrow" data-act="next">' + (isLast ? '✓' : '→') + '</button>' +
-          '</div>';
-        requestAnimationFrame(() => {
-          _positionTooltip(target, placement);
-          tooltip.classList.add('tour-fade-in');
-        });
-
-        const onClick = (e) => {
-          const hit = e.target.closest && e.target.closest('[data-act]');
-          const act = hit && hit.dataset.act;
-          if (!act) return;
-          tooltip.removeEventListener('click', onClick);
-          resolve(act);
-        };
-        tooltip.addEventListener('click', onClick);
-      }, before ? 160 : 0);
-    });
-  }
-
-  const steps = [
-    { sel: '#notes-pane',
-      text: '<b>Notes</b> is your basic todo list, and also where reminders are managed.',
-      placement: 'center-above' },
-    { sel: '#notes-pane .notes-pane-body',
-      text: 'Your notes show up here. You can also <b>ask Odysseus in chat</b> to take a note for you.' },
-    { sel: '#notes-search',
-      text: '<b>Search</b> across every note — title, body, tags, the works.' },
-    { sel: '#notes-view-toggle',
-      text: 'Switch between <b>grid</b> and <b>list</b> views — pick whichever fits your brain.' },
-    { sel: '#notes-archive-toggle',
-      text: '<b>Archive</b> stashes old notes you don\'t want cluttering the active view but still want to keep.' },
-    { sel: '#notes-select-btn',
-      text: '<b>Select</b> drops you into multi-select mode for bulk archive or delete.' },
-  ];
-
-  for (let i = 0; i < steps.length; i++) {
-    const step = steps[i];
-    const res = await _showStep(step.sel, step.text, {
-      isFirst: i === 0,
-      isLast: i === steps.length - 1,
-      before: step.before,
-      placement: step.placement,
-    });
-    if (res === 'skip') { _clear(); return true; }
-    if (res === 'back') { if (i > 0) i -= 2; continue; }
-  }
-
-  _clear();
-  await typewriterReply('That\'s Notes. Write down whatever you want to remember.');
   return true;
 }
 
@@ -4237,92 +3985,6 @@ async function _cmdPrompt(args, ctx) {
 
 // ── Setup ──
 
-function _ensureSetupSpotlightStyles() {
-  if (document.getElementById('setup-spotlight-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'setup-spotlight-styles';
-  s.textContent = `
-    .setup-spotlight-halo{position:fixed;z-index:10000;pointer-events:none;border:2px solid var(--accent,var(--red));
-      border-radius:10px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent,var(--red)) 18%,transparent),
-      0 0 22px color-mix(in srgb,var(--accent,var(--red)) 42%,transparent);
-      opacity:0;transition:opacity .22s ease-out,transform .22s ease-out;transform:scale(.985)}
-    .setup-spotlight-halo.visible{opacity:1;transform:scale(1)}
-    .setup-spotlight-halo.breathing{animation:setupSpotlightBreathe 1.65s ease-in-out infinite}
-    @keyframes setupSpotlightBreathe{
-      0%,100%{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent,var(--red)) 14%,transparent),0 0 16px color-mix(in srgb,var(--accent,var(--red)) 30%,transparent);transform:scale(.992)}
-      50%{box-shadow:0 0 0 6px color-mix(in srgb,var(--accent,var(--red)) 24%,transparent),0 0 30px color-mix(in srgb,var(--accent,var(--red)) 54%,transparent);transform:scale(1.006)}
-    }
-    .setup-inline-link{appearance:none;border:0;background:transparent;color:var(--accent,var(--red));font:inherit;font-weight:700;
-      padding:0;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
-    .setup-inline-link:hover{color:var(--fg)}
-  `;
-  document.head.appendChild(s);
-}
-
-function _visibleSetupTarget(selector) {
-  const targets = Array.from(document.querySelectorAll(selector));
-  return targets.find(el => {
-    const r = el.getBoundingClientRect();
-    const st = window.getComputedStyle(el);
-    return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden';
-  });
-}
-
-function _showSetupSpotlight(selector, duration = 1800, options = {}) {
-  _ensureSetupSpotlightStyles();
-  const target = _visibleSetupTarget(selector);
-  if (!target) return Promise.resolve();
-  target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-  const halo = document.createElement('div');
-  halo.className = 'setup-spotlight-halo';
-  if (options.breathe) halo.classList.add('breathing');
-  document.body.appendChild(halo);
-  const update = () => {
-    const r = target.getBoundingClientRect();
-    halo.style.top = (r.top - 5) + 'px';
-    halo.style.left = (r.left - 5) + 'px';
-    halo.style.width = (r.width + 10) + 'px';
-    halo.style.height = (r.height + 10) + 'px';
-  };
-  update();
-  window.addEventListener('resize', update);
-  window.addEventListener('scroll', update, true);
-  requestAnimationFrame(() => halo.classList.add('visible'));
-  return new Promise(resolve => {
-    let done = false;
-    let timer = null;
-    const inputEl = document.getElementById('message');
-    const cleanup = () => {
-      if (done) return;
-      done = true;
-      halo.classList.remove('visible');
-      setTimeout(() => {
-        window.removeEventListener('resize', update);
-        window.removeEventListener('scroll', update, true);
-        if (options.cancelOnType && inputEl) {
-          inputEl.removeEventListener('input', cleanup);
-          inputEl.removeEventListener('keydown', cleanup);
-          inputEl.removeEventListener('paste', cleanup);
-          inputEl.removeEventListener('focus', cleanup);
-          inputEl.removeEventListener('pointerdown', cleanup);
-          inputEl.removeEventListener('mousedown', cleanup);
-        }
-        if (timer) clearTimeout(timer);
-        halo.remove();
-        resolve();
-      }, 240);
-    };
-    if (options.cancelOnType && inputEl) {
-      inputEl.addEventListener('input', cleanup);
-      inputEl.addEventListener('keydown', cleanup);
-      inputEl.addEventListener('paste', cleanup);
-      inputEl.addEventListener('focus', cleanup);
-      inputEl.addEventListener('pointerdown', cleanup);
-      inputEl.addEventListener('mousedown', cleanup);
-    }
-    timer = setTimeout(cleanup, duration);
-  });
-}
 
 function _runSetupEndpointSpotlight() {
   const input = document.getElementById('message');
@@ -4583,6 +4245,7 @@ async function _cmdShortcuts(args, ctx) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'copy-code';
+  btn.setAttribute('aria-label', 'Copy code');
   btn.setAttribute('data-code', pre.textContent);
   btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   pre.appendChild(btn);

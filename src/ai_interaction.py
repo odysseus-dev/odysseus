@@ -23,12 +23,11 @@ import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from src.constants import GENERATED_IMAGES_DIR
-from src.memory import MemoryStoreUnreadable
+from src.memory import MemoryStoreUnreadable, rewrite_memory
 
 logger = logging.getLogger(__name__)
 
 AI_CHAT_TIMEOUT = 120  # seconds for a single LLM call
-MAX_DEBATE_ROUNDS = 5
 MAX_PIPELINE_STEPS = 10
 
 # ---------------------------------------------------------------------------
@@ -72,155 +71,26 @@ def set_rag_manager(rag_mgr, personal_docs_mgr=None):
 # Model resolution
 # ---------------------------------------------------------------------------
 
-from src.endpoint_resolver import build_chat_url, build_headers, build_models_url, resolve_endpoint_runtime
 from src.image_model_ids import looks_like_image_generation_model, model_id_leaf
+from src.model_lookup import resolve_model as _resolve_model
+from src.model_policy import allowed_models_for_owner, is_model_allowed
 
 
-def _resolve_model(spec: str, owner: Optional[str] = None, model_type: Optional[str] = None) -> Tuple[str, str, Dict]:
-    """Resolve a model specifier to (endpoint_url, model_id, headers).
+def _require_allowed(model: str, owner: Optional[str]) -> None:
+    if not is_model_allowed(model, allowed_models_for_owner(owner)):
+        raise ValueError(f"Your account is not allowed to use model '{model}'.")
 
-    Accepts:
-      "model_name"              — searches all configured endpoints
-      "model_name@endpoint_name" — looks up specific endpoint by display name
 
-    Raises ValueError if model not found.
-    """
-    from src.database import SessionLocal, ModelEndpoint
-    from src.llm_core import _detect_provider, ANTHROPIC_MODELS, httpx_get_kimi_aware
-    from src.auth_helpers import owner_filter
-
-    spec = spec.strip()
-    target_endpoint_name = None
-
-    if "@" in spec:
-        model_name, target_endpoint_name = spec.rsplit("@", 1)
-        model_name = model_name.strip()
-        target_endpoint_name = target_endpoint_name.strip()
-    else:
-        model_name = spec
-
-    def _json_list(value) -> list[str]:
-        try:
-            data = json.loads(value or "[]")
-        except Exception:
-            return []
-        if not isinstance(data, list):
-            return []
-        return [str(x) for x in data if isinstance(x, (str, int, float)) and str(x)]
-
-    def _image_like(name: str) -> bool:
-        n = (name or "").lower()
-        if looks_like_image_generation_model(n):
-            return True
-        return any(k in n for k in (
-            "qwen-image", "qwen/image", "z-image", "flux", "stable-diffusion",
-            "sdxl", "hidream", "boogu", "krea-2", "image-edit",
-        ))
-
-    db = SessionLocal()
-    try:
-        query = db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True)
-        if model_type:
-            query = query.filter(ModelEndpoint.model_type == model_type)
-        if target_endpoint_name:
-            query = query.filter(ModelEndpoint.name.ilike(f"%{target_endpoint_name}%"))
-        if owner:
-            query = owner_filter(query, ModelEndpoint, owner)
-        endpoints = query.all()
-
-        if not endpoints:
-            raise ValueError("No enabled endpoints found" +
-                             (f" matching '{target_endpoint_name}'" if target_endpoint_name else ""))
-
-        for ep in endpoints:
-            try:
-                base, api_key = resolve_endpoint_runtime(ep, owner=owner)
-            except Exception:
-                continue
-            provider = _detect_provider(base)
-            headers = build_headers(api_key, base)
-
-            if provider == "anthropic":
-                # Anthropic: match against hardcoded model list
-                matched = None
-                for am in ANTHROPIC_MODELS:
-                    if model_name.lower() in am.lower() or am.lower() in model_name.lower():
-                        matched = am
-                        break
-                if matched:
-                    return build_chat_url(base), matched, headers
-            else:
-                # OpenAI-compatible and native Ollama: probe the provider's model list.
-                endpoint_reachable = False
-                try:
-                    models_url = build_models_url(base)
-                    if models_url:
-                        r = httpx_get_kimi_aware(models_url, headers, timeout=5)
-                        r.raise_for_status()
-                        endpoint_reachable = True
-                        data = r.json()
-                        items = data if isinstance(data, list) else (data.get("data") or [])
-                        model_ids = [m.get("id") for m in items if isinstance(m, dict) and m.get("id")]
-                        if not model_ids:
-                            model_ids = [
-                                m.get("name") or m.get("model")
-                                for m in (data.get("models") or [])
-                                if m.get("name") or m.get("model")
-                            ]
-                    else:
-                        endpoint_reachable = True
-                        model_ids = json.loads(ep.cached_models or "[]")
-                except Exception:
-                    model_ids = []
-
-                # Manual/local image endpoints are often registered with pinned
-                # model ids, while /models may return a runtime alias or only the
-                # served internal id. Include pinned/cached ids in the match set
-                # so chat sessions using the HF repo id still resolve. Do not use
-                # stale cached aliases when the endpoint itself is unreachable.
-                if endpoint_reachable:
-                    # Gateway image models may live in a dedicated catalogue,
-                    # so explicitly pinned IDs are valid on mixed endpoints too.
-                    extras = _json_list(getattr(ep, "pinned_models", None))
-                    if model_type == "image":
-                        extras += _json_list(getattr(ep, "cached_models", None))
-                    for extra in extras:
-                        if extra not in model_ids:
-                            model_ids.append(extra)
-
-                # Exact match first
-                for mid in model_ids:
-                    if mid.lower() == model_name.lower():
-                        return build_chat_url(base), mid, headers
-
-                # Partial match
-                for mid in model_ids:
-                    if model_name.lower() in mid.lower() or mid.lower() in model_name.lower():
-                        return build_chat_url(base), mid, headers
-
-                # Last resort for local image endpoints: if the requested model
-                # name is clearly an image model, use the endpoint's first known
-                # image model id. This prevents a harmless alias mismatch from
-                # blocking image generation.
-                if model_type == "image" and _image_like(model_name) and model_ids:
-                    return build_chat_url(base), model_ids[0], headers
-
-        raise ValueError(f"Model '{spec}' not found on any configured endpoint")
-    finally:
-        db.close()
+def _resolve_allowed_model(spec: str, owner: Optional[str] = None) -> Tuple[str, str, Dict]:
+    """A model that a request names. The account's list of allowed models applies to it."""
+    route = _resolve_model(spec, owner=owner)
+    _require_allowed(route[1], owner)
+    return route
 
 
 # ---------------------------------------------------------------------------
 # Tool implementations
 # ---------------------------------------------------------------------------
-
-
-
-async def stream_ai_tool(tool: str, content: str, session_id: Optional[str] = None, owner: Optional[str] = None):
-    """Dispatcher for streaming AI tools. Yields events as async generator."""
-    # Fallback: run non-streaming and yield final result
-    desc, result = await dispatch_ai_tool(tool, content, session_id, owner=owner)
-    yield {"_final": True, "desc": desc, "result": result}
 
 
 async def do_pipeline(content: str, session_id: Optional[str] = None, owner: Optional[str] = None) -> Dict:
@@ -277,7 +147,7 @@ async def do_pipeline(content: str, session_id: Optional[str] = None, owner: Opt
         if not model_spec or not instruction:
             return {"error": f"Step {i + 1}: both 'model' and 'instruction' are required"}
         try:
-            url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
+            url, model, headers = await asyncio.to_thread(_resolve_allowed_model, model_spec, owner=owner)
             resolved.append((url, model, headers, instruction))
         except ValueError as e:
             return {"error": f"Step {i + 1}: {e}"}
@@ -381,6 +251,9 @@ def _manage_memory_lines(content: str) -> list[str]:
         return [action, str(query)]
     return [action] if action else raw_content.split("\n")
 
+_MEMORY_UNREADABLE = "Memory store is temporarily unreadable. Nothing was changed."
+
+
 async def do_manage_memory(content: str, session_id: Optional[str] = None, owner: Optional[str] = None) -> Dict:
     """Manage memories: list, add, edit, delete, search.
 
@@ -403,6 +276,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
     if bound is not None:
         bound.validate()
 
+    from services.memory.remember import index_memory, remember
     from src.agent_runtime.identity import digest
     from src.agent_runtime.journal import ResourceCommit, record_resource_commit
 
@@ -438,107 +312,58 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         if not text:
             return {"error": "Memory text cannot be empty"}
 
-        entry = _memory_manager.add_entry(text, source="ai_agent", category=category, owner=owner)
-        # Strict load: this is a read-modify-write, and it is the path an
-        # ordinary "remember that I prefer X" takes. Degrading to [] here would
-        # save just this one entry over a store we only failed to read,
-        # atomically destroying every memory in it (issue #5673).
+        # change() reads the store strictly. Taking an unreadable one for empty
+        # would save just this entry over everything in it (issue #5673).
         try:
-            memories = _memory_manager.load_all_for_update()
+            kept = remember(_memory_manager, _memory_vector, text, owner=owner, category=category, source="ai_agent")
         except MemoryStoreUnreadable as e:
             logger.error("Refusing to add memory, store unreadable: %s", e)
-            return {"error": "Memory store is temporarily unreadable — nothing was saved."}
-        memories.append(entry)
-        _memory_manager.save(memories)
+            return {"error": _MEMORY_UNREADABLE}
+        entry = kept.entry
         record_resource_commit(ResourceCommit("memory", entry.get("owner"), entry["id"],
-                                              digest(entry), text, "create"))
+                                              digest(entry), entry["text"], "create"))
+        result = {"added": f"Memory added: [{category}] {text}",
+                  "changed": f"Memory updated: {text} (before: {kept.earlier})",
+                  "known": f"Already in memory: {entry['text']}"}[kept.outcome]
+        return {"action": "add", "memory_id": entry["id"], "results": result}
 
-        # Update vector index if available
-        if _memory_vector and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
-            try:
-                _memory_vector.add(entry["id"], text)
-            except Exception:
-                pass
+    elif action in {"edit", "delete"}:
+        memory_id = lines[1].strip() if len(lines) > 1 else ""
+        new_text = lines[2].strip() if len(lines) > 2 else ""
+        if not memory_id:
+            return {"error": f"{action.capitalize()} needs line 2: memory_id"}
+        if action == "edit" and not new_text:
+            return {"error": "Edit needs line 3: new text"}
+
+        def selected(entry) -> bool:
+            stored = str(entry.get("id") or "") if isinstance(entry, dict) else ""
+            return stored == memory_id if bound is not None else stored.startswith(memory_id)
+
+        def apply(memories):
+            entry = next(filter(selected, memories), None)
+            if entry is None or (owner and entry.get("owner") != owner):
+                return None
+            if action == "edit":
+                rewrite_memory(entry, new_text, reason="edited")
+            else:
+                memories.remove(entry)
+            return entry
+
         try:
-            from src.event_bus import fire_event
-            fire_event("memory_added", owner)
-        except Exception:
-            logger.debug("memory_added event dispatch failed", exc_info=True)
-
-        return {"action": "add", "memory_id": entry["id"],
-                "results": f"Memory added: [{category}] {text}"}
-
-    elif action == "edit":
-        if len(lines) < 3:
-            return {"error": "Edit needs line 2: memory_id, line 3: new text"}
-        memory_id = lines[1].strip()
-        new_text = lines[2].strip()
-        if not memory_id:
-            return {"error": "Edit needs line 2: memory_id"}
-        if not new_text:
-            return {"error": "New text cannot be empty"}
-
-        memories = _memory_manager.load_all()
-        found = False
-        for m in memories:
-            if (m.get("id", "") == memory_id if bound is not None else m.get("id", "").startswith(memory_id)):
-                # Verify ownership
-                if owner and m.get("owner") != owner:
-                    return {"error": f"Memory '{memory_id}' not found"}
-                m["text"] = new_text
-                m["timestamp"] = int(time.time())
-                found = True
-                full_id = m["id"]
-                break
-        if not found:
+            entry = _memory_manager.change(apply)
+        except MemoryStoreUnreadable as e:
+            logger.error("Refusing to %s memory, store unreadable: %s", action, e)
+            return {"error": _MEMORY_UNREADABLE}
+        if entry is None:
             return {"error": f"Memory '{memory_id}' not found"}
-        _memory_manager.save(memories)
-        record_resource_commit(ResourceCommit("memory", m.get("owner"), full_id,
-                                              digest(m), new_text, "update"))
-
-        # Update vector index
-        if _memory_vector and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
-            try:
-                _memory_vector.add(full_id, new_text)
-            except Exception:
-                pass
-
-        return {"action": "edit", "memory_id": memory_id,
-                "results": f"Memory updated: {new_text}"}
-
-    elif action == "delete":
-        if len(lines) < 2:
-            return {"error": "Delete needs line 2: memory_id"}
-        memory_id = lines[1].strip()
-        if not memory_id:
-            return {"error": "Delete needs line 2: memory_id"}
-
-        memories = _memory_manager.load_all()
-        original_len = len(memories)
-        full_id = None
-        delete_id = None
-        for m in memories:
-            if (m.get("id", "") == memory_id if bound is not None else m.get("id", "").startswith(memory_id)):
-                # Verify ownership
-                if owner and m.get("owner") != owner:
-                    return {"error": f"Memory '{memory_id}' not found"}
-                full_id = m["id"]
-                delete_id = m["id"]
-                break
-        memories = [m for m in memories if m.get("id") != delete_id]
-        if len(memories) == original_len:
-            return {"error": f"Memory '{memory_id}' not found"}
-        _memory_manager.save(memories)
-
-        # Remove from vector index
-        if _memory_vector and full_id and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
-            try:
-                _memory_vector.remove(full_id)
-            except Exception:
-                pass
-
-        return {"action": "delete", "memory_id": memory_id,
-                "results": f"Memory '{memory_id}' deleted"}
+        if action == "delete":
+            if _memory_vector is not None and _memory_vector.healthy:
+                _memory_vector.remove(entry["id"])
+            return {"action": "delete", "memory_id": memory_id, "results": f"Memory '{memory_id}' deleted"}
+        record_resource_commit(ResourceCommit("memory", entry.get("owner"), entry["id"],
+                                              digest(entry), new_text, "update"))
+        index_memory(_memory_vector, entry)
+        return {"action": "edit", "memory_id": memory_id, "results": f"Memory updated: {new_text}"}
 
     elif action == "search":
         if len(lines) < 2:
@@ -612,92 +437,6 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
 # ---------------------------------------------------------------------------
 # RAG management tool
 # ---------------------------------------------------------------------------
-
-async def do_manage_rag(content: str, session_id: Optional[str] = None) -> Dict:
-    """Manage RAG indexed documents: list, add_directory, remove_directory.
-
-    Content format:
-      Line 1: action (list|add_directory|remove_directory)
-      Line 2: directory path (for add/remove)
-    """
-    lines = content.strip().split("\n")
-    if not lines:
-        return {"error": "No action specified"}
-    action = lines[0].strip().lower()
-
-    if action == "list":
-        if not _personal_docs_manager:
-            return {"results": "Personal docs manager not available. RAG may not be configured."}
-        try:
-            files = []
-            if hasattr(_personal_docs_manager, 'index'):
-                files = _personal_docs_manager.index or []
-            dirs = []
-            if hasattr(_personal_docs_manager, 'get_indexed_directories'):
-                dirs = _personal_docs_manager.get_indexed_directories()
-
-            result_lines = []
-            if dirs:
-                result_lines.append(f"**Indexed directories ({len(dirs)}):**")
-                for d in dirs:
-                    result_lines.append(f"  - `{d}`")
-            if files:
-                result_lines.append(f"\n**Indexed files ({len(files)}):**")
-                for f in files[:50]:
-                    name = f.get("name", str(f)) if isinstance(f, dict) else str(f)
-                    result_lines.append(f"  - {name}")
-                if len(files) > 50:
-                    result_lines.append(f"  ... and {len(files) - 50} more")
-
-            if not result_lines:
-                return {"results": "No files or directories indexed in RAG."}
-            return {"results": "\n".join(result_lines)}
-        except Exception as e:
-            return {"error": str(e)}
-
-    elif action == "add_directory":
-        if len(lines) < 2:
-            return {"error": "add_directory needs line 2: directory path"}
-        directory = lines[1].strip()
-
-        import os
-        directory = os.path.expanduser(directory)
-        if not os.path.isdir(directory):
-            return {"error": f"Directory not found: {directory}"}
-
-        if not _rag_manager:
-            return {"error": "RAG manager not available"}
-
-        try:
-            result = _rag_manager.index_personal_documents(directory)
-            indexed = result.get("indexed", 0) if isinstance(result, dict) else 0
-            return {"action": "add_directory", "directory": directory,
-                    "results": f"Directory '{directory}' added to RAG index ({indexed} files indexed)"}
-        except Exception as e:
-            return {"error": f"Failed to index directory: {e}"}
-
-    elif action == "remove_directory":
-        if len(lines) < 2:
-            return {"error": "remove_directory needs line 2: directory path"}
-        directory = lines[1].strip()
-
-        if not _personal_docs_manager:
-            return {"error": "Personal docs manager not available"}
-
-        try:
-            if hasattr(_personal_docs_manager, 'remove_directory'):
-                # Performs a targeted per-directory delete (#1660). The previous
-                # unconditional _rag_manager.rebuild_index() here wiped the whole
-                # collection on every remove (even for untracked dirs) and has
-                # been removed.
-                _personal_docs_manager.remove_directory(directory)
-            return {"action": "remove_directory", "directory": directory,
-                    "results": f"Directory '{directory}' removed from RAG index"}
-        except Exception as e:
-            return {"error": f"Failed to remove directory: {e}"}
-
-    else:
-        return {"error": f"Unknown action '{action}'. Use: list, add_directory, remove_directory"}
 
 
 # ---------------------------------------------------------------------------
@@ -790,7 +529,7 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
 
         # Resolve the model to validate it exists
         try:
-            url, model_id, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
+            url, model_id, headers = await asyncio.to_thread(_resolve_allowed_model, model_spec, owner=owner)
         except ValueError as e:
             return {"error": str(e)}
 
@@ -1301,6 +1040,8 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
         model_spec = get_user_setting("image_model", owner=owner, default="") or ""
     if not quality:
         quality = get_user_setting("image_quality", owner=owner, default="medium") or "medium"
+    # The administrator's own choice, and what is found below, need no permission.
+    named = model_spec and model_spec != _settings.get("image_model")
 
     # Auto-detect best available image model if still not set
     if not model_spec:
@@ -1381,6 +1122,11 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
     except ValueError:
         return {"error": f"No endpoint found with image model '{model_spec}'. "
                 "Configure an OpenAI-compatible endpoint with image generation support."}
+    if named:
+        try:
+            await asyncio.to_thread(_require_allowed, model_id, owner)
+        except ValueError as e:
+            return {"error": str(e)}
 
     # Detect if this is a GPT image model vs DALL-E vs local diffusion
     _model_leaf = model_id_leaf(model_id)
@@ -1453,6 +1199,8 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
                 error_text = resp.text[:500]
                 try:
                     err_json = resp.json()
+                    if isinstance(err_json.get("detail"), str):  # the image server of Cookbook
+                        error_text = err_json["detail"]
                     error_text = err_json.get("error", {}).get("message", error_text) if isinstance(err_json.get("error"), dict) else str(err_json.get("error", error_text))
                 except Exception:
                     pass
@@ -1597,6 +1345,7 @@ async def do_edit_image(
         quality = get_user_setting("image_quality", owner=owner, default="medium") or "medium"
     if not model_spec:
         return {"error": "No image model selected for image editing"}
+    named = model_spec not in (_settings.get("image_edit_model"), _settings.get("image_model"))
 
     try:
         try:
@@ -1616,6 +1365,11 @@ async def do_edit_image(
             url, model_id, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
     except ValueError:
         return {"error": f"No endpoint found with image model '{model_spec}'."}
+    if named:
+        try:
+            await asyncio.to_thread(_require_allowed, model_id, owner)
+        except ValueError as e:
+            return {"error": str(e)}
 
     requested_edit_size = size
     if not size or size == "auto":
@@ -1942,4 +1696,6 @@ async def dispatch_ai_tool(
         desc = f"unknown ai tool: {tool}"
         result = {"error": f"Unknown AI interaction tool: {tool}"}
 
+    # Success is judged by the exit code, as for every other tool.
+    result.setdefault("exit_code", 1 if result.get("error") else 0)
     return desc, result

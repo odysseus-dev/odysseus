@@ -262,15 +262,6 @@ _QWEN_PARAMETER_OPEN_RE = re.compile(r"<parameter=([A-Za-z_]\w*)>\s*")
 _QWEN_PARAMETER_CLOSE_RE = re.compile(r"</parameter>")
 _QWEN_PYTHON_ARG_KEY_RE = re.compile(r"[A-Za-z_]\w*")
 _QWEN_PYTHON_ARG_VALUE_RE = re.compile(r"\s*=\s*(['\"].*?['\"]|[^,]+)")
-_ANGLE_TAG_OPEN_RE = re.compile(r"<")
-_NONEMPTY_ANGLE_TAG_OPEN_RE = re.compile(r"<(?=[^>])")
-_ANGLE_TAG_CLOSE_RE = re.compile(r">")
-_EMAIL_LOCAL_RE = re.compile(r"[\w.+-]+")
-_EMAIL_ADDRESS_RE = re.compile(r"[\w.+-]+@[\w.-]+\.\w+")
-_ASCII_EMAIL_LOCAL_RE = re.compile(r"[A-Za-z0-9.!#$%&\x27*+/=?^_`{|}~-]+")
-_ASCII_EMAIL_ADDRESS_RE = re.compile(
-    r"[A-Za-z0-9.!#$%&\x27*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
-)
 
 # Pattern 4c: Open-function wrapper emitted by some local MLX/Exo models.
 # Example:
@@ -743,7 +734,6 @@ def _parse_misfenced_web_lookup(content: str) -> Optional[ToolBlock]:
     return ToolBlock("web_fetch", url)
 
 
-
 def _parse_misfenced_read_file_lookup(content: str, *, allow_shell_style: bool = False) -> Optional[ToolBlock]:
     """Recover simple read_file calls wrapped in python/bash fences."""
     stripped = content.strip()
@@ -1096,26 +1086,6 @@ def _strip_raw_openai_tool_call_json(text: str) -> str:
         return text
     pieces.append(text[pos:])
     return "".join(pieces)
-
-
-def iter_email_addresses(text: str, *, ascii_only: bool = False):
-    """Find legacy email-shaped strings without retrying every word suffix.
-
-    Match the address only at the start of each maximal local-part token.
-    When that attempt fails, every suffix has the same '@'/domain boundary
-    and must fail too. Local/domain character runs are each scanned a bounded
-    number of times, including malformed text with no '@' or domain dot.
-    """
-    local_re = _ASCII_EMAIL_LOCAL_RE if ascii_only else _EMAIL_LOCAL_RE
-    address_re = _ASCII_EMAIL_ADDRESS_RE if ascii_only else _EMAIL_ADDRESS_RE
-    pos = 0
-    while token := local_re.search(text, pos):
-        address = address_re.match(text, token.start())
-        if address is not None:
-            yield address.group(0)
-            pos = address.end()
-        else:
-            pos = token.end()
 
 
 def _iter_qwen_python_args(raw_args: str):
@@ -1736,17 +1706,6 @@ def _strip_delimited(text: str, open_re, close_re, replacement: str = "") -> str
     return "".join(out)
 
 
-def strip_angle_tags(text: str, replacement: str = "", *, allow_empty: bool = False) -> str:
-    """Linear equivalent of replacing ``<[^>]+>`` (or ``<[^>]*>``).
-
-    This preserves the existing flat text cleanup, including nested '<' and
-    malformed tails; it does not interpret HTML. Stop once no '>' is reachable
-    instead of retrying a suffix scan at every '<' in untrusted text.
-    """
-    opener = _ANGLE_TAG_OPEN_RE if allow_empty else _NONEMPTY_ANGLE_TAG_OPEN_RE
-    return _strip_delimited(text, opener, _ANGLE_TAG_CLOSE_RE, replacement)
-
-
 def _iter_named_blocks(text, open_re, close_re):
     """Forward-only equivalent of ``open_re([\\s\\S]*?)close_re`` finditer where
     open_re captures a name in group 1: yield ``(name, body)``, pairing each
@@ -2269,11 +2228,8 @@ def strip_tool_blocks(
     declared_xml_calls = _parse_declared_direct_xml_calls(
         cleaned, _declared_tool_name_map(additional_tool_names)
     )
-    if declared_xml_calls:
-        cleaned = _strip_spans(
-            cleaned,
-            [(start, start, end, end) for _block, start, end in declared_xml_calls],
-        )
+    for _block, start, end in reversed(declared_xml_calls):
+        cleaned = cleaned[:start] + cleaned[end:]
     cleaned = _QWEN_OPEN_TOOLS_RE.sub('', cleaned)
     cleaned = _QWEN_ROLE_MARKER_RE.sub('', cleaned)
     cleaned = _QWEN_BARE_MARKER_RE.sub(' ', cleaned)

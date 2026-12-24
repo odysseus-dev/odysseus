@@ -596,24 +596,6 @@ class VectorRAG:
             logger.error(f"remove_directory {directory}: {e}")
             return {"success": False, "message": str(e)}
 
-    def reindex_directory(
-        self, directory: str, file_extensions: Optional[set] = None
-    ) -> Dict[str, Any]:
-        remove_result = self.remove_directory(directory)
-        if not remove_result.get("success"):
-            return remove_result
-        index_result = self.index_personal_documents(directory, file_extensions)
-        return {
-            "success": index_result.get("success", False),
-            "message": (
-                f"Re-index for {directory}: removed {remove_result.get('removed_count', 0)}, "
-                f"{index_result.get('message', '')}"
-            ),
-            "removed_count": remove_result.get("removed_count", 0),
-            "indexed_count": index_result.get("indexed_count", 0),
-            "failed_count": index_result.get("failed_count", 0),
-        }
-
     # ------------------------------------------------------------------
     # Sentence-boundary-aware chunking
     # ------------------------------------------------------------------
@@ -670,32 +652,6 @@ class VectorRAG:
             chunks.append(' '.join(current_chunk))
 
         return chunks if chunks else [text]
-
-    # ------------------------------------------------------------------
-    # Delete by metadata
-    # ------------------------------------------------------------------
-
-    def delete_by_source(self, source: str) -> int:
-        """Remove all chunks whose metadata['source'] matches *source*.
-        Returns the number of removed chunks."""
-        if not self.healthy:
-            return 0
-        try:
-            removed_ids = set()
-            for _lane_name, collection in self._collections_for_delete():
-                results = collection.get(
-                    where={"source": source},
-                    include=[],
-                )
-                ids = results.get("ids", [])
-                if ids:
-                    collection.delete(ids=ids)
-                    removed_ids.update(ids)
-            logger.info(f"Deleted {len(removed_ids)} chunks for source={source}")
-            return len(removed_ids)
-        except Exception as e:
-            logger.error(f"delete_by_source failed: {e}")
-            return 0
 
     # ------------------------------------------------------------------
     # Convenience

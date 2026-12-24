@@ -1,41 +1,59 @@
 import json
+import logging
 import os
 import platform
 import re
 import shutil
 import subprocess
+import threading
 import time
-import shlex
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 
 from core.platform_compat import (
     NVIDIA_PATH_CANDIDATES,
-    SSH_PATH_OVERRIDE,
     run_ssh_command,
 )
+from services.hwfit import remote_facts
+
+logger = logging.getLogger(__name__)
 
 CACHE_TTL = 24 * 3600  # 24 h — hardware probes are user-initiated via the Rescan button; bumped
                        # from 30 min so changing filters doesn't keep re-probing the rig every
                        # half-hour during a long session.
 
 
-_remote_host = None  # set by detect_system(host=...)
-_remote_port = None  # set by detect_system(ssh_port=...)
-_remote_platform = None  # set by detect_system(platform=...): "windows", "linux", "termux"
-_last_gpu_error = None  # set by _detect_nvidia() when nvidia-smi errors (driver mismatch, etc.)
+# A server that could not be scanned is asked again much sooner.
+ERROR_TTL = 30
+
+
+@dataclass
+class Scan:
+    """One hardware scan: the server it is about, and what is known so far."""
+
+    host: str | None = None  # None is this machine
+    port: str | None = None
+    answers: dict[str, str | None] = field(default_factory=dict)
+    gpu_error: str | None = None  # nvidia-smi exists but failed, for example after a driver update
+
+
+# Requests run side by side, so each scan has its own state.
+_scan: ContextVar[Scan] = ContextVar("hardware_scan", default=Scan())
+_scan_locks: dict[tuple, threading.Lock] = {}
+_scan_locks_guard = threading.Lock()
 
 
 def _run(cmd):
+    scan = _scan.get()
     try:
-        if _remote_host:
-            # Run command on remote host via SSH
-            if isinstance(cmd, list):
-                cmd_str = shlex.join(str(c) for c in cmd)
-            else:
-                cmd_str = cmd
+        if scan.host:
+            command = remote_facts.key(cmd)
+            if command in scan.answers:
+                return scan.answers[command]
             r = run_ssh_command(
-                _remote_host,
-                _remote_port,
-                cmd_str,
+                scan.host,
+                scan.port,
+                command,
                 timeout=15,
                 connect_timeout=5,
                 strict_host_key_checking=False,
@@ -81,35 +99,34 @@ def _group_gpus(gpus):
     return out
 
 
+def _query_nvidia(fields):
+    """Ask nvidia-smi for some fields of every GPU, or None without an answer."""
+    query = [f"--query-gpu={fields}", "--format=csv,noheader,nounits"]
+    out = _run(["nvidia-smi", *query])
+    if out or _scan.get().host:
+        return out
+    # The PATH of a service, or of WSL, often leaves out the folder of nvidia-smi.
+    # On a server, remote_facts looks in these folders.
+    for path in NVIDIA_PATH_CANDIDATES:
+        out = _run([path, *query])
+        if out:
+            return out
+    return None
+
+
+def _newest_compute_capability():
+    """The CUDA compute capability of the newest GPU, such as 8.9, or None.
+
+    A separate question, because an old nvidia-smi that does not know the field
+    refuses the whole query.
+    """
+    found = re.findall(r"^\s*(\d+\.\d+)\s*$", _query_nvidia("compute_cap") or "", re.MULTILINE)
+    return max(map(float, found), default=None)
+
+
 def _detect_nvidia():
-    global _last_gpu_error
-    _last_gpu_error = None
-    out = _run(["nvidia-smi", "--query-gpu=memory.total,name", "--format=csv,noheader,nounits"])
-    # Fallback: a non-interactive shell (or WSL) often has a minimal PATH
-    # that omits where nvidia-smi lives (/usr/bin, /usr/local/cuda/bin,
-    # /usr/lib/wsl/lib), so the first call silently returns nothing →
-    # "No GPU" on machines that DO have GPUs.
-    # Retry through a login shell with the common CUDA bin dirs on PATH.
-    if not out and _remote_host:
-        out = _run(
-            f"bash -lc '{SSH_PATH_OVERRIDE}"
-            "nvidia-smi --query-gpu=memory.total,name --format=csv,noheader,nounits'"
-        )
-    # Last resort: call nvidia-smi by absolute path. Some hosts have a login
-    # shell that isn't bash (or a profile that errors), so the bash -lc retry
-    # above still comes back empty even though the binary is right there.
-    # Also handles WSL where nvidia-smi lives at /usr/lib/wsl/lib/ — a path
-    # that may not be in the server process's PATH.
-    if not out:
-        for _p in NVIDIA_PATH_CANDIDATES:
-            # Use list form so subprocess.run (local) resolves the absolute path
-            # correctly instead of treating the whole string as an executable name.
-            if _remote_host:
-                out = _run(f"{_p} --query-gpu=memory.total,name --format=csv,noheader,nounits")
-            else:
-                out = _run([_p, "--query-gpu=memory.total,name", "--format=csv,noheader,nounits"])
-            if out:
-                break
+    _scan.get().gpu_error = None
+    out = _query_nvidia("memory.total,name")
     if not out:
         return None
 
@@ -120,14 +137,15 @@ def _detect_nvidia():
     if ("nvml" in _low or "driver/library version mismatch" in _low
             or "couldn't communicate" in _low or "no devices were found" in _low
             or "failed to initialize" in _low):
-        _last_gpu_error = out.strip().split("\n")[0][:140] or "NVIDIA driver error"
+        _scan.get().gpu_error = out.strip().split("\n")[0][:140] or "NVIDIA driver error"
         return None
 
     gpus = []
     # Devices nvidia-smi lists with a real name but a non-numeric memory.total.
     unified = []
-    # nvidia-smi lists GPUs in index order (0,1,2,...), so the row position is
-    # the CUDA device index we'd pass to CUDA_VISIBLE_DEVICES.
+    # nvidia-smi lists GPUs by PCI slot, so the row position is the index for
+    # CUDA_VISIBLE_DEVICES once CUDA counts the same way: the serve runner sets
+    # CUDA_DEVICE_ORDER=PCI_BUS_ID, because CUDA's default is fastest first.
     for idx, line in enumerate(out.strip().split("\n")):
         parts = [p.strip() for p in line.split(",")]
         if len(parts) >= 2:
@@ -172,6 +190,7 @@ def _detect_nvidia():
         "gpu_groups": groups,
         "homogeneous": len(groups) <= 1,
         "backend": "cuda",
+        "compute_capability": _newest_compute_capability(),
     }
 
 
@@ -202,12 +221,21 @@ def classify_amd_gfx(gfx):
     return gfx, "unknown"
 
 
+def drm_card_names(names):
+    """The graphics cards among *names* from /sys/class/drm, in card order.
+
+    The directory itself has no order, and by name card10 comes before card2.
+    """
+    cards = [m for m in (re.fullmatch(r"card(\d+)", name) for name in names) if m]
+    return [m.group(0) for m in sorted(cards, key=lambda m: int(m.group(1)))]
+
+
 def _detect_amd():
     """Detect AMD GPUs. Handles both discrete cards (with mem_info_vram_total)
     and APUs / unified-memory SoCs like Strix Halo (which expose
     mem_info_vis_vram_total instead, or only mem_info_gtt_total)."""
     def _read(path):
-        if _remote_host:
+        if _scan.get().host:
             val = _run(["cat", path])
             return val.strip() if val else None
         try:
@@ -217,13 +245,13 @@ def _detect_amd():
             return None
 
     def _list_drm_cards():
-        if _remote_host:
+        if _scan.get().host:
             out = _run(["ls", "/sys/class/drm"])
             if not out:
                 return []
-            return [e for e in out.split() if e.startswith("card") and "-" not in e]
+            return drm_card_names(out.split())
         try:
-            return [e for e in os.listdir("/sys/class/drm") if e.startswith("card") and "-" not in e]
+            return drm_card_names(os.listdir("/sys/class/drm"))
         except Exception:
             return []
 
@@ -241,11 +269,14 @@ def _detect_amd():
     try:
         cards = []
         is_apu = False
-        for _cidx, entry in enumerate(_list_drm_cards()):
+        # HIP counts AMD GPUs only, so another vendor's card takes no number.
+        _cidx = -1
+        for entry in _list_drm_cards():
             base = f"/sys/class/drm/{entry}/device"
             vendor = _read(f"{base}/vendor")
             if vendor != "0x1002":
                 continue
+            _cidx += 1
             # Discrete cards usually report real VRAM in mem_info_vram_total,
             # while some AMD APUs / Docker views expose a tiny vram_total and
             # the usable pool in vis_vram_total. Use the larger of those two;
@@ -319,7 +350,7 @@ def _detect_apple_silicon():
     (platform.system()=="Darwin") and over SSH (uname -s == Darwin).
     """
     # Gate to macOS — locally via platform, remotely via uname.
-    if _remote_host:
+    if _scan.get().host:
         if "darwin" not in (_run(["uname", "-s"]) or "").lower():
             return None
         arch = (_run(["uname", "-m"]) or "").lower()
@@ -418,7 +449,7 @@ def _detect_apple_silicon():
 
 def _read_file(path):
     """Read a file, locally or via SSH."""
-    if _remote_host:
+    if _scan.get().host:
         return _run(["cat", path])
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -452,7 +483,7 @@ def _get_ram_gb():
 
     # os.sysconf only exists on Unix; on Windows it's absent (AttributeError)
     # and these constants aren't defined — guard so this never raises there.
-    if not _remote_host and hasattr(os, "sysconf") and "SC_PHYS_PAGES" in getattr(os, "sysconf_names", {}):
+    if not _scan.get().host and hasattr(os, "sysconf") and "SC_PHYS_PAGES" in getattr(os, "sysconf_names", {}):
         try:
             pages = os.sysconf("SC_PHYS_PAGES")
             page_size = os.sysconf("SC_PAGE_SIZE")
@@ -492,13 +523,13 @@ def _get_cpu_name():
     if brand and brand.strip():
         return brand.strip()
 
-    if not _remote_host:
+    if not _scan.get().host:
         return platform.processor() or "unknown"
     return "unknown"
 
 
 def _get_cpu_count():
-    if _remote_host:
+    if _scan.get().host:
         # nproc on Linux; hw.ncpu via sysctl on a remote Mac (no nproc there).
         out = _run(["nproc"]) or _run(["sysctl", "-n", "hw.ncpu"])
         if out:
@@ -527,7 +558,7 @@ def _canonical_cpu_arch(value):
 
 
 def _get_cpu_arch():
-    if _remote_host:
+    if _scan.get().host:
         return _canonical_cpu_arch(_run(["uname", "-m"]) or "")
     return _canonical_cpu_arch(platform.machine())
 
@@ -550,19 +581,15 @@ def _powershell_encoded_for_ssh(script: str):
 
 
 def _probe_remote_platform():
-    """Best-effort OS detection over SSH when the caller didn't pass platform."""
-    out = _run("echo %OS%")
-    if out and "Windows_NT" in out:
+    """The kind of server, when the caller does not know it."""
+    system = (_run(["uname", "-s"]) or "").lower()
+    if system.startswith(("mingw", "msys", "cygwin")):  # Git for Windows
         return "windows"
-    uname = (_run(["uname", "-s"]) or "").strip().lower()
-    if uname == "darwin":
-        # Mac uses the linux detection path (_detect_apple_silicon over SSH).
-        return "linux"
-    if uname == "linux":
-        out = _run("test -d /data/data/com.termux && echo termux || echo linux")
-        if out and "termux" in out:
-            return "termux"
-    return "linux"
+    if not system:
+        return "windows" if "Windows_NT" in (_run("echo %OS%") or "") else "linux"
+    if system == "linux" and _run(["test", "-d", "/data/data/com.termux"]) is not None:
+        return "termux"
+    return "linux"  # a Mac is asked the same questions
 
 
 def _detect_windows():
@@ -625,7 +652,7 @@ def _detect_windows():
         $r | ConvertTo-Json -Compress
     """
     )
-    if _remote_host:
+    if _scan.get().host:
         # Remote: use -EncodedCommand so OpenSSH/cmd quoting does not break the script.
         out = _powershell_encoded_for_ssh(ps_cmd.strip())
     else:
@@ -706,7 +733,7 @@ def _cache_key(host: str, ssh_port: str, platform_name: str):
 
 def _is_containerized():
     """Best-effort check for whether the local Odysseus process is running in a container."""
-    if _remote_host:
+    if _scan.get().host:
         return False
 
     if os.path.exists("/.dockerenv"):
@@ -798,102 +825,59 @@ def detect_system(host="", ssh_port="", platform="", fresh=False):
     If host is set (e.g. 'user@server'), runs detection commands over SSH.
     platform: "windows", "linux", "termux", or "" (auto-detect).
     """
-    global _remote_host, _remote_port, _remote_platform
-
-    if host and not platform:
-        _remote_host = host
-        _remote_port = ssh_port or None
-        platform = _probe_remote_platform()
-        _remote_host = None
-        _remote_port = None
-
     cache_key = _cache_key(host, ssh_port, platform)
-    now = time.time()
-    if not fresh and cache_key in _cache_by_host:
-        ts, cached = _cache_by_host[cache_key]
-        if (now - ts) < CACHE_TTL:
-            return cached
-
-    _remote_host = host or None
-    _remote_port = ssh_port or None
-    _remote_platform = platform or None
-
-    # Windows: single PowerShell command for all hardware info
-    if _remote_platform == "windows" and _remote_host:
-        result = _detect_windows()
-        if result:
-            result = _attach_probe_context(result, host=host)
-            _remote_host = None
-            _remote_port = None
-            _remote_platform = None
-            _cache_by_host[cache_key] = (now, result)
-            return result
-        # SSH may work while the PowerShell hardware probe still fails.
-        result = {"error": f"Windows hardware probe failed for {host}", "host": host}
-        _remote_host = None
-        _remote_port = None
-        _remote_platform = None
-        _cache_by_host[cache_key] = (now, result)
+    asked_at = time.time()
+    with _scan_locks_guard:
+        lock = _scan_locks.setdefault(cache_key, threading.Lock())
+    # The page asks for the hardware and the models at once. One scan answers both.
+    with lock:
+        if cache_key in _cache_by_host:
+            scanned_at, result = _cache_by_host[cache_key]
+            age = time.time() - scanned_at
+            if scanned_at >= asked_at or (not fresh and age < (ERROR_TTL if result.get("error") else CACHE_TTL)):
+                return result
+        token = _scan.set(Scan(host=host or None, port=ssh_port or None))
+        try:
+            result = _attach_probe_context(_scan_system(platform), host=host)
+        finally:
+            _scan.reset(token)
+        _cache_by_host[cache_key] = (time.time(), result)
         return result
 
-    # Local Windows: the Linux /proc + /sys + os.sysconf path returns 0 GB RAM,
-    # "unknown" CPU and no GPU on Windows (and os.sysconf doesn't even exist),
-    # so detect locally via PowerShell/WMI instead. _detect_windows() runs the
-    # same probe used for remote Windows, but _run() executes it locally.
-    if not _remote_host and os.name == "nt":
+
+def _scan_system(platform):
+    scan = _scan.get()
+    if scan.host:
+        if platform != "windows":
+            try:
+                scan.answers = remote_facts.gather(scan.host, scan.port)
+            except remote_facts.Unreachable as error:
+                logger.info("Cookbook could not reach a server to scan its hardware: %s", error)
+                return {"error": f"Cannot connect to {scan.host}", "host": scan.host}
+            platform = platform or _probe_remote_platform()
+        if platform == "windows":
+            return _detect_windows() or {
+                "error": f"Windows hardware probe failed for {scan.host}", "host": scan.host}
+    elif os.name == "nt":
+        # /proc, /sys and os.sysconf do not exist here.
         result = _detect_windows()
         if result:
-            result = _attach_probe_context(result, host=host)
-            _cache_by_host[cache_key] = (now, result)
             return result
-        # PowerShell probe failed entirely — fall through to the generic path
-        # below so we at least return a well-shaped dict rather than crashing.
 
-    # Linux/Termux: existing multi-command detection
     total_ram = round(_get_ram_gb(), 1)
-    # If remote host returns 0 RAM, connection likely failed
-    if _remote_host and total_ram <= 0:
-        result = {"error": f"Cannot connect to {host}", "host": host}
-        _cache_by_host[cache_key] = (now, result)
-        _remote_host = None
-        _remote_port = None
-        _remote_platform = None
-        return result
-    available_ram = round(_get_available_ram_gb(), 1)
-    cpu_cores = _get_cpu_count()
-    cpu_name = _get_cpu_name()
-    cpu_arch = _get_cpu_arch()
-
+    if scan.host and total_ram <= 0:
+        return {"error": f"Cannot connect to {scan.host}", "host": scan.host}
+    system = {
+        "total_ram_gb": total_ram,
+        "available_ram_gb": round(_get_available_ram_gb(), 1),
+        "cpu_cores": _get_cpu_count(),
+        "cpu_name": _get_cpu_name(),
+        "cpu_arch": _get_cpu_arch(),
+    }
     gpu_info = _detect_apple_silicon() or _detect_nvidia() or _detect_amd()
-
-    if gpu_info:
-        result = {
-            "total_ram_gb": total_ram,
-            "available_ram_gb": available_ram,
-            "cpu_cores": cpu_cores,
-            "cpu_name": cpu_name,
-            "cpu_arch": cpu_arch,
-            "has_gpu": True,
-            "gpu_name": gpu_info["gpu_name"],
-            "gpu_vram_gb": gpu_info["gpu_vram_gb"],
-            "gpu_count": gpu_info["gpu_count"],
-            "gpu_cores": gpu_info.get("gpu_cores"),
-            "gpus": gpu_info.get("gpus", []),
-            "gpu_groups": gpu_info.get("gpu_groups", []),
-            "homogeneous": gpu_info.get("homogeneous", True),
-            "backend": gpu_info["backend"],
-            # Apple Silicon / AMD APUs share system RAM with the GPU — carry the
-            # flag through so callers can tell unified from discrete VRAM.
-            "unified_memory": gpu_info.get("unified_memory", False),
-        }
-    else:
-        backend = "cpu_arm" if cpu_arch == "arm64" else "cpu_x86"
-        result = {
-            "total_ram_gb": total_ram,
-            "available_ram_gb": available_ram,
-            "cpu_cores": cpu_cores,
-            "cpu_name": cpu_name,
-            "cpu_arch": cpu_arch,
+    if not gpu_info:
+        return {
+            **system,
             "has_gpu": False,
             "gpu_name": None,
             "gpu_vram_gb": None,
@@ -901,16 +885,29 @@ def detect_system(host="", ssh_port="", platform="", fresh=False):
             "gpus": [],
             "gpu_groups": [],
             "homogeneous": True,
-            "backend": backend,
+            "backend": "cpu_arm" if system["cpu_arch"] == "arm64" else "cpu_x86",
             # Set when nvidia-smi exists but failed (e.g. driver/library
             # version mismatch) — lets the UI say "GPU driver error" instead
             # of the misleading "No GPU".
-            "gpu_error": _last_gpu_error,
+            "gpu_error": scan.gpu_error,
         }
-
-    result = _attach_probe_context(result, host=host)
-    _remote_host = None
-    _remote_port = None
-    _remote_platform = None
-    _cache_by_host[cache_key] = (now, result)
-    return result
+    return {
+        **system,
+        "has_gpu": True,
+        "gpu_name": gpu_info["gpu_name"],
+        "gpu_vram_gb": gpu_info["gpu_vram_gb"],
+        "gpu_count": gpu_info["gpu_count"],
+        "gpu_cores": gpu_info.get("gpu_cores"),
+        "gpus": gpu_info.get("gpus", []),
+        "gpu_groups": gpu_info.get("gpu_groups", []),
+        "homogeneous": gpu_info.get("homogeneous", True),
+        "backend": gpu_info["backend"],
+        # What the ranking needs to know to leave out formats that the
+        # card cannot serve.
+        "gpu_arch": gpu_info.get("gpu_arch"),
+        "gpu_family": gpu_info.get("gpu_family"),
+        "compute_capability": gpu_info.get("compute_capability"),
+        # Apple Silicon / AMD APUs share system RAM with the GPU — carry the
+        # flag through so callers can tell unified from discrete VRAM.
+        "unified_memory": gpu_info.get("unified_memory", False),
+    }

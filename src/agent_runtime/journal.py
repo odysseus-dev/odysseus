@@ -11,6 +11,8 @@ import logging
 from typing import Any
 from uuid import uuid4
 
+from src.owner_identity import is_local_operator
+
 from .identity import ActionDispatchId, artifact_identity, artifact_version, digest
 
 
@@ -128,6 +130,8 @@ class ActionReceipt:
             'durable_effect_verified': False,
             'output_sha256': digest(result.get('output') or result.get('error') or result.get('stdout') or ''),
         }
+        # The app's tools name the record they changed here.
+        self._reported = str(result.get('response') or result.get('results') or '')[:500]
         if self.tool == 'write_file' and result.get('write_noop') is True:
             self.outcome['write_noop'] = True
         if unverified_patch:
@@ -306,6 +310,7 @@ class ActionJournal:
                      blocked=(a.outcome or {}).get('blocked', False),
                      approval_required=(a.outcome or {}).get('approval_pending', False),
                      action_id=a.action_id, execution_id=a.execution_id,
+                     reported=getattr(a, '_reported', ''),
                      resource_commit=getattr(a, '_resource_commit', None),
                      artifact_versions=a.artifact_versions, artifact_changes=a.artifact_changes)
                 for a in self.actions if a.outcome is not None]
@@ -347,7 +352,8 @@ def record_resource_commit(commit: ResourceCommit) -> None:
 
     receipt = current_action_receipt()
     authority = active_request_authority()
-    if commit.owner and receipt is not None and receipt.execution_attempted:
+    owned = commit.owner or (authority is not None and is_local_operator(authority.owner))
+    if owned and receipt is not None and receipt.execution_attempted:
         receipt._resource_commit = (commit if authority is None else replace(
             commit, session_id=str(authority.session_id or ''), project_id=authority.project_id,
             actor=str(getattr(authority, 'owner', '') or '')))

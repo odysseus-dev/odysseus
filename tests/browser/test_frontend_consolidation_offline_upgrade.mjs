@@ -328,9 +328,6 @@ async function main() {
     const settingsSearch = await import('/static/js/settings/search.js');
     res.settingsSearchImported = Boolean(settingsSearch);
 
-    const preflight = await import('/static/js/editor/preflight.js');
-    res.preflightImported = Boolean(preflight);
-
     const cookbookDirs = await import('/static/js/cookbookModelDirectories.js');
     res.normalizedDir = cookbookDirs.normalizeCookbookModelDir('home/user/models');
 
@@ -378,7 +375,6 @@ async function main() {
     testResults.carddavFormImported &&
     testResults.emailFormImported &&
     testResults.settingsSearchImported &&
-    testResults.preflightImported &&
     testResults.normalizedDir === '/home/user/models' &&
     testResults.cookbookScheduleImported &&
     testResults.authStatusImported &&

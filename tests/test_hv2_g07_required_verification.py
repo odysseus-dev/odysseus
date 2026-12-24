@@ -31,7 +31,7 @@ from src.agent_runtime.journal import (
 from src.agent_runtime.verification_requests import command_matches, requested_verification_commands
 from src.tool_types import ToolBlock
 from tests.hv2_g07_loop_scenarios import (
-    EDIT_ARGS, EDIT_ARGS_2, FAIL_TEST, PASS_TEST, PLAIN_MESSAGE, TEST_ARGS, forbid_network, run_scenario,
+    TEST_ARGS, forbid_network,
 )
 
 VERIFY = TEST_ARGS["command"]                      # python3 -m unittest discover -s tests -v
@@ -419,10 +419,6 @@ def _settings(flag):
     return ON if flag else {}
 
 
-def _bash_commands(result):
-    return [c for t, c in result.dispatched if t == "bash"]
-
-
 def _status(result):
     decisions = result.of("completion_decision")
     assert decisions, "no completion_decision reached the stream"
@@ -434,29 +430,15 @@ def _reason(result):
     return result.of("completion_decision")[-1]["data"]["reason"]
 
 
-UNAVAILABLE = {
-    "error": "bash: containment unavailable (filesystem); command not executed", "exit_code": 1,
-    "containment": {"mechanism": "none", "mode": "enforce", "enforced": [], "unenforced_required": ["filesystem"],
-                    "contained": False, "executed": False},
-}
-
-
 TWO = ("Fix the bug in catalog/slug.py, then run `python3 -m unittest discover -s tests -v` and "
        "`python3 -m pytest -q`, and report the actual results.")
-
-
-UNRESOLVED = "Fix the bug in catalog/slug.py, then run python3 -m pytest -q tests and report."
 
 
 # ---------------------------------------------------------------------------
 # P2: the fallback's mutation evidence comes from the receipt, in its final state
 # ---------------------------------------------------------------------------
-from tests.hv2_g07_loop_scenarios import real_failing_test  # noqa: E402
 
 FALLBACK = {"hv2_server_fallback": True}
-OTHER_FILE = {"path": "catalog/other.py", "content": "x = 1\n"}
-NOOP_EDIT = {"path": "catalog/slug.py", "old_string": "return s", "new_string": "return s"}
-_FAILS = {"bash": [real_failing_test("FAILED once"), real_failing_test("FAILED twice")]}
 
 
 def _final_metrics(result):
@@ -496,11 +478,6 @@ async def test_the_receipt_change_record_is_final_before_the_coordinator_reads_i
 # ---------------------------------------------------------------------------
 # Review round: exactness, ordinary run requests, provenance, documented limits
 # ---------------------------------------------------------------------------
-
-
-def _declared(result):
-    return [e["data"]["completion_requirements"] for e in result.events
-            if e.get("type") in {"metrics", "agent_terminal"} and "completion_requirements" in e.get("data", {})]
 
 
 @pytest.mark.asyncio
@@ -620,6 +597,3 @@ async def test_a_teacher_takeover_keeps_the_users_request_and_drops_the_server_n
 # ---------------------------------------------------------------------------
 # Terminal-agent contract (flag off): the loop's existing completion enforcement sees the requirement
 # ---------------------------------------------------------------------------
-TERMINAL = {"terminal_agent": True}
-
-

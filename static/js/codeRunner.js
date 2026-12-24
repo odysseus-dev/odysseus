@@ -6,10 +6,6 @@ import * as uiModule from './ui.js?v=20260916largetoolscroll1';
  * In-browser code runner for Python (Pyodide), JavaScript, and HTML
  */
 
-let pyodideInstance = null;
-let pyodideLoading = false;
-const pyodideQueue = [];
-
 /**
  * Get or create an output panel below the <pre> element
  */
@@ -98,103 +94,6 @@ function showOutput(panel, text, isError) {
 }
 
 /**
- * Lazy-load Pyodide from CDN
- */
-function loadPyodide() {
-  if (pyodideInstance) return Promise.resolve(pyodideInstance);
-  if (pyodideLoading) {
-    return new Promise((resolve, reject) => {
-      pyodideQueue.push({ resolve, reject });
-    });
-  }
-  pyodideLoading = true;
-
-  return new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = 'https://cdn.jsdelivr.net/pyodide/v0.27.5/full/pyodide.js';
-    script.onload = () => {
-      window.loadPyodide({ indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.27.5/full/' })
-        .then(py => {
-          pyodideInstance = py;
-          pyodideLoading = false;
-          pyodideQueue.forEach(q => q.resolve(py));
-          pyodideQueue.length = 0;
-          resolve(py);
-        })
-        .catch(err => {
-          pyodideLoading = false;
-          pyodideQueue.forEach(q => q.reject(err));
-          pyodideQueue.length = 0;
-          reject(err);
-        });
-    };
-    script.onerror = () => {
-      pyodideLoading = false;
-      const err = new Error('Failed to load Pyodide');
-      pyodideQueue.forEach(q => q.reject(err));
-      pyodideQueue.length = 0;
-      reject(err);
-    };
-    document.head.appendChild(script);
-  });
-}
-
-/**
- * Run Python code via Pyodide
- */
-export async function runPython(code, panel) {
-  showLoading(panel, 'Loading Python runtime (first time ~10 MB)...');
-
-  let py;
-  try {
-    py = await loadPyodide();
-  } catch (e) {
-    showOutput(panel, 'Failed to load Python runtime: ' + e.message, true);
-    return;
-  }
-
-  showLoading(panel, 'Running...');
-
-  const wrapper = `
-import sys, io
-_stdout = io.StringIO()
-_stderr = io.StringIO()
-sys.stdout = _stdout
-sys.stderr = _stderr
-try:
-    exec(${JSON.stringify(code)})
-except Exception as _e:
-    _stderr.write(str(_e))
-finally:
-    sys.stdout = sys.__stdout__
-    sys.stderr = sys.__stderr__
-(_stdout.getvalue(), _stderr.getvalue())
-`;
-
-  try {
-    const result = await Promise.race([
-      py.runPythonAsync(wrapper),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('Execution timed out (10 s)')), 10000))
-    ]);
-
-    const stdout = result.toJs ? result.toJs()[0] : (result[0] || '');
-    const stderr = result.toJs ? result.toJs()[1] : (result[1] || '');
-    if (result.destroy) result.destroy();
-
-    panel.innerHTML = '';
-    if (stderr) {
-      showOutput(panel, stderr, true);
-    } else if (stdout) {
-      showOutput(panel, stdout, false);
-    } else {
-      showOutput(panel, '(no output)', false);
-    }
-  } catch (e) {
-    showOutput(panel, e.message, true);
-  }
-}
-
-/**
  * Run JavaScript code in a sandboxed iframe
  */
 export function runJavaScript(code, panel) {
@@ -242,7 +141,6 @@ export function runJavaScript(code, panel) {
   const wrappedCode = `
 <!DOCTYPE html><html><body><script>
 var _logs = [];
-var _origLog = console.log;
 console.log = function() { _logs.push([].map.call(arguments, function(a) { try { return typeof a === 'object' ? JSON.stringify(a) : String(a); } catch(e) { return String(a); } }).join(' ')); };
 console.warn = function() { _logs.push('[warn] ' + [].map.call(arguments, String).join(' ')); };
 console.error = function() { _logs.push('[error] ' + [].map.call(arguments, String).join(' ')); };
@@ -353,5 +251,5 @@ export function run(btn) {
   }
 }
 
-const codeRunnerModule = { run, runPython, runJavaScript, runHTML, runServer };
+const codeRunnerModule = { run, runJavaScript, runHTML, runServer };
 export default codeRunnerModule;

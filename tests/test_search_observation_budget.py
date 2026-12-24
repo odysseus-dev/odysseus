@@ -46,6 +46,6 @@ def test_failure_status_is_not_lost_to_search_compaction():
 
 
 def test_other_tool_observations_keep_existing_budget():
-    output = preview_tool_result_text({'output': 'x' * 9000}, 'bash', {})
+    output = preview_tool_result_text({'output': 'x' * 9000}, 'read_file', {})
     assert output.startswith('x' * 8000)
     assert 'truncated at 8000' in output

@@ -115,3 +115,23 @@ async def test_deleted_session_settles_only_a_validated_launch(store, monkeypatc
     assert await bg_monitor._process_followup(rec) is bg_monitor.FollowupResult.TERMINAL_UNFOLLOWABLE
     assert settled == ([resource] if linkage == 'valid' else [])
     assert not monitor_session
+
+
+@pytest.mark.parametrize('auth, launched_by, chat_owner, continues', [
+    ('false', '__odysseus_local__', None, True),
+    # The startup sweep stored the chat under the account that exists.
+    ('false', '__odysseus_local__', 'alice', True),
+    ('false', 'alice', 'alice', True),
+    ('false', 'bob', 'alice', False),
+    ('true', '__odysseus_local__', 'alice', False),
+    ('true', '__odysseus_local__', None, False),
+])
+async def test_a_job_started_without_sign_in_continues_its_chat(
+        store, monkeypatch, monitor_session, auth, launched_by, chat_owner, continues):
+    import src.ai_interaction as ai
+    monkeypatch.setenv('AUTH_ENABLED', auth)
+    ai.get_session_manager().get_session('thread').owner = chat_owner
+    _, rec = seed(store, status='done', owner=launched_by)
+    outcome = await bg_monitor._process_followup(rec)
+    assert (outcome is bg_monitor.FollowupResult.COMPLETED) is continues
+    assert ('drained' in monitor_session) is continues

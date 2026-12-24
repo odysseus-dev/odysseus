@@ -120,7 +120,7 @@ def test_manual_skill_test_records_saved_turns_after_baseline(monkeypatch):
         # A real run ends with the completion gate's decision. Without one the
         # outcome reader correctly reports no trusted terminal outcome.
         yield "data: " + json.dumps({"type": "completion_decision", "data": {"status": "satisfied", "reason": "test"}})
-        yield "data: " + json.dumps({"type": "metrics", "data": {"agent_rounds": 1, "tool_calls": 1}})
+        yield "data: " + json.dumps({"type": "metrics", "data": {"rounds": 1, "tool_calls": 1}})
 
     async def fake_baseline(*args, **kwargs):
         return "baseline transcript", {"turns": 3, "tool_calls": 2}, None

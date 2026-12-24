@@ -2,6 +2,7 @@ from pathlib import Path
 
 from src import ai_interaction
 from src import document_processor as dp
+from src import model_lookup
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,21 +28,19 @@ def test_configured_vision_model_resolution_passes_owner(monkeypatch):
 def test_auto_detected_vision_model_resolution_passes_owner(monkeypatch):
     seen = []
 
-    def fake_resolve_model(spec, owner=None):
-        seen.append((spec, owner))
-        if spec == "llava":
-            return ("http://example.test/chat/completions", spec, {})
-        raise ValueError("not available")
+    def fake_resolve_first_model(names, owner=None):
+        seen.append(owner)
+        assert "llava" in names
+        return ("http://example.test/chat/completions", "llava", {})
 
-    monkeypatch.setattr(ai_interaction, "_resolve_model", fake_resolve_model)
+    monkeypatch.setattr(model_lookup, "resolve_first_model", fake_resolve_first_model)
 
     assert dp._resolve_vl_model("", owner="alice") == (
         "http://example.test/chat/completions",
         "llava",
         {},
     )
-    assert seen
-    assert all(owner == "alice" for _spec, owner in seen)
+    assert seen == ["alice"]
 
 
 def test_vision_analysis_uses_owner_scoped_primary_and_fallback(monkeypatch, tmp_path):
@@ -96,6 +95,5 @@ def test_request_vision_call_sites_pass_owner():
     assert "analyze_image_with_vl(path, owner=current_user)" in upload_source
     assert "_process_pdf(path, owner=owner)" in processor_source
     assert "_process_pdf(pdf_path, owner=user)" in document_source
-    assert "_resolve_vl_model(vl_model, owner=user)" in document_source
     assert "_resolve_vl_model(configured, owner=user)" in gallery_source
     assert "_process_pdf(tmp_path, owner=_owner(request))" in memory_source

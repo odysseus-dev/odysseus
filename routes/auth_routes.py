@@ -125,6 +125,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
     router = APIRouter(prefix="/api/auth", tags=["auth"])
 
     _login_limiter = RateLimiter(max_requests=15, window_seconds=60)
+    _failed_logins = RateLimiter(max_requests=20, window_seconds=900)  # per account
+    signed_in_from: dict[str, set[str]] = {}
     _signup_limiter = RateLimiter(max_requests=3, window_seconds=300)
     _setup_limiter = RateLimiter(max_requests=3, window_seconds=300)
 
@@ -211,25 +213,27 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
     @router.post("/login")
     async def login(body: LoginRequest, request: Request, response: Response):
-        if not _login_limiter.check(extract_client_ip(request)):
+        client_ip = extract_client_ip(request)
+        if not _login_limiter.check(client_ip):
             raise HTTPException(429, "Too many requests - try again later")
-        # Verify password first
         username = body.username.strip().lower()
+        # Past this limit an account only takes sign-ins from addresses that
+        # already signed in, so failing on purpose cannot lock its owner out.
+        if _failed_logins.is_full(username) and client_ip not in signed_in_from.get(username, ()):
+            raise HTTPException(429, "Too many requests - try again later")
         generation = auth_manager.get_user_created_stamp(username)
-        if not await asyncio.to_thread(auth_manager.verify_password, username, body.password) or generation is None:
-            raise HTTPException(401, "Invalid credentials")
-        # Check 2FA if enabled
-        if auth_manager.totp_enabled(username):
-            if not body.totp_code:
-                # Password OK but need TOTP — tell client to show code input
-                return {"ok": False, "requires_totp": True, "username": username}
-            if not auth_manager.totp_verify(username, body.totp_code):
-                raise HTTPException(401, "Invalid 2FA code")
-        # All checks passed — create session (password already verified above)
-        token = await asyncio.to_thread(
-            auth_manager.create_session_trusted, username, expected_generation=generation)
+        # One answer for a wrong name, password or code and for a missing code:
+        # anything else would tell a guesser that the password is right.
+        token = None
+        if (await asyncio.to_thread(auth_manager.verify_password, username, body.password)
+                and generation is not None
+                and auth_manager.totp_verify(username, body.totp_code or "")):
+            token = await asyncio.to_thread(
+                auth_manager.create_session_trusted, username, expected_generation=generation)
         if not token:
-            raise HTTPException(401, "Invalid credentials")
+            _failed_logins.check(username)
+            raise HTTPException(401, "The name, password or two-step code is not correct")
+        signed_in_from.setdefault(username, set()).add(client_ip)
         cookie_kwargs = dict(
             key=SESSION_COOKIE,
             value=token,
@@ -1614,8 +1618,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         # subscriber app is wired up correctly, this is what the green
         # checkmark + a phone ping confirms together.
         if preset == "ntfy":
-            import httpx
             from urllib.parse import urlparse
+            from src.url_safety import post_notification
             # Strip any path/query the user accidentally pasted in the
             # base URL (e.g. `http://host:8091/odysseus`) — otherwise
             # the topic gets appended after the path and we publish to
@@ -1640,12 +1644,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 elif auth_type == "header":
                     headers[integ.get("auth_header") or "Authorization"] = api_key
             try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    r = await client.post(
-                        full_url,
-                        content="Connectivity test from Odysseus. If you see this on your phone, ntfy is wired up correctly.",
-                        headers=headers,
-                    )
+                r = await post_notification(
+                    full_url,
+                    content="Connectivity test from Odysseus. If you see this on your phone, ntfy is wired up correctly.",
+                    headers=headers,
+                    timeout=8.0,
+                )
                 if r.is_success:
                     # Tell the user EXACTLY where it went and what to
                     # subscribe to on their phone, so they can match
@@ -1674,7 +1678,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 return {"ok": False, "message": f"{safe_msg}.{hint}"[:500]}
 
         if preset == "discord_webhook":
-            import httpx
+            from src.url_safety import post_notification
             webhook_url = (integ.get("base_url") or "").strip()
             if not webhook_url:
                 return {"ok": False, "message": "No webhook URL set — paste the full Discord webhook URL into the Base URL field."}
@@ -1686,8 +1690,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 }]
             }
             try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    r = await client.post(webhook_url, json=payload)
+                r = await post_notification(webhook_url, json=payload, timeout=8.0)
                 if r.is_success:
                     return {"ok": True, "message": "Test embed sent — check your Discord channel to confirm it arrived."}
                 return {"ok": False, "message": f"Discord returned HTTP {r.status_code}: {r.text[:200]}"}

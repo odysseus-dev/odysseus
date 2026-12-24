@@ -594,10 +594,6 @@
       "deployment": "js/document/ui/documentActions.js"
     },
     {
-      "source": "features/documents/ui/header/overflow.js",
-      "deployment": "js/document/ui/header/overflow.js"
-    },
-    {
       "source": "features/documents/ui/editor/markdownImages.js",
       "deployment": "js/document/ui/editor/markdownImages.js"
     },
@@ -674,6 +670,10 @@
       "deployment": "js/cookbook/domain/running/servePhase.js"
     },
     {
+      "source": "features/cookbook/domain/running/stoppedServer.js",
+      "deployment": "js/cookbook/domain/running/stoppedServer.js"
+    },
+    {
       "source": "features/documents/ui/panel/panelLifecycle.js",
       "deployment": "js/document/ui/panel/panelLifecycle.js",
       "legacyImports": [
@@ -690,6 +690,18 @@
     {
       "source": "features/cookbook/domain/serve/ggufFiles.js",
       "deployment": "js/cookbook/domain/serve/ggufFiles.js"
+    },
+    {
+      "source": "features/cookbook/domain/serve/contextMemory.js",
+      "deployment": "js/cookbook/domain/serve/contextMemory.js"
+    },
+    {
+      "source": "features/cookbook/domain/serve/commandText.js",
+      "deployment": "js/cookbook/domain/serve/commandText.js"
+    },
+    {
+      "source": "features/cookbook/domain/server/remoteCommand.js",
+      "deployment": "js/cookbook/domain/server/remoteCommand.js"
     },
     {
       "source": "features/tours/domain/tourDefinitions.js",

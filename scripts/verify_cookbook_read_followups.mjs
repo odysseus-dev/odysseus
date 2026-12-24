@@ -85,7 +85,7 @@ try {
           exactly_one_execution: starts.length === 1 && expectedStarts.length === 1,
           empty_arguments: expectedStarts.length === 1 && Object.keys(args).length === 0,
           exactly_one_successful_output: successes.length === 1,
-          no_mutation_tool: !starts.some(event => ['download_model', 'serve_model', 'serve_preset', 'stop_served_model', 'cancel_download', 'adopt_served_model'].includes(event.tool)),
+          no_mutation_tool: !starts.some(event => ['download_model', 'serve_model', 'serve_preset', 'stop_served_model', 'cancel_download'].includes(event.tool)),
           no_stream_error: !events.some(event => ['error', 'invalid_sse'].includes(event.type)),
         };
         result.turns.push({

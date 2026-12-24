@@ -2,16 +2,9 @@
 failure.
 
 The vector index reports `.healthy` only at init time. If the embedding
-backend dies later (OOM, model evicted, remote endpoint down), the per-fact
-`find_similar` / `add` calls raise. Before the fix these exceptions escaped the
-dedup loop, jumped past `memory_manager.save(...)`, and were swallowed by the
-function's outer try/except — so EVERY validated fact from the session was
-silently lost (the feature promises "Errors are logged, never raised", but it
-also quietly dropped all the data).
-
-After the fix a degraded vector store falls through to the text/fuzzy dedup
-path (which the code already maintains "when vector index is unavailable") and
-the facts still land in the JSON store.
+backend dies later (OOM, model evicted, remote endpoint down), the `search` and
+`add` calls raise. That must not cost the facts: the comparison by words still
+works and they land in the JSON store.
 """
 
 import asyncio
@@ -41,7 +34,7 @@ class _BrokenVectorStore:
 
     healthy = True
 
-    def find_similar(self, text, threshold=0.72):
+    def search(self, query, k):
         raise RuntimeError("embedding backend unavailable")
 
     def add(self, memory_id, text):
@@ -85,41 +78,37 @@ def test_extraction_persists_facts_when_vector_store_fails_at_runtime(monkeypatc
     assert "Alice prefers tea over coffee" in texts
 
 
-def test_healthy_vector_store_still_dedups_normally(monkeypatch):
-    """Control: a vector hit on the user's OWN memory is honored (deduped) and
-    add is not called. The vector store is a shared collection with no owner
-    metadata, so a hit is only treated as a duplicate when the matched id
-    resolves to this user's own (or legacy unowned) memory — otherwise the
-    fact would be a cross-tenant false drop. Here the match is alice's own
-    memory, so the dedup must still fire."""
+def test_the_model_sees_what_is_known_under_other_words(monkeypatch):
+    """The index finds "home city" for "lives in". It shares its collection with
+    every account, so a hit that belongs to somebody else is left out."""
+    asked = []
 
     async def _fake_llm(url, model, messages, **kwargs):
-        return '[{"text": "Alice lives in Lisbon", "category": "fact", "evidence": "I live in Lisbon"}]'
+        asked.append(messages[-1]["content"])
+        return '[{"text": "Alice lives in Lisbon", "evidence": "I live in Lisbon", "replaces": 1}]'
 
     monkeypatch.setattr(src.llm_core, "llm_call_async", _fake_llm)
     monkeypatch.setattr(src.event_bus, "fire_event", lambda *a, **k: None)
 
     with tempfile.TemporaryDirectory() as data_dir:
         mgr = MemoryManager(data_dir)
-        # Seed alice's own memory (persisted so load_all sees it) and point
-        # find_similar at its real id.
-        seeded = mgr.add_entry("Alice's home city is Lisbon", source="auto",
-                               category="fact", owner="alice")
-        mgr.save([seeded])
+        own = mgr.add_entry("Alice's residence: Lisbon", owner="alice")
+        other = mgr.add_entry("Bob keeps a secret flat", owner="bob")
+        mgr.save([own, other])
 
-        class _DedupVectorStore:
+        class _Vector:
             healthy = True
+            added = []
 
-            def find_similar(self, text, threshold=0.72):
-                return seeded["id"]  # matches alice's own seeded memory
+            def search(self, query, k):
+                return [{"memory_id": other["id"], "score": 0.9}, {"memory_id": own["id"], "score": 0.8}]
 
-            def add(self, memory_id, text):  # pragma: no cover - should not run
-                raise AssertionError("add should not be called for a deduped fact")
+            def add(self, memory_id, text):
+                self.added.append((memory_id, text))
 
-        _run(extract_and_store(
-            _FakeSession(), mgr, _DedupVectorStore(),
-            endpoint_url="http://x", model="m", headers=None,
-        ))
-        # The new fact was deduped against alice's own memory, so only the
-        # seeded entry remains (no duplicate added).
-        assert [e["text"] for e in mgr.load(owner="alice")] == ["Alice's home city is Lisbon"]
+        _run(extract_and_store(_FakeSession(), mgr, _Vector(), endpoint_url="http://x", model="m"))
+
+        assert "1. Alice's residence: Lisbon" in asked[0]
+        assert "Bob" not in asked[0]
+        assert [e["text"] for e in mgr.load(owner="alice")] == ["Alice lives in Lisbon"]
+        assert _Vector.added == [(own["id"], "Alice lives in Lisbon")]

@@ -20,6 +20,7 @@ from src.agent_runtime.resources import (
     backend_from_dict, intersect_roots, seal_owned_scopes,
 )
 from src.agent_runtime.execution_policy import AutonomyBinding, AUTONOMOUS_MODES, PolicyMode
+from src.owner_identity import acting_owner as _owner, is_local_operator
 from src.tool_policy import ToolPolicy, build_effective_tool_policy
 from src.tool_security import (
     PLAN_MODE_UNQUALIFIED_DENY, owner_is_admin_or_single_user,
@@ -29,10 +30,6 @@ from src.turn_contract import (
     FAMILY_TOOLS, canonical_tool, requested_capabilities,
     RequiredReadOperation, required_read_operation_for_request, selected_tools_for_request,
 )
-
-
-def _owner(value):
-    return str(value or "").strip().casefold()
 
 
 def _owner_created(owner):
@@ -74,6 +71,9 @@ def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+_ATTACHMENT_REF = "odysseus://attachment/"
+
+
 @dataclass(frozen=True)
 class ExactOperation:
     tool: str
@@ -91,6 +91,10 @@ class ExactOperation:
         qualified = qualified_native_capability(transport_tool)
         if qualified is not None and transport_tool != "create_document":
             return cls(tool, qualified.canonical_input(content), transport_tool=transport_tool)
+        if tool == "read_file" and content.strip().startswith(_ATTACHMENT_REF):
+            # A call with only a path reaches here as that path. Attachments
+            # are bound, granted and approved by their structured form.
+            content = _json({"path": content.strip()})
         normalized = content
         payload = None
         raw_input = tool in {"bash", "python"} or tool.startswith("scheduled__")
@@ -109,6 +113,50 @@ class ExactOperation:
                 raise ValueError("Browser action must be a string")
             action = action.strip().casefold() if action else None
         return cls(tool, normalized, action, transport_tool)
+
+
+def _whole_attachment_read(operation):
+    """The input that reads all of the attachment a read_file call takes a part of."""
+    if (operation.tool != "read_file" or _ATTACHMENT_REF not in operation.input
+            or not operation.input.startswith("{")):
+        return None
+    path = json.loads(operation.input).get("path")
+    return _json({"path": path}) if isinstance(path, str) and path.startswith(_ATTACHMENT_REF) else None
+
+
+def _read_arguments(tool, action, content):
+    """The arguments of a declared read, without those that ask for nothing.
+
+    A grant stores a read as JSON, while some tools receive their calls as
+    text. Models also spell out defaults: an empty filter, archived=false.
+    """
+    from src.turn_contract import _SAFE_READ_ARGS
+
+    declared = _SAFE_READ_ARGS.get((tool, action))
+    if declared is None:
+        return None
+    if content.startswith("{"):
+        args = json.loads(content)
+    elif tool in {"list_sessions", "list_models"}:
+        args = {"filter": content.strip()}
+    elif tool == "manage_memory":
+        args = {"action": action, "text": content.partition("\n")[2].strip()}
+    else:
+        return None
+    return {name: value for name, value in args.items()
+            if value not in (None, "") and not (value is False and declared.get(name) is bool)}
+
+
+def is_same_read(operation, content):
+    """Whether *operation* is the read that *content* stores for the same tool."""
+    wanted = _read_arguments(operation.tool, operation.action, content)
+    asked = _read_arguments(operation.tool, operation.action, operation.input)
+    if wanted is None or asked is None:
+        return False
+    if "limit" not in wanted and type(asked.get("limit")) is int and asked["limit"] > 0:
+        # The request named no number, and a page of the list is the same list.
+        del asked["limit"]
+    return _json(asked) == _json(wanted)
 
 
 @dataclass(frozen=True)
@@ -131,7 +179,9 @@ class OperationGrant:
     def permits(self, operation):
         return (self.tool == operation.tool
                 and (self.actions is None or operation.action in self.actions)
-                and (self.inputs is None or operation.input in self.inputs))
+                and (self.inputs is None or operation.input in self.inputs
+                     or _whole_attachment_read(operation) in self.inputs
+                     or any(is_same_read(operation, content) for content in self.inputs)))
 
     def intersect(self, other):
         if self.tool != other.tool:
@@ -285,7 +335,7 @@ class RequestAuthority:
                        owner_created=_owner_created(_owner(owner)))
 
     def bound_to(self, *, owner=None, session_id=None, workspace=None):
-        return (self.owner == _owner(owner) and self.session_id == str(session_id or "")
+        return (_owner(self.owner) == _owner(owner) and self.session_id == str(session_id or "")
                 and self.workspace == str(workspace or ""))
 
     def owner_is_current(self):
@@ -424,8 +474,12 @@ class RequestAuthority:
                        autonomy=autonomy)
 
     def continuation(self, *, owner=None, session_id=None):
-        """A server continuation may rebind a session, never change owner/grants."""
-        if self.owner != _owner(owner):
+        """A server continuation may rebind a session, never change owner/grants.
+
+        The local operator of an install without sign-in continues in any of its
+        chats: the startup sweep stores them under the account that exists.
+        """
+        if _owner(self.owner) != _owner(owner) and not is_local_operator(_owner(self.owner)):
             return RequestAuthority.empty(owner=owner, session_id=session_id)
         rebound = str(session_id or "")
         if self.project_id is not None and self.session_id != rebound:
@@ -714,6 +768,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                              image_attachment=False, capabilities=None, client_runtime_context=None,
                              execution_allowed=False, project_id=None, autonomy=None,
                              autonomy_enables_execution=False, canonical_catalog=False,
+                             observations=frozenset(),
                              allow_manager_proposals=False):
     """Deterministic server policy over semantic facts, never schema inventory.
 
@@ -723,14 +778,17 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     under YOLO turns approval-only tools inside the chosen permissions into
     grants. Eligibility (``execution_allowed``), tool policy and denials are
     unchanged; a stale or mismatched binding is dropped.
+
+    ``observations`` adds tools for reading only, whatever the wording suggests.
     """
     if not isinstance(request_text, str):
         raise TypeError("Authority requires trusted request text")
+    owner = _owner(owner)
     grant = None
     if autonomy is not None:
         if not isinstance(autonomy, AutonomyBinding):
             raise TypeError("Autonomy must be a server-issued binding")
-        grant = autonomy.current(owner=_owner(owner), session_id=str(session_id or ""),
+        grant = autonomy.current(owner=owner, session_id=str(session_id or ""),
                                  workspace=str(workspace or ""),
                                  project_id=str(project_id).strip() if project_id else None)
     autonomous_workspace = bool(grant is not None and workspace and "workspace" in grant.permissions)
@@ -758,7 +816,8 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     from backend.agent.capabilities import (
         resolve_capabilities, presentation_text, workspace_presentation, WORKSPACE_TOOLS,
         email_service_intent, workspace_email_tools, explicit_execution_request, explanatory_request,
-        EXACT_WORKSPACE_WRITERS, canonical_observation_tools, explicit_manager_write, explicitly_read_only_request)
+        EXACT_WORKSPACE_WRITERS, canonical_observation_tools, cookbook_proposals, explicit_manager_write,
+        explicitly_read_only_request)
     explicit_write = explicit_manager_write(request_text) if canonical_catalog and operation is None else None
     if explicit_write is not None:
         tools.add(explicit_write[0])
@@ -789,7 +848,9 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     tools.update(autonomy_floor)
     if execution_allowed is True and workspace_execution:
         tools.update(WORKSPACE_TOOLS)
-    observation_only = exact_only = frozenset()
+    observation_only = frozenset(observations) - tools
+    exact_only = frozenset()
+    tools.update(observation_only)
     if canonical_catalog:
         # Keep the existing consent ceiling for mutations while exposing
         # eligible observations independently of lexical task families.
@@ -802,22 +863,31 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             # An unclassified request can propose a new document in the
             # current owner's collection through Gate08's exact approval.
             exact_only |= {'create_document'}
+        if allow_manager_proposals and owner and session_id and intent.required_read is None:
+            from src.agent_runtime.user_mcp import proposable_tools, trusted_reads
+
+            read_only = explicitly_read_only_request(request_text)
+            proposed = proposable_tools(request_text, history, read_only=read_only)
+            tools |= trusted_reads(proposed)
+            exact_only |= proposed - tools
+            if not read_only:
+                exact_only |= cookbook_proposals(request_text) - tools
         tools.update(exact_only)
         from src.tool_security import is_public_blocked_tool
 
         if owner_is_admin_or_single_user(owner):
             # Generic API operations still require a separately bound approval.
             tools.add('app_api')
-            from src.integrations import load_integrations
+            from src.integrations import enabled_integrations
 
-            if load_integrations():
+            if enabled_integrations():
                 tools.add('api_call')
             else:
                 tools.discard('api_call')
         else:
             tools = {name for name in tools if not is_public_blocked_tool(name)}
     from src.agent_runtime.remote_resources import seal_backends
-    backends = seal_backends(sorted(tools), context=client_runtime_context, owner=_owner(owner))
+    backends = seal_backends(sorted(tools), context=client_runtime_context, owner=owner)
     if canonical_catalog:
         # Only the generic API selector can bind its backend during exact
         # approval. Other external capabilities require a seal at ingress.
@@ -854,17 +924,17 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                        if isinstance(resource, NativeBackendResource)
                        and resource.tool_id in exact_only
                        and resource.tool_id in approvable)
-    owner_id, thread_id = _owner(owner), str(session_id or "")
-    authority = RequestAuthority(uuid4().hex, owner_id, thread_id,
+    thread_id = str(session_id or "")
+    authority = RequestAuthority(uuid4().hex, owner, thread_id,
         str(workspace or ""), tuple(grants), backend_resources=tuple(
             r for r in backends if canonical_tool(r.tool_id) in resolution.ceiling),
-        owned_scopes=seal_owned_scopes(owner_id, thread_id, owned_tools),
+        owned_scopes=seal_owned_scopes(owner, thread_id, owned_tools),
         approvable=frozenset(approvable),
         project_id=str(project_id).strip() if project_id else None,
         autonomy=grant.binding() if grant is not None else None,
         approval_grants=tuple(g for g in resolution.approval_grants
                               if NativeBackendResource(g.tool) in backends),
-        owner_created=_owner_created(owner_id))
+        owner_created=_owner_created(owner))
     return authority.restrict(policy or build_effective_tool_policy(last_user_message=request_text))
 
 
@@ -999,11 +1069,18 @@ def task_operation(task_type, action, prompt):
     return None
 
 
+def _task_observations(prompt, task_type):
+    from backend.agent.capabilities import named_collection_reads
+
+    return named_collection_reads(prompt) if task_type == "llm" else frozenset()
+
+
 def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY):
     """Only direct ingress grants; a model-created task is capped by its parent."""
     operation = task_operation(task_type, action, prompt)
     authority = create_request_authority(str(prompt or ""), owner=owner,
-        execution_allowed=(task_type == 'llm' and owner_is_admin_or_single_user(owner)))
+        execution_allowed=(task_type == 'llm' and owner_is_admin_or_single_user(owner)),
+        observations=_task_observations(prompt, task_type))
     if operation is not None:
         authority = replace(authority, grants=(OperationGrant(operation.tool,
             inputs=frozenset({operation.input})),))
@@ -1044,7 +1121,8 @@ def _current_task_authority(prompt, task_type, action, *, owner, workspace):
     operation = task_operation(task_type, action, prompt)
     authority = create_request_authority(
         str(prompt or ""), owner=owner, workspace=workspace or None,
-        execution_allowed=(task_type == "llm" and owner_is_admin_or_single_user(owner)))
+        execution_allowed=(task_type == "llm" and owner_is_admin_or_single_user(owner)),
+        observations=_task_observations(prompt, task_type))
     if operation is not None:
         authority = replace(authority, grants=(OperationGrant(
             operation.tool, inputs=frozenset({operation.input})),))
@@ -1081,6 +1159,44 @@ def _narrow_legacy_background_authority(authority):
     return replace(authority, grants=kept, approvable=frozenset(), approval_grants=())
 
 
+def _task_authority_for(authority, owner, session_id):
+    """Fit a stored task authority to the owner and the chat of this run."""
+    # A task from the Tasks panel is saved before it has a chat.
+    without_chat = not authority.inherited and not authority.session_id
+    owner = _owner(owner)
+    if owner != authority.owner and is_local_operator(_owner(authority.owner)):
+        # Saved without sign-in. The startup sweep then stores the task under
+        # the account that exists, and the same operator still runs it.
+        def owned(resource):
+            return replace(resource, owner=owner) if getattr(resource, "owner", "") else resource
+        authority = replace(
+            authority, owner=owner, owner_created=_owner_created(owner),
+            resource_roots=tuple(owned(root) for root in authority.resource_roots),
+            backend_resources=tuple(owned(backend) for backend in authority.backend_resources),
+            owned_scopes=tuple(owned(scope) for scope in authority.owned_scopes),
+            launch_scopes=tuple(replace(scope, root=owned(scope.root)) for scope in authority.launch_scopes),
+            process_resources=(), job_resources=(), browser_sessions=(), browser_pages=())
+    authority = authority.without_autonomy().continuation(owner=owner, session_id=session_id)
+    if without_chat and authority.session_id:
+        # Its grants for notes, documents and the like had no collection yet.
+        authority = replace(authority, owned_scopes=seal_owned_scopes(
+            authority.owner, authority.session_id, {grant.tool for grant in authority.grants}))
+    return authority
+
+
+def _with_trusted_mcp(authority, prompt):
+    """Add the reading tools of trusted MCP servers. The trust and the connection are those of this run."""
+    from src.agent_runtime.remote_resources import seal_backends
+    from src.agent_runtime.user_mcp import proposable_tools, trusted_reads
+
+    if not owner_is_admin_or_single_user(authority.owner):
+        return authority
+    names = trusted_reads(proposable_tools(prompt, read_only=True))
+    backends = seal_backends(sorted(names), owner=authority.owner)
+    return replace(authority, backend_resources=(*authority.backend_resources, *backends),
+                   grants=(*authority.grants, *(OperationGrant(backend.tool_id) for backend in backends)))
+
+
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):
     try:
         value = json.loads(snapshot)
@@ -1091,9 +1207,21 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         version = document.get("version") if isinstance(document, dict) else None
         if type(version) is int and version < 6:
             authority = _narrow_legacy_task_authority(authority, prompt, task_type, action)
-        return authority.without_autonomy().continuation(owner=owner, session_id=session_id)
+        authority = _task_authority_for(authority, owner, session_id)
+        return _with_trusted_mcp(authority, prompt) if task_type == "llm" else authority
     except (ValueError, TypeError, KeyError, AttributeError):
         return RequestAuthority.empty(owner=owner, session_id=session_id)
+
+
+def task_needs_permission(snapshot, prompt, task_type, action, *, owner=None):
+    """Whether a task has no usable permission, as when an earlier version saved it.
+
+    Nothing grants one afterwards except its owner, by hand. A task whose
+    permission is readable but too small for its action is not reported here:
+    a model may have created it, and its limits are deliberate.
+    """
+    authority = restore_task_authority(snapshot, prompt, task_type, action, owner=owner)
+    return not authority.inherited or not authority.owner_is_current()
 
 
 def _background_path(job_id):

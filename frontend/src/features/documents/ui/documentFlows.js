@@ -4,7 +4,10 @@
  */
 
 import { _ensureDocChipRegistered, _hideLoadingOverlay, _minimizeNotesForDocumentOpen, _showLoadingOverlay, _syncDocIndicator, closePanel, openPanel, renderTabs, saveCurrentToMap, showEmptyState, switchToDoc } from '../application/documentCommands.js';
-import { _docActiveKey, _docMinimizedKey, _docOpenKey, _forgetActiveDoc, _markDocVisibleState, addDocToTabs, clearMarkdownDraft } from '../application/documentSession.js';
+import {
+  _docActiveKey, _docOpenKey, _forgetActiveDoc, _markDocVisibleState, addDocToTabs,
+  clearMarkdownDraft,
+} from '../application/documentSession.js';
 import { API_BASE, _closingDocs, _deletedDocIds, _documentNavigationGeneration, _inFlightDeletes, _lastSessionId, _minimizedDocId, activeDocId, beginDelete, bumpNavigationGeneration, docs, endDelete, isOpen, markDeleted, registerDocument, releaseClosingDraft, removeDocument, retainClosingDraft, setActiveDocId, setLastSessionId, setMinimizedDocId, setPanelOpen } from '../application/documentState.js';
 import { _cancelAutoSave, _pendingAutoSaves, _saveClosingDraft, _scheduleAutoSave, saveDocument } from '../application/persistence.js';
 import { _isRichTextLang } from '../domain/documentKinds.js';
@@ -67,11 +70,14 @@ export function _closeWithoutDeleting(deleteDoc = false) {
 
 export function _detachDocFromSession(docId, { toast = false } = {}) {
     const doc = docs.get(docId);
+    if (!doc) return; // Already closed: its content is unknown, so it is not ours to discard.
     _cancelAutoSave(docId);
     _cancelPdfPaneSave(docId);
     _syncPdfPaneToDoc(docId, { markDirty: false });
-    const hasContent = doc && (doc._visualSyncBlocked || (doc.content || '').trim().length > 0);
-    if (hasContent) {
+    const title = (doc.title || '').trim();
+    // Closing discards only a document nobody named or wrote in.
+    const keep = doc._visualSyncBlocked || (doc.content || '').trim() || (title && title !== 'Untitled');
+    if (keep) {
       _saveClosingDraft(docId, doc);
       if (toast && uiModule) uiModule.showToast('Document closed');
     } else {
@@ -79,7 +85,7 @@ export function _detachDocFromSession(docId, { toast = false } = {}) {
       markDeleted(docId);
       fetch(`${API_BASE}/api/document/${docId}`, { method: 'DELETE' }).catch(() => {});
     }
-    _forgetActiveDoc(doc?.sessionId || _lastSessionId, docId);
+    _forgetActiveDoc(doc.sessionId || _lastSessionId, docId);
     removeDocument(docId);
     _syncDocIndicator();
   }
@@ -103,7 +109,7 @@ export async function closeTab(docId) {
     if (!nextId) {
       setActiveDocId(null);
       closePanel();
-      (document.getElementById('message') || document.getElementById('doc-indicator-btn'))?.focus();
+      document.getElementById('message')?.focus();
       return;
     }
     if (activeDocId === docId) {
@@ -373,7 +379,6 @@ export async function loadSessionDocs(sessionId, opts = {}) {
     setLastSessionId(sessionId);
     const restoreMode = !!opts.restoreMode;
     const shouldRestoreOpen = localStorage.getItem(_docOpenKey(sessionId)) === '1';
-    const shouldRestoreMinimized = localStorage.getItem(_docMinimizedKey(sessionId)) === '1';
 
     // Save current editor content to map before tearing down
     if (activeDocId && docs.has(activeDocId)) {

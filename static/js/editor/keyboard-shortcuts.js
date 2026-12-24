@@ -35,7 +35,6 @@
  *   redo:                   () => void,
  *   toggleShortcuts:        (show?: boolean) => void,
  *   confirmTransform:       () => void,
- *   cancelTransform:        () => void,
  *   nudgeTransform:         (dx: number, dy: number) => boolean,
  *   startTransform:         () => void,
  *   resizeCustomPrompt:     () => void,
@@ -68,7 +67,7 @@ export function wireKeyboardShortcuts(deps) {
   const {
     toolbar, toolKeyMap,
     composite, saveState, undo, redo,
-    toggleShortcuts, confirmTransform, cancelTransform, startTransform, nudgeTransform,
+    toggleShortcuts, confirmTransform, startTransform, nudgeTransform,
     resizeCustomPrompt, addEmptyLayer, brushSizeSync, openLayerAdjustment,
     invertSelection,
     wandDeleteSelection, wandCopyToNewLayer, copyPixelsToClipboard,

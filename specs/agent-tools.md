@@ -6,7 +6,7 @@ Last updated: dev@c74f475 | 2026-10-15
 
 This spec covers agent/tool behavior in:
 
-- `src/agent_loop.py`, `src/clean_agent_preview.py`, `src/turn_contract.py`, `src/agent_evidence.py`, and `src/agent_trace.py`;
+- `src/agent_loop.py`, `src/clean_agent_preview.py`, `src/turn_contract.py`, and `src/agent_evidence.py`;
 - `src/agent_runtime/` authority, resource binding, action journal, durable effects, completion, and context resolution modules;
 - `src/containment.py`, `src/process_ownership.py`, `src/process_lifecycle.py`, and `src/browser_identity.py`;
 - `src/llm_core.py`;
@@ -34,7 +34,7 @@ This spec covers agent/tool behavior in:
 - `routes/chat_routes.py`, `routes/chat_helpers.py`, `routes/model_routes.py`, `routes/skills_routes.py`, canonical `routes/mcp/mcp_routes.py` plus its shim, and `routes/workspace_routes.py`;
 - `mcp_servers/*.py`;
 - frontend stream/admin/settings files that display tool events, workspaces, and disabled tools;
-- `tests/test_agent_loop.py`, `tests/test_tool_*`, and focused MCP/public-policy/schema tests.
+- `tests/test_canonical_*`, `tests/test_agent_*`, `tests/test_tool_*`, and focused MCP/public-policy/schema tests.
 
 ## Agent Loop
 
@@ -95,22 +95,26 @@ Long-running bash jobs can be detached with background markers. `src.bg_jobs` ow
 
 Loop-breaker final-answer rounds, explicit repeated-tool/intent-nudge guard events, round-cap continuation signals, optional verifier retries, and teacher escalation are recovery behavior owned by `agent_loop` and `src.teacher_escalation`.
 
+Teacher takeover is off by default and set by an administrator (`teacher_enabled`, `teacher_model`). `failure_reason()` starts it only for a failure the run itself shows: the completion decision, the last call failing or being rejected, a claim without any call, or an answer that says the model cannot do it. A policy denial, a question back, or a pending approval is not a failure. The teacher runs once, with the student's permissions and a record of its calls; both answers are saved, and the second carries `takeover` metadata. When the teacher used tools, it writes a skill that is saved only after the user approves its exact text.
+
 Approval replay injects the sealed first tool result before the resumed model round. If that replay round has neither assistant prose nor reasoning, `_append_tool_results()` omits the empty assistant spacer so Anthropic-compatible payloads do not contain a rejected non-final empty assistant message; reasoning-only carriers remain a documented compatibility edge.
 
 ## Security And Policy
 
 - `src.tool_security` owns non-admin blocked-tool decisions.
 - Non-admin users must not reach admin tools through agent mode, MCP, retrieval, or loopback calls.
-- Agent owner is passed from chat route `get_current_user(request)`. In `AUTH_ENABLED=false` mode this is `None`, not the `""` value returned by route dependencies. `blocked_tools_for_owner()`, schema hiding, and `execute_tool_block()` all use that owner.
+- Agent owner is passed from chat route `get_current_user(request)`. In `AUTH_ENABLED=false` mode this is `None`, not the `""` value returned by route dependencies. `src.owner_identity.acting_owner()` then gives the turn the local operator's identity (`__odysseus_local__`): history, owned records, uploads, mailbox selections, and approvals accept it through `owns_record()`, whichever account the startup sweep stored them under. Tools still receive `None`, so new records are saved without an owner, as the panels save them. With sign-in on, a missing owner stays missing and is refused. `blocked_tools_for_owner()`, schema hiding, and `execute_tool_block()` all use that owner.
 - Current dev tool security treats explicit `AUTH_ENABLED=false` as single-user even when an auth store exists, while auth-enabled pre-setup callers remain non-admin.
 - Path-based tools must remain confined to allowed roots and reject sensitive paths. Sensitive-path checks are case-insensitive and apply to direct file tools and code-navigation tools; `grep`/`glob`/`ls` must not become existence or content oracles for `.env`, SSH/GPG material, `id_rsa`, and similar denylisted paths.
 - Tool output is bounded/truncated where native execution owns the path, including displayed agent-tool output through the shared truncation helper. MCP output must be treated as untrusted; central MCP-output truncation before model re-entry remains a gap.
 - Provider-emitted native tool calls are requests, not authorization. `tool_execution` and route-level policy remain the authority.
-- `src.tool_capabilities` classifies each tool's effects and result integrity. Once external/workspace-untrusted content becomes model-visible, the request/session security context permits only explicitly low-impact tools without interruption and requires exact approval for high-impact, unknown, and arbitrary MCP calls.
+- `src.tool_capabilities` classifies each tool's effects and result integrity. Once external/workspace-untrusted content becomes model-visible, the request/session security context permits only explicitly low-impact tools and reads of the user's own data (`_OWN_DATA_READERS`) without interruption and requires exact approval for high-impact, unknown, and arbitrary MCP calls. After such a read, tools that open an address of the model's choice need approval too (`_CHOSEN_ADDRESS_TOOLS`), and once outside text is in the run `agent_step` carries `images_as_links`, so that showing the answer contacts no other site. `THREAT_MODEL.md` has the reasons and the limits.
 - `src.tool_approvals` seals an opaque, expiring exact first action plus server-only selected tools and continuation query to owner, session, origin run, tool content, workspace, capability snapshot, and—when relevant—document id/version/content digest. Chat choices grant the resumed task or the same chat session; both consume the exact first action, task scope bypasses the gate only during that resumed run, and chat scope is reconstructed only from a resolved card bound to the exact session id. The browser never receives selected tools/query and submits only task/chat/deny. Non-chat callers retain single-action behavior; new normal turns and superseding actions retire unresolved approvals without clearing taint.
 - Tool results that expose remote or stored untrusted content arm the gate even when their tool status is failed. Content-free failures and server-generated policy/approval placeholders do not. Native/provider tool messages and fenced results carry model-visible untrusted metadata/wrapping instead of relying on prompt wording alone.
 - Attachment-bearing document, note, and calendar tools owner-reserve internal upload references before durable writes and fail without mutation when the referenced upload is unavailable.
 - Guide-only/no-tools mode blocks tools before prompt assembly, before execution, and in chat preprocessing paths that would otherwise fetch context or start tool-backed research.
+- Agent chats list the tools whose presence does not depend on the request first, then the managers, then the rest (`src.agent_runtime.tool_menu.menu_order`), so model servers can reuse the start of the prompt in a new chat too. The order carries no permission.
+- Words decide what a request may change directly. When they do not announce a change, the agent may still propose one through a manager (`MANAGER_PROPOSALS`: notes, memories, calendar, contacts, skills, tasks) or, after a verb such as download, start or stop, a Cookbook model operation. Each proposal stops at the exact approval card. An explicitly read-only request, a delegated credential, a scheduled task and a run without a chat propose nothing, and YOLO does not promote these proposals.
 - Plan mode is policy, not prompt advice: mutating native tools are disabled through schema-derived detection plus a static backstop, and write/unknown MCP tools are hidden and runtime-blocked for that turn.
 
 ## Internal Loopback
@@ -123,6 +127,8 @@ Approval replay injects the sealed first tool result before the resumed model ro
 
 Native bash, python, file, web search, and web fetch tools continue through native fallback even when MCP is unavailable. Browser MCP is optional and can be skipped when cached Playwright/NPX packages are missing. Public users get no MCP schemas, and any `mcp__*` execution attempt must be blocked.
 
+Tools of servers that the user added reach the native engine as proposals (`src.agent_runtime.user_mcp.proposable_tools`): administrators see them in Agent chats, a call needs an exact approval, and the card and the effect note show the tool and server names. A large catalogue is reduced to the tools whose names and descriptions match the last requests. Names that providers do not accept as function names are skipped with a warning. The "Trust this server's reading tools" switch (`PATCH /api/mcp/servers/{id}/trust`, `McpServer.trusted`) turns the tools that `mcp_tool_is_readonly` accepts into grants (`trusted_reads`), also for scheduled tasks, where `_with_trusted_mcp` adds them when the run starts and never stores them with the task. `McpManager.is_trusted_read` is the one check that the authority and the approval gate use.
+
 MCP prompt/schema rendering includes server-provided input schemas, but names, types, and parameter hint text are sanitized and length-capped before entering the prompt. Per-server disabled tools filter listings, prompt descriptions, and function schemas; execution-time disabled-tool enforcement remains a separate hardening item.
 
 ## Intent And Recovery Helpers
@@ -134,7 +140,7 @@ When an email reader is active, browser chat passes active email metadata and th
 ## Degraded Behavior
 
 - ToolIndex can degrade to keyword selection when embeddings, Chroma, index warmup, or vector retrieval timeouts fail.
-- Agent mode can degrade from native function schemas to prompted fenced-block parsing based on provider/tool-support heuristics. Legacy local Ollama `/v1` and native `/api` endpoints normally use text tools unless explicitly supported. Compact native surfaces force native schemas unless a text-recovery path is selected; configured compact/full modes and the external request contract participate in surface selection, so the legacy default is not universal.
+- `src.agent_runtime.tool_transport` decides per model route whether tools go out as native function schemas or as signatures in the system prompt with `<tool_call>` replies. Native schemas are the default. The text form is used for ChatGPT Subscription, for GPT-6 on OpenAI's Chat Completions, for endpoints with `supports_tools` off, and for ten minutes after a provider refused the schemas (the refused request is sent again in the text form within the same round). Odysseus compact models stay native unless refused. Fallback candidates are decided separately. Both forms go through the same validation, approval and dispatch. Earlier tool calls are replayed as records instead of native calls on text routes and for models that need state which is not stored (DeepSeek, Gemini).
 - MCP startup failure is non-critical; route/status surfaces expose per-server errors.
 - `ODYSSEUS_DISABLE_MCP`, missing `mcp`, uncached browser MCP packages, and per-server disabled tools can remove tools without blocking the app.
 - Native browser page execution is unavailable at the common boundary; browser registration and schemas do not override that denial.
@@ -145,11 +151,11 @@ When an email reader is active, browser chat passes active email metadata and th
 
 `src.agent_runtime.resources`, `resource_binding`, `owned_resources`, `remote_resources`, and `process_resources` bind operations to server-owned filesystem, owned-record, backend/configuration, process/job, and browser identities. Exact approvals seal these bindings and revalidate them before use; a changed backend, document, path identity, process incarnation, or browser state can refuse replay. Control-plane stores are excluded from native file operations.
 
-`src.agent_runtime.journal` records proposed, normalized, authorized, dispatched, and settled actions. `effects`, `effect_adapters`, and `effect_log` distinguish intent, executor outcome, observed state, and verified effects; a successful receipt alone does not establish resulting state. `completion.with_completion_gate` decorates `stream_agent_loop`, holds answer deltas until the generator unwinds, and checks completion against the server journal/evidence ledger while tool/progress/interaction events remain live. Cancellation cannot emit successful completion. `src.agent_trace` adapts native SSE, typed traces, and imported trajectories into evidence/completion views.
+`src.agent_runtime.journal` records proposed, normalized, authorized, dispatched, and settled actions. `effects`, `effect_adapters`, and `effect_log` distinguish intent, executor outcome, observed state, and verified effects; a successful receipt alone does not establish resulting state. `completion.with_completion_gate` decorates `stream_agent_loop`, sends answer and reasoning deltas on as they arrive, and checks the whole answer against the server journal/evidence ledger when the generator unwinds. Text that the check changes is replaced by one `final_response`; `drop_reasoning` on it also takes back rejected reasoning. A `final_response` of the engine itself waits for the check. Readers must therefore treat deltas as a draft until the `completion_decision`. Cancellation cannot emit successful completion: a stopped answer was not checked and is saved as interrupted. `backend.agent.trace` adapts native SSE, typed traces, and imported trajectories into evidence/completion views.
 
 `src.agent_runtime.runtime_selection` is the shared compact-preview eligibility rule. `src.clean_agent_preview` runs the opt-in clean v3 loop when its contract has `clean_compact_v3_preview` selection mode; regular/full-schema and compatibility surfaces retain the legacy loop. Preview schema validation, bounded retry/search/tool budgets, and evidence-based finish checks supplement the common executor rather than replacing its authority.
 
-Current native tools also include `apply_patch`, `get_workspace`, `host_shell`, `private_browser`, `get_weather`, `youtube_tool`, `inspect_media`, `extract_text`, `transcribe_media`, and `search_chats`. Filesystem, subprocess, web, weather, and media handlers own these implementations; `src.media_ingress` owns bounded local attachment ingestion, and OCR/transcription can depend on optional backends.
+Current native tools also include `apply_patch`, `get_workspace`, `host_shell`, `private_browser`, `get_weather`, `youtube_tool`, `inspect_media`, `extract_text`, `transcribe_media`, and `search_chats`. Filesystem, subprocess, web, weather, and media handlers own these implementations; OCR/transcription can depend on optional backends.
 
 ## Compact Selection And Evidence Recovery
 

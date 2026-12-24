@@ -101,7 +101,30 @@ def _md_to_html(md_text: str) -> str:
         attributes=_REPORT_ALLOWED_ATTRS,
         link_rel=None,
     )
-    return result
+    return _images_as_links(result)
+
+
+def _images_as_links(report_html: str) -> str:
+    """Turn images from other sites in the written report into links.
+
+    Outside text can ask the model for an image whose address holds what the
+    research knows. The pictures of the sources are added later, by this module.
+    """
+    if "<img" not in report_html:
+        return report_html
+    soup = BeautifulSoup(report_html, "html.parser")
+    for image in soup.find_all("img"):
+        source = image.get("src") or ""
+        if source.startswith("/") and not source.startswith(("//", "/\\")):
+            continue
+        text = image.get("alt") or source
+        if image.find_parent("a") or not source.startswith(("https://", "http://")):
+            image.replace_with(text)
+            continue
+        link = soup.new_tag("a", href=source, target="_blank", rel="noopener noreferrer")
+        link.string = text
+        image.replace_with(link)
+    return str(soup)
 
 
 def _extract_headings(md_text: str) -> List[Dict[str, str]]:
@@ -2503,6 +2526,14 @@ _HTML_FENCE_RE = re.compile(
 _VISUAL_LAYOUTS = {"flow", "cycle", "timeline", "layers"}
 
 
+# First in the frame, so the browser itself loads nothing, however the CSS is written.
+_VISUAL_FRAME_HEAD = (
+    '<!doctype html><meta http-equiv="Content-Security-Policy" '
+    'content="default-src \'none\'; style-src \'unsafe-inline\'">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+)
+
+
 def _sanitize_visual_html(raw_html: str) -> str:
     """Sanitize a model-created visual artifact for a sandboxed srcdoc iframe."""
     soup = BeautifulSoup(raw_html or "", "html.parser")
@@ -2526,18 +2557,7 @@ def _sanitize_visual_html(raw_html: str) -> str:
         css = re.sub(r"(?is)expression\s*\([^)]*\)", "", css)
         css = re.sub(r"(?i)javascript\s*:", "", css)
         style.string = css
-    if soup.html:
-        if not soup.head:
-            soup.html.insert(0, soup.new_tag("head"))
-        viewport = soup.new_tag("meta")
-        viewport.attrs["name"] = "viewport"
-        viewport.attrs["content"] = "width=device-width, initial-scale=1"
-        soup.head.insert(0, viewport)
-        return str(soup)
-    return (
-        '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">'
-        '</head><body>' + str(soup) + '</body></html>'
-    )
+    return _VISUAL_FRAME_HEAD + str(soup)
 
 
 def _extract_visual_html(report_markdown: str, *, allow_html_fallback: bool = False) -> Tuple[str, Dict[str, str]]:

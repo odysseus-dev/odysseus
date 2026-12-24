@@ -241,10 +241,8 @@ function _initModelPickerDropdown() {
           else location.hash = '#cookbook';
         }
       } else if (kind === 'settings') {
-        if (settingsModule && typeof settingsModule.open === 'function') settingsModule.open();
-      } else if (window.adminModule && typeof window.adminModule.open === 'function') {
-        window.adminModule.open('services');
-      } else if (settingsModule && typeof settingsModule.open === 'function') {
+        settingsModule.open();
+      } else {
         settingsModule.open('services');
       }
     } catch (_) {}
@@ -406,6 +404,9 @@ function _initModelPickerDropdown() {
     'bytedance-seed': 'bytedance', '~anthropic': 'anthropic',
     '~google': 'google', '~moonshotai': 'moonshotai', '~openai': 'openai',
   };
+  function _providerDisplayName(slug) {
+    return _PROVIDER_NAMES[slug] || slug.charAt(0).toUpperCase() + slug.slice(1).replace(/-/g, ' ');
+  }
   const _endpointGroupNames = new Map();
   function _providerGroupKey(m) {
     if (!m) return 'other';

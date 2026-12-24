@@ -307,27 +307,14 @@ async def test_old_watchdog_cannot_delete_reused_endpoint(
 
     watchdog = cells["_serve_crash_watchdog"].cell_contents
 
-    class FakeProcess:
-        async def communicate(self):
-            return (
-                b"=== Process exited with code 1 ===\n",
-                b"",
-            )
-
-    async def fake_subprocess(*args, **kwargs):
-        return FakeProcess()
-
     async def fake_sleep(seconds):
         return None
 
     def unavailable(*args, **kwargs):
         raise OSError("Server still warming up")
 
-    monkeypatch.setattr(
-        asyncio,
-        "create_subprocess_exec",
-        fake_subprocess,
-    )
+    monkeypatch.setattr(cookbook_routes, "task_log",
+                        lambda saved, session_id: {"output": "=== Process exited with code 1 ==="})
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(
         urllib.request,

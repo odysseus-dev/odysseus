@@ -41,12 +41,20 @@ from .durability.contracts import Conflict, DurabilityError
 from .invocation import current_invocation
 from .runtime_selection import NATIVE_WORKSPACE_TOOLS, native_workspace_runtime, unattended_native_runtime
 from .journal import execute_action
+from .provider_error import parse_provider_failure
 from .provider_stream import UsageAccumulator, parse_usage_observation
+from .reminder import CALL_REMINDER, after_reminder, announces_a_call
 from .resource_arbitration import ResourceArbitrationOverloaded, ResourceArbitrationUnavailable
 from .round_usage import _usage_bucket, round_token_usage
+from .tool_menu import menu_order, tool_menus
 from .tool_task import ToolTask
+from .tool_transport import (TextCallError, read_text_calls, remember_native_tools_rejected, takes_tools_as_text,
+                             text_tools_prompt, tries_a_text_call, without_text_calls)
 from .tool_policy_authority import ToolPolicyError
 from core.log_safety import safe_error_message
+from src.owner_identity import acting_owner, record_owner_for
+from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
+from src.tool_history import flatten_tool_history, supports_native_history
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +108,7 @@ def _valid_cost(raw):
 class AnswerRecovery(Enum):
     TOOL_FAILURE = 'tool_failure'
     EMPTY_SOURCE_ANSWER = 'empty_source_answer'
+    LIMIT = 'limit'
 
 
 class Phase(str, Enum):
@@ -253,38 +262,6 @@ def _argument_diagnostic(error):
     return f"{path}: violates the {constraint} constraint in the offered schema"
 
 
-# Mask display text at its original offsets. Decode a real envelope from
-# the original bytes so Markdown inside a JSON string stays intact.
-_CODE_SPAN = re.compile(
-    r'^[ \t]*(?P<fence>`{3,}|~{3,})[^\n]*(?:\n.*?^[ \t]*(?P=fence)[`~]*[ \t]*$|.*\Z)'
-    r'|^[ \t]*>[^\n]*|(?<!`)(?P<ticks>`+)(?!`).*?(?P=ticks)(?!`)'
-    r'|["“\x27]<tool_call>.*?</tool_call>["”\x27]', re.S | re.M)
-_TEXTUAL_CALL = re.compile(r'<tool_call>(.*?)</tool_call>', re.S)
-
-
-def _protocol_text(text):
-    return _CODE_SPAN.sub(lambda match: ' ' * len(match.group()), text)
-
-
-def _direct_answer(text):
-    """Keep Spec prose and examples while discarding unoffered proposals."""
-    parts = []
-    start = 0
-    for match in _TEXTUAL_CALL.finditer(_protocol_text(text)):
-        parts.append(text[start:match.start()])
-        start = match.end()
-    parts.append(text[start:])
-    return ' '.join(parts).strip()
-
-
-# Textual call formats this engine does not execute. Each needs the opening of
-# an actual call, not the bare name of the format.
-_UNSUPPORTED_TEXTUAL_CALL = re.compile(
-    r'<\|tool_call\|>|<｜tool▁call▁begin｜>|<(?:function_call|function_model)>\s*\{|'
-    r'\bcall:[\w.-]+\s*\{|<\s*invoke\s+name\s*=|[｜|]\s*DSML\s*[｜|]|\[/TOOL_CALL\]|</tool_code>|'
-    r'(?:\[TOOL_CALL\]|<tool_code>)\s*(?:\{|[\w.-]+\s*\()', re.I)
-
-
 def _requests_note_body(message):
     """Only explicit body instructions narrow an otherwise optional field."""
     if not re.search(r"\b(?:notes?|manage_notes)\b", message, re.I):
@@ -302,29 +279,24 @@ _NOTE_CHANGES_WITHOUT_BODY = frozenset({
 
 def validate_batch(round_result, schemas, dispatched_ids, *, external_names=frozenset(),
                    required_read=None, round_number=1, denial_inventory=(), denial_authority=None,
-                   note_body_required=False):
+                   note_body_required=False, withheld=frozenset()):
     """All or nothing, before conversion can repair/coerce malformed arguments."""
     from src.tool_parsing import _strict_json_loads
     from src.tool_schemas import function_call_to_tool_block, normalize_native_function_args, unsupported_field_error
     from src.tool_types import ToolBlock
-    from .authority import ExactOperation
+    from .authority import ExactOperation, is_same_read
 
     offered = {s['function']['name']: s['function'] for s in schemas}
     denial_schemas = {s['function']['name']: s['function'] for s in denial_inventory}
     calls = copy.deepcopy(round_result.calls)
     if not round_result.native_seen:
-        text = round_result.text
-        prose = _protocol_text(text)
-        matches = list(_TEXTUAL_CALL.finditer(prose))
-        if (prose.count('<tool_call') != len(matches) or prose.count('</tool_call>') != len(matches)
-                or _UNSUPPORTED_TEXTUAL_CALL.search(_TEXTUAL_CALL.sub(' ', prose))):
-            raise RunValidationError('Incomplete or unsupported textual tool batch')
-        for index, match in enumerate(matches):
-            item = _strict_json_loads(text[match.start(1):match.end(1)])
-            if not isinstance(item, dict) or not isinstance(item.get('arguments'), dict):
-                raise RunValidationError('Textual arguments must be an explicit object')
-            calls.append({'id': f'text:{round_number}:{index}', 'name': item.get('name'),
-                          'arguments': json.dumps(item['arguments'], allow_nan=False)})
+        try:
+            written = read_text_calls(round_result.text, offered)
+        except TextCallError as exc:
+            raise RunValidationError(str(exc)) from exc
+        calls += [{'id': f'text:{round_number}:{index}', 'name': call['name'],
+                   'arguments': json.dumps(call['arguments'], allow_nan=False)}
+                  for index, call in enumerate(written)]
     elif not calls:
         raise RunValidationError('Empty native tool batch')
     validated, ids, operations = [], set(), set()
@@ -342,6 +314,10 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
         denial_only = schema is None
         if denial_only:
             schema = denial_schemas.get(name)
+        if schema is None and name in withheld:
+            raise RunValidationError(
+                f'{name} was not run: the current request does not ask for it. Continue without it, '
+                'or ask the user whether to use it')
         if schema is None:
             raise RunValidationError('Tool is outside the offered schema')
         if not isinstance(raw, str) or not raw.strip():
@@ -404,7 +380,8 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
             if canonical_tool(name) == canonical_tool(required_read.tool):
                 expected = ExactOperation.normalize(required_read.tool, json.dumps(required_read.execution_args()))
                 actual = ExactOperation.normalize(block.tool_type, block.content)
-                if (expected.tool, expected.input) != (actual.tool, actual.input):
+                if ((expected.tool, expected.input) != (actual.tool, actual.input)
+                        and not (expected.action == actual.action and is_same_read(actual, expected.input))):
                     raise RunValidationError('Tool proposal changed the required read operation')
         operation = ExactOperation.normalize(block.tool_type, block.content)
         if denial_only and (denial_authority is None or denial_authority.permits(operation)):
@@ -432,7 +409,7 @@ def _selection_name(name):
 _DEFERRED_NOTICE = ('Not run: an earlier operation in this batch is waiting for exact user approval. '
                     'After that decision this operation is checked again under current policy and '
                     'needs its own approval when required.')
-# Confirmed no-effect failures of approved operations recovered per logical turn.
+# Failures of approved operations in a row that the model may answer per logical turn.
 _MAX_APPROVED_FAILURE_RECOVERIES = 2
 
 
@@ -494,6 +471,30 @@ def _confirmed_no_effect(action, output, before, after, effect_entries):
                                 and not entry['mutation_attempted'] for entry in claims)
 
 
+def _failure_is_settled(journal, pending, action, output, before, after):
+    """An approved operation ran, failed, and left no doubt that the user must resolve.
+
+    The model may then read the error and go on, as after any other failed call.
+    A refused, cancelled or interrupted operation ends the turn, and so does one
+    that may have changed something it should not: a file edit needs proof that
+    its targets are untouched, and any producer can report a possible mutation.
+    """
+    from .effects import ExecutionOutcome
+
+    if journal.effects is None or not action.execution_attempted or action.operation_succeeded:
+        return False
+    if any(source.get(key) for source in (output, action.outcome or {})
+           for key in ('effect_uncertain', 'mutation_attempted')):
+        return False
+    entries = journal.effect_entries()
+    claims = [entry for entry in entries if entry['assessment'].action_id == action.action_id]
+    if claims and pending.resource_operation is not None:
+        return _confirmed_no_effect(action, output, before, after, entries)
+    # A call without a claim only reads.
+    return all(entry['assessment'].execution in {ExecutionOutcome.FAILED, ExecutionOutcome.TIMED_OUT}
+               for entry in claims)
+
+
 def _observation_provenance(authority, block, output, text):
     """Signed workspace origin for an executed call's stored observation, if it has one."""
     from src.observation_provenance import is_workspace_observation, sign_event
@@ -503,24 +504,6 @@ def _observation_provenance(authority, block, output, text):
         return None
     return sign_event(owner=authority.owner, workspace=authority.workspace,
                       tool=block.tool_type, command=block.content, output=text)
-
-
-def _terminal_failure(error):
-    """The failed run's provider status, accepted only as an exact HTTP status."""
-    from src.llm_core import _normalize_http_status
-
-    status = None
-    for line in str(error or '').splitlines():
-        if line.startswith('data: '):
-            try:
-                payload = json.loads(line[6:])
-            except ValueError:
-                payload = None
-            if isinstance(payload, dict):
-                status = _normalize_http_status(payload.get('status'))
-            break
-    message = f'Model request failed (HTTP {status})' if status is not None else 'Model request failed'
-    return {'status': status, 'message': message}
 
 
 def _answering_fallback(options, fallback_route):
@@ -538,7 +521,7 @@ def _answering_fallback(options, fallback_route):
 
 def _build_tool_event(block, description, output, text, *, round_num,
                       approved=False, approval_digest=None, execution_path=None,
-                      operation_outcome=None, provenance=None, screenshot=None):
+                      operation_outcome=None, provenance=None, screenshot=None, doc_id=None):
     item = {
         'round': round_num,
         'tool': block.tool_type,
@@ -563,8 +546,8 @@ def _build_tool_event(block, description, output, text, *, round_num,
     for key in ('image_url', 'image_prompt', 'image_model', 'image_size', 'image_quality', 'diff'):
         if output.get(key):
             item[key] = output[key]
-    if output.get('doc_id'):
-        item['doc_id'] = output['doc_id']
+    if doc_id or output.get('doc_id'):
+        item['doc_id'] = doc_id or output['doc_id']
         item['doc_title'] = output.get('title', '')
     if block.tool_type == 'manage_calendar' and item.get('operation_succeeded'):
         uid = output.get('uid')
@@ -617,6 +600,7 @@ async def stream_execution(options, profile):
     from src.llm_core import _stream_failure_message, encode_d13_provider_input
     from src.context_projection import ContextCompactionBlocked, project_d13_snapshot
     from .canonical_profiles import MAIN_PROFILE, ExecutionProfile
+    from .completion import claims_without_evidence
 
     invocation = current_invocation()
     if invocation is None or invocation.authority is None:
@@ -626,7 +610,8 @@ async def stream_execution(options, profile):
     started = perf_counter()
     state = ExecutionState()
     error = None
-    exhausted = awaiting = stop_after_approval = finished_editor = False
+    awaiting = stop_after_approval = finished_editor = False
+    exhausted = ''  # why the turn stops before the model was done
     answer = ''
     d13 = None
     try:
@@ -638,10 +623,12 @@ async def stream_execution(options, profile):
         check_supported(options)
         from .model_tool_surface import _configured_model_tool_surface_raw
 
-        spec_surface = _configured_model_tool_surface_raw(
+        tool_mode = _configured_model_tool_surface_raw(
             options['endpoint_url'], options['model'], options.get('owner'),
             headers=options.get('headers'),
-        ) == 'spec'
+        )
+        tools_off = tool_mode == 'none'
+        spec_surface = tool_mode == 'spec'
         if spec_surface:
             import os
 
@@ -670,8 +657,11 @@ async def stream_execution(options, profile):
                 raise RunValidationError('Forced offer narrowing is outside the held native cohort')
             if options.get('exact_approval') is not None:
                 raise RunValidationError('Held native execution does not support exact_approval')
-        owner, session_id = invocation.owner, invocation.session_id
-        if options.get('owner') is not None and options['owner'].strip().casefold() != owner:
+        session_id = invocation.session_id
+        # Tools and lookups get the owner that records are saved under; checks
+        # of what this turn may use compare the identity it acts as.
+        acting, owner = invocation.owner, record_owner_for(invocation.owner)
+        if options.get('owner') is not None and acting_owner(options['owner']) != acting:
             raise RunValidationError('Invocation owner mismatch')
         if options.get('session_id') is not None and options['session_id'] != session_id:
             raise RunValidationError('Invocation session mismatch')
@@ -688,6 +678,7 @@ async def stream_execution(options, profile):
                 options['messages'], options.get('history_session'),
                 authority=invocation.authority, project_id=options.get('project_id'),
                 load_persisted=getattr(hook, 'load_persisted_history', None),
+                messages_hold_history=options.get('messages_hold_history') is True,
             )
         else:
             snapshot, register, recheck = hook.capture_d13(options, profile)
@@ -766,7 +757,7 @@ async def stream_execution(options, profile):
             schemas = [schema for schema in schemas if schema['function']['name'] in allowed_native]
         schemas = [copy.deepcopy(external.get(s['function']['name'], s)) for s in schemas
                    if s['function']['name'] not in disabled
-                   and not (guide_only or (policy and policy.block_all_tool_calls))]
+                   and not (guide_only or tools_off or (policy and policy.block_all_tool_calls))]
         if options.get('relevant_tools') is not None:
             selected = {_selection_name(n) for n in options['relevant_tools']}
             schemas = [s for s in schemas if _selection_name(s['function']['name']) in selected]
@@ -774,13 +765,22 @@ async def stream_execution(options, profile):
             selected = {_selection_name(n) for n in forced}
             schemas = [s for s in schemas if _selection_name(s['function']['name']) in selected]
         if options.get('delegated_credential'):
-            from src.tool_capabilities import delegated_tool_is_blocked
-            schemas = [s for s in schemas if not delegated_tool_is_blocked(s['function']['name'])]
+            from src.tool_capabilities import tool_needs_admin
+            schemas = [s for s in schemas if not tool_needs_admin(s['function']['name'])]
         from .route_request import is_direct_conversation_message, message_content_text
 
         last_user = next((message_content_text(message) for message in reversed(options['messages'])
                           if message.get('role') == 'user' and is_direct_conversation_message(message)), '')
         note_body_required = _requests_note_body(last_user)
+        # Explicitly narrowed turns keep exactly the tools they were given.
+        chat = (owner, session_id or '')
+        steady_menu = bool(
+            hook is None and d13 is None and session_id and not profile.compact
+            and contract is not None and contract.selection_mode == 'canonical'
+            and not external and not forced and options.get('relevant_tools') is None
+            and not guide_only and not tools_off and not (policy and policy.block_all_tool_calls)
+            and not options.get('plan_mode') and not options.get('delegated_credential')
+            and not options.get('_is_teacher_run'))
         ui_state = (options.get('client_runtime_context') or {}).get('web_ui_state')
         if (hook is None and d13 is None and last_user and not guide_only
                 and not (policy and policy.block_all_tool_calls)
@@ -799,6 +799,7 @@ async def stream_execution(options, profile):
             return
         if (hook is None and not forced and not (contract is not None and contract.required)
                 and not options.get('exact_approval') and not options.get('relevant_tools')
+                and not (steady_menu and tool_menus.known(chat))
                 and re.fullmatch(r'\s*(?:hi|hey|hello|helo|hiya|thanks|thank you|good morning|good evening)[\s!.?]*',
                                  last_user, re.I)):
             schemas = []
@@ -809,14 +810,14 @@ async def stream_execution(options, profile):
             if editor_mutations & (set(forced or ()) | set(getattr(contract, 'required', ()))):
                 raise RunValidationError('Active document operation requires a revision-bound editor dispatch')
             editor_context, editor_revision = load_active_document_context(
-                options['active_document'], owner=owner, session_id=session_id,
+                options['active_document'], owner=acting, session_id=session_id,
             )
         if options.get('active_email') is not None:
             from src.tool_security import BUILTIN_EMAIL_TOOLS
             from .mailbox import MailboxMessage
 
             mailbox_message = MailboxMessage.from_reader(
-                options['active_email'], owner=owner, session_id=session_id,
+                options['active_email'], owner=acting, session_id=session_id,
             )
             email_context = active_email_context_message(options['active_email'])
             if email_context is None:
@@ -835,9 +836,9 @@ async def stream_execution(options, profile):
             contract = constrain_contract(contract, effective_authority, approval_supported=approval_supported)
         schemas = sorted(filter_schemas(schemas, effective_authority,
                                         approval_supported=approval_supported),
-                         key=lambda schema: schema['function']['name'])
+                         key=menu_order)
         available = {schema['function']['name'] for schema in schemas}
-        explicitly_unavailable = not guide_only and (
+        explicitly_unavailable = not guide_only and not tools_off and (
             invalid_selection or (explicit_selection and not schemas) or not required <= available)
         # Known operations that Gate08 cannot execute can still produce a
         # recorded refusal. These schemas never reach the provider.
@@ -846,8 +847,24 @@ async def stream_execution(options, profile):
         native_denials = ({schema['function']['name'] for schema in denial_inventory} - allowed_native
                           if allowed_native is not None else set())
         submission = None
+        menu = schemas
+        if steady_menu and schemas:
+            from src.generation_budget import estimate_tool_schema_tokens
+
+            menu = tool_menus.present(
+                chat, schemas,
+                still_available=lambda earlier: filter_schemas(
+                    earlier, effective_authority, approval_supported=approval_supported, request_scoped=False),
+                fits=lambda extra: not options.get('context_length')
+                or estimate_tool_schema_tokens(extra) <= options['context_length'] // 16,
+            )
         if d13 is None:
-            history, schemas, temperature = profile.prepare(options, schemas, raw_history, owner=owner)
+            history, shown, temperature = profile.prepare(options, menu, raw_history, owner=acting)
+            if menu is schemas:
+                schemas = shown
+            menu = shown
+            if hook is None:
+                history = [history[0], *with_time_context(retrieved_context_beside_latest_turn(history[1:]))]
         else:
             prefix, schemas, temperature = profile.fixed_prompt(options, schemas)
             provider = d13.enrollment.provider
@@ -902,6 +919,7 @@ async def stream_execution(options, profile):
             external_untrusted_context_seen=bool(options.get('external_untrusted_context_seen')),
             external_origin_seen=(options['external_origin_seen']
                                   if type(options.get('external_origin_seen')) is bool else None),
+            own_data_read=bool(options.get('own_data_read')),
             delegated_credential=bool(options.get('delegated_credential')),
             unattended_tools=NATIVE_WORKSPACE_TOOLS if native else frozenset(),
             approval_gate_bypassed=bool(
@@ -924,7 +942,7 @@ async def stream_execution(options, profile):
                     for identifier in scope.record_ids
                 )
             upload_context = inline_uploaded_files_context(
-                options['uploaded_files'], owner=owner, readable_ids=attachment_ids,
+                options['uploaded_files'], owner=acting, readable_ids=attachment_ids,
             )
         context_notes = [note for note in
                          (approved_plan_context(options), editor_context, email_context, upload_context)
@@ -944,21 +962,66 @@ async def stream_execution(options, profile):
 
         route_context_lengths = {}
         defer_context = bool(options.get('defer_context_shaping'))
-        native_transport = not options.get('force_textual_tool_transport') and spec_answer_mode != 'empty_menu'
+        offers_tools = spec_answer_mode != 'empty_menu'
+        text_tool_routes = {}
+        routes_without_tools = set()
+        attempted_route = None
+        resend = False
+
+        def reads_tools_as_text(url, model, headers):
+            """Per route: a fallback model can need another form than the first choice."""
+            if hook is not None or d13 is not None:
+                return False
+            if (url, model) not in text_tool_routes:
+                text_tool_routes[url, model] = bool(options.get('force_textual_tool_transport')) or (
+                    takes_tools_as_text(url, model, owner=owner, headers=headers))
+                if _configured_model_tool_surface_raw(url, model, owner, headers=headers) == 'none':
+                    routes_without_tools.add((url, model))
+            return text_tool_routes[url, model]
+
+        def refused_native_tools(result):
+            """The request failed only because it had function schemas, before any output."""
+            return (result.native_tools_rejected and not result.text and not state.dispatched_ids
+                    and text_tool_routes.get(attempted_route) is False)
+
+        # What the model is shown can be wider than what this request may run.
         round_schemas = schemas
-        transport_schemas = schemas if native_transport else None
+        shown_schemas = menu if d13 is None else schemas
 
         requested_output_tokens = options.get('max_tokens', 4096)
         recovering_answer = None
+        reminded = False
+        answer_before_reminder = None  # until the model makes a call
+        call_rejected = False  # the last call was not valid and never ran
 
         approval_exchange = None
 
-        def prepare_provider_request(candidate_url, candidate_model, messages):
+        def stop_at(limit):
+            """End the turn at a limit, after one last round in which the model says what it has."""
+            nonlocal exhausted, recovering_answer
+            exhausted = f'Reached the {limit}'
+            if hook is None:
+                recovering_answer = AnswerRecovery.LIMIT
+                history.append({'role': 'system', 'content': (
+                    f'{exhausted} for this turn, so no more tools run. Answer the user now from the results '
+                    'above: what you found or finished, and what is still open. Do not call tools.')})
+
+        def prepare_provider_request(candidate_url, candidate_model, messages, headers=None):
+            nonlocal attempted_route
             from src.agent_runtime.route_request import (
                 trim_route_request_messages,
             )
 
-            offered_transport = None if recovering_answer else transport_schemas
+            attempted_route = candidate_url, candidate_model
+            as_text = reads_tools_as_text(candidate_url, candidate_model, headers)
+            route_takes_tools = offers_tools and attempted_route not in routes_without_tools
+            native_transport = route_takes_tools and not as_text
+            # At a limit the tools stay in the request, so that a local model does
+            # not have to read the whole chat again. Their calls are ignored.
+            keeps_tools = recovering_answer in (None, AnswerRecovery.LIMIT)
+            offered_transport = shown_schemas if native_transport and keeps_tools else None
+            if not supports_native_history(candidate_model, textual_tools=as_text, tool_surface='full'):
+                messages = flatten_tool_history(messages)
             if recovering_answer is AnswerRecovery.EMPTY_SOURCE_ANSWER:
                 prefix = dict(messages[0])
                 prefix['content'] += (
@@ -990,10 +1053,9 @@ async def stream_execution(options, profile):
             if approval_exchange is not None and context_budget and not defer_context:
                 reserved = max(0, int(options.get('max_tokens', 4096) or 0))
                 messages = trim_for_context(messages, max(1, int(context_budget) - reserved))
-            if options.get('force_textual_tool_transport') and not recovering_answer and round_schemas:
+            if as_text and route_takes_tools and keeps_tools and shown_schemas:
                 prefix = dict(messages[0])
-                prefix['content'] += '\nOffered tool schemas: ' + json.dumps(
-                    round_schemas, ensure_ascii=False, separators=(',', ':'))
+                prefix['content'] = text_tools_prompt(prefix['content'], shown_schemas)
                 messages = [prefix, *messages[1:]]
             if defer_context:
                 from src.generation_budget import estimate_tool_schema_tokens, fit_output_token_budget
@@ -1024,7 +1086,7 @@ async def stream_execution(options, profile):
                     requested_output_tokens, route_context_lengths.get((candidate_url, candidate_model), 0),
                     messages, offered_transport,
                 )
-            return {'messages': messages, 'kwargs': {'max_tokens': output_tokens}}
+            return {'messages': messages, 'kwargs': {'max_tokens': output_tokens, 'tools': offered_transport}}
 
         next_editor_revision = None
         editor_saved = False
@@ -1033,7 +1095,7 @@ async def stream_execution(options, profile):
             from src.agent_runs import get_active_run
 
             active_run = get_active_run(session_id)
-            if active_run is not None and active_run.task is asyncio.current_task() and active_run.owner == owner:
+            if active_run is not None and active_run.task is asyncio.current_task() and acting_owner(active_run.owner) == acting:
                 finish_event = active_run.finish_event
 
         @asynccontextmanager
@@ -1152,7 +1214,7 @@ async def stream_execution(options, profile):
                 block, description, output, text, round_num=round_num,
                 execution_path=execution_path,
                 operation_outcome=operation_outcome,
-                screenshot=fields.get('screenshot'),
+                screenshot=fields.get('screenshot'), doc_id=fields.get('doc_id'),
                 provenance=_observation_provenance(effective_authority, block, output, text),
             ))
             card = output.get('ask_user')
@@ -1249,7 +1311,7 @@ async def stream_execution(options, profile):
                     round_num=0, approved=True, approval_digest=approved.digest[:16],
                     execution_path=execution_path,
                     operation_outcome=operation_outcome,
-                    screenshot=fields.get('screenshot'),
+                    screenshot=fields.get('screenshot'), doc_id=fields.get('doc_id'),
                     provenance=_observation_provenance(
                         effective_authority, approved_block, approved_result, text),
                 ))
@@ -1264,14 +1326,12 @@ async def stream_execution(options, profile):
                 for projection in result_events(approved_block, approved_result):
                     yield event(projection)
                 deferred_calls = list(continuation['deferred']) if continuation else []
-                no_effect = (
-                    not action.operation_succeeded
-                    and recovered_failures < _MAX_APPROVED_FAILURE_RECOVERIES
-                    and _confirmed_no_effect(
-                        action, approved_result, targets_before,
-                        _sealed_target_versions(approved, options.get('workspace')),
-                        invocation.journal.effect_entries()))
-                if not action.operation_succeeded and not no_effect:
+                targets_after = _sealed_target_versions(approved, options.get('workspace'))
+                settled_failure = (
+                    recovered_failures < _MAX_APPROVED_FAILURE_RECOVERIES
+                    and _failure_is_settled(invocation.journal, approved, action, approved_result,
+                                            targets_before, targets_after))
+                if not action.operation_succeeded and not settled_failure:
                     approval_error = str(
                         approved_result.get('error')
                         or approved_result.get('output')
@@ -1279,7 +1339,8 @@ async def stream_execution(options, profile):
                             if approved_result.get('exit_code') is None
                             else f"exit code {approved_result['exit_code']}")
                     ).strip()
-                    answer = f"The approved {approved.tool_name} action could not run: {approval_error}"
+                    answer = (f"The approved {approved.tool_name} action "
+                              f"{'failed' if action.execution_attempted else 'could not run'}: {approval_error}")
                     if deferred_calls:
                         answer += (f" {len(deferred_calls)} later operation(s) from the same request "
                                    "were not run.")
@@ -1293,17 +1354,21 @@ async def stream_execution(options, profile):
                         'tool_name': approved.tool_name, 'content': approved.content,
                         'result': approved_result, 'text': formatted_approved,
                     }
-                    if no_effect:
+                    if settled_failure:
                         # The approval is spent. Refuse the identical operation
                         # without a new card; a corrected one is a new proposal.
                         recovered_failures += 1
                         failed = ExactOperation.normalize(approved_block.tool_type, approved_block.content)
                         previous_failed_batch = ((failed.tool, failed.input),)
-                        status = (' failed without changing its targets, confirmed by comparing them before '
-                                  'and after dispatch. It was not retried and its approval is spent. Correct '
-                                  'the operation from the reported error if it is still needed; a corrected '
-                                  'operation is a new proposal that requires its own approval.')
+                        status = (
+                            (' failed without changing its targets, confirmed by comparing them before '
+                             'and after dispatch.' if targets_before else
+                             ' failed; the reported error is all that is known about its effect.')
+                            + ' It was not retried and its approval is spent. Correct the operation from '
+                              'the reported error if it is still needed; a corrected operation is a new '
+                              'proposal that requires its own approval.')
                     else:
+                        recovered_failures = 0
                         state.required_succeeded.add(canonical_tool(approved_block.tool_type))
                         external_effect = any(
                             entry['external'] and entry['assessment'].action_id == action.action_id
@@ -1365,7 +1430,7 @@ async def stream_execution(options, profile):
                         }]
                         append_tool_results(
                             receipt_messages, '', [], texts, texts,
-                            False, 0, tool_result_records=records, preserve_all_reasoning_content=True,
+                            False, 0, tool_result_records=records,
                         )
                         if batch_native:
                             native_messages = []
@@ -1373,7 +1438,6 @@ async def stream_execution(options, profile):
                                 native_messages, continuation['text'], [entry['call'] for entry in entries],
                                 [entry['result'] for entry in entries], texts, True, 0,
                                 tool_result_records=records, round_reasoning=continuation['reasoning'],
-                                preserve_all_reasoning_content=True,
                             )
                             approval_exchange = (continuation['route'], native_messages, receipt_messages)
                         history.extend(receipt_messages)
@@ -1383,15 +1447,20 @@ async def stream_execution(options, profile):
                     'reason': 'tools_unavailable',
                 }})
                 awaiting = True
-            while not awaiting and not stop_after_approval and (round_limit is None or state.rounds < round_limit):
+            while not awaiting and not stop_after_approval:
                 if editor_saved and finish_event is not None and finish_event.is_set():
                     finished_editor = True
                     break
+                if (round_limit is not None and state.rounds >= round_limit
+                        and not resend and not recovering_answer):
+                    stop_at(f'step limit ({round_limit})')
+                    if not recovering_answer:
+                        break
                 # Advance only between model rounds and only to our own committed
                 # revision. A concurrent user save must never renew edit authority.
                 if next_editor_revision is not None:
                     note, revision = load_active_document_context(
-                        options['active_document'], owner=owner, session_id=session_id, expected=next_editor_revision,
+                        options['active_document'], owner=acting, session_id=session_id, expected=next_editor_revision,
                     )
                     if revision is not None:
                         context_notes[context_notes.index(editor_context)] = note
@@ -1407,11 +1476,16 @@ async def stream_execution(options, profile):
                     effective_authority = invocation.authority.restrict(policy, disabled)
                     round_schemas = filter_schemas(
                         schemas, effective_authority, approval_supported=approval_supported)
-                    transport_schemas = round_schemas if native_transport else None
-                state.transition(Phase.MODEL)
-                state.rounds += 1
-                state.usage.begin_round()
-                yield event({'type': 'agent_step', 'round': state.rounds})
+                    shown_schemas = round_schemas if menu is schemas else filter_schemas(
+                        menu, effective_authority, approval_supported=approval_supported, request_scoped=False)
+                if resend:
+                    resend = False
+                else:
+                    state.transition(Phase.MODEL)
+                    state.rounds += 1
+                    state.usage.begin_round()
+                    yield event({'type': 'agent_step', 'round': state.rounds,
+                                 **({'images_as_links': True} if security.images_as_links else {})})
                 if context_budget and d13 is None and not defer_context and approval_exchange is None:
                     requested_output = max(0, int(options.get('max_tokens', 4096) or 0))
                     history = trim_for_context(history, max(1, int(context_budget) - requested_output))
@@ -1425,21 +1499,21 @@ async def stream_execution(options, profile):
                     route_fallbacks = options.get('fallbacks')
                     route_descriptors = options.get('candidate_route_descriptors')
                 sent_messages = {}
-                if defer_context and route_fallbacks:
+                if route_fallbacks:
                     # The owned provider round invokes this for each selected
                     # route, always from the same untrimmed invocation history.
-                    def candidate_request(index, url, model, _headers):
-                        prepared = prepare_provider_request(url, model, history)
+                    def candidate_request(index, url, model, headers):
+                        prepared = prepare_provider_request(url, model, history, headers)
                         sent_messages[index] = prepared['messages']
                         return prepared
 
                     provider_options['candidate_request_factory'] = candidate_request
                     provider_messages = history
-                    output_tokens = requested_output_tokens
+                    route_options = {'max_tokens': requested_output_tokens, 'tools': None}
                 else:
-                    request = prepare_provider_request(route_url, route_model, history)
+                    request = prepare_provider_request(route_url, route_model, history, route_headers)
                     provider_messages = request['messages']
-                    output_tokens = request['kwargs']['max_tokens']
+                    route_options = request['kwargs']
                 round_id = f"{invocation.journal_invocation_id}:round:{state.rounds}"
                 result = CandidateRound()
                 provider_round = None
@@ -1449,8 +1523,7 @@ async def stream_execution(options, profile):
                     provider_round = owned_provider_round(
                         url=route_url, model=route_model, messages=provider_messages,
                         headers=route_headers, temperature=temperature,
-                        max_tokens=output_tokens,
-                        tools=None if recovering_answer else transport_schemas,
+                        **route_options,
                         tool_choice_none=spec_answer_mode == 'tool_choice_none',
                         session_id=session_id, workload=options.get('workload', 'foreground'),
                         prompt_type=options.get('prompt_type'),
@@ -1468,8 +1541,11 @@ async def stream_execution(options, profile):
                     async with provider_round as provider:
                         finish = finish_event if editor_saved else None
                         while (payload := await provider.next_progress(finish=finish)) is not None:
-                            for chunk in result.observe(payload['chunk'], hold_answer=bool(spec_answer_mode or recovering_answer),
-                                                        round_number=state.rounds):
+                            for chunk in result.observe(payload['chunk'], hold_answer=bool(
+                                                            spec_answer_mode or recovering_answer
+                                                            or answer_before_reminder is not None),
+                                                        round_number=state.rounds,
+                                                        hide_text_calls=bool(round_schemas)):
                                 yield chunk
                         provider.generation_failed = bool(result.error)
                         if finish is not None and finish.is_set() and not result.error:
@@ -1489,14 +1565,16 @@ async def stream_execution(options, profile):
                             if not result.done and not result.error:
                                 raise RunValidationError('Incomplete provider round')
                 finally:
+                    resend = refused_native_tools(result)
                     fallback_index = 0
                     round_model = route_model
                     descriptor = (route_descriptors or [{}])[0]
                     if (answering_route := _answering_fallback(options, result.fallback_route)) is not None:
                         _, round_model, _, descriptor = answering_route
                         fallback_index = result.fallback_route['candidate_index']
-                    state.observe_round(result, model=round_model, route=descriptor or {},
-                                        messages=sent_messages.get(fallback_index, provider_messages))
+                    if not resend:
+                        state.observe_round(result, model=round_model, route=descriptor or {},
+                                            messages=sent_messages.get(fallback_index, provider_messages))
                     if result.done and not result.error:
                         if state.pinned_route is None:
                             state.pinned_route = answering_route
@@ -1507,6 +1585,12 @@ async def stream_execution(options, profile):
                         state.cleanup_failures.append("provider_framing_error")
                 if finished_editor:
                     break
+                if resend:
+                    logger.warning('Provider refused native tools for model %s, sending them as text',
+                                   attempted_route[1])
+                    text_tool_routes[attempted_route] = True
+                    remember_native_tools_rejected(*attempted_route)
+                    continue
                 if result.error:
                     if d13 is not None:
                         raise RuntimeError("D13 provider rejected or did not complete the round")
@@ -1514,21 +1598,21 @@ async def stream_execution(options, profile):
                     break
                 state.transition(Phase.VALIDATING)
                 if recovering_answer or spec_answer_mode:
-                    # Recovery has no tool offer. Do not present an action envelope
-                    # as an answer, even when it uses an unsupported spelling.
-                    answer = result.text.strip() if recovering_answer else _direct_answer(result.text)
-                    prose = _protocol_text(answer)
-                    attempted = ((recovering_answer and (result.native_seen or result.calls))
-                                 or '<tool_call' in prose
-                                 or _UNSUPPORTED_TEXTUAL_CALL.search(prose)
-                                 or '</tool_call>' in prose)
+                    # No call runs here. Do not present an action envelope as an
+                    # answer, even when it uses an unsupported spelling.
+                    recovering_failure = recovering_answer not in (None, AnswerRecovery.LIMIT)
+                    answer = (result.text if recovering_failure else without_text_calls(result.text)).strip()
+                    attempted = ((recovering_failure and (result.native_seen or result.calls))
+                                 or tries_a_text_call(answer))
                     if attempted:
                         answer = ''
                 if recovering_answer:
                     if recovering_answer is AnswerRecovery.TOOL_FAILURE:
                         if not answer:
                             answer = 'The previous tool call failed and I could not complete the requested operation.'
-                        exhausted = True
+                        exhausted = 'The same tool call failed again'
+                    elif recovering_answer is AnswerRecovery.LIMIT and not answer:
+                        answer = f'{exhausted} before I had an answer. The results so far are kept in this chat.'
                     yield event({'type': 'final_response', 'content': answer})
                     break
                 if spec_answer_mode:
@@ -1539,13 +1623,15 @@ async def stream_execution(options, profile):
                 try:
                     batch = validate_batch(result, round_schemas, state.dispatched_ids,
                                            note_body_required=note_body_required,
+                                           withheld={s['function']['name'] for s in shown_schemas}
+                                           - {s['function']['name'] for s in round_schemas},
                                            external_names=frozenset(external),
                                            required_read=getattr(contract, 'required_read_operation', None),
                                            round_number=state.rounds, denial_inventory=denial_inventory,
                                            denial_authority=effective_authority.restrict(
                                                disabled_tools=native_denials))
                 except ValueError as exc:
-                    if hook is not None or not (result.calls or '<tool_call' in _protocol_text(result.text or '')):
+                    if hook is not None or not (result.calls or tries_a_text_call(result.text or '')):
                         raise
                     state.transition(Phase.EXECUTING)
                     err_msg = _validation_message(exc)
@@ -1572,6 +1658,7 @@ async def stream_execution(options, profile):
                             'content': f'Tool call validation error: {err_msg}. Use only offered tools with valid JSON arguments.',
                         })
                     consecutive_invalid_batches += 1
+                    call_rejected = True
                     if consecutive_invalid_batches >= 2:
                         recovering_answer = AnswerRecovery.TOOL_FAILURE
                     continue
@@ -1579,16 +1666,35 @@ async def stream_execution(options, profile):
                 if not batch:
                     missing_req = (
                         {canonical_tool(name) for name in contract.required} - state.required_succeeded
-                        if contract is not None and not guide_only else set()
+                        if contract is not None and not guide_only and not tools_off else set()
                     )
                     blocked_tools = {
                         canonical_tool(ev['tool'])
                         for ev in state.tool_events
                         if isinstance(ev, dict) and ev.get('blocked')
                     }
-                    if missing_req and not (missing_req <= blocked_tools):
+                    owed = missing_req and not (missing_req <= blocked_tools)
+                    if (not reminded and round_schemas and hook is None and d13 is None
+                            and exact_approval is None and not guide_only and not tools_off
+                            and not uncertain_operations
+                            and (round_limit is None or state.rounds < round_limit)
+                            and (owed or announces_a_call(result.text)
+                                 or not state.tool_events
+                                 and claims_without_evidence(result.text, invocation.journal))):
+                        reminded = True
+                        answer_before_reminder = result.text
+                        history.extend([{'role': 'assistant', 'content': result.text},
+                                        {'role': 'user', 'content': CALL_REMINDER}])
+                        state.transition(Phase.EXECUTING)
+                        continue
+                    if owed:
                         raise RunValidationError('Required turn operations were not successfully performed')
                     answer = result.text
+                    if answer_before_reminder is not None:
+                        addition = after_reminder(answer_before_reminder, result.text)
+                        answer = answer_before_reminder + addition
+                        if addition:
+                            yield event({'delta': addition})
                     if not answer.strip():
                         if (profile is MAIN_PROFILE and hook is None and d13 is None
                                 and exact_approval is None and not options.get('_is_teacher_run')
@@ -1614,6 +1720,8 @@ async def stream_execution(options, profile):
                             answer += suffix
                             yield event({'delta': suffix})
                     break
+                answer_before_reminder = None
+                call_rejected = False
                 from .authority import ExactOperation
 
                 operations = tuple(ExactOperation.normalize(block.tool_type, block.content) for _, block in batch)
@@ -1621,9 +1729,6 @@ async def stream_execution(options, profile):
                 batch_identity = tuple(sorted(operation_keys))
                 if hook is None and d13 is None and (
                         batch_identity == previous_failed_batch or uncertain_operations.intersection(operation_keys)):
-                    if round_limit is not None and state.rounds >= round_limit:
-                        exhausted = True
-                        break
                     state.transition(Phase.EXECUTING)
                     if repeated_failure:
                         history.append({'role': 'system', 'content': 'The repeated tool failure remains unresolved. '
@@ -1643,15 +1748,17 @@ async def stream_execution(options, profile):
                             history, result.text, [call for call, _ in batch],
                             failures if result.native_seen else [message] * len(batch),
                             [message] * len(batch), result.native_seen, state.rounds,
-                            round_reasoning=result.reasoning, preserve_all_reasoning_content=True,
+                            round_reasoning=result.reasoning,
                         )
                         repeated_failure = True
                     continue
+                state.transition(Phase.EXECUTING)
                 # Reserve the entire batch budget before the first operation.
                 if tool_limit is not None and state.tool_calls + len(batch) > tool_limit:
-                    exhausted = True
-                    break
-                state.transition(Phase.EXECUTING)
+                    stop_at(f'tool call limit ({tool_limit})')
+                    if not recovering_answer:
+                        break
+                    continue
                 runs = []
                 batch_calls = [call for call, _ in batch]
                 provider_route = answering_route or (route_url, route_model)
@@ -1684,16 +1791,12 @@ async def stream_execution(options, profile):
                         history, result.text, batch_calls,
                         [run.output for run in runs] if result.native_seen else texts, texts,
                         result.native_seen, state.rounds, round_reasoning=result.reasoning,
-                        tool_result_records=records, preserve_all_reasoning_content=True)
+                        tool_result_records=records)
                     user_text = next((m.get('content', '') for m in reversed(options['messages'])
                                       if m.get('role') == 'user' and isinstance(m.get('content'), str)), '')
                     hint = domain_followup(user_text, records)
                     if hint:
                         history.append({'role': 'system', 'content': hint})
-            else:
-                if not awaiting and not stop_after_approval:
-                    finished_editor = editor_saved and finish_event is not None and finish_event.is_set()
-                    exhausted = not finished_editor
     except Exception as exc:
         # Cancellation and GeneratorExit are BaseExceptions: propagate them
         # after owned cleanup, with no fabricated terminal event.
@@ -1711,7 +1814,7 @@ async def stream_execution(options, profile):
     requested_route = options.get('primary_route_descriptor') or {}
     route = state.round_routes[-1][1] if state.round_routes else requested_route
     if exhausted:
-        yield event({'type': 'rounds_exhausted', 'rounds': state.rounds})
+        yield event({'type': 'rounds_exhausted', 'rounds': state.rounds, 'reason': exhausted})
         yield event({'type': 'completion_decision', 'data': {'status': 'exhausted'}})
     # The outer completion gate supplies the single authoritative decision.
     yield event({'type': 'agent_terminal' if error else 'metrics', 'data': {
@@ -1735,7 +1838,7 @@ async def stream_execution(options, profile):
         'usage_buckets': list(state.usage_buckets),
         'usage_missing_rounds': state.billable_rounds - sum(
             bucket['usage_source'] == 'real' for bucket in state.usage_buckets),
-        **({'failed': True, 'failure': _terminal_failure(error)} if error else {}),
+        **({'failed': True, 'failure': parse_provider_failure(error).as_dict()} if error else {}),
         **state.usage.speed_metrics(perf_counter() - started),
         **terminal_cost_and_cleanup_details(state),
     }})
@@ -1755,13 +1858,15 @@ async def stream_execution(options, profile):
 
         # The outer adapter starts the child after the student's gate closes.
         request_teacher_takeover(
-            student_endpoint_url=options['endpoint_url'], student_messages=raw_history,
-            student_tool_events=state.tool_events, student_reply=answer, owner=owner, session_id=session_id,
+            student_endpoint_url=options['endpoint_url'], student_model=options['model'], student_messages=raw_history,
+            student_tool_events=state.tool_events, student_reply=answer, student_call_rejected=call_rejected,
+            owner=owner, session_id=session_id,
             workspace=options.get('workspace'), disabled_tools=disabled, tool_policy=policy,
             turn_contract=contract, request_authority=invocation.authority,
             active_document=options.get('active_document'), active_email=options.get('active_email'),
             external_untrusted_context_seen=security.external_untrusted_context_seen,
             external_origin_seen=security.external_origin_seen,
+            own_data_read=security.own_data_read,
             client_runtime_context=options.get('client_runtime_context'), plan_mode=bool(options.get('plan_mode')),
             delegated_credential=bool(options.get('delegated_credential')),
         )

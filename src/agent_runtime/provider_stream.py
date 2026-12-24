@@ -1,4 +1,4 @@
-"""Observations and bounded accumulators for one provider stream.
+"""Observations of one provider stream.
 
 ``stream_agent_loop`` consumes events that ``llm_core.stream_llm_with_fallback``
 has already assembled. Native tool-call fragments are accumulated by index in
@@ -6,21 +6,18 @@ has already assembled. Native tool-call fragments are accumulated by index in
 ``tool_calls`` event carrying the assembled calls.
 
 This module holds the parts of consumption that need no coordinator state:
-typed classification of one event, the usage rule, the hold-back filter for
-textual tool markup, and an append-only text accumulator. Authorization, tool
+typed classification of one event and the usage rule. Authorization, tool
 dispatch and SSE emission stay in the coordinator, which owns every ``yield``.
 """
 from __future__ import annotations
 
 import json
 import math
-import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Mapping, Optional
 
 from src.llm_core import _normalize_usage_counts
-from src.tool_parsing import strip_tool_blocks
 
 
 # --- event classification ---------------------------------------------------
@@ -36,6 +33,7 @@ class StreamEventKind(Enum):
     FALLBACK = "fallback"                  # another candidate answered
     MODEL_ACTUAL = "model_actual"
     MODEL_RESPONSE_REF = "model_response_ref"
+    PROMPT_PROGRESS = "prompt_progress"    # the server is still reading the prompt
     DELTA = "delta"                        # visible text, or reasoning when thinking is set
     ERROR_PAYLOAD = "error_payload"        # ``data:`` object carrying an error, no event line
     UNKNOWN_DATA = "unknown_data"          # a ``data:`` object of no known kind; dropped
@@ -65,6 +63,7 @@ _TYPED_KINDS = {
     "fallback": StreamEventKind.FALLBACK,
     "model_actual": StreamEventKind.MODEL_ACTUAL,
     "model_response_ref": StreamEventKind.MODEL_RESPONSE_REF,
+    "prompt_progress": StreamEventKind.PROMPT_PROGRESS,
 }
 
 
@@ -187,8 +186,8 @@ class UsageAccumulator:
         self.round_reported = False
 
     def speed_metrics(self, elapsed: float) -> dict:
-        """Prefer measured decode speed, falling back to observed tokens per second."""
-        metrics = {}
+        """The answer time and its speed: measured decode speed, else observed tokens per second."""
+        metrics = {"response_time": round(elapsed, 2)}
         if self.gen_tps:
             metrics.update(tokens_per_second=round(self.gen_tps, 2), tps_source="backend")
         elif self.reported and elapsed > 0:
@@ -216,142 +215,3 @@ class UsageAccumulator:
             self.prefill_tps = observation.prefill_tps
         self.cost_usd += observation.cost_usd
         return True
-
-
-# --- textual tool markup hold-back ------------------------------------------
-
-STREAMED_TOOL_MARKUP_START_RE = re.compile(
-    r"<\s*(?:｜｜DSML｜｜|tool_call\b|invoke\b|｜tool▁call▁begin｜)",
-    re.IGNORECASE,
-)
-
-
-def streamed_tool_markup_complete(text: str) -> bool:
-    """Whether a buffered textual tool call has reached its closing tag."""
-    return bool(
-        re.search(
-            r"</\s*(?:｜｜DSML｜｜\s*)?(?:tool_calls|invoke|tool_call)\s*>"
-            r"|<｜tool▁call▁end｜>",
-            str(text or ""),
-            re.IGNORECASE,
-        )
-    )
-
-
-def streamed_tool_markup_starts(text: str) -> bool:
-    """Recognize complete and chunk-split textual tool-call opening tags."""
-
-    value = str(text or "")
-    if STREAMED_TOOL_MARKUP_START_RE.search(value):
-        return True
-    marker = value.rfind("<")
-    if marker < 0:
-        return False
-    tail = re.sub(r"\s+", "", value[marker:]).casefold()
-    return bool(tail) and any(
-        prefix.startswith(tail)
-        for prefix in ("<tool_call", "<invoke", "<｜tool▁call▁begin｜>")
-    )
-
-
-class StreamedToolMarkupBuffer:
-    """Keep textual tool-call markup out of an API model's visible stream.
-
-    Some API models (notably DeepSeek) stream DSML/XML tool calls as ordinary
-    text. The whole delta that contains a tag opening is held, including any
-    prose in front of the tag. Once the closing tag arrives the markup is
-    stripped and the remaining prose is released; if the tag never closes the
-    held text is never shown. The markup is still part of the round text the
-    tool parser reads; only the live transcript is filtered.
-    """
-
-    __slots__ = ("_held",)
-
-    def __init__(self) -> None:
-        self._held = ""
-
-    def feed(self, delta: str) -> Optional[str]:
-        """Return the text to show for ``delta``, or ``None`` to show nothing now.
-
-        ``None`` means the delta is held back, or its markup completed and left
-        no visible prose.
-        """
-        if not (self._held or streamed_tool_markup_starts(delta)):
-            return delta
-        self._held += delta
-        if not streamed_tool_markup_complete(self._held):
-            if streamed_tool_markup_starts(self._held):
-                return None
-            # False alarm: a bare "<" (``x < 2``) looked like a tag prefix but
-            # can no longer become a tool tag. Release it as prose.
-            released, self._held = self._held, ""
-            return released
-        visible = strip_tool_blocks(self._held, skip_fenced=True).strip()
-        self._held = ""
-        return visible or None
-
-    def reset(self) -> None:
-        self._held = ""
-
-
-# --- bounded text -----------------------------------------------------------
-
-class TextAccumulator:
-    """Append-only text whose total cost stays linear in its length.
-
-    ``text += piece`` is quadratic inside ``stream_agent_loop``. CPython appends
-    to a string in place only when the target is a fast local whose slot index
-    fits in one byte, and the compiler assigns slots to non-argument locals in
-    alphabetical order. The coordinator has more than a thousand locals, so
-    ``round_response``, ``round_reasoning`` and ``full_response`` all land above
-    that limit and every delta copies the whole string. At 80,000 deltas of 64
-    bytes the copying alone took 49 seconds on the event loop.
-
-    Pieces are collected in a small pending list, folded into a block every
-    ``FOLD_PARTS`` pieces so the list of tiny string objects stays bounded, and
-    joined only when :attr:`text` is read. Reading is cached until the next
-    append, so an unchanged accumulator is free to read repeatedly.
-    """
-
-    FOLD_PARTS = 1024
-    __slots__ = ("_blocks", "_pending", "_length", "_joined")
-
-    def __init__(self, initial: str = "") -> None:
-        if not isinstance(initial, str):
-            raise TypeError(f"initial text must be str, not {type(initial).__name__}")
-        self._blocks: list[str] = [initial] if initial else []
-        self._pending: list[str] = []
-        self._length = len(initial)
-        self._joined: str | None = initial
-
-    def append(self, piece: str) -> None:
-        if not isinstance(piece, str):
-            # Same failure the in-place ``str += piece`` it replaces would raise,
-            # raised at the point of the bad delta instead of at the next read.
-            raise TypeError(
-                f'can only concatenate str (not "{type(piece).__name__}") to str'
-            )
-        if not piece:
-            return
-        self._pending.append(piece)
-        self._length += len(piece)
-        self._joined = None
-        if len(self._pending) >= self.FOLD_PARTS:
-            self._blocks.append("".join(self._pending))
-            self._pending = []
-
-    @property
-    def text(self) -> str:
-        if self._joined is None:
-            if self._pending:
-                self._blocks.append("".join(self._pending))
-                self._pending = []
-            self._joined = "".join(self._blocks)
-            self._blocks = [self._joined] if self._joined else []
-        return self._joined
-
-    def __len__(self) -> int:
-        return self._length
-
-    def __repr__(self) -> str:
-        return f"TextAccumulator(length={self._length})"

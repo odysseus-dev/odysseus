@@ -11,19 +11,12 @@ import { downloadBlob } from '../shared/platform/downloads.js';
 import { withClipboardTextarea } from '../shared/platform/clipboard.js';
 import { escapeHtmlText } from '../shared/domain/html.js';
 import { formatRecentAge } from '../shared/domain/relativeTime.js';
-import { styledConfirm, showToast, emptyStateIcon } from '../ui.js?v=20260916largetoolscroll1';
+import { styledConfirm, showError, showToast, emptyStateIcon } from '../ui.js?v=20260916largetoolscroll1';
 import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20260914aireply4';
 import settingsModule from '../settings.js?v=20260912writingstyle3';
 import * as Modals from '../modalManager.js';
 import { makeWindowDraggable } from '../windowDrag.js';
-import {
-  _esc,
-  _escLinkify,
-  _extractName,
-  _formatRecipients,
-  _senderColor,
-  _sanitizeHtml,
-} from './utils.js';
+import { _esc, _extractName, _formatRecipients, _senderColor } from './utils.js';
 import { state } from './state.js';
 import { getSettings } from '../appConfig.js';
 import { clampWindowLeft, collapseSidebarToRail, leftNavRight, safeInsetPx } from '../modalSnap.js';
@@ -1392,19 +1385,7 @@ export async function _exportSelectedAttachments() {
 // Open the Settings modal and activate a specific tab. Used by empty-state
 // "Set up at: Settings › X" links across email/calendar/etc.
 function _openSettingsTab(tab) {
-  if (tab === 'integrations' && window.adminModule && typeof window.adminModule.open === 'function') {
-    window.adminModule.open('integrations');
-    return;
-  }
-  if (settingsModule && typeof settingsModule.open === 'function') {
-    settingsModule.open(tab || 'services');
-    return;
-  }
-  const modal = document.getElementById('settings-modal');
-  if (!modal) return;
-  modal.classList.remove('hidden');
-  const tabBtn = modal.querySelector(`[data-settings-tab="${tab || 'services'}"]`);
-  if (tabBtn) tabBtn.click();
+  settingsModule.open(tab || 'services');
 }
 
 function _openGlobalEmailSettings(focus) {
@@ -3533,10 +3514,8 @@ export async function _loadFolders({ resetMissing = false, live = false } = {}) 
       _libListCache.clear();
       const searchEl = document.getElementById('email-lib-search');
       const filterEl = document.getElementById('email-lib-filter');
-      const attachEl = document.getElementById('email-attachments-btn');
       if (searchEl) searchEl.value = '';
       if (filterEl) filterEl.value = 'all';
-      if (attachEl) attachEl.classList.remove('active');
       _syncUnreadWindowGlow();
       _syncReminderClearButton();
     }
@@ -3589,24 +3568,6 @@ export async function _loadFolders({ resetMissing = false, live = false } = {}) 
 	  } catch (e) {}
 	}
 
-function _crossFolderCandidates() {
-  const available = Array.isArray(state._libFolders) ? state._libFolders.filter(Boolean) : [];
-  const lower = new Map(available.map(f => [String(f).toLowerCase(), f]));
-  const pick = (patterns, fallback) => {
-    for (const p of patterns) {
-      const direct = lower.get(String(p).toLowerCase());
-      if (direct) return direct;
-    }
-    const match = available.find(f => patterns.some(p => String(f).toLowerCase().includes(String(p).toLowerCase())));
-    return match || fallback;
-  };
-  const candidates = [
-    pick(['INBOX'], 'INBOX'),
-    pick(['[Gmail]/Sent Mail', 'Sent Mail', 'Sent Items', 'INBOX.Sent', 'Sent'], '[Gmail]/Sent Mail'),
-    pick(['Archive', '[Gmail]/All Mail', 'All Mail'], '[Gmail]/All Mail'),
-  ];
-  return Array.from(new Set(candidates.filter(Boolean)));
-}
 
 function _findEmailFolder(patterns, fallback) {
   const available = Array.isArray(state._libFolders) ? state._libFolders.filter(Boolean) : [];
@@ -3834,11 +3795,6 @@ function _applyPillFilter() {
   const filtered = source.filter(em => effective.every(p => _emailMatchesPill(em, p, _emailClock)));
   state._libEmails = filtered;
   _renderGrid();
-}
-// Back-compat shim: older call sites still expect _localSearchFilter.
-function _localSearchFilter(query) {
-  state._libSearchDraft = String(query || '');
-  _applyPillFilter();
 }
 
 // Render the active pills inside the chip bar. Each pill carries a × to
@@ -4355,7 +4311,7 @@ window.addEventListener('click', (e) => {
     if (!email) return;
     e.preventDefault();
     e.stopPropagation();
-    try { window.openEmailLibrary && window.openEmailLibrary(); } catch (_) {}
+    openEmailLibrary();
     _addSearchPill({ type: 'contact', name, email });
     return;
   }
@@ -5648,44 +5604,6 @@ async function _openDraftInComposer(em) {
   return true;
 }
 
-const _emailReadPrefetching = new Set();
-let _emailReadPrefetchTimer = null;
-
-function _prefetchAdjacentEmails(card, count = 1) {
-  if (!card || state._libFolder === '__scheduled__') return;
-  const grid = card.closest('.doclib-grid');
-  if (!grid) return;
-  const cards = [...grid.querySelectorAll('.doclib-card[data-uid]')];
-  const idx = cards.indexOf(card);
-  if (idx === -1) return;
-  const targets = [];
-  for (let i = 1; i <= count; i++) {
-    if (cards[idx + i]) targets.push(cards[idx + i]);
-  }
-  if (targets.length < count) {
-    for (let i = 1; targets.length < count && cards[idx - i]; i++) targets.push(cards[idx - i]);
-  }
-  const target = targets.find(t => t?.dataset?.uid);
-  const uid = target?.dataset?.uid;
-  if (!uid) return;
-  // Use the email's actual folder when it was stamped by the search
-  // endpoint; otherwise default to the currently-selected folder.
-  const _emFold = (() => {
-    const emObj = (state._libEmails || []).find(e => String(e.uid) === String(uid));
-    return (emObj && emObj.folder) || state._libFolder || 'INBOX';
-  })();
-  const key = `${state._libAccountId || ''}|${_emFold}|${uid}`;
-  if (_emailReadPrefetching.has(key) || _emailReadPrefetching.size > 0) return;
-  if (_emailReadPrefetchTimer) clearTimeout(_emailReadPrefetchTimer);
-  _emailReadPrefetchTimer = setTimeout(() => {
-    _emailReadPrefetchTimer = null;
-    if (document.hidden) return;
-    _emailReadPrefetching.add(key);
-    fetch(`${API_BASE}/api/email/read/${encodeURIComponent(uid)}?folder=${encodeURIComponent(_emFold)}${_acct()}&mark_seen=false`)
-      .catch(() => {})
-      .finally(() => _emailReadPrefetching.delete(key));
-  }, 2500);
-}
 
 export async function _toggleCardPreview(card, em) {
   _normalizeEmailStateFlags(em);
@@ -6094,7 +6012,7 @@ export async function _translateEmail(reader, language, opts = {}) {
   const targetLanguage = language || 'English';
   const sourceText = _emailBodyTextForTranslate(reader);
   if (!sourceText) {
-    try { uiModule?.showError?.('No email body to translate'); } catch {}
+    showError('No email body to translate');
     return;
   }
 
@@ -6145,12 +6063,12 @@ export async function _translateEmail(reader, language, opts = {}) {
         .trim();
     } else {
       panel.remove();
-      try { uiModule?.showError?.(result.error || 'Failed to translate'); } catch {}
+      showError(result.error || 'Failed to translate');
     }
   } catch (_) {
     sp.destroy();
     panel.remove();
-    try { uiModule?.showError?.('Failed to translate'); } catch {}
+    showError('Failed to translate');
   }
 }
 

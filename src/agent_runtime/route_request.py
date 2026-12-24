@@ -23,6 +23,7 @@ from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from typing import Any, Optional, List, Dict
 
 from src.agent_runtime.canonical_errors import RunValidationError
+from src.owner_identity import owns_record
 from src.prompt_security import untrusted_context_message
 
 logger = logging.getLogger(__name__)
@@ -60,21 +61,6 @@ def is_direct_conversation_message(message: Any) -> bool:
         return False
     metadata = message.get("metadata") or {}
     return not (metadata.get("trusted") is False and metadata.get("source"))
-
-
-def runtime_candidate(candidate: tuple) -> tuple:
-    """Rewrite a candidate's URL for the native runtime (docker host names).
-
-    A failure to rewrite leaves the candidate exactly as given.
-    """
-    candidate_url, candidate_model, candidate_headers = candidate
-    try:
-        from src.endpoint_resolver import _rewrite_docker_host_for_native_runtime
-
-        candidate_url = _rewrite_docker_host_for_native_runtime(candidate_url)
-    except Exception:
-        pass
-    return candidate_url, candidate_model, candidate_headers
 
 
 def trim_route_request_messages(
@@ -270,41 +256,6 @@ def trim_route_request_messages(
         return _without_protection(route_messages)
 
 
-def uploaded_files_context_message(uploaded_files: Optional[List[Dict]]) -> Optional[Dict]:
-    if not uploaded_files:
-        return None
-
-    lines = [
-        "Uploaded files attached to the latest user turn:",
-    ]
-    for item in uploaded_files[:20]:
-        name = str(item.get("name") or item.get("id") or "upload")
-        bits = [
-            f"id={item.get('id', '')}",
-            f"name={name}",
-        ]
-        if item.get("mime"):
-            bits.append(f"mime={item.get('mime')}")
-        if item.get("size") is not None:
-            bits.append(f"size={item.get('size')} bytes")
-        if item.get("path"):
-            bits.append(f"path={item.get('path')}")
-        lines.append("- " + "; ".join(bits))
-    if len(uploaded_files) > 20:
-        lines.append(f"- ... {len(uploaded_files) - 20} more upload(s) omitted from this manifest")
-    lines.extend([
-        "",
-        "For a readable non-image attachment, call `read_file` on its listed path before answering. "
-        "`read_file` automatically extracts TXT, PDF, DOC/DOCX, PPTX, XLS/XLSX, and EPUB content. "
-        "Do not use bash, cat, grep, unzip, or ad-hoc Python to read an uploaded document. "
-        "Do not say uploaded files are undiscoverable when they are listed here.",
-    ])
-    return untrusted_context_message(
-        "current chat uploaded files",
-        "\n".join(lines),
-    )
-
-
 def inline_uploaded_files_context(items, *, owner, readable_ids=frozenset()):
     """Describe owner-checked attachments and the exact available read references."""
     from src.tool_utils import get_upload_handler
@@ -320,7 +271,7 @@ def inline_uploaded_files_context(items, *, owner, readable_ids=frozenset()):
         if not isinstance(attachment_id, str) or not attachment_id:
             raise RunValidationError('Uploaded context requires an attachment identity')
         info = handler.resolve_upload(attachment_id, owner=owner, allow_admin=False)
-        if not isinstance(info, dict) or info.get('id') != attachment_id or info.get('owner') != owner:
+        if not isinstance(info, dict) or info.get('id') != attachment_id or not owns_record(owner, info.get('owner')):
             raise RunValidationError('Uploaded context is outside the invocation owner scope')
         name = info.get('name') or info.get('original_name') or attachment_id
         reference = f" odysseus://attachment/{attachment_id}" if attachment_id in readable_ids else ""

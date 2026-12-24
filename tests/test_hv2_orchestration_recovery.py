@@ -410,7 +410,7 @@ def test_confirmed_no_effect_failure_returns_to_the_model_for_a_new_proposal(tmp
         # Two recoveries per logical turn; the third failure ends it truthfully.
         assert len(cards) == 3 and attempted == ["missing", "missing again", "still missing"]
         final = next(e for e in answers[-1] if isinstance(e, dict) and e.get("type") == "final_response")
-        assert "The approved edit_file action could not run: edit_file: old_string not found" in final["content"]
+        assert "The approved edit_file action failed: edit_file: old_string not found" in final["content"]
         assert (work / "target.txt").read_text() == "before"
         assert len(provider.requests) == 4
 

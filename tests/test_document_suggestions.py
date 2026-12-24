@@ -117,7 +117,6 @@ def test_suggestion_action_resolution_lifecycle():
       import {
         initSuggestions,
         acceptSuggestion, handleDocSuggestions,
-        dismissSuggestion,
         clearAllSuggestions,
         getActiveSuggestions,
         setActiveSuggestions,
@@ -177,13 +176,7 @@ def test_suggestion_action_resolution_lifecycle():
       const countAfterAccept = getActiveSuggestions().length;
       const remainingIdsAfterAccept = getActiveSuggestions().map(s => s.id);
 
-      // 2. Dismiss suggestion s2
-      dismissSuggestion('s2');
-      const textAfterDismiss = mockTextarea.value;
-      const countAfterDismiss = getActiveSuggestions().length;
-      const remainingIdsAfterDismiss = getActiveSuggestions().map(s => s.id);
-
-      // 3. Clear all suggestions (clearing remaining s3)
+      // 2. Clear all remaining suggestions
       clearAllSuggestions();
       const countAfterClearAll = getActiveSuggestions().length;
       const storedAfterClearAll = mockStorage.getItem('odysseus-suggestions-doc-abc');
@@ -193,9 +186,6 @@ def test_suggestion_action_resolution_lifecycle():
         countAfterAccept,
         remainingIdsAfterAccept,
         savedCallsCount: savedCalls.length,
-        textAfterDismiss,
-        countAfterDismiss,
-        remainingIdsAfterDismiss,
         countAfterClearAll,
         storedAfterClearAll,
       }));
@@ -206,11 +196,6 @@ def test_suggestion_action_resolution_lifecycle():
     assert data["countAfterAccept"] == 2
     assert data["remainingIdsAfterAccept"] == ["s2", "s3"]
     assert data["savedCallsCount"] >= 1
-
-    # Dismiss does not change textarea text
-    assert data["textAfterDismiss"] == "The swift red fox jumps over the lazy dog."
-    assert data["countAfterDismiss"] == 1
-    assert data["remainingIdsAfterDismiss"] == ["s3"]
 
     # Clear all clears remaining suggestions and storage
     assert data["countAfterClearAll"] == 0
@@ -448,17 +433,14 @@ def test_document_module_re_exports_suggestion_api():
         return {
           hasHandleDocSuggestionsNamed: typeof mod.handleDocSuggestions === 'function',
           hasAcceptSuggestionNamed: typeof mod.acceptSuggestion === 'function',
-          hasDismissSuggestionNamed: typeof mod.dismissSuggestion === 'function',
           hasClearAllSuggestionsNamed: typeof mod.clearAllSuggestions === 'function',
           hasHandleDocSuggestionsDefault: typeof def.handleDocSuggestions === 'function',
           hasAcceptSuggestionDefault: typeof def.acceptSuggestion === 'function',
-          hasDismissSuggestionDefault: typeof def.dismissSuggestion === 'function',
           hasClearAllSuggestionsDefault: typeof def.clearAllSuggestions === 'function',
           moduleExports: {
             initSuggestions: typeof sugg.initSuggestions === 'function',
             handleDocSuggestions: typeof sugg.handleDocSuggestions === 'function',
             acceptSuggestion: typeof sugg.acceptSuggestion === 'function',
-            dismissSuggestion: typeof sugg.dismissSuggestion === 'function',
             clearAllSuggestions: typeof sugg.clearAllSuggestions === 'function',
           },
         };
@@ -471,10 +453,8 @@ def test_document_module_re_exports_suggestion_api():
 
     assert data["hasHandleDocSuggestionsNamed"] is True
     assert data["hasAcceptSuggestionNamed"] is False
-    assert data["hasDismissSuggestionNamed"] is False
     assert data["hasClearAllSuggestionsNamed"] is False
     assert data["hasHandleDocSuggestionsDefault"] is True
     assert data["hasAcceptSuggestionDefault"] is False
-    assert data["hasDismissSuggestionDefault"] is False
     assert data["hasClearAllSuggestionsDefault"] is False
     assert all(data["moduleExports"].values())

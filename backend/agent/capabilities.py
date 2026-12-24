@@ -103,7 +103,7 @@ def admin_subject_named(tool, text):
     return bool(pattern and re.search(pattern, presentation_text(text), re.I))
 
 
-_DESTRUCTIVE_VERB = (r'\b(?:delete|remove|erase|discard|trash|clear|purge|wipe|drop|cancel|archive'
+_DESTRUCTIVE_VERB = (r'\b(?:delete|remove|erase|discard|trash|clear|purge|wipe|drop|cancel|archive|forget'
                     r'|unsubscribe|revoke)\b')
 # Remembering, recording, summarizing, or drafting names the content to produce.
 # The verbs inside that content are not a second instruction.
@@ -353,7 +353,7 @@ def safe_actions(tool):
 # These managers can expose observation actions without granting their writers.
 CANONICAL_OBSERVATION_MANAGERS = frozenset({
     'manage_calendar', 'manage_documents', 'manage_memory', 'manage_notes',
-    'manage_research', 'manage_skills', 'manage_tasks',
+    'manage_research', 'manage_skills', 'manage_tasks', 'manage_contact',
 })
 
 
@@ -391,8 +391,46 @@ def canonical_observation_tools(*, workspace_bound):
     } | CANONICAL_OBSERVATION_MANAGERS | {'todowrite'}
 
 
-# Only managers with native owned-resource binding can propose through this path.
+_COLLECTION_NAMES = {
+    r"notes?|to-?dos?|check-?lists?|(?:shopping|grocery|to-?do|task)\s+lists?|reminders?": {"manage_notes"},
+    r"calendars?|agenda|events?|meetings?|appointments?|birthdays?|my\s+(?:day|week|month|schedule)": {"manage_calendar"},
+    r"documents?|docs": {"manage_documents"},
+    r"memor(?:y|ies)|remember\s+about\s+me|know\s+about\s+me": {"manage_memory"},
+    r"chats?|conversations?": {"list_sessions", "search_chats"},
+    r"contacts?|address\s+book": {"manage_contact"},
+    r"(?:scheduled\s+)?tasks?": {"manage_tasks"},
+    r"skills?": {"manage_skills"},
+}
+
+
+def named_collection_reads(text):
+    """The user's own collections that a scheduled task names, for reading only.
+
+    Nobody is there to approve anything while it runs, so it gets no more than its
+    text mentions. What else it may do still depends on the operation it asks for.
+    """
+    text = presentation_text(text)
+    return frozenset().union(*(tools for names, tools in _COLLECTION_NAMES.items()
+                               if re.search(rf"\b(?:{names})\b", text, re.I)))
+
+
+# These managers bind the record itself when a change is proposed.
 OWNED_MANAGER_PROPOSALS = frozenset({"manage_memory", "manage_notes"})
+# What a request asks for is guessed from its words. When the guess misses, the
+# agent can still propose one of these changes, and the user decides on the
+# exact call. None of it runs without that decision.
+MANAGER_PROPOSALS = OWNED_MANAGER_PROPOSALS | {
+    "manage_calendar", "manage_contact", "manage_skills", "manage_tasks"}
+_COOKBOOK_PROPOSALS = frozenset({"download_model", "serve_model", "stop_served_model"})
+
+
+def cookbook_proposals(text):
+    """Model operations to list for a request like "Start Qwen on my GPU".
+
+    The name of a model says little, so the verb decides whether to spend prompt space on them.
+    """
+    verb = r"\b(?:download|pull|install|serve|launch|start|run|load|stop|unload|restart)\b"
+    return _COOKBOOK_PROPOSALS if re.search(verb, presentation_text(text), re.I) else frozenset()
 
 
 def explicitly_read_only_request(text):
@@ -438,8 +476,8 @@ def resolve_capabilities(*, candidates, policy, execution_allowed=False, workspa
             continue
         actions = safe_actions(tool)
         if ((tool in observation_only and tool in CANONICAL_OBSERVATION_MANAGERS)
-                or (manager_read_only and tool in OWNED_MANAGER_PROPOSALS)):
-            if (tool in OWNED_MANAGER_PROPOSALS and allow_manager_proposals and canonical_catalog
+                or (manager_read_only and tool in MANAGER_PROPOSALS)):
+            if (tool in MANAGER_PROPOSALS and allow_manager_proposals and canonical_catalog
                     and not manager_read_only and required_read is None):
                 writes = actions & _PRIVATE_ACTION_WRITES[tool]
                 if writes:
@@ -469,7 +507,7 @@ def resolve_capabilities(*, candidates, policy, execution_allowed=False, workspa
             continue
         if explicit_write is not None and tool == explicit_write[0] and actions is not None:
             actions &= _PRIVATE_ACTION_READS[tool] | {explicit_write[1]}
-        elif (not (manager_read_only and tool in OWNED_MANAGER_PROPOSALS)
+        elif (not (manager_read_only and tool in MANAGER_PROPOSALS)
               and tool not in observation_only and actions is not None and any(high_impact(tool, json.dumps({'action': a}))
                                      for a in _PRIVATE_ACTION_WRITES.get(tool, ())) and (
                 request_text is None or re.search(_DESTRUCTIVE_VERB, _instruction_text(request_text), re.I))):
@@ -578,8 +616,13 @@ def approval_eligible(authority, operation, *, security=None, contract=None):
     return requires_exact_operation(operation.tool, operation.input, authority)
 
 
-def filter_schemas(schemas, authority, *, approval_supported=True):
-    """Last presentation seam for non-contract and engine fallback inventories."""
+def filter_schemas(schemas, authority, *, approval_supported=True, request_scoped=True):
+    """Last presentation seam for non-contract and engine fallback inventories.
+
+    ``request_scoped=False`` skips only the limits taken from the wording of the
+    current request. Account, policy, connection and workspace limits still apply.
+    Use it to decide what may stay listed, never what may run.
+    """
     from src.agent_runtime.authority import ExactOperation
     from src.agent_runtime.execution_policy import active_binding
     from src.agent_runtime.remote_resources import mcp_dispatch_name, resolve_backend
@@ -615,7 +658,7 @@ def filter_schemas(schemas, authority, *, approval_supported=True):
         if (authority.restricted(operation) or (not admin and is_public_blocked_tool(name))
                 or (operation.tool in BUILTIN_EMAIL_TOOLS and operation.tool not in email_backends)):
             continue
-        if operation.tool not in grants and not (
+        if request_scoped and operation.tool not in grants and not (
                 approval_supported and not authority.inherited and operation.tool in authority.approvable
                 and requires_exact_operation(operation.tool, operation.input, authority)):
             continue
@@ -648,7 +691,7 @@ def filter_schemas(schemas, authority, *, approval_supported=True):
         action = properties.get("action") or {}
         advertised = action.get("enum")
         enabled = grants.get(operation.tool, ())
-        if (operation.tool in CANONICAL_OBSERVATION_MANAGERS and advertised and enabled
+        if (request_scoped and operation.tool in CANONICAL_OBSERVATION_MANAGERS and advertised and enabled
                 and not (approval_supported and not authority.inherited and operation.tool in authority.approvable)
                 and all(grant.actions is not None for grant in enabled)):
             allowed = frozenset().union(*(grant.actions for grant in enabled))

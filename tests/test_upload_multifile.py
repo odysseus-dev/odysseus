@@ -1,17 +1,11 @@
-"""Regression tests for issue #1346 — attaching more than one file at once made
+"""Regression tests for issue #1346: attaching more than one file at once made
 the model "not even see" the attachments.
 
-Root cause: the per-IP concurrency guard in routes/upload_routes.py summed its
-condition over `files`, and the condition didn't depend on the loop variable, so
-it collapsed to `len(files)` whenever the IP had any recent upload. A multi-file
-batch sent right after a single upload (the reporter's exact flow) therefore
-counted itself as N concurrent uploads and tripped `max_concurrent_uploads`,
-returning 429. The browser swallowed the 429 (no `files` in the body) and sent
-the chat message with no attachments.
-
-The fix counts genuine recent upload *events*, independent of the current
-batch's file count. save_upload still enforces the per-minute rate limit.
+The limit on uploads at the same time counted files that had already arrived,
+so a second message with a picture was refused right after the first. It counts
+uploads that are running. save_upload still enforces the per-minute limit.
 """
+import contextlib
 import io
 import re
 import types
@@ -25,30 +19,16 @@ from sqlalchemy.pool import NullPool
 
 import core.database as cdb
 from core.database import GalleryImage
-from src.upload_handler import count_recent_uploads, UploadHandler
+from src.upload_handler import UploadHandler
 import routes.upload_routes as up
 
 _REPO = Path(__file__).resolve().parent.parent
 
 
-def test_count_recent_uploads_ignores_batch_size():
-    now = 1_000.0
-    # No prior uploads -> zero, regardless of how big the incoming batch is.
-    assert count_recent_uploads([], now) == 0
-    # Only events inside the window are counted.
-    assert count_recent_uploads([now - 1, now - 2, now - 3], now, window=10) == 3
-    assert count_recent_uploads([now - 1, now - 50], now, window=10) == 1
-    assert count_recent_uploads([now - 11], now, window=10) == 0
-
-
 def _fake_handler():
-    h = types.SimpleNamespace()
-    h.upload_rate_log = {}
-    h.max_concurrent_uploads = 3
+    h = types.SimpleNamespace(upload_slot=lambda client_ip: contextlib.nullcontext())
 
     def save_upload(u, client_ip, owner=None):
-        # Mimic the real handler: every saved file logs a timestamp.
-        h.upload_rate_log.setdefault(client_ip, []).append(_NOW)
         name = getattr(u, "filename", "f")
         return {
             "id": "0" * 32 + "." + "txt",
@@ -64,9 +44,6 @@ def _fake_handler():
 
     h.save_upload = save_upload
     return h
-
-
-_NOW = 5_000.0
 
 
 def _endpoint(router):
@@ -95,20 +72,6 @@ def _image_upload(name="photo.png", content=b"not really png but enough for rout
 def _reset_router(monkeypatch):
     # Module-level router accumulates routes across setup calls; reset it.
     monkeypatch.setattr(up, "router", APIRouter(prefix="/api/upload", tags=["upload"]))
-    # Freeze time so the seeded "recent upload" is deterministic.
-    monkeypatch.setattr(up.time, "time", lambda: _NOW)
-
-
-async def test_multifile_after_a_recent_upload_is_not_rejected():
-    """The bug: one prior upload + a 3-file batch -> 429. Must now succeed."""
-    h = _fake_handler()
-    h.upload_rate_log["1.2.3.4"] = [_NOW - 1]  # step 1: a single file moments ago
-    up.setup_upload_routes(h)
-    endpoint = _endpoint(up.router)
-
-    result = await endpoint(_request(), _files(3))
-
-    assert [f["name"] for f in result["files"]] == ["f0.txt", "f1.txt", "f2.txt"]
 
 
 async def test_fresh_multifile_upload_succeeds():
@@ -121,18 +84,20 @@ async def test_fresh_multifile_upload_succeeds():
     assert len(result["files"]) == 5
 
 
-async def test_genuine_recent_volume_still_throttled():
-    """The guard is preserved: enough genuine recent uploads still 429s."""
+def test_only_uploads_that_are_running_count_as_concurrent(tmp_path):
     from fastapi import HTTPException
 
-    h = _fake_handler()
-    h.upload_rate_log["1.2.3.4"] = [_NOW - 1, _NOW - 2, _NOW - 3]  # 3 recent events
-    up.setup_upload_routes(h)
-    endpoint = _endpoint(up.router)
-
-    with pytest.raises(HTTPException) as ei:
-        await endpoint(_request(), _files(1))
-    assert ei.value.status_code == 429
+    h = UploadHandler(base_dir=str(tmp_path), upload_dir=str(tmp_path / "uploads"))
+    for _ in range(5):  # one after the other
+        with h.upload_slot("1.2.3.4"):
+            pass
+    with h.upload_slot("1.2.3.4"), h.upload_slot("1.2.3.4"), h.upload_slot("1.2.3.4"):
+        with pytest.raises(HTTPException) as refused, h.upload_slot("1.2.3.4"):
+            pass
+        assert refused.value.status_code == 429
+        with h.upload_slot("5.6.7.8"):  # another address has its own
+            pass
+    assert h._running_uploads == {}
 
 
 # ── #1346 follow-up: the per-minute rate limit must not reject a single

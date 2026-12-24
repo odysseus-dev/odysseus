@@ -7,35 +7,35 @@ import uiModule from './ui.js?v=20260916largetoolscroll1';
 import spinnerModule from './spinner.js';
 import { providerLogo } from './providers.js';
 import { makeWindowDraggable } from './windowDrag.js';
-import { _diagnose, _showDiagnosis, _clearDiagnosis, _runQuickCmd, ERROR_PATTERNS } from './cookbook-diagnosis.js';
 import { RECIPE_BACKENDS, recipesForBackend, pickRecipe, recipeCommands, RECIPE_DEFAULT_VARIANT } from './cookbook-deps-recipes.js';
-import { _hwfitCache, _hwfitDebounce, _hwfitFetch, _hwfitInit, _hwfitRenderList, _hwfitRenderHw, _renderGpuToggles, _expandModelRow, _fitColors, _hwfitColumns, _cachedModelIds, _gpuToggleTotal, _resetGpuToggleState, _cancelHwfitRequests } from './cookbook-hwfit.js';
+import {
+  _hwfitCache, _hwfitFetch, _hwfitInit, _cachedModelIds, _gpuToggleTotal, _resetGpuToggleState,
+  _cancelHwfitRequests,
+} from './cookbook-hwfit.js';
 
 // Sub-modules
 import {
-  initRunning,
-  _loadTasks, _saveTasks, _addTask, _removeTask,
-  _tmuxCmd, _renderRunningTab, _clearCookbookNotif,
-  _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace, _serveAutoRetryRemove,
-  _startBackgroundMonitor, _syncFromServer,
-  _retryDownload, _nextAvailablePort, _processQueue,
-  _selfHealStaleTasks,
+  initRunning, _loadTasks, _saveTasks, _addTask, _removeTask, _tmuxCmd, _renderRunningTab,
+  _clearCookbookNotif, _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace,
+  _serveAutoRetryRemove, _startBackgroundMonitor, _syncFromServer, _retryDownload,
+  _nextAvailablePort, _refreshTaskStatus, _selfHealStaleTasks,
 } from './cookbookRunning.js';
 
 import {
   initDownload,
   _setPanelField, _setPanelCheckbox,
-  _wirePanelEvents, _runPanelCmd, _runModelDownload, _buildDownloadCmd,
+  _runModelDownload,
 } from './cookbookDownload.js';
 
 import {
-  initServe,
+  initServe, SERVE_FAVORITES_KEY,
   _fetchCachedModels, _cachedAllModels, _filterCachedList, _rerenderCachedModels, _deleteCachedModel, _cancelCachedModelScan,
 } from './cookbookServe.js';
 
 import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import { normalizeCookbookModelDir } from './cookbookModelDirectories.js';
+import { sshScript } from './cookbook/domain/server/remoteCommand.js';
 import { withClipboardTextarea } from './shared/platform/clipboard.js';
 
 const STORAGE_KEY = 'cookbook-presets';
@@ -280,10 +280,9 @@ function _buildServerOpts(excludeLocal = false) {
   return html;
 }
 
-/** Wrap a command in SSH for a remote host, with proper single-quote escaping. */
+/** Run a POSIX command on a remote host. */
 export function _sshCmd(host, cmd, port) {
-  const portFlag = port && port !== '22' ? `-p ${port} ` : '';
-  return `ssh ${portFlag}${host} '${cmd.replace(/'/g, "'\\''")}'`;
+  return sshScript(host, cmd, { port });
 }
 
 /** Get SSH port for a given host (or task object) */
@@ -493,7 +492,6 @@ export function _detectBackend(model) {
   const q = (model.quant || '').toUpperCase();
   const sysBackend = String(_hwfitCache?.system?.backend || '').toLowerCase();
   const isRocm = sysBackend === 'rocm';
-  const isAppleSilicon = ['metal', 'mps', 'apple'].includes(sysBackend);
   const _nm = `${model.repo_id || ''} ${model.path || ''} ${model.name || ''}`.toLowerCase();
   const isImageModel = !!(model.is_image_gen || model.is_diffusion || model._tag === 'image');
   // Image gen models → diffusers
@@ -661,6 +659,12 @@ function _envHasKey(envText, key) {
   return String(envText || '').split(/\s+/).some(part => part.startsWith(`${key}=`));
 }
 
+// A server on this computer is for this app only. One on another host has to
+// accept connections from here.
+export function _serveBindHost(host) {
+  return host ? '0.0.0.0' : '127.0.0.1';
+}
+
 export function _buildServeCmd(f, modelName, backend) {
   // When a venv is configured on the chosen server, use the venv's binaries
   // by absolute path. Bare `vllm` / `python3` relies on PATH, and SSH non-
@@ -673,6 +677,7 @@ export function _buildServeCmd(f, modelName, backend) {
   const _venvBin = _activeVenvPath ? (_activeVenvPath + '/bin/') : '';
   const _vllmBin = _venvBin ? `${_venvBin}vllm` : 'vllm';
   const _py3Bin = _venvBin ? `${_venvBin}python3` : 'python3';
+  const bindHost = _serveBindHost(f.host);
   let cmd = '';
   if (backend === 'vllm') {
     // GPU list comes from the Row-1 button strip (data-field="gpus") —
@@ -697,7 +702,7 @@ export function _buildServeCmd(f, modelName, backend) {
     // rejects \n / \r) doesn't trip on a multi-line paste from a model card.
     const _extraEnv = (f.extra_env ?? '').toString().replace(/\s+/g, ' ').trim();
     if (_extraEnv) cmd += _extraEnv + ' ';
-    cmd += `${_vllmBin} serve ${modelName} --host 0.0.0.0 --port ${f.port || '8000'}`;
+    cmd += `${_vllmBin} serve ${modelName} --host ${bindHost} --port ${f.port || '8000'}`;
     const _servedModelName = (f.served_model_name ?? '').toString().trim();
     if (_servedModelName) cmd += ` --served-model-name ${_servedModelName}`;
     // Pinned attention backend (Attention field). Empty = let vLLM pick.
@@ -750,7 +755,7 @@ export function _buildServeCmd(f, modelName, backend) {
       _extraEnv = (`SGLANG_DSV4_COMPRESS_STATE_DTYPE=bf16 ${_extraEnv}`).trim();
     }
     if (_extraEnv) cmd += _extraEnv + ' ';
-    cmd += `${_py3Bin} -m sglang.launch_server --model-path ${modelName} --host 0.0.0.0 --port ${f.port || '30000'}`;
+    cmd += `${_py3Bin} -m sglang.launch_server --model-path ${modelName} --host ${bindHost} --port ${f.port || '30000'}`;
     const _gemma4ChatTemplate = _gemma4ThinkingChatTemplateArg(modelName);
     if (_gemma4ChatTemplate) cmd += ` --chat-template ${_gemma4ChatTemplate}`;
     if (f.tp && f.tp !== '1') cmd += ` --tp ${f.tp}`;
@@ -798,10 +803,15 @@ export function _buildServeCmd(f, modelName, backend) {
     if (_llamaMode === 'unified') f.unified_mem = true;
     if (_llamaMode === 'cpu') {
       f.ngl = '0';
-    } else if (['gpu', 'unified'].includes(_llamaMode) && (!f.ngl || String(f.ngl).trim() === '0')) {
-      f.ngl = '99';
+    } else if (['gpu', 'unified'].includes(_llamaMode) && String(f.ngl ?? '').trim() === '0') {
+      f.ngl = '';
     }
-    const _cpuOnly = String(f.ngl).trim() === '0';
+    const _ngl = String(f.ngl ?? '').trim();
+    const _cpuOnly = _ngl === '0';
+    // Left out, llama.cpp puts as many layers on the GPU as fit and keeps the
+    // rest in main memory. A fixed number switches that off, and a model that is
+    // slightly too big then fails to load. Unified memory has no such limit.
+    const _layers = _ngl || (f.unified_mem ? '99' : '');
     // GGML_CUDA_* env vars are no-ops on Vulkan/ROCm/Metal/CPU. Only emit
     // them when the detected backend is actually CUDA AND the hwfit scan
     // was run against the currently-targeted host, so a saved preset
@@ -891,8 +901,8 @@ export function _buildServeCmd(f, modelName, backend) {
       // llama-cpp-python takes the projector via --clip_model_path.
       _lcpExtra += ` --clip_model_path "${f._mmproj_path}"`;
     }
-    const _lcServer = `${lcPrefix}llama-server --model ${modelArg} --host 0.0.0.0 --port ${f.port || '8080'} -ngl ${f.ngl || '99'} -c ${f.ctx || '8192'}${_lcExtra}`;
-    const _lcpServer = `${lcPrefix}${py} -m llama_cpp.server --model ${modelArg} --host 0.0.0.0 --port ${f.port || '8080'} --n_gpu_layers ${f.ngl || '99'} --n_ctx ${f.ctx || '8192'}${_lcpExtra}`;
+    const _lcServer = `${lcPrefix}llama-server --model ${modelArg} --host ${bindHost} --port ${f.port || '8080'}${_layers ? ` -ngl ${_layers}` : ''} -c ${f.ctx || '8192'}${_lcExtra}`;
+    const _lcpServer = `${lcPrefix}${py} -m llama_cpp.server --model ${modelArg} --host ${bindHost} --port ${f.port || '8080'} --n_gpu_layers ${_ngl || '99'} --n_ctx ${f.ctx || '8192'}${_lcpExtra}`;
     if (_localWindows) {
       // Local Windows serve is launched through Git Bash, so use the native
       // llama-server shape and let PATH resolve the CUDA Release wrapper.
@@ -931,7 +941,6 @@ export function _buildServeCmd(f, modelName, backend) {
       // tag exists, then the backend auto-registers http://host.docker.internal:11434/v1.
       cmd = `docker exec ollama-rocm ollama show ${modelName}`;
     } else {
-      const bindHost = _envState.remoteHost ? '0.0.0.0' : '127.0.0.1';
       const hostEnv = ollamaPort !== '11434' ? `OLLAMA_HOST=${bindHost}:${ollamaPort} ` : '';
       cmd = `${hostEnv}ollama serve`;
     }
@@ -939,8 +948,7 @@ export function _buildServeCmd(f, modelName, backend) {
     const gpuStr = f.gpus?.trim();
     cmd += _gpuEnvPrefix(gpuStr);
     const diffusersPy = _isWindows() ? 'python' : _py3Bin;
-    const diffHost = f.host ? '0.0.0.0' : '127.0.0.1';
-    cmd += `${diffusersPy} scripts/diffusion_server.py --model ${modelName} --host ${diffHost} --port ${f.port || '8100'}`;
+    cmd += `${diffusersPy} scripts/diffusion_server.py --model ${modelName} --host ${bindHost} --port ${f.port || '8100'}`;
     if (f.host) {
       const allowedHost = String(f.host || '').split('@').pop().split(':')[0].trim();
       if (allowedHost) cmd += ` --allowed-host ${allowedHost}`;
@@ -962,8 +970,7 @@ export function _buildServeCmd(f, modelName, backend) {
     if (f.diff_harmonize_gpu) cmd += ` --harmonize-gpu ${f.diff_harmonize_gpu}`;
   } else if (backend === 'mlx_image') {
     const mlxPy = _isWindows() ? 'python' : _py3Bin;
-    const mlxHost = f.host ? '0.0.0.0' : '127.0.0.1';
-    cmd += `${mlxPy} scripts/mlx_image_server.py --model ${_shellQuote(modelName)} --host ${mlxHost} --port ${f.port || '8100'}`;
+    cmd += `${mlxPy} scripts/mlx_image_server.py --model ${_shellQuote(modelName)} --host ${bindHost} --port ${f.port || '8100'}`;
     if (f.diff_steps) cmd += ` --steps ${f.diff_steps}`;
     if (f.diff_width) cmd += ` --width ${f.diff_width}`;
     if (f.diff_height) cmd += ` --height ${f.diff_height}`;
@@ -977,8 +984,7 @@ export function _buildServeCmd(f, modelName, backend) {
     if (_mlxLoraScales.length) cmd += ` --lora-scales ${_mlxLoraScales.map(_shellQuote).join(' ')}`;
   } else if (backend === 'mlx') {
     const mlxPy = _isWindows() ? 'python' : _py3Bin;
-    const mlxHost = f.host ? '0.0.0.0' : '127.0.0.1';
-    cmd += `${mlxPy} -m mlx_lm.server --model ${_shellQuote(modelName)} --host ${mlxHost} --port ${f.port || '8080'}`;
+    cmd += `${mlxPy} -m mlx_lm.server --model ${_shellQuote(modelName)} --host ${bindHost} --port ${f.port || '8080'}`;
     const mlxMaxTokens = String(f.ctx || '').trim();
     if (/minimax|mini-max/i.test(modelName)) {
       cmd += ` --temp 0.7 --top-p 0.9 --max-tokens ${mlxMaxTokens || '2048'}`;
@@ -1131,7 +1137,7 @@ async function _fetchDependencies() {
     list.dataset.cookbookDepsScanSig = scanSig;
     const pkgs = data.packages || [];
     if (!pkgs.length) { list.innerHTML = '<div class="hwfit-loading">No packages found</div>'; return; }
-    const _winUnsupported = new Set(['hf_transfer', 'vllm', 'rembg', 'gfpgan']);
+    const _winUnsupported = new Set(['vllm', 'rembg', 'gfpgan']);
     const _systemInstallable = new Set(['tmux', 'libreoffice']);
 
     const _statusTag = (pkg, isLocal, isSystemDep, winBlocked) => {
@@ -1157,7 +1163,7 @@ async function _fetchDependencies() {
     // Per-package inline glyphs — same accent-coloured marks used in the
     // Backend picker on the Run page, so the Dependencies row visually
     // matches the engine you're configuring. Unknown packages get no
-    // icon (the name alone is fine for librosa, hf_transfer, etc.).
+    // icon (the name alone is fine for librosa etc.).
     const _DEP_GLYPHS = {
       vllm: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l7 16 7-16"/><path d="M14 4l4 9 3-9"/></svg>',
       sglang: '',
@@ -1203,19 +1209,6 @@ async function _fetchDependencies() {
       const _bdm = Array.isArray(pkg.build_deps_missing) ? pkg.build_deps_missing : [];
       const _buildDepsBtn = _bdm.length
         ? `<button type="button" class="cookbook-dep-tag cookbook-dep-install cookbook-dep-install-sysdeps cookbook-dep-build-deps" data-dep-sysdeps="${esc(_bdm.join(','))}" data-dep-target="${isLocal ? 'local' : 'remote'}" title="Install ${esc(_bdm.join(', '))} via the OS package manager on this target (requires passwordless sudo or root).">Install build deps</button>`
-        : '';
-      // Partial-state row (replaces the cryptic yellow "Partial ▾" tag).
-      // Renders inline as a yellow banner with two clear actions: one-tap
-      // Install (runs the reinstall in cookbook) or Copy command (paste
-      // into a terminal). Same content surfaces whether the user solves
-      // it from inside Cookbook or from a shell.
-      const _gpuWheelCmd = 'CMAKE_ARGS="-DGGML_CUDA=on" python3 -m pip install --user --break-system-packages --force-reinstall --no-cache-dir "llama-cpp-python[server]" --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124';
-      const _gpuUpgradeBox = (pkg.partial && pkg.partial_action === 'reinstall_llama_cpp_cuda')
-        ? `<div class="cookbook-dep-gpu-upgrade" style="margin-top:6px;font-size:11px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:color-mix(in srgb, var(--yellow, #f1fa8c) 14%, transparent);border:1px solid color-mix(in srgb, var(--yellow, #f1fa8c) 40%, var(--border));padding:6px 8px;border-radius:6px;">`
-          + `<span style="flex:1;min-width:160px;">Installed CPU-only — GPU detected on this target. Upgrade for ~10× faster inference.</span>`
-          + `<button type="button" class="cookbook-dep-tag cookbook-dep-install cookbook-dep-install-gpu-wheel" data-dep-target="${isLocal ? 'local' : 'remote'}" data-dep-gpu-cmd="${esc(_gpuWheelCmd)}" style="font-weight:600;">Install GPU wheel</button>`
-          + `<button type="button" class="cookbook-dep-tag cookbook-dep-cmd-copy" data-dep-cmd-copy="${esc(_gpuWheelCmd)}" title="Copy command to clipboard">Copy command</button>`
-          + `</div>`
         : '';
       return `<div class="cookbook-dep-row${winBlocked ? ' cookbook-dep-blocked' : ''}" data-pkg-name="${esc(pkg.name)}" data-dep-pip="${esc(pkg.pip || '')}" data-dep-target="${isLocal ? 'local' : 'remote'}" data-dep-kind="${esc(pkg.kind || 'python')}">`
         + `<div class="cookbook-dep-info">`
@@ -1307,7 +1300,7 @@ async function _fetchDependencies() {
     const _depCategoryOrder = ['System', 'Tools', 'LLM', 'Image', 'Audio', 'Other'];
     const _pkgOrder = {
       System: ['tmux', 'docker'],
-      Tools: ['hf_transfer', 'playwright', 'office_docs', 'pymupdf', 'libreoffice'],
+      Tools: ['playwright', 'office_docs', 'pymupdf', 'libreoffice'],
       LLM: ['llama_cpp', 'sglang', 'vllm', 'mlx_lm', 'APFEL'],
       Image: ['diffusers', 'krea_diffusers', 'mflux', 'boogu_image_mlx', 'mlx_lama_swift', 'mlx_ddcolor_swift', 'mlx_vlm', 'transformers', 'sam_mask', 'rembg', 'realesrgan', 'psd_tools'],
     };
@@ -1573,20 +1566,6 @@ async function _fetchDependencies() {
       });
     });
 
-    // Inline command "Copy" buttons, currently used by targeted recipe
-    // repair panels such as the llama.cpp CUDA wheel reinstall.
-    list.querySelectorAll('.cookbook-dep-cmd-copy').forEach(btn => {
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const cmd = btn.dataset.depCmdCopy || '';
-        if (!cmd) return;
-        try { await navigator.clipboard.writeText(cmd); }
-        catch { /* fall through */ }
-        const orig = btn.textContent;
-        btn.textContent = 'Copied';
-        setTimeout(() => { if (btn.isConnected) btn.textContent = orig; }, 1200);
-      });
-    });
     list.querySelectorAll('.cookbook-dep-install-sysdeps').forEach(btn => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -2145,7 +2124,6 @@ function _wireTabEvents(body) {
 
   // Cache server selector
   const cacheServer = document.getElementById('hwfit-cache-server');
-  const cacheDirEl = document.getElementById('hwfit-cache-dir');
   if (cacheServer) {
     cacheServer.addEventListener('change', () => {
       _applyServerSelection(cacheServer.value);
@@ -2156,7 +2134,6 @@ function _wireTabEvents(body) {
       } else {
         srv = _serverByVal(val) || {};
       }
-      if (cacheDirEl) cacheDirEl.value = srv.modelDir || '~/.cache/huggingface/hub';
       const dirsEl = document.querySelector('.cookbook-serve-dirs');
       if (dirsEl) {
         const dirs = (Array.isArray(srv.modelDirs) ? srv.modelDirs : [srv.modelDir || '~/.cache/huggingface/hub']).map(d => normalizeCookbookModelDir(d)).filter(Boolean);
@@ -2264,24 +2241,6 @@ function _wireTabEvents(body) {
   }
   _syncServerSelectColors(body);
 
-  // "Rebuild llama.cpp" clears the cached build so the next serve recompiles.
-  // The serve bootstrap only builds llama-server when it is missing from PATH,
-  // so a host that first built CPU-only (no nvcc at build time) keeps reusing
-  // that binary forever; this is the lever to force a fresh GPU build after a
-  // CUDA/ROCm toolkit is installed.
-  const rebuildBtn = document.getElementById('cookbook-rebuild-engine');
-  if (rebuildBtn && !rebuildBtn._wired) {
-    rebuildBtn._wired = true;
-    rebuildBtn.addEventListener('click', async () => {
-      // Match _installDep: honor the Dependencies server selector so the clear
-      // runs on the same host the build runs on.
-      const sel = document.getElementById('hwfit-deps-server');
-      if (sel) _applyServerSelection(sel.value);
-      const host = _envState.remoteHost || '';
-      const where = host || 'this server';
-      if (window._cookbookRebuildLlamaCpp) await window._cookbookRebuildLlamaCpp(false, rebuildBtn);
-    });
-  }
 
   // "Reinstall" buttons for pip-based serving stacks (vllm, sglang). The
   // deps list renders ASYNCHRONOUSLY after _fetchDependencies resolves, so
@@ -2404,16 +2363,6 @@ function _wireTabEvents(body) {
   const dlGgufRow = document.getElementById('cookbook-dl-gguf-row');
   const dlGgufQuant = document.getElementById('cookbook-dl-gguf-quant');
   const dlGgufNote = document.getElementById('cookbook-dl-gguf-note');
-  const dlCardToggle = document.getElementById('cookbook-download-card-toggle');
-  const dlCardBody = document.getElementById('cookbook-download-card-body');
-  const dlCardArrow = document.getElementById('cookbook-download-card-arrow');
-  if (dlCardToggle && dlCardBody) {
-    dlCardToggle.addEventListener('click', () => {
-      const isOpen = dlCardBody.style.display !== 'none';
-      dlCardBody.style.display = isOpen ? 'none' : 'block';
-      if (dlCardArrow) dlCardArrow.style.transform = isOpen ? 'rotate(0deg)' : 'rotate(90deg)';
-    });
-  }
   if (dlBtn && dlInput) {
     function _stripHfUrl(input) {
       let repo = input.trim();
@@ -2447,16 +2396,6 @@ function _wireTabEvents(body) {
       const fileQuant = file.match(/(?:^|[-_.\/])((?:I?Q\d(?:_[A-Z0-9]+){0,3})|(?:UD-[A-Z0-9_]+))(?=(?:[-_.]|\.gguf|$))/i);
       return fileQuant ? fileQuant[1].toUpperCase() : '';
     }
-    function _ggufIncludeForQuant(files, quant) {
-      const matches = files.filter(f => _ggufQuantFromPath(f) === quant);
-      if (!matches.length) return '';
-      const dirs = Array.from(new Set(matches.map(f => f.includes('/') ? f.split('/').slice(0, -1).join('/') : '')));
-      if (dirs.length === 1) {
-        const prefix = dirs[0] ? `${dirs[0]}/` : '';
-        return `${prefix}*${quant}*.gguf`;
-      }
-      return `*${quant}*.gguf`;
-    }
     function _hideGgufPicker(message = '') {
       if (dlGgufRow) dlGgufRow.style.display = 'none';
       if (dlGgufQuant) {
@@ -2476,6 +2415,8 @@ function _wireTabEvents(body) {
         _hideGgufPicker();
         return false;
       }
+      // Leaving the input scans too. Keep the choice when nothing changed.
+      if (dlGgufQuant.dataset.repo === repo && dlGgufQuant.value) return true;
       dlGgufRow.style.display = 'flex';
       dlGgufQuant.innerHTML = '<option value="">Scanning...</option>';
       dlGgufQuant.dataset.repo = repo;
@@ -2486,33 +2427,24 @@ function _wireTabEvents(body) {
         const data = await res.json();
         if (!data.ok) throw new Error(data.error || 'scan failed');
         if (dlGgufQuant.dataset.repo !== repo) return false;
-        const files = (data.files || [])
-          .map(s => String(s || ''))
-          .filter(name => /\.gguf$/i.test(name));
-        const byQuant = new Map();
-        files.forEach(name => {
-          const quant = _ggufQuantFromPath(name);
-          if (!quant) return;
-          if (!byQuant.has(quant)) byQuant.set(quant, []);
-          byQuant.get(quant).push(name);
-        });
-        if (!byQuant.size) {
+        const sizes = new Map((data.quants || []).map(q => [q.quant, q.size]));
+        if (!sizes.size) {
           _hideGgufPicker('No GGUF quants found');
           return false;
         }
         const quantRank = q => {
-          const m = q.match(/^I?Q(\d)/i);
+          const m = q.match(/^(?:UD-)?[IT]?Q(\d)/i);
           return m ? Number(m[1]) : 99;
         };
-        const quants = Array.from(byQuant.keys()).sort((a, b) => quantRank(a) - quantRank(b) || a.localeCompare(b));
+        const quants = Array.from(sizes.keys()).sort((a, b) => quantRank(a) - quantRank(b) || a.localeCompare(b));
+        // The usual balance of size and quality, instead of the smallest file.
+        const usual = quants.find(q => q === 'Q4_K_M') || quants.find(q => /^(?:UD-)?Q4_K/.test(q)) || quants[0];
         dlGgufQuant.innerHTML = quants.map(q => {
-          const include = _ggufIncludeForQuant(files, q);
-          const count = byQuant.get(q).length;
-          return `<option value="${esc(include)}">${esc(q)} (${count})</option>`;
+          const size = sizes.get(q) ? ` · ${(sizes.get(q) / 1e9).toFixed(1)} GB` : '';
+          return `<option value="*${esc(q)}*"${q === usual ? ' selected' : ''}>${esc(q)}${size}</option>`;
         }).join('');
-        const first = dlGgufQuant.options[0];
-        dlGgufNote.textContent = first ? first.value : '';
-        return !!(first && first.value);
+        dlGgufNote.textContent = '';
+        return true;
       } catch (err) {
         _hideGgufPicker(`GGUF scan failed: ${err.message || err}`);
         return false;
@@ -2636,6 +2568,7 @@ function _wireTabEvents(body) {
         : shortName;
       _retryDownload(displayName, payload);
       dlInput.value = '';
+      _hideGgufPicker();
     };
     dlBtn.addEventListener('click', triggerDownload);
     dlInput.addEventListener('keydown', (e) => {
@@ -2648,9 +2581,6 @@ function _wireTabEvents(body) {
     };
     dlInput.addEventListener('input', _scheduleGgufScan);
     dlInput.addEventListener('blur', () => _scanGgufRepo(dlInput.value));
-    dlGgufQuant?.addEventListener('change', () => {
-      if (dlGgufNote) dlGgufNote.textContent = dlGgufQuant.value || '';
-    });
   }
 
   // Latest HF models that fit — collapsible card list
@@ -2781,8 +2711,6 @@ function _wireTabEvents(body) {
     async function _loadLatest() {
       const useCase = document.getElementById('hwfit-usecase')?.value || 'general';
       const useCaseLabel = { general: 'Standard', multimodal: 'Vision', image_gen: 'Image' }[useCase] || 'Standard';
-      const latestTitle = document.getElementById('cookbook-hf-latest-title');
-      if (latestTitle) latestTitle.textContent = `Trending · ${useCaseLabel}`;
       // Match the Dependencies loader: whirlpool spinner + text label so the
       // user gets immediate feedback while the scan runs.
       hfList.innerHTML = '';
@@ -2901,84 +2829,6 @@ function _wireTabEvents(body) {
     });
   }
 
-  // Browse Ollama library popup removed — Engine = Ollama in the
-  // Scan / Download filter covers this use case. The handler below is a
-  // no-op now because the elements no longer exist.
-  const olToggle = document.getElementById('cookbook-ollama-toggle');
-  const olArrow = document.getElementById('cookbook-ollama-arrow');
-  const olList = document.getElementById('cookbook-ollama-list');
-  const olRefresh = document.getElementById('cookbook-ollama-refresh');
-  if (olToggle && olList) {
-    let _olLoaded = false;
-    async function _loadOllama(refresh = false) {
-      olList.innerHTML = '<div class="hwfit-loading" style="opacity:0.5;font-size:11px;text-align:center;padding:12px;">Loading…</div>';
-      try {
-        const res = await _fetchCookbookUiWithTimeout(`/api/cookbook/ollama/library${refresh ? '?refresh=1' : ''}`, {}, 30000);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        const models = data.models || [];
-        if (!models.length) {
-          olList.innerHTML = '<div class="hwfit-loading">No models</div>';
-          return;
-        }
-        let html = '';
-        for (const m of models) {
-          const sizes = Array.isArray(m.sizes) && m.sizes.length ? m.sizes : ['latest'];
-          const sizeChips = sizes.map(s => `<button type="button" class="memory-toolbar-btn cookbook-ol-size" data-name="${esc(m.name)}" data-size="${esc(s)}" style="height:20px;padding:0 6px;font-size:10px;border-radius:3px;">${esc(s)}</button>`).join('');
-          html += `<div class="doclib-card memory-item cookbook-ollama-card" data-name="${esc(m.name)}">`;
-          html += `<div style="flex:1;min-width:0;">`;
-          html += `<div class="memory-item-title">${esc(m.name)} <a href="https://ollama.com/library/${esc(m.name)}" target="_blank" rel="noopener" class="cookbook-hf-link">ollama ↗</a></div>`;
-          if (m.description) html += `<div class="memory-item-meta" style="font-size:10px;opacity:0.55;margin-top:2px;">${esc(m.description)}</div>`;
-          html += `<div style="display:flex;flex-wrap:wrap;gap:3px;margin-top:4px;">${sizeChips}</div>`;
-          html += `</div></div>`;
-        }
-        olList.innerHTML = html;
-        olList.querySelectorAll('.cookbook-ol-size').forEach(btn => {
-          btn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const name = btn.dataset.name;
-            const size = btn.dataset.size;
-            if (dlInput) {
-              dlInput.value = `${name}:${size}`;
-              dlInput.focus();
-            }
-          });
-        });
-        // Clicking the card body (not a size chip / link) → default to first size
-        olList.querySelectorAll('.cookbook-ollama-card').forEach(card => {
-          card.addEventListener('click', (e) => {
-            if (e.target.closest('a') || e.target.closest('.cookbook-ol-size')) return;
-            const name = card.dataset.name;
-            const firstSize = card.querySelector('.cookbook-ol-size')?.dataset.size || 'latest';
-            if (dlInput) {
-              dlInput.value = `${name}:${firstSize}`;
-              dlInput.focus();
-            }
-          });
-        });
-      } catch (e) {
-        olList.innerHTML = '<div class="hwfit-loading">Failed to load</div>';
-      }
-    }
-    olToggle.addEventListener('click', () => {
-      const isOpen = olList.style.display !== 'none';
-      olList.style.display = isOpen ? 'none' : 'flex';
-      if (olArrow) olArrow.style.transform = isOpen ? 'rotate(0deg)' : 'rotate(90deg)';
-      if (!isOpen && !_olLoaded) {
-        _olLoaded = true;
-        _loadOllama(false);
-      }
-    });
-    if (olRefresh) olRefresh.addEventListener('click', (e) => {
-      e.stopPropagation();
-      _olLoaded = true;
-      _loadOllama(true);
-      if (olList.style.display === 'none') {
-        olList.style.display = 'flex';
-        if (olArrow) olArrow.style.transform = 'rotate(90deg)';
-      }
-    });
-  }
 
   // Server add button, row removal, model-dir add/remove, and per-row wiring
   // are ALL owned by cookbook-hwfit.js's _hwfitInit / _wireServerEntry.
@@ -3122,7 +2972,6 @@ function _renderRecipes() {
   if (!body) return;
 
   const presets = _loadPresets();
-  const hasSaved = presets.length > 0;
 
   let html = '';
 
@@ -3610,6 +3459,7 @@ export async function open(opts) {
   // listeners; the full shell refresh handles server/settings changes in the
   // other tabs when no field is being edited.
   _stateSync.then((synced) => {
+    _refreshTaskStatus();
     if (!synced || modal.classList.contains('hidden') || _openGeneration !== _cookbookOpenGeneration) return;
     const activeTab = modal.querySelector('.cookbook-tab.active')?.dataset?.backend || '';
     const active = document.activeElement;
@@ -3754,9 +3604,7 @@ async function _refreshSharedCookbookState(reason = '') {
     try { Object.assign(_envState, _readStoredEnvState()); } catch {}
     const modal = document.getElementById('cookbook-modal');
     const activeTab = modal?.querySelector('.cookbook-tab.active')?.dataset?.backend || '';
-    if (activeTab === 'Running') {
-      _renderRunningTab();
-    } else if (activeTab === 'Settings') {
+    if (activeTab === 'Settings') {
       const active = document.activeElement;
       const editingSettings = active && active.closest && active.closest('.cookbook-settings-stack');
       if (!editingSettings) {
@@ -3775,9 +3623,11 @@ async function _refreshSharedCookbookState(reason = '') {
 document.addEventListener('cookbook:state-synced', () => {
   try { Object.assign(_envState, _readStoredEnvState()); } catch {}
   if (isVisible()) {
+    // On every tab: this also adds the Active tab when the window opened before
+    // the first state arrived, or another device started a server.
+    _renderRunningTab();
     const activeTab = document.querySelector('#cookbook-modal .cookbook-tab.active')?.dataset?.backend || '';
-    if (activeTab === 'Running') _renderRunningTab();
-    else if (activeTab === 'Serve') _rerenderCachedModels();
+    if (activeTab === 'Serve') _rerenderCachedModels();
   }
 });
 
@@ -3807,17 +3657,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // ── Initialize sub-modules ──
 
-// Shared SSH-port resolver — sub-modules use this via the shared bundle
-// instead of redefining it. Kept here as the single source of truth.
-function _sshPrefix(port) {
-  return port && port !== '22' ? `-p ${port} ` : '';
-}
-
 const shared = {
   _envState,
   _sshCmd,
   _getPort,
-  _sshPrefix,
   _serverByVal,
   _serverKey,
   _selectedServer,
@@ -3872,7 +3715,7 @@ export {
   _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace, _serveAutoRetryRemove,
   _startBackgroundMonitor,
   _setPanelField, _setPanelCheckbox,
-  _wirePanelEvents, _runPanelCmd, _runModelDownload, _buildDownloadCmd,
+  _runModelDownload,
   _isLocalEntry,
 };
 

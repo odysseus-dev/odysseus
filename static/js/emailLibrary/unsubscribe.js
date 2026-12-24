@@ -15,7 +15,7 @@ import { emailApiUrl } from '../emailShared.js';
 import { showToast, styledConfirm } from '../ui.js?v=20260916largetoolscroll1';
 import { state } from './state.js';
 import { _esc } from './utils.js';
-import { _libCacheWriteBack, _renderGrid, isOpen, refreshEmailLibrary } from './index.js';
+import { _libCacheWriteBack, _renderGrid, refreshEmailLibrary } from './index.js';
 
 function _unsubscribeMethodLabel(method) {
   if (!method) return 'No unsubscribe method';
@@ -130,7 +130,7 @@ function _askAgentToUnsubscribe(candidate) {
 }
 
 function _submitAgentUnsubscribePrompt(prompt) {
-  const input = document.getElementById('message') || document.getElementById('message-input');
+  const input = document.getElementById('message');
   const form = document.getElementById('chat-form');
   if (!input || !form) {
     showToast?.('Chat composer not found');

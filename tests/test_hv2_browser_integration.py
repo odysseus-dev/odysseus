@@ -43,6 +43,23 @@ def _wait_history(page, text, log_path):
                               log_path.read_text()[-1500:])) from error
 
 
+def _wait_state(page, base, reached):
+    """Poll the fixture's state: wait_for_function does not wait for async conditions."""
+    deadline = time.monotonic() + 15
+    while True:
+        state = page.context.request.get(base + "/__hv2_fixture/state").json()
+        if reached(state):
+            return state
+        assert time.monotonic() < deadline, state
+        time.sleep(0.05)
+
+
+def _run_is(state, session_id, status, subscribers, run_id=None):
+    run = state["runs"].get(session_id) or {}
+    return ((run.get("status"), run.get("subscribers")) == (status, subscribers)
+            and run_id in (None, run.get("id")))
+
+
 def _open_session_menu_delete(page, session_id):
     """Hover the session row to reveal its menu button and trigger Delete across list refreshes."""
     from playwright.sync_api import Error as PlaywrightError
@@ -137,14 +154,11 @@ def test_authenticated_browser_streams_and_isolates_tabs(tmp_path):
                 two.locator('#session-list .session-item[data-session-id="browser-two"]').click()
                 _send(one, "Tell me a long story and hold browser one.")
                 _send(two, "Tell me a long story and hold browser two.")
-                one.wait_for_function("""async () => {
-                    const state = await (await fetch('/__hv2_fixture/state')).json();
-                    return state.started.includes('one') && state.started.includes('two');
-                }""", timeout=15000)
-                _wait_history(one, "Processing request", log_path)
-                _wait_history(two, "Processing request", log_path)
+                _wait_state(one, base, lambda state: {"one", "two"} <= set(state["started"]))
+                _wait_history(one, "Started one.", log_path)
+                _wait_history(two, "Started two.", log_path)
                 one.locator("button.send-btn:visible").click()
-                assert "Processing request" in two.locator("#chat-history").inner_text()
+                assert "Started one." not in two.locator("#chat-history").inner_text()
                 release = context.request.post(base + "/__hv2_fixture/release/two")
                 assert release.status == 200
                 _wait_history(two, "Finished two.", log_path)
@@ -156,18 +170,9 @@ def test_authenticated_browser_streams_and_isolates_tabs(tmp_path):
                 _open_sessions(three)
                 three.locator('#session-list .session-item[data-session-id="browser-three"]').click()
                 _send(three, "Create a fixture document with the title Browser fixture document.")
-                three.wait_for_function("""async () => {
-                    const state = await (await fetch('/__hv2_fixture/state')).json();
-                    return state.document_count === 1;
-                }""", timeout=15000)
-                doc_state = context.request.get(base + "/__hv2_fixture/state").json()
-                assert doc_state["document_count"] == 1, doc_state
+                doc_state = _wait_state(three, base, lambda state: state["document_count"] == 1)
                 assert doc_state["document_gate"] == [{"external_untrusted": False, "sources": []}]
-                three.wait_for_function("""async () => {
-                    const state = await (await fetch('/__hv2_fixture/state')).json();
-                    const run = state.runs['browser-three'];
-                    return run?.status === 'done' && run.subscribers === 0;
-                }""", timeout=15000)
+                _wait_state(three, base, lambda state: _run_is(state, "browser-three", "done", 0))
                 _send(two, "Explain the fixture provider failure.")
                 _wait_history(two, "Model request failed", log_path)
                 assert "Model request failed" in two.locator("#chat-history").inner_text()
@@ -180,18 +185,10 @@ def test_authenticated_browser_streams_and_isolates_tabs(tmp_path):
                 three.locator('#session-list .session-item[data-session-id="browser-three"]').wait_for(
                     state="detached", timeout=15000)
                 _send(three, "Tell me a long story and hold browser three.")
-                three.wait_for_function("""async () => {
-                    const state = await (await fetch('/__hv2_fixture/state')).json();
-                    const run = state.runs['browser-one'];
-                    return state.started.includes('three') && run?.subscribers === 1;
-                }""", timeout=15000)
-                held_run = context.request.get(base + "/__hv2_fixture/state").json()["runs"]["browser-one"]
+                held_run = _wait_state(three, base, lambda state: (
+                    "three" in state["started"] and _run_is(state, "browser-one", "running", 1)))["runs"]["browser-one"]
                 three.close()
-                one.wait_for_function("""async runId => {
-                    const state = await (await fetch('/__hv2_fixture/state')).json();
-                    const run = state.runs['browser-one'];
-                    return run?.id === runId && run.status === 'running' && run.subscribers === 0;
-                }""", arg=held_run["id"], timeout=15000)
+                _wait_state(one, base, lambda state: _run_is(state, "browser-one", "running", 0, held_run["id"]))
                 resumed = context.new_page()
                 resumed.goto(base + "/", wait_until="domcontentloaded")
                 _open_sessions(resumed)
@@ -206,11 +203,7 @@ def test_authenticated_browser_streams_and_isolates_tabs(tmp_path):
                 assert release_three.status == 200
                 _wait_history(resumed, "Finished three.", log_path)
                 assert "Finished three." not in two.locator("#chat-history").inner_text()
-                resumed.wait_for_function("""async runId => {
-                    const state = await (await fetch('/__hv2_fixture/state')).json();
-                    const run = state.runs['browser-one'];
-                    return run?.id === runId && run.status === 'done' && run.subscribers === 0;
-                }""", arg=held_run["id"], timeout=15000)
+                _wait_state(resumed, base, lambda state: _run_is(state, "browser-one", "done", 0, held_run["id"]))
                 browser.close()
         finally:
             server.terminate()

@@ -11,7 +11,7 @@ exec "${ODYSSEUS_TEST_PYTHON:-python3}" -m pytest -q -p no:cacheprovider \
   tests/test_completion_boundary.py \
   tests/test_nested_invocation_ownership.py \
   tests/test_canonical_terminal_errors.py tests/test_agent_render_ownership.py \
-  tests/test_agent_runs_terminal_order.py tests/test_agent_loop.py \
+  tests/test_agent_runs_terminal_order.py \
   tests/test_agent_runtime_tool_task.py tests/test_turn_contract.py \
   tests/test_canonical_execution_candidate.py tests/test_canonical_durable_cohort.py \
   tests/test_chat_route_tool_policy.py tests/test_canonical_unattended_prompt.py \

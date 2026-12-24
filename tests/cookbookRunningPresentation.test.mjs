@@ -1,11 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  _isFinishedDownload, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
+  _isFinishedDownload, _isLiveTask, _statusLabel, _downloadBadgeText, _taskBadge, _downloadNameFromPayload, _taskDisplayName,
 } from '../static/js/cookbook/domain/running/taskPresentation.js';
 import { _parseServePhase } from '../static/js/cookbook/domain/running/servePhase.js';
+import { _describeStoppedServer, _serverWorkedUntilItExited } from '../static/js/cookbook/domain/running/stoppedServer.js';
+
+test('a server that answers is still running, and looks like it', () => {
+  for (const status of ['running', 'ready', 'loading']) assert.equal(_isLiveTask({ status }), true);
+  for (const status of ['queued', 'done', 'stopped', 'error', 'crashed', '', undefined]) assert.equal(_isLiveTask({ status }), false);
+  assert.equal(_isLiveTask(null), false);
+  assert.deepEqual(_taskBadge({ type: 'serve', status: 'ready' }), { text: 'ready', cls: 'cookbook-task-running' });
+  assert.deepEqual(_taskBadge({ type: 'serve', status: 'ready', _unreachable: true }), { text: 'unreachable', cls: 'cookbook-task-error' });
+});
+
+test('a stopped server is explained by what it did before it stopped', () => {
+  const up = 'srv  server_on_li: listening on http://127.0.0.1:9900\n';
+  const exit = code => `\n=== Process exited with code ${code} ===\nuser@host:~$`;
+  assert.match(_describeStoppedServer(up + exit(137)).message, /while it was running \(exit code 137\)/);
+  assert.match(_describeStoppedServer(up + exit(137)).suggestion, /memory ran out/);
+  assert.doesNotMatch(_describeStoppedServer(up + exit(1)).suggestion, /memory/);
+  assert.match(_describeStoppedServer('loading' + exit(1)).message, /before the model became reachable/);
+  assert.match(_describeStoppedServer('Compiling llama-server from source' + exit(2)).message, /build stopped/);
+  assert.equal(_serverWorkedUntilItExited(up + exit(0)), true);
+  for (const output of [up, 'loading' + exit(1), '', undefined]) assert.equal(_serverWorkedUntilItExited(output), false);
+});
 
 test('download completion and status labels retain the existing distinctions', () => {
   for (const type of ['download', 'serve', 'dependency', undefined]) {
@@ -40,7 +62,7 @@ test('badges preserve live progress, terminal classes and unreachable precedence
     [{type: 'serve', status: 'error', _unreachable: true}, 'stopped', 'error'],
     [{type: 'serve', status: 'failed'}, 'failed', 'failed'],
     [{type: 'serve', status: 'crashed'}, 'crashed', 'crashed'],
-    [{type: 'serve', status: 'ready'}, 'ready', 'ready'],
+    [{type: 'serve', status: 'ready'}, 'ready', 'running'],
     [{}, '', 'undefined'],
   ];
   for (const [task, text, suffix] of cases) {
@@ -87,28 +109,9 @@ test('serve and other task names retain field precedence and raw text for DOM es
 });
 
 test('serve log phases retain priority and output fields', () => {
-  const cases = [
-    [null, {}],
-    ['', {}],
-    ['unrelated log', {}],
-    ['Loading safetensors 25%\nLoading safetensors 45%', {phase: 'loading 45%', status: 'running', pct: 45}],
-    ['Fetching 10%\nDownloading 33%\nFetching 50%', {phase: 'downloading 33%', status: 'running', pct: 33}],
-    ['Fetching 20%', {phase: 'downloading 20%', status: 'running', pct: 20}],
-    ['GPU KV cache', {phase: 'warming up', status: 'running'}],
-    ['GPU KV cache usage', {}],
-    ['Loading weights took 1s', {phase: 'initializing', status: 'running'}],
-    ['Application startup complete\nGPU KV cache', {phase: 'ready', status: 'ready'}],
-    ['Ollama API ready on port 11434', {phase: 'ready', status: 'ready'}],
-    ['GET /v1/models HTTP/1.1" 200', {phase: 'idle', status: 'ready'}],
-    ['Native llama-server not found\nCloning into llama.cpp', {phase: 'cloning llama.cpp', status: 'running'}],
-    ['Native llama-server not found\nCMake Error', {}],
-    ['Native llama-server not found\nDetecting CXX', {phase: 'configuring llama.cpp', status: 'running'}],
-    ['[ 80%] Linking', {phase: 'building llama.cpp 80%', status: 'running', pct: 80}],
-    ['[ 120%] Building', {phase: 'building llama.cpp 100%', status: 'running', pct: 100}],
-    ['Application startup complete\nAvg generation throughput: 12.5 tokens/s, Running: 1 reqs\nGPU KV cache usage', {phase: '12.5 tok/s', status: 'ready', tps: 12.5, reqs: 1}],
-    ['generation throughput: 0.0 tokens/s, Running: 0 reqs', {phase: 'idle', status: 'ready', tps: 0, reqs: 0}],
-  ];
-  for (const [snapshot, expected] of cases) assert.deepEqual(_parseServePhase(snapshot), expected);
+  const cases = JSON.parse(readFileSync(new URL('./fixtures/serve_phase_cases.json', import.meta.url), 'utf8'));
+  assert.deepEqual(_parseServePhase(null), {});
+  for (const [snapshot, expected] of cases) assert.deepEqual(_parseServePhase(snapshot), expected, snapshot);
   assert.throws(() => _parseServePhase(1), TypeError);
 });
 

@@ -370,7 +370,6 @@ export function initMdToolbar() {
     const overflowWrapper = document.getElementById('md-toolbar-overflow-wrapper');
     const overflowToggle = document.getElementById('md-toolbar-overflow-toggle');
     const overflowMenu = document.getElementById('md-toolbar-overflow-menu');
-    const undoBtn = document.getElementById('md-toolbar-undo');
 
     _orderDocumentToolbar(itemsWrap);
 
@@ -425,14 +424,6 @@ export function initMdToolbar() {
       _showMdDropdown(dd, e.key === 'ArrowUp' ? -1 : 0, ownerDropdownActivationToken());
     });
 
-    // Undo button
-    if (undoBtn) {
-      undoBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        const ta = document.getElementById('doc-editor-textarea');
-        if (ta) { ta.focus(); document.execCommand('undo'); }
-      });
-    }
 
     // Overflow collapse logic
     let _mdMenuOpen = false;

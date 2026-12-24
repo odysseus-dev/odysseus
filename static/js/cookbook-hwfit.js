@@ -12,8 +12,6 @@ import {
   modelLogo,
   _detectBackend,
   _runModelDownload,
-  _runPanelCmd,
-  _buildDownloadCmd,
   _addTask,
   _renderRunningTab,
   _detectToolParser,
@@ -23,6 +21,7 @@ import {
   _serverKey,
   _currentServerValue,
   _shellQuote,
+  _serveBindHost,
   _MODELDIR_CHECK_ON,
   _MODELDIR_CHECK_OFF,
   _serverEntryHtml,
@@ -38,6 +37,8 @@ import uiModule from './ui.js?v=20260916largetoolscroll1';
 import spinnerModule from './spinner.js';
 import { _loadTasks, _tmuxGracefulKill, _nextAvailablePort, _taskPort } from './cookbookRunning.js';
 import { openCookbookDependencies } from './cookbook-diagnosis.js';
+import { _isLiveTask } from './cookbook/domain/running/taskPresentation.js';
+import { shellQuote, sshScript } from './cookbook/domain/server/remoteCommand.js';
 
 // Map a serve-backend code (vllm / sglang / llamacpp / mlx) → the package name
 // the Dependencies API reports. Used to look up "is this backend installed
@@ -117,8 +118,8 @@ function _wireServerColorPicker(entry) {
 }
 
 // Pre-launch: ask the deps API whether the chosen backend is present on
-// the target server. Returns true if it's good to go, false if we should
-// block and route the user into Dependencies.
+// the target server and new enough for the model. Returns true if it's good to
+// go, false if we should block and route the user into Dependencies.
 async function _ensureBackendInstalled(runBackend, host, port, envPath, modelData) {
   const modelName = typeof modelData === 'string' ? modelData : modelData?.name;
   const pkgName = _dependencyPkgForModel(runBackend, modelData);
@@ -127,6 +128,7 @@ async function _ensureBackendInstalled(runBackend, host, port, envPath, modelDat
     const params = new URLSearchParams();
     if (runBackend) params.set('backend', runBackend);
     if (modelName) params.set('model_hint', modelName);
+    params.set('only', pkgName);
     if (host) {
       params.set('host', host);
       if (port) params.set('ssh_port', String(port));
@@ -136,7 +138,15 @@ async function _ensureBackendInstalled(runBackend, host, port, envPath, modelDat
     if (!r.ok) return true; // An unavailable probe must not falsely block launch.
     const d = await r.json();
     const pkg = (d.packages || []).find(p => p.name === pkgName);
-    if (pkg && pkg.installed) return true;
+    // null means that the server could not be asked.
+    if (!pkg || pkg.installed || (pkg.installed === null && pkg.applicable !== false)) {
+      const found = pkg?.details?.dists?.[pkgName];
+      const needed = _minBackendVersion(modelName, runBackend);
+      if (!found || !needed || _cmpSemver(found, needed) >= 0) return true;
+      uiModule.showError(`Can't launch: ${modelName} needs ${pkgName} ${needed} or newer, but ${host || 'this server'} has ${found}. Update it in Dependencies.`);
+      openCookbookDependencies(pkgName, { expandRecipe: pkgName, model: modelName });
+      return false;
+    }
   } catch (_) {
     // If we can't tell, don't block — the server's own serve route will
     // surface a clearer error anyway.
@@ -550,14 +560,13 @@ function _writeScanCache(sig, data) {
 // underlying reason (small), and a Retry button that forces a fresh probe. Used
 // for both the backend-reported error (SSH/probe failure) and network failures,
 // instead of dumping a raw one-line message.
-function _hwfitShowError(list, host, detail) {
+function _hwfitShowError(list, host, detail, title = `Couldn't scan ${host || 'this machine'}`) {
   if (!list) return;
-  const where = host ? esc(host) : 'this machine';
   const div = document.createElement('div');
   div.className = 'hwfit-loading';
   div.style.cssText = 'flex-direction:column;gap:8px;text-align:center;';
   div.innerHTML =
-    `<div style="color:var(--red);font-weight:600;">Couldn't scan ${where}</div>`
+    `<div style="color:var(--red);font-weight:600;">${esc(title)}</div>`
     + (detail ? `<div style="opacity:0.6;font-size:11px;max-width:340px;line-height:1.4;">${esc(detail)}</div>` : '')
     + `<button type="button" class="hwfit-gpu-btn" id="hwfit-retry" style="margin-top:2px;height:26px;">↻ Retry</button>`;
   list.innerHTML = '';
@@ -699,6 +708,52 @@ function _ollamaToHwfitRows(libModels, vramAvail, ramAvail) {
   return out;
 }
 
+// Order the fetched models by the active column. 1st click on a column = highest
+// first; clicking it again = lowest first. Sorting is a table operation: it never
+// needs the server.
+function _sortModels(models) {
+  const sortSel = document.getElementById('hwfit-sort');
+  const sortKey = sortSel?.value || 'newest';
+  const asc = sortSel?.dataset.reverse === '1';   // reversed → ascending (lowest first)
+  if (sortKey === 'fit') {
+    // fit_level is categorical (perfect→good→marginal→too_tight), not numeric,
+    // so rank it explicitly instead of falling through to the score column.
+    // Tie-break by score so rows within one fit tier stay meaningfully ordered.
+    const fitRank = { perfect: 4, good: 3, marginal: 2, too_tight: 1, no_fit: 0 };
+    models.sort((a, b) => {
+      const ar = fitRank[a.fit_level] ?? -1, br = fitRank[b.fit_level] ?? -1;
+      if (ar !== br) return asc ? ar - br : br - ar;
+      const as = Number(a.score) || 0, bs = Number(b.score) || 0;
+      return asc ? as - bs : bs - as;
+    });
+  } else if (sortKey === 'newest') {
+    // release_date is an ISO-ish "YYYY-MM-DD" string — lexical sort is
+    // chronological. Default direction: newest first (reverse=undefined).
+    models.sort((a, b) => {
+      const ad = String(a.release_date || ''), bd = String(b.release_date || '');
+      if (ad === bd) return 0;
+      // Empty dates land last regardless of direction so the column never
+      // floats undated rows above real releases.
+      if (!ad) return 1;
+      if (!bd) return -1;
+      return asc ? (ad < bd ? -1 : 1) : (ad < bd ? 1 : -1);
+    });
+  } else {
+    const field = { score: 'score', vram: 'required_gb', speed: 'speed_tps', params: 'params_b', context: 'context' }[sortKey] || 'score';
+    models.sort((a, b) => {
+      const av = Number(a[field]) || 0, bv = Number(b[field]) || 0;
+      return asc ? av - bv : bv - av;
+    });
+  }
+}
+
+function _resortList() {
+  const list = document.getElementById('hwfit-list');
+  if (!list || !Array.isArray(_hwfitCache?.models)) { _hwfitFetch(); return; }
+  if (document.getElementById('hwfit-usecase')?.value !== 'image_gen') _sortModels(_hwfitCache.models);
+  _hwfitRenderList(list, _applyEngineFilter(_hwfitCache.models));
+}
+
 export async function _hwfitFetch(fresh = false, opts = {}) {
   const _tk = ++_hwfitFetchToken;
   _hwfitRequestController?.abort();
@@ -830,7 +885,6 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
       });
   }
   try {
-    const sortBy = document.getElementById('hwfit-sort')?.value || 'newest';
     const quantPref = document.getElementById('hwfit-quant')?.value || '';
     const targetCtx = _ctxValue();
     // Get active GPU count from toggles
@@ -900,6 +954,13 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
     }
     let data = await res.json();
     if (_tk !== _hwfitFetchToken) { try { wp.destroy(); } catch {} return; }
+    if (data.catalog_empty && !params.has('refresh_catalog')) {
+      // First visit: there is no model list yet, so get it instead of asking for a Rescan.
+      params.set('refresh_catalog', '1');
+      const firstRes = await _fetchHwfitWithTimeout(`/api/hwfit/models?${params}`, { signal: _requestController.signal }, 60000);
+      if (_tk !== _hwfitFetchToken) { try { wp.destroy(); } catch {} return; }
+      if (firstRes.ok) data = await firstRes.json();
+    }
     if (!isImageMode && quantPref && !data.error && Array.isArray(data.models) && data.models.length === 0) {
       const fallbackParams = new URLSearchParams(params);
       fallbackParams.delete('quant');
@@ -935,7 +996,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
     if (data.error) {
       // Keep the instantly-painted cache if we had one — don't replace good data
       // with an error on a transient probe failure (stale-while-revalidate).
-      if (!_cached) { _hwfitShowError(list, remoteHost, data.error); if (hw) hw.innerHTML = ''; }
+      if (!_cached) { _hwfitShowError(list, remoteHost, data.error, data.catalog_empty ? 'No model list yet' : undefined); if (hw) hw.innerHTML = ''; }
       return;
     }
     // Merge Ollama library rows into the main list so they appear with the
@@ -966,44 +1027,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
     if (!remoteHost && data.system && data.system.platform) {
       _envState.platform = data.system.platform;
     }
-    // Sort client-side by the active column so the highest↔lowest toggle is
-    // deterministic (the previous array .reverse() didn't reliably flip).
-    // 1st click on a column = highest first; clicking it again = lowest first.
-    if (!isImageMode) {
-      const sortSel = document.getElementById('hwfit-sort');
-      const sortKey = sortSel?.value || 'newest';
-      const asc = sortSel?.dataset.reverse === '1';   // reversed → ascending (lowest first)
-      if (sortKey === 'fit') {
-        // fit_level is categorical (perfect→good→marginal→too_tight), not numeric,
-        // so rank it explicitly instead of falling through to the score column.
-        // Tie-break by score so rows within one fit tier stay meaningfully ordered.
-        const fitRank = { perfect: 4, good: 3, marginal: 2, too_tight: 1, no_fit: 0 };
-        data.models.sort((a, b) => {
-          const ar = fitRank[a.fit_level] ?? -1, br = fitRank[b.fit_level] ?? -1;
-          if (ar !== br) return asc ? ar - br : br - ar;
-          const as = Number(a.score) || 0, bs = Number(b.score) || 0;
-          return asc ? as - bs : bs - as;
-        });
-      } else if (sortKey === 'newest') {
-        // release_date is an ISO-ish "YYYY-MM-DD" string — lexical sort is
-        // chronological. Default direction: newest first (reverse=undefined).
-        data.models.sort((a, b) => {
-          const ad = String(a.release_date || ''), bd = String(b.release_date || '');
-          if (ad === bd) return 0;
-          // Empty dates land last regardless of direction so the column never
-          // floats undated rows above real releases.
-          if (!ad) return 1;
-          if (!bd) return -1;
-          return asc ? (ad < bd ? -1 : 1) : (ad < bd ? 1 : -1);
-        });
-      } else {
-        const field = { score: 'score', vram: 'required_gb', speed: 'speed_tps', params: 'params_b', context: 'context' }[sortKey] || 'score';
-        data.models.sort((a, b) => {
-          const av = Number(a[field]) || 0, bv = Number(b[field]) || 0;
-          return asc ? av - bv : bv - av;
-        });
-      }
-    }
+    if (!isImageMode) _sortModels(data.models);
     _hwfitRenderList(list, _applyEngineFilter(data.models));
     // Persist this result so the next page load can paint it instantly.
     _writeScanCache(_sig, data);
@@ -1524,14 +1548,6 @@ export function _hwfitRenderList(el, models) {
       const modelData = (_hwfitCache?.models || []).find(m => m.name === name);
       if (!modelData) return;
       if (modelData._isOllama) {
-        // Force-open the Download card if it's been collapsed — otherwise
-        // filling the (hidden) input silently swallows the click.
-        const dlBody = document.getElementById('cookbook-download-card-body');
-        const dlArrow = document.getElementById('cookbook-download-card-arrow');
-        if (dlBody && dlBody.style.display === 'none') {
-          dlBody.style.display = 'block';
-          if (dlArrow) dlArrow.style.transform = 'rotate(90deg)';
-        }
         const dlInput = document.getElementById('cookbook-dl-repo');
         if (dlInput) {
           dlInput.value = modelData.name;
@@ -1581,7 +1597,7 @@ export function _hwfitRenderList(el, models) {
         // buries qwen/gemma-sized rows below absurd impossible footprints.
         sel.dataset.reverse = sortKey === 'vram' ? '1' : '0';
       }
-      _hwfitFetch();
+      _resortList();
     });
   });
 }
@@ -1655,33 +1671,6 @@ function _cmpSemver(a, b) {
   return 0;
 }
 
-// Map the detected GPU + the model's quant to SGLang's URL-hash params so
-// the cookbook page lands on the right preset. SGLang supports:
-//   hw      = b200 | b300 | gb200 | gb300 | mi300x | mi325x | mi350x | mi355x | h200
-//   quant   = mxfp8 | bf16
-//   variant = default        strategy = balanced       nodes = single
-// We only set what we can confidently infer; anything missing degrades to
-// SGLang's own default (which is `h200` + bf16 single-node balanced).
-function _sglangHashFor(modelData) {
-  const sys = (typeof _hwfitCache !== 'undefined' ? _hwfitCache?.system : null) || {};
-  const gpuName = String(sys.gpu_name || '').toLowerCase();
-  let hw = '';
-  if (/\bgb300/.test(gpuName)) hw = 'gb300';
-  else if (/\bgb200/.test(gpuName)) hw = 'gb200';
-  else if (/\bb300/.test(gpuName)) hw = 'b300';
-  else if (/\bb200/.test(gpuName)) hw = 'b200';
-  else if (/\bh200/.test(gpuName)) hw = 'h200';
-  else if (/mi355/.test(gpuName)) hw = 'mi355x';
-  else if (/mi350/.test(gpuName)) hw = 'mi350x';
-  else if (/mi325/.test(gpuName)) hw = 'mi325x';
-  else if (/mi300/.test(gpuName)) hw = 'mi300x';
-  const qRaw = String(modelData?.quant || '').toLowerCase();
-  // mxfp8 covers fp8 / mxfp8 / nvfp4; bf16 covers everything else cheap.
-  const quant = /fp8|mxfp|nvfp/.test(qRaw) ? 'mxfp8' : 'bf16';
-  const parts = ['variant=default', `quant=${quant}`, 'strategy=balanced', 'nodes=single'];
-  if (hw) parts.unshift(`hw=${hw}`);
-  return '#' + parts.join('&');
-}
 
 export function _expandModelRow(row, modelData) {
   const list = row.closest('.hwfit-list');
@@ -1699,8 +1688,6 @@ export function _expandModelRow(row, modelData) {
 
   row.classList.add('hwfit-row-active');
   const { backend, label } = _detectBackend(modelData);
-  const isVllm = backend === 'vllm';
-  const isLlamaCpp = backend === 'llamacpp';
   const ctx = modelData.context || 8192;
 
   const dlSource = _downloadSourceRepo(modelData, backend);
@@ -1743,12 +1730,8 @@ export function _expandModelRow(row, modelData) {
   const dlBtn = panel.querySelector('.hwfit-dl-btn');
   if (dlBtn) {
     dlBtn.addEventListener('click', () => {
-      const host = _syncHostFromScanDropdown();   // host the user picked, passed explicitly
-      if (backend === 'ollama') {
-        _runPanelCmd(panel, _buildDownloadCmd(modelData, backend), { timeout: 0 });
-      } else {
-        _runModelDownload(panel, modelData, backend, host);
-      }
+      _syncHostFromScanDropdown();
+      _runModelDownload(modelData, backend, _currentServerValue());
     });
   }
 
@@ -1772,11 +1755,7 @@ export function _expandModelRow(row, modelData) {
       );
       if (_cachedModelIds && !_downloaded) {
         uiModule.showToast('Model not downloaded yet — starting download. Run again to serve once it finishes.');
-        if (backend === 'ollama') {
-          _runPanelCmd(panel, _buildDownloadCmd(modelData, backend), { timeout: 0 });
-        } else {
-          _runModelDownload(panel, modelData, backend, _qrHost);
-        }
+        _runModelDownload(modelData, backend, _currentServerValue());
         return;
       }
       // Detect backend and port now — the pre-launch guard below needs them.
@@ -1793,7 +1772,7 @@ export function _expandModelRow(row, modelData) {
         const _allServes = _loadTasks().filter(t =>
           t && t.type === 'serve'
           && (t.remoteHost || '') === _qrHostStr
-          && (t.status === 'running' || t.status === 'ready' || t._serveReady)
+          && _isLiveTask(t)
         );
         const _clashing = _allServes.filter(t => _taskPort(t) === _qrPort);
         if (_clashing.length) {
@@ -1851,63 +1830,6 @@ export function _expandModelRow(row, modelData) {
         }
       }
 
-      // ─── Pre-launch install + version check ─────────────────────────
-      // Catches:
-      //   a) "command not found" (binary not in PATH)
-      //   b) "version too old" (model needs e.g. vllm >= 0.10.0 for the
-      //      reasoning/tool parser registered for it).
-      // Both cases would otherwise fail 10s-3min into the launch with a
-      // cryptic shell error. Best-effort: a venv activated only by the
-      // launch wrapper can false-negative the PATH check, in which case
-      // the launch proceeds and the existing diagnosis layer handles it.
-      if (_qrRunBackend === 'vllm' || _qrRunBackend === 'sglang') {
-        try {
-          const _qrHostStr = _envState.remoteHost || '';
-          const _coreCheck = _qrRunBackend === 'vllm'
-            ? "command -v vllm >/dev/null 2>&1 && vllm --version 2>&1 | grep -oE '[0-9]+\\.[0-9]+(\\.[0-9]+)?' | head -1 || echo MISSING"
-            : "python3 -c 'import sglang, sys; sys.stdout.write(sglang.__version__)' 2>/dev/null || echo MISSING";
-          const _wrappedCheck = _qrHostStr
-            ? `ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new ${_qrHostStr} "bash -lc ${JSON.stringify(_coreCheck)}"`
-            : `bash -lc ${JSON.stringify(_coreCheck)}`;
-          const _chkRes = await _fetchHwfitWithTimeout('/api/shell/exec', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ command: _wrappedCheck, timeout: 10 }),
-          });
-          if (_chkRes.ok) {
-            const _chk = await _chkRes.json();
-            const _stdout = String(_chk.stdout || '').trim();
-            const _stderr = String(_chk.stderr || '').trim();
-            const _out = `${_stdout}\n${_stderr}`;
-            if (_out.includes('MISSING')) {
-              const _pkg = _qrRunBackend === 'vllm' ? 'vLLM' : 'SGLang';
-              const _hint = _qrRunBackend === 'vllm'
-                ? 'uv pip install -U vllm --torch-backend auto'
-                : "pip install -U 'sglang[all]'";
-              uiModule.showError(`Can't launch: ${_pkg} isn't installed${_qrHostStr ? ' on ' + _qrHostStr : ''}. Install it first:\n${_hint}`);
-              return;
-            }
-            // Version-floor check. _minBackendVersion returns null when this
-            // model has no known requirement — in which case any installed
-            // version passes.
-            const _minVer = _minBackendVersion(modelData.name, _qrRunBackend);
-            const _verMatch = _stdout.match(/(\d+\.\d+(?:\.\d+)?)/);
-            const _curVer = _verMatch ? _verMatch[1] : '';
-            if (_minVer && _curVer && _cmpSemver(_curVer, _minVer) < 0) {
-              const _pkg = _qrRunBackend === 'vllm' ? 'vLLM' : 'SGLang';
-              const _hint = _qrRunBackend === 'vllm'
-                ? 'uv pip install -U vllm --torch-backend auto'
-                : "pip install -U 'sglang[all]'";
-              uiModule.showError(`Can't launch: ${modelData.name} needs ${_pkg} ≥ ${_minVer}, but ${_curVer} is installed${_qrHostStr ? ' on ' + _qrHostStr : ''}. Upgrade:\n${_hint}`);
-              return;
-            }
-          }
-        } catch (_e) {
-          // Network/exec failed — fall through and let the launch try.
-        }
-      }
-
       quickRunBtn.disabled = true;
       quickRunBtn.textContent = 'Starting...';
 
@@ -1944,31 +1866,29 @@ export function _expandModelRow(row, modelData) {
       const parser = _detectToolParser(modelData.name);
 
       const host = _envState.remoteHost || '';
-      const hostIp = host.includes('@') ? host.split('@').pop() : host;
       const port = _qrPort;
       const detected = _detectBackend(modelData);
       const runBackend = detected.backend || 'vllm';
 
       // Build serve command
+      const bindHost = _serveBindHost(host);
       let cmd = '';
       if (runBackend === 'sglang') {
-        cmd = `python3 -m sglang.launch_server --model-path ${modelData.name} --host 0.0.0.0 --port ${port}`;
+        cmd = `python3 -m sglang.launch_server --model-path ${modelData.name} --host ${bindHost} --port ${port}`;
         if (tp > 1) cmd += ` --tp ${tp}`;
         cmd += ` --context-length ${maxCtx}`;
         cmd += ` --mem-fraction-static ${gpuUtil}`;
         cmd += ' --trust-remote-code';
       } else if (runBackend === 'mlx_image') {
-        const bindHost = host ? '0.0.0.0' : '127.0.0.1';
         cmd = `python3 scripts/mlx_image_server.py --model ${_shellQuote(modelData.name)} --host ${bindHost} --port ${port} --steps 20`;
       } else if (runBackend === 'mlx') {
-        const bindHost = host ? '0.0.0.0' : '127.0.0.1';
         cmd = `python3 -m mlx_lm.server --model ${_shellQuote(modelData.name)} --host ${bindHost} --port ${port} --max-tokens ${maxCtx}`;
       } else if (runBackend === 'llamacpp') {
         const dir = `"$HOME/.cache/huggingface/hub/models--${modelData.name.replace(/\//g, '--')}/snapshots"`;
         const ggufPath = `$({ find ${dir} -name '*-00001-of-*.gguf' 2>/dev/null | sort; find ${dir} -name '*.gguf' 2>/dev/null | sort; } | head -1)`;
-        cmd = `llama-server --model "${ggufPath}" --host 0.0.0.0 --port ${port} -ngl 99 -c ${maxCtx} --flash-attn auto`;
+        cmd = `llama-server --model "${ggufPath}" --host ${bindHost} --port ${port} -c ${maxCtx} --flash-attn auto`;
       } else {
-        cmd = `vllm serve ${modelData.name} --host 0.0.0.0 --port ${port}`;
+        cmd = `vllm serve ${modelData.name} --host ${bindHost} --port ${port}`;
         cmd += ` --tensor-parallel-size ${tp}`;
         cmd += ` --max-model-len ${maxCtx}`;
         cmd += ` --gpu-memory-utilization ${gpuUtil}`;
@@ -2258,7 +2178,6 @@ export function _hwfitInit() {
   const ctx = document.getElementById('hwfit-context');
   const ctxLabel = document.getElementById('hwfit-context-label');
   const search = document.getElementById('hwfit-search');
-  const remote = document.getElementById('hwfit-host');
   _syncCtxControl();
   if (uc) _bindHwfitUsecasePicker(uc);
   if (uc && !uc.dataset.hwfitScanBound) {
@@ -2267,7 +2186,7 @@ export function _hwfitInit() {
   }
   if (sort && !sort.dataset.hwfitScanBound) {
     sort.dataset.hwfitScanBound = '1';
-    sort.addEventListener('change', () => _hwfitFetch());
+    sort.addEventListener('change', _resortList);
   }
   if (qpref && !qpref.dataset.hwfitScanBound) {
     qpref.dataset.hwfitScanBound = '1';
@@ -2312,38 +2231,6 @@ export function _hwfitInit() {
       }
       _hwfitCache = null;
       _hwfitFetch();
-    });
-  }
-  // Rescan — force a fresh hardware probe (bypasses the per-host cache).
-  const rescan = document.getElementById('hwfit-rescan');
-  if (rescan && !rescan.dataset.bound) {
-    rescan.dataset.bound = '1';
-    rescan.addEventListener('click', async () => {
-      if (rescan.dataset.scanning) return;   // ignore re-clicks mid-scan
-      rescan.dataset.scanning = '1';
-      const orig = rescan.innerHTML;
-      rescan.disabled = true;
-      rescan.style.opacity = '0.85';
-      // Swap the ↻ glyph for a live whirlpool so the click feels responsive
-      // during the (often slow) SSH hardware probe.
-      const wp = spinnerModule.createWhirlpool(12);
-      wp.element.style.marginRight = '4px';
-      wp.element.style.position = 'relative';
-      wp.element.style.top = '-2px';   // sit a touch higher, aligned with the label
-      rescan.innerHTML = '';
-      rescan.appendChild(wp.element);
-      rescan.appendChild(document.createTextNode('RESCAN'));
-      // Reset toggle state (no flicker — buttons stay until the fresh scan swaps them).
-      _resetGpuToggleState();
-      try {
-        await _hwfitFetch(true);
-      } finally {
-        try { wp.destroy(); } catch {}
-        rescan.innerHTML = orig;
-        rescan.disabled = false;
-        rescan.style.opacity = '';
-        delete rescan.dataset.scanning;
-      }
     });
   }
   if (search && !search.dataset.hwfitScanBound) {
@@ -2482,21 +2369,16 @@ export function _hwfitInit() {
     }
   }
 
-  function _singleQuote(value) {
-    return `'${String(value || '').replace(/'/g, `'\"'\"'`)}'`;
-  }
-
   function _serverKeyCommand(host, port, publicKey) {
-    const pf = port && port !== '22' ? `-p ${port} ` : '';
     const remote = [
-      `KEY=${_singleQuote(publicKey)}`,
+      `KEY=${shellQuote(publicKey)}`,
       'mkdir -p ~/.ssh',
       'chmod 700 ~/.ssh',
       'touch ~/.ssh/authorized_keys',
       '(grep -qxF "$KEY" ~/.ssh/authorized_keys || printf "%s\\n" "$KEY" >> ~/.ssh/authorized_keys)',
       'chmod 600 ~/.ssh/authorized_keys',
     ].join(' && ');
-    return `ssh -o StrictHostKeyChecking=accept-new ${pf}${host} ${_singleQuote(remote)}`;
+    return sshScript(host, remote, { port, options: '-o StrictHostKeyChecking=accept-new' });
   }
 
   async function _fetchCookbookSshKey(generate = false) {

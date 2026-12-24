@@ -26,6 +26,7 @@ from src.agent_runtime.resources import (
     BrowserPageResource, BrowserSessionObservation, BrowserSessionResource,
     NativeBackendResource, ResourceIdentityError,
 )
+from src.owner_identity import acting_owner
 from src.process_lifecycle import ProcessIdentity, observe
 from src.constants import BROWSER_RESOURCES_DIR
 
@@ -622,7 +623,7 @@ async def execute_browser(content, ctx):
             raise ResourceIdentityError("Browser producer requires a normalized resource-bound operation")
         if (authority.owner, authority.request_id, authority.session_id) != (bound.owner, bound.request_id, bound.thread_id):
             raise ResourceIdentityError("Browser caller authority changed")
-        if (str(ctx.get("owner") or "").casefold(), str(ctx.get("session_id") or "")) != (bound.owner, bound.thread_id):
+        if (acting_owner(ctx.get("owner")), str(ctx.get("session_id") or "")) != (bound.owner, bound.thread_id):
             raise ResourceIdentityError("Browser producer caller changed")
         if not authority.permits(operation):
             approval = bound.exact_approval
@@ -641,7 +642,7 @@ async def execute_browser(content, ctx):
             return {"output": json.dumps(output), "exit_code": 0, "executed": True,
                     "browser_page_operations_supported": False}
     except asyncio.CancelledError:
-        record = registered(str(ctx.get("owner") or "").casefold(), str(ctx.get("session_id") or ""))
+        record = registered(acting_owner(ctx.get("owner")), str(ctx.get("session_id") or ""))
         if record is not None:
             record.invalidate()
         raise

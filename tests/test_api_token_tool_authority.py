@@ -55,6 +55,34 @@ async def test_delegated_web_fetch_cannot_read_workspace(tmp_path, monkeypatch, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool, content", [
+    ("web_fetch", "/workspace/secret.txt"),
+    ("web_fetch", "file:///workspace/secret.txt"),
+    ("web_fetch", '{"url": "/workspace/secret.txt"}'),
+    ("pdf_extract", '{"url": "/workspace/secret.pdf", "query": "fixture"}'),
+])
+async def test_account_without_admin_rights_cannot_read_local_files(tmp_path, monkeypatch, tool, content):
+    monkeypatch.setattr("src.tool_execution._owner_is_admin", lambda owner: False)
+    (tmp_path / "secret.txt").write_text("workspace-only fixture content")
+    (tmp_path / "secret.pdf").write_text("workspace-only fixture content")
+    _, result = await _dispatch_workspace_tool(tmp_path, tool, content, ToolRunSecurityContext())
+    assert result["exit_code"] == 1 and result["error"]
+    assert "workspace-only fixture content" not in str(result)
+
+
+@pytest.mark.parametrize("source, local", [
+    ("/workspace/report.pdf", True), ("C:\\files\\report.pdf", True), ("C:/files/report.pdf", True),
+    ("\\\\server\\share\\report.pdf", True), ("file:///C:/files/report.pdf", True),
+    ("https://example.com/report.pdf", False), ("example.com/report.pdf", False),
+])
+def test_local_pdf_is_recognised_the_same_on_every_system(monkeypatch, source, local):
+    from src.tool_capabilities import tool_needs_admin
+
+    monkeypatch.setattr("os.path.isabs", lambda path: False)
+    assert tool_needs_admin("pdf_extract", json.dumps({"url": source, "query": "x"})) is local
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tool", ["extract_text", "pdf_extract", "inspect_media", "transcribe_media"])
 async def test_delegated_adjacent_tools_cannot_read_workspace(tmp_path, monkeypatch, tool):
     from pathlib import Path

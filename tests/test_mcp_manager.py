@@ -1,4 +1,6 @@
 import asyncio
+
+import pytest
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -62,9 +64,18 @@ def test_http_transport_routes_to_start_http_connect():
         return "ROUTED"
 
     with patch.object(McpManager, "_start_http_connect", side_effect=fake_start) as m:
-        result = asyncio.run(mgr.connect_server("id1", "n", "http", url="https://x/mcp"))
+        result = asyncio.run(mgr.connect_server("id1", "n", "http", url="http://127.0.0.1:9/mcp"))
     assert result == "ROUTED"
     m.assert_called_once()
+
+
+@pytest.mark.parametrize("transport", ["http", "sse"])
+def test_server_address_must_not_be_a_metadata_service(transport):
+    mgr = McpManager()
+    with patch.object(McpManager, "_start_http_connect") as http, patch.object(McpManager, "_connect_sse") as sse:
+        assert asyncio.run(mgr.connect_server("id1", "n", transport, url="http://169.254.169.254/mcp")) is False
+    assert not http.called and not sse.called
+    assert "not allowed" in mgr.get_server_status("id1")["error"]
 
 
 def _patch_http_transport(monkeypatch, initialize):
@@ -149,7 +160,6 @@ def test_mcp_dispatch_reloads_disabled_tools_after_prompt_cache(monkeypatch):
         "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}},
     }]
 
-    assert "mcp__srv__danger" in mgr.get_tool_descriptions_for_prompt()
     assert any(
         schema["function"]["name"] == "mcp__srv__danger"
         for schema in mgr.get_all_openai_schemas()

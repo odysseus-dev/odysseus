@@ -177,29 +177,3 @@ def atomic_write_text(
             os.unlink(tmp)
         except OSError:
             pass
-
-
-def atomic_write_bytes(
-    path: str,
-    payload: bytes,
-    *,
-    mode: Optional[int] = None,
-    reject_symlink: bool = False,
-) -> None:
-    if not isinstance(payload, (bytes, bytearray)):
-        raise TypeError("atomic_write_bytes expects bytes")
-    _check_destination_symlink(path, reject_symlink)
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = f"{path}.tmp.{secrets.token_hex(8)}"
-
-    try:
-        with _open_atomic_tmp(tmp, mode=mode, binary=True) as f:
-            f.write(payload)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass

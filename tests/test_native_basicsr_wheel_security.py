@@ -51,12 +51,12 @@ def test_pinned_specs_and_digests_match_docker_wheel_builder():
 
 
 def test_detect_and_rewrite_local_basicsr_pip_commands():
-    assert builder.detect_basicsr_family_targets("python3 -m pip install --user realesrgan") == ["realesrgan"]
-    assert builder.detect_basicsr_family_targets("python3 -m pip install -U gfpgan==1.3.8 basicsr") == [
+    assert list(builder.inspect_pip_install_basicsr_policy("python3 -m pip install --user realesrgan").targets) == ["realesrgan"]
+    assert list(builder.inspect_pip_install_basicsr_policy("python3 -m pip install -U gfpgan==1.3.8 basicsr").targets) == [
         "gfpgan",
         "basicsr",
     ]
-    assert builder.detect_basicsr_family_targets("python3 -m pip install diffusers transformers") == []
+    assert list(builder.inspect_pip_install_basicsr_policy("python3 -m pip install diffusers transformers").targets) == []
 
     rewritten = builder.build_local_install_command(
         "python3 -m pip install -U --user --break-system-packages realesrgan",
@@ -268,7 +268,7 @@ def test_detect_basicsr_across_pip_invocation_and_editable_variants(cmd, expecte
     """BLOCKER-6 regression: pip global flags, uv pip, pip3, editable, and VCS/URL
     forms must all be detected."""
     assert builder.is_pip_install_command(cmd) is True
-    assert builder.detect_basicsr_family_targets(cmd) == expected_targets
+    assert list(builder.inspect_pip_install_basicsr_policy(cmd).targets) == expected_targets
 
 
 @pytest.mark.parametrize(

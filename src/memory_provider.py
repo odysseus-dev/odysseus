@@ -146,28 +146,16 @@ class NativeMemoryProvider(MemoryProvider):
         source: str = "user",
         metadata: Optional[Dict[str, Any]] = None,
     ) -> MemoryRecord:
-        entry = self.memory_manager.add_entry(
-            text,
-            source=source,
-            category=category,
-            owner=owner,
-        )
-        if session_id:
-            entry["session_id"] = session_id
-        if metadata:
-            entry["metadata"] = dict(metadata)
+        from services.memory.remember import remember  # that package imports this module
 
-        # Strict load: read-modify-write. `load_all` degrades an unreadable
-        # store to [], which would save this single entry over everything
-        # already stored (issue #5673). The provider API has no error channel,
-        # so MemoryStoreUnreadable propagates to the caller.
-        memories = self.memory_manager.load_all_for_update()
-        memories.append(entry)
-        self.memory_manager.save(memories)
+        def prepare(entry: Dict[str, Any]) -> None:
+            if metadata:
+                entry["metadata"] = dict(metadata)
 
-        if self._vector_available():
-            self.memory_vector.add(entry["id"], entry["text"])
-
+        # The provider API has no error channel, so MemoryStoreUnreadable
+        # propagates to the caller.
+        entry = remember(self.memory_manager, self.memory_vector, text, owner=owner, category=category,
+                         source=source, chat=session_id, prepare=prepare).entry
         return self._to_record(entry)
 
     async def recall(
@@ -227,28 +215,17 @@ class NativeMemoryProvider(MemoryProvider):
         ]
 
     async def delete(self, memory_id: str, *, owner: Optional[str] = None) -> bool:
-        # Strict load for the same reason: `remaining` is derived from this
-        # list and saved back, so it must never be built from a store we
-        # failed to read.
-        memories = self.memory_manager.load_all_for_update()
-        remaining = []
-        deleted_id = None
+        def remove(memories: List[Dict[str, Any]]) -> bool:
+            entry = next((e for e in memories if e.get("id") == memory_id
+                          and (owner is None or e.get("owner") == owner)), None)
+            if entry is not None:
+                memories.remove(entry)
+            return entry is not None
 
-        for entry in memories:
-            if entry.get("id") != memory_id:
-                remaining.append(entry)
-                continue
-            if owner is not None and entry.get("owner") != owner:
-                remaining.append(entry)
-                continue
-            deleted_id = entry.get("id")
-
-        if deleted_id is None:
+        if not self.memory_manager.change(remove):
             return False
-
-        self.memory_manager.save(remaining)
         if self._vector_available():
-            self.memory_vector.remove(deleted_id)
+            self.memory_vector.remove(memory_id)
         return True
 
     def _vector_available(self) -> bool:

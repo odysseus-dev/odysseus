@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Iterable
 
 from src.agent_evidence import CompletionStatus
 
@@ -48,6 +48,7 @@ class RunOutcome:
     retry_safe: bool = False
     parent_run_id: str | None = None
     actual_model: str | None = None
+    images_as_links: bool = False  # see ToolRunSecurityContext.images_as_links
     # Operations the server refused (authorization denied). Read from the
     # server-authored action receipt, never from model text.
     refusals: list[dict] = field(default_factory=list)
@@ -327,6 +328,7 @@ class OutcomeReader:
         if kind in {'cancelled', 'stopped'}:
             self._cancelled = True
         if kind == 'agent_step':
+            out.images_as_links |= data.get('images_as_links') is True
             self._round = data.get('round', self._round)
         if kind in {'tool_start', 'tool_progress', 'tool_output'}:
             self._dispatched = True
@@ -397,16 +399,4 @@ def read_outcome(chunks: Iterable[str], *, cancelled: bool = False) -> RunOutcom
     reader = OutcomeReader()
     for chunk in chunks:
         reader.feed(chunk)
-    return reader.finish(cancelled=cancelled)
-
-
-async def collect_stream_outcome(stream: Any, *, cancelled: bool = False) -> RunOutcome:
-    """Read an async or sync stream of SSE chunks to its normalized terminal outcome."""
-    reader = OutcomeReader()
-    if hasattr(stream, '__aiter__'):
-        async for chunk in stream:
-            reader.feed(chunk)
-    else:
-        for chunk in stream:
-            reader.feed(chunk)
     return reader.finish(cancelled=cancelled)

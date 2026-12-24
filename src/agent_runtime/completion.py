@@ -15,18 +15,20 @@ from inspect import signature
 import json
 import re
 from time import perf_counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from src.agent_evidence import (
     CompletionDecision, CompletionStatus, EvidenceKind, EvidenceLedger,
     requirements_from_runtime_context, _execution_obligation, _unquoted_statements,
     _ARTIFACT_PATH, resource_confirmation,
 )
+from backend.agent.reply_wording import describes_the_reply
 from src.model_profiles import tool_schema_profile
 from .authority import active_request_authority
 from .effect_log import EffectLog
 from .invocation import ExecutionInvocation, InvocationBudget, bind_invocation
 from .journal import ActionJournal, current_journal
+from .provider_error import OUTPUT_LIMIT_MESSAGE, parse_provider_failure
 
 if TYPE_CHECKING:
     from .invocation_holder import ExecutionInvocationHolder
@@ -230,6 +232,10 @@ def _supported_prose(text: str, ledger: EvidenceLedger,
                     pass
                 elif commits := ledger.acknowledged_resource_commits(name, scope, original):
                     acknowledged += commits
+                elif not paths and ledger.supports_application_claim(scope, original):
+                    pass
+                elif conversational and not paths and describes_the_reply(scope, statement, text):
+                    pass
                 elif name:
                     why = f'no matching committed {name} supports the execution claim'
                 else:
@@ -279,6 +285,14 @@ def completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDec
     """
     answer, reason = _completion_answer(text, ledger, decision)
     return _disclose(answer, ledger), reason
+
+
+def claims_without_evidence(text: str, journal: ActionJournal) -> bool:
+    """Whether the text reports work that this turn has no evidence for."""
+    if journal.completion_requirements is None:
+        return False
+    ledger = _ledger(journal, journal.completion_requirements)
+    return bool(_supported_prose(text, ledger, ledger.evaluate())[1])
 
 
 def _disclose(answer: str, ledger: EvidenceLedger) -> str:
@@ -430,10 +444,14 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
         else:
             journal = holder.invocation.journal
         journal.completion_requirements = requirements
-        answer_events: list[dict] = []
+        # Answer text goes out at once, as a draft. The checks below run when
+        # the turn ends and replace it if they find a claim without evidence.
+        # A final response comes last, so it waits for them.
+        draft = ''
+        reasoning = ''
+        final_event: dict | None = None
         metrics_events: list[dict] = []
         answer = ''
-        has_final = False
         done = False
         awaiting = False
         exhausted = False
@@ -464,7 +482,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                         if chunk.startswith('event: error'):
                             # The inner stream may still emit failed-terminal
                             # diagnostics. Hold the original error until those
-                            # and the buffered answer have been released.
+                            # and the checked answer have been released.
                             provider_error = provider_error or chunk
                             continue
                         yield chunk
@@ -507,63 +525,66 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                         if first_answer_at is None:
                             first_answer_at = perf_counter()
                         answer = str(data.get('content') or '')
-                        has_final = True
-                        answer_events.append(data)
+                        draft += answer
+                        final_event = data
                         continue
                     if 'delta' in data or isinstance(data.get('thinking'), str):
                         if first_answer_at is None:
                             first_answer_at = perf_counter()
                         # Boolean thinking=True marks a reasoning-only delta;
                         # a textual thinking companion must not hide an answer
-                        # delta. Both shapes remain buffered until the gate.
+                        # delta.
                         if isinstance(data.get('thinking'), str):
-                            answer_events.append({'delta': data['thinking'], 'thinking': True})
+                            reasoning += data['thinking']
+                            yield _event({'delta': data['thinking'], 'thinking': True})
                             data = {key: value for key, value in data.items() if key != 'thinking'}
                             if 'delta' not in data:
                                 continue
-                        if data.get('thinking') is not True and 'delta' in data:
-                            if has_final:
+                        if data.get('thinking') is True:
+                            reasoning += str(data.get('delta') or '')
+                        else:
+                            if final_event is not None:
+                                yield _event(final_event)
+                                final_event = None
                                 answer = ''
-                                has_final = False
                             answer += str(data.get('delta') or '')
-                        answer_events.append(data)
+                            draft += str(data.get('delta') or '')
+                        yield _event(data)
                         continue
                     yield chunk
-            if provider_error and not answer_events and not metrics_events:
+            if provider_error and not draft and not reasoning and not metrics_events:
                 yield provider_error
                 return
             presentation_replaced = False
-            if not provider_error and not has_final and requirements.required_artifacts:
+            if not provider_error and final_event is None and requirements.required_artifacts:
                 terminal_texts = next((event.get('data', {}).get('round_texts')
                                        for event in reversed(metrics_events)
                                        if isinstance(event.get('data', {}).get('round_texts'), list)
                                        and all(isinstance(text, str) for text in event['data']['round_texts'])), None)
                 if terminal_texts is not None:
                     terminal_answer = '\n\n'.join(text for text in terminal_texts if text.strip())
-                    if terminal_answer != answer:
-                        # The loop can retract a rejected round while retaining
-                        # its live deltas. Do not resurrect those buffered drafts
-                        # after recovery. Terminal prose still passes this gate.
+                    if ''.join(terminal_answer.split()) != ''.join(answer.split()):
+                        # The loop can retract a rejected round whose text was
+                        # already shown. Terminal prose still passes this gate.
                         presentation_replaced = True
                         answer = terminal_answer
-                        answer_events = [event for event in answer_events if event.get('thinking') is True]
+                        draft = ''
             ledger = _ledger(journal, requirements)
             decision = ledger.evaluate(exhausted=exhausted, awaiting_user=awaiting)
             if provider_error:
-                decision = replace(decision, status=CompletionStatus.FAILED,
-                                   can_complete=False, reason='Model request failed')
+                reached_limit = parse_provider_failure(provider_error).output_limit
+                decision = replace(decision, status=CompletionStatus.FAILED, can_complete=False,
+                                   reason=OUTPUT_LIMIT_MESSAGE if reached_limit else 'Model request failed')
             # Exhaustion limits execution; factual source synthesis can remain
             # useful and must not be replaced merely because the budget ended.
             synthesis = exhausted and not provider_error and not _BARE_RESOURCE_ACK.fullmatch(answer.strip())
             presentation_decision = ledger.evaluate(awaiting_user=awaiting) if synthesis else decision
             filtered_answer, reason = _completion_answer(answer, ledger, presentation_decision)
             safe_answer = _disclose(filtered_answer, ledger)
-            # Evaluate each earlier draft as well as the final replacement.
-            # Never replay an unsupported intermediate success claim.
-            draft = ''.join(str(e.get('delta') or e.get('content') or '')
-                            for e in answer_events if e.get('thinking') is not True)
+            # Evaluate each earlier draft as well as the final replacement, so
+            # that no unsupported intermediate success claim stays.
             _, unsafe_draft = completion_answer(draft, ledger, presentation_decision)
-            if not has_final and not answer.strip() and unsafe_draft:
+            if final_event is None and not answer.strip() and unsafe_draft:
                 reason = reason or unsafe_draft
                 safe_answer, _ = completion_answer(draft, ledger, presentation_decision)
             if not safe_answer.strip() and not awaiting and not provider_error:
@@ -578,31 +599,25 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                                               decision.evidence_ids, decision.missing_artifacts)
             if holder is not None:
                 holder.record_completion_decision(decision)
-            released_at = perf_counter()
             if not provider_error:
                 yield _event({'type': 'completion_decision', 'data': decision.to_dict()})
             # When the only change is the server's effect disclosure, the
-            # model's answer events are released unchanged and the disclosure
-            # follows them, so no earlier-round text is dropped.
+            # shown answer stays and the disclosure follows it, so no
+            # earlier-round text is dropped.
             disclosure = _disclosure(filtered_answer, ledger)
             disclosure_only = bool(disclosure) and not (presentation_replaced or reason or unsafe_draft
                                                         or filtered_answer != answer)
             replaced_answer = not disclosure_only and bool(
                 presentation_replaced or reason or unsafe_draft or safe_answer != answer)
             if replaced_answer:
-                reasoning = [event for event in answer_events if event.get('thinking') is True]
                 _, unsafe_reasoning = completion_answer(
-                    ''.join(str(event.get('delta') or '') for event in reasoning), ledger,
-                    replace(presentation_decision, can_complete=True))
-                if not unsafe_reasoning:
-                    for event in reasoning:
-                        yield _event(event)
-                yield _event({'type': 'final_response', 'content': safe_answer})
-            else:
-                for event in answer_events:
-                    yield _event(event)
-                if disclosure_only:
-                    yield _event({'delta': disclosure})
+                    reasoning, ledger, replace(presentation_decision, can_complete=True))
+                yield _event({'type': 'final_response', 'content': safe_answer,
+                              **({'drop_reasoning': True} if unsafe_reasoning else {})})
+            elif final_event is not None:
+                yield _event({**final_event, 'content': safe_answer})
+            elif disclosure_only:
+                yield _event({'delta': disclosure})
             if provider_error:
                 yield _event({'type': 'completion_decision', 'data': decision.to_dict()})
             for event in metrics_events:
@@ -614,8 +629,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                 if ledger.effects:
                     metadata['effect_assessments'] = [entry['assessment'].to_dict() for entry in ledger.effects]
                 metadata['completion_gate'] = {
-                    'buffer_seconds': released_at - first_answer_at if first_answer_at is not None else 0,
-                    'first_visible_answer_seconds': released_at - started,
+                    'first_visible_answer_seconds': (first_answer_at or perf_counter()) - started,
                     'additional_provider_calls': 0,
                     'answer_replaced': replaced_answer,
                 }

@@ -37,8 +37,8 @@ def resolve_audit_models(owner=None, model_spec=None, endpoint_url=None):
         finally:
             db.close()
     elif model_spec:
-        from src.ai_interaction import _resolve_model
-        url, model, headers = _resolve_model(str(model_spec), owner=owner)
+        from src.ai_interaction import _resolve_allowed_model
+        url, model, headers = _resolve_allowed_model(str(model_spec), owner=owner)
     else:
         url, model, headers = resolve_endpoint("utility", owner=owner)
     if not url or not model:

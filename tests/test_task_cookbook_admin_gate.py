@@ -20,6 +20,7 @@ import core.database as cdb
 import routes.task_routes as task_routes
 from core.database import ScheduledTask
 from core.database import TaskRun
+from src.agent_runtime.authority import seal_task_authority
 from src.task_scheduler import TaskScheduler
 
 _REAL_DATABASE_ATTRS = {
@@ -65,10 +66,17 @@ def configured_auth(monkeypatch):
     class FakeAuthManager:
         is_configured = True
 
+        def __init__(self, *args):
+            pass
+
         def is_admin(self, user):
             return user == "admin"
 
+        def get_user_created_stamp(self, user):
+            return 1.0
+
     monkeypatch.setattr(core_auth, "AuthManager", FakeAuthManager)
+    monkeypatch.setattr(core_auth, "_DEFAULT_AUTH_MANAGER", None)
 
 
 @pytest.fixture()
@@ -267,6 +275,8 @@ async def test_scheduler_pauses_stale_non_admin_cookbook_serve_task(
     )
     db = task_db()
     try:
+        db.get(ScheduledTask, "alice-task").request_authority_json = seal_task_authority(
+            "{}", "action", "cookbook_serve", owner="alice")
         db.add(TaskRun(id="run-1", task_id="alice-task", status="queued"))
         db.commit()
     finally:
@@ -274,6 +284,7 @@ async def test_scheduler_pauses_stale_non_admin_cookbook_serve_task(
 
     scheduler = TaskScheduler.__new__(TaskScheduler)
     scheduler._task_handles = {}
+    scheduler._on_time = set()
     await scheduler._execute_task_locked(
         "alice-task",
         "run-1",

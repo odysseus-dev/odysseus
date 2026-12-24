@@ -46,6 +46,11 @@ transfer_started = asyncio.Event()
 transfer_release = asyncio.Event()
 reuse_started = asyncio.Event()
 reuse_release = asyncio.Event()
+async def shown(session_id, text):
+    """Wait until the text has reached the reader of this chat."""
+    async with asyncio.timeout(10):
+        while text not in ''.join(agent_runs._RUNS[session_id].buffer):
+            await asyncio.sleep(0.01)
 async def provider(**kwargs):
     global document_rounds
     messages = kwargs['messages']
@@ -350,6 +355,7 @@ async def main():
         transferring = asyncio.create_task(alice.post('/api/chat_stream', data=chat(
             'auth-transfer', 'Tell me a long story about a lighthouse.')))
         await asyncio.wait_for(transfer_started.wait(), 10)
+        await shown('auth-transfer', 'Private Alice output.')
         with SessionLocal() as db:
             db.query(DbSession).filter(DbSession.id == 'auth-transfer').update({'owner': 'bob'})
             db.commit()
@@ -379,6 +385,7 @@ async def main():
         reusing = asyncio.create_task(alice.post('/api/chat_stream', data=chat(
             'auth-reuse', 'Tell me a long story about an island.')))
         await asyncio.wait_for(reuse_started.wait(), 10)
+        await shown('auth-reuse', 'Old session output.')
         old_run = agent_runs.get_active_run('auth-reuse')
         assert old_run is not None
         assert old_run.session_identity[0] == 'alice' and old_run.session_identity[1]
@@ -412,7 +419,8 @@ async def main():
         old_response = await asyncio.wait_for(reusing, 10)
         await asyncio.wait_for(asyncio.shield(old_run.task), 10)
         assert old_run.status == 'stopped'
-        assert 'Old session output.' not in old_response.text
+        # Text that was on the page before the chat was deleted stays with its reader.
+        assert 'Old session output.' in old_response.text
         assert 'Late old session output.' not in old_response.text
         assert not manager.get_session('auth-reuse').history
         new_response = await alice.post('/api/chat_stream', data=chat('auth-reuse', 'new turn'))

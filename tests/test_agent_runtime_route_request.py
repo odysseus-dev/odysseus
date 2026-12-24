@@ -120,7 +120,6 @@ def test_direct_user_turn_is_restored_when_it_is_missing_from_the_trimmed_reques
     assert result[-1] == {"role": "user", "content": "what the user actually asked"}
 
 
-
 def test_restoring_the_direct_user_turn_does_not_log_its_text(model_window, caplog):
     # SEC 996e7a1e keeps the user's words out of this warning; Harness moved it here.
     messages = [m for m in _conversation() if m["content"] != "the question"]
@@ -183,30 +182,6 @@ def test_estimator_failure_degrades_the_same_way(model_window):
 ])
 def test_is_direct_conversation_message(message, expected):
     assert route_request.is_direct_conversation_message(message) is expected
-
-
-# --- runtime_candidate -------------------------------------------------------
-def test_runtime_candidate_rewrites_only_the_url(monkeypatch):
-    import src.endpoint_resolver as resolver
-    monkeypatch.setattr(resolver, "_rewrite_docker_host_for_native_runtime",
-                        lambda url: url.replace("host.docker.internal", "127.0.0.1"))
-
-    result = route_request.runtime_candidate(
-        ("http://host.docker.internal:8000/v1", "m", {"Authorization": "Bearer t"}))
-
-    assert result == ("http://127.0.0.1:8000/v1", "m", {"Authorization": "Bearer t"})
-
-
-def test_runtime_candidate_survives_a_failing_rewrite(monkeypatch):
-    import src.endpoint_resolver as resolver
-
-    def broken(url):
-        raise RuntimeError("resolver unavailable")
-    monkeypatch.setattr(resolver, "_rewrite_docker_host_for_native_runtime", broken)
-
-    candidate = ("http://example.invalid/v1", "m", None)
-
-    assert route_request.runtime_candidate(candidate) == candidate
 
 
 def test_tool_schema_reservation_reduces_message_budget(model_window, monkeypatch):

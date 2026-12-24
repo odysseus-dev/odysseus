@@ -394,7 +394,7 @@ export function createQuickEdit({
     if (state.tool !== 'sam') {
       _clickToolButton('sam');
     } else {
-      const controls = document.getElementById('ge-controls') || document.querySelector('.ge-controls');
+      const controls = document.querySelector('.ge-controls');
       controls?.classList.remove('dismissed');
       document.getElementById('ge-sam-section')?.style.removeProperty('display');
     }
@@ -2528,12 +2528,6 @@ export function createQuickEdit({
       }, 360);
     };
 
-    const updateJob = (id, patch) => {
-      const job = jobs.find(j => j.id === id);
-      if (!job) return;
-      Object.assign(job, patch);
-      renderJobStack();
-    };
 
     // Cancel a queued or running request: abort the in-flight fetch, drop the row
     // immediately and clear the busy state so the box is free for the next prompt.

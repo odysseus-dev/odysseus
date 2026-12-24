@@ -46,21 +46,6 @@ export function lassoOffsetPoints(points, grow) {
 
 
 /**
- * Trace the lasso polygon on the given context (move-to + line-to,
- * closed). Caller is responsible for `stroke()` / `fill()` choice.
- */
-export function getLassoPath(ctx, points) {
-  if (!points || points.length < 1) return;
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  for (let i = 1; i < points.length; i++) {
-    ctx.lineTo(points[i].x, points[i].y);
-  }
-  ctx.closePath();
-}
-
-
-/**
  * Build a (optionally feathered, optionally grown) selection mask
  * from a lasso polygon.
  *

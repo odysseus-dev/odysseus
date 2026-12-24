@@ -71,10 +71,6 @@ DEFAULT_SETTINGS = {
     "tts_model": "tts-1",
     "tts_voice": "alloy",
     "tts_speed": "1",
-    "stt_enabled": False,
-    "stt_provider": "disabled",
-    "stt_model": "base",
-    "stt_language": "",
     "search_provider": "searxng",
     # Default fallback chain — when the primary provider fails or
     # rate-limits, we try DuckDuckGo next. Free, no API key required, so
@@ -147,7 +143,6 @@ DEFAULT_SETTINGS = {
     # want to actually use (e.g. 900_000 to fill a 1M-context model). See
     # `compute_input_token_budget`.
     "agent_input_token_hard_max": 200_000,
-    "agent_stream_timeout_seconds": 300,
     "auto_compact_threshold_percent": 85,
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each
@@ -182,15 +177,11 @@ DEFAULT_SETTINGS = {
     "utility_reasoning_effort": "",
     "teacher_model": "",
     "teacher_enabled": False,
-    "teacher_tier2_enabled": False,
     # Skills: minimum self-reported confidence for an auto-written (LLM-authored)
     # DRAFT skill to be injected into the agent prompt. Published skills always
     # qualify. Keeps low-confidence auto-skills out of context until they're
     # vetted/published. 0 disables the gate.
     "skill_autosave_min_confidence": 0.85,
-    # Max relevant skills injected into the prompt for one request. The skills
-    # library can grow beyond this; cleanup/retirement is an explicit review flow.
-    "skill_max_injected": 3,
     # Reminders
     "reminder_channel": "browser",   # "browser" | "email" | "ntfy" | "webhook"
     "reminder_llm_synthesis": False,
@@ -291,20 +282,6 @@ def get_setting(key: str, default: Any = None) -> Any:
         except Exception:
             raise ToolPolicyError("Authoritative tool policy is unavailable") from None
     return load_settings().get(key, default)
-
-
-def is_setting_overridden(key: str) -> bool:
-    """True if ``key`` is explicitly present in the saved settings file.
-
-    ``load_settings`` merges DEFAULT_SETTINGS with the saved file, so a value
-    equal to its default is indistinguishable from "never set" via get_setting.
-    Callers that must distinguish an explicit user choice from a default read
-    the raw saved file via this. (Note: a materialized default is also "present",
-    so value-sensitive callers should compare against the default — see
-    ``context_budget.budget_is_explicit``.)
-    """
-    from core.optional_json import read_optional_json
-    return key in read_optional_json(SETTINGS_FILE, store="settings")
 
 
 # Per-user settings (user prefs override the global admin default). Used for

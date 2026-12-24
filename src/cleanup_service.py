@@ -82,23 +82,6 @@ def delete_all_session_rows(db, session_model, session_manager):
     return db.execute(delete(session_model).returning(session_model.id, session_model.owner)).all()
 
 
-def delete_selected_session_row(db, row, session_manager, notices):
-    """Stage an existing row delete and capture its actual identity when subscribed."""
-    if getattr(session_manager, "_on_session_deleted", None) is None or not _supports_delete_returning(db):
-        db.delete(row)
-        return True
-    from sqlalchemy import delete
-
-    model = type(row)
-    deleted = db.execute(delete(model).where(
-        model.id == row.id, model.owner == row.owner, model.created_at == row.created_at,
-    ).returning(model.id, model.owner)).one_or_none()
-    if deleted is None:
-        return False
-    notices.append(deleted)
-    return True
-
-
 async def archive_inactive_sessions(session_manager, owner: Optional[str] = None) -> int:
     """
     Archive sessions that haven't been accessed in the configured number of days.

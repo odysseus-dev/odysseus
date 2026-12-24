@@ -326,17 +326,19 @@ def test_chunk_navigation_and_status_updates():
         const newContent = 'first\nnew A\nsecond\nnew B\nthird\nnew C\nend';
 
         mod.enterDiffMode(oldContent, newContent);
+        const chunkIds = [...new Set([...document.querySelectorAll('[data-chunk-id]')].map(e => e.dataset.chunkId))];
+        const currentChunk = () => chunkIds.indexOf(document.querySelector('.diff-chunk-active')?.dataset.chunkId);
 
         const statusEl = document.getElementById('diff-toolbar-status');
         const s0 = statusEl.textContent;
 
         // Navigate forward
         mod._navigateToDiffChunk('next');
-        const currentAfterNext = mod.getCurrentChunkIndex();
+        const currentAfterNext = currentChunk();
 
         // Navigate backward
         mod._navigateToDiffChunk('prev');
-        const currentAfterPrev = mod.getCurrentChunkIndex();
+        const currentAfterPrev = currentChunk();
 
         // Resolve one chunk
         mod._resolveChunk(0, true);

@@ -37,7 +37,7 @@ def test_storage_owner_for_request_uses_api_token_owner(monkeypatch):
     assert storage_owner_for_request(request) == "alice"
 
 
-@pytest.mark.parametrize("sentinel", ["api", "demo", "system", "internal-tool"])
+@pytest.mark.parametrize("sentinel", ["demo", "system", "internal-tool"])
 def test_storage_owner_for_request_rejects_request_sentinel(monkeypatch, sentinel):
     from src.auth_helpers import storage_owner_for_request
 
@@ -45,7 +45,7 @@ def test_storage_owner_for_request_rejects_request_sentinel(monkeypatch, sentine
     request = SimpleNamespace(
         state=SimpleNamespace(
             current_user=sentinel,
-            api_token=sentinel == "api",
+            api_token=False,
             api_token_owner=None,
         )
     )

@@ -27,7 +27,7 @@ def test_nonmultipart_html_email_is_plain_text_at_both_boundaries():
 
 
 def test_read_email_tool_header_is_clickable_live_and_after_refresh():
-    for path in ("static/js/chat.js", "static/js/chatRenderer.js"):
-        source = open(path, encoding="utf-8").read()
-        assert "'Open this email'" in source
-        assert "_toolHeaderHashLinkHtml(" in source
+    # The live view and a reloaded chat both use the renderer's function.
+    source = open("static/js/chatRenderer.js", encoding="utf-8").read()
+    assert "'Open this email'" in source
+    assert "_toolHeaderHashLinkHtml(" in source

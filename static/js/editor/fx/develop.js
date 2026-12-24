@@ -19,20 +19,6 @@ function finiteOr(value, fallback) {
   return Number.isFinite(number) ? number : fallback;
 }
 
-export const DEVELOP_DEFAULTS = Object.freeze({
-  exposure: 0,
-  contrast: 0,
-  highlights: 0,
-  shadows: 0,
-  whites: 0,
-  blacks: 0,
-  temperature: 0,
-  tint: 0,
-  clarity: 0,
-  vibrance: 0,
-  saturation: 0,
-});
-
 /** Separable box blur of a scalar field — used for the clarity local contrast. */
 function boxBlurField(field, width, height, radius) {
   if (radius < 1) return field;
@@ -158,4 +144,4 @@ export function developImageData(data, width, height, params = {}) {
   return data;
 }
 
-export default { developImageData, DEVELOP_DEFAULTS };
+export default { developImageData, };

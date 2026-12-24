@@ -1268,7 +1268,7 @@ async def test_real_wire_preserves_error_precedence_without_retry(monkeypatch, s
     assert "data: [DONE]\n\n" not in chunks
     errors = [json.loads(c.partition("data: ")[2]) for c in chunks if c.startswith("event: error")]
     assert [e["status"] for e in errors] == [status]
-    terminals = [e["data"] for e in events if e["type"] == "agent_terminal"]
+    terminals = [e["data"] for e in events if e.get("type") == "agent_terminal"]
     assert len(terminals) == 1
     if case == "primary":
         assert errors[0]["secondary_framing_error"] == "Malformed provider trailer"
@@ -1363,10 +1363,10 @@ async def test_main_prompt_matches_tool_transport(monkeypatch, security_admin, t
     assert "write a fenced code block with the tool name" not in prompt
     assert bool(payload.get("tools")) is not textual
     assert ("<tool_call>" in prompt) is textual
-    _, marker, encoded = prompt.partition("Offered tool schemas: ")
+    _, marker, listed = prompt.partition("<tools>\n")
     assert bool(marker) is textual
     if textual:
-        schemas = json.loads(encoded)
+        schemas = [json.loads(line) for line in listed.partition("\n</tools>")[0].splitlines()]
         assert schemas == options["turn_contract"].schemas()
     else:
         assert '"read_file"' not in prompt

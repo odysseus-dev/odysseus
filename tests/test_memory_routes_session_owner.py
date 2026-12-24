@@ -113,9 +113,9 @@ def test_audit_session_fallback_uses_resolver_without_manual_default(monkeypatch
             return fallback_url, fallback_model, fallback_headers
         return None, None, {}
 
-    async def fake_audit_memories(memory_manager_arg, memory_vector_arg, endpoint_url, model, headers, owner=None):
-        audit_calls.append((memory_manager_arg, memory_vector_arg, endpoint_url, model, headers, owner))
-        return {"before": 2, "after": 1}
+    async def fake_tidy_memories(memory_manager_arg, memory_vector_arg, ask, *, owner):
+        audit_calls.append((memory_manager_arg, memory_vector_arg, *ask, owner))
+        return {"before": 2, "after": 1, "merged": ["m1"]}
 
     fake_model_routes = types.ModuleType("routes.model_routes")
     fake_model_routes._load_settings = lambda: {
@@ -127,7 +127,8 @@ def test_audit_session_fallback_uses_resolver_without_manual_default(monkeypatch
 
     monkeypatch.setattr(mr, "resolve_task_endpoint", fake_resolve_task_endpoint)
     monkeypatch.setattr(task_endpoint, "resolve_task_endpoint", fake_resolve_task_endpoint)
-    monkeypatch.setattr(mr, "audit_memories", fake_audit_memories)
+    monkeypatch.setattr(mr, "tidy_memories", fake_tidy_memories)
+    monkeypatch.setattr(mr, "ask_model", lambda candidates, owner: candidates[0])
     monkeypatch.setitem(sys.modules, "routes.model_routes", fake_model_routes)
     monkeypatch.setattr(
         mr,
@@ -168,7 +169,6 @@ def test_add_memory_rejects_other_users_session(monkeypatch):
     add_memory = _route(router, "/api/memory/add", "POST")
 
     memory_manager.load.return_value = []
-    memory_manager.find_duplicates.return_value = False
     session_manager.get_session.return_value = SimpleNamespace(owner="bob", name="Bob session")
 
     with pytest.raises(HTTPException) as exc:

@@ -15,7 +15,7 @@ This spec covers file/document context, document storage, and vector retrieval i
 - `src/rag_singleton.py`, `src/rag_vector.py`, `src/rag_manager.py`, `src/chroma_client.py`, `src/embeddings.py`, and `src/embedding_lanes.py`;
 - PDF/form helpers in `src/pdf_runtime.py`, `src/pdf_forms.py`, and `src/pdf_form_doc.py`;
 - `services/docs/service.py`;
-- document, upload, RAG, chat, email, and admin frontend callers in `static/app.js`, `static/js/chat.js`, `static/js/chatRenderer.js`, `static/js/fileHandler.js`, `static/js/document.js`, `static/js/documentLibrary.js`, `static/js/rag.js`, `static/js/admin.js`, `static/js/emailInbox.js`, and `static/js/slashCommands.js`;
+- document, upload, RAG, chat, email, and admin frontend callers in `static/app.js`, `static/js/chat.js`, `static/js/chatRenderer.js`, `static/js/fileHandler.js`, `static/js/document.js`, `static/js/documentLibrary.js`, `static/js/admin.js`, `static/js/emailInbox.js`, and `static/js/slashCommands.js`;
 - tests covering upload, document, attachment, PDF, RAG, Chroma, MarkItDown, and embedding behavior.
 
 ## Runtime Integration
@@ -30,7 +30,7 @@ This spec covers file/document context, document storage, and vector retrieval i
 
 Upload-index reads track the live and `.bak` files by device, inode, size, nanosecond mtime, and ctime, then verify the combined signature after parsing. This catches same-timestamp corruption/replacement and prevents stale parsed data from being cached under a newer file identity. Non-destructive reads can recover from the backup; destructive cleanup requires a valid live index and never treats an older backup as deletion authority. Lifecycle writes can synchronize the backup so intentionally removed metadata is not resurrected.
 
-`src.upload_limits` owns central upload-size caps and environment overrides for chat attachments, gallery, transforms, memory import, personal uploads, email compose, STT audio, and ICS imports. Invalid configured limits fail fast at import so routes do not silently accept unsafe sizes. Docker installs `libmagic1` plus `python-magic` so `UploadHandler.detect_content_type()` can sniff bytes in the official image; native installs can fall back to extension/MIME guesses when `python-magic` is unavailable.
+`src.upload_limits` owns central upload-size caps and environment overrides for chat attachments, gallery, transforms, memory import, writing-style samples, email compose, and ICS imports. Invalid configured limits fail fast at import so routes do not silently accept unsafe sizes. Docker installs `libmagic1` plus `python-magic` so `UploadHandler.detect_content_type()` can sniff bytes in the official image; native installs can fall back to extension/MIME guesses when `python-magic` is unavailable.
 
 `routes/upload_routes.py` owns:
 
@@ -100,11 +100,11 @@ Office/EPUB attachment extraction is optional and MarkItDown-backed for `.docx`,
 
 `src.rag_vector.VectorRAG` owns Chroma/embedding-backed indexing and owner-filtered retrieval. Chunk ids are owner-scoped so byte-identical chunks from different owners do not suppress each other. `src.rag_singleton` owns lazy initialization, retry throttling, and reset behavior.
 
-`routes/personal_routes.py` owns personal-doc and direct RAG-upload routes. Directory list/index/delete routes are admin-gated, and directory indexing runs in a worker thread so traversal/extraction does not block the async event loop. Direct RAG upload is user-authenticated, requires document privilege, forwards owner into the manager wrapper, writes unique files under per-owner subdirectories of `data/personal_uploads`, and has looser file-type validation than normal uploads.
+`routes/personal_routes.py` owns the three routes behind the `/rag` slash commands: list, add a directory, and remove a directory. All three are admin-gated, directory paths are confined to `data/personal_docs`, and indexing runs in a worker thread so traversal/extraction does not block the async event loop. Earlier releases could also upload files into `data/personal_uploads/<owner>`. Those files stay indexed, move along when an account is renamed, and an admin can take their own folder out of the index with `/rag remove <folder>`; the files themselves stay on disk.
 
 Current call sites include:
 
-- admin RAG pages and slash commands;
+- the `/rag` slash commands;
 - chat RAG preface building;
 - AI interaction and MCP RAG management tools;
 - CLI scripts for document/personal indexing.

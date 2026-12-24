@@ -32,7 +32,7 @@ def test_tool_icons_are_navigation_targets_and_calendar_has_one_icon_path():
     assert "href === '#plan'" in renderer
     assert "fallback: 'memory'" in renderer
     assert "renderToolIcon(json.tool, cmd, json)" in chat
-    assert "headerActionHtml: ''" in chat
+    assert "headerActionHtml: ''" in renderer
     assert '"memory_id", "note_id", "note_title", "task_id"' in agent_loop
 
 

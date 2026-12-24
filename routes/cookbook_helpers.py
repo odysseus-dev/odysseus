@@ -380,8 +380,14 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
     """Build the standalone Python scanner used by /api/model/cached.
     Allows for an additional HuggingFace cache path to be scanned (i.e. Windows HF cache for local WSL envs.)
     """
+    kv_cache_source = (Path(__file__).resolve().parents[1] / "services/hwfit/kv_cache.py").read_text(encoding="utf-8")
     lines = [
         "import json, os, re, shutil, subprocess, urllib.request",
+        "kv_cache = {}",
+        f"exec(compile({kv_cache_source!r}, 'kv_cache', 'exec'), kv_cache)",
+        "def layout_of(folder):",
+        "    try: return kv_cache['layout_from_folder'](folder)",
+        "    except Exception: return {}",
         *HF_PARTIAL_BLOB_HELPER.splitlines(),
         "models = []",
         "seen = set()",
@@ -471,7 +477,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "            sz2, nf2, ic2 = snapshot_size()",
         "            sz, nf, ic = sz2, nf2, ic or ic2",
         "        is_video = bool(re.search(r'(?i)(^|/)Lightricks/LTX-|(^|/)LTX[-_/]|video|text-to-video|image-to-video', rid))",
-        "        is_diffusion = is_video; is_adapter = bool(re.search(r'(?i)(lora|adapter|peft|qlora|control[-_]?lora|diffusion[-_]?lora)', rid)); gguf_files = []",
+        "        is_diffusion = is_video; is_adapter = bool(re.search(r'(?i)(lora|adapter|peft|qlora|control[-_]?lora|diffusion[-_]?lora)', rid)); gguf_files = []; layout = {}",
         "        if os.path.isdir(snap):",
         "            for sd in os.listdir(snap):",
         "                sf = os.path.join(snap, sd)",
@@ -485,7 +491,8 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "                        if _lfn in ('adapter_config.json','adapter_model.safetensors','pytorch_lora_weights.safetensors') or 'lora' in _lfn:",
         "                            is_adapter = True",
         "                for f in collect_ggufs(sf): f['rel_path'] = sd + '/' + f['rel_path']; gguf_files.append(f)",
-        "        models.append({'repo_id':rid,'size_bytes':sz,'nb_files':nf,'has_incomplete':ic,'path':cache,'is_diffusion':is_diffusion,'is_video':is_video,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files})",
+        "                layout = layout or layout_of(sf)",
+        "        models.append({'repo_id':rid,'size_bytes':sz,'nb_files':nf,'has_incomplete':ic,'path':cache,'layout':layout,'is_diffusion':is_diffusion,'is_video':is_video,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files})",
         "def hf_cache_paths():",
         "    candidates = []",
         "    def add(p):",
@@ -536,7 +543,7 @@ def _cached_model_scan_script(model_dirs: list[str] | None = None, add_hf_cache:
         "                try: nf += 1; sz += os.path.getsize(os.path.join(dp, fn))",
         "                except Exception: pass",
         "        is_diff = os.path.exists(os.path.join(fp, 'model_index.json'))",
-        "        models.append({'repo_id':d,'size_bytes':sz,'nb_files':nf,'has_incomplete':False,'path':p,'is_local_dir':True,'is_diffusion':is_diff,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files})",
+        "        models.append({'repo_id':d,'size_bytes':sz,'nb_files':nf,'has_incomplete':False,'path':p,'layout':layout_of(fp),'is_local_dir':True,'is_diffusion':is_diff,'is_adapter':is_adapter,'is_gguf':bool(gguf_files),'gguf_files':gguf_files})",
         "def parse_size(num, unit):",
         "    try: n = float(num)",
         "    except Exception: return 0",
@@ -1392,6 +1399,8 @@ def _validate_serve_cmd(
     # `\` — that's a safe shell/shlex continuation, so the command stays ONE
     # logical invocation and the leading-token allowlist below still governs.
     v = re.sub(r"\\[ \t]*\r?\n[ \t]*", " ", v).strip()
+    # A break that lost its line would join the next option into one word.
+    v = re.sub(r"(^|\s)\\(?=\s)", r"\1", v)
     # Backticks and raw newlines are never legitimate here.
     if any(c in v for c in ("`", "\n", "\r")):
         raise HTTPException(400, "Invalid characters in cmd")
@@ -1475,6 +1484,15 @@ def _append_serve_exit_code_lines(
         runner_lines.append('exit "$ODYSSEUS_CMD_EXIT"')
 
 
+def append_llama_cpp_clone_line(runner_lines: list[str]) -> None:
+    """Fetch the llama.cpp source unless it is already there.
+
+    The Docker image creates an empty ~/llama.cpp because its home folder is not
+    writable, and git clones into an empty folder.
+    """
+    runner_lines.append('    (cd ~ && { [ -f llama.cpp/CMakeLists.txt ] || git clone --depth 1 https://github.com/ggml-org/llama.cpp llama.cpp; })')
+
+
 def _append_llama_cpp_linux_accel_build_lines(runner_lines: list[str]) -> None:
     """Append Linux llama.cpp build lines that prefer ROCm/HIP when available.
 
@@ -1482,55 +1500,17 @@ def _append_llama_cpp_linux_accel_build_lines(runner_lines: list[str]) -> None:
     to hard-wire CUDA on Linux. That made ROCm hosts attempt a CUDA configure and
     fail with "CUDA Toolkit not found" instead of building with HIP.
     """
-    # Try a prebuilt binary from llama.cpp's GitHub releases FIRST — no
-    # cmake/build-essential/git/CUDA-headers needed at all. The from-source
-    # build below stays as a fallback (custom flags, esoteric arch, no
-    # internet, etc). 30 seconds vs 5+ minutes of compile, and removes
-    # every OS-package dep from the launch path. Sets _odysseus_have_prebuilt=1
-    # on success; the existing build-tier if/elif chain below is gated on
-    # that variable so we never compile twice or shadow the prebuilt symlink.
+    # An official build takes seconds and needs no compiler, git or CUDA toolkit.
+    # Compiling below remains for machines it does not cover.
     runner_lines.append('    _odysseus_have_prebuilt=""')
-    runner_lines.append('    _odysseus_arch="$(uname -m)"')
-    runner_lines.append('    _odysseus_prebuilt_url=""')
-    runner_lines.append('    if command -v curl >/dev/null 2>&1 && [ "$_odysseus_arch" = "x86_64" ]; then')
-    runner_lines.append('      _odysseus_pat=""')
-    runner_lines.append('      _odysseus_has_nv_inline() { command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L 2>/dev/null | grep -q "GPU "; }')
-    runner_lines.append('      _odysseus_has_vk_inline() { ldconfig -p 2>/dev/null | grep -q "libvulkan\\.so" || command -v vulkaninfo >/dev/null 2>&1 || [ -e /usr/lib/x86_64-linux-gnu/libvulkan.so.1 ]; }')
-    runner_lines.append('      _odysseus_has_vkdev_inline() { ls /dev/dri/renderD* >/dev/null 2>&1 || (lspci 2>/dev/null | grep -Ei \'VGA|3D|Display\' | grep -Eiq \'AMD|ATI|Radeon\'); }')
-    runner_lines.append('      if _odysseus_has_nv_inline; then')
-    runner_lines.append('        _odysseus_pat="ubuntu.*cuda"')
-    runner_lines.append('      elif _odysseus_has_vkdev_inline && _odysseus_has_vk_inline; then')
-    runner_lines.append('        _odysseus_pat="ubuntu.*vulkan"')
-    runner_lines.append('      else')
-    runner_lines.append('        _odysseus_pat="ubuntu-x64\\\\.zip"')
-    runner_lines.append('      fi')
-    runner_lines.append('      _odysseus_prebuilt_url="$(curl -fsSL --max-time 15 https://api.github.com/repos/ggml-org/llama.cpp/releases/latest 2>/dev/null | grep \'"browser_download_url"\' | cut -d\'"\' -f4 | grep -iE "$_odysseus_pat" | grep -iv "arm\\|aarch64" | head -1)"')
-    runner_lines.append('    fi')
-    # Accept any of unzip / bsdtar / python3 -m zipfile as the extractor.
-    # python3 is essentially always present on modern Linux, so this lets
-    # the prebuilt path work on minimal Ubuntu installs that lack `unzip`.
-    runner_lines.append('    if [ -n "$_odysseus_prebuilt_url" ] && (command -v unzip >/dev/null 2>&1 || command -v bsdtar >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1); then')
-    runner_lines.append('      echo "[odysseus] Found prebuilt llama-server: $_odysseus_prebuilt_url"')
-    runner_lines.append('      mkdir -p ~/bin "$HOME/.cache/odysseus/llama-cpp-prebuilt" && cd "$HOME/.cache/odysseus/llama-cpp-prebuilt"')
-    runner_lines.append('      rm -f llama-cpp.zip')
-    runner_lines.append('      if curl -fsSL --max-time 120 "$_odysseus_prebuilt_url" -o llama-cpp.zip && [ -s llama-cpp.zip ]; then')
-    runner_lines.append('        rm -rf build && mkdir -p build')
-    runner_lines.append('        if command -v unzip >/dev/null 2>&1; then unzip -qq -o llama-cpp.zip -d build; elif command -v bsdtar >/dev/null 2>&1; then bsdtar -xf llama-cpp.zip -C build; else python3 -c "import zipfile; zipfile.ZipFile(\\"llama-cpp.zip\\").extractall(\\"build\\")"; fi')
-    runner_lines.append('        _odysseus_extracted="$(find build -type f -name llama-server 2>/dev/null | head -1)"')
-    runner_lines.append('        if [ -n "$_odysseus_extracted" ]; then')
-    runner_lines.append('          chmod +x "$_odysseus_extracted"')
-    runner_lines.append('          ln -sf "$_odysseus_extracted" ~/bin/llama-server')
-    runner_lines.append('          _odysseus_libdir="$(dirname "$_odysseus_extracted")"')
-    runner_lines.append('          mkdir -p ~/.config && echo "export LD_LIBRARY_PATH=\\"$_odysseus_libdir:\\${LD_LIBRARY_PATH:-}\\"" > ~/.config/odysseus-llama-cpp-env')
-    runner_lines.append('          _odysseus_have_prebuilt=1')
-    runner_lines.append('          echo "[odysseus] Prebuilt llama-server installed at $_odysseus_extracted"')
-    runner_lines.append('        fi')
-    runner_lines.append('      fi')
-    runner_lines.append('      [ -z "$_odysseus_have_prebuilt" ] && echo "[odysseus] Prebuilt download/extract failed — falling back to from-source build."')
-    runner_lines.append('    elif [ -z "$_odysseus_prebuilt_url" ]; then')
-    runner_lines.append('      echo "[odysseus] No matching prebuilt llama-server for this host (arch=$_odysseus_arch) — will build from source."')
+    runner_lines.append('    if command -v python3 >/dev/null 2>&1; then')
+    runner_lines.append("      python3 - <<'_ODY_PREBUILT_EOF' && _odysseus_have_prebuilt=1")
+    runner_lines.extend(
+        (Path(__file__).resolve().parents[1] / "services/cookbook/llama_prebuilt.py").read_text(encoding="utf-8").splitlines())
+    runner_lines.append('_ODY_PREBUILT_EOF')
     runner_lines.append('    fi')
     runner_lines.append('  if [ -z "$_odysseus_have_prebuilt" ]; then')
+    runner_lines.append('    echo "[odysseus] Compiling llama-server from source (one-time, may take a few minutes)..."')
     # Detect pip-installed nvcc (from vLLM/nvidia CUDA wheels) and put it on PATH
     # so cmake's CUDA configure can find it — BUT only when actual NVIDIA
     # hardware is present. On AMD/Intel hosts the pip nvcc is a misleading
@@ -1597,7 +1577,7 @@ def _append_llama_cpp_linux_accel_build_lines(runner_lines: list[str]) -> None:
     runner_lines.append('      echo "Alternative: install a native llama-server on PATH, then relaunch."')
     runner_lines.append('      ODYSSEUS_PREFLIGHT_EXIT=127')
     runner_lines.append('    fi')
-    runner_lines.append('    cd ~/llama.cpp')
+    append_llama_cpp_clone_line(runner_lines)
     runner_lines.append('    _odysseus_has_vulkan() {')
     runner_lines.append('      ldconfig -p 2>/dev/null | grep -q \'libvulkan\\.so\' && return 0')
     runner_lines.append('      [ -e /usr/lib/libvulkan.so.1 ] && return 0')
@@ -1615,7 +1595,11 @@ def _append_llama_cpp_linux_accel_build_lines(runner_lines: list[str]) -> None:
     # installed (e.g. Strix Halo) and on any vendor's discrete GPU, but
     # it's ~30-40% slower than native HIP/CUDA for LLM inference — only
     # pick it when no native toolchain is present.
-    runner_lines.append('    if command -v hipconfig &>/dev/null || [ -d /opt/rocm ] || [ -n "$ROCM_PATH" ] || [ -n "$HIP_PATH" ]; then')
+    # Without the checkout, "rm -rf build" below would run in the home folder.
+    runner_lines.append('    if ! cd ~/llama.cpp 2>/dev/null; then')
+    runner_lines.append('      echo "ERROR: the llama.cpp source could not be downloaded, so llama-server cannot be compiled."')
+    runner_lines.append('      ODYSSEUS_PREFLIGHT_EXIT=127')
+    runner_lines.append('    elif command -v hipconfig &>/dev/null || [ -d /opt/rocm ] || [ -n "$ROCM_PATH" ] || [ -n "$HIP_PATH" ]; then')
     runner_lines.append('      rm -rf build')
     runner_lines.append('      if command -v hipconfig &>/dev/null; then')
     runner_lines.append('        export HIPCXX="${HIPCXX:-$(hipconfig -l)/clang}"')
@@ -1776,6 +1760,24 @@ def _append_llama_server_shim_definition_lines(runner_lines: list[str]) -> None:
     runner_lines.append('}')
 
 
+def append_llama_gpu_layer_lines(runner_lines: list[str], cmd: str) -> None:
+    """Let llama.cpp choose how many layers go on the GPU, unless the command says so.
+
+    Builds from before ``--fit``, and the Python fallback server, do not choose.
+    Some of them stay on the CPU when they are not told, so they get all layers.
+    """
+    if "llama-server" not in cmd or re.search(r"\s(?:-ngl|--gpu-layers|--n-gpu-layers)[\s=]", cmd):
+        return
+    runner_lines += [
+        # llama.cpp keeps 1 GiB free by default. Cookbook's own estimate already
+        # leaves room, so a model that just fits stays on the GPU.
+        'export LLAMA_ARG_FIT_TARGET="${LLAMA_ARG_FIT_TARGET:-512}"',
+        "if ! llama-server --help 2>&1 | grep -q -e '--fit'; then",
+        '  llama-server() { command llama-server "$@" -ngl 99; }',
+        "fi",
+    ]
+
+
 def _append_llama_server_shim_reconciliation_lines(runner_lines: list[str]) -> None:
     """Reconcile an existing ~/bin/llama-server if it is owned by Odysseus Cookbook.
 
@@ -1825,9 +1827,10 @@ def _append_llama_server_finalization_lines(runner_lines: list[str], platform_hi
 def _llama_cpp_rebuild_cmd(update_source: bool = False) -> str:
     """Shell command that clears the Cookbook-managed llama.cpp build.
 
-    Removes the cached ``llama-server`` symlink and the ``~/llama.cpp/build*``
-    directory so the next llama.cpp serve recompiles from source, picking up a
-    CUDA or HIP toolchain if one is now available. The serve bootstrap only
+    Removes the cached ``llama-server`` symlink, the downloaded official build and
+    the ``~/llama.cpp/build*`` directory. The next llama.cpp serve then installs the
+    newest official build, or recompiles from source, picking up a CUDA or HIP
+    toolchain if one is now available. The serve bootstrap only
     builds when ``llama-server`` is missing from PATH, so without this an
     existing CPU-only build is reused forever. When ``update_source`` is true,
     the command also fast-forwards the Cookbook-managed ``~/llama.cpp`` checkout
@@ -1848,10 +1851,10 @@ def _llama_cpp_rebuild_cmd(update_source: bool = False) -> str:
         'mkdir -p "$HOME/bin" && '
         f'{update_cmd}'
         'rm -f "$HOME/bin/llama-server" && '
-        'rm -rf "$HOME/llama.cpp/build" "$HOME/llama.cpp/build-vulkan" && '
+        'rm -rf "$HOME/llama.cpp/build" "$HOME/llama.cpp/build-vulkan" "$HOME/.local/share/odysseus/llama-cpp" && '
         'echo "[odysseus] Cleared the cached llama.cpp build. '
-        'Re-launch the serve task to rebuild llama-server from source '
-        '(Vulkan, HIP, or CUDA will be used if a matching toolchain is now available)."'
+        'Re-launch the serve task to install the newest official build, or to compile it '
+        'if none suits this machine (Vulkan, HIP, or CUDA will be used if a matching toolchain is now available)."'
     )
 
 
@@ -1865,7 +1868,7 @@ class ModelDownloadRequest(BaseModel):
     ssh_port: str | None = None    # e.g. "8022" for Termux
     platform: str | None = None    # "linux", "termux", or "windows"
     local_dir: str | None = None   # base dir to download into (a per-model subfolder is created under it); None = default HF cache
-    disable_hf_transfer: bool = False  # skip the Rust hf_transfer downloader — slower but far more reliable on large files (used by retries)
+    disable_hf_transfer: bool = False  # careful mode, used by retries and large files: fewer files at a time
 
 
 class ServeRequest(BaseModel):
@@ -1884,9 +1887,10 @@ class ServeRequest(BaseModel):
 
 
 def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
-    """Parse a tmux snapshot of a serve task into structured phase info.
+    """Parse the output of a serve task into structured phase info.
 
-    Single source of truth for serve task status detection. Returns:
+    Mirrors ``_parseServePhase`` in static/js/cookbook/domain/running/servePhase.js.
+    Both run the cases in tests/fixtures/serve_phase_cases.json. Returns:
         { "phase": str, "status": "ready"|"running"|"", "tps": float|None,
           "reqs": int|None, "pct": int|None }
     """
@@ -1895,10 +1899,16 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
         return {}
     # Strip newlines so tmux line-wrapping doesn't break regex matching
     flat = re.sub(r'\s+', ' ', snapshot)
+    # Cookbook only checked this model: the Ollama container keeps serving it.
+    if re.search(r'Ollama sidecar model is available', flat, re.I):
+        return {"phase": "ready", "status": "ready"}
+    # Whatever it said before, a server that exited is not up.
+    if re.search(r'=== Process exited with code', flat, re.I):
+        return {}
 
     load_matches = re.findall(r'Loading safetensors.*?(\d+)%', flat)
     # Prefer "Downloading (incomplete total...)" (real aggregate bytes) over
-    # "Fetching N files" (whole-file count, lags with hf_transfer's chunked pulls).
+    # "Fetching N files" (whole-file count, lags while several chunks load).
     downloading_matches = re.findall(r'Downloading.*?(\d+)%', flat)
     fetching_matches = re.findall(r'Fetching.*?(\d+)%', flat)
     dl_matches = downloading_matches if downloading_matches else fetching_matches
@@ -1927,6 +1937,37 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
     # HTTP access logs (e.g. GET /v1/models 200 OK) mean the server is up and serving
     if re.search(r'(?:GET|POST)\s+/[^\s]*\s+HTTP/[\d.]+"\s*\d{3}', flat):
         return {"phase": "idle", "status": "ready"}
+    # llama.cpp logs "slot" lines for each request, and its speed while it writes.
+    if " slot " in flat:
+        speeds = list(re.finditer(r'\btg = ([\d.]+) t/s', flat))
+        if speeds and speeds[-1].start() > flat.rfind(" slot release:"):
+            speed = speeds[-1].group(1)
+            return {"phase": f"{speed} tok/s", "status": "ready", "tps": float(speed)}
+        return {"phase": "idle", "status": "ready"}
+    if re.search(r'\blistening on https?://', flat, re.I):
+        return {"phase": "ready", "status": "ready"}
+    if re.search(r'load_model: loading model', flat, re.I):
+        return {"phase": "loading model", "status": "running"}
+    built = re.findall(r'\[\s*(\d{1,3})%\]\s*(?:Building|Linking)', flat, re.I)
+    if built:
+        pct = min(100, int(built[-1]))
+        return {"phase": f"building llama.cpp {pct}%", "status": "running", "pct": pct}
+    if (re.search(r'Native llama-server not found|building from source', flat, re.I)
+            and not re.search(r'Installed the official llama\.cpp build|Using the llama\.cpp build', flat, re.I)):
+        if re.search(r"Cloning into ['\"]?llama\.cpp", flat, re.I) and not re.search(r'Receiving objects:\s*100%', flat, re.I):
+            return {"phase": "cloning llama.cpp", "status": "running"}
+        if re.search(r'Configuring incomplete|CMake Error', flat, re.I):
+            return {}
+        if re.search(r'CMAKE_BUILD_TYPE|Detecting CXX|Found Threads|Including CPU backend'
+                     r'|CUDA nvcc found|building llama-server', flat, re.I):
+            return {"phase": "configuring llama.cpp", "status": "running"}
+        if re.search(r'from source', flat, re.I):
+            return {"phase": "building llama.cpp", "status": "running"}
+        fetched = re.findall(r'\[odysseus\] +(\d{1,3})%', flat)
+        if not fetched:
+            return {"phase": "installing llama.cpp", "status": "running"}
+        pct = int(fetched[-1])
+        return {"phase": f"installing llama.cpp {pct}%", "status": "running", "pct": pct}
     if "Loading weights took" in flat:
         return {"phase": "initializing", "status": "running"}
     # "GPU KV cache" alone (during allocation) — not "GPU KV cache usage" (runtime log)
@@ -2055,16 +2096,6 @@ def _local_windows_bash_env_prefix(ep: str | None) -> str | None:
     return "source " + shlex.quote(bash_path)
 
 
-def _ssh_ps(host, script_path, port=None):
-    """Build SSH command to run a PowerShell script on a Windows remote."""
-    pf = f"-p {port} " if port and port != "22" else ""
-    return f'ssh {pf}{host} "powershell -ExecutionPolicy Bypass -File {script_path}"'
-
-
-# Windows session dir — stored in user's temp on the remote
-WIN_SESSION_DIR = "$env:TEMP\\\\odysseus-sessions"
-
-
 def _diagnose_serve_output(text: str) -> dict | None:
     """Server-side mirror of the Cookbook UI's common serve diagnoses.
 
@@ -2082,6 +2113,14 @@ def _diagnose_serve_output(text: str) -> dict | None:
             [
                 {"label": "retry with GPU memory utilization 0.95", "op": "replace", "flag": "--gpu-memory-utilization", "value": "0.95"},
                 {"label": "retry with context 2048", "op": "replace", "flag": "--max-model-len", "value": "2048"},
+            ],
+        ),
+        (
+            r"(?:failed|unable) to allocate (?:compute|(?:CUDA|Vulkan|ROCm|SYCL|MTL|Metal)\w*) |ggml_vulkan: Device memory allocation",
+            "The model and its context do not fit in GPU memory.",
+            [
+                {"label": "retry with the GPU layers that fit", "op": "remove", "flag": "-ngl"},
+                {"label": "retry with context 4096", "op": "replace", "flag": "-c", "value": "4096"},
             ],
         ),
         (
@@ -2266,7 +2305,7 @@ def _diagnose_serve_output(text: str) -> dict | None:
         if re.search(pattern, tail, re.I):
             return {"message": message, "suggestions": suggestions}
     if re.search(r"Traceback \(most recent call last\)", tail, re.I) and not re.search(
-        r"Application startup complete|GET /v1/|Uvicorn running on", tail, re.I
+        r"Application startup complete|GET /v1/|Uvicorn running on|listening on https?://", tail, re.I
     ):
         return {
             "message": "Python traceback detected during serve startup.",

@@ -123,18 +123,6 @@ async def test_plan_survives_a_persistence_round_trip(monkeypatch, stubbed):
     assert manager.replaced == [] and session.history == source
 
 
-async def test_session_resolution_wrapper_keeps_the_mode(monkeypatch, stubbed):
-    source = history()
-    session = SimpleNamespace(id="wrapper", history=copy.deepcopy(source))
-    manager = RecordingManager(session)
-    manager.get_session = lambda session_id: session
-    monkeypatch.setattr(core.models, "get_session_manager_instance", lambda: manager)
-    state = {}
-    await plan(session, source, persist=False, nondestructive=True, state=state)
-    assert cc.apply_compaction_state_for_session("wrapper", state) is True
-    assert manager.replaced == [] and session.history == source
-
-
 async def test_default_call_remains_the_legacy_destructive_path(monkeypatch, stubbed):
     source = history()
     session = SimpleNamespace(id="legacy", history=copy.deepcopy(source))

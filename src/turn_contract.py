@@ -30,7 +30,7 @@ FAMILY_TOOLS = {
     "email": frozenset({"list_email_accounts", "list_emails", "search_emails", "read_email", "download_attachment", "scan_email_unsubscribes", "scan_spam", "unsubscribe_email", "send_email", "reply_to_email", "draft_email", "draft_email_reply", "ai_draft_email_reply", "bulk_email", "block_sender", "manage_email_state", "archive_email", "delete_email", "mark_email_read", "resolve_contact", "manage_contact"}),
     "search_browser": frozenset({"web_search", "web_fetch", "get_weather", "private_browser", "youtube_tool", "search_hf_models", "pdf_extract"}),
     "shell_files": frozenset({"bash", "python", "host_shell", "read_file", "write_file", "edit_file", "apply_patch", "todowrite", "grep", "glob", "ls", "get_workspace", "manage_bg_jobs", "extract_text"}),
-    "cookbook_admin": frozenset({"download_model", "serve_model", "serve_preset", "list_serve_presets", "list_served_models", "stop_served_model", "tail_serve_output", "list_downloads", "cancel_download", "list_cached_models", "list_cookbook_servers", "adopt_served_model", "list_models", "manage_settings", "manage_endpoints", "manage_mcp", "manage_webhooks", "manage_tokens", "api_call", "app_api", "list_sessions", "manage_session", "create_session", "send_to_session", "chat_with_model", "ask_teacher"}),
+    "cookbook_admin": frozenset({"download_model", "serve_model", "serve_preset", "list_serve_presets", "list_served_models", "stop_served_model", "tail_serve_output", "list_downloads", "cancel_download", "list_cached_models", "list_cookbook_servers", "list_models", "manage_settings", "manage_endpoints", "manage_mcp", "manage_webhooks", "manage_tokens", "api_call", "app_api", "list_sessions", "manage_session", "create_session", "send_to_session", "chat_with_model", "ask_teacher"}),
     "ui": frozenset({"ui_control"}),
     "research": frozenset({"trigger_research", "manage_research"}),
     "contacts": frozenset({"resolve_contact", "manage_contact"}),
@@ -265,13 +265,6 @@ _ORDINAL_SKILL_FOLLOWUP = re.compile(
       r"one(?:\s*[—–:,-]\s*)?(?:what(?:['’]?s|\s+is)\s+its\s+"
       r"(?:procedure|instructions?|details?))?"
       r")[.!?]*",
-    re.I,
-)
-_PURE_ACTION_PROHIBITION = re.compile(
-    r"^\s*(?:read[- ]only(?:\s+and)?\s+)?(?:do\s+not|don['’]?t|never)\s+"
-    r"(?:add|create|make|write|draft|edit|change|update|delete|remove|send|reply|"
-    r"run|execute|download|serve|open|save|schedule|transcribe|inspect)\b"
-    r"[^.;\n]*[.!?]*\s*$",
     re.I,
 )
 
@@ -524,22 +517,6 @@ _NON_EDITOR_WRITE_TARGET = re.compile(
     r"\b(?:notes?|checklists?|calendar|events?|appointments?|tasks?|todos?|skills?|"
     r"memories|memory|files?|folders?|python|javascript|typescript|bash|shell|scripts?|"
     r"functions?|images?|pictures?)\b",
-    re.I,
-)
-_WARM_RECALL = re.compile(
-    r"^\s*(?:(?:ok(?:ay)?|and|then)\s+)?(?:back\s+to|return\s+to|"
-    r"what\s+about|check|show|open)?\s*(?:my|the)?\s*"
-    r"(?P<target>calendar|emails?|inbox|notes?|tasks?|skills?|memories|memory|"
-    r"documents?|docs?|web|browser|cookbook|files?|shell)\s*(?:again|now)?[.!?]*\s*$",
-    re.I,
-)
-_WARM_RECALL_WITH_FOLLOWUP = re.compile(
-    r"^\s*(?:(?:ok(?:ay)?|and|then)\s+)?(?:back\s+to|return\s+to|"
-    r"what\s+about|check|show|open)\s+(?:my|the)?\s*"
-    r"(?P<target>calendar|emails?|inbox|notes?|tasks?|skills?|memories|memory|"
-    r"documents?|docs?|web|browser|cookbook|files?|shell)\b"
-    r"(?:\s*(?:[-—,:;]|\b(?:and|then)\b)\s*|\s+)"
-    r"(?P<followup>(?:what(?:['’]?s|\s+is)?|which|who|where|when|how|show|open|read|list|find|search)\b[\s\S]{0,180})$",
     re.I,
 )
 
@@ -1645,7 +1622,8 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
     if (
         re.search(r"\bteacher(?:\s+model)?\b", text, re.I)
         and re.search(r"\b(?:ask|check|review|second\s+opinion|judge|rewrite|verify)\b", text, re.I)
-    ):
+    ) or re.search(r"\bask\s+(?:a|the|another)\s+(?:stronger|bigger|larger|smarter|better|more\s+capable)\s+model\b",
+                   text, re.I):
         return frozenset({"ask_teacher"})
     if (
         re.search(r"https?://", text, re.I)
@@ -6499,18 +6477,6 @@ class TurnContract:
         result["selection_mode"] = self.selection_mode
         result["routing_experiment"] = self.routing_experiment
         return result
-
-
-def blocks_before_inference(turn_contract) -> bool:
-    """Block unavailable concrete requirements while allowing unknown intent."""
-    from backend.agent.capabilities import partially_unavailable_mail
-
-    return bool(
-        turn_contract is not None
-        and turn_contract.unavailable
-        and "unknown" not in set(turn_contract.capabilities or ())
-        and not partially_unavailable_mail(turn_contract)
-    )
 
 
 def resolve_full_inventory_contract(*, schemas: Iterable[dict], policy: ToolPolicy) -> TurnContract:

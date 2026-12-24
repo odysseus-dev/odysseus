@@ -122,15 +122,6 @@ function _ensureActiveMaskLayer() {
   return mask;
 }
 
-// True if any visible layer in the doc carries a mask sub-layer; drives
-// the "red overlay" pass in composite().
-function _hasAnyMasks() {
-  for (const l of state.layers) {
-    if (l.masks && l.masks.length) return true;
-  }
-  return false;
-}
-
 // Union of every VISIBLE mask sub-layer across the whole document,
 // returned as a fresh image-sized canvas with white = masked area.
 // Used by inpaint Generate/Remove so the AI sees the combined region
@@ -142,53 +133,6 @@ function _buildMergedMaskCanvas() {
 
 function activeLayer() {
   return state.layers.find(l => l.id === state.activeLayerId) || null;
-}
-
-// Flood-fill enclosed regions of the inpaint mask. After the user
-// draws a closed shape (circle, lasso, whatever), the interior is
-// alpha=0 surrounded by white mask. We mark all alpha=0 pixels
-// reachable from the canvas edges as "outside"; anything still alpha=0
-// after that pass is enclosed and gets filled with white.
-function _fillEnclosedMaskRegions() {
-  if (!state.maskCanvas || !state.maskCtx) return;
-  const w = state.maskCanvas.width, h = state.maskCanvas.height;
-  if (w * h > 4096 * 4096) return; // safety cap
-  const img = state.maskCtx.getImageData(0, 0, w, h);
-  const d = img.data;
-  // visited bitmap — 0 = unvisited, 1 = reached from edge (outside),
-  // 2 = mask (alpha>0). After BFS, alpha=0 pixels with visited[i]=0
-  // are enclosed.
-  const visited = new Uint8Array(w * h);
-  const stack = [];
-  // Pre-mark all mask pixels as visited=2 so we don't cross them.
-  for (let i = 0, j = 0; i < d.length; i += 4, j++) {
-    if (d[i + 3] > 0) visited[j] = 2;
-  }
-  // Seed flood from every edge pixel that's empty.
-  const seed = (x, y) => {
-    const k = y * w + x;
-    if (visited[k] === 0) { visited[k] = 1; stack.push(k); }
-  };
-  for (let x = 0; x < w; x++) { seed(x, 0); seed(x, h - 1); }
-  for (let y = 0; y < h; y++) { seed(0, y); seed(w - 1, y); }
-  // BFS — 4-connected.
-  while (stack.length) {
-    const k = stack.pop();
-    const x = k % w, y = (k - x) / w;
-    if (x > 0)     { const n = k - 1; if (visited[n] === 0) { visited[n] = 1; stack.push(n); } }
-    if (x < w - 1) { const n = k + 1; if (visited[n] === 0) { visited[n] = 1; stack.push(n); } }
-    if (y > 0)     { const n = k - w; if (visited[n] === 0) { visited[n] = 1; stack.push(n); } }
-    if (y < h - 1) { const n = k + w; if (visited[n] === 0) { visited[n] = 1; stack.push(n); } }
-  }
-  // Anything still visited=0 → enclosed empty region. Fill white.
-  let filled = false;
-  for (let j = 0, i = 0; j < visited.length; j++, i += 4) {
-    if (visited[j] === 0) {
-      d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255;
-      filled = true;
-    }
-  }
-  if (filled) state.maskCtx.putImageData(img, 0, 0);
 }
 
 function _hasRetainedEffects() {
@@ -203,8 +147,6 @@ export {
   _getActiveMaskLayer as getActiveMaskLayer,
   _getStrokeTargetMask as getStrokeTargetMask,
   _ensureActiveMaskLayer as ensureActiveMaskLayer,
-  _hasAnyMasks as hasAnyMasks,
   _buildMergedMaskCanvas as buildMergedMaskCanvas,
-  _fillEnclosedMaskRegions as fillEnclosedMaskRegions,
   _hasRetainedEffects as hasRetainedEffects,
 };

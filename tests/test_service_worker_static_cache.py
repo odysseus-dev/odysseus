@@ -158,16 +158,16 @@ def test_fetch_handler_ignores_cross_origin_api_and_non_get_requests():
 
 
 def test_offline_fallback_ignores_only_an_origin_vary_inside_the_current_cache():
-    helper = SW[SW.index("async function cachedStaticFile(request)"):SW.index("self.addEventListener('fetch'")]
+    helper = SW[SW.index("async function cachedStaticFile(url)"):SW.index("self.addEventListener('fetch'")]
     assert "const cache = await caches.open(CACHE_NAME);" in helper
     assert "await cache.match(request);" in helper
     assert "cache.matchAll(request, { ignoreVary: true })" in helper
     assert ".every(name => name === 'origin')" in helper
-    assert "|| Response.error();" in helper
+    assert ": Response.error();" in helper
     # No other lookup may relax Vary or search caches left by other versions.
     assert SW.count("ignoreVary") == 1
     assert "caches.match(" not in _fetch_handler()
-    assert ".catch(() => cachedStaticFile(e.request))" in _fetch_handler()
+    assert ".catch(() => cachedStaticFile(url))" in _fetch_handler()
 
 
 def test_cache_name_matches_versioned_precache_contract():
@@ -225,28 +225,31 @@ const cacheStore = new Map([
   ['/static/js/markdown.js', makeResponse('cached-md', { Vary: 'Origin' })],
 ]);
 
+const keyOf = req => typeof req === 'string' ? req : new URL(req.url).pathname + new URL(req.url).search;
+class FakeResponse {
+  constructor(body, init) { this.body = body; this.status = init.status; this.headers = init.headers; }
+  static error() { return { ok: false, type: 'error' }; }
+}
+
 const fakeCache = {
   async match(req) {
     // Simulate strict Vary: Origin mismatch when an Origin header is present on the module request.
     if (req.originHeader) return undefined;
-    const key = new URL(req.url).pathname + new URL(req.url).search;
-    return cacheStore.get(key);
+    return cacheStore.get(keyOf(req));
   },
   async matchAll(req, opts) {
     if (!opts || !opts.ignoreVary) return [];
-    const key = new URL(req.url).pathname + new URL(req.url).search;
-    const hit = cacheStore.get(key);
+    const hit = cacheStore.get(keyOf(req));
     return hit ? [hit] : [];
   },
   async put(req, res) {
-    const key = typeof req === 'string' ? req : (new URL(req.url).pathname + new URL(req.url).search);
-    cacheStore.set(key, res);
+    cacheStore.set(keyOf(req), res);
   },
 };
 
 vm.runInNewContext(source, {
   URL,
-  Response: { error: () => ({ ok: false, type: 'error' }) },
+  Response: FakeResponse,
   self: {
     location: { origin: 'http://127.0.0.1:7000' },
     addEventListener: (event, cb) => { handlers[event] = cb; },
@@ -278,7 +281,12 @@ async function dispatch(pathWithQuery, originHeader = 'http://127.0.0.1:7000') {
 (async () => {
   const onlineMjs = await dispatch('/static/lib/dompurify/purify.es.mjs');
   const onlineQueryMjs = await dispatch('/static/lib/dompurify/purify.es.mjs?v=1');
+  const version = '/static/v-0123456789abcdef/js/';
+  const onlineVersioned = await dispatch(version + 'late.js?v=2');
   networkOnline = false;
+  const offlineVersioned = await dispatch(version + 'late.js?v=2');
+  const offlinePrecached = await dispatch('/static/v-fedcba9876543210/js/markdown.js');
+  const offlineMissing = await dispatch(version + 'missing.js');
   const offlineMjs = await dispatch('/static/lib/dompurify/purify.es.mjs');
   const offlineQueryMjs = await dispatch('/static/lib/dompurify/purify.es.mjs?v=1');
   const offlineJs = await dispatch('/static/js/markdown.js');
@@ -288,6 +296,11 @@ async function dispatch(pathWithQuery, originHeader = 'http://127.0.0.1:7000') {
     offlineMjs: offlineMjs.body,
     offlineQueryMjs: offlineQueryMjs.body,
     offlineJs: offlineJs.body,
+    onlineVersioned: onlineVersioned.body,
+    offlineVersioned: offlineVersioned.body,
+    keptAt: [...cacheStore.keys()].filter(key => key.includes('late.js')),
+    offlinePrecached: offlinePrecached.body,
+    offlineMissing: offlineMissing.type,
   }));
 })().catch((err) => { console.error(err); process.exit(1); });
 """
@@ -299,3 +312,9 @@ async function dispatch(pathWithQuery, originHeader = 'http://127.0.0.1:7000') {
     assert result["offlineMjs"] == "network:/static/lib/dompurify/purify.es.mjs"
     assert result["offlineQueryMjs"] == "network:/static/lib/dompurify/purify.es.mjs?v=1"
     assert result["offlineJs"] == "cached-md"
+    # Versioned addresses share the copy kept under the plain one, whatever the version.
+    assert result["onlineVersioned"] == "network:/static/v-0123456789abcdef/js/late.js?v=2"
+    assert result["offlineVersioned"] == result["onlineVersioned"]
+    assert result["keptAt"] == ["/static/js/late.js?v=2"]
+    assert result["offlinePrecached"] == "cached-md"
+    assert result["offlineMissing"] == "error"

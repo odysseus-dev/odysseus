@@ -33,11 +33,9 @@ import { _syncEditorPlaceholder } from '../status/documentStatus.js';
 
 import { langIcon, topPortalZ, uiModule } from '../host.js';
 
-export function bindLanguagePicker({ pane, paneLifetime }) {
+export function bindLanguagePicker() {
 const _syncLangIcon = () => {
-      const iconEl = document.getElementById('doc-language-icon');
       const v = document.getElementById('doc-language-select')?.value || '';
-      if (iconEl) iconEl.innerHTML = v ? langIcon(v, 14, { style: 'opacity:0.75;' }) : '';
       _syncEditorPlaceholder();
     };
 (function _interceptLangSelectValue() {
@@ -200,8 +198,6 @@ let _syncLangPicker = () => {};
       // / programmatic value sets / focus management. The icon span next to
       // it is removed since the trigger now carries the current icon.
       ls.classList.add('doc-langpicker-native-hidden');
-      const iconSpan = document.getElementById('doc-language-icon');
-      if (iconSpan) iconSpan.remove();
       ls.parentNode.insertBefore(trigger, ls);
       // Menu is body-mounted so position:fixed coords work cleanly.
       document.body.appendChild(menu);

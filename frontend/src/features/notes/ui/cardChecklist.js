@@ -3,7 +3,6 @@ export function createCardChecklist({
   checklistOperations,
   _openNoteWindow,
   _renderNotes,
-  app,
   spawnConfetti,
   state
 }) {

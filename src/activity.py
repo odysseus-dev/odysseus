@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import threading
 import time
-from contextlib import contextmanager
 from typing import Dict
 
 _lock = threading.Lock()
@@ -32,15 +31,6 @@ def end_image_op(name: str = "image") -> None:
             _image_ops_by_name[name] -= 1
             if _image_ops_by_name[name] <= 0:
                 _image_ops_by_name.pop(name, None)
-
-
-@contextmanager
-def image_op(name: str = "image"):
-    begin_image_op(name)
-    try:
-        yield
-    finally:
-        end_image_op(name)
 
 
 def activity() -> Dict[str, object]:

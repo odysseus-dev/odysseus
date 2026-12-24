@@ -135,6 +135,13 @@ Odysseus SSH key and add the public key to the remote server's
 ssh-copy-id -i data/ssh/id_ed25519.pub user@server
 ```
 
+**Who can reach a model server.** A model that Cookbook starts on this computer
+only accepts connections from this computer (`--host 127.0.0.1`). To use it from
+other devices as well, change the address in the start command to
+`--host 0.0.0.0`. These servers have no login of their own, so do that only on a
+network you trust. A model started on a remote server listens on that server's
+network, because Odysseus has to reach it from here.
+
 **Serve commands.** Cookbook uses POSIX-style quoting even for Windows targets.
 Use forward slashes or single-quote Windows paths (including UNC paths) to
 preserve backslashes. Direct operator launches support target-side HOME,
@@ -355,31 +362,14 @@ container. Cookbook **Serve** is a separate workflow for serving downloaded
 models through Odysseus/llama.cpp, so Windows users with an existing Ollama
 install usually only need to add the endpoint in Settings.
 
-**Tool calls not firing on a manually-added Ollama `/v1` endpoint.** By
-design, a local Ollama `/v1` endpoint defaults to the conservative
-text-based (fenced-block) tool-calling path rather than native structured
-tool calls, since some locally-served models mishandle native schemas (see
-#1567). This is correct for most local setups, but if you know your specific
-model reliably supports native tool calling (check `ollama show <model>` for
-`tools` under Capabilities), you can opt that endpoint in explicitly. There
-is currently no UI control for this on manually-added endpoints (see #5192);
-the flag can still be set directly against the existing API, from a browser
-console on an authenticated admin session:
-
-```js
-fetch('/api/model-endpoints/<endpoint-id>', {
-  method: 'PATCH',
-  credentials: 'same-origin',
-  headers: {'Content-Type': 'application/json'},
-  body: JSON.stringify({supports_tools: true})
-}).then(r => r.json()).then(console.log)
-```
-
-Find `<endpoint-id>` by inspecting the `/api/model-endpoints` response (or
-your browser's network tab while Settings loads the endpoint list). Send
-`supports_tools: false` to disable native structured tool calls and force the
-conservative fenced/text path, or `supports_tools: null` to return the endpoint
-to the Auto heuristic.
+**Tool calls not firing with a local model.** Agent mode sends the tools as
+function schemas. If the server refuses them (a model without the `tools`
+capability in `ollama show <model>`, vLLM without a tool parser, llama.cpp
+without `--jinja`), Odysseus describes the tools in the prompt instead and
+reads the calls from the reply. Some models accept function schemas but answer
+with broken calls. For those, open **Settings > Add Models** and switch the
+**Tools** button of the endpoint to **Off**: the tools are then always
+described in the prompt.
 
 **Useful checks.**
 
@@ -492,7 +482,7 @@ A grab-bag of small gotchas that otherwise turn into long debugging sessions.
 
 | Package | Feature unlocked |
 |---------|-----------------|
-| `faster-whisper` | Local speech-to-text (microphone -> text) via the "local" STT provider. |
+| `faster-whisper` | Lets the agent write down what is said in audio and video files (`transcribe_media`). |
 | `kokoro`, `soundfile` | Local Kokoro-82M text-to-speech on a CUDA GPU. The pinned Kokoro release supports Odysseus installs on Python 3.11-3.12; these packages are intentionally skipped on Python 3.13+ (including the Python 3.14 container image). |
 | `ddgs` | DuckDuckGo as a search provider option. |
 | `PyMuPDF` | PDF page rendering in the side viewer panel and form-filling. (Note: AGPL-3.0) |
@@ -542,7 +532,8 @@ Odysseus is a self-hosted workspace with powerful local tools: shell access, fil
 - Review `data/auth.json` after first boot: disable open signup unless you intentionally want it, make only your own account admin, and keep demo/test accounts non-admin.
 - Non-admin users do not get shell/Python/file read/write by default, and admin-only routes/tools such as MCP management, API tokens, webhooks, model/cookbook serving, backup/vault, and app settings are admin-gated. Other features are controlled by per-user privileges, so review each user's privileges before exposing a deployment. "Share notes" is on for every account by default and lets a user share their notes with other accounts on the instance; switch it off under Settings → Users for accounts that should not. Removing a user deletes the notes that account owns, including the ones it shared, so collaborators lose them too. Images in those notes are left on disk until an admin runs the upload cleanup (`POST /api/upload/cleanup`), which removes unreferenced uploads older than 30 days.
 - Rotate any API keys or tokens that were ever pasted into a shared chat, demo, screenshot, or log.
-- If you enable API tokens or webhooks, create separate tokens per integration and delete unused ones.
+- If you enable API tokens or webhooks, create separate tokens per integration and delete unused ones. A token reaches only the routes of its scopes; every other route that uses account data refuses it.
+- To work on Odysseus with Odysseus, choose a separate clone as the workspace. Tools can read the files of the running installation and cannot change them.
 - Prefer binding manual development runs to `127.0.0.1`; bind to `0.0.0.0` only when you intentionally want LAN/reverse-proxy access.
 - Keep ChromaDB, SearXNG, ntfy, Ollama, vLLM, llama.cpp, databases, and raw model/provider APIs internal-only. Expose only the authenticated Odysseus web/API entrypoint through your trusted proxy or private access layer.
 - Before publishing a fork, run `git status --short` and confirm no private files from `.env`, `data/`, `logs/`, uploads, backups, or local databases are staged.
@@ -662,6 +653,17 @@ SECURE_COOKIES=true
 OAUTH_REDIRECT_BASE_URL=https://odysseus.example.com
 ```
 
+If the proxy runs in another container or on another machine, name its address,
+so that the sign-in and upload limits count each visitor and not the proxy:
+
+```bash
+TRUSTED_PROXIES=172.18.0.5   # IPs or CIDRs, separated by commas
+```
+
+The proxy must set or extend `X-Forwarded-For` itself. Caddy and Traefik do; in
+nginx use `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Never
+pass on the header as the visitor sent it.
+
 Gmail OAuth needs nothing here when the proxy runs on the same host: the
 redirect URI is built from the incoming request, and uvicorn rewrites the
 scheme from `X-Forwarded-Proto` for proxies it trusts — by default only
@@ -750,6 +752,7 @@ Key settings:
 | `LOCALHOST_BYPASS` | `false` | Development-only auth bypass for loopback requests. Keep false for shared/network deployments. |
 | `ALLOWED_ORIGINS` | `http://localhost,http://127.0.0.1` | Comma-separated exact permitted origins for cross-origin browser/API clients. |
 | `SECURE_COOKIES` | derived from the request scheme | Marks session cookies `Secure` on HTTPS requests. Set true to force it on, false to force it off. |
+| `TRUSTED_PROXIES` | empty | Reverse proxies (IPs or CIDRs) whose `X-Forwarded-For` header names the visitor for the sign-in and upload limits. |
 | `DATABASE_URL` | `sqlite:///./data/app.db` | Database connection string |
 | `CHROMADB_HOST` | `localhost` | ChromaDB host for vector memory. Docker overrides this to `chromadb`. |
 | `CHROMADB_PORT` | `8100` | ChromaDB port for manual host runs. Docker overrides this to `8000`. |
@@ -758,9 +761,8 @@ Key settings:
 | `ODYSSEUS_GALLERY_UPLOAD_MAX_BYTES` | `104857600` | Gallery image upload cap in bytes (100 MB). |
 | `ODYSSEUS_GALLERY_TRANSFORM_UPLOAD_MAX_BYTES` | `26214400` | Gallery transform input cap in bytes (25 MB). |
 | `ODYSSEUS_MEMORY_IMPORT_MAX_BYTES` | `10485760` | Memory import file cap in bytes (10 MB). |
-| `ODYSSEUS_PERSONAL_UPLOAD_MAX_BYTES` | `26214400` | Personal document upload cap in bytes (25 MB). |
+| `ODYSSEUS_PERSONAL_UPLOAD_MAX_BYTES` | `26214400` | Writing-style sample document cap in bytes (25 MB). |
 | `ODYSSEUS_EMAIL_COMPOSE_UPLOAD_MAX_BYTES` | `26214400` | Email compose attachment cap in bytes (25 MB). |
-| `ODYSSEUS_STT_MAX_AUDIO_BYTES` | `26214400` | Speech-to-text audio cap in bytes (25 MB). |
 | `ODYSSEUS_ICS_MAX_BYTES` | `10485760` | Calendar `.ics` import cap in bytes (10 MB). |
 
 All upload-limit vars are validated (must be a positive integer) and optional; an invalid value fails fast at startup.
@@ -770,6 +772,25 @@ variables than this - browser automation, model routing, workspace mounts, media
 limits, a few security switches - and the complete list, generated from the code
 with the default each one falls back to, is in the
 [configuration reference](configuration-reference.md).
+
+### When the agent asks first
+
+This is how a chat in Agent mode behaves by default ("Ask"). You can pick Auto or
+YOLO for a chat, which ask less.
+
+A change that you ask for in plain words is made directly. The agent shows a card
+and waits for your approval when it wants to do something that your message did
+not announce, and when it wants to change, send, download or run something after
+it has read text from outside, such as a web page or an email.
+
+Looking something up in your own notes, calendar, contacts, documents, chats and
+mail does not ask, also not in scheduled tasks. Passwords and access tokens do.
+The agent can also stop model servers and downloads that Odysseus started, after
+you approve it on a card.
+
+An answer in Agent mode appears while it is being written. When it is complete,
+Odysseus checks what it says against what really happened, for example a note
+that the agent says it created, and replaces the text if the two do not match.
 
 ### Built-in MCP servers (optional setup)
 
@@ -782,6 +803,12 @@ npx -y @playwright/mcp@latest --version
 ```
 
 That installs `@playwright/mcp` plus Playwright (~300MB total). Restart Odysseus and the server will register at startup.
+
+### Your own MCP servers
+
+Administrators add MCP servers in Settings, Integrations. In Agent mode the model can propose a call to their tools, and each call waits for your approval on a card that names the server, the tool and the arguments.
+
+If you trust a server, open it in Settings, Integrations and turn on "Trust this server's reading tools". The tools marked "reads" then run without asking, also in scheduled tasks. All its other tools still ask. The server itself says which of its tools only read, so turn this on only for servers you trust.
 
 ## Architecture
 ```

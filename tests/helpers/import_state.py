@@ -176,6 +176,22 @@ def preserve_import_state(*module_names):
 _GUARDED_PREFIXES = ("src.", "core.")
 
 
+def realign_package_attributes():
+    """Make ``package.module`` and ``sys.modules["package.module"]`` the same module again.
+
+    Tests load a second copy of a module by removing it from ``sys.modules``,
+    and monkeypatch puts back only that entry. ``import a.b as x`` reads the
+    attribute of the package, so a later test would patch the forgotten copy.
+    """
+    for name, module in list(sys.modules.items()):
+        if not name.startswith(("backend.", "core.", "routes.", "services.", "src.")):
+            continue
+        package, _, attr = name.rpartition(".")
+        current = getattr(sys.modules.get(package), attr, None)
+        if isinstance(current, types.ModuleType) and isinstance(module, types.ModuleType) and current is not module:
+            setattr(sys.modules[package], attr, module)
+
+
 def bare_module_stubs():
     """Return the ``src.*``/``core.*`` names currently bound to a bare stub.
 

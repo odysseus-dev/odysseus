@@ -18,6 +18,7 @@ from enum import Enum, auto
 from core.atomic_io import store_transaction
 from src.agent_runtime.outcome import OutcomeReader, RunOutcome
 from src import bg_jobs
+from src.owner_identity import is_local_operator
 from src.prompt_security import untrusted_context_message
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,9 @@ async def _drain_agent(sess, messages, request_authority=None):
             owner=getattr(sess, "owner", None), session_id=sess.id),
         inherited=True,
     )
+    # Without sign-in the turn runs as in the chat itself, with nobody named,
+    # also when the startup sweep has stored the chat under an account.
+    owner = None if is_local_operator(request_authority.owner) else getattr(sess, "owner", None)
     async with aclosing(stream_application_turn(
         endpoint_url=sess.endpoint_url,
         model=sess.model,
@@ -85,7 +89,7 @@ async def _drain_agent(sess, messages, request_authority=None):
         max_tokens=4096,
         max_rounds=_FOLLOWUP_MAX_ROUNDS,
         max_tool_calls=0,
-        owner=getattr(sess, "owner", None),
+        owner=owner,
         workspace=request_authority.workspace or None,
         request_authority=request_authority,
     )) as stream:
@@ -182,8 +186,9 @@ async def _run_followup(rec: dict) -> FollowupResult:
             # Even starting a model continuation could retry this uncertain
             # operation. Its owner must reconcile it before another run.
             return FollowupResult.TERMINAL_UNFOLLOWABLE
+        # The restore above admitted the owner of this chat, or left no grants.
         if not authority.grants or (resource.owner, resource.thread_id, resource.request_id) != (
-                str(getattr(sess, "owner", None) or "").strip().casefold(), sess.id, authority.request_id):
+                authority.owner, sess.id, authority.request_id):
             return FollowupResult.TERMINAL_UNFOLLOWABLE
     except (ValueError, TypeError, OSError, RuntimeError):
         return FollowupResult.TERMINAL_UNFOLLOWABLE

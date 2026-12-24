@@ -35,7 +35,6 @@ def test_export_engine_functions_are_modularly_defined():
         "exportDocument",
         "_getExportBaseName",
         "_importFromDevice",
-        "exportAsHtml",
         "exportAsVisualReport",
         "previewVisualReport",
         "exportAsPdf",
@@ -104,78 +103,6 @@ def test_base_export_naming_sanitization():
     assert res["stringArg"] == "Direct String Document"
     assert res["nullDoc"] == "document"
     assert res["undefinedDoc"] == "document"
-
-
-def test_html_export_markup_generation_and_theme_variables():
-    """Validate HTML export markup structure, clean CSS, and theme variables."""
-    script = r"""
-      import { buildHtmlExportMarkup, _richTextExportCss, initExportDocx } from './static/js/document/ui/exportDocx.js';
-
-      initExportDocx({
-        getMarkdownModule: () => ({
-          sanitizeAllowedHtml: html => String(html || '').replace(/<script[\s\S]*?<\/script>/gi, ''),
-        }),
-      });
-
-      const richDoc = {
-        title: 'Project & Status <2026>',
-        language: 'richtext',
-        content: '<h1>Header</h1><p>Body paragraph</p><hr class="richtext-page-break">',
-      };
-      const richHtml = buildHtmlExportMarkup(richDoc);
-
-      initExportDocx({});
-      const failClosedHtml = buildHtmlExportMarkup({
-        title: 'Fail Closed',
-        language: 'richtext',
-        content: '<p>Hi</p><script>alert(1)</script>',
-      });
-
-      const plainDoc = {
-        title: 'Script File',
-        language: 'python',
-        content: 'def run():\n    return "<script>alert(1)</script>"',
-      };
-      const plainHtml = buildHtmlExportMarkup(plainDoc);
-
-      const css = _richTextExportCss();
-
-      console.log(JSON.stringify({
-        richHtml,
-        failClosedHtml,
-        plainHtml,
-        css,
-      }));
-    """
-    res = _run_node_module(script)
-
-    assert '<script>' not in res["failClosedHtml"]
-    assert '&lt;script&gt;alert(1)&lt;/script&gt;' in res["failClosedHtml"]
-
-    rich = res["richHtml"]
-    assert "<!DOCTYPE html>" in rich
-    assert '<meta charset="utf-8">' in rich
-    assert "<title>Project &amp; Status &lt;2026&gt;</title>" in rich
-    assert '<style>' in rich
-    assert '--doc-export-bg:#ffffff;' in rich
-    assert '--doc-export-text:#111827;' in rich
-    assert '--doc-export-border:#c9ced6;' in rich
-    assert '--doc-export-muted:#6b7280;' in rich
-    assert 'html,body{background:var(--doc-export-bg,#fff);color:var(--doc-export-text,#000)}' in rich
-    assert 'break-after:page' in rich
-    assert 'page-break-after:always' in rich
-    assert '<h1>Header</h1><p>Body paragraph</p><hr class="richtext-page-break">' in rich
-
-    plain = res["plainHtml"]
-    assert "<!DOCTYPE html>" in plain
-    assert '<pre style="white-space:pre-wrap;font-size:12px;font-family:monospace;">' in plain
-    assert '&lt;script&gt;alert(1)&lt;/script&gt;' in plain
-    assert '<script>alert(1)</script>' not in plain
-
-    css = res["css"]
-    assert ':root{' in css
-    assert '--doc-export-accent:#2563eb;' in css
-    assert 'table{width:100%;border-collapse:collapse;table-layout:fixed;margin:1em 0}' in css
 
 
 def test_visual_report_generation_structure():

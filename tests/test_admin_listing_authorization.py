@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import APIRouter, FastAPI
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from core.auth import AuthManager
@@ -73,8 +73,6 @@ def test_mcp_listing_requires_real_admin_before_data_access(
                 "server_id": "private-server", "name": "private-tool", "description": "private-config-marker",
             }]),
         )
-        # setup_mcp_routes otherwise appends to a shared process-global router.
-        monkeypatch.setattr(mcp_routes, "router", APIRouter(prefix="/api/mcp"))
         monkeypatch.setattr(mcp_routes, "SessionLocal", session)
         app.include_router(mcp_routes.setup_mcp_routes(manager))
         with client_for(user) as client:

@@ -9,9 +9,7 @@ import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
 import dragSortModule from './dragSort.js';
 import spinnerModule from './spinner.js';
-import { modelColor } from './chatRenderer.js?v=20260914metricssummary1';
 import { providerLogo } from './providers.js';
-import { sortModelIds } from './modelSort.js';
 
 let API_BASE = '';
 let _cachedItems = []; // cached /api/models items for model-switch dropdown
@@ -69,9 +67,6 @@ function _trackUsage(mid) {
 function _getSortMode() {
   return Storage.get(SORT_KEY, '');
 }
-function _setSortMode(mode) {
-  Storage.set(SORT_KEY, mode);
-}
 
 /**
  * Build a single model row element.
@@ -101,7 +96,6 @@ function _buildModelRow(mid, url, displayName, endpointId, offline, modelType) {
 
   // Favorite indicator — provider logo or colored dot
   const fav = document.createElement('span');
-  const _favColor = modelColor(mid);
   const _logo = providerLogo(mid);
   if (_logo) {
     fav.className = 'model-fav-btn provider-logo' + (_isFavorite(mid) ? ' active' : '');
@@ -582,18 +576,16 @@ export async function refreshModels(force = false, opts = {}) {
       noModels.className = 'models-empty-state';
       if (window._canManageSettings ?? window._isAdmin) {
         noModels.innerHTML = '<span class="muted">No models found</span><br>'
-          + '<a href="#" onclick="document.getElementById(\'user-bar-admin\')?.click();return false;" class="accent-link">Open Admin to add endpoints</a>'
+          + '<a href="#" class="accent-link">Add a model in Settings</a>'
           + '<br><span class="muted-sm">Type /setup for Local models or API setup.</span>';
       } else {
         noModels.innerHTML = '<span class="muted">No models available</span><br>'
           + '<span class="muted-sm">Ask an admin to configure model endpoints</span>';
       }
       box.appendChild(noModels);
-      const openAdmin = noModels.querySelector('#models-open-admin');
-      if (openAdmin) openAdmin.addEventListener('click', (e) => {
+      noModels.querySelector('a')?.addEventListener('click', (e) => {
         e.preventDefault();
-        const btn = document.getElementById('user-bar-admin');
-        if (btn) btn.click();
+        window.settingsModule.open('services');
       });
     }
   } catch (e) {
@@ -602,47 +594,11 @@ export async function refreshModels(force = false, opts = {}) {
   }
 }
 
-/**
- * Refresh and display OpenAI providers
- */
-export async function refreshProviders() {
-  const sel = document.getElementById('openai-model');
-  if (!sel) return; // Exit if element doesn't exist
-
-  sel.innerHTML = '<option disabled>Loading providers…</option>';
-
-  try {
-    const res = await fetch(`${API_BASE}/api/providers`);
-    const data = await res.json();
-    const openai = (data.providers || []).find(p => p.provider === 'openai');
-
-    sel.innerHTML = '';
-
-    if (openai) {
-      const models = (openai.items?.[0]?.models) || [];
-      sortModelIds(models).forEach(m => {
-        const opt = document.createElement('option');
-        opt.value = m;
-        opt.textContent = m;
-        sel.appendChild(opt);
-      });
-    } else {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = '(OPENAI_API_KEY not set on server)';
-      sel.appendChild(opt);
-    }
-  } catch (e) {
-    console.error(e);
-  }
-}
-
 export function getCachedItems() { return _cachedItems; }
 
 const modelsModule = {
   init,
   refreshModels,
-  refreshProviders,
   getCachedItems,
 };
 

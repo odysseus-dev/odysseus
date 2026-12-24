@@ -121,7 +121,7 @@ async def test_remote_fallback_order_and_target(gpu_client, monkeypatch, port, n
         assert command in invocation.args[2]
         assert invocation.kwargs == {"timeout": timeout, "connect_timeout": 5, "strict_host_key_checking": False}
         if not command.startswith("--query"):
-            assert "then sh -lc" in invocation.args[2]
+            assert invocation.args[2].startswith("sh -l -c ")
 
 
 async def test_local_probe_timeouts_kill_and_drain(gpu_client, monkeypatch):

@@ -26,6 +26,22 @@ class TaskEndpointAuthorityError(RuntimeError):
     """A scheduled task's endpoint or its credentials cannot be authorized."""
 
 
+TASK_NEEDS_PERMISSION = ("This task was saved by an earlier version and needs your permission. "
+                         "Open Tasks and choose Allow.")
+# What a run says when it paused its task for that reason, also in earlier versions.
+PERMISSION_PAUSE_ERRORS = frozenset({
+    TASK_NEEDS_PERMISSION, "Scheduled task needs authorization for the current account."})
+
+
+def paused_for_permission(db, task) -> bool:
+    """Whether a task is paused only because its last run had no permission."""
+    from core.database import TaskRun
+    if task.status != "paused":
+        return False
+    last = db.query(TaskRun).filter(TaskRun.task_id == task.id).order_by(TaskRun.started_at.desc()).first()
+    return last is not None and last.status == "skipped" and last.error in PERMISSION_PAUSE_ERRORS
+
+
 def _require_task_owner(owner):
     if not str(owner or "").strip() and not auth_disabled():
         raise TaskEndpointAuthorityError("Scheduled task has no owner in authenticated mode")
@@ -312,6 +328,15 @@ RETIRED_HOUSEKEEPING_ACTIONS = frozenset({
 })
 
 
+# Planned for a certain time by the user and done in moments, so they do not wait
+# until nobody uses the app, and using it does not stop them.
+ON_TIME_ACTIONS = frozenset({"cookbook_serve"})
+
+
+def _runs_on_time(task) -> bool:
+    return (task.task_type or "") == "action" and (task.action or "") in ON_TIME_ACTIONS
+
+
 def _digest_windows(now):
     """(label, start, end) buckets for the calendar check-in digest.
 
@@ -428,6 +453,7 @@ class TaskScheduler:
         self._executing_lock = threading.RLock()
         self._pending_notifications = []  # completed task notifications
         self._task_defer_counts = {}
+        self._on_time = set()  # running tasks that the user's activity does not stop
         # Strict serial execution — exactly one task runs at a time. Anything
         # else (manual trigger, scheduled dispatch, task chain) waits behind
         # the semaphore as "queued" and starts when the current run finishes.
@@ -813,26 +839,6 @@ class TaskScheduler:
                     logger.warning(f"ping_notes background scanner errored for owner={ow!r}: {e}")
             await asyncio.sleep(60)  # 1 min
 
-    async def _event_pings_loop(self):
-        """Built-in calendar-event scanner — same recipe as note pings. Runs
-        every 10 min, fires reminders via dispatch_reminder. Not a user task.
-        Iterates per-owner so each user only gets their own calendar pings
-        (passing owner="" globally would email User B's events to User A's
-        configured SMTP "from" address — see review C3).
-        """
-        await asyncio.sleep(90)
-        from src.builtin_actions import action_ping_events, TaskNoop
-        while self._running:
-            owners = self._known_task_owners()
-            for ow in (owners or [""]):
-                try:
-                    await action_ping_events(owner=ow)
-                except TaskNoop:
-                    pass
-                except Exception as e:
-                    logger.warning(f"ping_events background scanner errored for owner={ow!r}: {e}")
-            await asyncio.sleep(600)  # 10 min
-
     def _known_task_owners(self) -> list:
         """Distinct non-empty owners that background scanners should visit.
 
@@ -918,7 +924,7 @@ class TaskScheduler:
                 for task in due:
                     if task.id in self._executing:
                         continue
-                    if foreground_active:
+                    if foreground_active and not _runs_on_time(task):
                         task.next_run = now + timedelta(minutes=15)
                         continue
                     self._executing.add(task.id)
@@ -1051,7 +1057,7 @@ class TaskScheduler:
                 if blocked is not None:
                     blocked.status = "skipped"
                     blocked.finished_at = _utcnow()
-                    blocked.error = "Scheduled task needs authorization for the current account."
+                    blocked.error = TASK_NEEDS_PERMISSION
                 task.status = "paused"
                 task.next_run = None
                 db.commit()
@@ -1079,6 +1085,9 @@ class TaskScheduler:
                 db.commit()
                 return
 
+            if _runs_on_time(task):
+                gate_foreground = False
+                self._on_time.add(task_id)
             if gate_foreground:
                 waiting = db.query(TaskRun).filter(TaskRun.id == run_id).first()
                 if waiting and waiting.status == "queued":
@@ -1163,12 +1172,14 @@ class TaskScheduler:
                     actual_model = outcome.actual_model if outcome is not None else None
                     run.status = outcome.scheduler_status if outcome is not None else "success"
                     run.result = str(result)
-                    if outcome is not None and outcome.completion is not None:
-                        # Retain the gate's reason and unverified distinction in
-                        # the existing log column without changing run statuses.
-                        run.steps = json.dumps([{
-                            "type": "completion_decision", "data": outcome.completion,
-                        }])
+                    # Retain the gate's reason and unverified distinction in
+                    # the existing log column without changing run statuses.
+                    steps = [] if outcome is None else [
+                        *([{"type": "completion_decision", "data": outcome.completion}]
+                          if outcome.completion is not None else []),
+                        *([{"type": "images_as_links"}] if outcome.images_as_links else [])]
+                    if steps:
+                        run.steps = json.dumps(steps)
                     if outcome is not None and run.status != "success":
                         run.error = outcome.scheduler_error
                 if not authority.owner_is_current():
@@ -1412,13 +1423,13 @@ class TaskScheduler:
         finally:
             admission.close()
             db.close()
+            self._on_time.discard(task_id)
             handle = self._task_handles.get(task_id)
             if handle is asyncio.current_task():
                 self._task_handles.pop(task_id, None)
             if release_executing:
                 async with self._executing_guard():
                     self._executing.discard(task_id)
-
 
 
     # Built-in housekeeping actions whose output is pure infra (no user-facing
@@ -1499,6 +1510,10 @@ class TaskScheduler:
         authority = authority.restrict(disabled_tools=get_setting("disabled_tools", []) or ())
         operation = task_operation(task.task_type, task.action, task.prompt)
         if operation is None or not authority.owner_is_current() or not authority.permits(operation):
+            from src.agent_runtime.authority import task_needs_permission
+            if task_needs_permission(getattr(task, "request_authority_json", None), task.prompt,
+                                     task.task_type, task.action, owner=task.owner):
+                return TASK_NEEDS_PERMISSION, False
             return "Scheduled action has no matching server request authority.", False
 
         action_fn = BUILTIN_ACTIONS.get(task.action)
@@ -2070,6 +2085,8 @@ class TaskScheduler:
             meta["model"] = model_name
         if crew and crew.is_default_assistant:
             meta.update({"source": "cron", "task_id": task.id, "task_name": task.name})
+        if getattr(getattr(result, "outcome", None), "images_as_links", False):
+            meta["images_as_links"] = True
 
         # Use SessionManager for persistence so in-memory cache stays in sync
         if self._session_manager and session_id:
@@ -2326,6 +2343,10 @@ class TaskScheduler:
         if not authority.owner_is_current() or not authority.permits(
             task_operation(task.task_type, getattr(task, "action", None), task.prompt)
         ):
+            from src.agent_runtime.authority import task_needs_permission
+            if task_needs_permission(getattr(task, "request_authority_json", None), task.prompt,
+                                     task.task_type, task.action, owner=task.owner):
+                raise PermissionError(TASK_NEEDS_PERMISSION)
             raise PermissionError("Scheduled research has no matching server request authority.")
         from core.database import Session as DbSession, ChatMessage
         from src.deep_research import DeepResearcher
@@ -2390,12 +2411,13 @@ class TaskScheduler:
             _resolve_research_settings(get_setting)
         )
 
+        from src.research_handler import run_time_limit, search_time_limit
         researcher = DeepResearcher(
             llm_endpoint=endpoint_url,
             llm_model=model,
             llm_headers=headers,
             max_rounds=8,
-            max_time=600,  # 10 min for scheduled research
+            max_time=max(600, search_time_limit(endpoint_url, run_time_limit())),
             max_report_tokens=max_tokens,
             extraction_timeout=extraction_timeout,
             extraction_concurrency=extraction_concurrency,
@@ -2622,7 +2644,7 @@ class TaskScheduler:
         deferred by their cancellation path instead of stealing the app.
         """
         async with self._executing_guard():
-            task_ids = list(self._executing)
+            task_ids = [task_id for task_id in self._executing if task_id not in self._on_time]
         stopped = 0
         for task_id in task_ids:
             handle = self._task_handles.get(task_id)
@@ -2643,6 +2665,7 @@ class TaskScheduler:
     async def ensure_defaults(self, owner: str):
         """Create default housekeeping tasks for this owner (idempotent per action)."""
         from core.database import SessionLocal, ScheduledTask
+        from src.agent_runtime.authority import seal_task_authority
         try:
             from routes.prefs_routes import _load_for_user
             _prefs = _load_for_user(owner) or {}
@@ -2828,8 +2851,22 @@ class TaskScheduler:
                 task.notifications_enabled = False
                 if (task.output_target or "session") == "session":
                     task.output_target = defs.get("output_target", "none")
+                if not task.request_authority_json and not task.prompt:
+                    # Saved before permissions were stored. The app made this
+                    # task itself and it holds no text, so it gets what a new
+                    # one gets. Every other task waits for its owner.
+                    task.request_authority_json = seal_task_authority(
+                        task.prompt, "action", task.action, owner=owner)
+                    if paused_for_permission(db, task):
+                        task.status = "active"
+                        if (task.trigger_type or "schedule") == "schedule":
+                            task.next_run = compute_next_run(
+                                task.schedule, task.scheduled_time,
+                                task.scheduled_day, task.scheduled_date,
+                                after=_utcnow(), cron_expression=task.cron_expression,
+                                tz_name=_resolve_task_timezone(db, task),
+                            )
             seeded = []
-            from src.agent_runtime.authority import seal_task_authority
             for action, defs in HOUSEKEEPING_DEFAULTS.items():
                 if action in existing_actions:
                     continue

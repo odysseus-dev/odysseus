@@ -873,11 +873,12 @@ async def do_manage_calendar(
             if is_caldav:
                 _record_caldav_delete_tombstone(db, ev, owner)
             _delete_calendar_reminders_for_event(db, owner, ev)
+            title = ev.summary or uid
             db.delete(ev)
             db.commit()
             if is_caldav:
                 await _push_caldav_event_after_commit(owner, base_uid, "delete")
-            return {"response": f"Deleted event {uid}", "exit_code": 0}
+            return {"response": f"Deleted event '{title}'", "exit_code": 0}
 
         else:
             return {

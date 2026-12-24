@@ -8111,102 +8111,6 @@ input.ge-ctl-check:focus-visible {
 }
 .ge-canvas-menu-sub { min-width: 172px; max-height: 60vh; overflow-y: auto; }
 
-/* Editor setup checklist (preflight) — shown over the canvas on open. */
-.ge-preflight {
-  position: absolute;
-  inset: 0;
-  z-index: 260;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgba(8, 10, 14, 0.55);
-  backdrop-filter: blur(2px);
-}
-.ge-preflight[hidden] { display: none; }
-.ge-preflight-card {
-  width: min(560px, 100%);
-  max-height: 100%;
-  overflow: auto;
-  background: #23262c;
-  color: #e8eaed;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 12px;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
-  padding: 16px 18px;
-}
-.ge-preflight-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.ge-preflight-head h3 { margin: 0 0 3px; font-size: 15px; }
-.ge-preflight-head p { margin: 0; font-size: 12px; color: #a9b0ba; }
-.ge-preflight-close {
-  background: transparent; border: 0; color: #a9b0ba; font-size: 20px; line-height: 1;
-  cursor: pointer; padding: 2px 6px; border-radius: 6px;
-}
-.ge-preflight-close:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
-.ge-preflight-rows { display: flex; flex-direction: column; gap: 8px; margin: 14px 0; }
-.ge-preflight-row {
-  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 9px;
-  background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.06);
-}
-.ge-preflight-row.is-done { border-color: rgba(90, 200, 130, 0.35); }
-.ge-preflight-row.is-todo { border-color: rgba(230, 120, 110, 0.4); }
-.ge-preflight-badge {
-  flex: 0 0 auto; width: 20px; height: 20px; border-radius: 50%;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 12px; font-weight: 700; margin-top: 1px;
-}
-.ge-preflight-row.is-done .ge-preflight-badge { background: rgba(70, 180, 110, 0.2); color: #5fd08a; }
-.ge-preflight-row.is-todo .ge-preflight-badge { background: rgba(220, 90, 80, 0.18); color: #ff8a7d; }
-.ge-preflight-row.is-optional { border-color: rgba(210, 180, 90, 0.35); }
-.ge-preflight-row.is-optional .ge-preflight-badge { background: rgba(210, 180, 90, 0.16); color: #e0c266; }
-.ge-preflight-opt {
-  margin-left: 6px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--fg-muted);
-  font-size: 9px;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  vertical-align: middle;
-}
-.ge-preflight-body { flex: 1 1 auto; min-width: 0; }
-.ge-preflight-title { font-size: 13px; font-weight: 600; }
-.ge-preflight-hint { font-size: 11.5px; color: #a9b0ba; margin-top: 2px; }
-.ge-preflight-detail { font-size: 11px; color: #7f8792; margin-top: 3px; font-style: italic; }
-.ge-preflight-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
-.ge-preflight-act {
-  background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14);
-  color: #dfe3e8; font-size: 11px; padding: 4px 9px; border-radius: 7px; cursor: pointer; white-space: nowrap;
-}
-.ge-preflight-act:hover { background: rgba(255, 255, 255, 0.16); }
-.ge-preflight-manual { display: flex; align-items: center; cursor: pointer; }
-.ge-preflight-foot {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 12px;
-}
-.ge-preflight-remember { font-size: 11.5px; color: #a9b0ba; display: flex; align-items: center; gap: 6px; cursor: pointer; }
-.ge-preflight-foot-actions { display: flex; align-items: center; gap: 10px; }
-.ge-preflight-summary { font-size: 11.5px; color: #8fd6a8; }
-.ge-preflight-start {
-  background: #3d6ea5; border: 0; color: #fff; font-size: 12.5px; font-weight: 600;
-  padding: 7px 16px; border-radius: 8px; cursor: pointer;
-}
-.ge-preflight-start:hover { background: #4a80bd; }
-.ge-setup-btn {
-  background: transparent; border: 1px solid rgba(255, 255, 255, 0.16); color: #c8cdd4;
-  font-size: 11px; padding: 2px 8px; border-radius: 6px; cursor: pointer; margin-left: 8px;
-}
-.ge-setup-btn:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
-@media (max-width: 700px) {
-  /* Cover the phone viewport rather than the small, scrollable canvas area;
-     the layers sheet otherwise hides the checklist's lower controls. */
-  .ge-preflight { position: fixed; }
-  .ge-preflight-card { padding: 13px 14px; }
-  .ge-preflight-foot { flex-wrap: wrap; }
-  .ge-preflight-start { white-space: nowrap; }
-}
-
 /* ── Quick Edit — premium look ────────────────────────────────────────── */
 @property --ge-qe-angle {
   syntax: '<angle>';
@@ -8394,9 +8298,6 @@ input.ge-ctl-check:focus-visible {
   }
   .ge-footer-zoom > .ge-btn,
   .ge-footer-history > .ge-btn { min-width: 26px; }
-  .ge-setup-btn {
-    flex-shrink: 0;
-  }
   /* Float the footer above the peek/expanded layers sheet so its zoom/setup
      controls stay tappable (position/left/right/bottom set in JS). */
   .ge-editor-footer.ge-footer-floating {
@@ -8432,17 +8333,6 @@ input.ge-ctl-check:focus-visible {
   .ge-layers-header .ge-footer-history > .ge-btn {
     min-width: 28px;
     min-height: 28px;
-  }
-  .ge-layers-header .ge-setup-btn {
-    flex-shrink: 0;
-    min-height: 28px;
-    padding: 3px 8px;
-    font-size: 11px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: color-mix(in srgb, var(--panel) 85%, var(--fg) 15%);
-    color: var(--fg);
-    cursor: pointer;
   }
   /* The Quick Edit card lifts over the layers sheet / keyboard; keep it above
      every other editor asset (sheet headers, tool rail, popups) while lifted. */
@@ -8513,8 +8403,7 @@ body.ge-editor-open .toast.toast-transform-hint {
     min-height: 44px;
     min-width: 44px;
   }
-  body.ge-editor-open .ge-ai-command-toggle,
-  body.ge-editor-open .ge-setup-btn {
+  body.ge-editor-open .ge-ai-command-toggle {
     min-height: 44px;
   }
   body.ge-editor-open .ge-layer-opacity,
@@ -8532,7 +8421,6 @@ body.ge-editor-open .toast.toast-transform-hint {
     -webkit-overflow-scrolling: touch;
   }
 }
-
 
 /* Colour panels: chips are round and the redundant inner title is dropped
    (the dock tab strip already names each panel). Adjustments get SVG icons. */
@@ -9045,7 +8933,6 @@ body.ge-editor-open .tour-hint {
   animation: ge-busy-spin 0.8s linear infinite;
 }
 
-
 /* The global "Pro tip" hint card can overlap the editor menus; hide it while
    the editor is open. */
 body.ge-editor-open .tour-hint {
@@ -9084,7 +8971,6 @@ body.ge-editor-open .tour-hint {
   animation: ge-busy-spin 0.8s linear infinite;
 }
 
-
 /* The onboarding "Pro tip" tour hint floats over the editor menus; hide it
    while the editor is open so it never occludes a dropdown or flyout. */
 body.ge-editor-open .tour-hint {
@@ -9122,7 +9008,6 @@ body.ge-editor-open .tour-hint {
   border-top-color: var(--red);
   animation: ge-busy-spin 0.8s linear infinite;
 }
-
 
 /* Long dropdown menus (Filter especially) can grow past the viewport bottom;
    cap them to the space below the topbar and let them scroll. */
@@ -9275,7 +9160,6 @@ body.ge-editor-open .tour-hint {
   animation: ge-busy-spin 0.8s linear infinite;
 }
 
-
 /* Flyout submenu panels: compact rows + a viewport-bounded height so long
    lists (the 19 Image > Adjustments entries) all fit or scroll. */
 .ge-menu-parent + .ge-submenu .dropdown-item-compact {
@@ -9357,7 +9241,6 @@ body.ge-editor-open .tour-hint {
   animation: ge-busy-spin 0.8s linear infinite;
 }
 
-
 /* The global "Pro tip" hint card can overlap the editor menus; hide it while
    the editor is open. */
 body.ge-editor-open .tour-hint {
@@ -9396,7 +9279,6 @@ body.ge-editor-open .tour-hint {
   animation: ge-busy-spin 0.8s linear infinite;
 }
 
-
 /* The onboarding "Pro tip" tour hint floats over the editor menus; hide it
    while the editor is open so it never occludes a dropdown or flyout. */
 body.ge-editor-open .tour-hint {
@@ -9434,7 +9316,6 @@ body.ge-editor-open .tour-hint {
   border-top-color: var(--red);
   animation: ge-busy-spin 0.8s linear infinite;
 }
-
 
 /* Phone editor: while the Quick Edit card is open it owns the bottom of the
    canvas. Force the layers sheet back to its peek height and hide the floating
@@ -9599,7 +9480,6 @@ body.ge-editor-open .tour-hint {
   animation: ge-busy-spin 0.8s linear infinite;
 }
 
-
 /* Flyout submenu panels: compact rows + a viewport-bounded height so long
    lists (the 19 Image > Adjustments entries) all fit or scroll. */
 .ge-menu-parent + .ge-submenu .dropdown-item-compact {
@@ -9681,7 +9561,6 @@ body.ge-editor-open .tour-hint {
   animation: ge-busy-spin 0.8s linear infinite;
 }
 
-
 /* The global "Pro tip" hint card can overlap the editor menus; hide it while
    the editor is open. */
 body.ge-editor-open .tour-hint {
@@ -9720,7 +9599,6 @@ body.ge-editor-open .tour-hint {
   animation: ge-busy-spin 0.8s linear infinite;
 }
 
-
 /* The onboarding "Pro tip" tour hint floats over the editor menus; hide it
    while the editor is open so it never occludes a dropdown or flyout. */
 body.ge-editor-open .tour-hint {
@@ -9758,7 +9636,6 @@ body.ge-editor-open .tour-hint {
   border-top-color: var(--red);
   animation: ge-busy-spin 0.8s linear infinite;
 }
-
 
 /* Photoshop-style nested submenus (Filter groups + Image > Adjustments).
    A parent row shows a chevron and reveals a flyout panel on hover/click.

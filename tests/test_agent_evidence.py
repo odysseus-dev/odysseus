@@ -162,15 +162,10 @@ def test_runtime_requirements_override_instruction_inference():
     assert requirements.verifier_commands == ("./test.sh",)
 
 
-def test_runtime_requirements_drop_media_inputs_misclassified_as_outputs():
+def test_runtime_requirements_drop_inputs_misclassified_as_outputs():
     requirements = requirements_from_runtime_context(
         {
-            "media_ingress": {
-                "artifacts": [
-                    {"source_path": "/workspace/inputs/clues.md"},
-                    {"source_path": "/workspace/inputs/template.md"},
-                ],
-            },
+            "input_files": ["/workspace/inputs/clues.md", "/workspace/inputs/template.md"],
             "completion_requirements": {
                 "required_artifacts": [
                     "/tmp_workspace/inputs/clues.md",

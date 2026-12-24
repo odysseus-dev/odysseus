@@ -175,10 +175,9 @@
   /* On touch devices keep inputs at >=16px so iOS Safari doesn't zoom the whole
      page when a field is focused (it auto-zooms any focused input under 16px).
      This page has its own inline styles, so it doesn't inherit the main app's
-     equivalent rule in the main stylesheet cascade; mirror it here. !important also lifts
-     the dynamically-inserted 2FA input, which pins font-size:14px inline. */
+     equivalent rule in the main stylesheet cascade; mirror it here. */
   @media (hover: none) and (pointer: coarse) {
-    input:not(.remember-check) { font-size: 16px !important; }
+    input:not(.remember-check) { font-size: 16px; }
   }
   /* Clear, visible focus ring for keyboard users on every focusable control. */
   input:focus-visible, a:focus-visible, button:focus-visible {
@@ -211,7 +210,7 @@
     #authForm > label[for="password"] { order: 3; }
     #authForm > .login-password-wrap { order: 4; }
     #error { order: 5; margin-top: 0.15rem; margin-bottom: 0.75rem; scroll-margin-bottom: 1rem; }
-    #authForm > #confirmGroup { order: 6; }
+    #authForm > #confirmGroup, #authForm > #codeGroup { order: 6; }
     #authForm > #submitBtn { order: 7; }
     #toggleArea { order: 8; }
   }
@@ -309,6 +308,11 @@
       </div>
     </div>
 
+    <div id="codeGroup" style="display:none">
+      <label for="totpCode">Two-step code, if you use one</label>
+      <input id="totpCode" type="text" autocomplete="one-time-code" maxlength="16" placeholder="App code or backup code">
+    </div>
+
     <button type="submit" id="submitBtn">Sign In</button>
   </form>
 
@@ -357,7 +361,6 @@
   let policy = { password_min_length: 8, reserved_usernames: [] };
 
   function submitLabel() {
-    if (form._totpMode) return 'Verify';
     if (mode === 'setup') return 'Create Admin Account';
     if (mode === 'signup') return 'Create Account';
     return 'Sign In';
@@ -395,6 +398,11 @@
       if (token === submitSpinnerToken) submitBtn.textContent = '…';
     });
   }
+
+  // Ask for the code at once where the last sign-in used one.
+  const codeGroup = document.getElementById('codeGroup');
+  const codeInput = document.getElementById('totpCode');
+  if (localStorage.getItem('odysseus-asks-code')) codeGroup.style.display = '';
 
   const rememberToggle = document.getElementById('rememberToggle');
 
@@ -464,32 +472,6 @@
     const username = document.getElementById('username').value.trim();
     const password = document.getElementById('password').value;
 
-    // If in TOTP mode, handle the code submission directly
-    if (form._totpMode) {
-      const totpInput = document.getElementById('totp-input');
-      const code = totpInput ? totpInput.value.trim() : '';
-      if (!code) { totpInput.focus(); submitBtn.disabled = false; return; }
-      const remember = document.getElementById('remember').checked;
-      showSubmitWhirlpool();
-      try {
-        const res = await fetch(appUrl('/api/auth/login'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: JSON.stringify({ username, password, remember, totp_code: code })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Invalid code');
-        if (!data.ok) throw new Error('Login failed');
-        form._totpMode = false;
-        finishLogin();
-      } catch (err) {
-        showAuthError(err.message);
-        restoreSubmit();
-      }
-      return;
-    }
-
     // Validate confirm password for setup/signup
     if (mode === 'setup' || mode === 'signup') {
       const confirm = document.getElementById('confirmPassword').value;
@@ -537,6 +519,8 @@
       const _rem = document.getElementById('remember').checked;
       if (_rem) localStorage.setItem('odysseus-last-user', username);
       else localStorage.removeItem('odysseus-last-user');
+      if (_rem && codeInput.value) localStorage.setItem('odysseus-asks-code', '1');
+      else localStorage.removeItem('odysseus-asks-code');
       sessionStorage.removeItem('ody-session-active');
       submitBtn.disabled = true;
       Promise.all([
@@ -549,42 +533,24 @@
         sessionStorage.setItem('ody-prefetch-settings', JSON.stringify(sett));
       }).catch(() => {}).finally(() => { window.location.replace(appUrl('/')); });
     }
-    async function doLogin(totpCode) {
-      const loginBody = { username, password, remember };
-      if (totpCode) loginBody.totp_code = totpCode;
+    try {
       const res = await fetch(appUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify(loginBody)
+        body: JSON.stringify({ username, password, remember, totp_code: codeInput.value.trim() || null })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Login failed');
-      return data;
-    }
-    try {
-      let data = await doLogin();
-      // 2FA required — show TOTP input
-      if (data.requires_totp) {
-        restoreSubmit();
-        // Only add TOTP input once
-        if (document.getElementById('totp-input')) return;
-        form._totpMode = true;
-        const totpWrap = document.createElement('div');
-        totpWrap.style.cssText = 'margin-top:12px;';
-        totpWrap.innerHTML = '<label for="totp-input" style="font-size:0.85em;opacity:0.7;display:block;margin-bottom:4px;">2FA Code</label><input type="text" id="totp-input" placeholder="Enter 6-digit code" aria-label="Two-factor authentication code" autocomplete="one-time-code" inputmode="numeric" maxlength="8" style="width:100%;padding:10px 12px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;font-size:14px;box-sizing:border-box;text-align:center;letter-spacing:4px;">';
-        const formEl = submitBtn.parentElement;
-        formEl.insertBefore(totpWrap, submitBtn);
-        const totpInput = document.getElementById('totp-input');
-        totpInput.focus();
-        submitBtn.textContent = 'Verify';
-        return;
+      if (!res.ok) {
+        // The server never says which part was wrong, so offer the code field
+        // after any refused sign-in.
+        if (res.status === 401) codeGroup.style.display = '';
+        throw new Error(data.detail || 'Login failed');
       }
       finishLogin();
     } catch (err) {
       showAuthError(err.message);
       restoreSubmit();
-      return;
     }
   });
 

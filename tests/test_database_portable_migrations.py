@@ -19,7 +19,7 @@ MIGRATIONS = (
     database._migrate_add_email_oauth_columns,
     database._migrate_add_oauth_config,
     database._migrate_add_task_automation_columns,
-    database._migrate_add_disabled_tools,
+    database._migrate_add_mcp_tool_columns,
     database._migrate_add_mcp_oauth_tokens_column,
     database._migrate_add_task_v2_columns,
     database._migrate_add_notifications_enabled,

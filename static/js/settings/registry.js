@@ -9,15 +9,6 @@ function defineGroup(definition) {
   return Object.freeze({ ...definition });
 }
 
-// Section scopes describe who a card's values apply to:
-// - 'model-default': per account for signed-in users, server-wide for admins
-//   (see settings/modelDefaults.js);
-// - 'server': one value for everyone; only an administrator may change it.
-// - 'writing-style': private personal style for members; legacy admin/local
-//   style remains an admin setting and is never inherited by members.
-// Sections without a scope manage their own storage.
-export const SETTINGS_SECTION_SCOPES = Object.freeze(['model-default', 'server', 'writing-style']);
-
 function defineSection(definition) {
   return Object.freeze({
     description: '',
@@ -116,7 +107,7 @@ export const SETTINGS_PANELS = Object.freeze([
     id: 'ai',
     label: 'AI Defaults',
     group: 'models',
-    keywords: ['ai', 'defaults', 'model', 'vision', 'image', 'tts', 'stt'],
+    keywords: ['ai', 'defaults', 'model', 'vision', 'image', 'tts'],
     sections: [
       {
         id: 'default-chat',
@@ -145,6 +136,13 @@ export const SETTINGS_PANELS = Object.freeze([
         label: 'Research model',
         description: 'Model used by Deep Research.',
         keywords: ['research', 'deep research', 'model', 'endpoint'],
+      },
+      {
+        id: 'teacher-model',
+        scope: 'server',
+        label: 'Teacher model',
+        description: 'Stronger model that takes over when an Agent answer fails.',
+        keywords: ['teacher', 'escalation', 'takeover', 'skills', 'learn', 'model', 'endpoint'],
       },
       {
         id: 'image-generation',

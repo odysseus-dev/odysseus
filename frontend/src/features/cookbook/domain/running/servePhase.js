@@ -1,13 +1,17 @@
-// ── Phase detection (mirrors Python _parse_serve_phase in cookbook_routes.py) ──
-// Single source of truth for serve task status. KEEP IN SYNC with the Python version.
+// ── Phase detection (mirrors Python _parse_serve_phase in cookbook_helpers.py) ──
+// Both run the cases in tests/fixtures/serve_phase_cases.json.
 export function _parseServePhase(snapshot) {
   if (!snapshot) return {};
   // Strip newlines so tmux line-wrapping doesn't break regex matching
   const flat = snapshot.replace(/\s+/g, ' ');
+  // Cookbook only checked this model: the Ollama container keeps serving it.
+  if (/Ollama sidecar model is available/i.test(flat)) return { phase: 'ready', status: 'ready' };
+  // Whatever it said before, a server that exited is not up.
+  if (/=== Process exited with code/i.test(flat)) return {};
   const loadMatches = [...flat.matchAll(/Loading safetensors.*?(\d+)%/g)];
   // "Downloading (incomplete total...)" tracks real aggregate bytes; prefer it
   // over "Fetching N files" which only counts fully-closed files and lags badly
-  // with hf_transfer's parallel-chunk strategy (often sits at 0/N for most of the run).
+  // with parallel chunks (often sits at 0/N for most of the run).
   const downloadingMatches = [...flat.matchAll(/Downloading.*?(\d+)%/g)];
   const fetchingMatches = [...flat.matchAll(/Fetching.*?(\d+)%/g)];
   const dlMatches = downloadingMatches.length ? downloadingMatches : fetchingMatches;
@@ -33,12 +37,32 @@ export function _parseServePhase(snapshot) {
   if (/Ollama API ready on port\s+\d+/i.test(flat)) {
     return { phase: 'ready', status: 'ready' };
   }
+  // HTTP access logs (e.g. GET /v1/models 200 OK) mean the server is up
+  if (/(?:GET|POST)\s+\/[^\s]*\s+HTTP\/[\d.]+"\s*\d{3}/.test(flat)) {
+    return { phase: 'idle', status: 'ready' };
+  }
+  // llama.cpp logs "slot" lines for each request, and its speed while it writes.
+  if (flat.includes(' slot ')) {
+    const speeds = [...flat.matchAll(/\btg = ([\d.]+) t\/s/g)];
+    const speed = speeds[speeds.length - 1];
+    if (speed && speed.index > flat.lastIndexOf(' slot release:')) {
+      return { phase: `${speed[1]} tok/s`, status: 'ready', tps: parseFloat(speed[1]) };
+    }
+    return { phase: 'idle', status: 'ready' };
+  }
+  if (/\blistening on https?:\/\//i.test(flat)) {
+    return { phase: 'ready', status: 'ready' };
+  }
+  if (/load_model: loading model/i.test(flat)) {
+    return { phase: 'loading model', status: 'running' };
+  }
   const llamaBuildMatches = [...flat.matchAll(/\[\s*(\d{1,3})%\]\s*(?:Building|Linking)/gi)];
   if (llamaBuildMatches.length) {
     const pct = Math.min(100, parseInt(llamaBuildMatches[llamaBuildMatches.length - 1][1], 10));
     return { phase: `building llama.cpp ${pct}%`, status: 'running', pct };
   }
-  if (/Native llama-server not found|building from source/i.test(flat)) {
+  if (/Native llama-server not found|building from source/i.test(flat)
+      && !/Installed the official llama\.cpp build|Using the llama\.cpp build/i.test(flat)) {
     if (/Cloning into ['"]?llama\.cpp/i.test(flat) && !/Receiving objects:\s*100%/i.test(flat)) {
       return { phase: 'cloning llama.cpp', status: 'running' };
     }
@@ -48,11 +72,11 @@ export function _parseServePhase(snapshot) {
     if (/CMAKE_BUILD_TYPE|Detecting CXX|Found Threads|Including CPU backend|CUDA nvcc found|building llama-server/i.test(flat)) {
       return { phase: 'configuring llama.cpp', status: 'running' };
     }
-    return { phase: 'building llama.cpp', status: 'running' };
-  }
-  // HTTP access logs (e.g. GET /v1/models 200 OK) mean the server is up
-  if (/(?:GET|POST)\s+\/[^\s]*\s+HTTP\/[\d.]+"\s*\d{3}/.test(flat)) {
-    return { phase: 'idle', status: 'ready' };
+    if (/from source/i.test(flat)) return { phase: 'building llama.cpp', status: 'running' };
+    const fetched = [...flat.matchAll(/\[odysseus\] +(\d{1,3})%/g)];
+    if (!fetched.length) return { phase: 'installing llama.cpp', status: 'running' };
+    const pct = parseInt(fetched[fetched.length - 1][1], 10);
+    return { phase: `installing llama.cpp ${pct}%`, status: 'running', pct };
   }
   if (flat.includes('Loading weights took')) {
     return { phase: 'initializing', status: 'running' };

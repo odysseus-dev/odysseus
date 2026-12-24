@@ -6,7 +6,9 @@
 
 import { drawHistogram } from '../fx/histogram.js';
 import { applyCanvasPan } from '../canvas-navigation.js';
-import { attachColorPicker, getRecentColors, suggestColorsFor, recordRecentColor } from '../../colorPicker.js?v=20260910eyedropper1';
+import {
+  getRecentColors, suggestColorsFor, recordRecentColor,
+} from '../../colorPicker.js?v=20260910eyedropper1';
 
 const SWATCHES = [
   '#000000', '#404040', '#808080', '#c0c0c0', '#ffffff', '#ff0000', '#ff8000',
@@ -96,9 +98,6 @@ export function createColorPanels({
   canvasArea = null,
   setColor = (hex) => { if (state) state.color = hex; },
   requestRender = () => {},
-  zoomIn = null,
-  zoomOut = null,
-  zoomFit = null,
   applyGradient = null,
 } = {}) {
   if (!state) throw new Error('createColorPanels requires editor state');

@@ -15,8 +15,6 @@ def test_load_settings_refuses_non_object_json_and_preserves_it(tmp_path, monkey
     with pytest.raises(OptionalJSONError):
         settings.load_settings()
     with pytest.raises(OptionalJSONError):
-        settings.is_setting_overridden("default_model")
-    with pytest.raises(OptionalJSONError):
         settings.save_settings(dict(settings.DEFAULT_SETTINGS))
     assert settings_file.read_text(encoding="utf-8") == "[]"
 
@@ -29,7 +27,6 @@ def test_load_settings_treats_missing_and_empty_files_as_defaults(tmp_path, monk
     settings_file.write_text("  \n", encoding="utf-8")
     settings._invalidate_caches()
     assert settings.load_settings() == settings.DEFAULT_SETTINGS
-    assert settings.is_setting_overridden("default_model") is False
 
 
 def test_load_features_falls_back_for_non_object_json(tmp_path, monkeypatch):

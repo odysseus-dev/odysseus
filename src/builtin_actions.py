@@ -16,7 +16,7 @@ from typing import Tuple
 from src.auth_helpers import owner_filter
 from core.platform_compat import IS_WINDOWS, find_bash
 from core.constants import internal_api_base
-from src.constants import DATA_DIR, DEEP_RESEARCH_DIR, TIDY_CALENDAR_STATE_FILE, EMAIL_URGENCY_CACHE_DIR, COOKBOOK_STATE_FILE
+from src.constants import DATA_DIR, DEEP_RESEARCH_DIR, EMAIL_URGENCY_CACHE_DIR, COOKBOOK_STATE_FILE
 from src.interactive_gate import wait_for_interactive_quiet
 
 logger = logging.getLogger(__name__)
@@ -586,292 +586,47 @@ async def action_tidy_documents(owner: str, **kwargs) -> Tuple[str, bool]:
 
 
 async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
-    """Consolidate/deduplicate memories for the owner."""
+    """Merge memories that say the same thing, for one owner or for each of them."""
+    from services.memory.tidy import ask_model, tidy_memories
+    from src import ai_interaction
+    from src.constants import DATA_DIR
+    from src.memory import MemoryManager
+    from src.task_endpoint import resolve_task_candidates
+
+    def owner_of(entry: dict) -> str:
+        return (entry.get("owner") or "").strip()
+
     try:
-        import json
-        import re
-        from difflib import SequenceMatcher
-        from src.constants import DATA_DIR
-        from src.llm_core import llm_call_async_with_fallback
-        from src.memory import MemoryManager
-
         manager = MemoryManager(DATA_DIR)
-        all_memories = manager.load_all()
-
-        _owner_clean = (owner or "").strip()
-        text_limit = 2000
-
-        def _memory_owner(mem: dict) -> str:
-            return (mem.get("owner") or "").strip()
-
-        # Built-in housekeeping can run without an owner. In that case scan all
-        # memories, but keep every AI prompt/apply step owner-local.
-        if _owner_clean:
-            memory_groups = {
-                _owner_clean: [m for m in all_memories if _memory_owner(m) == _owner_clean]
-            }
-        else:
-            memory_groups = {}
-            for mem in all_memories:
-                memory_groups.setdefault(_memory_owner(mem), []).append(mem)
-
-        memory_groups = {group_owner: group for group_owner, group in memory_groups.items() if group}
-        if not memory_groups:
-            raise TaskNoop("no memories to consolidate")
-
-        total_removed = 0
-        total_cleaned = 0
-        total_scanned = 0
-        removed_examples = []
-        ai_reasons = []
-        ai_used = False
-
-        def _normalized_memory_text(mem: dict) -> str:
-            text = (mem.get("text") or "").lower()
-            text = re.sub(r"[^a-z0-9@._+-]+", " ", text)
-            return " ".join(text.split())
-
-        def _memory_rank(mem: dict) -> tuple:
-            text = (mem.get("text") or "").strip()
-            return (
-                1 if mem.get("pinned") else 0,
-                1 if (mem.get("source") or "") == "user" else 0,
-                int(mem.get("uses") or 0),
-                -len(text),
-                int(mem.get("timestamp") or 0),
-            )
-
-        def _same_memory_fact(a: dict, b: dict) -> bool:
-            a_cat = (a.get("category") or "fact").strip().lower()
-            b_cat = (b.get("category") or "fact").strip().lower()
-            if a_cat != b_cat:
-                return False
-            a_text = _normalized_memory_text(a)
-            b_text = _normalized_memory_text(b)
-            if not a_text or not b_text:
-                return False
-            if a_text == b_text:
-                return True
-            shorter, longer = sorted((a_text, b_text), key=len)
-            if len(shorter) >= 24 and shorter in longer:
-                return True
-            return SequenceMatcher(None, a_text, b_text).ratio() >= 0.88
-
-        def _dedupe_group(group_memories: list) -> tuple[list, int]:
-            kept = []
-            removed = 0
-            for mem in group_memories:
-                text = (mem.get("text") or "").strip()
-                if not text:
-                    removed += 1
-                    if len(removed_examples) < 3:
-                        removed_examples.append("(empty)")
-                    continue
-                duplicate_idx = next(
-                    (idx for idx, kept_mem in enumerate(kept) if _same_memory_fact(mem, kept_mem)),
-                    None,
-                )
-                if duplicate_idx is None:
-                    kept.append(mem)
-                    continue
-                removed += 1
-                if _memory_rank(mem) > _memory_rank(kept[duplicate_idx]):
-                    if len(removed_examples) < 3:
-                        old_text = (kept[duplicate_idx].get("text") or "").strip()
-                        removed_examples.append(old_text[:60] + ("..." if len(old_text) > 60 else ""))
-                    kept[duplicate_idx] = mem
-                elif len(removed_examples) < 3:
-                    removed_examples.append(text[:60] + ("..." if len(text) > 60 else ""))
-            return kept, removed
-
-        async def _try_ai_tidy_group(group_owner: str, group_memories: list) -> bool:
-            nonlocal all_memories, total_removed, total_cleaned, total_scanned, ai_used
-            if len(group_memories) < 2:
-                return False
-
-            from src.task_endpoint import resolve_task_candidates
+        selected = (owner or "").strip()
+        # Housekeeping can run without an owner. Each owner's memories are then
+        # tidied on their own, and no prompt holds those of two people.
+        owners = [selected] if selected else sorted({owner_of(entry) for entry in manager.load_all()})
+        scanned, merged, unanswered = 0, 0, False
+        for name in owners:
             candidates = resolve_task_candidates(
-                owner=group_owner or None,
-                override_url=kwargs.get("endpoint_url"),
-                override_model=kwargs.get("model"),
-            )
-            if not candidates:
-                return False
+                owner=name or None, override_url=kwargs.get("endpoint_url"), override_model=kwargs.get("model"))
+            ask = ask_model(candidates, name or None) if candidates else None
 
-            try:
-                items = [
-                    {
-                        "id": m.get("id"),
-                        "category": m.get("category", "fact"),
-                        "text": (m.get("text") or "").strip()[:text_limit],
-                        "truncated": len((m.get("text") or "").strip()) > text_limit,
-                    }
-                    for m in group_memories
-                    if m.get("id") and (m.get("text") or "").strip()
-                ]
-                if len(items) < 2:
-                    return False
-                truncated_ids = {item["id"] for item in items if item.get("truncated")}
-                prompt = (
-                    "You are tidying a user's saved personal memories. Return ONLY raw JSON, no markdown.\n"
-                    "Remove memories that are empty, broken, trivial conversation filler, duplicates, or obsolete "
-                    "because a clearer newer memory replaces them. Preserve useful personal facts, preferences, "
-                    "contacts, project context, and instructions. If memories conflict, keep the clearest/latest "
-                    "one and drop the obsolete one.\n\n"
-                    "JSON shape:\n"
-                    "{\"keep\":[{\"id\":\"existing id\",\"text\":\"cleaned text\",\"category\":\"fact|preference|identity|event|contact|project|instruction\"}],"
-                    "\"drop\":[{\"id\":\"existing id\",\"reason\":\"short reason\"}]}\n\n"
-                    f"MEMORIES:\n{json.dumps(items, ensure_ascii=False)}"
-                )
+            async def ask_when_quiet(messages, ask=ask):
                 await wait_for_interactive_quiet("memory consolidation action")
-                raw = await llm_call_async_with_fallback(
-                    candidates,
-                    messages=[{"role": "user", "content": prompt}],
-                    temperature=0.0,
-                    max_tokens=4096,
-                    timeout=120,
-                )
-                from src.text_helpers import strip_think
+                return await ask(messages)
 
-                raw = strip_think(raw or "", prose=False, prompt_echo=False).strip()
-                raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
-                start = raw.find("{")
-                end = raw.rfind("}")
-                if start != -1 and end != -1 and end > start:
-                    decision = json.loads(raw[start:end + 1])
-                    keep_items = decision.get("keep") if isinstance(decision, dict) else None
-                    drop_items = decision.get("drop") if isinstance(decision, dict) else None
-                    if isinstance(keep_items, list) and isinstance(drop_items, list):
-                        by_id = {m.get("id"): m for m in group_memories if m.get("id")}
-                        cleaned_by_id = {}
-                        for item in keep_items:
-                            if not isinstance(item, dict):
-                                continue
-                            mid = item.get("id")
-                            if mid not in by_id:
-                                continue
-                            text = (item.get("text") or "").strip()
-                            if not text:
-                                continue
-                            cleaned = {
-                                "category": (item.get("category") or by_id[mid].get("category") or "fact").strip(),
-                            }
-                            original_text = (by_id[mid].get("text") or "").strip()
-                            if len(original_text) <= text_limit:
-                                cleaned["text"] = text
-                            cleaned_by_id[mid] = cleaned
-
-                        # Delete only memories the model EXPLICITLY dropped, never
-                        # ones it merely omitted from `keep`. Treating the
-                        # complement of `keep` as deletions meant a model that
-                        # forgot to re-list an id (common) silently destroyed that
-                        # memory. Honor the explicit `drop` set instead.
-                        drop_ids = {
-                            d.get("id")
-                            for d in drop_items
-                            if isinstance(d, dict) and d.get("id") in by_id
-                        }
-                        # Never delete a memory the model only saw truncated.
-                        drop_ids -= truncated_ids
-
-                        if drop_ids or cleaned_by_id:
-                            changed_text = 0
-                            group_ref_ids = {id(m) for m in group_memories}
-                            kept_all = []
-                            for mem in all_memories:
-                                if id(mem) not in group_ref_ids:
-                                    kept_all.append(mem)
-                                    continue
-                                mid = mem.get("id")
-                                if mid in drop_ids:
-                                    continue
-                                cleaned = cleaned_by_id.get(mid) or {}
-                                if mid in truncated_ids:
-                                    cleaned.pop("text", None)
-                                if cleaned.get("text") and cleaned["text"] != mem.get("text"):
-                                    mem["text"] = cleaned["text"]
-                                    changed_text += 1
-                                if cleaned.get("category"):
-                                    mem["category"] = cleaned["category"]
-                                kept_all.append(mem)
-
-                            removed = sum(1 for m in group_memories if m.get("id") in drop_ids)
-                            if removed or changed_text:
-                                all_memories = kept_all
-                                total_removed += removed
-                                total_cleaned += changed_text
-                                ai_used = True
-                                ai_reasons.extend([
-                                    (d.get("reason") or "").strip()
-                                    for d in drop_items
-                                    if isinstance(d, dict) and (d.get("reason") or "").strip()
-                                ])
-                            return True
-            except Exception as ai_err:
-                logger.warning("AI memory tidy failed; falling back to duplicate cleanup: %s", ai_err)
-            return False
-
-        for group_owner, group_memories in memory_groups.items():
-            total_scanned += len(group_memories)
-            deduped_group, group_removed = _dedupe_group(group_memories)
-            if group_removed:
-                group_ref_ids = {id(m) for m in group_memories}
-                keep_ref_ids = {id(m) for m in deduped_group}
-                all_memories = [
-                    m for m in all_memories
-                    if id(m) not in group_ref_ids or id(m) in keep_ref_ids
-                ]
-                total_removed += group_removed
-                group_memories = deduped_group
-
-            if await _try_ai_tidy_group(group_owner, group_memories):
-                continue
-
-            seen = {}
-            keep_refs = set()
-            for mem in group_memories:
-                text = (mem.get("text") or "").strip()
-                key = " ".join(text.lower().split())
-                if not key:
-                    if len(removed_examples) < 3:
-                        removed_examples.append("(empty)")
-                    continue
-                if key in seen:
-                    if len(removed_examples) < 3:
-                        removed_examples.append(text[:60] + ("..." if len(text) > 60 else ""))
-                    continue
-                seen[key] = mem
-                keep_refs.add(id(mem))
-
-            group_removed = len(group_memories) - len(keep_refs)
-            if group_removed == 0:
-                continue
-
-            group_ref_ids = {id(m) for m in group_memories}
-            all_memories = [
-                m for m in all_memories
-                if id(m) not in group_ref_ids or id(m) in keep_refs
-            ]
-            total_removed += group_removed
-
-        if total_removed or total_cleaned:
-            manager.save(all_memories)
-            if ai_used:
-                reasons = ai_reasons[:3]
-                reason_text = f": {'; '.join(reasons)}" if reasons else ""
-                return (
-                    f"AI tidied {total_scanned} memories: "
-                    f"removed {total_removed}, cleaned {total_cleaned}{reason_text}",
-                    True,
-                )
-            preview = "; ".join(removed_examples)
-            extra = f" (+{total_removed - len(removed_examples)} more)" if total_removed > len(removed_examples) else ""
-            return f"Removed {total_removed} duplicate(s) of {total_scanned}: {preview}{extra}", True
-
-        raise TaskNoop(f"scanned {total_scanned} memories, no duplicates")
+            result = await tidy_memories(
+                manager, ai_interaction._memory_vector, ask_when_quiet if ask else None, owner=name,
+                belongs=lambda entry, name=name: owner_of(entry) == name)
+            scanned += result["before"]
+            merged += len(result["merged"])
+            unanswered = unanswered or "error" in result
     except Exception as e:
         logger.error(f"consolidate_memory action failed: {e}")
         return str(e), False
+    note = " The model gave no usable answer, so only repeated memories were merged." if unanswered else ""
+    if merged:
+        return f"Merged {merged} of {scanned} memories. Their earlier wording is kept.{note}", True
+    if unanswered:
+        return f"Checked {scanned} memories.{note}", True
+    raise TaskNoop(f"scanned {scanned} memories, no duplicates")
 
 
 # Registry: action name -> async function(owner, **kwargs) -> (result_str, success_bool)
@@ -981,110 +736,6 @@ async def action_tidy_research(owner: str, **kwargs) -> Tuple[str, bool]:
         return f"Removed {len(removed)} broken research file(s) of {len(files)}", True
     except Exception as e:
         logger.error(f"tidy_research action failed: {e}")
-        return str(e), False
-
-
-async def action_tidy_calendar(owner: str, **kwargs) -> Tuple[str, bool]:
-    """Find duplicate calendar events (same title + start time) and DELETE the dups,
-    keeping the oldest (first-seen) instance.
-
-    Incremental: remembers the newest `created_at` already scanned in
-    data/tidy_calendar_state.json. If no events have been added since then,
-    short-circuits. Otherwise only events newer than the watermark are candidates
-    for deletion, but they're checked against the FULL existing set so a new
-    duplicate of an old event still gets caught.
-    """
-    try:
-        import json
-        from pathlib import Path
-        from core.database import SessionLocal, CalendarEvent
-        from sqlalchemy import func
-
-        STATE_FILE = Path(TIDY_CALENDAR_STATE_FILE)
-        last_watermark = None
-        try:
-            if STATE_FILE.exists():
-                saved = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-                if saved.get("last_created_at"):
-                    last_watermark = datetime.fromisoformat(saved["last_created_at"])
-        except Exception:
-            last_watermark = None
-
-        db = SessionLocal()
-        try:
-            newest = db.query(func.max(CalendarEvent.created_at)).scalar()
-            db.query(CalendarEvent).count()
-
-            # Short-circuit: nothing new since last run
-            if last_watermark is not None and newest is not None and newest <= last_watermark:
-                raise TaskNoop(f"no new events since watermark {last_watermark.strftime('%Y-%m-%d %H:%M')}")
-
-            events = db.query(CalendarEvent).order_by(CalendarEvent.dtstart).all()
-            # Build full seen-set from events at or before the watermark (known-clean).
-            # Events after the watermark are candidates for deletion.
-            seen = {}
-            candidates = []
-            no_title = 0
-            for e in events:
-                title = (e.summary or "").strip()
-                if not title:
-                    no_title += 1
-                    continue
-                if last_watermark is None or (e.created_at and e.created_at <= last_watermark):
-                    # Known-clean region: first occurrence wins
-                    key = (title.lower(), e.dtstart)
-                    if key not in seen:
-                        seen[key] = e
-                    # If a dup exists in the known-clean region (first run, or imported later
-                    # with the same created_at), still remove it — fall through to candidate check.
-                    else:
-                        candidates.append(e)
-                else:
-                    candidates.append(e)
-
-            removed = []
-            for e in candidates:
-                title = (e.summary or "").strip()
-                key = (title.lower(), e.dtstart)
-                if key in seen:
-                    when = e.dtstart.strftime('%Y-%m-%d %H:%M') if e.dtstart else '?'
-                    removed.append(f"{title} @ {when}")
-                    db.delete(e)
-                else:
-                    seen[key] = e
-
-            if removed:
-                db.commit()
-
-            # Persist the new watermark (newest created_at among events that survive)
-            try:
-                STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-                if newest is not None:
-                    STATE_FILE.write_text(json.dumps({
-                        "last_created_at": newest.isoformat(),
-                        "last_run_at": datetime.utcnow().isoformat(),
-                        "scanned": len(events),
-                        "removed": len(removed),
-                    }, indent=2), encoding="utf-8")
-            except Exception as se:
-                logger.warning(f"tidy_calendar watermark save failed: {se}")
-
-            new_since = len(candidates)
-            parts = [f"Scanned {len(events)} event(s), {new_since} new since last run"]
-            if removed:
-                preview = "; ".join(removed[:5])
-                if len(removed) > 5:
-                    preview += f" (+{len(removed) - 5} more)"
-                parts.append(f"removed {len(removed)} duplicate(s): {preview}")
-            if no_title:
-                parts.append(f"{no_title} untitled (kept)")
-            if not removed and not no_title:
-                parts.append("no duplicates")
-            return " · ".join(parts), True
-        finally:
-            db.close()
-    except Exception as e:
-        logger.error(f"tidy_calendar action failed: {e}")
         return str(e), False
 
 
@@ -1682,11 +1333,6 @@ async def action_classify_events(owner: str, **kwargs) -> Tuple[str, bool]:
     except Exception as e:
         logger.error(f"classify_events action failed: {e}")
         return str(e), False
-
-
-async def action_ping_events(owner: str, **kwargs) -> Tuple[str, bool]:
-    """Calendar event reminders are now dispatched by Notes."""
-    raise TaskNoop("calendar event reminders are handled by Notes")
 
 
 async def action_extract_email_events(owner: str, **kwargs) -> Tuple[str, bool]:
@@ -3436,13 +3082,9 @@ async def action_cookbook_serve(
     (handled by cookbook_serve_lifecycle_loop in src/cookbook_serve_lifecycle.py).
     """
     import json
-    import time as _time
     import httpx
     from pathlib import Path
-    from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
-    from core.atomic_io import atomic_write_json
 
-    headers = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}
     try:
         cfg = json.loads(command or "{}")
     except Exception:
@@ -3594,73 +3236,21 @@ async def action_cookbook_serve(
                 _save_for_user(owner, _prefs)
         except Exception as e:
             logger.warning(f"cookbook_serve: default endpoint update failed: {e}")
-    # Register the new task in cookbook_state.json + stamp it with our
-    # scheduler-owner markers. /api/model/serve spawns the tmux session
-    # but leaves the state-write to the UI — when a scheduled action
-    # launches a serve from server-side, NOBODY writes the task into
-    # state, so the Cookbook tab never shows it. We do the write here.
     if sid:
-        try:
-            # Re-read fresh (the route may have updated state already).
-            from core.optional_json import read_optional_json
-            fresh = read_optional_json(state_path, store="cookbook")
-            tasks = fresh.get("tasks") if isinstance(fresh.get("tasks"), list) else []
-            existing = next(
-                (t for t in tasks if isinstance(t, dict) and t.get("sessionId") == sid),
-                None,
-            )
-            if existing is None:
-                display_name = repo_id.split("/")[-1] if "/" in repo_id else repo_id
-                ssh_port = str(srv.get("port") or cfg.get("ssh_port") or "")
-                platform = str(srv.get("platform") or cfg.get("platform") or "linux")
-                placeholder = (
-                    f"Launched by scheduled task {task_name!r} — waiting for tmux output…\n"
-                    f"  session: {sid}\n"
-                    f"  target:  {host or 'local'}\n"
-                    f"  cmd:     {cmd[:200]}{'…' if len(cmd) > 200 else ''}"
-                )
-                existing = {
-                    "id": sid,
-                    "sessionId": sid,
-                    "name": display_name,
-                    "modelId": repo_id,
-                    "type": "serve",
-                    "status": "running",
-                    "output": placeholder,
-                    "ts": int(_time.time() * 1000),
-                    "payload": {"repo_id": repo_id, "remote_host": host or "", "_cmd": cmd},
-                    "remoteHost": host or "",
-                    "sshPort": ssh_port or "",
-                    "platform": platform or "linux",
-                    "_serveReady": False,
-                    "_endpointAdded": bool(endpoint_id),
-                }
-                tasks.append(existing)
-            # Stamp ownership + end-at on the task entry.
-            existing["_scheduledByTask"] = task_name or ""
-            existing["_scheduledByOwner"] = owner or ""
-            if endpoint_id:
-                existing["_endpointId"] = endpoint_id
-                existing["endpointId"] = endpoint_id
-                existing["_endpointAdded"] = True
-            if end_after_min > 0:
-                existing["_scheduledStopAtMs"] = int(_time.time() * 1000) + end_after_min * 60 * 1000
-            fresh["tasks"] = tasks
-            from core.optional_json import write_optional_json
-            write_optional_json(state_path, fresh, store="cookbook")
-        except Exception as e:
-            logger.warning(f"cookbook_serve: state register/stamp failed: {e}")
+        from services.cookbook.task_records import record_started_task
+        record_started_task(body, sid, endpoint_id=endpoint_id, state_file=state_path,
+                            _scheduledByTask=task_name or "", _scheduledByOwner=owner or "")
     # Don't try to render absolute clock time in the message — the
     # server runs in UTC (Docker default), the user reads it as local,
     # and the offset depends on the user's TZ which the action doesn't
     # have a reliable handle on. The Tasks UI already shows the RUN
     # timestamp in the user's local time right above this message, so
     # "stops 8 min after that" gives the user everything they need.
-    if end_after_min:
-        return (
-            f"Launched {repo_id} (session {sid}); stops {end_after_min} min after this ran",
-            True,
-        )
+    if sid and end_after_min > 0:
+        from src.cookbook_serve_lifecycle import schedule_stop
+        when = (f"stops {end_after_min} min after this ran" if schedule_stop(sid, end_after_min)
+                else "it will not stop by itself, please stop it under Cookbook > Active")
+        return f"Launched {repo_id} (session {sid}); {when}", True
     return f"Launched {repo_id} (session {sid})", True
 
 

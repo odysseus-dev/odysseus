@@ -327,6 +327,7 @@ async def test_editor_image_models_auth_disabled_mode_includes_urls():
     )
 
     with patch("src.auth_helpers._auth_disabled", return_value=True), \
+         patch("core.middleware.auth_disabled", return_value=True), \
          patch("core.database.SessionLocal", return_value=fake_db), \
          patch("src.auth_helpers.owner_filter", side_effect=lambda q, *a, **k: q), \
          patch("src.endpoint_resolver._endpoint_enabled_models", return_value=["qwen-image-edit"]):

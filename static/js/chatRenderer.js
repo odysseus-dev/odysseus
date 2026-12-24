@@ -5,9 +5,7 @@ import uiModule from './ui.js?v=20260916largetoolscroll1';
 import markdownModule from './markdown.js';
 import { generatedImageResult } from './generatedImageResult.js';
 import { svgifyEmoji } from './markdown.js';
-import { addAITTSButton } from './tts-ai.js';
 import { providerLogo, providerLabel } from './providers.js';
-import settingsModule from './settings.js?v=20260912writingstyle3';
 import spinnerModule from './spinner.js';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { loadPanel } from './panels.js?v=20260909movepicklayer1';
@@ -185,19 +183,6 @@ function _webSearchQueryFromCommand(command) {
   return raw;
 }
 
-function _searxngSearchUrl(query) {
-  const q = String(query || '').trim();
-  if (!q) return '';
-  try {
-    const url = new URL('/search/web', window.location.origin);
-    url.search = '';
-    url.hash = '';
-    url.searchParams.set('q', q);
-    return url.href;
-  } catch (_) {
-    return '';
-  }
-}
 
 function _toolHeaderLinkHtml(url, title = 'Open link') {
   const href = _safeExternalToolUrl(url);
@@ -326,6 +311,12 @@ export function getToolActionTarget(tool, command, data = null) {
   return null;
 }
 
+/** The name of a tool from an MCP server, without the internal server id. */
+export function mcpToolLabel(tool) {
+  const match = /^mcp__.+?__(.+)$/.exec(String(tool || ''));
+  return match ? match[1].replace(/_+/g, ' ') : '';
+}
+
 /** A note edit's tool row: "See what changed" (the note's History on this chat's edit) above the call. '' for any other call. */
 export function noteEditCommandHtml(tool, command, data = null) {
   const lower = String(tool || '').toLowerCase();
@@ -370,7 +361,7 @@ function _renderAssistantBody(text, metadata) {
   return markdownModule.processWithThinking(text);
 }
 
-function _toolDisplayInfo(tool, command, data = null) {
+export function toolDisplayInfo(tool, command, data = null) {
   const rawTool = String(tool || '');
   const lower = rawTool.toLowerCase();
   let args = null;
@@ -448,7 +439,7 @@ function _toolDisplayInfo(tool, command, data = null) {
       commandHtml: q ? `<div class="agent-thread-summary">${uiModule.esc(q)}</div>` : '',
     };
   }
-  return { label: '', commandHtml: noteEditCommandHtml(tool, command, data) };
+  return { label: mcpToolLabel(tool), commandHtml: noteEditCommandHtml(tool, command, data) };
 }
 
 function _suppressRawToolOutput(tool, ok) {
@@ -937,12 +928,23 @@ const TOOL_NARRATION_RE = /(?:The (?:result|output) shows?:?\s*)?-?\s*(?:stdout|
 // Model info: pricing (per 1M tokens) + context window length
 const MODEL_INFO = {
   // --- Anthropic ---
-  'claude-sonnet-4-5':    { input: 3.00,  output: 15.00, ctx: 200000 },
-  'claude-sonnet-4-6':    { input: 3.00,  output: 15.00, ctx: 200000 },
-  'claude-sonnet-4':      { input: 3.00,  output: 15.00, ctx: 200000 },
-  'claude-opus-4':        { input: 15.00, output: 75.00, ctx: 200000 },
-  'claude-opus-4-6':      { input: 15.00, output: 75.00, ctx: 200000 },
-  'claude-haiku-4':       { input: 0.80,  output: 4.00,  ctx: 200000 },
+  'claude-fable-5-2':    { input: 8.00,  output: 40.00, ctx: 1000000 },
+  'claude-fable-5':      { input: 10.00, output: 50.00, ctx: 1000000 },
+  'claude-mythos-5-2':   { input: 8.00,  output: 40.00, ctx: 1000000 },
+  'claude-mythos-5':     { input: 10.00, output: 50.00, ctx: 1000000 },
+  'claude-opus-5-6':     { input: 4.00,  output: 20.00, ctx: 1000000 },
+  'claude-opus-5-5':     { input: 4.00,  output: 20.00, ctx: 1000000 },
+  'claude-opus-5':       { input: 5.00,  output: 25.00, ctx: 1000000 },
+  'claude-opus-4-8':     { input: 5.00,  output: 25.00, ctx: 1000000 },
+  'claude-opus-4-7':     { input: 5.00,  output: 25.00, ctx: 1000000 },
+  'claude-opus-4-6':     { input: 5.00,  output: 25.00, ctx: 1000000 },
+  'claude-opus-4-5':     { input: 5.00,  output: 25.00, ctx: 200000 },
+  'claude-opus-4':       { input: 15.00, output: 75.00, ctx: 200000 },
+  'claude-sonnet-5':     { input: 2.00,  output: 10.00, ctx: 1000000 },
+  'claude-sonnet-4-6':   { input: 3.00,  output: 15.00, ctx: 1000000 },
+  'claude-sonnet-4':     { input: 3.00,  output: 15.00, ctx: 200000 },
+  'claude-haiku-5-5':    { input: 0.10,  output: 0.50,  ctx: 1000000 },
+  'claude-haiku-4':      { input: 1.00,  output: 5.00,  ctx: 200000 },
   'claude-haiku-3-5':     { input: 0.80,  output: 4.00,  ctx: 200000 },
   'claude-3-5-sonnet':    { input: 3.00,  output: 15.00, ctx: 200000 },
   'claude-3-5-haiku':     { input: 0.80,  output: 4.00,  ctx: 200000 },
@@ -950,7 +952,25 @@ const MODEL_INFO = {
   'claude-3-sonnet':      { input: 3.00,  output: 15.00, ctx: 200000 },
   'claude-3-haiku':       { input: 0.25,  output: 1.25,  ctx: 200000 },
   // --- OpenAI ---
-  'gpt-5':                { input: 2.00,  output: 8.00,  ctx: 400000 },
+  'gpt-6-astra':         { input: 10.00, output: 50.00, ctx: 1050000 },
+  'gpt-6.2-astra':       { input: 8.00,  output: 40.00, ctx: 1050000 },
+  'gpt-6.3-astra':       { input: 8.00,  output: 40.00, ctx: 1050000 },
+  'gpt-6-sol':           { input: 2.00,  output: 10.00, ctx: 1050000 },
+  'gpt-6.1-sol':         { input: 2.00,  output: 10.00, ctx: 1050000 },
+  'gpt-6.2-sol':         { input: 2.00,  output: 10.00, ctx: 1050000 },
+  'gpt-6.1-terra':       { input: 1.00,  output: 5.00,  ctx: 1050000 },
+  'gpt-6-luna':          { input: 0.10,  output: 0.50,  ctx: 1050000 },
+  'gpt-5.6-sol':         { input: 5.00,  output: 30.00, ctx: 1050000 },
+  'gpt-5.6-terra':       { input: 2.00,  output: 12.00, ctx: 1050000 },
+  'gpt-5.6-luna':        { input: 0.20,  output: 1.20,  ctx: 1050000 },
+  'gpt-5.5':             { input: 5.00,  output: 30.00, ctx: 1050000 },
+  'gpt-5.4':             { input: 2.50,  output: 15.00, ctx: 1050000 },
+  'gpt-5.4-mini':        { input: 0.75,  output: 4.50,  ctx: 400000 },
+  'gpt-5.4-nano':        { input: 0.20,  output: 1.25,  ctx: 400000 },
+  'gpt-5.2':             { input: 1.75,  output: 14.00, ctx: 400000 },
+  'gpt-5':               { input: 1.25,  output: 10.00, ctx: 400000 },
+  'gpt-5-mini':          { input: 0.25,  output: 2.00,  ctx: 400000 },
+  'gpt-5-nano':          { input: 0.05,  output: 0.40,  ctx: 400000 },
   'gpt-4.1':              { input: 2.00,  output: 8.00,  ctx: 1047576 },
   'gpt-4.1-mini':         { input: 0.40,  output: 1.60,  ctx: 1047576 },
   'gpt-4.1-nano':         { input: 0.10,  output: 0.40,  ctx: 1047576 },
@@ -1427,21 +1447,6 @@ export function getSessionCost(sessionId) {
   } catch (_e) { return 0; }
 }
 
-/** Reset session cost for the given session (defaults to current). */
-export function resetSessionCost(sessionId) {
-  const sid = sessionId || (window.sessionModule && window.sessionModule.getCurrentSessionId());
-  if (!sid) return;
-  try {
-    const costs = _readCostLedger(_COST_KEY);
-    costs.delete(sid);
-    _writeCostLedger(_COST_KEY, costs);
-    const runCosts = _readCostRunLedger();
-    runCosts.delete(sid);
-    _writeCostRunLedger(runCosts);
-  } catch (_e) { /* ignore */ }
-  updateSessionCostUI();
-}
-
 /** Update the persistent session-cost badge in the input bar. */
 export function updateSessionCostUI() {
   const el = document.getElementById('session-cost-display');
@@ -1652,7 +1657,7 @@ export function buildSourcesBox(sources, type, expanded) {
   var arrow = expanded ? 'down' : 'right';
   var expandedClass = expanded ? ' expanded' : '';
   return '<div class="sources-section">'
-    + '<div class="sources-header" data-sources-id="' + id + '" onclick="window.toggleSources(\'' + id + '\')">'
+    + '<div class="sources-header" data-sources-id="' + id + '">'
     + '<div class="sources-header-left">' + SEARCH_ICON + '<span>' + count + ' ' + label + '</span></div>'
     + '<span class="sources-toggle" id="' + id + '-toggle" data-arrow="' + arrow + '"></span>'
     + '</div>'
@@ -1712,7 +1717,7 @@ export function buildFindingsBox(findings, expanded) {
   var arrow = expanded ? 'down' : 'right';
   var expandedClass = expanded ? ' expanded' : '';
   return '<div class="sources-section">'
-    + '<div class="sources-header" data-sources-id="' + id + '" onclick="window.toggleSources(\'' + id + '\')">'
+    + '<div class="sources-header" data-sources-id="' + id + '">'
     + '<div class="sources-header-left">' + FINDINGS_ICON + '<span>' + count + ' Raw collected findings</span></div>'
     + '<span class="sources-toggle" id="' + id + '-toggle" data-arrow="' + arrow + '"></span>'
     + '</div>'
@@ -1791,12 +1796,7 @@ function _appendReportButton(container, sessionId) {
   container.appendChild(wrap);
 }
 
-window.toggleSources = function(id) {
-  // Debounce to prevent double-fire from both inline onclick and delegation
-  var now = Date.now();
-  if (window._lastSourcesToggle && now - window._lastSourcesToggle < 100) return;
-  window._lastSourcesToggle = now;
-
+function toggleSources(id) {
   var content = document.getElementById(id);
   var toggle = document.getElementById(id + '-toggle');
   if (content && toggle) {
@@ -1804,7 +1804,7 @@ window.toggleSources = function(id) {
     content.classList.toggle('expanded', !expanded);
     toggle.dataset.arrow = expanded ? 'right' : 'down';
   }
-};
+}
 
 // Event delegation for sources toggle (capture phase, handles SVG targets)
 document.addEventListener('click', function(e) {
@@ -1813,7 +1813,7 @@ document.addEventListener('click', function(e) {
   while (el && el !== document) {
     if (el.classList && el.classList.contains('sources-header') && el.dataset && el.dataset.sourcesId) {
       e.stopPropagation();
-      window.toggleSources(el.dataset.sourcesId);
+      toggleSources(el.dataset.sourcesId);
       return;
     }
     el = el.parentElement || el.parentNode;
@@ -1986,8 +1986,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
     import('./tasks.js?v=20260914taskmodel1').then(mod => {
       const open = mod.openTasks || (mod.default && mod.default.openTasks);
       if (open) open(id);
-      else { const b = document.getElementById('tasks-btn'); if (b) b.click(); }
-    }).catch(() => { const b = document.getElementById('tasks-btn'); if (b) b.click(); });
+    }).catch(() => {});
   } else if (kind === 'skill') {
     import('./skills.js?v=20260909kebabconsistency1').then(mod => {
       const open = mod.openSkill || (mod.default && mod.default.openSkill);
@@ -2160,12 +2159,12 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
       const input = document.getElementById('message');
       if (input) input.focus();
       reuseBtn.innerHTML = CHECK_ICON;
-      if (window.showToast) window.showToast('Image attached');
+      uiModule.showToast('Image attached');
       setTimeout(() => { reuseBtn.innerHTML = PAPERCLIP_ICON; reuseBtn.disabled = false; }, 1400);
     } catch (err) {
       console.warn('Attach generated image failed', err);
       reuseBtn.textContent = '\u2717';
-      if (window.showToast) window.showToast('Could not attach image');
+      uiModule.showToast('Could not attach image');
       setTimeout(() => { reuseBtn.innerHTML = PAPERCLIP_ICON; reuseBtn.disabled = false; }, 1600);
     }
   });
@@ -2730,7 +2729,7 @@ export function displayMetrics(messageElement, metrics) {
     const modelWaitTime = metrics.agent_model_wait_time;
     const visibleTtft = metrics.client_ttft ?? metrics.time_to_first_token;
     const schemaCount = metrics.tool_schema_count;
-    const agentRounds = metrics.agent_rounds;
+    const agentRounds = metrics.rounds ?? metrics.agent_rounds;
     const toolCalls = metrics.tool_calls;
     const prepBreakdown = metrics.agent_prep_breakdown || null;
     const prepDetails = prepBreakdown
@@ -2757,7 +2756,7 @@ export function displayMetrics(messageElement, metrics) {
       </div>
       <div class="ctx-stat-section">
         <div class="ctx-stat-row"><span class="ctx-label">${speedLabel}</span><span class="ctx-stat-value">${speedStr}</span></div>
-        <div class="ctx-stat-row"><span class="ctx-label">Time</span><span class="ctx-stat-value">${Number(responseTime).toFixed(3)}s</span></div>
+        ${responseTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Time</span><span class="ctx-stat-value">${Number(responseTime).toFixed(3)}s</span></div>` : ''}
         ${prepTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Prep</span><span class="ctx-stat-value">${prepTime}s</span></div>` : ''}
         ${modelWaitTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Model wait</span><span class="ctx-stat-value">${modelWaitTime}s</span></div>` : ''}
         ${visibleTtft != null ? `<div class="ctx-stat-row"><span class="ctx-label">TTFT</span><span class="ctx-stat-value">${Number(visibleTtft).toFixed(3)}s</span></div>` : ''}
@@ -3132,10 +3131,14 @@ export function renderAskUserCard(payload, options) {
   if (isToolApproval && aq.action) {
     const action = document.createElement('div');
     action.className = 'ask-user-option-desc';
-    const effects = Array.isArray(aq.action.effects) ? aq.action.effects.join(', ') : '';
+    const source = aq.action.mcp_source;
+    // A server that the user added decides what its tool does, so there are no
+    // known effects to list.
+    const effects = !source && Array.isArray(aq.action.effects) ? aq.action.effects.join(', ') : '';
     action.textContent = [
-      aq.action.tool || 'tool',
+      source ? `${source.tool} (MCP server: ${source.server})` : aq.action.tool || 'tool',
       aq.action.content || '',
+      source ? 'Odysseus cannot check what this tool does.' : '',
       effects ? `Effects: ${effects}` : '',
       aq.action.workspace ? `Workspace: ${aq.action.workspace}` : '',
       aq.action.document_id ? `Document: ${aq.action.document_id}` : '',
@@ -3288,6 +3291,18 @@ export function renderAskUserCard(payload, options) {
   return card;
 }
 
+/** A quiet line between two messages of a chat. */
+export function turnNote(text) {
+  const note = document.createElement('div');
+  note.className = 'chat-turn-note';
+  note.textContent = text;
+  return note;
+}
+
+export function takeoverNote({ model, student_failure: reason }) {
+  return turnNote(`The first model failed: ${reason}. ${shortModel(model)} took over as the teacher.`);
+}
+
 /**
  * Add a message to the chat history.
  */
@@ -3302,6 +3317,10 @@ export function addMessage(role, content, modelName, metadata) {
     // refresh: assistant turn renders the question, next user turn stamps the
     // answer onto that card instead of deleting it.
     if (role === 'user') _answerAskUserCards(box, Array.isArray(content) ? markdownModule.renderContent(content) : content);
+
+    if (role === 'assistant' && metadata?.takeover) box.appendChild(takeoverNote(metadata.takeover));
+    if (metadata?.images_as_links || metadata?.research) markdownModule.setImagesAsLinks(true);
+    else if (!box.querySelector('.msg')) markdownModule.setImagesAsLinks(false);
 
     var esc = uiModule.esc;
     const textRaw = Array.isArray(content) ? markdownModule.renderContent(content) : content;
@@ -3521,7 +3540,7 @@ export function addMessage(role, content, modelName, metadata) {
             node.className = 'agent-thread-node' + status.className + (browserTool ? ' open browser-preview-node' : '');
             // Hide raw JSON for high-level app tools and diffs; show the same
             // compact command summary that live streaming uses.
-            const evToolInfo = _toolDisplayInfo(ev.tool, ev.command, ev);
+            const evToolInfo = toolDisplayInfo(ev.tool, ev.command, ev);
             const evHeaderAction = evToolInfo.headerActionHtml || '';
             const evToolIcon = renderToolIcon(ev.tool, ev.command, ev);
             const evCmdHtml = browserTool ? '' : (evToolInfo.commandHtml || ((ev.command && !(ev.diff && ev.diff.text)) ? `<pre class="agent-thread-cmd">${esc(ev.command)}</pre>` : ''));
@@ -3973,7 +3992,6 @@ const chatRenderer = {
   isSubscriptionEndpoint,
   getImageCost,
   getSessionCost,
-  resetSessionCost,
   updateSessionCostUI,
   recordSessionMetricsCost,
   roleTimestamp,
@@ -3994,6 +4012,8 @@ const chatRenderer = {
   createMsgFooter,
   displayMetrics,
   addMessage,
+  turnNote,
+  takeoverNote,
   buildAttachCards,
   updateMessageAttachments,
 };

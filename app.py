@@ -84,6 +84,7 @@ load_dotenv(encoding="utf-8-sig")
 
 import asyncio
 import logging
+import hashlib
 import secrets
 from datetime import datetime, timezone
 from typing import Dict
@@ -92,7 +93,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 
@@ -118,6 +118,7 @@ from core.exceptions import (
 import bcrypt as _bcrypt
 
 from src.app_helpers import abs_join, serve_html_with_nonce
+from src.static_assets import CachedStaticFiles
 from src.generated_images import GENERATED_IMAGE_HEADERS, resolve_generated_image_path
 from src.owner_identity import auth_disabled
 from starlette.responses import RedirectResponse
@@ -393,19 +394,26 @@ if AUTH_ENABLED:
     _token_cache: dict = {}
     _token_cache_lock = _asyncio.Lock()
     _token_cache_dirty = True
+    # SHA-256 of a presented token → its cache entry, once bcrypt has accepted it.
+    # Tokens are 256-bit random strings, so a fast digest is safe to look up. The
+    # map is replaced with the token cache, so any invalidation forgets it.
+    _verified_tokens: dict = {}
+    # bcrypt releases the GIL; bound it so bad tokens cannot occupy every core.
+    _token_check_slots = _asyncio.Semaphore(2)
 
     def _token_cache_invalidate():
-        nonlocal_dict = app.state.__dict__
-        nonlocal_dict["_token_cache_dirty"] = True
-    app.state.invalidate_token_cache = _token_cache_invalidate
+        # Assign through State: writing to its __dict__ would shadow the attribute
+        # and leave the cache dirty for good.
+        app.state._token_cache_dirty = True
     app.state._token_cache = _token_cache
     app.state._token_cache_dirty = True
-    from core.auth import register_token_cache_invalidator
+    from core.auth import invalidate_token_cache, register_token_cache_invalidator, token_change_marker
     register_token_cache_invalidator(_token_cache_invalidate)
+    app.state.invalidate_token_cache = invalidate_token_cache
 
     def _refresh_token_cache():
         """Rebuild the prefix→[(id,hash)] map from the DB."""
-        global _token_cache
+        global _token_cache, _verified_tokens
         from collections import defaultdict
         new_map = defaultdict(list)
         db = SessionLocal()
@@ -430,8 +438,57 @@ if AUTH_ENABLED:
         finally:
             db.close()
         _token_cache = dict(new_map)
+        _verified_tokens = {}
         app.state._token_cache = _token_cache
         app.state._token_cache_dirty = False
+
+    def _token_sources():
+        """Changes when another process changed the tokens or the accounts."""
+        try:
+            marker = token_change_marker().stat().st_mtime_ns
+        except OSError:
+            marker = 0
+        return marker, getattr(getattr(app.state, "auth_manager", None), "_last_loaded_mtime", None)
+
+    async def _refresh_token_cache_if_stale():
+        sources = _token_sources()
+        if getattr(app.state, "_token_cache_sources", None) != sources:
+            app.state._token_cache_dirty = True
+        if app.state._token_cache_dirty:
+            async with _token_cache_lock:
+                if app.state._token_cache_dirty:
+                    await _asyncio.to_thread(_refresh_token_cache)
+                    # As read before loading, so a change meanwhile is noticed next time.
+                    app.state._token_cache_sources = sources
+
+    async def _match_api_token(raw_token: str):
+        """Return the active (id, hash, owner, scopes, generation) for a token, or None.
+
+        bcrypt takes about 200 ms, so it runs off the event loop and only until a
+        token is first accepted. Tokens can be revoked meanwhile, so a match
+        counts only if the cache it came from is still current afterwards.
+        """
+        digest = hashlib.sha256(raw_token.encode()).digest()
+        for _ in range(3):
+            await _refresh_token_cache_if_stale()
+            cache, verified = _token_cache, _verified_tokens
+            if digest in verified:
+                return verified[digest]
+            match = None
+            for entry in cache.get(raw_token[:8], ()):
+                async with _token_check_slots:
+                    accepted = await _asyncio.to_thread(
+                        _bcrypt.checkpw, raw_token.encode(), entry[1].encode(),
+                    )
+                if accepted:
+                    match = entry
+                    break
+            await _refresh_token_cache_if_stale()
+            if cache is _token_cache:
+                if match:
+                    verified[digest] = match
+                return match
+        return None
 
     # Headers that prove a request was forwarded by a proxy/tunnel (cloudflared,
     # nginx, Caddy, Tailscale Funnel, …). cloudflared connects to the app FROM
@@ -517,38 +574,11 @@ if AUTH_ENABLED:
                 # Sanity check: tokens are "ody_" + 43 chars of base64
                 if len(raw_token) < 12 or len(raw_token) > 100:
                     return JSONResponse(status_code=401, content={"error": "Invalid API token"})
-                prefix = raw_token[:8]
                 try:
-                    dirty_marker = Path(DATA_DIR) / "tokens.dirty"
-                    if dirty_marker.exists():
-                        try:
-                            if dirty_marker.stat().st_mtime > getattr(app.state, "_token_cache_mtime", 0.0):
-                                app.state._token_cache_dirty = True
-                        except Exception:
-                            pass
-                    auth_mgr = getattr(app.state, "auth_manager", None)
-                    if auth_mgr and hasattr(auth_mgr, "_last_loaded_mtime"):
-                        if getattr(app.state, "_token_cache_auth_mtime", 0.0) != auth_mgr._last_loaded_mtime:
-                            app.state._token_cache_dirty = True
-
-                    if app.state._token_cache_dirty:
-                        async with _token_cache_lock:
-                            if app.state._token_cache_dirty:
-                                await _asyncio.to_thread(_refresh_token_cache)
-                                app.state._token_cache_mtime = time.time()
-                                if auth_mgr and hasattr(auth_mgr, "_last_loaded_mtime"):
-                                    app.state._token_cache_auth_mtime = auth_mgr._last_loaded_mtime
-                    candidates = list(_token_cache.get(prefix, ()))
-                    matched_id = None
-                    matched_owner = None
-                    matched_scopes = []
-                    for tid, thash, owner, scopes, generation in candidates:
-                        if _bcrypt.checkpw(raw_token.encode(), thash.encode()):
-                            matched_id = tid
-                            matched_owner = owner
-                            matched_scopes = scopes or []
-                            break
-                    if matched_id:
+                    match = await _match_api_token(raw_token)
+                    if match:
+                        matched_id, _hash, matched_owner, scopes, generation = match
+                        matched_scopes = scopes or []
                         auth_mgr = getattr(app.state, "auth_manager", None) or auth_manager
                         if auth_mgr.get_user_created_stamp(matched_owner) != generation:
                             app.state._token_cache_dirty = True
@@ -609,23 +639,8 @@ else:
 os.makedirs(STATIC_DIR, exist_ok=True)
 
 
-class _RevalidatingStatic(StaticFiles):
-    """Serve static assets normally, but force the browser to REVALIDATE
-    source files (.js/.mjs/.css/.html) on every load instead of serving a stale
-    copy from disk cache. The app ships raw ES modules with no build step or
-    versioned URLs, so browsers were caching modules across deploys — a code
-    change wouldn't appear without a manual hard-refresh. `no-cache` keeps the
-    cached bytes but requires a conditional request; unchanged files still
-    return a cheap 304 (ETag/Last-Modified are preserved)."""
-
-    async def get_response(self, path, scope):
-        resp = await super().get_response(path, scope)
-        if path.endswith((".js", ".mjs", ".css", ".html")):
-            resp.headers["Cache-Control"] = "no-cache"
-        return resp
-
-
-app.mount("/static", _RevalidatingStatic(directory=STATIC_DIR), name="static")
+_static_files = CachedStaticFiles(directory=STATIC_DIR)
+app.mount("/static", _static_files, name="static")
 
 # ========= GENERATED IMAGES =========
 @app.get("/api/generated-image/{filename}")
@@ -858,7 +873,7 @@ app.include_router(execution_policy_router)
 
 # Admin Danger Zone wipes (Settings → System → Danger Zone)
 from routes.admin_wipe.admin_wipe_routes import setup_admin_wipe_routes
-app.include_router(setup_admin_wipe_routes(session_manager))
+app.include_router(setup_admin_wipe_routes(session_manager, memory_vector))
 
 # Memory
 from routes.memory.memory_routes import setup_memory_routes
@@ -925,13 +940,6 @@ app.include_router(setup_chatgpt_subscription_routes())
 # TTS
 from routes.tts_routes import setup_tts_routes
 app.include_router(setup_tts_routes(tts_service))
-
-# STT
-from services.stt import get_stt_service
-stt_service = get_stt_service()
-from routes.stt_routes import setup_stt_routes
-app.include_router(setup_stt_routes(stt_service))
-logger.info("STT service initialized (provider managed via settings)")
 
 # Documents (artifacts/canvas)
 from routes.document.document_routes import setup_document_routes
@@ -1072,7 +1080,7 @@ app.include_router(setup_companion_routes())
 async def serve_index(request: Request):
     static_path = abs_join(BASE_DIR, "static/index.html")
     if os.path.exists(static_path):
-        return serve_html_with_nonce(request, static_path)
+        return serve_html_with_nonce(request, static_path, _static_files.version)
     # No static bundle — fall back to a root-level index.html if one is shipped.
     # If neither exists, serve_html_with_nonce logs it and returns a generic 500:
     # a missing index.html is a broken deployment (server fault), not a client

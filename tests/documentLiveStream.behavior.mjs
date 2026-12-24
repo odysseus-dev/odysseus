@@ -124,7 +124,6 @@ function installDom() {
   const title = makeElement('doc-title-input');
   const lang = makeElement('doc-language-select');
   const toggle = makeElement('overflow-doc-btn');
-  const indicatorBtn = makeElement('doc-indicator-btn');
   const badge = makeElement('doc-version-badge');
   const textarea = makeElement('doc-editor-textarea');
   const stream = makeElement('doc-stream-indicator');
@@ -132,7 +131,7 @@ function installDom() {
   const code = makeElement('doc-editor-code');
   const codeParent = makeElement('doc-editor-code-parent');
   code.parentElement = codeParent;
-  for (const el of [pane, toolbar, title, lang, toggle, indicatorBtn, badge, textarea, stream, code]) {
+  for (const el of [pane, toolbar, title, lang, toggle, badge, textarea, stream, code]) {
     elements.set(el.id, el);
   }
   globalThis.document = {
@@ -148,7 +147,7 @@ function installDom() {
   globalThis.cancelAnimationFrame = (id) => {
     if (frames.delete(id)) calls.cancelledFrames += 1;
   };
-  return { pane, toolbar, title, lang, toggle, indicatorBtn, badge, textarea, stream, code, codeParent };
+  return { pane, toolbar, title, lang, toggle, badge, textarea, stream, code, codeParent };
 }
 
 function drainFrames(limit = 40) {
@@ -286,7 +285,7 @@ async function loadLiveStream() {
   }
 
   const entryUrl = pathToFileURL(entryPath).href;
-  const entrySource = fs.readFileSync(entryPath, 'utf8') + '\nexport { _syncStreamDocChrome, _animateDocEdit };';
+  const entrySource = fs.readFileSync(entryPath, 'utf8') + '\nexport { _syncStreamDocChrome };';
   const entry = new SourceTextModule(entrySource, {
     identifier: entryUrl,
     initializeImportMeta(meta) { meta.url = entryUrl; },
@@ -347,7 +346,6 @@ describe('liveStream', () => {
     dom.toolbar.style.display = 'none';
     dom.toolbar.dataset.mode = '';
     dom.toggle.classList = classList(['toolbar-collapsed']);
-    dom.indicatorBtn.classList = classList();
     elements.delete('doc-stream-cursor');
     resetCalls();
     publishLiveBindings();
@@ -389,7 +387,6 @@ describe('liveStream', () => {
     assert.equal(dom.toggle.style.display, '');
     assert.equal(dom.toggle.classList.contains('toolbar-collapsed'), false);
     assert.equal(dom.toggle.classList.contains('has-docs'), true);
-    assert.equal(dom.indicatorBtn.classList.contains('visible'), true);
     assert.equal(dom.toolbar.style.display, '');
     assert.equal(dom.toolbar.dataset.mode, 'md');
     assert.equal(typeof env.api.streamDocFinalize, 'function');
@@ -557,31 +554,6 @@ describe('liveStream', () => {
     assert.equal(calls.syncHl, 1);
     env.api.streamDocDelta('later');
     assert.equal(doc.content, 'To: a@b.c\nSubject: Hi\n---\nHello body');
-  });
-
-  it('animates a regional edit through deletion and insertion', () => {
-    dom.textarea.value = 'abcdef';
-    dom.stream.style.display = 'none';
-    env.api._animateDocEdit(dom.textarea, 'abXYZ');
-    const steps = drainFrames();
-    assert.ok(steps >= 4);
-    assert.equal(dom.textarea.value, 'abXYZ');
-    assert.equal(dom.code.textContent, 'abXYZ\n');
-    assert.equal(dom.stream.style.display, 'none');
-    assert.equal(elements.has('doc-stream-cursor'), false);
-    assert.equal(calls.syncHl, 1);
-    assert.equal(calls.lineNumbers.at(-1), 'abXYZ');
-  });
-
-  it('cancels an in-flight edit animation when a new one starts', () => {
-    dom.textarea.value = 'one';
-    env.api._animateDocEdit(dom.textarea, 'two');
-    assert.equal(frames.size, 1);
-    env.api._animateDocEdit(dom.textarea, 'three');
-    assert.equal(calls.cancelledFrames, 1);
-    assert.equal(frames.size, 1);
-    drainFrames();
-    assert.equal(dom.textarea.value, 'three');
   });
 
   it('sets toolbar mode for markdown, pdf, code, and plain documents', () => {

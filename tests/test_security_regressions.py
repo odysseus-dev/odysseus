@@ -148,7 +148,7 @@ def test_ollama_cookbook_runner_does_not_force_public_bind():
     assert '_ollama_default_host = "0.0.0.0" if remote else "127.0.0.1"' in route
     assert "WARNING: remote Ollama will bind" in route
     assert "OLLAMA_HOST=0.0.0.0:${ollamaPort}" not in cookbook_js
-    assert "const bindHost = _envState.remoteHost ? '0.0.0.0' : '127.0.0.1';" in cookbook_js
+    assert "return host ? '0.0.0.0' : '127.0.0.1';" in cookbook_js
     assert "OLLAMA_HOST=${bindHost}:${ollamaPort}" in cookbook_js
 
 
@@ -435,13 +435,13 @@ def test_document_upload_lookup_rejects_cross_owner_marker(tmp_path, monkeypatch
 
     sys.modules.pop("routes.document_helpers", None)
     _stub_core_database_for_route_imports(monkeypatch)
-    from routes.document_helpers import _locate_upload
+    from routes.document_helpers import _resolve_user_upload_path
 
     upload_dir, _alice_id, bob_id = _make_upload_store(tmp_path)
     handler = UploadHandler(str(tmp_path), str(upload_dir))
 
-    assert _locate_upload(str(upload_dir), bob_id, owner="alice", upload_handler=handler) is None
-    assert _locate_upload(str(upload_dir), bob_id, owner="bob", upload_handler=handler).endswith(bob_id)
+    assert _resolve_user_upload_path(handler, bob_id, "alice") is None
+    assert _resolve_user_upload_path(handler, bob_id, "bob").endswith(bob_id)
     sys.modules.pop("routes.document_helpers", None)
 
 
@@ -1112,18 +1112,6 @@ def test_mcp_oauth_config_sanitizes_paths_and_env(tmp_path, monkeypatch):
     assert cfg["token_file"] == str(base / "credentials.json")
     assert env["GMAIL_OAUTH_PATH"] == cfg["keys_file"]
     assert env["GMAIL_CREDENTIALS_PATH"] == cfg["token_file"]
-
-
-def test_gmail_mcp_preset_uses_contained_oauth_paths():
-    src = Path(__file__).resolve().parents[1] / "static" / "js" / "admin.js"
-    text = src.read_text()
-    preset = text.split('{ name: "Gmail"', 1)[1].split('{ name: "Email (IMAP/SMTP)"', 1)[0]
-
-    assert "~/.gmail-mcp" not in preset
-    assert 'oauthFile: { dir: "gmail"' in preset
-    assert 'keys_file: "gmail/gcp-oauth.keys.json"' in preset
-    assert 'token_file: "gmail/credentials.json"' in preset
-
 
 
 # -- export/gallery filename hardening ----------------------------------------

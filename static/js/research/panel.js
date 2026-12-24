@@ -10,6 +10,7 @@ import { sortModelIds } from '../modelSort.js';
 import { searchProviderLogo } from '../searchProviderIcons.js';
 import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from '../actionMenuOrder.js';
 import { bindMenuDismiss } from '../escMenuStack.js';
+import { showError } from '../ui.js?v=20260916largetoolscroll1';
 
 // jobId -> { synapse, status } — survives across _renderJobs() rebuilds so
 // the SVG keeps its accumulated nodes/edges between progress events.
@@ -190,7 +191,6 @@ async function _updateResearchCount() {
 const _searchIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>';
 const _magnifyIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>';
 const _researchIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18h8"/><path d="M3 22h18"/><path d="M14 22a7 7 0 1 0 0-14h-1"/><path d="M9 14h2"/><path d="M9 12a2 2 0 0 1-2-2V6h4v4a2 2 0 0 1-2 2Z"/><path d="M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3"/></svg>';
-const _closeIcon = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
 const _playIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5,3 19,12 5,21"/></svg>';
 const _selectIcon = SELECT_MENU_ICON;
 const _cancelIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
@@ -540,10 +540,6 @@ function _wireEvents(pane) {
   });
   pane.querySelector('#research-history-bulk-cancel')?.addEventListener('click', _exitHistorySelectMode);
   pane.querySelector('#research-history-bulk-delete')?.addEventListener('click', _bulkDeleteHistory);
-  pane.querySelector('#research-history-clear')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    _clearHistory();
-  });
 
   pane.querySelector('#research-settings-toggle').addEventListener('click', () => {
     const body = document.getElementById('research-settings-body');
@@ -758,15 +754,11 @@ async function _handleStart() {
     jobs.removeJob(job.id);
     queryEl.value = query;
     _setResearchTab('research');
-    if (typeof uiModule !== 'undefined' && uiModule?.showError) {
-      uiModule.showError(`Research did not start: ${detail}`);
-    }
+    showError(`Research did not start: ${detail}`);
   }).catch((e) => {
     queryEl.value = query;
     _setResearchTab('research');
-    if (typeof uiModule !== 'undefined' && uiModule?.showError) {
-      uiModule.showError(`Research did not start: ${e?.message || 'Unable to start research.'}`);
-    }
+    showError(`Research did not start: ${e?.message || 'Unable to start research.'}`);
   });
 }
 
@@ -948,9 +940,7 @@ async function _deleteResearchFromDisk(id) {
 }
 
 function _showDeleteFailure(count) {
-  if (typeof uiModule !== 'undefined' && uiModule?.showError) {
-    uiModule.showError(`Could not delete ${count} research ${count === 1 ? 'report' : 'reports'}. Please try again.`);
-  }
+  showError(`Could not delete ${count} research ${count === 1 ? 'report' : 'reports'}. Please try again.`);
 }
 
 async function _deleteHistoryJobs(ids) {
@@ -979,16 +969,6 @@ async function _bulkDeleteHistory() {
   }
   if (await _deleteHistoryJobs(ids)) _exitHistorySelectMode();
   else _updateHistoryBulkBar();
-}
-
-async function _clearHistory() {
-  const history = jobs.getJobs().filter(job => job.status !== 'queued' && job.status !== 'running');
-  if (!history.length) return;
-  if (window.styledConfirm) {
-    const ok = await window.styledConfirm(`Clear ${history.length} research ${history.length === 1 ? 'report' : 'reports'} from history?`, { confirmText: 'Clear all', danger: true });
-    if (!ok) return;
-  }
-  await _deleteHistoryJobs(history.map(job => job.id));
 }
 
 function _renderJobs() {
@@ -1583,70 +1563,6 @@ function _researchVisualVariant(job) {
   return 0;
 }
 
-function _renderResult(job) {
-  if (!job.result) return '<div class="research-job-loading">Loading result...</div>';
-  const cat = job.category || '';
-  const isStandard = !cat;
-  const catIcon = _CAT_ICONS[cat] || (isStandard ? _STANDARD_CAT_ICON : '');
-  const catLabel = _CAT_LABELS[cat] || (isStandard ? 'Research' : '');
-  const heroVariant = isStandard ? ` research-hero-v${_researchVisualVariant(job)}` : '';
-
-  let html = '';
-
-  // Standard reports keep one stable identity; specialized formats use
-  // their category palette.
-  if (cat && catIcon) {
-    html += `
-      <div class="research-hero research-hero-${cat}">
-        <span class="research-hero-icon">${catIcon}</span>
-        <div class="research-hero-text">
-          <div class="research-hero-label">${catLabel}</div>
-          <div class="research-hero-query">${_esc(job.query)}</div>
-        </div>
-      </div>
-    `;
-  } else if (isStandard && catIcon) {
-    html += `
-      <div class="research-hero research-hero-standard${heroVariant}">
-        <span class="research-hero-icon">${catIcon}</span>
-        <div class="research-hero-text">
-          <div class="research-hero-label">${catLabel}</div>
-          <div class="research-hero-query">${_esc(job.query)}</div>
-        </div>
-      </div>
-    `;
-  }
-
-  if (job.sources?.length) {
-    html += '<div class="research-job-sources">';
-    for (const s of job.sources.slice(0, 10)) {
-      const title = _esc(s.title || s.url || '');
-      const url = _safeSourceHref(s.url);
-      const badges = _researchSourceBadges(s);
-      html += url
-        ? `<a href="${url}" target="_blank" rel="noopener" class="research-source-link">${title}${badges}</a>`
-        : `<span class="research-source-link">${title}${badges}</span>`;
-    }
-    if (job.sources.length > 10) html += `<span class="research-source-more">+${job.sources.length - 10} more</span>`;
-    html += '</div>';
-  }
-  if (job.source_state) {
-    html += `<div class="research-source-state">${_esc(job.source_state)}</div>`;
-  }
-  if (Array.isArray(job.navigation_trace) && job.navigation_trace.length) {
-    html += `<div class="research-navigation-trace">${_renderNavigationTrace(job.navigation_trace, job.action_trace)}</div>`;
-  } else if (Array.isArray(job.action_trace) && job.action_trace.length) {
-    html += `<div class="research-navigation-trace">${_renderActionTrace(job.action_trace)}</div>`;
-  }
-
-  const bodyCls = `research-job-report-body${cat ? ' research-body-' + cat : ''}`;
-  if (_markdownModule) {
-    html += `<div class="${bodyCls}">${_markdownModule.renderContent(job.result)}</div>`;
-  } else {
-    html += `<div class="${bodyCls}"><pre>${_esc(job.result)}</pre></div>`;
-  }
-  return html;
-}
 
 async function _ensureResult(job) {
   if (job.result) return;
@@ -1816,23 +1732,4 @@ function _esc(s) {
   const d = document.createElement('div');
   d.textContent = s || '';
   return d.innerHTML;
-}
-
-function _safeSourceHref(raw) {
-  try {
-    const parsed = new URL(String(raw || '').trim(), window.location.origin);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return _esc(parsed.href);
-  } catch {}
-  return '';
-}
-
-function _researchSourceBadges(source) {
-  const badges = [];
-  const kind = String(source?.source_kind || '').trim();
-  const retrieval = String(source?.retrieval || '').trim();
-  const score = Number(source?.source_score);
-  if (kind) badges.push(`<span class="research-source-badge">${_esc(kind)}</span>`);
-  if (retrieval && retrieval !== 'fetch') badges.push(`<span class="research-source-badge">${_esc(retrieval)}</span>`);
-  if (Number.isFinite(score)) badges.push(`<span class="research-source-badge">${Math.max(0, Math.min(100, Math.round(score)))}</span>`);
-  return badges.length ? `<span class="research-source-badges">${badges.join('')}</span>` : '';
 }

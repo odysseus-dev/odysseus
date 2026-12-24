@@ -16,16 +16,13 @@ from types import SimpleNamespace
 import pytest
 
 from core.platform_compat import pid_alive
+from routes.cookbook.package_status import is_installed, status_note
 from routes.shell_routes import (
     _find_line_break,
     _host_docker_access_enabled,
-    _import_optional_dependency_for_status,
     _running_in_container,
     _docker_row_status,
-    _package_installed_from_probe,
     _package_pip_update_status,
-    _package_probe_script,
-    _package_status_note,
     _prepend_user_install_bins_to_path,
     _reject_cross_site,
     _ssh_base_argv,
@@ -723,9 +720,9 @@ class TestPackageProbeStatus:
             "binaries": {"vllm": None},
         }
 
-        assert _package_installed_from_probe("vllm", probe) is False
-        assert "namespace" in _package_status_note("vllm", probe)
-        assert "no vLLM CLI" in _package_status_note("vllm", probe)
+        assert is_installed("vllm", probe) is False
+        assert "namespace" in status_note("vllm", probe)
+        assert "no vLLM CLI" in status_note("vllm", probe)
 
     def test_vllm_requires_cli_for_current_serve_command(self):
         probe = {
@@ -734,8 +731,8 @@ class TestPackageProbeStatus:
             "binaries": {"vllm": "/home/user/venv/bin/vllm"},
         }
 
-        assert _package_installed_from_probe("vllm", probe) is True
-        assert "python package: vllm 0.8.5" in _package_status_note("vllm", probe)
+        assert is_installed("vllm", probe) is True
+        assert "python package: vllm 0.8.5" in status_note("vllm", probe)
         assert (
             _package_pip_update_status({"name": "vllm", "pip": "vllm"}, probe).available
             is True
@@ -750,7 +747,7 @@ class TestPackageProbeStatus:
 
         status = _package_pip_update_status({"name": "vllm", "pip": "vllm"}, probe)
 
-        assert _package_installed_from_probe("vllm", probe) is True
+        assert is_installed("vllm", probe) is True
         assert status.available is False
         assert "outside Odysseus" in status.note
 
@@ -761,8 +758,8 @@ class TestPackageProbeStatus:
             "binaries": {"llama-server": "/usr/local/bin/llama-server"},
         }
 
-        assert _package_installed_from_probe("llama_cpp", probe) is True
-        assert "native llama-server" in _package_status_note("llama_cpp", probe)
+        assert is_installed("llama_cpp", probe) is True
+        assert "native llama-server" in status_note("llama_cpp", probe)
         status = _package_pip_update_status(
             {"name": "llama_cpp", "pip": "llama-cpp-python[server]"}, probe
         )
@@ -796,8 +793,8 @@ class TestPackageProbeStatus:
             "binaries": {},
         }
 
-        assert _package_installed_from_probe("diffusers", missing_torch) is False
-        assert _package_installed_from_probe("diffusers", ready) is True
+        assert is_installed("diffusers", missing_torch) is False
+        assert is_installed("diffusers", ready) is True
 
     def test_local_user_install_bin_is_added_to_path(self, monkeypatch, tmp_path):
         user_base = tmp_path / "user-base"
@@ -810,34 +807,6 @@ class TestPackageProbeStatus:
         parts = os.environ["PATH"].split(os.pathsep)
         assert str(user_base / "bin") in parts
         assert str(tmp_path / "home" / ".local" / "bin") in parts
-
-    def test_remote_package_probe_checks_user_install_bin(self):
-        script = _package_probe_script(["vllm"])
-
-        assert "site.USER_BASE" in script
-        assert "os.path.expanduser('~/.local/bin')" in script
-        assert "add_user_install_bins_to_path()" in script
-        assert "shutil.which(b)" in script
-
-    def test_status_import_prepares_optional_dependency(self, monkeypatch):
-        import routes.shell_routes as shell_routes
-
-        calls = []
-        monkeypatch.setattr(
-            shell_routes,
-            "prepare_optional_dependency_import",
-            lambda name: calls.append(name),
-        )
-        monkeypatch.setattr(
-            shell_routes.importlib,
-            "import_module",
-            lambda name: SimpleNamespace(__name__=name),
-        )
-
-        module = _import_optional_dependency_for_status("realesrgan")
-
-        assert module.__name__ == "realesrgan"
-        assert calls == ["realesrgan"]
 
 
 class TestSshBaseArgv:

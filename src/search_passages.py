@@ -26,7 +26,7 @@ def bounded_search_observation(output, budget=8000):
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(output)
         body = output[match.end():end]
-        body = re.split(r'\n(?:Key Points:|TL;DR:|Important Quotes:|Data / Statistics:|={20,}|<!-- SOURCES:)', body, maxsplit=1)[0].strip()
+        body = re.split(r'\n(?:Key Points:|TL;DR:|Important Quotes:|Data / Statistics:|={20,})', body, maxsplit=1)[0].strip()
         if len(body) > per_page:
             body = search_excerpt(body, query_match.group(0) if query_match else '', per_page)
         blocks.append(headers[index] + body)

@@ -148,9 +148,11 @@ def test_blocks_symlink_into_ssh(tmp_path):
         _resolve_tool_path(str(link))
 
 
-def test_blocks_traversal_outside_roots():
-    """~/../../etc/passwd — after tilde expansion and .. resolution the
+def test_blocks_traversal_outside_roots(monkeypatch):
+    """~/../../etc/passwd: after tilde expansion and .. resolution the
     path lands outside every allowed root."""
+    # A home below /tmp, which is an allowed root, would make this path legal.
+    monkeypatch.setenv("HOME", "/home/someone")
     from src.tool_execution import _resolve_tool_path
     with pytest.raises(ValueError):
         _resolve_tool_path("~/../../etc/passwd")

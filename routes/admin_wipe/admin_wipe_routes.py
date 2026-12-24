@@ -63,10 +63,11 @@ def _rmtree_quiet(path: str):
             logger.warning(f"Could not remove {path}: {e}")
 
 
-def setup_admin_wipe_routes(session_manager):
+def setup_admin_wipe_routes(session_manager, memory_vector=None):
     """The session_manager is passed in so we can also clear its
     in-memory cache when wiping chats — without it the DB is empty
-    but the next /api/sessions returns stale entries."""
+    but the next /api/sessions returns stale entries. The same goes for
+    memory_vector, which keeps its own copy of every memory."""
     router = APIRouter(prefix="/api/admin")
 
     @router.delete("/wipe/{kind}")
@@ -96,16 +97,9 @@ def setup_admin_wipe_routes(session_manager):
                 db.query(Memory).delete()
                 db.commit()
                 _wipe_memory_files()
-                # Drop the vector store too so semantic search doesn't
-                # return ghosts. Lazy import — chromadb may not be
-                # initialised in every deployment.
-                try:
-                    from src.memory_vector import get_memory_vector_store
-                    mv = get_memory_vector_store()
-                    if mv and hasattr(mv, "clear"):
-                        mv.clear()
-                except Exception as e:
-                    logger.info(f"Memory vector clear skipped: {e}")
+                # The search index holds the text of the memories too.
+                if memory_vector is not None:
+                    memory_vector.rebuild([])
                 return {"status": "deleted", "kind": kind, "count": count}
 
             if kind == "skills":

@@ -11,12 +11,9 @@ import { attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { escapeHtml } from './shared/domain/html.js';
 import {
-  WEEKDAYS, WEEKDAYS_SUN, MONTHS, MON_SHORT,
-  CAL_PALETTE, CAL_COLORS, _CAL_CUSTOM_GRADIENT, _TYPE_PALETTE,
-  _trashIcon, _moreIcon, _bellIcon,
-  _isCalBgImage, _calBgImageUrl, _calBgCss, _cssUrlEscape,
-  _calReadableTextColor,
-  _ds, _addDays, _shiftDT, _tzOffset, _localDateOf,
+  WEEKDAYS, WEEKDAYS_SUN, MONTHS, MON_SHORT, CAL_PALETTE, CAL_COLORS, _CAL_CUSTOM_GRADIENT,
+  _TYPE_PALETTE, _trashIcon, _moreIcon, _bellIcon, _isCalBgImage, _calBgImageUrl, _cssUrlEscape,
+  _calReadableTextColor, _ds, _shiftDT, _tzOffset, _localDateOf,
 } from './calendar/utils.js';
 
 const API_BASE = window.location.origin;
@@ -507,7 +504,7 @@ function _eventSourceHtml(ev) {
   // calendar name). The calendar-initial badge alone is multi-calendar UI.
   if (ev.source_email_uid && ev.source_email_folder) {
     const href = `#email=${encodeURIComponent(ev.source_email_folder)}:${encodeURIComponent(ev.source_email_uid)}`;
-    return `<a class="cal-event-source cal-event-source-email" href="${_e(href)}" title="Open source email" aria-label="Open source email" onclick="event.stopPropagation();"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><polyline points="3 7 12 13 21 7"></polyline></svg></a>`;
+    return `<a class="cal-event-source cal-event-source-email" href="${_e(href)}" title="Open source email" aria-label="Open source email"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><polyline points="3 7 12 13 21 7"></polyline></svg></a>`;
   }
   if (_calendars.length <= 1) return '';
   const cal = _calendars.find(c => c.href === ev.calendar_href);
@@ -712,17 +709,6 @@ async function _createEventReminder(ev, dueDate) {
 
 // ── Sidebar collapse ──
 
-function _collapseSidebar() {
-  const sb = document.getElementById('sidebar');
-  if (sb && !sb.classList.contains('hidden')) {
-    // Only remember the prior state on desktop. On mobile the sidebar is an
-    // overlay that the user intentionally swipes/taps away when the tool
-    // opens — popping it back on close is unwanted.
-    if (window.innerWidth >= 700) _sidebarWasOpen = true;
-    sb.classList.add('hidden');
-    if (window.syncRailSide) window.syncRailSide();
-  }
-}
 
 function _restoreSidebar() {
   if (_sidebarWasOpen) {
@@ -862,15 +848,6 @@ function _initQuickAddHintCycle() {
 // re-render so background fetches don't kick the user out mid-type. Picked
 // up by _wireAll after the new DOM lands.
 let _qaPendingRestore = null;
-function _saveQuickAddState() {
-  const el = document.getElementById('cal-quickadd');
-  if (!el || document.activeElement !== el) { _qaPendingRestore = null; return; }
-  _qaPendingRestore = {
-    value: el.value,
-    selStart: el.selectionStart,
-    selEnd: el.selectionEnd,
-  };
-}
 
 // True while the user is actively in the quick-add field. On mobile a
 // programmatic re-focus after a DOM rebuild can't reopen the soft keyboard, so
@@ -911,7 +888,7 @@ function _updateDaySearchResults() {
   // Re-wire click handlers on the newly-inserted event rows.
   dayDetail.querySelectorAll('.cal-event-item').forEach(it => {
     it.addEventListener('click', (e) => {
-      if (e.target.closest('.cal-event-more, .cal-event-source')) return;
+      if (e.target.closest('.cal-event-more, .cal-event-source, a')) return;
       const ev = _events.find(x => x.uid === it.dataset.uid);
       if (ev) _showEventForm(ev);
     });
@@ -1012,23 +989,7 @@ function _renderEmpty() {
   document.getElementById('cal-empty-caldav')?.addEventListener('click', (e) => {
     e.preventDefault();
     closeCalendar();
-    // Integrations is an admin tab — settingsModule.open() only sets
-    // the .active class for admin tabs; the actual panel renders via
-    // adminModule.open(). Without the admin-first branch the modal
-    // appears with Integrations highlighted but showing the previous
-    // panel, so the user has to click the tab again to land there.
-    if (window.adminModule && typeof window.adminModule.open === 'function') {
-      try { window.adminModule.open('integrations'); return; } catch (_) {}
-    }
-    if (window.settingsModule && typeof window.settingsModule.open === 'function') {
-      try { window.settingsModule.open('integrations'); return; } catch (_) {}
-    }
-    const modal = document.getElementById('settings-modal');
-    if (modal) {
-      modal.classList.remove('hidden');
-      const tab = modal.querySelector('[data-settings-tab="integrations"]');
-      if (tab) tab.click();
-    }
+    window.settingsModule.open('integrations');
   });
 }
 
@@ -1870,7 +1831,6 @@ async function _renderWeek() {
       const ev = _events.find(x => x.uid === uid);
       if (!ev || !grid || !ds) return;
       const startMin = _timeToMin(ev.dtstart) ?? 0;
-      const initialTop = parseFloat(block.style.top || '0');
       const gridRect = grid.getBoundingClientRect();
       let newEndMin = startMin;
       let resized = false;
@@ -2165,7 +2125,7 @@ async function _renderAgenda() {
   _wireAll(body);
   _wireQuickDelete(body);
   body.querySelectorAll('.cal-agenda-event').forEach(el => el.addEventListener('click', (e) => {
-    if (e.target.closest('.cal-event-more, .cal-event-source')) return;
+    if (e.target.closest('.cal-event-more, .cal-event-source, a')) return;
     const ev = _events.find(e => e.uid === el.dataset.uid);
     if (ev) _showEventForm(ev);
   }));
@@ -2190,58 +2150,6 @@ async function _renderAgenda() {
 
 // ── Search View ──
 
-async function _renderSearch() {
-  const body = document.getElementById('cal-body');
-  if (!body) return;
-  // Search across all events in pool (no fetch needed — use what we have)
-  const q = _searchQuery.toLowerCase();
-  const results = Object.values(_allEvents)
-    .filter(ev => !!_eventVisible(ev))
-    .filter(ev =>
-      (ev.summary || '').toLowerCase().includes(q) ||
-      (ev.description || '').toLowerCase().includes(q) ||
-      (ev.location || '').toLowerCase().includes(q)
-    )
-    .sort((a, b) => a.dtstart < b.dtstart ? -1 : 1);
-
-  let h = _headerHTML() + _filtersRowHTML() + '<div class="cal-search-results">';
-  h += `<div class="cal-search-count">${results.length} result${results.length !== 1 ? 's' : ''} for "${_e(_searchQuery)}"</div>`;
-  if (!results.length) {
-    h += '<div class="cal-empty">No events match your search</div>';
-  } else {
-    for (const ev of results) {
-      const evDate = _localDateOf(ev.dtstart);
-      const t = ev.all_day ? 'All day' : _fmtTime(ev.dtstart) + ' – ' + _fmtTime(ev.dtend);
-      h += `<div class="cal-agenda-event" data-uid="${_e(ev.uid)}">
-        <div class="cal-event-dot" style="background:${_calColor(ev)}"></div>
-        <div class="cal-event-info">
-          <div class="cal-event-name">${_e(ev.summary)}${_eventReminderHtml(ev)}${_eventSourceHtml(ev)}</div>
-          <div class="cal-event-time">${_fmtDate(evDate)} · ${t}${ev.location ? ' · ' + _locHTML(ev.location, ev.description) : ''}</div>
-        </div>
-        <button class="cal-event-more" data-uid="${_e(ev.uid)}" title="More">${_moreIcon}</button>
-      </div>`;
-    }
-  }
-  h += '</div>';
-  // If the user grabbed the quick-add field mid-fetch, skip the swap (which
-  // would destroy the focused input + drop the keyboard) and defer until blur.
-  if (_qaTyping()) { _renderPending = true; return; }
-  body.innerHTML = h;
-  _wireAll(body);
-  _wireQuickDelete(body);
-  body.querySelectorAll('.cal-agenda-event').forEach(el => el.addEventListener('click', (e) => {
-    if (e.target.closest('.cal-event-more, .cal-event-source')) return;
-    const ev = _allEvents[el.dataset.uid];
-    if (ev) _showEventForm(ev);
-  }));
-  // Focus search input after re-render
-  const searchInput = document.getElementById('cal-search');
-  if (searchInput && document.activeElement !== searchInput) {
-    searchInput.focus();
-    searchInput.setSelectionRange(searchInput.value.length, searchInput.value.length);
-  }
-  _applyPendingEventHighlight(body);
-}
 
 // ── Year View ──
 
@@ -2919,7 +2827,7 @@ function _wireAll(body) {
     _render();
   }));
   body.querySelectorAll('.cal-event-item').forEach(it => it.addEventListener('click', (e) => {
-    if (e.target.closest('.cal-event-more, .cal-event-source')) return;
+    if (e.target.closest('.cal-event-more, .cal-event-source, a')) return;
     const ev = _events.find(e => e.uid === it.dataset.uid);
     if (ev) _showEventForm(ev);
   }));
@@ -3176,8 +3084,7 @@ async function _showCalSettings() {
       }, 30);
     } catch (err) {
       btn.disabled = false;
-      if (window.showError) window.showError(err.message || 'Failed to create calendar');
-      else console.error(err);
+      uiModule.showError(err.message || 'Failed to create calendar');
     }
   });
 
@@ -3305,15 +3212,7 @@ async function _showCalSettings() {
   overlay.querySelector('#cal-settings-open-caldav')?.addEventListener('click', (e) => {
     e.preventDefault();
     cleanup();
-    if (window.settingsModule && typeof window.settingsModule.open === 'function') {
-      try { window.settingsModule.open('integrations'); return; } catch (_) {}
-    }
-    const modal = document.getElementById('settings-modal');
-    if (modal) {
-      modal.classList.remove('hidden');
-      const tabBtn = modal.querySelector('[data-settings-tab="integrations"]');
-      if (tabBtn) tabBtn.click();
-    }
+    window.settingsModule.open('integrations');
   });
 }
 
@@ -4059,19 +3958,6 @@ function _fmtTime(s) {
   return s.slice(11, 16);
 }
 
-function _fmtTimeSeconds(s) {
-  if (!s || s.length < 16) return '';
-  if (/[Zz]$|[+\-]\d{2}:?\d{2}$/.test(s)) {
-    const d = new Date(s);
-    if (!isNaN(d)) {
-      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-    }
-  }
-  const m = String(s).match(/T(\d{2}:\d{2})(?::(\d{2}))?/);
-  if (!m) return '';
-  return `${m[1]}:${m[2] || '00'}`;
-}
-
 function _timeToMin(iso) {
   const hm = _fmtTime(iso);
   if (!hm) return null;
@@ -4135,7 +4021,7 @@ function _locHTML(loc, description = '') {
   if (meetingMatch && !/https?:\/\/(?:teams\.microsoft\.com|(?:[a-z0-9-]+\.)?zoom\.us|meet\.google\.com|(?:[a-z0-9-]+\.)?webex\.com|meet\.jit\.si)\//i.test(String(loc))) {
     const meetingUrl = meetingMatch[0].replace(/[.,);\]]+$/, '');
     const safeMeetingUrl = _e(meetingUrl);
-    return `<a href="${safeMeetingUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation();" title="Join meeting">${safeMeetingUrl}</a>`;
+    return `<a href="${safeMeetingUrl}" target="_blank" rel="noopener" title="Join meeting">${safeMeetingUrl}</a>`;
   }
   const urlRe = /(https?:\/\/[^\s<>"']+)/gi;
   if (urlRe.test(loc)) {
@@ -4147,44 +4033,18 @@ function _locHTML(loc, description = '') {
       const url = match[0];
       html += _e(String(loc).slice(offset, match.index));
       const safe = _e(url);
-      html += `<a href="${safe}" target="_blank" rel="noopener" onclick="event.stopPropagation();">${safe}</a>`;
+      html += `<a href="${safe}" target="_blank" rel="noopener">${safe}</a>`;
       offset = match.index + url.length;
     }
     return (html + _e(String(loc).slice(offset))).replace(/\n/g, '<br>');
   }
   // No URL — link the whole thing to OpenStreetMap.
   const mapUrl = 'https://www.openstreetmap.org/search?query=' + encodeURIComponent(loc);
-  return `<a href="${mapUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation();" title="Open in OpenStreetMap">${_e(loc)}</a>`;
+  return `<a href="${mapUrl}" target="_blank" rel="noopener" title="Open in OpenStreetMap">${_e(loc)}</a>`;
 }
 
 // ── Open / Close ──
 
-let _wheelDebounce = 0;
-function _wheelNav(e) {
-  if (!_open) return;
-  // Don't intercept scroll inside the day-detail panel or any other inner scroll area
-  if (e.target.closest('.cal-day-detail') || e.target.closest('.cal-form')) return;
-  const body = document.getElementById('cal-body');
-  if (!body) return;
-  const now = Date.now();
-  if (now - _wheelDebounce < 300) { e.preventDefault(); return; }
-  if (Math.abs(e.deltaY) < 30) return;
-  _wheelDebounce = now;
-  e.preventDefault();
-  if (e.deltaY > 0) {
-    _slideDir = 1;
-    if (_view === 'year') _currentDate = new Date(_currentDate.getFullYear() + 1, 0, 1);
-    else if (_view === 'week') _currentDate.setDate(_currentDate.getDate() + 7);
-    else _currentDate = new Date(_currentDate.getFullYear(), _currentDate.getMonth() + 1, 1);
-  } else {
-    _slideDir = -1;
-    if (_view === 'year') _currentDate = new Date(_currentDate.getFullYear() - 1, 0, 1);
-    else if (_view === 'week') _currentDate.setDate(_currentDate.getDate() - 7);
-    else _currentDate = new Date(_currentDate.getFullYear(), _currentDate.getMonth() - 1, 1);
-  }
-  _selectedDay = null;
-  _render();
-}
 
 function _restoreCalendarFromMinimized() {
   const modal = _getModal();

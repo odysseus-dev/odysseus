@@ -238,12 +238,3 @@ def select_experiment_inventory(inventory, routed, history, mode, *, user_text='
         active_capabilities=routed.active_capabilities | frozenset(url_family | research_family),
         capabilities=routed.capabilities | frozenset(url_family | research_family),
     )
-
-
-def model_choice_private_tools(owner, model, contract):
-    """Only offered private-record tools; never grant external/code authority."""
-    if (owner not in {'pewds', 'sft_alex_creator'} or model != MODEL_CHOICE_MODEL
-            or contract.routing_experiment != MODEL_CHOICE_MODE):
-        return frozenset()
-    from backend.agent.compact_tool_surface import SAFE_WRITE_TOOLS
-    return frozenset(canonical_tool(n) for n in contract.offered) & SAFE_WRITE_TOOLS

@@ -26,18 +26,6 @@ export function createToolClearIndicators({ _renderSavedSelectionsMenu }) {
     document.querySelectorAll('.ge-layer-mask-btn').forEach(b => {
       b.classList.toggle('from-selection', hasSel);
     });
-    // Fill action now lives in the Image menu — enable when there's
-    // something fillable (selection or active mask).
-    const fillItem = document.getElementById('ge-image-action-fill');
-    if (fillItem) {
-      fillItem.disabled = !(hasSel || hasMaskTarget);
-      fillItem.title = fillItem.disabled
-        ? 'Make a selection or pick a mask first'
-        : 'Fill the active selection / mask with the current color';
-    }
-    // Topbar Selection button only makes sense with an active selection.
-    const edgeWrap = document.getElementById('ge-edge-wrap');
-    if (edgeWrap) edgeWrap.hidden = !hasSel;
     const lFeather = document.getElementById('ge-lasso-refine-feather');
     const lGrow = document.getElementById('ge-lasso-refine-grow');
     if (lFeather) lFeather.style.display = lassoHasSel ? '' : 'none';

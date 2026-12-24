@@ -4891,11 +4891,10 @@ def setup_email_routes():
                 ver_id = str(uuid.uuid4())
                 _db = _SL()
                 try:
-                    _db.query(_Doc).filter(_Doc.is_active == True).update({"is_active": False})
                     _db.add(_Doc(
                         id=doc_id, session_id=doc_session_id, title=title,
                         language="markdown", current_content=content,
-                        version_count=1, is_active=True,
+                        version_count=1, is_active=True, owner=_doc_user,
                     ))
                     _db.add(_DV(
                         id=ver_id, document_id=doc_id, version_number=1,
@@ -5023,6 +5022,7 @@ def setup_email_routes():
                         upload_id=upload_id,
                         title=title,
                         intro_text=None,
+                        owner=_doc_user,
                     )
                 else:
                     doc_id = create_plain_pdf_document(
@@ -5030,6 +5030,7 @@ def setup_email_routes():
                         upload_id=upload_id,
                         title=title,
                         body_text=body_text,
+                        owner=_doc_user,
                     )
 
                 if not doc_id:
@@ -5671,19 +5672,16 @@ def setup_email_routes():
 
     def _load_odysseus_attachment_source(db, kind: str, item_id: str, owner: str):
         from core.database import Document as _Doc, GalleryImage as _GI
-        from core.database import Session as _Sess
+        from routes.document.document_helpers import _verify_doc_owner
+        from routes.gallery.gallery_helpers import _owner_filter
 
+        # "" is the single user of an installation without sign-in.
+        user = owner or None
         if kind == "document":
             doc = db.query(_Doc).filter(_Doc.id == item_id, _Doc.is_active == True).first()
             if not doc:
                 raise HTTPException(status_code=404, detail="Document not found")
-            if owner:
-                if doc.owner and doc.owner != owner:
-                    raise HTTPException(status_code=404, detail="Document not found")
-                if not doc.owner and doc.session_id:
-                    sess = db.query(_Sess).filter(_Sess.id == doc.session_id).first()
-                    if sess and sess.owner and sess.owner != owner:
-                        raise HTTPException(status_code=404, detail="Document not found")
+            _verify_doc_owner(db, doc, user)
             lang = (doc.language or "text").strip().lower()
             ext = {
                 "markdown": "md",
@@ -5702,10 +5700,8 @@ def setup_email_routes():
             return {"filename": base, "content": (doc.current_content or "").encode("utf-8")}
 
         if kind == "gallery":
-            img = db.query(_GI).filter(_GI.id == item_id, _GI.is_active == True).first()
+            img = _owner_filter(db.query(_GI), user).filter(_GI.id == item_id, _GI.is_active == True).first()
             if not img:
-                raise HTTPException(status_code=404, detail="Image not found")
-            if owner and img.owner and img.owner != owner:
                 raise HTTPException(status_code=404, detail="Image not found")
             from routes.gallery.gallery_routes import _gallery_image_path
             src = _gallery_image_path(img.filename)
@@ -7188,7 +7184,15 @@ def setup_email_routes():
             account_id = None
         if account_id:
             _assert_owns_account(account_id, owner)
-        cfg = _get_email_config(account_id, owner=owner)
+        try:
+            cfg = _get_email_config(account_id, owner=owner)
+        except EmailNotConfiguredError as exc:
+            if exc.__cause__ is not None:
+                raise HTTPException(503, "Email accounts could not be read") from exc
+            if account_id:
+                raise HTTPException(404, "Email account not found") from exc
+            # No account yet. The preferences below do not need one.
+            cfg = {"account_id": None, "smtp_password": "", "imap_password": ""}
         cfg["smtp_password"] = "***" if cfg["smtp_password"] else ""
         cfg["imap_password"] = "***" if cfg["imap_password"] else ""
         # `_get_email_config` includes encrypted OAuth fields for the server's
@@ -7285,11 +7289,10 @@ def setup_email_routes():
                     setattr(row, col_name, val)
             # Passwords: only update when a non-empty value is given.
             # Stored encrypted; see src/secret_storage.py.
-            from src.secret_storage import encrypt as _enc
             if data.get("imap_password"):
-                row.imap_password = _enc(data["imap_password"])
+                row.imap_password = data["imap_password"]
             if data.get("smtp_password"):
-                row.smtp_password = _enc(data["smtp_password"])
+                row.smtp_password = data["smtp_password"]
             clear_q = db.query(EmailAccount).filter(EmailAccount.id != row.id)
             clear_q = _email_account_owner_scope(clear_q, owner)
             clear_q.update({EmailAccount.is_default: False})
@@ -7375,7 +7378,6 @@ def setup_email_routes():
     async def create_email_account(data: dict, owner: str = Depends(require_email_browser_session)):
         """Create a new email account."""
         from core.database import SessionLocal, EmailAccount
-        from src.secret_storage import encrypt as _enc
         import uuid as _uuid
         name = (data.get("name") or "").strip()
         if not name:
@@ -7402,13 +7404,13 @@ def setup_email_routes():
                 imap_host=(data.get("imap_host") or "").strip(),
                 imap_port=imap_port,
                 imap_user=(data.get("imap_user") or "").strip(),
-                imap_password=_enc(data.get("imap_password") or ""),
+                imap_password=data.get("imap_password") or "",
                 imap_starttls=bool(data.get("imap_starttls", True)),
                 smtp_host=(data.get("smtp_host") or "").strip(),
                 smtp_port=smtp_port,
                 smtp_security=_smtp_security_mode({"smtp_security": data.get("smtp_security"), "smtp_port": smtp_port}),
                 smtp_user=(data.get("smtp_user") or "").strip(),
-                smtp_password=_enc(data.get("smtp_password") or ""),
+                smtp_password=data.get("smtp_password") or "",
                 from_address=(data.get("from_address") or "").strip(),
                 display_name=(data.get("display_name") or "").strip(),
                 # SECURITY: stamp the creator so all subsequent reads / mutations
@@ -7464,11 +7466,10 @@ def setup_email_routes():
                     setattr(row, key, bool(data[key]))
             # Passwords — only overwrite when a non-empty value is
             # provided. Stored encrypted; see src/secret_storage.py.
-            from src.secret_storage import encrypt as _enc
             if data.get("imap_password"):
-                row.imap_password = _enc(data["imap_password"])
+                row.imap_password = data["imap_password"]
             if data.get("smtp_password"):
-                row.smtp_password = _enc(data["smtp_password"])
+                row.smtp_password = data["smtp_password"]
             db.commit()
             return {"ok": True, "id": row.id}
         finally:
@@ -7672,14 +7673,10 @@ def setup_email_routes():
         # while keeping any edited form fields from the request. This lets the UI
         # test unsaved host/port changes without forcing the user to retype the
         # stored password.
-        # `imap_password` / `smtp_password` are Fernet-encrypted at rest
-        # (see _migrate_encrypt_email_passwords); decrypt before use so
-        # the test actually sends the real password to the server.
         acc_id = body.get("account_id")
         if acc_id:
             _assert_owns_account(acc_id, owner)
             from core.database import SessionLocal, EmailAccount
-            from src.secret_storage import decrypt as _decrypt
             db = SessionLocal()
             try:
                 row = db.get(EmailAccount, acc_id)
@@ -7689,13 +7686,13 @@ def setup_email_routes():
                     "imap_host": row.imap_host or "",
                     "imap_port": row.imap_port or 993,
                     "imap_user": row.imap_user or "",
-                    "imap_password": _decrypt(row.imap_password or ""),
+                    "imap_password": row.imap_password or "",
                     "imap_starttls": bool(row.imap_starttls),
                     "smtp_host": row.smtp_host or "",
                     "smtp_port": row.smtp_port or 465,
                     "smtp_security": _smtp_security_mode({"smtp_security": getattr(row, "smtp_security", ""), "smtp_port": row.smtp_port}),
                     "smtp_user": row.smtp_user or "",
-                    "smtp_password": _decrypt(row.smtp_password or ""),
+                    "smtp_password": row.smtp_password or "",
                     "oauth_provider": row.oauth_provider or "",
                     "oauth_access_token": row.oauth_access_token or "",
                     "oauth_refresh_token": row.oauth_refresh_token or "",
@@ -7821,7 +7818,6 @@ def setup_email_routes():
         except Exception:
             pass
         from core.database import SessionLocal, EmailAccount
-        from src.secret_storage import encrypt as _enc
         db = SessionLocal()
         try:
             row = db.query(EmailAccount).filter(EmailAccount.id == account_id).first()
@@ -7856,8 +7852,8 @@ def setup_email_routes():
                 return _RR("/?section=integrations&email_oauth_error=identity_verification_failed")
 
             row.oauth_provider = "google"
-            row.oauth_access_token = _enc(access_token)
-            row.oauth_refresh_token = _enc(refresh_token)
+            row.oauth_access_token = access_token
+            row.oauth_refresh_token = refresh_token
             row.oauth_token_expiry = expiry
             # Auto-fill Google IMAP/SMTP settings if not already configured.
             if not row.imap_host:

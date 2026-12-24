@@ -24,10 +24,8 @@ def _node_eval(source: str):
 def test_calendar_date_helpers_ignore_non_string_inputs():
     values = _node_eval(
         """
-        import { _addDays, _shiftDT, _localDateOf } from './static/js/calendar/utils.js';
+        import { _shiftDT, _localDateOf } from './static/js/calendar/utils.js';
         console.log(JSON.stringify({
-          addNull: _addDays(null, 1),
-          addObject: _addDays({bad: true}, 1),
           shiftNull: _shiftDT(null, 1),
           shiftObject: _shiftDT({bad: true}, 1),
           localNull: _localDateOf(null),
@@ -37,8 +35,6 @@ def test_calendar_date_helpers_ignore_non_string_inputs():
     )
 
     assert values == {
-        "addNull": "",
-        "addObject": "",
         "shiftNull": "",
         "shiftObject": "",
         "localNull": "",
@@ -49,16 +45,14 @@ def test_calendar_date_helpers_ignore_non_string_inputs():
 def test_calendar_date_helpers_keep_valid_strings():
     values = _node_eval(
         """
-        import { _addDays, _shiftDT, _localDateOf } from './static/js/calendar/utils.js';
+        import { _shiftDT, _localDateOf } from './static/js/calendar/utils.js';
         console.log(JSON.stringify({
-          add: _addDays('2026-06-01', 2),
           shift: _shiftDT('2026-06-01T10:30:00', 1),
           local: _localDateOf('2026-06-01T23:30:00Z')
         }));
         """
     )
 
-    assert values["add"] == "2026-06-03"
     assert values["shift"] == "2026-06-02T10:30:00"
     assert isinstance(values["local"], str)
     assert len(values["local"]) == 10

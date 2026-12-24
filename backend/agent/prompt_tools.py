@@ -26,6 +26,16 @@ def section_text(
     return value if isinstance(value, str) and value.strip() else default
 
 
+_NATIVE_CALLS = "Use the native tool schemas for this turn. Keep tool calls separate from your reply."
+_NATIVE_ARTIFACT_CALLS = "call tools instead of writing tool syntax in chat"
+
+
+def describe_text_tools(prompt: str) -> str:
+    """Take out what is only true for a route with native tool schemas."""
+    return (prompt.replace(_NATIVE_CALLS, "Tool availability is turn-local.")
+            .replace(_NATIVE_ARTIFACT_CALLS, "call them in the form given below"))
+
+
 def assemble_prompt(
     tool_names: set[str],
     disabled_tools: set[str] | None = None,
@@ -37,7 +47,6 @@ def assemble_prompt(
     api_agent_rules: str,
     domain_rules_for_tools: Callable[[set[str]], list[str]],
     section_for: Callable[[str, str], str],
-    textual: bool = False,
 ) -> str:
     """Render the selected tool instructions and domain rules."""
     included = tool_names - (disabled_tools or set())
@@ -47,21 +56,19 @@ def assemble_prompt(
             "read_file", "write_file", "ls", "python", "private_browser",
         }
         if (
-            not textual and "write_file" in included
+            "write_file" in included
             and included & {"inspect_media", "extract_text", "transcribe_media", "pdf_extract"}
             and included <= artifact_surface
         ):
             return (
                 "You are an AI assistant creating a workspace artifact. Only the "
-                "current turn's tool schemas are available; call tools instead of "
-                "writing tool syntax in chat. Use observations as evidence, "
+                f"current turn's tool schemas are available; {_NATIVE_ARTIFACT_CALLS}. "
+                "Use observations as evidence, "
                 "create and verify every requested output, recover from errors, and "
                 "finish only when complete or blocked."
             )
         parts = [
-            ("You are an AI assistant. Tool availability is turn-local." if textual else
-             "You are an AI assistant. Use the native tool schemas for this turn. "
-             "Keep tool calls separate from your reply."),
+            f"You are an AI assistant. {_NATIVE_CALLS}",
             api_agent_rules,
         ]
         parts.extend(domain_rules_for_tools(included))
@@ -161,7 +168,7 @@ _DOMAIN_RULES = {
 - Launch known models manually by checking `list_serve_presets` before raw `serve_model`.
 - Downloads/serves run on a Cookbook server; pass the named `host` when the user names one.
 - Do not launch model servers manually with bash/ssh/tmux. Use `serve_model`/`serve_preset` so the UI can track and stop them.
-- After a successful serve, verify with `list_served_models`; if an external server is running but invisible, use `adopt_served_model`.""",
+- After a successful serve, verify with `list_served_models`; to chat with a server that was started elsewhere, add its address with `manage_endpoints`.""",
     "notes_calendar_tasks": """\
 ## Notes/calendar/tasks rules
 - Notes/todos/reminders use `manage_notes`, not memory. However, when the prompt contains "Selected notes and todos", those notes are already available as reference context: use them directly and do not list/search/view them again or ask permission to use them. Use `manage_notes` only for a requested change or when a fresh lookup is genuinely needed.
@@ -209,7 +216,7 @@ _DOMAIN_TOOL_MAP = {
     "web": set(WEB_TOOL_NAMES),
     "documents": {"create_document", "edit_document", "update_document", "suggest_document", "manage_documents"},
     "email": {"list_email_accounts", "list_emails", "search_emails", "read_email", "download_attachment", "scan_email_unsubscribes", "scan_spam", "unsubscribe_email", "send_email", "reply_to_email", "draft_email", "draft_email_reply", "ai_draft_email_reply", "bulk_email", "block_sender", "manage_email_state", "archive_email", "delete_email", "mark_email_read", "resolve_contact", "manage_contact"},
-    "cookbook": {"download_model", "serve_model", "serve_preset", "list_serve_presets", "list_served_models", "stop_served_model", "tail_serve_output", "list_downloads", "cancel_download", "search_hf_models", "list_cached_models", "list_cookbook_servers", "adopt_served_model"},
+    "cookbook": {"download_model", "serve_model", "serve_preset", "list_serve_presets", "list_served_models", "stop_served_model", "tail_serve_output", "list_downloads", "cancel_download", "search_hf_models", "list_cached_models", "list_cookbook_servers"},
     "notes_calendar_tasks": {"manage_notes", "manage_calendar", "manage_tasks"},
     "memory": {"manage_memory"},
     "skills": {"manage_skills"},
@@ -517,7 +524,7 @@ def get_builtin_overrides() -> dict:
         return {}
 
 
-def configured_prompt(tool_names, disabled_tools=None, *, compact=False, textual=False):
+def configured_prompt(tool_names, disabled_tools=None, *, compact=False):
     """Render the main profile from the shared catalog and active overrides."""
     overrides = {} if compact else get_builtin_overrides()
 
@@ -528,7 +535,6 @@ def configured_prompt(tool_names, disabled_tools=None, *, compact=False, textual
         tool_names,
         disabled_tools,
         compact=compact,
-        textual=textual,
         tool_sections=TOOL_SECTIONS,
         agent_preamble=_AGENT_PREAMBLE,
         agent_rules=_AGENT_RULES,

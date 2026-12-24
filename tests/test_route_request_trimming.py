@@ -48,9 +48,13 @@ async def _provider_request(monkeypatch, workspace, *, budget, window=None):
     return seen[0][0]
 
 
+def _is_clock(message):
+    return str(message["content"]).startswith("[Context \N{EM DASH} current date/time")
+
+
 def _shape(messages):
     return [(message["role"], message["content"][:11].strip()) for message in messages
-            if message["role"] != "system"]
+            if message["role"] != "system" and not _is_clock(message)]
 
 
 def _expected_shape(first_prior_turn):
@@ -72,6 +76,7 @@ async def test_provider_request_history_survives_per_budget(monkeypatch, securit
     provider = await _provider_request(monkeypatch, security_admin, budget=budget, window=window)
 
     assert _shape(provider["messages"]) == _expected_shape(first_prior_turn)
+    assert [_is_clock(message) for message in provider["messages"]].count(True) == 1
     assert all("_protected" not in message for message in provider["messages"])
     assert provider["messages"][-1]["content"] == FINAL_USER
 

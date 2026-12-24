@@ -24,6 +24,26 @@ def _capture_paused_effects(reader):
         reader.outcome.effect_assessments.extend(item.to_dict() for item in journal.effects.assessments())
 
 
+def _add_answer(transcript: list, spoken: list, event: dict) -> str | None:
+    """Add the answer text of a stream event, if it has any, to the transcript.
+
+    A final response replaces the text before it. ``spoken`` holds the places of
+    that text, so the judge does not read a claim that the run took back.
+    """
+    if event.get("type") == "final_response":
+        text = str(event.get("content") or "")
+        for index in spoken:
+            transcript[index] = ""
+        spoken.clear()
+    elif isinstance(event.get("delta"), str) and event.get("thinking") is not True:
+        text = event["delta"]
+    else:
+        return None
+    spoken.append(len(transcript))
+    transcript.append(text)
+    return text
+
+
 async def run_test_job(
     key,
     name,
@@ -57,6 +77,7 @@ async def run_test_job(
     # prose in the accumulated transcript cannot discharge an old effect.
     reader.outcome.effect_assessments.extend(job.get("_effect_assessments", []))
     say_buf = []
+    spoken = []
     skill_stats = {"turns": 0, "tool_calls": 0}
 
     def _flush_say():
@@ -82,12 +103,10 @@ async def run_test_job(
                 if job.get("status") == "cancelled" or asyncio.current_task().cancelling():
                     raise asyncio.CancelledError
                 for d in reader.feed(chunk):
-                    if isinstance(d.get("delta"), str) and d.get("thinking") is not True:
-                        say_buf.append(d["delta"]); transcript.append(d["delta"])
-                    elif d.get("type") == "final_response":
-                        text = str(d.get("content") or "")
-                        say_buf[:] = [text]
-                        transcript.append(text)
+                    if (text := _add_answer(transcript, spoken, d)) is not None:
+                        if d.get("type") == "final_response":
+                            say_buf.clear()
+                        say_buf.append(text)
                     elif d.get("type") == "tool_start":
                         _flush_say()
                         skill_stats["tool_calls"] += 1
@@ -133,7 +152,7 @@ async def run_test_job(
                     elif d.get("type") == "metrics":
                         data = d.get("data") or {}
                         try:
-                            skill_stats["turns"] = max(skill_stats["turns"], int(data.get("agent_rounds") or 0))
+                            skill_stats["turns"] = max(skill_stats["turns"], int(data.get("rounds") or 0))
                         except (TypeError, ValueError):
                             pass
                         try:
@@ -252,6 +271,7 @@ async def run_audit_arm(messages: list[dict], url, model, headers, owner,
     from src.agent_runtime.canonical_adapter import stream_application_turn
     reader = OutcomeReader()
     transcript = []
+    spoken = []
     approval_required = None
     stats = {"turns": 0, "tool_calls": 0}
     try:
@@ -272,9 +292,9 @@ async def run_audit_arm(messages: list[dict], url, model, headers, owner,
                 for d in reader.feed(chunk):
                     if d.get("error") or d.get("type") == "error":
                         raise SkillAuditUnavailable(str(d.get("error") or d.get("message") or "Audit stream failed"))
-                    if d.get("delta"):
-                        transcript.append(d["delta"])
-                    elif d.get("type") == "tool_start":
+                    if _add_answer(transcript, spoken, d) is not None:
+                        continue
+                    if d.get("type") == "tool_start":
                         stats["tool_calls"] += 1
                         transcript.append(f"\n[tool {d.get('tool')}] {str(d.get('command') or d.get('args') or '')[:300]}\n")
                     elif d.get("type") == "tool_output":
@@ -297,7 +317,7 @@ async def run_audit_arm(messages: list[dict], url, model, headers, owner,
                     elif d.get("type") == "metrics":
                         data = d.get("data") or {}
                         try:
-                            stats["turns"] = max(stats["turns"], int(data.get("agent_rounds") or 0))
+                            stats["turns"] = max(stats["turns"], int(data.get("rounds") or 0))
                         except (TypeError, ValueError):
                             pass
                         try:

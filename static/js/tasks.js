@@ -58,6 +58,9 @@ async function _fetchTasks() {
     _tasks = [];
   }
   _tasksFetched = true;
+  const tabCount = document.getElementById('tasks-tab-count');
+  if (tabCount) tabCount.textContent = _tasks.length;
+  _renderPermissionNote();
 }
 
 async function _runFirstOpenOnboarding() {
@@ -153,6 +156,16 @@ async function _resumeTask(id) {
     method: 'POST', credentials: 'same-origin',
   });
   if (!res.ok) throw new Error('Failed to resume task');
+}
+
+async function _allowTask(id) {
+  const res = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(id)}/allow`, {
+    method: 'POST', credentials: 'same-origin',
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not allow the task');
+  }
 }
 
 async function _runNow(id, force = false) {
@@ -647,20 +660,6 @@ const _CATEGORY_MAP = {
 // order is preserved for backwards-compatibility with users who've
 // learned where things are.
 const _CATEGORY_ORDER = ['Cookbook', 'Other', 'Calendar', 'Email', 'Chats', 'Documents', 'Memory', 'Research', 'Skills', 'Assistant', 'System'];
-const _CATEGORY_ICONS = {
-  Calendar:  '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
-  Email:     '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
-  Chats:     '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
-  Documents: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
-  Memory:    '<path d="M12 2a4 4 0 0 0-4 4v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2h-2V6a4 4 0 0 0-4-4z"/>',
-  Research:  '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
-  Skills:    '<path d="M9 11l3 3L22 4"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v15H6.5A2.5 2.5 0 0 0 4 19.5z"/>',
-  Assistant: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="10" r="3"/><path d="M7 18a5 5 0 0 1 10 0"/>',
-  System:    '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
-  // Cookbook icon — matches the recipe-book glyph used on the sidebar.
-  Cookbook:  '<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>',
-  Other:     '<circle cx="12" cy="12" r="3"/>',
-};
 
 function _categoryFor(task) {
   if (task.task_type === 'action' && task.action) {
@@ -818,6 +817,41 @@ function _renderTaskChips() {
   for (const c of cats) mkChip(`${c} (${counts[c]})`, c, _taskFilter === c);
 }
 
+const _needsPermission = (task) => !!task?.needs_permission;
+
+/** Tasks from an earlier version carry no permission, so nothing they do can run until their owner allows it. */
+function _renderPermissionNote() {
+  const note = document.getElementById('tasks-permission-note');
+  if (!note) return;
+  const waiting = _tasks.filter(_needsPermission);
+  note.hidden = !waiting.length;
+  note.textContent = '';
+  if (!waiting.length) return;
+  const text = document.createElement('p');
+  text.textContent = waiting.length === 1
+    ? 'One task was saved by an earlier version and needs your permission before it can run.'
+    : `${waiting.length} tasks were saved by an earlier version and need your permission before they can run.`;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'memory-toolbar-btn';
+  button.textContent = waiting.length === 1 ? 'Allow' : `Allow all ${waiting.length}`;
+  button.addEventListener('click', () => _doAllow(waiting.map(task => task.id), button));
+  note.append(text, button);
+}
+
+async function _doAllow(ids, button) {
+  if (button) button.disabled = true;
+  let allowed = 0;
+  let failure = null;
+  for (const id of ids) {
+    try { await _allowTask(id); allowed += 1; } catch (e) { failure = e; }
+  }
+  await _fetchTasks();
+  if (_activeTab === 'tasks') _renderMainView();
+  if (failure) uiModule?.showError(allowed ? `${allowed} of ${ids.length} tasks allowed. ${failure.message}` : failure.message);
+  else uiModule?.showToast(allowed === 1 ? 'Task allowed' : `${allowed} tasks allowed`);
+}
+
 function _renderCompletedTaskStatusShortcuts() {
   const bar = document.getElementById('tasks-completed-status-chips');
   if (!bar) return;
@@ -926,7 +960,10 @@ function _renderList() {
     const builtinBadge = task.is_builtin
       ? `<span class="task-builtin-badge${task.is_modified ? ' modified' : ''}" title="${task.is_modified ? 'Built-in task — edited from its default' : 'Built-in task'}">built-in${task.is_modified ? ' · edited' : ''}</span>`
       : '';
-    titleRow.innerHTML = `${_taskIcon(task)}<span class="memory-item-title">${_esc(task.name)}</span>${_taskAiMark(task)}${builtinBadge}<span style="flex:1;"></span>${statusBadge}<span class="doclib-card-chevron" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>`;
+    const permissionBadge = _needsPermission(task)
+      ? '<span class="task-builtin-badge modified">needs permission</span>'
+      : '';
+    titleRow.innerHTML = `${_taskIcon(task)}<span class="memory-item-title">${_esc(task.name)}</span>${_taskAiMark(task)}${builtinBadge}${permissionBadge}<span style="flex:1;"></span>${statusBadge}<span class="doclib-card-chevron" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>`;
 
     // ... menu button (hover to show)
     const actionsWrap = document.createElement('div');
@@ -994,6 +1031,14 @@ function _renderList() {
     detail.style.cssText = 'display:none;margin-top:7px;padding:8px 0 2px;border-top:1px solid var(--border);position:relative;';
     const detailActions = document.createElement('div');
     detailActions.style.cssText = 'display:flex;justify-content:flex-end;gap:6px;margin-top:7px;';
+    if (_needsPermission(task)) {
+      const allowBtn = document.createElement('button');
+      allowBtn.type = 'button';
+      allowBtn.className = 'memory-toolbar-btn task-detail-allow-btn';
+      allowBtn.textContent = 'Allow';
+      allowBtn.addEventListener('click', (e) => { e.stopPropagation(); _doAllow([task.id], allowBtn); });
+      detailActions.appendChild(allowBtn);
+    }
     if (task.status !== 'completed') {
       const runBtn = document.createElement('button');
       runBtn.className = 'memory-toolbar-btn task-detail-run-btn';
@@ -1133,14 +1178,6 @@ function _renderList() {
     setTimeout(() => list.classList.remove('tasks-just-opened'), 900);
   }
   _tasksCascadeNext = false;
-}
-
-function _btn(label, onClick) {
-  const b = document.createElement('button');
-  b.className = 'task-btn';
-  b.textContent = label;
-  b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
-  return b;
 }
 
 function _esc(s) {
@@ -1289,7 +1326,6 @@ function _showPresetPicker() {
       _showForm(null, p.taskType, p.triggerType);
     });
   });
-  document.getElementById('task-preset-cancel')?.addEventListener('click', () => _renderMainView());
 
   // Describe a task in plain language → AI drafts the structured task + opens the form.
   const aiInput = document.getElementById('task-ai-input');
@@ -2132,6 +2168,7 @@ function _runToActivityEntry(r) {
     ts: r.finished_at || r.started_at,
     status: r.status,
     model: r.model || '',
+    imagesAsLinks: r.images_as_links === true,
     endpointUrl: r.endpoint_url || '',
     sessionId: r.session_id || '',
     researchId: r.research_id || '',
@@ -2567,7 +2604,7 @@ function _renderCompletedPreviewEntry(entry) {
     .trim();
   let body;
   try {
-    body = markdownModule.mdToHtml(cleaned);
+    body = markdownModule.withImagesAsLinks(entry.imagesAsLinks, () => markdownModule.mdToHtml(cleaned));
   } catch {
     body = _escHtml(cleaned);
   }
@@ -2817,7 +2854,8 @@ function _renderActivityEntry(entry, opts = {}) {
     resultHtml = '';
   } else {
     try {
-      resultHtml = markdownModule.processWithThinking(markdownModule.squashOutsideCode(entry.result || ''));
+      resultHtml = markdownModule.withImagesAsLinks(entry.imagesAsLinks,
+        () => markdownModule.processWithThinking(markdownModule.squashOutsideCode(entry.result || '')));
     } catch {
       resultHtml = `<pre style="white-space:pre-wrap;word-break:break-word;">${_escHtml(entry.result || '')}</pre>`;
     }
@@ -3200,6 +3238,7 @@ export function openTasks(focusId, opts) {
           Add
         </button>
       </div>
+      <div id="tasks-permission-note" class="tasks-permission-note" role="status" hidden></div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;overflow:hidden;"></div>
       <div class="tasks-clock" id="tasks-clock"></div>
     </div>
@@ -3410,13 +3449,6 @@ function startNotificationPolling() {
   _notifInterval = setInterval(_pollTaskNotifications, 30000);
 }
 
-function stopNotificationPolling() {
-  if (_notifInterval) {
-    clearInterval(_notifInterval);
-    _notifInterval = null;
-  }
-}
-
-const tasksModule = { openTasks, closeTasks, isTasksOpen, startNotificationPolling, stopNotificationPolling };
+const tasksModule = { openTasks, closeTasks, isTasksOpen, startNotificationPolling, };
 export default tasksModule;
 window.tasksModule = tasksModule;

@@ -38,7 +38,7 @@ async function setup() {
       createMsgFooter: () => { const node = document.createElement('div'); node.className = 'msg-footer'; node.textContent = 'Copy'; return node; },
       displayMetrics: (node, metrics) => { node.dataset.metricsOwner = metrics.render_owner || ''; },
       _suppressRawToolOutput: () => false, safeToolScreenshotSrc: () => '', _isPrivateBrowserTool: () => false,
-      _toolDisplayInfo: () => ({}), renderToolIcon: () => '',
+      toolDisplayInfo: () => ({}), renderToolIcon: () => '',
       buildSourcesBox: () => '<div class="sources-section">Sources</div>',
       buildFindingsBox: () => '<div class="sources-section">Findings</div>',
       buildRagSourcesBox: () => '<details class="rag-sources"><summary>Documents</summary></details>',

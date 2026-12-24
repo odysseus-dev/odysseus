@@ -161,8 +161,3 @@ export function lookRecipeSteps(text, opts = {}) {
   }
   return null;
 }
-
-export function hasNamedLook(text) {
-  const s = String(text || '');
-  return NAMED_LOOKS.some((entry) => entry.re.test(s));
-}

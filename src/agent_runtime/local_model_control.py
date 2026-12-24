@@ -45,11 +45,12 @@ def model_control_headers(tool, content, owner, payload, *, scheduled=False):
         return
     from src.agent_runtime.authority import active_request_authority, ExactOperation
     from src.agent_runtime.remote_resources import active_backend_operation
+    from src.owner_identity import acting_owner
     from src.tool_security import owner_is_admin_or_single_user
     authority = active_request_authority()
     operation = ExactOperation.normalize(tool, content)
     backend = active_backend_operation()
-    if (authority is None or authority.owner != str(owner or "").strip().casefold()
+    if (authority is None or authority.owner != acting_owner(owner)
             or tool not in _ROUTES or not owner_is_admin_or_single_user(owner)):
         raise ResourceIdentityError("Local model producer has no matching server authority")
     if scheduled:

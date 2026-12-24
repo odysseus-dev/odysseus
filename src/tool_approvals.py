@@ -27,6 +27,7 @@ from src.tool_approval_scopes import (
 from src.tool_capabilities import ToolCapabilities, capabilities_for_action, qualified_native_capability
 from src.agent_runtime.authority import ExactOperation, RequestAuthority, _json, current_capability_scope
 from src.agent_runtime.resources import NativeBackendResource
+from src.owner_identity import acting_owner as _normalized_owner
 
 if TYPE_CHECKING:
     from src.agent_runtime.mailbox import MailboxMessage
@@ -39,10 +40,6 @@ if TYPE_CHECKING:
 
 DEFAULT_APPROVAL_TTL_SECONDS = 10 * 60
 DEFAULT_MAX_PENDING_APPROVALS = 2048
-
-
-def _normalized_owner(owner: Any) -> str:
-    return str(owner or "").strip().casefold()
 
 
 def _normalized_workspace(workspace: Any) -> str:
@@ -294,6 +291,10 @@ class PendingToolApproval:
                 "document_version": self.document_version,
             },
         }
+        from src.agent_runtime.user_mcp import describe
+
+        if mcp_source := describe(self.tool_name):
+            payload["action"]["mcp_source"] = mcp_source
         if self.exact_only:
             payload['question'] = 'Allow this exact operation?'
             payload['options'] = [

@@ -46,16 +46,6 @@ function disableToolToggles() {
   });
 }
 
-/** Restore tool toggles to pre-compare state. */
-function restoreToolToggles() {
-  if (!state._savedToggles) return;
-  Object.entries(state._savedToggles).forEach(([id, wasChecked]) => {
-    const chk = document.getElementById(id);
-    if (chk && wasChecked && !chk.checked) { chk.checked = true; chk.dispatchEvent(new Event('change')); }
-  });
-  state._savedToggles = null;
-}
-
 /** Show model selection modal with dynamic model list + toggles. */
 async function showModelSelector() {
   return new Promise((resolve) => {
@@ -1417,4 +1407,4 @@ async function showModelSelector() {
   });
 }
 
-export { showModelSelector, disableToolToggles, restoreToolToggles, _syncToolbarIndicator };
+export { showModelSelector, disableToolToggles, _syncToolbarIndicator };

@@ -30,8 +30,8 @@ def test_selected_server_helpers_prefer_profile_key_before_host_fallback():
 
 
 def test_cookbook_submodules_resolve_visible_profile_selection():
-    assert "_serverByVal?.(_ssv)" in DOWNLOAD
-    assert "_serverByVal?.(_envState.remoteServerKey || _envState.remoteHost || '')" in DOWNLOAD
+    assert "_serverByVal(server)" in DOWNLOAD
+    assert HWFIT.count("_runModelDownload(modelData, backend, _currentServerValue())") == 2
     assert "_serverByVal?.(zombieCandidate.remoteServerKey || zombieCandidate.payload?.remote_server_key || _zh)" in DOWNLOAD
     assert "_serverByVal(_envState.remoteServerKey || remoteHost)" in HWFIT
     assert "hk: _currentServerValue()" in HWFIT
@@ -49,7 +49,7 @@ def test_serve_launch_preflights_use_selected_target_and_port():
     assert "const _probeHost = (launchTarget.host || '').trim();" in SERVE
     assert "if (launchTarget.port) _probeParams.set('ssh_port', launchTarget.port);" in SERVE
     assert "const _portHost = (launchTarget.host || '').trim();" in SERVE
-    assert "StrictHostKeyChecking=no ${_sshPrefix(launchTarget.port)}${_portHost}" in SERVE
+    assert "sshScript(_portHost, _checkInner, { port: launchTarget.port" in SERVE
     assert "const serveHost = launchTarget.host || '';" in SERVE
     assert SERVE.index(launch_target) < SERVE.index("const _runningMod = await import('./cookbookRunning.js');")
 

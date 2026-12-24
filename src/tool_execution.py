@@ -28,10 +28,14 @@ from typing import Any, Awaitable, Callable, Dict, Iterator, Optional, Tuple
 from src.tool_security import (
     BUILTIN_EMAIL_TOOLS,
     email_tool_policy_names,
-    is_public_blocked_tool,
     owner_is_admin_or_single_user,
 )
-from src.tool_capabilities import ToolRunSecurityContext, blocked_tool_result, qualified_native_capability
+from src.tool_capabilities import (
+    ToolRunSecurityContext,
+    blocked_tool_result,
+    qualified_native_capability,
+    tool_needs_admin,
+)
 from src.tool_approvals import ExactToolApproval
 from src.tool_policy import ToolPolicy
 from src.client_tool_contract import TUI_ROUTED_BRIDGE_TOOL_NAMES
@@ -44,7 +48,7 @@ from src.constants import (
     WORKSPACE_MOUNT,
 )
 from src.path_confinement import canonical_root, confine, is_inside
-from src.tool_utils import _truncate, get_mcp_manager
+from src.tool_utils import _truncate, clip_middle, get_mcp_manager
 from src.tool_types import ToolBlock
 from src.agent_runtime.resource_binding import (
     NATIVE_FILESYSTEM_TOOLS, active_resource_operation, bind_resource_operation,
@@ -955,6 +959,18 @@ def _is_app_state_path(resolved: str) -> bool:
     )
 
 
+def require_not_own_code(resolved: str) -> None:
+    """Refuse to change this installation: its files run outside of any containment.
+
+    The data directory has rules of its own (``_is_app_state_path``).
+    """
+    from src.constants import BASE_DIR, DATA_DIR
+    if (_path_within_conservative(resolved, os.path.realpath(BASE_DIR))
+            and not _path_within(resolved, os.path.realpath(DATA_DIR))):
+        raise ValueError("this file belongs to the running Odysseus installation, which tools can read but not "
+                         "change; use a separate copy of the project as the workspace")
+
+
 def _is_hardlinked_regular_file(resolved: str) -> bool:
     """Reject inode aliases that can smuggle DATA_DIR state into an allow root."""
     try:
@@ -1095,6 +1111,13 @@ def _resolve_tool_path(raw_path: str) -> str:
     raise ValueError(
         f"path '{raw_path}' is outside the allowed roots"
     )
+
+
+def _resolve_write_path(raw_path: str) -> str:
+    """:func:`_resolve_tool_path` for a tool that changes the file."""
+    resolved = _resolve_tool_path(raw_path)
+    require_not_own_code(resolved)
+    return resolved
 
 
 def _resolve_tool_path_in_workspace(workspace: str, raw_path: str) -> str:
@@ -1749,8 +1772,7 @@ async def execute_tool_block(
     # Credential denial precedes authority, exact approval claim and bridges.
     if (isinstance(security_context, ToolRunSecurityContext)
             and security_context.delegated_credential):
-        from src.tool_capabilities import delegated_tool_is_blocked
-        if delegated_tool_is_blocked(getattr(block, "tool_type", None), getattr(block, "content", None)):
+        if tool_needs_admin(getattr(block, "tool_type", None), getattr(block, "content", None)):
             decision = security_context.decision_for(block.tool_type, block.content)
             return blocked_tool_result(block.tool_type, decision.reason)
         if exact_approval is not None:
@@ -2330,7 +2352,7 @@ async def _execute_tool_block_impl(
         do_download_model, do_serve_model, do_list_served_models, do_stop_served_model,
         do_tail_serve_output,
         do_list_downloads, do_cancel_download, do_search_hf_models, do_list_cached_models,
-        do_list_serve_presets, do_serve_preset, do_adopt_served_model,
+        do_list_serve_presets, do_serve_preset,
         do_list_cookbook_servers,
         do_edit_image, do_trigger_research, do_manage_research, do_resolve_contact,
         do_manage_contact,
@@ -2449,7 +2471,7 @@ async def _execute_tool_block_impl(
     # container). User-disabled, guide-only, and admin-tool gates above still
     # win; only the deployment-local public restriction is inapplicable.
     if (
-        is_public_blocked_tool(tool)
+        tool_needs_admin(tool, content)
         and not _owner_is_admin(owner)
         and not bridge_owns_tool
     ):
@@ -2720,9 +2742,6 @@ async def _execute_tool_block_impl(
     elif tool == "serve_preset":
         desc = "serve_preset"
         result = await dispatched(do_serve_preset(content, owner=owner))
-    elif tool == "adopt_served_model":
-        desc = "adopt_served_model"
-        result = await dispatched(do_adopt_served_model(content, owner=owner))
     elif tool == "list_cookbook_servers":
         desc = "list_cookbook_servers"
         result = await dispatched(do_list_cookbook_servers(content, owner=owner))
@@ -2757,7 +2776,7 @@ async def _execute_tool_block_impl(
     elif tool in BUILTIN_EMAIL_TOOLS:
         # Bare email tool name from fenced-block models (e.g. Ollama) — route to MCP email server.
         # Non-admin owners never reach here: BUILTIN_EMAIL_TOOLS ⊆ NON_ADMIN_BLOCKED_TOOLS,
-        # so is_public_blocked_tool() above already rejected them.
+        # so tool_needs_admin() above already rejected them.
         mcp = get_mcp_manager()
         qualified = f"mcp__email__{tool}"
         desc = f"email: {tool}"
@@ -2986,4 +3005,5 @@ def format_tool_result(description: str, result: Dict) -> str:
     # External execution bridges are allowed to return canonical result shapes
     # without using the built-in tools' output cap. Bound the final model-facing
     # text here so one verbose command cannot consume the next request window.
-    return _truncate("\n".join(parts))
+    # The end goes with the start: it holds the exit code and usually the reason.
+    return clip_middle("\n".join(parts))

@@ -6,13 +6,13 @@ onnxruntime>=1.20,<2
 #
 # Note: fastembed and the built-in Chroma v2 HTTP client (src/chroma_http.py)
 # cover RAG, semantic memory, and tool selection. Speech-to-text remains
-# optional because both consumers lazy-load it and return an installation hint
+# optional because its consumer lazy-loads it and returns an installation hint
 # when it is absent.
 
-# Local speech-to-text (microphone -> text) via faster-whisper, for the
-# "local" STT provider. Runs on CPU out of the box (CTranslate2 backend, no
-# torch needed). Install if you want to dictate/transcribe with the mic
-# without sending audio to an external endpoint.
+# Local speech-to-text via faster-whisper, for the agent's transcribe_media
+# tool. Runs on CPU out of the box (CTranslate2 backend, no torch needed).
+# Install if you want the agent to write down what is said in audio and video
+# files without sending them to an external endpoint.
 # Optional extra: install `torch` too if you have a CUDA GPU and want
 # GPU-accelerated transcription — it's auto-detected, CPU is used otherwise.
 faster-whisper

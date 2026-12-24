@@ -16,9 +16,11 @@ from core.database import SessionLocal
 from core.database import Session as DBSession, ModelEndpoint
 from src.llm_core import normalize_model_id
 from src.endpoint_resolver import normalize_base
-from src.context_compactor import maybe_compact, trim_for_context
+from src.context_compactor import maybe_compact, start_with_user_message, trim_for_context
+from src.owner_identity import is_local_operator
 from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
+from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
 from src.prompt_security import untrusted_context_message
 from src.tool_history import project_tool_history, replay_enabled
 from src.attachment_refs import attachment_ref
@@ -1351,11 +1353,9 @@ async def build_chat_context(
     # YouTube transcripts
     for transcript in preprocessed.youtube_transcripts:
         preface.append(untrusted_context_message("youtube transcript", transcript))
-    for source in youtube_prefetch_sources(
+    web_sources = merge_web_sources(web_sources, youtube_prefetch_sources(
         preprocessed.text_for_context, preprocessed.youtube_transcripts
-    ):
-        if not any(existing.get("url") == source["url"] for existing in web_sources):
-            web_sources.append(source)
+    ))
 
     # Normalize model ID. Prefer cached endpoint models so group chat does not
     # re-hit slow local /models endpoints on every participant turn.
@@ -1375,26 +1375,6 @@ async def build_chat_context(
         context_msgs = _attach_history_coordinates(context_msgs, sess.history)
     messages = preface + context_msgs
 
-    # Current date/time — injected as a standalone *user*-role context message
-    # placed immediately before the latest user turn, NOT folded into the
-    # system prompt. Its text changes every minute, and local OpenAI-compatible
-    # backends (llama.cpp / LM Studio) key their KV-cache prefix off the
-    # system message byte-for-byte; mixing ever-changing timestamp text into
-    # it would invalidate the cached prefix on every request (issue #2927).
-    # Placing it at the tail also keeps it out of the stable
-    # preface+history prefix, so that prefix stays byte-identical turn over
-    # turn (modulo the genuinely new history entries) and the cache survives.
-    if not agent_mode:
-        try:
-            from src.user_time import current_datetime_context_message
-            _dt_msg = current_datetime_context_message()
-            if messages and messages[-1].get("role") == "user":
-                messages.insert(len(messages) - 1, _dt_msg)
-            else:
-                messages.append(_dt_msg)
-        except Exception:
-            logger.debug("Failed to add current date/time context", exc_info=True)
-
     route_messages = list(messages)
     # Explicit fallback routing must shape from the same route-neutral prompt
     # for every candidate. Running selected-model compaction here would mutate
@@ -1407,7 +1387,7 @@ async def build_chat_context(
     if defer_context_shaping:
         context_length = (
             prepared_window.get("context_length")
-            or get_context_length(sess.endpoint_url, sess.model)
+            or await asyncio.to_thread(get_context_length, sess.endpoint_url, sess.model)
         )
         was_compacted = False
     else:
@@ -1418,7 +1398,8 @@ async def build_chat_context(
     _before_trim_messages = len(messages)
     _before_trim_tokens = estimate_tokens(messages)
     if not defer_context_shaping:
-        messages = trim_for_context(messages, context_length)
+        messages = start_with_user_message(trim_for_context(messages, context_length))
+    route_messages = start_with_user_message(route_messages)
     _after_trim_messages = len(messages)
     _after_trim_tokens = estimate_tokens(messages)
     _context_trimmed = _after_trim_messages < _before_trim_messages or _after_trim_tokens < _before_trim_tokens
@@ -1431,6 +1412,10 @@ async def build_chat_context(
     if agent_mode and not incognito and replay_enabled():
         messages = project_tool_history(messages)
         route_messages = project_tool_history(route_messages)
+    elif not agent_mode:
+        # The agent engine does this itself, once it has checked the history.
+        messages = with_time_context(retrieved_context_beside_latest_turn(messages))
+        route_messages = with_time_context(retrieved_context_beside_latest_turn(route_messages))
 
     return ChatContext(
         preface=preface,
@@ -1474,7 +1459,9 @@ def accumulate_token_usage(session_id: str, metrics: dict, *, session_identity=N
         query = db.query(DBSession).filter(DBSession.id == session_id)
         if session_identity is not None:
             owner, incarnation = session_identity
-            query = query.filter(DBSession.owner == owner, DBSession.incarnation == incarnation)
+            query = query.filter(DBSession.incarnation == incarnation)
+            if not is_local_operator(owner):
+                query = query.filter(DBSession.owner == owner)
         fields = {
             DBSession.total_input_tokens: func.coalesce(DBSession.total_input_tokens, 0) + in_t,
             DBSession.total_output_tokens: func.coalesce(DBSession.total_output_tokens, 0) + out_t,
@@ -1696,6 +1683,15 @@ def clean_thinking_for_save(content: str, metadata: dict | None = None) -> tuple
     return content, md
 
 
+def merge_web_sources(known: Optional[list], found: Optional[list]) -> list:
+    """Add the sources whose address is not listed yet, in the order they were found."""
+    merged = {}
+    for source in [*(known or []), *(found or [])]:
+        if isinstance(source, dict) and source.get("url"):
+            merged.setdefault(source["url"], source)
+    return list(merged.values())
+
+
 def save_assistant_response(
     sess,
     session_manager,
@@ -1874,12 +1870,15 @@ def run_post_response_tasks(
     awaiting_user = decision.get("status") == "awaiting_user"
     allow_background_extraction = allow_background_extraction and not awaiting_user
 
-    # Memory extraction — only every 4th message pair to avoid excess LLM calls
-    _msg_count = len(sess.history) if hasattr(sess, 'history') else 0
-    _should_extract = (_msg_count >= 4) and (_msg_count % 4 == 0)
-    _chat_memory_extract = getattr(sess, "memory_extraction_enabled", True) is not False
-    if allow_background_extraction and not incognito and not compare_mode and _chat_memory_extract and _should_extract and uprefs.get("auto_memory", True):
-        from services.memory.memory_extractor import extract_and_store
+    may_learn = bool(
+        allow_background_extraction and not incognito and not compare_mode
+        and getattr(sess, "memory_extraction_enabled", True) is not False
+        and uprefs.get("auto_memory", True))
+    learn_now = False
+    if may_learn:
+        from services.memory.memory_extractor import extract_and_store, learning_is_due
+        learn_now = learning_is_due(sess)
+    if learn_now:
         from src.task_endpoint import resolve_task_endpoint
         t_url, t_model, t_headers = resolve_task_endpoint(
             sess.endpoint_url, sess.model, sess.headers, owner=owner,
@@ -1889,15 +1888,10 @@ def run_post_response_tasks(
             t_url, t_model, t_headers,
         )))
 
-    if (
-        allow_background_extraction
-        and not incognito
-        and not compare_mode
-        and _chat_memory_extract
-        and _should_extract
-        and uprefs.get("auto_memory", True)
-        and character_name
-    ):
+    # The persona's notes are rewritten as a whole, so every second message is enough.
+    _user_messages = sum(1 for item in getattr(sess, "history", None) or []
+                         if (item.get("role") if isinstance(item, dict) else getattr(item, "role", None)) == "user")
+    if may_learn and character_name and _user_messages and _user_messages % 2 == 0:
         if preset_manager is not None:
             from services.memory.memory_extractor import update_persona_memory
             from src.task_endpoint import resolve_task_endpoint

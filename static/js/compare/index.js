@@ -12,36 +12,33 @@
 // ── Submodule imports ──
 import state from './state.js';
 import { downloadBlob } from '../shared/platform/downloads.js';
-import { EVAL_PROMPTS, WAVE_FRAMES,
-  ICON_DICE, ICON_EXPAND, ICON_COLLAPSE, ICON_CLOSE,
-  ICON_REROLL, ICON_COPY, ICON_PLAY, ICON_CODE,
-  ICON_PARALLEL, ICON_SEQUENTIAL,
-  EYE_OPEN, EYE_CLOSED, SAVE_ICON, CHAT_ICON,
-  SEND_SVG, VOTES_STORAGE_KEY,
+import {
+  EVAL_PROMPTS, ICON_DICE, ICON_EXPAND, ICON_REROLL, ICON_COPY, ICON_PLAY, SEND_SVG,
 } from './icons.js?v=20260908compareprompts1';
 import { fetchModels, _persistSelections, _modelDisplayNames, getExcludedModels, setExcludedModels } from './models.js';
-import { showModelSelector, disableToolToggles, restoreToolToggles, _syncToolbarIndicator } from './selector.js?v=20260903compareprobe4';
-import { _checkUnprobed, _clearProbeWaves } from './probe.js';
-import { streamToPane, _renderSearchResults, _runSynthForPane, _formatMs, registerStreamActions } from './stream.js?v=20260908panestatspopup2';
 import {
-  stopAll, stopPane, rerollPane, shufflePanePositions, resetCompare,
-  _addPane, _removePane, toggleExpandPane, togglePanePreview, copyPaneResponse,
-  _showModelSwapDropdown, _createAndAppendPane, _autoPreviewHtml,
-  mountMobilePaneTabs, syncShuffleButtonPlacement,
-  paneSettingsButtonHtml, togglePaneSettings,
-  registerPaneActions,
+  showModelSelector, disableToolToggles, _syncToolbarIndicator,
+} from './selector.js?v=20260903compareprobe4';
+import { _checkUnprobed } from './probe.js';
+import {
+  streamToPane, _renderSearchResults, _runSynthForPane, registerStreamActions,
+} from './stream.js?v=20260908panestatspopup2';
+import {
+  stopAll, stopPane, rerollPane, shufflePanePositions, resetCompare, _addPane, _removePane,
+  toggleExpandPane, togglePanePreview, copyPaneResponse, _showModelSwapDropdown,
+  _autoPreviewHtml, mountMobilePaneTabs, syncShuffleButtonPlacement, paneSettingsButtonHtml,
+  togglePaneSettings, registerPaneActions,
 } from './panes.js?v=20260908compareheader1';
-import { handleVote, buildVoteBar, addFinishBadge, spawnConfetti, _saveVote, registerCompareActions } from './vote.js?v=20260828resendcaldrag1';
+import {
+  handleVote, buildVoteBar, registerCompareActions,
+} from './vote.js?v=20260828resendcaldrag1';
 import { showScoreboard } from './scoreboard.js?v=20260909voteconfirmalign1';
 
 // ── External dependency imports ──
 import Storage from '../storage.js';
 import uiModule from '../ui.js?v=20260916largetoolscroll1';
-import sessionModule from '../sessions.js';
 import spinnerModule from '../spinner.js';
 import themeModule from '../theme.js?v=20260911organsrain1';
-import presetsModule from '../presets.js?v=20260908personaname1';
-import markdownModule from '../markdown.js';
 import { bindMenuDismiss } from '../escMenuStack.js';
 
 var escapeHtml = uiModule.esc;
@@ -337,15 +334,9 @@ async function _buildCompareUI() {
     }
   }
 
-  // 3. Hide mobile new-chat button during compare
-  const _mobileNewBtn = document.getElementById('mobile-new-chat-btn');
-  if (_mobileNewBtn) {
-    _mobileNewBtn.dataset.cmpWasDisplay = _mobileNewBtn.style.display;
-    _mobileNewBtn.style.display = 'none';
-  }
 
   // 4. Save toolbar indicator display states before hiding
-  const indicatorIds = ['overflow-tts-btn', 'overflow-attach-btn', 'overflow-rag-btn', 'overflow-research-btn', 'overflow-doc-btn', 'rag-indicator-btn', 'research-toggle-btn'];
+  const indicatorIds = ['overflow-tts-btn', 'overflow-attach-btn', 'overflow-rag-btn', 'overflow-doc-btn', 'rag-indicator-btn', 'research-toggle-btn'];
   state._savedIndicatorDisplay = {};
   indicatorIds.forEach(id => {
     const el = document.getElementById(id);
@@ -646,7 +637,7 @@ async function _buildCompareUI() {
   _setupEvalPicker();
 
   // 12. Hide tool buttons that don't apply during compare
-  ['overflow-tts-btn', 'overflow-attach-btn', 'overflow-rag-btn', 'overflow-research-btn', 'overflow-doc-btn', 'rag-indicator-btn', 'web-toggle-btn', 'bash-toggle-btn', 'overflow-plus-btn'].forEach(id => {
+  ['overflow-tts-btn', 'overflow-attach-btn', 'overflow-rag-btn', 'overflow-doc-btn', 'rag-indicator-btn', 'web-toggle-btn', 'bash-toggle-btn', 'overflow-plus-btn'].forEach(id => {
     const el = document.getElementById(id);
     if (el) { el.style.display = 'none'; el.style.pointerEvents = 'none'; }
   });
@@ -670,13 +661,13 @@ function _setSendBtn(mode) {
     btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
     btn.title = 'Stop all models';
     btn.dataset.mode = 'streaming';
-    btn.classList.remove('mic-mode', 'newchat-mode');
+    btn.classList.remove('newchat-mode');
   } else {
     btn.dataset.mode = '';
     btn.innerHTML = SEND_SVG;
     btn.style.color = '';
     btn.title = 'Send to all models';
-    btn.classList.remove('mic-mode', 'newchat-mode', 'newchat-expanded');
+    btn.classList.remove('newchat-mode', 'newchat-expanded');
   }
 }
 
@@ -1266,64 +1257,6 @@ function _exportPrint() {
   w.document.close();
 }
 
-async function _exportComparison(btn) {
-  const grid = document.querySelector('.compare-grid');
-  if (!grid) return;
-  const panes = grid.querySelectorAll('.compare-pane');
-  if (!panes.length) return;
-
-  const prompt = state._lastPrompt || '(no prompt yet — run a comparison first)';
-  const expected = state._expectedAnswer || '';
-  const date = new Date().toISOString().slice(0, 19).replace('T', ' ');
-
-  let md = '# Compare\n\n';
-  md += '**When:** ' + date + '\n';
-  md += '**Type:** ' + (state._compareMode || 'chat') + (state._blindMode ? ' (blind)' : '') + '\n';
-  md += '**Prompt:**\n\n```\n' + prompt + '\n```\n\n';
-  if (expected) md += '**Expected answer:** `' + expected + '`\n\n';
-
-  panes.forEach((pane, i) => {
-    const m = state._selectedModels[i];
-    const name = m ? (m.name || m.model) + (m.endpointName ? ' (' + m.endpointName + ')' : '') : 'Model ' + (i + 1);
-    const body = pane.querySelector('.compare-text-content, .msg-body, .body');
-    const text = body ? (body.innerText || body.textContent || '').trim() : '';
-    const metrics = state._paneMetrics[i];
-    const grade = pane.querySelector('.pane-grade-badge');
-    const gradeMark = grade ? (grade.classList.contains('pass') ? ' ✓' : ' ✗') : '';
-
-    md += '## ' + name + gradeMark + '\n\n';
-    if (metrics) {
-      const bits = [];
-      if (metrics.output_tokens != null) bits.push(metrics.output_tokens + ' tokens');
-      if (metrics.tokens_per_second != null) bits.push(metrics.tokens_per_second + ' tok/s');
-      if (metrics.response_time != null) bits.push(metrics.response_time + 's');
-      if (bits.length) md += '_' + bits.join(' · ') + '_\n\n';
-    }
-    md += text ? text + '\n\n' : '_(no response)_\n\n';
-    md += '---\n\n';
-  });
-
-  // Copy to clipboard
-  const origLabel = btn ? btn.innerHTML : '';
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(md);
-    } else {
-      const ta = document.createElement('textarea');
-      ta.value = md; document.body.appendChild(ta);
-      ta.select(); document.execCommand('copy'); ta.remove();
-    }
-    if (btn) {
-      btn.innerHTML = '<span style="font-size:11px;">Copied!</span>';
-      setTimeout(() => { btn.innerHTML = origLabel; }, 1500);
-    }
-  } catch (e) {
-    if (btn) {
-      btn.innerHTML = '<span style="font-size:11px;color:var(--color-error);">Failed</span>';
-      setTimeout(() => { btn.innerHTML = origLabel; }, 2000);
-    }
-  }
-}
 
 /**
  * Build the eval-prompts picker — shown only during compare. Mirrors the
@@ -1529,11 +1462,6 @@ function cleanupResults() {
     const sidebar = document.getElementById('sidebar');
     if (sidebar) sidebar.classList.remove('hidden');
     state._sidebarWasHidden = false;
-  }
-  const _mobileNewRestore = document.getElementById('mobile-new-chat-btn');
-  if (_mobileNewRestore && _mobileNewRestore.dataset.cmpWasDisplay !== undefined) {
-    _mobileNewRestore.style.display = _mobileNewRestore.dataset.cmpWasDisplay;
-    delete _mobileNewRestore.dataset.cmpWasDisplay;
   }
   state._hasVisibleResults = false;
 

@@ -134,31 +134,6 @@ def test_resolve_upload_file_path_skips_hidden_dirs_caches_misses_and_invalidate
     assert os.path.realpath(resolved) == os.path.realpath(str(new_file))
 
 
-# dev's legacy agent loop scanned the request for local media paths with this
-# helper. Harness V2 retired that loop and its canonical runtime does not scan
-# request prose for media paths, so the helper and its input surface are absent.
-@pytest.mark.xfail(strict=True, raises=ImportError,
-                   reason="dev's legacy agent loop media path scan is retired by Harness V2")
-def test_explicit_local_media_files_linear_under_repeated_prefixes():
-    from src.agent_loop import _explicit_local_media_files
-
-    assert _explicit_local_media_files(
-        "Inspect /workspace/fixtures/video.mp4 and ../clip.png, then ./img.webp"
-    ) == ["/workspace/fixtures/video.mp4", "../clip.png", "./img.webp"]
-    assert _explicit_local_media_files("(/workspace/report.pdf)") == ["/workspace/report.pdf"]
-    assert _explicit_local_media_files("/workspace/a.png/workspace/b.jpg") == [
-        "/workspace/a.png",
-        "/workspace/b.jpg",
-    ]
-    assert _explicit_local_media_files("Read /workspace/report.csv") == []
-
-    # Adversarial repeated prefixes with no matching extension must stay linear
-    payload = "/workspace/" * 4000
-    t0 = time.perf_counter()
-    assert _explicit_local_media_files(payload) == []
-    elapsed = time.perf_counter() - t0
-    assert elapsed < 0.05, f"_explicit_local_media_files regressed to superlinear: {elapsed:.3f}s"
-
 
 def test_recent_generated_images_registry_enforces_hard_cap():
     from src import generated_images as gi

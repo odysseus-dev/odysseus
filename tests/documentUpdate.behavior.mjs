@@ -6,7 +6,7 @@
  * Run through tests/documentUpdate.test.mjs, which enables vm modules.
  */
 
-import test, { describe, it, before, beforeEach, mock } from 'node:test';
+import { describe, it, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -100,7 +100,6 @@ function installDom() {
     'doc-editor-wrap',
     'doc-editor-pane',
     'overflow-doc-btn',
-    'doc-indicator-btn',
     'doc-version-badge',
     'doc-title-input',
     'doc-language-select',
@@ -339,8 +338,7 @@ async function loadDocumentUpdate() {
 
   const entryUrl = pathToFileURL(entryPath).href;
   const src = fs.readFileSync(entryPath, 'utf8');
-  const entrySource = src + '\nexport { lineDiff, animateDocChange };';
-  const entry = new SourceTextModule(entrySource, {
+  const entry = new SourceTextModule(src, {
     identifier: entryUrl,
     initializeImportMeta(meta) { meta.url = entryUrl; },
   });
@@ -408,72 +406,8 @@ describe('documentUpdate', () => {
     }
     dom.elements.get('doc-csv-preview').style.display = 'none';
     dom.elements.get('overflow-doc-btn').classList = classList();
-    dom.elements.get('doc-indicator-btn').classList = classList();
     dom.elements.get('doc-editor-wrap').classList = classList();
     globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
-  });
-
-  it('maps diffLines entries and refuses diffs over the cell limit', () => {
-    assert.deepEqual(env.api.lineDiff('alpha\nbeta', 'alpha\ngamma'), [
-      { type: 'same', text: 'alpha' },
-      { type: 'del', text: 'beta' },
-      { type: 'add', text: 'gamma' },
-    ]);
-    assert.deepEqual(env.api.lineDiff('only', 'only'), [
-      { type: 'same', text: 'only' },
-    ]);
-    assert.equal(env.api.lineDiff(`${'x\n'.repeat(800)}`, `${'y\n'.repeat(800)}`), null);
-  });
-
-  it('skips animation when the textarea is missing, the text is unchanged, or the diff is too large', async () => {
-    dom.elements.delete('doc-editor-textarea');
-    assert.equal(await env.api.animateDocChange('a', 'b'), false);
-    dom.elements.set('doc-editor-textarea', dom.textarea);
-
-    assert.equal(await env.api.animateDocChange('same', 'same'), true);
-    assert.equal(dom.textarea.value, '');
-    assert.equal(calls.syncHl, 0);
-
-    assert.equal(await env.api.animateDocChange(`${'x\n'.repeat(800)}`, `${'y\n'.repeat(800)}`), false);
-    assert.equal(dom.textarea.readOnly, false);
-  });
-
-  it('shows a line diff and then applies the saved text', async () => {
-    mock.timers.enable({ apis: ['setTimeout'] });
-    try {
-      const pending = env.api.animateDocChange('alpha', 'beta');
-      const overlay = dom.editorArea.children.find(child => child.className === 'doc-diff-overlay');
-      assert.ok(overlay);
-      assert.match(overlay.children[0].innerHTML, /−1/);
-      assert.match(overlay.children[0].innerHTML, /\+1/);
-      assert.equal(dom.textarea.readOnly, true);
-      assert.equal(dom.elements.get('doc-editor-wrap').classList.contains('animating'), true);
-
-      await mock.timers.tick(2500);
-      await mock.timers.tick(400);
-      assert.equal(await pending, true);
-      assert.equal(dom.textarea.value, 'beta');
-      assert.equal(dom.textarea.readOnly, false);
-      assert.equal(calls.syncHl, 2);
-      assert.equal(dom.editorArea.children.includes(overlay), false);
-      assert.equal(dom.elements.get('doc-editor-wrap').classList.contains('animating'), false);
-    } finally {
-      mock.timers.reset();
-    }
-  });
-
-  it('cancels an in-flight animation before a no-op change returns', async () => {
-    mock.timers.enable({ apis: ['setTimeout'] });
-    try {
-      const pending = env.api.animateDocChange('alpha', 'beta');
-      assert.equal(await env.api.animateDocChange('beta', 'beta'), true);
-      await mock.timers.tick(2500);
-      assert.equal(await pending, false);
-      assert.equal(dom.textarea.value, '');
-      assert.equal(dom.textarea.readOnly, false);
-    } finally {
-      mock.timers.reset();
-    }
   });
 
   it('creates a document, opens a closed panel, and bumps navigation once', () => {
@@ -510,7 +444,6 @@ describe('documentUpdate', () => {
     assert.equal(dom.elements.get('doc-title-input').value, 'Notes');
     assert.equal(dom.elements.get('doc-language-select').value, 'markdown');
     assert.equal(dom.elements.get('overflow-doc-btn').classList.contains('has-docs'), true);
-    assert.equal(dom.elements.get('doc-indicator-btn').classList.contains('visible'), true);
     assert.equal(calls.exitDiff.length, 0);
   });
 
@@ -782,15 +715,4 @@ describe('documentUpdate', () => {
     });
     assert.equal(calls.refreshPdf, 0);
   });
-});
-
-test('documentUpdate exposes its public owner handler and test-seam private helpers', () => {
-  const src = fs.readFileSync(entryPath, 'utf8');
-  assert.match(src, /let _animationCancel = null/);
-  assert.match(src, /function lineDiff\(oldText, newText\)/);
-  assert.match(src, /async function animateDocChange\(oldText, newText\)/);
-  assert.match(src, /export function handleDocUpdate\(data\)/);
-  assert.equal(typeof env.api.handleDocUpdate, 'function');
-  assert.equal(typeof env.api.lineDiff, 'function');
-  assert.equal(typeof env.api.animateDocChange, 'function');
 });

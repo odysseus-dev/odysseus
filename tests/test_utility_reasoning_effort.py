@@ -423,8 +423,9 @@ def test_auto_title_keeps_thinking_default_with_a_configured_effort(util, monkey
     assert sent == [("medium", None)]
 
 
-def test_memory_extraction_passes_chat_effort(util, monkeypatch):
+def test_memory_extraction_passes_chat_effort(util, monkeypatch, tmp_path):
     from services.memory import memory_extractor
+    from src.memory import MemoryManager
 
     sent = []
 
@@ -440,7 +441,7 @@ def test_memory_extraction_passes_chat_effort(util, monkeypatch):
                     {"role": "assistant", "content": "Noted"}]
 
     asyncio.run(memory_extractor.extract_and_store(
-        Sess(), object(), object(), CHAT[0], CHAT[1], {},
+        Sess(), MemoryManager(str(tmp_path)), None, CHAT[0], CHAT[1], {},
     ))
     assert sent and sent[0] == "low"
 

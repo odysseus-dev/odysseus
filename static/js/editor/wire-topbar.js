@@ -28,20 +28,14 @@
  *   downloadPNG:          () => void,
  *   saveProject:          () => void,
  *   loadProjectPrompt:    () => void,
- *   activeLayer:          () => object | null,
- *   saveState:            (label?: string) => void,
- *   applyEdgeFeather:     (layer: object, width: number, hardDelete: boolean) => void,
- *   composite:            () => void,
  *   registerDocClickAway: (handler: (e: Event) => void) => void,
- *   uiModule:             object,
  * }} deps
  */
 import { state } from './state.js';
 import { topPortalZ } from '../toolWindowZOrder.js';
-import { isLayerPixelLocked, isLayerTransparencyLocked } from './layer-groups.js';
 
-const TOPBAR_MENU_IDS = ['ge-file-menu', 'ge-edit-menu', 'ge-view-menu', 'ge-image-menu', 'ge-layer-menu', 'ge-type-menu', 'ge-selection-menu', 'ge-filter-menu', 'ge-window-menu', 'ge-help-menu', 'ge-resize-menu', 'ge-save-menu'];
-const TOPBAR_TRIGGER_IDS = ['ge-file-menu-btn', 'ge-edit-menu-btn', 'ge-view-menu-btn', 'ge-image-menu-btn', 'ge-layer-menu-btn', 'ge-type-menu-btn', 'ge-selection-menu-btn', 'ge-filter-menu-btn', 'ge-window-menu-btn', 'ge-help-menu-btn', 'ge-resize-menu-btn', 'ge-save-menu-btn'];
+const TOPBAR_MENU_IDS = ['ge-file-menu', 'ge-edit-menu', 'ge-view-menu', 'ge-image-menu', 'ge-layer-menu', 'ge-type-menu', 'ge-selection-menu', 'ge-filter-menu', 'ge-window-menu', 'ge-help-menu', 'ge-save-menu'];
+const TOPBAR_TRIGGER_IDS = ['ge-file-menu-btn', 'ge-edit-menu-btn', 'ge-view-menu-btn', 'ge-image-menu-btn', 'ge-layer-menu-btn', 'ge-type-menu-btn', 'ge-selection-menu-btn', 'ge-filter-menu-btn', 'ge-window-menu-btn', 'ge-help-menu-btn', 'ge-save-menu-btn'];
 
 /**
  * Close every topbar dropdown except an optional "keep open" one.
@@ -61,8 +55,7 @@ export function wireTopbar(deps) {
     undo, redo, toggleHistoryPanel, toggleCompare,
     fitZoom, applyZoom,
     exportToGallery, downloadPNG, exportPNGFile, saveProject, loadProjectPrompt,
-    activeLayer, saveState, applyEdgeFeather, composite,
-    registerDocClickAway, uiModule, signal,
+    registerDocClickAway, signal,
   } = deps;
 
   // Undo / Redo / History.
@@ -154,52 +147,4 @@ export function wireTopbar(deps) {
       if (m && !m.hidden) m.hidden = true;
     }
   }, { signal });
-
-  // Edge popup — Width input + Feather / Delete action buttons.
-  async function applyEdgeAction(hardDelete) {
-    const layer = activeLayer();
-    if (!layer || isLayerPixelLocked(state, layer) || isLayerTransparencyLocked(state, layer)) {
-      uiModule.showToast('Unlock image and transparent pixels before changing edges');
-      return;
-    }
-    const widthInput = document.getElementById('ge-edge-width');
-    const width = parseInt(widthInput?.value || '8');
-    if (isNaN(width) || width < 1) { uiModule.showToast('Invalid width'); return; }
-    if (!await applyEdgeFeather(layer, width, hardDelete)) return;
-    composite();
-    uiModule.showToast(hardDelete ? `Edges deleted ${width}px` : `Edges feathered ${width}px`);
-  }
-  {
-    const btn = document.getElementById('ge-edge-menu-btn');
-    const menu = document.getElementById('ge-edge-menu');
-    if (btn && menu) {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const willOpen = menu.hidden;
-        if (willOpen) closeOtherTopbarMenus('ge-edge-menu');
-        menu.hidden = !menu.hidden;
-        if (!menu.hidden) {
-          // Autofocus the width input so users can type immediately.
-          setTimeout(() => document.getElementById('ge-edge-width')?.select(), 0);
-        }
-      });
-      document.getElementById('ge-edge-feather')?.addEventListener('click', () => {
-        menu.hidden = true;
-        applyEdgeAction(false);
-      });
-      document.getElementById('ge-edge-delete')?.addEventListener('click', () => {
-        menu.hidden = true;
-        applyEdgeAction(true);
-      });
-      document.getElementById('ge-edge-width')?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          menu.hidden = true;
-          applyEdgeAction(false);
-        }
-      });
-      registerDocClickAway((e) => {
-        if (!menu.hidden && !menu.contains(e.target) && e.target !== btn) menu.hidden = true;
-      });
-    }
-  }
 }

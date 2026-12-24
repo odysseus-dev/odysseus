@@ -7,29 +7,15 @@
  * coordinator functions this code calls.
  */
 import { state } from './state.js';
-import { renderLayerPixelAdjustments as _renderLayerPixelAdjustmentsImpl } from './fx/pixel-pass.js';
 import { createAdjPopupSystem } from './fx/adj-popup.js';
 import {
-  adjustmentsKey as _adjustmentsKey,
-  adjLayerLabel as _adjLayerLabel,
-  defaultAdjParams as _defaultAdjParams,
+  adjLayerLabel as _adjLayerLabel, defaultAdjParams as _defaultAdjParams,
 } from './layer-helpers.js';
 import { drawAdjustmentLayer as _drawAdjustmentLayer } from './adjustment-layer.js';
 import { drawGroupedLayers as _drawGroupedLayers } from './layer-groups.js';
 import { createLayer } from './layer-model.js';
 
-// Per-pixel Levels + Color Balance. Renders the layer.canvas into a
-// cached canvas (layer._adjCache) with the LUT-style transforms applied.
-// CSS-filter adjustments (B/C/S/H) are still applied at composite() on
-// top of this cache.
-// Pixel-pass adjustment math lives in editor/fx/pixel-pass.js. This
-// wrapper forwards the layer + a fresh adjustments-cache key so
-// existing callers stay unchanged.
-function _renderLayerPixelAdjustments(layer) {
-  return _renderLayerPixelAdjustmentsImpl(layer, _adjustmentsKey(layer.adjustments));
-}
-
-export { _renderLayerPixelAdjustments as renderLayerPixelAdjustments };
+export { };
 
 export function createAdjustmentLayers({
   composite,

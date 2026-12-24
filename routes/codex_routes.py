@@ -17,6 +17,7 @@ from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from core.middleware import require_admin
+from core.platform_compat import posix_shell_command
 from src.auth_helpers import require_authenticated_request, require_user
 from src.tool_implementations import do_manage_notes
 from core.notes_markdown import null_folded_field_error
@@ -53,13 +54,6 @@ def _ssh_target_for_task(task: dict) -> tuple[str, str | None]:
     host = validate_remote_host(host_value or None) or ""
     ssh_port = validate_ssh_port(port_value or None)
     return host, ssh_port
-
-
-def _ssh_prefix_for_task(task: dict) -> tuple[str, str]:
-    """Resolve a cookbook task's stored SSH target into ``(host, port_flag)``."""
-    host, ssh_port = _ssh_target_for_task(task)
-    port_flag = f"-p {ssh_port} " if ssh_port and ssh_port != "22" else ""
-    return host, port_flag
 
 
 async def _as_owner(request: Request, owner: str, fn, *args, **kwargs):
@@ -702,7 +696,7 @@ def setup_codex_routes(
             )
             try:
                 rc, stdout_b, stderr_b = await run_ssh_command_async(
-                    host, ssh_port, inner, timeout=15.0
+                    host, ssh_port, posix_shell_command(inner), timeout=15.0
                 )
                 result = {
                     "exit_code": rc,

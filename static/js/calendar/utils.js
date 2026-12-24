@@ -77,17 +77,6 @@ export function _cssUrlEscape(s) {
     .replace(/"/g, '%22');
 }
 
-// Returns a value safe to drop into `style="background:..."`. Falls back to
-// the calendar default for bg-image events in spots where an image would be
-// too small to render usefully (small grid dots, multi-day bars).
-export function _calBgCss(c, fallback) {
-  if (_isCalBgImage(c)) {
-    const u = _calBgImageUrl(c);
-    return u ? `center/cover no-repeat url('${_cssUrlEscape(u)}')` : (fallback || 'var(--accent)');
-  }
-  return c || fallback || 'var(--accent)';
-}
-
 function _hexToRgb(c) {
   if (typeof c !== 'string') return null;
   const m = c.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
@@ -129,14 +118,6 @@ export function _calReadableTextColor(bg) {
 // `YYYY-MM-DD` string from a Date.
 export function _ds(d) {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-}
-
-export function _addDays(dateStr, n) {
-  if (typeof dateStr !== 'string' || !dateStr) return '';
-  const d = new Date(dateStr + 'T00:00:00');
-  if (isNaN(d)) return '';
-  d.setDate(d.getDate() + n);
-  return _ds(d);
 }
 
 export function _shiftDT(iso, days) {

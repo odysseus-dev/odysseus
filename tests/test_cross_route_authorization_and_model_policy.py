@@ -103,6 +103,84 @@ def test_allowed_models_policy_enforced_across_chat_research_compare_tasks_and_t
     assert r_task.status_code == 403
 
 
+@pytest.fixture
+def limited_bob(tmp_path, monkeypatch):
+    """bob may use cheap-mini only. Every model name resolves to itself, and model calls are counted."""
+    mgr = AuthManager(str(tmp_path / "auth.json"))
+    mgr.setup("admin", "AdminPass12345!")
+    mgr.create_user("bob", "BobPass12345!", is_admin=False)
+    mgr.set_privileges("bob", {"allowed_models": ["cheap-mini"], "allowed_models_restricted": True})
+    monkeypatch.setattr("core.auth.get_auth_manager", lambda *a, **kw: mgr)
+    monkeypatch.setattr("src.model_policy.auth_disabled", lambda: False)
+    monkeypatch.setattr("src.ai_interaction._resolve_model",
+                        lambda spec, owner=None, model_type=None: ("http://llm/v1/chat/completions", spec, {}))
+    llm = AsyncMock(return_value="ok")
+    monkeypatch.setattr("src.llm_core.llm_call_async", llm)
+    monkeypatch.setattr("src.ai_interaction.llm_call_async", llm, raising=False)
+    return llm
+
+
+@pytest.mark.asyncio
+async def test_a_pipeline_uses_only_allowed_models(limited_bob):
+    from src.ai_interaction import do_pipeline
+
+    refused = await do_pipeline("cheap-mini | list\nforbidden-opus | improve", owner="bob")
+    assert "not allowed to use model 'forbidden-opus'" in refused["error"]
+    limited_bob.assert_not_awaited()
+    assert (await do_pipeline("cheap-mini | list", owner="bob"))["final_output"] == "ok"
+    assert (await do_pipeline("forbidden-opus | list", owner="admin"))["final_output"] == "ok"
+
+
+def test_a_character_prompt_uses_only_allowed_models(limited_bob, monkeypatch):
+    import routes.preset_routes as preset_routes
+
+    monkeypatch.setattr(preset_routes, "effective_user", lambda request: "bob")
+    monkeypatch.setattr(preset_routes, "is_delegated_credential", lambda request: False)
+    app = FastAPI()
+    app.include_router(preset_routes.setup_preset_routes(MagicMock()))
+    client = TestClient(app)
+    refused = client.post("/api/presets/expand", json={"name": "Ada", "model": "forbidden-opus"}).json()
+    assert refused == {"success": False, "message": "This model is not available to your account."}
+    limited_bob.assert_not_awaited()
+    assert client.post("/api/presets/expand", json={"name": "Ada", "model": "cheap-mini"}).json()["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_named_image_model_must_be_allowed_and_the_configured_one_always_is(limited_bob, monkeypatch, tmp_path):
+    import httpx
+
+    from src import ai_interaction, settings
+
+    monkeypatch.setattr(settings, "load_settings", lambda: {"image_model": "house-image", "image_gen_enabled": True})
+    monkeypatch.setattr(settings, "get_user_setting", lambda key, owner="", default=None: (
+        "house-image" if key == "image_model" else default))
+    sent = []
+
+    def refuse(request):
+        sent.append(json.loads(request.content)["model"])
+        return httpx.Response(500, json={"error": {"message": "stop here"}})
+
+    monkeypatch.setattr("src.url_safety.image_http_client",
+                        lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(refuse)))
+    refused = await ai_interaction.do_generate_image("a cat\nforbidden-image", owner="bob")
+    assert "not allowed to use model 'forbidden-image'" in refused["error"]
+    assert sent == []
+    await ai_interaction.do_generate_image("a cat", owner="bob")
+    assert set(sent) == {"house-image"}
+
+    picture = tmp_path / "cat.png"
+    picture.write_bytes(b"x")
+    refused = await ai_interaction.do_edit_image("add a hat", str(picture), model_spec="forbidden-image", owner="bob")
+    assert "not allowed to use model 'forbidden-image'" in refused["error"]
+
+
+def test_a_skill_audit_uses_only_allowed_models(limited_bob):
+    from services.skills.model_selection import resolve_audit_models
+
+    with pytest.raises(ValueError, match="not allowed to use model 'forbidden-opus'"):
+        resolve_audit_models(owner="bob", model_spec="forbidden-opus")
+
+
 def test_model_observability_auth_blocks_non_admin_hwfit_vllm_recipes_and_wrong_scope_tools(tmp_path, monkeypatch):
     """Model observability and recipe lookup enforce operator scope."""
     from routes.cookbook_routes import setup_cookbook_routes

@@ -23,17 +23,8 @@ import {
 } from './signatureFold.js';
 import { state } from './state.js';
 import {
-  _SIG_BLOAT_MIN_CHARS,
-  _TALON_ORIG_RE,
-  _TALON_WROTE,
-  _esc,
-  _escLinkify,
-  _formatBubbleDate,
-  _formatRecipients,
-  _initials,
-  _parseTurnMeta,
-  _sanitizeHtml,
-  _senderColor,
+  _TALON_ORIG_RE, _TALON_WROTE, _esc, _escLinkify, _formatBubbleDate, _initials, _parseTurnMeta,
+  _sanitizeHtml, _senderColor,
 } from './utils.js';
 import { _disableInlineImages } from './settingsPage.js';
 
@@ -51,27 +42,12 @@ const API_BASE = window.location.origin;
  *      boilerplate.
  * Anything matched gets wrapped from the marker through end-of-body.
  */
-/**
- * Render the email body with sig/quote folds. If the backend has cached
- * LLM-detected boundary offsets (data.boundaries), use those for an exact
- * fold based on plain-text positions. Otherwise fall back to the regex
- * detectors. The plain-body branch is always preferred when boundaries
- * exist because the offsets are computed against plain text.
- */
-// Global escape hatch — when the server's thread parser misfires (it
-// occasionally splits a single reply into two bogus "turns" by treating a
-// signature/disclaimer as its own message), the user can flip this off to
-// fall back to plain rendering. Survives reloads.
-const _BUBBLES_DISABLED_KEY = 'odysseus.email.bubblesDisabled';
 // Threaded chat-bubble email view is DISABLED for now — too buggy to
 // ship. Force plain-text rendering everywhere by always returning true.
 // Re-enable by restoring the localStorage-backed body + the toggle
 // menu item in the reader's More menu.
 function _bubblesDisabled() {
   return true;
-}
-function _setBubblesDisabled(v) {
-  try { localStorage.setItem(_BUBBLES_DISABLED_KEY, v ? '1' : '0'); } catch {}
 }
 
 export function _renderEmailBody(data) {
@@ -540,60 +516,6 @@ function _renderTurnsAsBubbles(turns, data) {
   return `<div class="email-bubbles">${rows.join('')}</div>`;
 }
 
-/**
- * Render server-cached thread turns (list of {level, body_html, meta})
- * into the same nested-card structure the client-side parser produces.
- */
-function _renderTurnsFromServer(turns) {
-  if (!Array.isArray(turns) || !turns.length) return '';
-  let out = '';
-  const stack = []; // [{ level, html }]
-  const wrap = (t) =>
-    `<details class="email-thread-turn email-quote-fold">`
-    + _foldSummary('Earlier reply', _QUOTE_ICON, t.meta || '')
-    + `<div class="email-thread-turn-body">${t.html}</div>`
-    + '</details>';
-
-  for (const t of turns) {
-    if (t.level === 0) {
-      while (stack.length) {
-        const top = stack.pop();
-        const w = wrap(top);
-        if (stack.length) stack[stack.length - 1].html += w; else out += w;
-      }
-      out += _sanitizeHtml(t.body_html || '');
-    } else {
-      while (stack.length && stack[stack.length - 1].level > t.level) {
-        const top = stack.pop();
-        const w = wrap(top);
-        if (stack.length) stack[stack.length - 1].html += w; else out += w;
-      }
-      if (!stack.length || stack[stack.length - 1].level < t.level) {
-        stack.push({ level: t.level, meta: t.meta, html: _sanitizeHtml(t.body_html || '') });
-      } else {
-        stack[stack.length - 1].html += _sanitizeHtml(t.body_html || '');
-        if (t.meta && !stack[stack.length - 1].meta) {
-          stack[stack.length - 1].meta = t.meta;
-        }
-      }
-    }
-  }
-  while (stack.length) {
-    const top = stack.pop();
-    const w = wrap(top);
-    if (stack.length) stack[stack.length - 1].html += w; else out += w;
-  }
-  // Mark the bottom-most fold for rounded corners.
-  const lastIdx = out.lastIndexOf('<details class="email-thread-turn email-quote-fold"');
-  if (lastIdx >= 0) {
-    out = out.slice(0, lastIdx)
-        + out.slice(lastIdx).replace(
-            'email-thread-turn email-quote-fold"',
-            'email-thread-turn email-quote-fold last-fold"'
-          );
-  }
-  return out;
-}
 
 /**
  * Parse an email body's reply chain into a stack of turn-cards.

@@ -4,11 +4,32 @@ Covers:
 - _is_ollama_openai_compat_url: URL classification (local host + /v1 path)
 - think: false is injected into the payload for Ollama /v1 thinking models
 - think: false is NOT injected for non-thinking models or non-Ollama /v1 endpoints
+- reasoning_effort: "none", which current Ollama needs on /v1, only goes to Ollama
 """
 import asyncio
 import json
 
+import httpx
+import pytest
+
 from src import llm_core
+from src.model_profiles import supports_user_thinking_toggle
+
+
+@pytest.fixture(autouse=True)
+def local_server(monkeypatch):
+    """The server that answers on other local ports. Tests change what it says."""
+    server = {"asked": [], "answer": httpx.Response(404)}
+
+    def get(url, **_):
+        server["asked"].append(url)
+        if isinstance(server["answer"], Exception):
+            raise server["answer"]
+        return server["answer"]
+
+    monkeypatch.setattr(llm_core, "_ollama_servers", {})
+    monkeypatch.setattr(llm_core.httpx, "get", get)
+    return server
 
 
 # ---------------------------------------------------------------------------
@@ -49,7 +70,7 @@ class _FakeClient:
         return _FakeStreamCtx(self.captured_payload)
 
 
-def _capture_payload(monkeypatch, url, model):
+def _capture_payload(monkeypatch, url, model, **options):
     """Run stream_llm, intercept the HTTP payload, and return it."""
     client = _FakeClient()
     monkeypatch.setattr(llm_core, "_get_http_client", lambda: client)
@@ -60,7 +81,7 @@ def _capture_payload(monkeypatch, url, model):
 
     async def run():
         return [c async for c in llm_core.stream_llm(
-            url, model, [{"role": "user", "content": "hi"}],
+            url, model, [{"role": "user", "content": "hi"}], **options,
         )]
 
     asyncio.run(run())
@@ -173,3 +194,64 @@ class TestThinkSuppression:
         )
         assert "think" not in payload
         assert payload["max_tokens"] == llm_core.LLMConfig.DEFAULT_MAX_TOKENS
+
+
+OLLAMA_V1 = "http://127.0.0.1:11434/v1/chat/completions"
+OTHER_PORT = "http://127.0.0.1:8000/v1/chat/completions"
+
+
+class TestThinkingIsReallyOff:
+    def test_current_ollama_gets_the_effort_it_understands(self, monkeypatch, local_server):
+        payload = _capture_payload(monkeypatch, OLLAMA_V1, "qwen3.5:4b")
+        assert payload["reasoning_effort"] == "none"
+        # The default port needs no question.
+        assert local_server["asked"] == []
+
+    @pytest.mark.parametrize("url", [OLLAMA_V1, "http://127.0.0.1:11434"])
+    def test_the_user_can_turn_thinking_on(self, monkeypatch, url):
+        payload = _capture_payload(monkeypatch, url, "qwen3.5:4b", thinking_mode="on")
+        assert "think" not in payload and "reasoning_effort" not in payload
+
+    @pytest.mark.parametrize("mode", [None, "off"])
+    def test_the_native_api_gets_the_switch(self, monkeypatch, mode):
+        payload = _capture_payload(monkeypatch, "http://127.0.0.1:11434", "qwen3.5:4b", thinking_mode=mode)
+        assert payload["think"] is False and "reasoning_effort" not in payload
+
+    def test_the_native_api_is_unchanged_for_other_models(self, monkeypatch):
+        assert "think" not in _capture_payload(monkeypatch, "http://127.0.0.1:11434", "llama3.2:3b")
+
+    def test_ollama_on_another_port_is_asked_once(self, monkeypatch, local_server):
+        local_server["answer"] = httpx.Response(200, json={"version": "0.32.5"})
+        for _ in range(2):
+            assert _capture_payload(monkeypatch, OTHER_PORT, "qwen3:8b")["reasoning_effort"] == "none"
+        assert local_server["asked"] == ["http://127.0.0.1:8000/api/version"]
+
+    @pytest.mark.parametrize("answer", [
+        httpx.Response(404), httpx.Response(200, text="<html>"), httpx.Response(200, json=["x"]),
+        httpx.Response(200, json={"error": "Unexpected endpoint"}), httpx.ConnectError("refused"),
+    ])
+    def test_vllm_and_others_do_not_get_an_effort_they_may_refuse(self, monkeypatch, local_server, answer):
+        local_server["answer"] = answer
+        for _ in range(2):
+            assert "reasoning_effort" not in _capture_payload(monkeypatch, OTHER_PORT, "qwen3:8b", thinking_mode="off")
+        assert len(local_server["asked"]) == 1
+
+    @pytest.mark.parametrize("url, model, options", [
+        (OTHER_PORT, "llama3.2:3b", {}), (OTHER_PORT, "qwen3:8b", {"thinking_mode": "on"}),
+        ("https://api.openai.com/v1/chat/completions", "qwen3:8b", {}),
+    ])
+    def test_nobody_is_asked_without_a_reason(self, monkeypatch, local_server, url, model, options):
+        _capture_payload(monkeypatch, url, model, **options)
+        assert local_server["asked"] == []
+
+
+class TestTemplateSwitch:
+    def test_qwen4_is_a_thinking_model(self, monkeypatch):
+        payload = _capture_payload(monkeypatch, OTHER_PORT, "Qwen4-35B-A3B", thinking_mode="off")
+        assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+        assert supports_user_thinking_toggle("qwen4-35b-a3b")
+
+    def test_omni_models_have_no_switch(self, monkeypatch):
+        model = "Qwen3-Omni-30B-A3B-Instruct"
+        assert "chat_template_kwargs" not in _capture_payload(monkeypatch, OTHER_PORT, model, thinking_mode="off")
+        assert not supports_user_thinking_toggle(model)

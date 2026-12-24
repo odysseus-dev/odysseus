@@ -44,8 +44,6 @@ import './document/ui/richEditor/imageMenus.js';
 
 import { generateEmailReply as _runEmailAiReply } from './document/ui/email/aiReply.js';
 
-import './document/ui/header/overflow.js';
-
 import { _ensureDocPaneMounted, createDocument, getChatDocumentId, injectFreshDoc, loadDocument, moveActiveDocumentToCurrentChat, moveActiveDocumentToNewChat } from './document/ui/documentFlows.js';
 import { replaceSelections, _selections, clearSelection } from './document/ui/selection/selectionHighlights.js';
 
