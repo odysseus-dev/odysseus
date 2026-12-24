@@ -3,7 +3,7 @@
 // What Fits? + Saved presets, inline action panels
 // ============================================
 
-import uiModule from './ui.js?v=20261221streamcap1';
+import uiModule from './ui.js?v=20261221streamcap2';
 import spinnerModule from './spinner.js';
 import { providerLogo } from './providers.js';
 import { makeWindowDraggable } from './windowDrag.js';

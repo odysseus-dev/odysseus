@@ -36,7 +36,7 @@ import { showScoreboard } from './scoreboard.js?v=20260909voteconfirmalign1';
 
 // ── External dependency imports ──
 import Storage from '../storage.js';
-import uiModule from '../ui.js?v=20261221streamcap1';
+import uiModule from '../ui.js?v=20261221streamcap2';
 import sessionModule from '../sessions.js';
 import spinnerModule from '../spinner.js';
 import themeModule from '../theme.js?v=20261119appicon1';

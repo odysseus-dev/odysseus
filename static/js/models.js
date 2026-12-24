@@ -5,7 +5,7 @@
  */
 
 import Storage from './storage.js';
-import uiModule from './ui.js?v=20261221streamcap1';
+import uiModule from './ui.js?v=20261221streamcap2';
 import sessionModule from './sessions.js';
 import dragSortModule from './dragSort.js';
 import spinnerModule from './spinner.js';

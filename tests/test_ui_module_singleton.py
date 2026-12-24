@@ -16,13 +16,13 @@ def _sources():
 def test_every_ui_js_import_resolves_to_one_module_instance():
     pattern = re.compile(r"ui\.js\?v=([A-Za-z0-9_-]+)")
     versions = {match for source in _sources() for match in pattern.findall(source)}
-    assert versions == {"20261221streamcap1"}, versions
+    assert versions == {"20261221streamcap2"}, versions
 
 
 def test_app_bundle_cache_key_was_bumped_for_the_ui_fix():
     index = (ROOT / "static/index.html").read_text(encoding="utf-8")
     sw = (ROOT / "static/sw.js").read_text(encoding="utf-8")
     app = (ROOT / "static/app.js").read_text(encoding="utf-8")
-    assert "import uiModule from './js/ui.js?v=20261221streamcap1';" in app
+    assert "import uiModule from './js/ui.js?v=20261221streamcap2';" in app
     assert "/static/app.js?v=20261207userbubble1" in index
     assert "/static/app.js?v=20261207userbubble1" in sw

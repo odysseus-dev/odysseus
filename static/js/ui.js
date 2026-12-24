@@ -677,7 +677,7 @@ export function captureHistoryScroll() {
 }
 
 function _mobileFollowBudget(box) {
-  return Math.max(180, (box?.clientHeight || 0) * 0.6);
+  return Math.max(180, (box?.clientHeight || 0) * 0.72);
 }
 
 export function restoreHistoryScroll(snapshot) {

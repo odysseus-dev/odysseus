@@ -4,7 +4,7 @@
 import { esc } from '../../html.js';
 import { byId as el } from '../../dom.js';
 import { copyText } from '../../../shared/platform/clipboard.js';
-import uiModule from '../../../ui.js?v=20261221streamcap1';
+import uiModule from '../../../ui.js?v=20261221streamcap2';
 import { bindMenuDismiss } from '../../../escMenuStack.js';
 import { notifyIntegrationsChanged } from '../events.js';
 

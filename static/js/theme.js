@@ -2,7 +2,7 @@
 // ES6 module
 
 import Storage from './storage.js';
-import uiModule from './ui.js?v=20261221streamcap1';
+import uiModule from './ui.js?v=20261221streamcap2';
 import { initColorPickers, attachColorPicker } from './colorPicker.js?v=20261118swatchremove1';
 import { hexToRgb } from './color/hex.js';
 import { runBgEffect, bgChance, bgCount, bgFade } from './bgEffectClock.js';

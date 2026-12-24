@@ -6,7 +6,7 @@ import { byId as el } from './dom.js';
 import { initSelfApiTokens } from './apiTokens.js';
 import { esc } from './html.js';
 import { SESSION_ENDED_EVENT } from '../authStatus.js';
-import uiModule from '../ui.js?v=20261221streamcap1';
+import uiModule from '../ui.js?v=20261221streamcap2';
 
 let _authPolicy = { password_min_length: 8 };
 
