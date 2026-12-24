@@ -364,10 +364,11 @@ def _no_leaked_module_stubs():
     Bare stubs present before the test starts are ignored: this guards against
     new leaks, it does not police import state the session began with.
     """
-    from tests.helpers.import_state import bare_module_stubs, clear_module
+    from tests.helpers.import_state import bare_module_stubs, clear_module, realign_package_attributes
 
     before = bare_module_stubs()
     yield
+    realign_package_attributes()
     leaked = sorted(bare_module_stubs() - before)
     if not leaked:
         return
