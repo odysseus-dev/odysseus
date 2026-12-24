@@ -19,6 +19,21 @@ export async function initAgentSettings() {
     if (settings.agent_max_tool_calls) toolsInput.value = settings.agent_max_tool_calls;
     if (roundsInput && settings.agent_max_rounds) roundsInput.value = settings.agent_max_rounds;
     if (supInput) supInput.checked = !!settings.agent_supervisor_ladder;
+    var approvalEnvNote = el('set-toolApprovalEnvNote');
+    if (approvalEnvNote) {
+      if (settings.tool_approval_gate_env_retired) {
+        approvalEnvNote.textContent =
+          'ODYSSEUS_TOOL_APPROVAL_GATE is set on this server but is retired: it no longer turns the approval gate off. Use a chat\'s Auto or YOLO policy instead.';
+        approvalEnvNote.style.display = 'block';
+      } else if (settings.tool_approval_mode_off_retired) {
+        approvalEnvNote.textContent =
+          'Tool approval was set to Off on this server. That setting is retired: approval cards are back for every chat. Use a chat\'s Auto or YOLO policy instead.';
+        approvalEnvNote.style.display = 'block';
+      } else {
+        approvalEnvNote.textContent = '';
+        approvalEnvNote.style.display = 'none';
+      }
+    }
   } catch (e) {}
 
   // Clamp + coerce a raw input to an int in [lo, hi]; falls back to `dflt`

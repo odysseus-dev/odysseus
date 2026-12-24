@@ -104,15 +104,19 @@ def test_precision_controls_are_wired_and_cached_offline():
         assert f'data-view-action="{action}"' in topbar
     assert "saveState: _saveState" in editor
     assert "schedulePersist: _schedulePersist" in editor
-    assert "_precisionGuides?.drawDocumentOverlay" in editor
+    composite = (ROOT / "static/js/editor/composite.js").read_text(encoding="utf-8")
+    # Composite and zoom each take the getter.
+    assert editor.count("_getPrecisionGuides: () => _precisionGuides,") == 2
+    assert "_getPrecisionGuides()?.drawDocumentOverlay" in composite
+    assert "_getPrecisionGuides()?.redrawRulers" in (ROOT / "static/js/editor/zoom.js").read_text(encoding="utf-8")
     assert "/static/js/editor/precision-guides.js" in service_worker
     assert "/static/js/editor/wire-view-menu.js" in service_worker
 
 
 def test_history_snapshots_include_and_restore_guides():
-    editor = (ROOT / "static/js/galleryEditor.js").read_text(encoding="utf-8")
-    assert "vertical: [...(state.guides?.vertical || [])]" in editor
-    assert "vertical: [...(snap.guides?.vertical || [])]" in editor
+    history = (ROOT / "static/js/editor/history.js").read_text(encoding="utf-8")
+    assert "vertical: [...(state.guides?.vertical || [])]" in history
+    assert "vertical: [...(snap.guides?.vertical || [])]" in history
     assert "saveState?.('Add guide')" in (
         ROOT / "static/js/editor/precision-guides.js"
     ).read_text(encoding="utf-8")

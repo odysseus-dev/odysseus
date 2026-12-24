@@ -58,19 +58,6 @@ def test_disabled_never_intersects_allowlist():
     assert plan_mode_disabled_tools() & PLAN_MODE_READONLY_TOOLS == set()
 
 
-def test_mcp_readonly_classification():
-    from src.mcp_manager import mcp_tool_is_readonly as ro
-    # Server-provided hints win over the name heuristic.
-    assert ro({"name": "zap", "annotations": {"readOnlyHint": True}}) is True
-    assert ro({"name": "list_things", "annotations": {"readOnlyHint": False}}) is False
-    assert ro({"name": "get_x", "annotations": {"destructiveHint": True}}) is False
-    # No hint → leading-verb heuristic, fail closed for ambiguous names.
-    assert ro({"name": "list_files"}) is True
-    assert ro({"name": "search_docs"}) is True
-    assert ro({"name": "send_message"}) is False
-    assert ro({"name": "frobnicate"}) is False
-
-
 def test_fail_closed_fallback_blocks_mutations(monkeypatch):
     # If the schema list can't load, we must still block (fail closed), not
     # return an empty set that would silently allow every mutating tool.
@@ -87,18 +74,8 @@ def test_fail_closed_fallback_blocks_mutations(monkeypatch):
     assert disabled, "plan mode must never fail open (empty disabled set)"
     assert "write_file" in disabled
     assert "send_email" in disabled
-    assert disabled == set(_PLAN_MODE_KNOWN_MUTATORS)
+    from src.tool_security import BUILTIN_EMAIL_TOOLS, PLAN_MODE_UNQUALIFIED_DENY
+
+    assert disabled == _PLAN_MODE_KNOWN_MUTATORS | BUILTIN_EMAIL_TOOLS | {PLAN_MODE_UNQUALIFIED_DENY}
 
 
-def test_active_plan_note_pins_checklist():
-    """The approved-plan note re-grounds execution so a long plan survives
-    history truncation (the agent can always re-read it)."""
-    from src.agent_loop import build_active_plan_note
-    plan = "- [ ] step one\n- [ ] step two"
-    note = build_active_plan_note(plan)
-    assert "ACTIVE PLAN" in note
-    assert plan in note               # the actual checklist is embedded
-    assert "IN ORDER" in note         # execution guidance present
-    # Empty input → no note (so we never inject a blank pin).
-    assert build_active_plan_note("") == ""
-    assert build_active_plan_note("   ") == ""

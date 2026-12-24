@@ -8,6 +8,7 @@ All modules should import from here instead of accessing files directly.
 import json
 import time
 import logging
+import os
 from typing import Any
 
 from src.constants import SETTINGS_FILE, FEATURES_FILE
@@ -19,7 +20,11 @@ logger = logging.getLogger(__name__)
 # must stay in ``DEFAULT_SETTINGS`` so old files continue to load without data
 # loss; callers that present or mutate settings should use this set as a
 # tombstone boundary.
-RETIRED_SETTING_KEYS = frozenset({"default_model_fallbacks"})
+# tool_approval_mode ("ask"/"off"): before Harness V2, "off" bypassed the
+# post-external-context approval gate on every run. No run reads it any more;
+# approval and autonomy are the per-chat execution policy. A stored "off" is
+# kept and reported to admins so the change is not silent on upgrade.
+RETIRED_SETTING_KEYS = frozenset({"default_model_fallbacks", "tool_approval_mode"})
 
 # Tiny TTL cache for settings/features. get_setting() is called on hot paths
 # (every chat, every preprocess); without this it re-parses the JSON each call.
@@ -46,7 +51,14 @@ DEFAULT_SETTINGS = {
     "agent_email_confirm": True,
     "image_gen_enabled": False,
     "image_model": "",
+    "image_edit_model": "",
     "image_quality": "medium",
+    # Optional editor planner/caption endpoints. Empty uses configured chat
+    # fallback without probing a developer-specific host.
+    "editor_agent_base_url": "",
+    "editor_agent_model": "",
+    "editor_caption_base_url": "",
+    "editor_caption_model": "",
     "vision_model": "",
     "vision_enabled": True,
     # Ordered fallback chain for the Vision model (image analysis, OCR, tagging).
@@ -83,16 +95,19 @@ DEFAULT_SETTINGS = {
     #     DuckDuckGo    safesearch=off/moderate/on (library + HTML kp param)
     #     Google PSE    safe=active (omitted for "off"; PSE has no middle tier)
     #     Serper.dev    safe=active (omitted for "off"; proxies Google's `safe`)
+    #     You.com       safesearch=off/moderate/strict
     # Providers NOT touched: Tavily (no SafeSearch knob; filters at index time)
     # and any custom backend reached via search_url — they keep whatever the
     # backend itself decides, so operators stay in control of self-hosted /
     # niche search instances.
+    # You.com honors safesearch=off|moderate|strict on both free and keyed paths.
     "search_safesearch": "strict",
     "brave_api_key": "",
     "google_pse_key": "",
     "google_pse_cx": "",
     "tavily_api_key": "",
     "serper_api_key": "",
+    "ydc_api_key": "",
     "research_endpoint_id": "",
     "research_model": "",
     "research_search_provider": "",
@@ -113,6 +128,7 @@ DEFAULT_SETTINGS = {
     # Tune via Settings or by editing data/settings.json.
     "research_run_timeout_seconds": 1800,
     "agent_max_tool_calls": 0,
+    "tool_approval_mode": "ask",  # retired: see RETIRED_SETTING_KEYS
     "agent_max_rounds": 20,  # per-message agent step cap (clamped 1..200)
     # Soft input-token budget for the agent loop. The DEFAULT value (6000) is the
     # "auto" sentinel: it means "scale the budget to the model's context window"
@@ -240,27 +256,40 @@ def load_settings() -> dict:
     now = time.monotonic()
     if _settings_cache and (now - _settings_cache[0]) < _CACHE_TTL:
         return _settings_cache[1]
-    try:
-        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-            saved = json.load(f)
-        if not isinstance(saved, dict):
-            raise ValueError("settings must be an object")
-        merged = {**DEFAULT_SETTINGS, **saved}
-    except (FileNotFoundError, PermissionError, json.JSONDecodeError, ValueError):
-        merged = dict(DEFAULT_SETTINGS)
+    from core.optional_json import read_optional_json
+
+    saved = read_optional_json(SETTINGS_FILE, store="settings")
+    merged = {**DEFAULT_SETTINGS, **saved}
     _settings_cache = (now, merged)
     return merged
 
 
 def save_settings(settings: dict):
     """Persist settings to disk (atomic; see core.atomic_io)."""
-    from core.atomic_io import atomic_write_json
-    atomic_write_json(SETTINGS_FILE, settings, indent=2)
+    from core.optional_json import write_optional_json
+    write_optional_json(SETTINGS_FILE, settings, store="settings", indent=2)
     _invalidate_caches()
+
+
+def held_native_authority_enabled() -> bool:
+    """Select explicit offline policy initialization, separately from enrollment."""
+    return os.getenv("ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED", "").lower() in {"1", "true"}
 
 
 def get_setting(key: str, default: Any = None) -> Any:
     """Read a single setting value."""
+    if key == "disabled_tools" and held_native_authority_enabled():
+        from src.agent_runtime.tool_policy_authority import ToolPolicyError, list_disabled_tools_in_db
+
+        try:
+            from src.database import SessionLocal
+
+            with SessionLocal() as db:
+                return list_disabled_tools_in_db(db.connection())
+        except ToolPolicyError:
+            raise
+        except Exception:
+            raise ToolPolicyError("Authoritative tool policy is unavailable") from None
     return load_settings().get(key, default)
 
 
@@ -274,12 +303,8 @@ def is_setting_overridden(key: str) -> bool:
     so value-sensitive callers should compare against the default — see
     ``context_budget.budget_is_explicit``.)
     """
-    try:
-        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-            saved = json.load(f)
-        return isinstance(saved, dict) and key in saved
-    except (FileNotFoundError, json.JSONDecodeError):
-        return False
+    from core.optional_json import read_optional_json
+    return key in read_optional_json(SETTINGS_FILE, store="settings")
 
 
 # Per-user settings (user prefs override the global admin default). Used for
@@ -288,7 +313,7 @@ def is_setting_overridden(key: str) -> bool:
 # resolved by FastAPI deps; an empty/None owner falls through to the global.
 _PER_USER_KEYS = {
     "vision_model", "vision_enabled", "vision_model_fallbacks",
-    "image_model", "image_gen_enabled", "image_quality",
+    "image_model", "image_edit_model", "image_gen_enabled", "image_quality",
     # Default chat endpoint / model — without per-user resolution every new
     # account inherited whatever the most-recent admin picked, which then
     # got injected into the chat composer on first open.
@@ -307,6 +332,20 @@ def get_user_setting(key: str, owner: str = "", default: Any = None) -> Any:
     Falls back gracefully if the prefs module can't be imported (cycle/early
     boot) — admin-global settings keep working.
     """
+    if key == "image_gen_enabled":
+        global_val = get_setting("image_gen_enabled", default if default is not None else False)
+        if not global_val:
+            return False
+        if owner:
+            try:
+                from routes.prefs_routes import _load_for_user
+                prefs = _load_for_user(owner) or {}
+                if "image_gen_enabled" in prefs and prefs["image_gen_enabled"] is not None:
+                    return bool(prefs["image_gen_enabled"])
+            except Exception:
+                pass
+        return bool(global_val)
+
     if owner and key in _PER_USER_KEYS:
         try:
             from routes.prefs_routes import _load_for_user

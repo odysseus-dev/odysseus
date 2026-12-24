@@ -316,7 +316,10 @@ async def _cookbook_env_for_host(host: str) -> Dict[str, Any]:
     if env_kind == "venv" and env_path:
         if platform == "windows":
             activate = env_path if env_path.endswith("\\Scripts\\Activate.ps1") else env_path.rstrip("\\") + "\\Scripts\\Activate.ps1"
-            env_prefix = f"& {activate}"
+            # PowerShell single-quoted literal, as the Cookbook UI emits it:
+            # the route parses prefixes POSIX-style, which would otherwise
+            # consume the path's backslashes as escapes.
+            env_prefix = "& '" + activate.replace("'", "''") + "'"
         else:
             activate = env_path if env_path.endswith("/bin/activate") else env_path.rstrip("/") + "/bin/activate"
             env_prefix = f"source {activate}"
@@ -575,25 +578,30 @@ def _cookbook_engine_from_model_info(repo_id: str, info: Optional[Dict[str, Any]
     return "vllm"
 
 
-def _cookbook_default_launch_cmd(repo_id: str, engine: str, *, port: int = 8000, info: Optional[Dict[str, Any]] = None) -> str:
+def _cookbook_default_launch_cmd(repo_id: str, engine: str, *, port: int = 8000, info: Optional[Dict[str, Any]] = None, revision: Optional[str] = None) -> str:
     """Build a simple first-attempt command for a selected engine."""
+    from src.model_trust import normalize_model_ref
+
+    ref = normalize_model_ref(repo_id, revision=revision, allow_local=True)
+    safe_repo = ref.canonical
+    rev_flag = f" --revision {ref.revision}" if ref.revision else ""
     engine = (engine or "vllm").lower()
     port = int(port or 8000)
     if engine in {"mlx", "mlx-lm", "mlx_lm"}:
-        return f"python3 -m mlx_lm.server --model {repo_id} --host 0.0.0.0 --port {port}"
+        return f"python3 -m mlx_lm.server --model {safe_repo} --host 0.0.0.0 --port {port}"
     if engine in {"mlx_image", "mlx-image", "mflux"}:
-        return f"python3 scripts/mlx_image_server.py --model {repo_id} --host 0.0.0.0 --port {port}"
+        return f"python3 scripts/mlx_image_server.py --model {safe_repo}{rev_flag} --host 0.0.0.0 --port {port}"
     if engine in {"diffusers", "diffusion", "image"}:
-        return f"python3 scripts/diffusion_server.py --model {repo_id} --host 0.0.0.0 --port {port}"
+        return f"python3 scripts/diffusion_server.py --model {safe_repo}{rev_flag} --host 0.0.0.0 --port {port}"
     if engine in {"sglang", "sgl"}:
-        return f"python3 -m sglang.launch_server --model-path {repo_id} --host 0.0.0.0 --port {port}"
+        return f"python3 -m sglang.launch_server --model-path {safe_repo} --host 0.0.0.0 --port {port}"
     if engine in {"llama.cpp", "llamacpp", "llama"}:
         siblings = [str(s) for s in ((info or {}).get("siblings") or []) if str(s).lower().endswith(".gguf")]
         if siblings:
             # llama-server accepts HF repo + filename separately on recent builds.
-            return f"llama-server -hf {repo_id} -hfr {siblings[0]} --host 0.0.0.0 --port {port}"
-        return f"llama-server -hf {repo_id} --host 0.0.0.0 --port {port}"
-    return f"vllm serve {repo_id} --host 0.0.0.0 --port {port}"
+            return f"llama-server -hf {safe_repo} -hfr {siblings[0]} --host 0.0.0.0 --port {port}"
+        return f"llama-server -hf {safe_repo} --host 0.0.0.0 --port {port}"
+    return f"vllm serve {safe_repo} --host 0.0.0.0 --port {port}"
 
 
 async def _cookbook_hf_model_info(repo_id: str) -> Dict[str, Any]:
@@ -1934,7 +1942,7 @@ async def do_serve_preset(content: str, owner: Optional[str] = None) -> Dict:
             )
             note = "" if registered else " (state-write failed — task may not show in UI)"
             return {"output": f"Launched preset {chosen.get('name')!r}: {repo_id} on {host or 'local'} (session: {sid}){note}", "session_id": sid, "host": host, "endpoint_id": endpoint_id, "exit_code": 0}
-        return {"error": data.get("error", "Serve failed"), "exit_code": 1}
+        return {"error": data.get("error") or data.get("detail") or "Serve failed", "exit_code": 1}
     except Exception as e:
         return {"error": str(e), "exit_code": 1}
 

@@ -114,30 +114,63 @@ def test_no_chroma_points_the_app_at_a_port_nothing_answers(cli):
     assert cli.reserved_reason(port) is None
 
 
-def test_every_chroma_outcome_leaves_the_app_off_a_port_we_do_not_own(cli, worktree):
+def test_every_chroma_outcome_leaves_the_app_off_a_port_we_do_not_own(cli, worktree, monkeypatch):
     """The decision has three endings and none of them is "use theirs"."""
+    monkeypatch.delenv("ODYSSEUS_CHROMA_BIN", raising=False)
     ports = cli.derive_ports(worktree)
     data, logs = worktree / "data", worktree / "logs"
     data.mkdir()
     logs.mkdir()
-    venv_python = worktree / "venv" / "bin" / "python"
 
     # 1. Asked to go without: a port nothing answers on, not the derived
     # one, which is where a foreign server may appear later.
     entry, port, note = cli.resolve_chroma(
-        up_args(no_chroma=True), {}, ports, venv_python, data, logs
+        up_args(no_chroma=True), {}, ports, worktree, data, logs
     )
     assert (entry, port != ports["chroma"], cli.port_bound(port)) == (None, True, False)
     assert "no-chroma" in note
 
-    # 2. No server to start (this venv has no `chroma` binary, which is
-    # the stock requirements.txt): keyword mode, and again not the
+    # 2. No server to start (no standalone `chroma` binary provisioned):
+    # keyword mode, never advises `pip install chromadb`, and again not the
     # derived port.
     entry, port, note = cli.resolve_chroma(
-        up_args(), {}, ports, venv_python, data, logs
+        up_args(), {}, ports, worktree, data, logs
     )
     assert entry is None and port != ports["chroma"]
     assert "keyword-only" in note
+    assert "pip install chromadb" not in note
+
+
+def test_dev_cli_uses_worktree_root_with_symlinked_interpreter_and_override(cli, worktree, tmp_path, monkeypatch):
+    """Symlinked venv/bin/python outside the worktree must not break data/bin/chroma lookup."""
+    external_bin = tmp_path / "external_python_root" / "bin"
+    external_bin.mkdir(parents=True)
+    external_py = external_bin / "python3"
+    external_py.write_text("#!/bin/sh\nexit 0\n")
+    external_py.chmod(0o755)
+
+    venv_python = worktree / "venv" / "bin" / "python"
+    venv_python.unlink()
+    venv_python.symlink_to(external_py)
+    assert venv_python.resolve() == external_py.resolve()
+
+    stale_venv_chroma = worktree / "venv" / "bin" / "chroma"
+    stale_venv_chroma.write_text("#!/bin/sh\nexit 0\n")
+    stale_venv_chroma.chmod(0o755)
+    monkeypatch.delenv("ODYSSEUS_CHROMA_BIN", raising=False)
+    assert cli._find_standalone_chroma_binary(worktree) is None
+
+    standalone = worktree / "data" / "bin" / "chroma"
+    standalone.parent.mkdir(parents=True, exist_ok=True)
+    standalone.write_text("#!/bin/sh\nexit 0\n")
+    standalone.chmod(0o755)
+    assert cli._find_standalone_chroma_binary(worktree) == standalone
+
+    custom = worktree / "custom-chroma"
+    custom.write_text("#!/bin/sh\nexit 0\n")
+    custom.chmod(0o755)
+    monkeypatch.setenv("ODYSSEUS_CHROMA_BIN", str(custom))
+    assert cli._find_standalone_chroma_binary(worktree) == custom
 
 
 def test_a_pid_is_never_trusted_without_its_command_line(cli, worktree, monkeypatch):

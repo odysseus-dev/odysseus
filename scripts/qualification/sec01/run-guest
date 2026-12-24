@@ -1,0 +1,161 @@
+#!/bin/bash
+set -euo pipefail
+# Run only against the specified installer ISO and a new disposable data disk.
+repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+iso=$(realpath "$1")
+revision=$(git -C "$repo" rev-parse "${2:-HEAD}^{commit}")
+tmp=$(mktemp -d /tmp/odysseus-broker-guest.XXXXXXXX)
+trap 'rm -rf -- "$tmp"' EXIT
+printf 'Broker source %s %s\n' "$revision" "$(git -C "$repo" rev-parse "$revision^{tree}")"
+xorriso -osirrox on -indev "$iso" \
+    -extract /install.amd/vmlinuz "$tmp/vmlinuz" \
+    -extract /install.amd/initrd.gz "$tmp/installer.gz" \
+    -extract /pool/main/l/linux-signed-amd64/ext4-modules-6.1.0-50-amd64-di_6.1.176-1_amd64.udeb "$tmp/ext4.udeb" >&2
+guest="$tmp/root"
+extra_drives=()
+ram=384
+umask 022  # children must be able to traverse the immutable guest runtime
+mkdir -p "$guest"/{bin,dev,etc,proc,usr/bin,usr/lib,src,disk}
+chmod 755 "$guest"
+cp /usr/bin/busybox "$guest/bin/busybox"
+ln -s busybox "$guest/bin/sh"
+cp /usr/bin/python3.11 "$guest/usr/bin"
+cp -r /usr/lib/python3.11 "$guest/usr/lib"
+find "$guest/usr/lib/python3.11" -type d -name __pycache__ -prune -exec rm -rf {} +
+mapfile -t libs < <(ldd /usr/bin/python3.11 /usr/lib/python3.11/lib-dynload/*.so |
+    awk '/=> \/|^[[:space:]]*\// {for (i=1;i<=NF;i++) if ($i ~ /^\// && $i !~ /:$/) print $i}' | sort -u)
+cp -L --parents "${libs[@]}" "$guest"
+mkdir -p "$tmp/installer"
+(cd "$tmp/installer" && gzip -dc "$tmp/installer.gz" | cpio -id --quiet 'lib/modules/*' 'usr/lib/modules/*')
+module_path=$(find "$tmp/installer" -name 'virtio_blk.ko' -printf '%h\n')
+module_root=$(realpath "$module_path/../../..")
+mkdir -p "$guest/lib/modules"
+cp -a "$module_root" "$guest/lib/modules"
+dpkg-deb -x "$tmp/ext4.udeb" "$guest"
+depmod -b "$guest" 6.1.0-50-amd64
+git -C "$repo" archive "$revision" src | tar -x -C "$guest"
+git -C "$repo" show "$revision:scripts/qualification/sec01/guest.py" > "$guest/smoke.py"
+if [[ -n ${3:-} ]]; then
+    if [[ ${4:-} == --project ]]; then
+        touch "$guest/project-bound"
+    elif [[ -n ${4:-} ]]; then
+        echo "Expected --project as fourth argument" >&2
+        exit 2
+    fi
+    site=$(realpath "$3/lib/python3.11/site-packages")
+    test -d "$site/httpx"
+    # Stage only the host binaries and libraries needed by the synthetic
+    # contained command. The guest has no NIC, host workspace or host mounts.
+    cp /usr/bin/{bash,bwrap} "$guest/usr/bin/"
+    ln -s bash "$guest/usr/bin/sh"
+    ln -s /usr/bin/bash "$guest/bin/bash"
+    ln -s /usr/bin/bwrap "$guest/bin/bwrap"
+    ln -s busybox "$guest/bin/true"
+    mapfile -t containment_libs < <(ldd /usr/bin/{bash,bwrap} |
+        awk '/=> \/|^[[:space:]]*\// {for (i=1;i<=NF;i++) if ($i ~ /^\// && $i !~ /:$/) print $i}' | sort -u)
+    cp -L --parents "${containment_libs[@]}" "$guest"
+    # Bubblewrap's inner root resolves /lib and /lib64 through /usr.
+    for lib in "${containment_libs[@]}"; do
+        case $lib in
+            /lib/*|/lib64/*) install -D -m 755 "$lib" "$guest/usr$lib" ;;
+        esac
+    done
+    mkdir -p "$guest/packages" "$guest/tmp"
+    chmod 1777 "$guest/tmp"
+    # Immutable dependency volume. Only the installed engineering packages
+    # are copied, with no home, model cache or application data.
+    truncate -s 1500M "$tmp/dependencies.raw"
+    mkfs.ext4 -q -F -d "$site" "$tmp/dependencies.raw"
+    git -C "$repo" archive "$revision" app.py HARNESS_VERSION backend companion config core \
+        integrations routes services resources frontend static | tar -x -C "$guest"
+    git -C "$repo" show "$revision:scripts/qualification/sec01/application.py" > "$guest/application.py"
+    mapfile -t native_libs < <(find "$site" -type f -name '*.so*' -exec ldd {} + 2>/dev/null |
+        awk '/=> \/(usr\/)?lib/ {print $3}' | sort -u)
+    cp -L --parents "${native_libs[@]}" "$guest"
+    extra_drives=(-drive "file=$tmp/dependencies.raw,format=raw,if=virtio,readonly=on")
+    ram=1536
+fi
+cat > "$guest/init" <<'GUEST'
+#!/bin/sh
+set -eu
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox mount -t proc proc /proc
+/bin/busybox modprobe virtio_pci
+/bin/busybox modprobe virtio_blk
+/bin/busybox modprobe crc32c_generic
+/bin/busybox modprobe ext4
+/bin/busybox mount -t ext4 /dev/vda /disk
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export PATH=/usr/bin:/bin
+if [ -f /application.py ]; then
+    /bin/busybox mount -t ext4 -o ro,noload /dev/vdb /packages
+    export PYTHONPATH=/:/packages ODYSSEUS_DATA_DIR=/run-private HOME=/run-private
+    export DATABASE_URL=sqlite:////run-private/app.db AUTH_ENABLED=true LOCALHOST_BYPASS=false
+    export ODYSSEUS_HV2_ACTIVATE=1 ODYSSEUS_HV2_MIGRATION_AUTO=1 ODYSSEUS_CANONICAL_ENGINE_CANDIDATE=1
+    export ODYSSEUS_HELD_NATIVE_AUTHORITY_ENABLED=1 ODYSSEUS_INPROCESS_TASKS=0 ODYSSEUS_INPROCESS_POLLERS=0
+    export ODYSSEUS_STARTUP_WARMUPS=0 ODYSSEUS_MODEL_KEEPALIVE=0
+    export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 ODYSSEUS_TOOL_INDEX_PREWARM=0
+fi
+/usr/bin/python3.11 /smoke.py
+/bin/busybox umount /disk
+/bin/busybox poweroff -f
+GUEST
+if [[ -n ${3:-} ]]; then
+    # Rootfs cannot be pivoted by bwrap. Use a disposable tmpfs as the actual
+    # guest root before mounting the data disk and sealing application UIDs.
+    mv "$guest/init" "$guest/boot"
+    chmod 755 "$guest/boot"
+    cat > "$guest/init" <<'GUEST'
+#!/bin/sh
+set -eu
+/bin/busybox mkdir /runtime-root
+/bin/busybox mount -t tmpfs -o mode=0755,size=512M tmpfs /runtime-root
+for file in /*; do
+    if [ "$file" != /runtime-root ]; then
+        /bin/busybox cp -a "$file" /runtime-root/
+    fi
+done
+exec /bin/busybox switch_root /runtime-root /boot
+GUEST
+fi
+chmod 755 "$guest/init"
+chmod -R go-w "$guest"
+(cd "$guest" && find . -print0 | cpio --null --owner=0:0 -o -H newc 2>/dev/null | gzip -c > "$tmp/initramfs.gz")
+truncate -s 64M "$tmp/backing.raw"
+mkfs.ext4 -q -F "$tmp/backing.raw"
+for phase in provision restart; do
+    printf 'Guest phase %s\n' "$phase"
+    if ! timeout 60 qemu-system-x86_64 -accel kvm -m "$ram" -smp 1 -nographic -no-reboot \
+        -nic none -kernel "$tmp/vmlinuz" -initrd "$tmp/initramfs.gz" \
+        -drive "file=$tmp/backing.raw,format=raw,if=virtio,cache=none" \
+        "${extra_drives[@]}" -append 'console=ttyS0 quiet rdinit=/init panic=1' > "$tmp/serial.log" 2>&1; then
+        cat "$tmp/serial.log"
+        exit 1
+    fi
+    cat "$tmp/serial.log"
+    if [[ -n ${3:-} ]]; then
+        grep -q 'HV2_GUEST_AUTHENTICATED_TURN_OK' "$tmp/serial.log"
+    fi
+    if [[ -n ${3:-} && $phase == provision ]]; then
+        grep -q 'HV2_GUEST_APP_PATCH_COMMITTED_BEFORE_CRASH' "$tmp/serial.log"
+        grep -q 'HV2_GUEST_APP_CRASHED_AFTER_COMMIT' "$tmp/serial.log"
+    elif [[ -n ${3:-} ]]; then
+        grep -q 'HV2_GUEST_APP_BROKER_PATCH_OK' "$tmp/serial.log"
+        grep -q 'HV2_GUEST_PROTECTED_READ_OK' "$tmp/serial.log"
+        grep -q 'HV2_GUEST_ASK_CARD_OK' "$tmp/serial.log"
+        grep -q 'HV2_GUEST_AUTO_POLICY_OK' "$tmp/serial.log"
+        grep -q 'HV2_GUEST_YOLO_POLICY_OK' "$tmp/serial.log"
+        grep -Eq 'HV2_GUEST_PROTECTED_COMMAND_(OK|REFUSED)' "$tmp/serial.log"
+    fi
+    grep -q 'HV2_GUEST_ROLE_DELIVERY_OK' "$tmp/serial.log"
+    grep -q 'HV2_GUEST_RAW_BACKING_DENIED' "$tmp/serial.log"
+    grep -q 'HV2_GUEST_EFFECT_STORE_PEER_DENIED' "$tmp/serial.log"
+    grep -q 'HV2_GUEST_PERSISTENT_POST_STATE_OK' "$tmp/serial.log"
+    if [[ $phase == provision && -z ${3:-} ]]; then
+        grep -q 'HV2_GUEST_LARGE_FRAME_OK' "$tmp/serial.log"
+    elif [[ $phase == provision ]]; then
+        :
+    else
+        grep -q 'HV2_GUEST_EFFECT_RECOVERY_OK' "$tmp/serial.log"
+    fi
+done

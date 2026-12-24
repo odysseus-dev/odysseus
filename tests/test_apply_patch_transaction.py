@@ -55,3 +55,36 @@ async def test_apply_patch_rolls_back_every_file_when_commit_fails(
     assert "simulated second-file commit failure" in result["error"]
     assert first.read_text(encoding="utf-8") == "before first\n"
     assert second.read_text(encoding="utf-8") == "before second\n"
+
+
+@pytest.mark.asyncio
+async def test_bound_patch_restores_preimages_on_second_publication_failure(monkeypatch, tmp_path):
+    from src.agent_runtime.authority import ExactOperation
+    from src.agent_runtime.resource_binding import bind_resource_operation, resolve_filesystem_operation
+    from src.agent_runtime.resources import FilesystemRoot
+
+    paths = [tmp_path / "first.txt", tmp_path / "second.txt"]
+    for path in paths:
+        path.write_text("before\n")
+    patch = "".join(f"*** Update File: {path.name}\n@@\n-before\n+after\n" for path in paths)
+    operation = ExactOperation.normalize("apply_patch", json.dumps({
+        "patch_text": f"*** Begin Patch\n{patch}*** End Patch",
+    }))
+    bound = resolve_filesystem_operation(operation, roots=(FilesystemRoot.seal(tmp_path),),
+                                         workspace=str(tmp_path))
+    link = filesystem_tools.os.link
+
+    def fail_second_install(source, target, **kwargs):
+        if target == "second.txt" and not source.startswith(".odysseus-patch-backup-"):
+            raise OSError("second install failed")
+        return link(source, target, **kwargs)
+
+    monkeypatch.setattr(filesystem_tools.os, "link", fail_second_install)
+    with bind_resource_operation(bound):
+        result = await ApplyPatchTool().execute(bound.execution_input, {})
+
+    assert result["patch_rollback"] == "restored_locally"
+    assert result["effect_uncertain"] is False
+    assert {path.name: path.read_text() for path in tmp_path.iterdir()} == {
+        "first.txt": "before\n", "second.txt": "before\n",
+    }

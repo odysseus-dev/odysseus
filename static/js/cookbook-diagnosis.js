@@ -703,7 +703,7 @@ export const ERROR_PATTERNS = [
     ],
   },
   {
-    pattern: /^(make|g\+\+|gcc): command not found|Could not find C\+\+ compiler/i,
+    pattern: /(?:make|g\+\+|gcc): command not found|Could not find C\+\+ compiler/i,
     message: 'A C/C++ compiler (build-essential / base-devel) is required to compile llama.cpp.',
     fixes: [
       { label: 'Open Dependencies', action: () => _openCookbookDependencies('llama_cpp') },

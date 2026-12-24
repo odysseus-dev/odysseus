@@ -1,8 +1,5 @@
 import asyncio
 import os
-import shutil
-import uuid
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -218,106 +215,92 @@ class _ManifestUploadHandler:
         return row
 
 
-def _manifest_test_dir(name):
-    root = Path(__file__).resolve().parents[1] / "tmp_pytest_probe" / f"{name}-{uuid.uuid4().hex}"
-    root.mkdir(parents=True, exist_ok=False)
-    return root
+def test_build_uploaded_file_manifest_filters_and_nulls_unreadable_paths(monkeypatch, tmp_path):
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    good = upload_dir / "good.txt"
+    good.write_text("hello", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("nope", encoding="utf-8")
+    missing = upload_dir / "missing.txt"
+
+    import src.settings as settings
+
+    monkeypatch.setattr(
+        settings,
+        "get_setting",
+        lambda key: [str(upload_dir)] if key == "tool_path_extra_roots" else None,
+    )
+    handler = _ManifestUploadHandler(upload_dir, {
+        "good": {
+            "id": "good",
+            "name": "good.txt",
+            "mime": "text/plain",
+            "size": 5,
+            "path": str(good),
+            "owner": "alice",
+        },
+        "bob": {
+            "id": "bob",
+            "name": "bob.txt",
+            "path": str(good),
+            "owner": "bob",
+        },
+        "outside": {
+            "id": "outside",
+            "name": "outside.txt",
+            "path": str(outside),
+            "owner": "alice",
+        },
+        "missing": {
+            "id": "missing",
+            "name": "missing.txt",
+            "path": str(missing),
+            "owner": "alice",
+        },
+        "bad": ["not", "a", "dict"],
+    })
+
+    manifest = build_uploaded_file_manifest(
+        ["good", "bob", "outside", "missing", "bad"],
+        handler,
+        owner="alice",
+    )
+
+    assert [item["id"] for item in manifest] == ["good", "outside", "missing"]
+    assert manifest[0]["type"] == "attachment_ref"
+    assert manifest[0]["attachment_id"] == "good"
+    assert manifest[0]["uri"] == "odysseus://attachment/good"
+    assert manifest[0]["read_policy"] == "owner_checked_upload"
+    assert os.path.realpath(manifest[0]["path"]) == os.path.realpath(good)
+    assert manifest[1]["path"] is None
+    assert manifest[2]["path"] is None
+    assert handler.calls == [
+        ("good", "alice"),
+        ("bob", "alice"),
+        ("outside", "alice"),
+        ("missing", "alice"),
+        ("bad", "alice"),
+    ]
 
 
-def test_build_uploaded_file_manifest_filters_and_nulls_unreadable_paths(monkeypatch):
-    root = _manifest_test_dir("manifest")
-    try:
-        upload_dir = root / "uploads"
-        upload_dir.mkdir()
-        good = upload_dir / "good.txt"
-        good.write_text("hello", encoding="utf-8")
-        outside = root / "outside.txt"
-        outside.write_text("nope", encoding="utf-8")
-        missing = upload_dir / "missing.txt"
+def test_build_uploaded_file_manifest_hides_paths_read_file_cannot_open(monkeypatch, tmp_path):
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    upload = upload_dir / "upload.txt"
+    upload.write_text("hello", encoding="utf-8")
+    handler = _ManifestUploadHandler(upload_dir, {
+        "upload": {"id": "upload", "name": "upload.txt", "path": str(upload), "owner": "alice"},
+    })
 
-        import src.settings as settings
+    def reject_path(_path):
+        raise ValueError("outside the allowed roots")
 
-        monkeypatch.setattr(
-            settings,
-            "get_setting",
-            lambda key: [str(upload_dir)] if key == "tool_path_extra_roots" else None,
-        )
-        handler = _ManifestUploadHandler(upload_dir, {
-            "good": {
-                "id": "good",
-                "name": "good.txt",
-                "mime": "text/plain",
-                "size": 5,
-                "path": str(good),
-                "owner": "alice",
-            },
-            "bob": {
-                "id": "bob",
-                "name": "bob.txt",
-                "path": str(good),
-                "owner": "bob",
-            },
-            "outside": {
-                "id": "outside",
-                "name": "outside.txt",
-                "path": str(outside),
-                "owner": "alice",
-            },
-            "missing": {
-                "id": "missing",
-                "name": "missing.txt",
-                "path": str(missing),
-                "owner": "alice",
-            },
-            "bad": ["not", "a", "dict"],
-        })
+    monkeypatch.setattr("src.tool_execution._resolve_tool_path", reject_path)
 
-        manifest = build_uploaded_file_manifest(
-            ["good", "bob", "outside", "missing", "bad"],
-            handler,
-            owner="alice",
-        )
+    manifest = build_uploaded_file_manifest(["upload"], handler, owner="alice")
 
-        assert [item["id"] for item in manifest] == ["good", "outside", "missing"]
-        assert manifest[0]["type"] == "attachment_ref"
-        assert manifest[0]["attachment_id"] == "good"
-        assert manifest[0]["uri"] == "odysseus://attachment/good"
-        assert manifest[0]["read_policy"] == "owner_checked_upload"
-        assert os.path.realpath(manifest[0]["path"]) == os.path.realpath(good)
-        assert manifest[1]["path"] is None
-        assert manifest[2]["path"] is None
-        assert handler.calls == [
-            ("good", "alice"),
-            ("bob", "alice"),
-            ("outside", "alice"),
-            ("missing", "alice"),
-            ("bad", "alice"),
-        ]
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
-
-
-def test_build_uploaded_file_manifest_hides_paths_read_file_cannot_open(monkeypatch):
-    root = _manifest_test_dir("manifest-unreadable")
-    try:
-        upload_dir = root / "uploads"
-        upload_dir.mkdir()
-        upload = upload_dir / "upload.txt"
-        upload.write_text("hello", encoding="utf-8")
-        handler = _ManifestUploadHandler(upload_dir, {
-            "upload": {"id": "upload", "name": "upload.txt", "path": str(upload), "owner": "alice"},
-        })
-
-        def reject_path(_path):
-            raise ValueError("outside the allowed roots")
-
-        monkeypatch.setattr("src.tool_execution._resolve_tool_path", reject_path)
-
-        manifest = build_uploaded_file_manifest(["upload"], handler, owner="alice")
-
-        assert manifest[0]["path"] is None
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
+    assert manifest[0]["path"] is None
 
 
 @pytest.mark.parametrize("name,expected", [
@@ -480,9 +463,12 @@ def test_spinoff_detected_from_chatmessage_history():
     assert _session_is_research_spinoff(sess) is True
 
 
-def test_auto_name_session_passes_session_fallback_to_task_resolver(monkeypatch):
+def test_auto_name_session_passes_session_fallback_to_task_resolver(monkeypatch, tmp_path):
+    import src.database as database
+    import src.endpoint_resolver as resolver
     import src.llm_core as llm_core
     import src.task_endpoint as task_endpoint
+    from tests.helpers.database import disposable_database
 
     resolver_calls = []
     llm_calls = []
@@ -500,24 +486,33 @@ def test_auto_name_session_passes_session_fallback_to_task_resolver(monkeypatch)
         llm_calls.append((url, model, messages, kwargs))
         return "Focused Fix"
 
-    monkeypatch.setattr(task_endpoint, "resolve_task_endpoint", fake_resolve_task_endpoint)
-    monkeypatch.setattr(llm_core, "llm_call_async", fake_llm_call)
+    with disposable_database(tmp_path) as factory:
+        monkeypatch.setattr(database, "SessionLocal", factory)
+        monkeypatch.setattr(resolver, "resolve_endpoint_runtime", lambda ep, **kwargs: (ep.base_url, ep.api_key))
+        monkeypatch.setattr(task_endpoint, "resolve_task_endpoint", fake_resolve_task_endpoint)
+        monkeypatch.setattr(llm_core, "llm_call_async", fake_llm_call)
+        with factory() as db:
+            db.add(database.ModelEndpoint(
+                id="ep-1", name="Session EP", owner="alice",
+                base_url="http://session.example/v1", api_key="registered-key", is_enabled=True,
+            ))
+            db.commit()
 
-    session_headers = {"Authorization": "Bearer session"}
-    sess = SimpleNamespace(
-        id="session-1",
-        owner="alice",
-        endpoint_url="http://session.example/v1/chat/completions",
-        model="session-model",
-        headers=session_headers,
-        history=[SimpleNamespace(role="user", content="Please fix the endpoint fallback bug.")],
-    )
-    updates = []
-    session_manager = SimpleNamespace(
-        update_session_name=lambda session_id, title: updates.append((session_id, title))
-    )
+        session_headers = {"Authorization": "Bearer session"}
+        sess = SimpleNamespace(
+            id="session-1",
+            owner="alice",
+            endpoint_url="http://session.example/v1/chat/completions",
+            model="session-model",
+            headers=session_headers,
+            history=[SimpleNamespace(role="user", content="Please fix the endpoint fallback bug.")],
+        )
+        updates = []
+        session_manager = SimpleNamespace(
+            update_session_name=lambda session_id, title: updates.append((session_id, title))
+        )
 
-    asyncio.run(auto_name_session(session_manager, sess))
+        asyncio.run(auto_name_session(session_manager, sess))
 
     assert resolver_calls == [(
         "http://session.example/v1/chat/completions",
@@ -527,8 +522,81 @@ def test_auto_name_session_passes_session_fallback_to_task_resolver(monkeypatch)
     )]
     assert llm_calls[0][0] == "http://session.example/v1/chat/completions"
     assert llm_calls[0][1] == "session-model"
-    assert llm_calls[0][3]["headers"] == session_headers
+    assert llm_calls[0][3]["headers"] == {"Authorization": "Bearer registered-key"}
     assert updates == [("session-1", "Focused Fix")]
+
+
+@pytest.mark.parametrize("owner,enabled,expected", [
+    ("alice", True, True), ("bob", True, False), ("alice", False, False), ("alice", None, False),
+])
+def test_ajax_auto_title_uses_current_owner_endpoint_authority(monkeypatch, tmp_path, owner, enabled, expected):
+    import src.database as database
+    import src.endpoint_resolver as resolver
+    import src.llm_core as llm_core
+    from tests.helpers.database import disposable_database
+
+    calls, updates = [], []
+    async def fake_call(url, model, messages, **kwargs):
+        calls.append((url, kwargs.get("headers")))
+        return "A useful title"
+
+    with disposable_database(tmp_path) as factory:
+        monkeypatch.setattr(database, "SessionLocal", factory)
+        monkeypatch.setattr(resolver, "resolve_endpoint_runtime", lambda ep, **kwargs: (ep.base_url, ep.api_key))
+        monkeypatch.setattr(llm_core, "llm_call_async", fake_call)
+        if enabled is not None:
+            with factory() as db:
+                db.add(database.ModelEndpoint(id="ajax", name="Ajax", owner="alice",
+                       base_url="https://ajax.example/v1", api_key="current", is_enabled=enabled))
+                db.commit()
+        sess = SimpleNamespace(id="s", owner=owner, model="ajax_c375",
+            endpoint_url="https://ajax.example/v1/chat/completions",
+            headers={"Authorization": "Bearer stale"},
+            history=[SimpleNamespace(role="user", content="Private title request")])
+        manager = SimpleNamespace(update_session_name=lambda sid, title: updates.append(title))
+        asyncio.run(auto_name_session(manager, sess))
+
+    assert bool(calls) is expected
+    assert updates == (["A useful title"] if expected else ["Private title request"])
+    if expected:
+        assert calls == [("https://ajax.example/v1/chat/completions", {"Authorization": "Bearer current"})]
+
+
+@pytest.mark.parametrize("owner, enabled, expected", [
+    ("alice", True, True), ("bob", True, False), ("alice", False, False), ("alice", None, False),
+    (None, True, False),
+])
+def test_non_ajax_auto_title_uses_current_owner_endpoint_authority(monkeypatch, tmp_path, owner, enabled, expected):
+    import src.database as database
+    import src.endpoint_resolver as resolver
+    import src.llm_core as llm_core
+    from tests.helpers.database import disposable_database
+
+    calls, updates = [], []
+    async def fake_call(url, model, messages, **kwargs):
+        calls.append((url, kwargs.get("headers")))
+        return "Non-spec title"
+
+    with disposable_database(tmp_path) as factory:
+        monkeypatch.setattr(database, "SessionLocal", factory)
+        monkeypatch.setattr(resolver, "resolve_endpoint_runtime", lambda ep, **kwargs: (ep.base_url, ep.api_key))
+        monkeypatch.setattr(llm_core, "llm_call_async", fake_call)
+        if enabled is not None:
+            with factory() as db:
+                db.add(database.ModelEndpoint(id="claude", name="Claude", owner="alice",
+                       base_url="https://claude.example/v1", api_key="current", is_enabled=enabled))
+                db.commit()
+        sess = SimpleNamespace(id="s2", owner=owner, model="claude-3-5-sonnet",
+            endpoint_url="https://claude.example/v1/chat/completions",
+            headers={"Authorization": "Bearer stale"},
+            history=[SimpleNamespace(role="user", content="Private title request")])
+        manager = SimpleNamespace(update_session_name=lambda sid, title: updates.append(title))
+        asyncio.run(auto_name_session(manager, sess))
+
+    assert bool(calls) is expected
+    assert updates == (["Non-spec title"] if expected else ["Private title request"])
+    if expected:
+        assert calls == [("https://claude.example/v1/chat/completions", {"Authorization": "Bearer current"})]
 
 
 def test_spinoff_detected_from_dict_history():
