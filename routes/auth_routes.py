@@ -1618,8 +1618,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         # subscriber app is wired up correctly, this is what the green
         # checkmark + a phone ping confirms together.
         if preset == "ntfy":
-            import httpx
             from urllib.parse import urlparse
+            from src.url_safety import post_notification
             # Strip any path/query the user accidentally pasted in the
             # base URL (e.g. `http://host:8091/odysseus`) — otherwise
             # the topic gets appended after the path and we publish to
@@ -1644,12 +1644,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 elif auth_type == "header":
                     headers[integ.get("auth_header") or "Authorization"] = api_key
             try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    r = await client.post(
-                        full_url,
-                        content="Connectivity test from Odysseus. If you see this on your phone, ntfy is wired up correctly.",
-                        headers=headers,
-                    )
+                r = await post_notification(
+                    full_url,
+                    content="Connectivity test from Odysseus. If you see this on your phone, ntfy is wired up correctly.",
+                    headers=headers,
+                    timeout=8.0,
+                )
                 if r.is_success:
                     # Tell the user EXACTLY where it went and what to
                     # subscribe to on their phone, so they can match
@@ -1678,7 +1678,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 return {"ok": False, "message": f"{safe_msg}.{hint}"[:500]}
 
         if preset == "discord_webhook":
-            import httpx
+            from src.url_safety import post_notification
             webhook_url = (integ.get("base_url") or "").strip()
             if not webhook_url:
                 return {"ok": False, "message": "No webhook URL set — paste the full Discord webhook URL into the Base URL field."}
@@ -1690,8 +1690,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 }]
             }
             try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    r = await client.post(webhook_url, json=payload)
+                r = await post_notification(webhook_url, json=payload, timeout=8.0)
                 if r.is_success:
                     return {"ok": True, "message": "Test embed sent — check your Discord channel to confirm it arrived."}
                 return {"ok": False, "message": f"Discord returned HTTP {r.status_code}: {r.text[:200]}"}

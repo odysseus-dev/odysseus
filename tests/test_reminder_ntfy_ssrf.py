@@ -8,9 +8,11 @@ metadata range (169.254.169.254) was fetched server-side — with the
 integration's Authorization header attached — every time a reminder fired.
 """
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import httpx
+import pytest
 
 from routes.note_routes import dispatch_reminder
 
@@ -302,3 +304,28 @@ def test_reminder_private_webhook_and_redirect_non_following(monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.mark.parametrize("preset", ["ntfy", "discord_webhook"])
+def test_the_test_button_in_settings_follows_the_same_rule(monkeypatch, preset):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes import auth_routes
+
+    monkeypatch.setattr(auth_routes, "migrate_from_settings", lambda: None)
+    app = FastAPI()
+    app.include_router(auth_routes.setup_auth_routes(SimpleNamespace(
+        is_configured=True, get_username_for_token=lambda token: "admin", is_admin=lambda user: True)))
+    client = TestClient(app)
+    _SpyAsyncClient.calls = []
+    monkeypatch.setattr(httpx, "AsyncClient", _SpyAsyncClient)
+    monkeypatch.setattr(auth_routes, "_load_settings", lambda: {})
+    results = {}
+    for address in ("http://169.254.169.254", "http://192.168.1.50"):
+        monkeypatch.setattr(auth_routes, "get_integration", lambda _id, address=address: {
+            "id": "a", "preset": preset, "base_url": address})
+        response = client.post("/api/auth/integrations/a/test")
+        assert response.status_code == 200, response.text
+        results[address] = response.json()["ok"]
+    assert results == {"http://169.254.169.254": False, "http://192.168.1.50": True}
+    assert [call for call in _SpyAsyncClient.calls if "169.254" in call] == []
