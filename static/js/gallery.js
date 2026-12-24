@@ -1339,15 +1339,6 @@ function _renderEditorLanding() {
     });
   });
   document.getElementById('gallery-editor-new')?.addEventListener('click', async () => {
-    // openEditor() now returns a Promise — it's async because the size
-    // prompt is a styled modal. Await it before checking whether the
-    // editor actually opened (the user may have cancelled).
-    try {
-      await openEditor(null, null, null, 'New canvas');
-    } catch (error) {
-      // openEditor reports the initialization error and tears down its shell.
-      console.error('[gallery] New canvas failed', error);
-    }
     if (!document.querySelector('#gallery-editor-container .gallery-editor')) {
       _renderEditorLanding();
     }
