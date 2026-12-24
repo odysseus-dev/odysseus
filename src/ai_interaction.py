@@ -73,6 +73,19 @@ def set_rag_manager(rag_mgr, personal_docs_mgr=None):
 
 from src.image_model_ids import looks_like_image_generation_model, model_id_leaf
 from src.model_lookup import resolve_model as _resolve_model
+from src.model_policy import allowed_models_for_owner, is_model_allowed
+
+
+def _require_allowed(model: str, owner: Optional[str]) -> None:
+    if not is_model_allowed(model, allowed_models_for_owner(owner)):
+        raise ValueError(f"Your account is not allowed to use model '{model}'.")
+
+
+def _resolve_allowed_model(spec: str, owner: Optional[str] = None) -> Tuple[str, str, Dict]:
+    """A model that a request names. The account's list of allowed models applies to it."""
+    route = _resolve_model(spec, owner=owner)
+    _require_allowed(route[1], owner)
+    return route
 
 
 # ---------------------------------------------------------------------------
@@ -134,7 +147,7 @@ async def do_pipeline(content: str, session_id: Optional[str] = None, owner: Opt
         if not model_spec or not instruction:
             return {"error": f"Step {i + 1}: both 'model' and 'instruction' are required"}
         try:
-            url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
+            url, model, headers = await asyncio.to_thread(_resolve_allowed_model, model_spec, owner=owner)
             resolved.append((url, model, headers, instruction))
         except ValueError as e:
             return {"error": f"Step {i + 1}: {e}"}
@@ -516,7 +529,7 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
 
         # Resolve the model to validate it exists
         try:
-            url, model_id, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
+            url, model_id, headers = await asyncio.to_thread(_resolve_allowed_model, model_spec, owner=owner)
         except ValueError as e:
             return {"error": str(e)}
 
@@ -1027,6 +1040,8 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
         model_spec = get_user_setting("image_model", owner=owner, default="") or ""
     if not quality:
         quality = get_user_setting("image_quality", owner=owner, default="medium") or "medium"
+    # The administrator's own choice, and what is found below, need no permission.
+    named = model_spec and model_spec != _settings.get("image_model")
 
     # Auto-detect best available image model if still not set
     if not model_spec:
@@ -1107,6 +1122,11 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
     except ValueError:
         return {"error": f"No endpoint found with image model '{model_spec}'. "
                 "Configure an OpenAI-compatible endpoint with image generation support."}
+    if named:
+        try:
+            await asyncio.to_thread(_require_allowed, model_id, owner)
+        except ValueError as e:
+            return {"error": str(e)}
 
     # Detect if this is a GPT image model vs DALL-E vs local diffusion
     _model_leaf = model_id_leaf(model_id)
@@ -1325,6 +1345,7 @@ async def do_edit_image(
         quality = get_user_setting("image_quality", owner=owner, default="medium") or "medium"
     if not model_spec:
         return {"error": "No image model selected for image editing"}
+    named = model_spec not in (_settings.get("image_edit_model"), _settings.get("image_model"))
 
     try:
         try:
@@ -1344,6 +1365,11 @@ async def do_edit_image(
             url, model_id, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
     except ValueError:
         return {"error": f"No endpoint found with image model '{model_spec}'."}
+    if named:
+        try:
+            await asyncio.to_thread(_require_allowed, model_id, owner)
+        except ValueError as e:
+            return {"error": str(e)}
 
     requested_edit_size = size
     if not size or size == "auto":

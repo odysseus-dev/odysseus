@@ -7,7 +7,7 @@ out of ``src.ai_interaction`` so dispatch flows through the registry instead of
 the elif chain / dispatch_ai_tool in tool_execution.py.
 
 Shared helpers that still live in ``src.ai_interaction`` and are used by tools
-not yet migrated (``_resolve_model``, ``AI_CHAT_TIMEOUT``) are imported lazily
+not yet migrated (``_resolve_allowed_model``, ``AI_CHAT_TIMEOUT``) are imported lazily
 inside the functions to avoid an import cycle at module load.
 """
 import asyncio
@@ -34,7 +34,7 @@ async def chat_with_model(content: str, session_id: Optional[str] = None, owner:
       Line 1: model_name (or model_name@endpoint_name)
       Line 2+: the message to send
     """
-    from src.ai_interaction import _resolve_model, AI_CHAT_TIMEOUT
+    from src.ai_interaction import _resolve_allowed_model, AI_CHAT_TIMEOUT
     from src.llm_core import llm_call_async
 
     lines = content.strip().split("\n", 1)
@@ -47,14 +47,9 @@ async def chat_with_model(content: str, session_id: Optional[str] = None, owner:
         return {"error": "No message provided (line 2+ is the message)"}
 
     try:
-        url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
+        url, model, headers = await asyncio.to_thread(_resolve_allowed_model, model_spec, owner=owner)
     except ValueError as e:
-        return {"error": str(e)}
-
-    from src.model_policy import allowed_models_for_owner, is_model_allowed
-    allowed = allowed_models_for_owner(owner)
-    if allowed is not None and not is_model_allowed(model, allowed):
-        return {"error": f"Your account is not allowed to use model '{model}'.", "exit_code": 1}
+        return {"error": str(e), "exit_code": 1}
 
     try:
         response = await llm_call_async(
@@ -82,7 +77,7 @@ async def ask_teacher(content: str, session_id: Optional[str] = None, owner: Opt
       Line 1: model_name (or 'auto')
       Line 2+: the problem description
     """
-    from src.ai_interaction import _resolve_model, AI_CHAT_TIMEOUT
+    from src.ai_interaction import _resolve_allowed_model, AI_CHAT_TIMEOUT
     from src.llm_core import llm_call_async
     from src.settings import get_setting
 
@@ -99,14 +94,9 @@ async def ask_teacher(content: str, session_id: Optional[str] = None, owner: Opt
             return {"error": "No teacher model is chosen. Name a model, or choose one in Settings under AI Defaults."}
 
     try:
-        url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
+        url, model, headers = await asyncio.to_thread(_resolve_allowed_model, model_spec, owner=owner)
     except ValueError as e:
-        return {"error": str(e)}
-
-    from src.model_policy import allowed_models_for_owner, is_model_allowed
-    allowed = allowed_models_for_owner(owner)
-    if allowed is not None and not is_model_allowed(model, allowed):
-        return {"error": f"Your account is not allowed to use model '{model}'.", "exit_code": 1}
+        return {"error": str(e), "exit_code": 1}
 
     try:
         response = await llm_call_async(
