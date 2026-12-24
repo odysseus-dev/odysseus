@@ -347,6 +347,15 @@ class TestCurateModels:
         assert "gpt-4o-mini" in curated
         assert "some-random-model" in extra
 
+    @pytest.mark.parametrize("provider, current", [
+        ("openai", ["gpt-6-luna", "gpt-6.3-astra"]),
+        ("anthropic", ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5", "claude-fable-5-2"]),
+    ])
+    def test_current_generations_are_in_the_main_list(self, provider, current):
+        curated, extra = _curate_models([*current, "something-else"], provider)
+        assert set(curated) == set(current)
+        assert extra == ["something-else"]
+
     def test_unknown_provider_returns_all_as_curated(self):
         models = ["model-a", "model-b"]
         curated, extra = _curate_models(models, "unknown_provider")

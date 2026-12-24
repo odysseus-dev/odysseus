@@ -51,7 +51,7 @@ def extract_urls(text: str) -> List[str]:
 _VISION_MODEL_KEYWORDS = (
     # hosted
     "gpt-4o", "gpt-4.1", "gpt-4.5", "gpt-4-turbo", "gpt-4-vision",
-    "claude-sonnet", "claude-opus", "claude-haiku", "gemini",
+    "claude-sonnet", "claude-opus", "claude-haiku", "claude-fable", "claude-mythos", "gemini",
     # open / local
     "vision", "multimodal", "llava", "bakllava", "moondream", "pixtral", "minicpm",
     "internvl", "cogvlm", "qwen-vl", "qwen2-vl", "qwen3-vl", "qwen3vl",
@@ -79,6 +79,9 @@ _VISION_MODEL_KEYWORDS = (
 # Catches the "*-VL-*" / "*VL*" family not covered by a literal keyword above
 # (e.g. Qwen2.5-VL and various tags): a standalone "vl" token, plus "vlm".
 _VISION_VL_RE = re.compile(r'(?<![a-z])vl(?![a-z])|vlm')
+# OpenAI's models accept images from GPT-5 on, except for the small "spark" coding
+# models. "gpt-oss" has no number and does not either.
+_VISION_GPT_RE = re.compile(r'gpt-(?:[5-9]|\d{2,})(?!.*spark)')
 
 
 def _named_in_vision_override(model_name: str) -> bool:
@@ -103,7 +106,7 @@ def is_vision_model(model_name: str) -> bool:
         return True
     if any(kw in m for kw in _VISION_MODEL_KEYWORDS):
         return True
-    return bool(_VISION_VL_RE.search(m))
+    return bool(_VISION_VL_RE.search(m) or _VISION_GPT_RE.search(m))
 
 
 _PROVIDER_FINGERPRINT_TTL = 60.0
