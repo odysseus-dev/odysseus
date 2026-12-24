@@ -113,8 +113,8 @@ def setup_preset_routes(preset_manager) -> APIRouter:
             user = effective_user(request)
             try:
                 url, model, headers = await asyncio.to_thread(_resolve_allowed_model, model_spec, owner=user)
-            except ValueError as e:
-                return {"success": False, "message": str(e)}
+            except ValueError:
+                return {"success": False, "message": "This model is not available to your account."}
             result = await llm_call_async(url, model, messages, temperature=0.8, max_tokens=500, headers=headers)
             return {"success": True, "prompt": result.strip()}
         except Exception as e:

@@ -140,7 +140,7 @@ def test_a_character_prompt_uses_only_allowed_models(limited_bob, monkeypatch):
     app.include_router(preset_routes.setup_preset_routes(MagicMock()))
     client = TestClient(app)
     refused = client.post("/api/presets/expand", json={"name": "Ada", "model": "forbidden-opus"}).json()
-    assert refused == {"success": False, "message": "Your account is not allowed to use model 'forbidden-opus'."}
+    assert refused == {"success": False, "message": "This model is not available to your account."}
     limited_bob.assert_not_awaited()
     assert client.post("/api/presets/expand", json={"name": "Ada", "model": "cheap-mini"}).json()["success"] is True
 
