@@ -385,6 +385,22 @@ def _normalize_chat_endpoint(url: str) -> str:
         return url
 
 
+def _task_agent_timeout_seconds() -> int:
+    """Keep the single model slot bounded even with hand-edited settings."""
+    from src.settings import DEFAULT_SETTINGS, get_setting
+
+    default = DEFAULT_SETTINGS["task_agent_timeout_seconds"]
+    raw = get_setting("task_agent_timeout_seconds", default)
+    if isinstance(raw, str):
+        try:
+            raw = int(raw)
+        except ValueError:
+            return default
+    if type(raw) is not int or raw <= 0:
+        return default
+    return min(raw, 86400)
+
+
 def _resolve_research_settings(get_setting_fn):
     """Resolve the scheduled-research settings with crash-proof fallbacks.
 
@@ -1295,7 +1311,7 @@ class TaskScheduler:
                     run.status,
                     task_id,
                     owner=task.owner,
-                    body=run.result if output == "notification" else None,
+                    body=(run.error or run.result) if output == "notification" else None,
                 )
             elif run.status == "error":
                 self.add_notification(
@@ -2243,8 +2259,6 @@ class TaskScheduler:
             ]
         except Exception:
             _task_fallbacks = []
-        # Close the stream in this task on every exit, including the
-        # approval-pause break, so the agent run's context state unwinds here.
         request_authority = restore_task_authority(
             getattr(task, "request_authority_json", None), task.prompt,
             getattr(task, "task_type", "llm"), getattr(task, "action", None),
@@ -2262,6 +2276,11 @@ class TaskScheduler:
                 disable_mcp=True,
             )
             relevant_tools = set()
+
+        # Keep the deadline in the admitted producer task. Exit the timer
+        # before aclose() so the deadline cannot interrupt stream cleanup.
+        seconds = _task_agent_timeout_seconds()
+        deadline = asyncio.timeout(seconds)
         async with contextlib.aclosing(stream_application_turn(
                 endpoint_url=endpoint_url,
                 model=model,
@@ -2282,30 +2301,43 @@ class TaskScheduler:
                 workload="background",
                 request_authority=request_authority,
         )) as agent_stream:
-            async for event_str in agent_stream:
-                for data in reader.feed(event_str):
-                    approval = data.get("ask_user")
-                    if (data.get("type") == "tool_output" and isinstance(approval, dict)
-                            and approval.get("kind") == "tool_approval"):
-                        approval_pause = {
-                            "tool": data.get("tool") or "tool",
-                            "approval_id": approval.get("approval_id"),
-                        }
-                        # Preserve the scheduled task's manual-action boundary.
-                        try:
-                            from src.tool_approvals import tool_approval_store
-                            tool_approval_store.consume(
-                                approval_pause["approval_id"], decision="deny",
-                                owner=task.owner, session_id=session_id,
-                            )
-                        except Exception:
-                            logger.debug("Could not retire scheduled-task approval", exc_info=True)
-                if approval_pause is not None:
-                    break
+            try:
+                async with deadline:
+                    async for event_str in agent_stream:
+                        for data in reader.feed(event_str):
+                            approval = data.get("ask_user")
+                            if (data.get("type") == "tool_output" and isinstance(approval, dict)
+                                    and approval.get("kind") == "tool_approval"):
+                                approval_pause = {
+                                    "tool": data.get("tool") or "tool",
+                                    "approval_id": approval.get("approval_id"),
+                                }
+                                # Preserve the scheduled task's manual-action boundary.
+                                try:
+                                    from src.tool_approvals import tool_approval_store
+                                    tool_approval_store.consume(
+                                        approval_pause["approval_id"], decision="deny",
+                                        owner=task.owner, session_id=session_id,
+                                    )
+                                except Exception:
+                                    logger.debug("Could not retire scheduled-task approval", exc_info=True)
+                        if approval_pause is not None or deadline.expired():
+                            break
+            except TimeoutError as exc:
+                # A stream can raise its own TimeoutError while unwinding.
+                if not deadline.expired() or not isinstance(exc.__cause__, asyncio.CancelledError):
+                    raise
 
         outcome = reader.finish()
-
-        if approval_pause is not None:
+        if deadline.expired():
+            # The runtime may return a cancelled terminal or even a late success.
+            # Preserve its evidence, but the scheduler owns this interruption.
+            outcome = replace(
+                outcome, status="interrupted", retry_safe=False,
+                error=(f"Scheduled agent timed out (limit {seconds}s). "
+                       "Adjust task_agent_timeout_seconds in settings if needed."),
+            )
+        elif approval_pause is not None:
             return RunText(
                 "Scheduled task paused safely: "
                 f"{approval_pause['tool']} requested an exact action after "

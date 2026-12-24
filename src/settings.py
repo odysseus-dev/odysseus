@@ -156,6 +156,7 @@ DEFAULT_SETTINGS = {
     "tool_path_extra_roots": [],
     "task_endpoint_id": "",
     "task_model": "",
+    "task_agent_timeout_seconds": 1800,  # Total scheduled turn, including tools and fallbacks.
     "default_endpoint_id": "",
     "default_model": "",
     # Optional prose style used only for normal document writing/editing.
