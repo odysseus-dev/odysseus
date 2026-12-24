@@ -1336,7 +1336,6 @@ function initializeEventListeners() {
   // Sidebar user bar — settings, admin, profile
   const userBarSettings = el('user-bar-settings');
   const userBarProfile = el('user-bar-profile');
-  const userBarAdmin = el('user-bar-admin');
 
   if (userBarSettings) {
     userBarSettings.addEventListener('click', () => settingsModule.open());
@@ -1345,9 +1344,6 @@ function initializeEventListeners() {
     // Clicking the user (avatar + name) jumps straight to the Account tab
     // instead of landing on whatever was last selected.
     userBarProfile.addEventListener('click', () => settingsModule.open('account'));
-  }
-  if (userBarAdmin) {
-    userBarAdmin.addEventListener('click', () => adminModule.open());
   }
 
   // Fetch auth status — populate user bar and show admin button if admin

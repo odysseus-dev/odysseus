@@ -9,7 +9,7 @@ import { effectiveTemperature, temperatureHint } from './sessionTemperature.js';
 import Storage from './storage.js';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
-import chatRenderer, { renderToolIcon, noteEditCommandHtml, mcpToolLabel } from './chatRenderer.js?v=20260914metricssummary1';
+import chatRenderer, { renderToolIcon, noteEditCommandHtml, mcpToolLabel, toolDisplayInfo } from './chatRenderer.js?v=20260914metricssummary1';
 import chatStream from './chatStream.js?v=20261026devsync1';
 import { addAITTSButton } from './tts-ai.js';
 import markdownModule from './markdown.js';
@@ -3503,164 +3503,6 @@ import { invalidateSettings } from './appConfig.js';
         'web_fetch': _searchIcon,
       };
 
-      function _safeExternalToolUrl(raw) {
-        const value = String(raw || '').trim();
-        if (!value) return '';
-        try {
-          const parsed = new URL(value.includes('://') ? value : `https://${value}`);
-          if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
-        } catch (_) {}
-        return '';
-      }
-
-      function _webFetchUrlFromCommand(command) {
-        const raw = String(command || '').trim();
-        if (!raw) return '';
-        try {
-          const args = JSON.parse(raw);
-          return _safeExternalToolUrl(args && args.url);
-        } catch (_) {
-          return _safeExternalToolUrl(raw.split(/\s+/)[0]);
-        }
-      }
-
-      function _webSearchQueryFromCommand(command) {
-        const raw = String(command || '').trim();
-        if (!raw) return '';
-        try {
-          const args = JSON.parse(raw);
-          if (args && typeof args.query === 'string') return args.query.trim();
-          if (args && Array.isArray(args.queries) && args.queries.length) return String(args.queries[0] || '').trim();
-        } catch (_) {}
-        return raw;
-      }
-
-      function _searxngSearchUrl(query) {
-        const q = String(query || '').trim();
-        if (!q) return '';
-        try {
-          const url = new URL('/search/web', window.location.origin);
-          url.search = '';
-          url.hash = '';
-          url.searchParams.set('q', q);
-          return url.href;
-        } catch (_) {
-          return '';
-        }
-      }
-
-      function _toolHeaderLinkHtml(url, title = 'Open link') {
-        const href = _safeExternalToolUrl(url);
-        if (!href) return '';
-        return `<a class="agent-thread-header-link" href="${uiModule.esc(href)}" target="_blank" rel="noopener noreferrer" title="${uiModule.esc(title)}" aria-label="${uiModule.esc(title)}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></a>`;
-      }
-
-      function _toolHeaderHashLinkHtml(hash, title = 'Open item', iconHtml = '', className = '') {
-        const href = String(hash || '').trim();
-        if (!/^#(?:event|note|email|document|task|research|skill)-[A-Za-z0-9_.:-]+$/.test(href)) return '';
-        const cls = `agent-thread-header-link${className ? ' ' + className : ''}`;
-        return `<a class="${uiModule.esc(cls)}" href="${uiModule.esc(href)}" title="${uiModule.esc(title)}" aria-label="${uiModule.esc(title)}">${iconHtml || '<span aria-hidden="true">↗</span>'}</a>`;
-      }
-
-      function _calendarEventUidFromToolData(command, data) {
-        const direct = String((data && data.uid) || '').trim();
-        if (direct) return direct;
-        const events = data && Array.isArray(data.events) ? data.events : [];
-        if (events.length === 1 && events[0] && events[0].uid) return String(events[0].uid).trim();
-        const text = `${command || ''}\n${(data && data.output) || ''}\n${(data && data.anchor) || ''}`;
-        const match = text.match(/#event-([A-Za-z0-9_.:-]+)/);
-        return match ? match[1] : '';
-      }
-
-      function _emailToolHash(args = {}, data = null) {
-        const uid = String((data && data.uid) || args.uid || '').trim();
-        if (!/^\d+$/.test(uid)) return '';
-        const folder = String((data && data.folder) || args.folder || 'INBOX').trim() || 'INBOX';
-        const account = String((data && (data.account_id || data.account)) || args.account_id || args.account || '').trim();
-        const clean = value => String(value || '').replace(/[^A-Za-z0-9_.@-]/g, '_');
-        return `#email-${[clean(folder), uid, clean(account)].filter(Boolean).join(':')}`;
-      }
-
-      function _toolDisplayInfo(tool, command, data = null) {
-        const rawTool = String(tool || '');
-        const lower = rawTool.toLowerCase();
-        let args = null;
-        try { args = JSON.parse(command || '{}'); } catch (_) {}
-        if (lower === 'web_search' || lower.endsWith('web_search') || lower.includes('__web_search')) {
-          const q = _webSearchQueryFromCommand(command);
-          return {
-            label: '',
-            commandHtml: q
-              ? `<span class="agent-thread-summary">${uiModule.esc(q)}</span>`
-              : '',
-          };
-        }
-        if (lower === 'web_fetch' || lower.endsWith('web_fetch') || lower.includes('__web_fetch')) {
-          const url = _webFetchUrlFromCommand(command);
-          return {
-            label: '',
-            headerActionHtml: _toolHeaderLinkHtml(url, 'Open fetched page'),
-            commandHtml: url
-              ? `<a class="agent-thread-summary agent-thread-summary-link" href="${uiModule.esc(url)}" target="_blank" rel="noopener noreferrer" title="Open ${uiModule.esc(url)}">${uiModule.esc(url)}</a>`
-              : '',
-          };
-        }
-        if (lower === 'manage_calendar' || lower.endsWith('manage_calendar')) {
-          const action = args && args.action ? String(args.action).toLowerCase() : '';
-          const summary = args && args.summary ? String(args.summary) : '';
-          const start = args && args.start ? String(args.start).slice(0, 10) : '';
-          const end = args && args.end ? String(args.end).slice(0, 10) : '';
-          const uid = _calendarEventUidFromToolData(command, data || {});
-          const actionLabel = action.includes('create') ? 'Create event'
-            : action.includes('update') ? 'Update event'
-            : action.includes('delete') ? 'Delete event'
-            : 'Check calendar';
-          const rangeSummary = start && end ? `${start} to ${end}` : '';
-          return {
-            label: actionLabel,
-            // The calendar glyph is rendered as the action link itself.
-            headerActionHtml: '',
-            commandHtml: summary
-              ? `<div class="agent-thread-summary">${uiModule.esc(summary)}</div>`
-              : rangeSummary
-                ? `<div class="agent-thread-summary">${uiModule.esc(rangeSummary)}</div>`
-                : '',
-          };
-        }
-        const emailTool = lower.includes('email');
-        if (emailTool && (lower.includes('read_email') || lower.endsWith('read_email'))) {
-          const uid = args && args.uid ? String(args.uid) : '';
-          const folder = args && args.folder ? String(args.folder) : 'INBOX';
-          const href = _emailToolHash(args || {}, data);
-          return {
-            label: uid ? `Read email UID ${uid}` : 'Read email',
-            headerActionHtml: href
-              ? _toolHeaderHashLinkHtml(href, 'Open this email')
-              : '',
-            commandHtml: uid
-              ? `<a class="agent-thread-summary agent-thread-summary-link" href="${uiModule.esc(href || `#email-${uid}`)}" title="Open this email">UID ${uiModule.esc(uid)} · ${uiModule.esc(folder)}</a>`
-              : '',
-          };
-        }
-        if (emailTool && (lower.includes('list_emails') || lower.endsWith('list_emails'))) {
-          const max = args && args.max_results ? String(args.max_results) : '';
-          const folder = args && args.folder ? String(args.folder) : 'INBOX';
-          const bits = [folder, max ? `${max} latest` : 'latest'].filter(Boolean).join(' · ');
-          return {
-            label: 'Check email',
-            commandHtml: `<div class="agent-thread-summary">${uiModule.esc(bits)}</div>`,
-          };
-        }
-        if (emailTool && (lower.includes('search_emails') || lower.endsWith('search_emails'))) {
-          const q = args && args.query ? String(args.query) : '';
-          return {
-            label: 'Search email',
-            commandHtml: q ? `<div class="agent-thread-summary">${uiModule.esc(q)}</div>` : '',
-          };
-        }
-        return { label: mcpToolLabel(tool), commandHtml: noteEditCommandHtml(tool, command, data) };
-      }
-
       function _suppressRawToolOutput(tool, ok) {
         if (!ok) return false;
         const lower = String(tool || '').toLowerCase();
@@ -5161,7 +5003,7 @@ import { invalidateSettings } from './appConfig.js';
                 }
                 threadWrap.classList.add('streaming');
                 lastToolThread = threadWrap;
-		                const toolInfo = _toolDisplayInfo(json.tool, cmd, json);
+		                const toolInfo = toolDisplayInfo(json.tool, cmd, json);
 	                const toolLabel = toolInfo.label || _toolLabels[json.tool.toLowerCase()] || json.tool;
                 const toolIcon = renderToolIcon(json.tool, cmd, json) || `<span class="agent-thread-icon">\u25B6</span>`;
 	                const toolHeaderAction = toolInfo.headerActionHtml || '';
@@ -5309,7 +5151,7 @@ import { invalidateSettings } from './appConfig.js';
                   }
                   // For file edits the "command" is the raw JSON args — redundant
                   // next to the diff, so hide it when we have a diff to show.
-	                  const toolInfo2 = _toolDisplayInfo(json.tool, cmd, json);
+	                  const toolInfo2 = toolDisplayInfo(json.tool, cmd, json);
 		                  const browserTool = _isPrivateBrowserTool(json.tool);
 		                  const toolHeaderAction2 = toolInfo2.headerActionHtml || '';
                   const toolIcon2 = renderToolIcon(json.tool, cmd, json);

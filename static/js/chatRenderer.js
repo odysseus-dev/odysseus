@@ -376,7 +376,7 @@ function _renderAssistantBody(text, metadata) {
   return markdownModule.processWithThinking(text);
 }
 
-function _toolDisplayInfo(tool, command, data = null) {
+export function toolDisplayInfo(tool, command, data = null) {
   const rawTool = String(tool || '');
   const lower = rawTool.toLowerCase();
   let args = null;
@@ -1658,7 +1658,7 @@ export function buildSourcesBox(sources, type, expanded) {
   var arrow = expanded ? 'down' : 'right';
   var expandedClass = expanded ? ' expanded' : '';
   return '<div class="sources-section">'
-    + '<div class="sources-header" data-sources-id="' + id + '" onclick="window.toggleSources(\'' + id + '\')">'
+    + '<div class="sources-header" data-sources-id="' + id + '">'
     + '<div class="sources-header-left">' + SEARCH_ICON + '<span>' + count + ' ' + label + '</span></div>'
     + '<span class="sources-toggle" id="' + id + '-toggle" data-arrow="' + arrow + '"></span>'
     + '</div>'
@@ -1718,7 +1718,7 @@ export function buildFindingsBox(findings, expanded) {
   var arrow = expanded ? 'down' : 'right';
   var expandedClass = expanded ? ' expanded' : '';
   return '<div class="sources-section">'
-    + '<div class="sources-header" data-sources-id="' + id + '" onclick="window.toggleSources(\'' + id + '\')">'
+    + '<div class="sources-header" data-sources-id="' + id + '">'
     + '<div class="sources-header-left">' + FINDINGS_ICON + '<span>' + count + ' Raw collected findings</span></div>'
     + '<span class="sources-toggle" id="' + id + '-toggle" data-arrow="' + arrow + '"></span>'
     + '</div>'
@@ -1797,12 +1797,7 @@ function _appendReportButton(container, sessionId) {
   container.appendChild(wrap);
 }
 
-window.toggleSources = function(id) {
-  // Debounce to prevent double-fire from both inline onclick and delegation
-  var now = Date.now();
-  if (window._lastSourcesToggle && now - window._lastSourcesToggle < 100) return;
-  window._lastSourcesToggle = now;
-
+function toggleSources(id) {
   var content = document.getElementById(id);
   var toggle = document.getElementById(id + '-toggle');
   if (content && toggle) {
@@ -1810,7 +1805,7 @@ window.toggleSources = function(id) {
     content.classList.toggle('expanded', !expanded);
     toggle.dataset.arrow = expanded ? 'right' : 'down';
   }
-};
+}
 
 // Event delegation for sources toggle (capture phase, handles SVG targets)
 document.addEventListener('click', function(e) {
@@ -1819,7 +1814,7 @@ document.addEventListener('click', function(e) {
   while (el && el !== document) {
     if (el.classList && el.classList.contains('sources-header') && el.dataset && el.dataset.sourcesId) {
       e.stopPropagation();
-      window.toggleSources(el.dataset.sourcesId);
+      toggleSources(el.dataset.sourcesId);
       return;
     }
     el = el.parentElement || el.parentNode;
@@ -3545,7 +3540,7 @@ export function addMessage(role, content, modelName, metadata) {
             node.className = 'agent-thread-node' + status.className + (browserTool ? ' open browser-preview-node' : '');
             // Hide raw JSON for high-level app tools and diffs; show the same
             // compact command summary that live streaming uses.
-            const evToolInfo = _toolDisplayInfo(ev.tool, ev.command, ev);
+            const evToolInfo = toolDisplayInfo(ev.tool, ev.command, ev);
             const evHeaderAction = evToolInfo.headerActionHtml || '';
             const evToolIcon = renderToolIcon(ev.tool, ev.command, ev);
             const evCmdHtml = browserTool ? '' : (evToolInfo.commandHtml || ((ev.command && !(ev.diff && ev.diff.text)) ? `<pre class="agent-thread-cmd">${esc(ev.command)}</pre>` : ''));

@@ -61,7 +61,6 @@ const handleSendIntent = (e) => {
       document.getElementById('doc-email-send-caret')?.setAttribute('aria-expanded', 'false');
       _sendEmail();
     };
-window.odysseusEmailSendIntent = handleSendIntent;
 if (!pageBindings.has('_emailSendDelegatedBoundV3')) {
       pageBindings.add('_emailSendDelegatedBoundV3');
       ['pointerdown', 'mousedown', 'pointerup', 'click'].forEach((type) => {
@@ -99,7 +98,6 @@ const handleCaretIntent = (e) => {
       lastCaretToggleAt = now;
       toggleSendMenu(caret);
     };
-window.odysseusEmailCaretIntent = handleCaretIntent;
 if (!pageBindings.has('_emailCaretDelegatedBoundV1')) {
       pageBindings.add('_emailCaretDelegatedBoundV1');
       ['pointerdown', 'mousedown', 'click'].forEach((type) => {

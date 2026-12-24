@@ -1025,8 +1025,6 @@ test('facade: importing and running document module publishes only the documente
     '_selections',
     'documentModule',
     'markdownModule',
-    'odysseusEmailCaretIntent',
-    'odysseusEmailSendIntent',
     'uiModule',
   ]);
 });
