@@ -209,6 +209,10 @@ _FIRST_PERSON = re.compile(
     r"ich|mein|meine|meinen|bin|habe|wohne|arbeite|"
     r"io|mio|mia|sono|ho|abito|lavoro|ik|mijn|ben)\b|\bj['’]|\bm['’]appelle|我|私|僕|俺|나는|저는|제",
     re.I)
+_HOW_TO = re.compile(
+    r"\b(?:how (?:do|can|could|should|would|might) (?:i|we)|como (?:eu |é que (?:eu )?)?(?:faço|posso|consigo|devo)|"
+    r"cómo (?:puedo|hago|debo)|comment (?:puis-je|je (?:peux|dois|fais)|faire)|wie (?:kann|mache|soll|muss) ich|"
+    r"come (?:posso|faccio|devo)|hoe (?:kan|moet|maak) ik)\b", re.I)
 _STANDING = re.compile(
     r"\b(?:always|never|from now on|in (?:the )?future|whenever|every time|please don['’]t|call me|"
     r"sempre|nunca|a partir de agora|de agora em diante|chama-me|siempre|a partir de ahora|ll[áa]mame|"
@@ -294,6 +298,14 @@ def statement_behind(fact: str, user_messages: Iterable[str]) -> str | None:
                     word.capitalize() in fact.split()[1:] or not word.isalpha() for word in own):
                 return message
     return None
+
+
+def asks_about_themselves(text: str) -> bool:
+    """A question whose answer can depend on who asks, such as "Which car do I drive?".
+
+    "How do I sort a list?" has the same answer for everybody.
+    """
+    return bool(re.search(r"[?？]", text) and _FIRST_PERSON.search(text) and not _HOW_TO.search(text))
 
 
 def says_something_personal(text: object) -> bool:

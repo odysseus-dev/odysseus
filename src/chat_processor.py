@@ -5,7 +5,7 @@ import re
 import time
 from collections import Counter
 from typing import List, Dict, Any, Optional, Tuple
-from services.memory.facts import alike, content_words
+from services.memory.facts import alike, asks_about_themselves, content_words
 from src.chat_helpers import extract_urls
 from src.youtube_handler import is_youtube_url
 from src.search import comprehensive_web_search, fetch_webpage_content
@@ -143,6 +143,9 @@ class ChatProcessor:
     # Minimum similarity score for RAG results to be injected
     RAG_SIMILARITY_THRESHOLD = 0.35
     MEMORY_CONTEXT_LIMIT = 5
+    # For a question about the user, whose words often differ from the memory:
+    # "What car do I drive?" and "User has a red Honda".
+    ABOUT_USER_LIMIT = 40
     PINNED_MEMORY_LIMIT = MEMORY_CONTEXT_LIMIT
     CORE_MEMORY_AUTO_INJECT_LIMIT = 5
 
@@ -398,13 +401,18 @@ class ChatProcessor:
             remaining_memory_slots = max(self.MEMORY_CONTEXT_LIMIT - len(self._last_used_memories), 0)
             if extended and remaining_memory_slots:
                 relevant = self._hybrid_retrieve(message, extended, k=remaining_memory_slots)
+                # In Agent mode the model can look into the memories itself.
+                if not agent_mode and asks_about_themselves(message):
+                    newest = sorted(extended, key=lambda m: m.get("timestamp") or 0, reverse=True)
+                    relevant += [m for m in newest if m not in relevant][:self.ABOUT_USER_LIMIT - len(relevant)]
                 if relevant:
+                    relevant.sort(key=lambda m: m.get("timestamp") or 0)
                     ext_text = "\n".join([f"- {m['text']}" for m in relevant])
                     preface.append(untrusted_context_message(
                         "saved memory: retrieved context",
                         (
-                            "Memory context. Do not reference unless the user asks "
-                            f"about these topics.\n{ext_text}"
+                            "Memory context, oldest first. If two entries disagree, the later one is true. "
+                            f"Do not reference unless the user asks about these topics.\n{ext_text}"
                         ),
                     ))
                     for m in relevant:
