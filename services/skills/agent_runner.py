@@ -133,7 +133,7 @@ async def run_test_job(
                     elif d.get("type") == "metrics":
                         data = d.get("data") or {}
                         try:
-                            skill_stats["turns"] = max(skill_stats["turns"], int(data.get("agent_rounds") or 0))
+                            skill_stats["turns"] = max(skill_stats["turns"], int(data.get("rounds") or 0))
                         except (TypeError, ValueError):
                             pass
                         try:
@@ -297,7 +297,7 @@ async def run_audit_arm(messages: list[dict], url, model, headers, owner,
                     elif d.get("type") == "metrics":
                         data = d.get("data") or {}
                         try:
-                            stats["turns"] = max(stats["turns"], int(data.get("agent_rounds") or 0))
+                            stats["turns"] = max(stats["turns"], int(data.get("rounds") or 0))
                         except (TypeError, ValueError):
                             pass
                         try:

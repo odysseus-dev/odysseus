@@ -2736,7 +2736,7 @@ export function displayMetrics(messageElement, metrics) {
     const modelWaitTime = metrics.agent_model_wait_time;
     const visibleTtft = metrics.client_ttft ?? metrics.time_to_first_token;
     const schemaCount = metrics.tool_schema_count;
-    const agentRounds = metrics.agent_rounds;
+    const agentRounds = metrics.rounds ?? metrics.agent_rounds;
     const toolCalls = metrics.tool_calls;
     const prepBreakdown = metrics.agent_prep_breakdown || null;
     const prepDetails = prepBreakdown
@@ -2763,7 +2763,7 @@ export function displayMetrics(messageElement, metrics) {
       </div>
       <div class="ctx-stat-section">
         <div class="ctx-stat-row"><span class="ctx-label">${speedLabel}</span><span class="ctx-stat-value">${speedStr}</span></div>
-        <div class="ctx-stat-row"><span class="ctx-label">Time</span><span class="ctx-stat-value">${Number(responseTime).toFixed(3)}s</span></div>
+        ${responseTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Time</span><span class="ctx-stat-value">${Number(responseTime).toFixed(3)}s</span></div>` : ''}
         ${prepTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Prep</span><span class="ctx-stat-value">${prepTime}s</span></div>` : ''}
         ${modelWaitTime != null ? `<div class="ctx-stat-row"><span class="ctx-label">Model wait</span><span class="ctx-stat-value">${modelWaitTime}s</span></div>` : ''}
         ${visibleTtft != null ? `<div class="ctx-stat-row"><span class="ctx-label">TTFT</span><span class="ctx-stat-value">${Number(visibleTtft).toFixed(3)}s</span></div>` : ''}

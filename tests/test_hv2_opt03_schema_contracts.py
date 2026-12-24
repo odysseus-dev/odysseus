@@ -299,8 +299,10 @@ async def test_opt03_invalid_args_exhaust_round_limit_cleanly(monkeypatch, tmp_p
             ):
                 events.append(chunk)
 
-        assert len(provider.calls) == 2, f"events={events}"
+        # Two rounds, and one more in which the model answers without tools.
+        assert len(provider.calls) == 3, f"events={events}"
         assert any("provide required fields plan" in e for e in events)
+        assert any("The same tool call failed again" in e for e in events)
         assert not any('"status": 502' in e for e in events)
     finally:
         provider.close()

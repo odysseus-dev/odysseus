@@ -196,7 +196,6 @@ class LoopObservation:
     dispatched: list          # (tool, content) that reached the inert executor
     tool_results: list        # (tool, blocked, failure_kind, exit_code) per tool_output event
     event_types: list
-    loop_breakers: list
     audit_keys: list = field(default_factory=list)
     first_audit: dict = field(default_factory=dict)
     events: list = field(default_factory=list)
@@ -285,5 +284,4 @@ async def observe_loop(monkeypatch, obs: RouteObservation, calls_by_round: list,
              str(e.get("output") or e.get("error") or "")[:90])
             for e in outputs],
         event_types=[e.get("type") or ("delta" if "delta" in e else "?") for e in events],
-        loop_breakers=[e.get("reason") for e in events if e.get("type") == "loop_breaker_triggered"],
     )

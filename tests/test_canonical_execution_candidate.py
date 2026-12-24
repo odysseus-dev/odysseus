@@ -187,7 +187,8 @@ async def test_whole_batch_budget_reservation_precedes_effects(monkeypatch, secu
     # retains its accepted fixed cap, tested separately below.
     options['client_runtime_context'] = {}
     options['max_tool_calls'] = 1
-    script(monkeypatch, [frames(call(), call('read-2', arguments={'path': 'other.txt'}))])
+    script(monkeypatch, [frames(call(), call('read-2', arguments={'path': 'other.txt'})),
+                         frames(answer='Nothing was read yet.')])
     chunks, events = await run(options, entry)
     assert not any(e.get('type') == 'tool_start' for e in events)
     decision = next(e['data'] for e in events if e.get('type') == 'completion_decision')

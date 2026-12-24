@@ -2564,13 +2564,8 @@ import { invalidateSettings } from './appConfig.js';
     let firstTokenWaitTimers = [];
     let _ttftDisplayTimer = null;
     let _clientTtftSeconds = null;
-    let _editorProgress = null;
     let _promptReadPercent = null;
     const _ttftLabel = (elapsed) => {
-      if (_editorProgress) {
-        const proposed = Number(_editorProgress.proposed) || 0;
-        return `${proposed > 0 ? `${proposed} proposed` : 'Reviewing'} · ${elapsed.toFixed(1)}s`;
-      }
       if (_promptReadPercent != null) {
         return `Model is reading the conversation · ${_promptReadPercent}% · ${elapsed.toFixed(1)}s`;
       }
@@ -2582,7 +2577,7 @@ import { invalidateSettings } from './appConfig.js';
     const _startTtftDisplay = () => {
       if (_ttftDisplayTimer) clearInterval(_ttftDisplayTimer);
       const update = () => {
-        if (!spinner || !spinner.element || (_clientTtftSeconds != null && !_editorProgress)) return;
+        if (!spinner || !spinner.element || _clientTtftSeconds != null) return;
         spinner.updateMessage(_ttftLabel((performance.now() - _ttftStartedAt) / 1000));
       };
       update();
@@ -4387,7 +4382,7 @@ import { invalidateSettings } from './appConfig.js';
                 if (spinner && spinner.element) spinner.destroy();
                 break;
               }
-              if (json.delta || json.type === 'final_response' || json.type === 'agent_prep' || json.type === 'prompt_progress' || json.type === 'tool_approval_resolved' || json.type === 'generated_image' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'editor_progress' || json.type === 'agent_step' || json.type === 'loop_breaker_triggered' || json.type === 'intent_nudge_exhausted' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress') {
+              if (json.delta || json.type === 'final_response' || json.type === 'prompt_progress' || json.type === 'tool_approval_resolved' || json.type === 'generated_image' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'agent_step' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress') {
                 clearResponseTimeout();
                 clearProcessingProbe();
                 clearFirstTokenWaitTimers();
@@ -4413,15 +4408,6 @@ import { invalidateSettings } from './appConfig.js';
                 }
                 continue;
               }
-              if (json.type === 'agent_prep') {
-                if (!_isBg) {
-                  _cancelThinkingTimer();
-                  // The existing processing row already owns this wait. Do
-                  // not create a second status bubble beside it.
-                  if (!spinner?.element) _replaceThinkingSpinner('Preparing agent');
-                }
-                continue;
-              }
               if (json.type === 'tool_approval_resolved') {
                 _cancelThinkingTimer();
                 _removeThinkingSpinner();
@@ -4431,7 +4417,6 @@ import { invalidateSettings } from './appConfig.js';
                 continue;
               }
               if (json.type === 'final_response') {
-                _editorProgress = null;
                 clearFinishEditorButton();
                 try {
                   window.dispatchEvent(new CustomEvent('odysseus:agent-final-response', { detail: json }));
@@ -4900,7 +4885,7 @@ import { invalidateSettings } from './appConfig.js';
                   }
                 }
               } else if (json.type === 'rounds_exhausted') {
-                // The agent hit the per-turn step limit while still working.
+                // The agent hit a per-turn limit while still working.
                 // Offer a Continue button instead of stalling silently.
                 // NOTE: append to the chat-history container (bottom), NOT the
                 // message body — the body innerHTML is re-rendered at stream
@@ -4915,7 +4900,7 @@ import { invalidateSettings } from './appConfig.js';
                   note.className = 'stopped-indicator rounds-exhausted';
                   const label = document.createElement('span');
                   label.className = 'rounds-exhausted-label';
-                  label.textContent = `Reached the ${json.rounds || ''}-step limit — not finished.`;
+                  label.textContent = `${json.reason}. Not finished.`;
                   note.appendChild(label);
                   const contBtn = document.createElement('button');
                   contBtn.className = 'continue-btn';
@@ -4928,7 +4913,7 @@ import { invalidateSettings } from './appConfig.js';
                     _pendingContinue = _holder;
                     const msgInput = uiModule.el('message');
                     if (msgInput) {
-                      msgInput.value = 'You hit the step limit before finishing — the task is not complete. Continue from exactly where you left off and keep going until it is done. Do NOT repeat work already done.';
+                      msgInput.value = 'You had to stop before finishing. The task is not complete. Continue from exactly where you left off and keep going until it is done. Do NOT repeat work already done.';
                       const sb = document.querySelector('.send-btn');
                       if (sb) sb.click();
                     }
@@ -5119,7 +5104,6 @@ import { invalidateSettings } from './appConfig.js';
                 if (holder && json.id) holder.dataset.dbId = json.id;
 
               } else if (json.type === 'tool_start') {
-                _editorProgress = null;
                 // A tool call is the model's first completed output for this
                 // round, even though it is rendered as a structured card
                 // rather than prose. Stop the initial TTFT ticker here so
@@ -5222,11 +5206,6 @@ import { invalidateSettings } from './appConfig.js';
                   el2.textContent = s < 60 ? `${s.toFixed(2)}s` : `${Math.floor(s / 60)}m ${(s % 60).toFixed(2).padStart(5, '0')}s`;
                 }, 50);
                 uiModule.scrollHistory();
-
-              } else if (json.type === 'editor_progress') {
-                if (_isBg) continue;
-                _editorProgress = json;
-                if (spinner?.element) _startTtftDisplay();
 
               } else if (json.type === 'tool_progress') {
                 // Long-running subprocess (bash, python) is still in
@@ -5462,7 +5441,6 @@ import { invalidateSettings } from './appConfig.js';
               } else if (json.type === 'doc_update') {
                 // doc_update means the server already saved the doc to DB.
                 if (_isBg) continue;
-                _editorProgress = null;
                 if (documentModule) {
                   documentModule.handleDocUpdate(json);
                 }
@@ -5470,17 +5448,10 @@ import { invalidateSettings } from './appConfig.js';
 
               } else if (json.type === 'doc_suggestions') {
                 if (_isBg) continue;
-                _editorProgress = null;
                 if (documentModule && documentModule.handleDocSuggestions) {
                   documentModule.handleDocSuggestions(json);
                 }
                 offerFinishEditorTurn();
-
-              } else if (json.type === 'email_open') {
-                if (_isBg) continue;
-                import('./emailLibrary.js?v=20260915trashmove2').then(mod =>
-                  mod.openEmailFromTool(json, () => sessionModule.getCurrentSessionId() === streamSessionId)
-                ).catch(err => uiModule.showToast(`Could not open email: ${err.message}`));
 
               } else if (json.type === 'ui_control') {
                 if (_isBg) continue;
@@ -5523,32 +5494,6 @@ import { invalidateSettings } from './appConfig.js';
                 }
                 _finalizeRoundRender();
                 _startNextRound();
-              } else if (json.type === 'budget_exceeded') {
-                if (_isBg) continue;
-                _cancelThinkingTimer();
-                _removeThinkingSpinner();
-                const budgetDiv = document.createElement('div');
-                budgetDiv.style.cssText = 'font-size:11px;opacity:0.6;font-style:italic;padding:4px 8px;margin:4px 0;';
-                budgetDiv.textContent = `Tool budget reached (${json.used}/${json.limit} calls). Agent stopped.`;
-                const chatBox = document.getElementById('chat-history');
-                chatBox.appendChild(budgetDiv);
-
-              } else if (json.type === 'loop_breaker_triggered' || json.type === 'intent_nudge_exhausted') {
-                if (_isBg) continue;
-                _cancelThinkingTimer();
-                _removeThinkingSpinner();
-                const guardDiv = document.createElement('div');
-                guardDiv.className = 'stopped-indicator';
-                const guardLabel = document.createElement('span');
-                guardLabel.textContent = `[Agent guard: ${json.message || json.reason || 'internal stop'}]`;
-                guardDiv.appendChild(guardLabel);
-                const targetBody = roundHolder && roundHolder.querySelector('.body');
-                if (targetBody) targetBody.appendChild(guardDiv);
-                else {
-                  const chatBox = document.getElementById('chat-history');
-                  if (chatBox) chatBox.appendChild(guardDiv);
-                }
-
               } else if (json.type === 'teacher_takeover') {
                 if (_isBg) continue;
                 _teacherTookOver = true;
@@ -6185,7 +6130,6 @@ import { invalidateSettings } from './appConfig.js';
         }
       }
     } finally {
-      _editorProgress = null;
       document.querySelectorAll('.agent-finish-editor').forEach(button => button.remove());
       _settleTurnRendering();
       _cancelLiveThinkingWork();

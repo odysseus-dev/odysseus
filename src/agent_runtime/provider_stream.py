@@ -186,8 +186,8 @@ class UsageAccumulator:
         self.round_reported = False
 
     def speed_metrics(self, elapsed: float) -> dict:
-        """Prefer measured decode speed, falling back to observed tokens per second."""
-        metrics = {}
+        """The answer time and its speed: measured decode speed, else observed tokens per second."""
+        metrics = {"response_time": round(elapsed, 2)}
         if self.gen_tps:
             metrics.update(tokens_per_second=round(self.gen_tps, 2), tps_source="backend")
         elif self.reported and elapsed > 0:

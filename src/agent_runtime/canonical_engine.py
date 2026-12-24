@@ -108,6 +108,7 @@ def _valid_cost(raw):
 class AnswerRecovery(Enum):
     TOOL_FAILURE = 'tool_failure'
     EMPTY_SOURCE_ANSWER = 'empty_source_answer'
+    LIMIT = 'limit'
 
 
 class Phase(str, Enum):
@@ -609,7 +610,8 @@ async def stream_execution(options, profile):
     started = perf_counter()
     state = ExecutionState()
     error = None
-    exhausted = awaiting = stop_after_approval = finished_editor = False
+    awaiting = stop_after_approval = finished_editor = False
+    exhausted = ''  # why the turn stops before the model was done
     answer = ''
     d13 = None
     try:
@@ -993,6 +995,16 @@ async def stream_execution(options, profile):
 
         approval_exchange = None
 
+        def stop_at(limit):
+            """End the turn at a limit, after one last round in which the model says what it has."""
+            nonlocal exhausted, recovering_answer
+            exhausted = f'Reached the {limit}'
+            if hook is None:
+                recovering_answer = AnswerRecovery.LIMIT
+                history.append({'role': 'system', 'content': (
+                    f'{exhausted} for this turn, so no more tools run. Answer the user now from the results '
+                    'above: what you found or finished, and what is still open. Do not call tools.')})
+
         def prepare_provider_request(candidate_url, candidate_model, messages, headers=None):
             nonlocal attempted_route
             from src.agent_runtime.route_request import (
@@ -1003,7 +1015,10 @@ async def stream_execution(options, profile):
             as_text = reads_tools_as_text(candidate_url, candidate_model, headers)
             route_takes_tools = offers_tools and attempted_route not in routes_without_tools
             native_transport = route_takes_tools and not as_text
-            offered_transport = shown_schemas if native_transport and not recovering_answer else None
+            # At a limit the tools stay in the request, so that a local model does
+            # not have to read the whole chat again. Their calls are ignored.
+            keeps_tools = recovering_answer in (None, AnswerRecovery.LIMIT)
+            offered_transport = shown_schemas if native_transport and keeps_tools else None
             if not supports_native_history(candidate_model, textual_tools=as_text, tool_surface='full'):
                 messages = flatten_tool_history(messages)
             if recovering_answer is AnswerRecovery.EMPTY_SOURCE_ANSWER:
@@ -1037,7 +1052,7 @@ async def stream_execution(options, profile):
             if approval_exchange is not None and context_budget and not defer_context:
                 reserved = max(0, int(options.get('max_tokens', 4096) or 0))
                 messages = trim_for_context(messages, max(1, int(context_budget) - reserved))
-            if as_text and route_takes_tools and not recovering_answer and shown_schemas:
+            if as_text and route_takes_tools and keeps_tools and shown_schemas:
                 prefix = dict(messages[0])
                 prefix['content'] = text_tools_prompt(prefix['content'], shown_schemas)
                 messages = [prefix, *messages[1:]]
@@ -1431,11 +1446,15 @@ async def stream_execution(options, profile):
                     'reason': 'tools_unavailable',
                 }})
                 awaiting = True
-            while not awaiting and not stop_after_approval and (
-                    round_limit is None or resend or state.rounds < round_limit):
+            while not awaiting and not stop_after_approval:
                 if editor_saved and finish_event is not None and finish_event.is_set():
                     finished_editor = True
                     break
+                if (round_limit is not None and state.rounds >= round_limit
+                        and not resend and not recovering_answer):
+                    stop_at(f'step limit ({round_limit})')
+                    if not recovering_answer:
+                        break
                 # Advance only between model rounds and only to our own committed
                 # revision. A concurrent user save must never renew edit authority.
                 if next_editor_revision is not None:
@@ -1577,10 +1596,11 @@ async def stream_execution(options, profile):
                     break
                 state.transition(Phase.VALIDATING)
                 if recovering_answer or spec_answer_mode:
-                    # Recovery has no tool offer. Do not present an action envelope
-                    # as an answer, even when it uses an unsupported spelling.
-                    answer = result.text.strip() if recovering_answer else without_text_calls(result.text)
-                    attempted = ((recovering_answer and (result.native_seen or result.calls))
+                    # No call runs here. Do not present an action envelope as an
+                    # answer, even when it uses an unsupported spelling.
+                    recovering_failure = recovering_answer not in (None, AnswerRecovery.LIMIT)
+                    answer = (result.text if recovering_failure else without_text_calls(result.text)).strip()
+                    attempted = ((recovering_failure and (result.native_seen or result.calls))
                                  or tries_a_text_call(answer))
                     if attempted:
                         answer = ''
@@ -1588,7 +1608,9 @@ async def stream_execution(options, profile):
                     if recovering_answer is AnswerRecovery.TOOL_FAILURE:
                         if not answer:
                             answer = 'The previous tool call failed and I could not complete the requested operation.'
-                        exhausted = True
+                        exhausted = 'The same tool call failed again'
+                    elif recovering_answer is AnswerRecovery.LIMIT and not answer:
+                        answer = f'{exhausted} before I had an answer. The results so far are kept in this chat.'
                     yield event({'type': 'final_response', 'content': answer})
                     break
                 if spec_answer_mode:
@@ -1705,9 +1727,6 @@ async def stream_execution(options, profile):
                 batch_identity = tuple(sorted(operation_keys))
                 if hook is None and d13 is None and (
                         batch_identity == previous_failed_batch or uncertain_operations.intersection(operation_keys)):
-                    if round_limit is not None and state.rounds >= round_limit:
-                        exhausted = True
-                        break
                     state.transition(Phase.EXECUTING)
                     if repeated_failure:
                         history.append({'role': 'system', 'content': 'The repeated tool failure remains unresolved. '
@@ -1731,11 +1750,13 @@ async def stream_execution(options, profile):
                         )
                         repeated_failure = True
                     continue
+                state.transition(Phase.EXECUTING)
                 # Reserve the entire batch budget before the first operation.
                 if tool_limit is not None and state.tool_calls + len(batch) > tool_limit:
-                    exhausted = True
-                    break
-                state.transition(Phase.EXECUTING)
+                    stop_at(f'tool call limit ({tool_limit})')
+                    if not recovering_answer:
+                        break
+                    continue
                 runs = []
                 batch_calls = [call for call, _ in batch]
                 provider_route = answering_route or (route_url, route_model)
@@ -1774,10 +1795,6 @@ async def stream_execution(options, profile):
                     hint = domain_followup(user_text, records)
                     if hint:
                         history.append({'role': 'system', 'content': hint})
-            else:
-                if not awaiting and not stop_after_approval:
-                    finished_editor = editor_saved and finish_event is not None and finish_event.is_set()
-                    exhausted = not finished_editor
     except Exception as exc:
         # Cancellation and GeneratorExit are BaseExceptions: propagate them
         # after owned cleanup, with no fabricated terminal event.
@@ -1795,7 +1812,7 @@ async def stream_execution(options, profile):
     requested_route = options.get('primary_route_descriptor') or {}
     route = state.round_routes[-1][1] if state.round_routes else requested_route
     if exhausted:
-        yield event({'type': 'rounds_exhausted', 'rounds': state.rounds})
+        yield event({'type': 'rounds_exhausted', 'rounds': state.rounds, 'reason': exhausted})
         yield event({'type': 'completion_decision', 'data': {'status': 'exhausted'}})
     # The outer completion gate supplies the single authoritative decision.
     yield event({'type': 'agent_terminal' if error else 'metrics', 'data': {

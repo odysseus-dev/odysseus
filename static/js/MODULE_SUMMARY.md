@@ -186,7 +186,6 @@ Server responds with SSE stream
 
 JSON events are dispatched by "type":
   delta              → streamingRenderer → markdown → live reply text
-  agent_prep         → update spinner label
   tool_start         → finalize text bubble; create agent-thread node with wave animation
   tool_progress      → append/update live stdout/stderr tail
   tool_output        → mark node done/failed, render output, diffs, screenshots
@@ -201,8 +200,7 @@ JSON events are dispatched by "type":
   fallback           → show fallback model toast + update role label
   metrics            → collect/display token/cost metrics
   message_saved      → store database id on the message element
-  budget_exceeded    → show budget banner
-  rounds_exhausted   → show Continue button for step-limit hits
+  rounds_exhausted   → say which limit was reached, show Continue button
   teacher_takeover   → note that the teacher answers now, start its message
   escalation_failed  → note that the teacher failed as well
 ```

@@ -5415,10 +5415,8 @@ def setup_chat_routes(
                                 elif data.get("type") in (
                                     "tool_start", "tool_output", "agent_step", "prompt_progress",
                                     "doc_stream_open", "doc_stream_delta",
-                                    "doc_update", "doc_suggestions", "editor_progress", "ui_control", "email_open",
-                                    "rounds_exhausted", "budget_exceeded",
-                                    "loop_breaker_triggered",
-                                    "intent_nudge_exhausted",
+                                    "doc_update", "doc_suggestions", "ui_control", "email_open",
+                                    "rounds_exhausted",
                                     "ask_user",
                                     "plan_update",
                                     "model_request_snapshot",
