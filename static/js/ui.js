@@ -727,7 +727,7 @@ function _smoothScrollStep() {
   }
 
   // Lerp: gentle catch-up
-  const factor = window.innerWidth <= 768 ? 0.4 : 0.2;
+  const factor = window.innerWidth <= 768 ? 0.22 : 0.2;
   box.scrollTop = current + diff * factor;
   _scrollRafId = requestAnimationFrame(_smoothScrollStep);
 }

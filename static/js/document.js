@@ -11,7 +11,7 @@ import { streamDocOpen as _streamDocOpenFromLiveStream, streamDocDelta as _strea
  * and theme-aware styling.
  */
 
-import uiModule from './ui.js?v=20261221scrollrestore1';
+import uiModule from './ui.js?v=20261221smoothscroll1';
 
 import './sessions.js';
 

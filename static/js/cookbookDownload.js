@@ -4,7 +4,7 @@
 // panel rendering, command building
 // ============================================
 
-import uiModule from './ui.js?v=20261221scrollrestore1';
+import uiModule from './ui.js?v=20261221smoothscroll1';
 import { _diagnose, _showDiagnosis, _clearDiagnosis } from './cookbook-diagnosis.js';
 
 // Shared state/functions injected by init()

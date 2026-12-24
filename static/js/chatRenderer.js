@@ -1,7 +1,7 @@
 // static/js/chatRenderer.js
 // Extracted from chat.js — message rendering, sources, images, metrics
 
-import uiModule from './ui.js?v=20261221scrollrestore1';
+import uiModule from './ui.js?v=20261221smoothscroll1';
 import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
 import { generatedImageResult } from './generatedImageResult.js';
 import { svgifyEmoji } from './markdown.js?v=20261205eventsmorecalendar1';

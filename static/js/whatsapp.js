@@ -1,4 +1,4 @@
-import uiModule from './ui.js?v=20261221scrollrestore1';
+import uiModule from './ui.js?v=20261221smoothscroll1';
 import { makeWindowDraggable } from './windowDrag.js';
 
 const API = '/api/whatsapp';

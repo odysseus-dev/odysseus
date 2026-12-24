@@ -1,6 +1,6 @@
 // static/js/codeRunner.js
 
-import * as uiModule from './ui.js?v=20261221scrollrestore1';
+import * as uiModule from './ui.js?v=20261221smoothscroll1';
 
 /**
  * In-browser code runner for Python (Pyodide), JavaScript, and HTML
