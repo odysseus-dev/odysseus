@@ -376,7 +376,8 @@ def setup_webhook_routes(
         # --- Send message and get response ---
         sess.add_message(ChatMessage("user", message))
 
-        messages = [{"role": m.role, "content": m.content} for m in sess.history]
+        # Keep provenance until llm_core formats reports and summaries as source data.
+        messages = sess.get_context_messages()
 
         reply = await llm_call_async(
             sess.endpoint_url, sess.model, messages,
