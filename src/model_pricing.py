@@ -16,15 +16,28 @@ import re
 from urllib.parse import urlsplit
 
 # Per-1M-token USD prices, ported from static/js/chatRenderer.js MODEL_INFO.
-# Keep in sync with the JS table (ctx window kept for parity/debugging).
+# The JS table and src/model_context.py hold the same models; a test compares them.
+# A long prompt can cost more than this (GPT-6 above 272K tokens, Claude Haiku 5.5
+# above 100K), so the estimate is a lower bound there.
 MODEL_PRICING: dict[str, tuple[float, float]] = {
     # --- Anthropic ---
-    "claude-sonnet-4-5": (3.00, 15.00),
+    "claude-fable-5-2": (8.00, 40.00),
+    "claude-fable-5": (10.00, 50.00),
+    "claude-mythos-5-2": (8.00, 40.00),
+    "claude-mythos-5": (10.00, 50.00),
+    "claude-opus-5-6": (4.00, 20.00),
+    "claude-opus-5-5": (4.00, 20.00),
+    "claude-opus-5": (5.00, 25.00),
+    "claude-opus-4-8": (5.00, 25.00),
+    "claude-opus-4-7": (5.00, 25.00),
+    "claude-opus-4-6": (5.00, 25.00),
+    "claude-opus-4-5": (5.00, 25.00),
+    "claude-opus-4": (15.00, 75.00),
+    "claude-sonnet-5": (2.00, 10.00),
     "claude-sonnet-4-6": (3.00, 15.00),
     "claude-sonnet-4": (3.00, 15.00),
-    "claude-opus-4": (15.00, 75.00),
-    "claude-opus-4-6": (15.00, 75.00),
-    "claude-haiku-4": (0.80, 4.00),
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-haiku-4": (1.00, 5.00),
     "claude-haiku-3-5": (0.80, 4.00),
     "claude-3-5-sonnet": (3.00, 15.00),
     "claude-3-5-haiku": (0.80, 4.00),
@@ -32,7 +45,25 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "claude-3-sonnet": (3.00, 15.00),
     "claude-3-haiku": (0.25, 1.25),
     # --- OpenAI ---
-    "gpt-5": (2.00, 8.00),
+    "gpt-6-astra": (10.00, 50.00),
+    "gpt-6.2-astra": (8.00, 40.00),
+    "gpt-6.3-astra": (8.00, 40.00),
+    "gpt-6-sol": (2.00, 10.00),
+    "gpt-6.1-sol": (2.00, 10.00),
+    "gpt-6.2-sol": (2.00, 10.00),
+    "gpt-6.1-terra": (1.00, 5.00),
+    "gpt-6-luna": (0.10, 0.50),
+    "gpt-5.6-sol": (5.00, 30.00),
+    "gpt-5.6-terra": (2.00, 12.00),
+    "gpt-5.6-luna": (0.20, 1.20),
+    "gpt-5.5": (5.00, 30.00),
+    "gpt-5.4": (2.50, 15.00),
+    "gpt-5.4-mini": (0.75, 4.50),
+    "gpt-5.4-nano": (0.20, 1.25),
+    "gpt-5.2": (1.75, 14.00),
+    "gpt-5": (1.25, 10.00),
+    "gpt-5-mini": (0.25, 2.00),
+    "gpt-5-nano": (0.05, 0.40),
     "gpt-4.1": (2.00, 8.00),
     "gpt-4.1-mini": (0.40, 1.60),
     "gpt-4.1-nano": (0.10, 0.40),
@@ -109,9 +140,10 @@ _PRIVATE_172_RE = re.compile(r"^172\.(1[6-9]|2\d|3[01])\.")
 def match_model_key(name: str, keys) -> str | None:
     """Most specific (longest) key that is a substring of `name` (case-blind)."""
     n = (name or "").lower()
+    dashed = n.replace(".", "-")  # OpenRouter writes claude-opus-5.6
     best: str | None = None
     for key in keys:
-        if key in n and (best is None or len(key) > len(best)):
+        if (key in n or key in dashed) and (best is None or len(key) > len(best)):
             best = key
     return best
 

@@ -112,10 +112,22 @@ REQUEST_TIMEOUT = 5
 # Substring matching — use the shortest unique prefix so variants get caught.
 KNOWN_CONTEXT_WINDOWS = {
     # --- Anthropic ---
-    'claude-sonnet-4-5': 200000,
-    'claude-sonnet-4-6': 200000,
-    'claude-sonnet-4': 200000,
+    'claude-fable-5-2': 1000000,
+    'claude-fable-5': 1000000,
+    'claude-mythos-5-2': 1000000,
+    'claude-mythos-5': 1000000,
+    'claude-opus-5-6': 1000000,
+    'claude-opus-5-5': 1000000,
+    'claude-opus-5': 1000000,
+    'claude-opus-4-8': 1000000,
+    'claude-opus-4-7': 1000000,
+    'claude-opus-4-6': 1000000,
+    'claude-opus-4-5': 200000,
     'claude-opus-4': 200000,
+    'claude-sonnet-5': 1000000,
+    'claude-sonnet-4-6': 1000000,
+    'claude-sonnet-4': 200000,
+    'claude-haiku-5-5': 1000000,
     'claude-haiku-4': 200000,
     'claude-haiku-3-5': 200000,
     'claude-3-5-sonnet': 200000,
@@ -125,7 +137,25 @@ KNOWN_CONTEXT_WINDOWS = {
     'claude-3-haiku': 200000,
 
     # --- OpenAI ---
+    'gpt-6-astra': 1050000,
+    'gpt-6.2-astra': 1050000,
+    'gpt-6.3-astra': 1050000,
+    'gpt-6-sol': 1050000,
+    'gpt-6.1-sol': 1050000,
+    'gpt-6.2-sol': 1050000,
+    'gpt-6.1-terra': 1050000,
+    'gpt-6-luna': 1050000,
+    'gpt-5.6-sol': 1050000,
+    'gpt-5.6-terra': 1050000,
+    'gpt-5.6-luna': 1050000,
+    'gpt-5.5': 1050000,
+    'gpt-5.4': 1050000,
+    'gpt-5.4-mini': 400000,
+    'gpt-5.4-nano': 400000,
+    'gpt-5.2': 400000,
     'gpt-5': 400000,
+    'gpt-5-mini': 400000,
+    'gpt-5-nano': 400000,
     'gpt-4.1': 1047576,
     'gpt-4.1-mini': 1047576,
     'gpt-4.1-nano': 1047576,
@@ -333,22 +363,9 @@ def budget_context_for_model(endpoint_url: str, model: str, *, fallback: int = 0
 
 
 def _lookup_known(model: str) -> Optional[int]:
-    """Check known context windows by substring match.
-
-    Picks the LONGEST matching key so a short key never shadows a more specific
-    one. Without this, 'o1' (200k) precedes 'o1-mini' (128k) in the table and a
-    first-match return would report o1-mini's window as 200k.
-    """
-    name = model.lower()
-    basename = name.split("/")[-1] if "/" in name else name
-    basename = basename.split(":")[0]  # strip :free, :extended etc.
-    best_key: Optional[str] = None
-    best_ctx: Optional[int] = None
-    for key, ctx in KNOWN_CONTEXT_WINDOWS.items():
-        if key in basename or key in name:
-            if best_key is None or len(key) > len(best_key):
-                best_key, best_ctx = key, ctx
-    return best_ctx
+    """The known context window whose name is the longest one found in ``model``."""
+    from src.model_pricing import match_model_key
+    return KNOWN_CONTEXT_WINDOWS.get(match_model_key(model, KNOWN_CONTEXT_WINDOWS))
 
 
 def _model_ctx_from_entry(m: dict) -> Optional[int]:
