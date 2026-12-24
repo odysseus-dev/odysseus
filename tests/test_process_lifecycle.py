@@ -41,6 +41,34 @@ def _cleanup(proc: subprocess.Popen) -> None:
     proc.stdout.close()
 
 
+@pytest.mark.skipif(not process_lifecycle.pidfd_supported(), reason="requires Linux pidfds")
+def test_pidfd_liveness_above_select_descriptor_limit():
+    import fcntl
+    import resource
+
+    soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft_limit != resource.RLIM_INFINITY and soft_limit <= 1024:
+        pytest.skip("descriptor limit does not permit a high pidfd")
+    proc = _spawn()
+    pidfd = high_pidfd = None
+    try:
+        pidfd = process_lifecycle.open_pidfd(proc.pid)
+        if pidfd is None:
+            pytest.skip("the kernel does not expose a pidfd for the child")
+        high_pidfd = fcntl.fcntl(pidfd, fcntl.F_DUPFD_CLOEXEC, 1024)
+        assert not process_lifecycle.pidfd_exited(high_pidfd)
+        proc.kill()
+        proc.wait(timeout=5)
+        assert process_lifecycle.pidfd_exited(high_pidfd)
+    finally:
+        process_lifecycle.close_fd(high_pidfd)
+        process_lifecycle.close_fd(pidfd)
+        _cleanup(proc)
+    with pytest.raises(OSError) as exc:
+        process_lifecycle.pidfd_exited(high_pidfd)
+    assert exc.value.errno == errno.EBADF
+
+
 # ── Groups ──────────────────────────────────────────────────────────────────
 @posix_only
 def test_our_own_group_is_never_present_and_never_signalled(monkeypatch):

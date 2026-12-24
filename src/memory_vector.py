@@ -129,6 +129,22 @@ class MemoryVectorStore:
             except Exception as e:
                 logger.warning(f"memory remove {memory_id}: {e}")
 
+    def delete(self, memory_id: str):
+        """B7 purge with observable failure; legacy ``remove`` stays best effort."""
+        if not self._healthy:
+            raise RuntimeError("Memory index is unavailable for deletion")
+        collections = self._collections_for_delete()
+        if not collections:
+            raise RuntimeError("Memory index has no collections to purge")
+        failures = []
+        for collection in collections:
+            try:
+                collection.delete(ids=[memory_id])
+            except Exception as exc:
+                failures.append(exc)
+        if failures:
+            raise RuntimeError("Memory index deletion incomplete") from failures[0]
+
     def search(self, query: str, k: int = 8) -> List[Dict]:
         """Search for the most relevant memory IDs by semantic similarity.
         Returns list of {"memory_id": str, "score": float}.

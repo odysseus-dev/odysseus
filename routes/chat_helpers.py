@@ -8,6 +8,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Optional
 
 from core.models import ChatMessage
@@ -19,6 +20,7 @@ from src.context_compactor import maybe_compact, trim_for_context
 from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
 from src.prompt_security import untrusted_context_message
+from src.tool_history import project_tool_history, replay_enabled
 from src.attachment_refs import attachment_ref
 from routes.prefs_routes import _load_for_user as load_prefs_for_user
 
@@ -80,7 +82,7 @@ def clean_repeated_assistant_content(text: object) -> str:
 
     # Interrupted/rejoined streams can leave a short suffix before a closing
     # think tag at the edge of visible prose, e.g. "ls.\n</think>\n\nHere's...".
-    edge_close_re = re.compile(r"(?is)^\s*(?!<\s*think\b)[^<\n]{0,120}\s*</\s*think\s*>\s*")
+    edge_close_re = re.compile(r"(?is)^(?!<\s*think\b)[^<\r\n]{0,120}(?:\r?\n[ \t]*)*</\s*think\s*>")
     while True:
         cleaned = edge_close_re.sub("", value, count=1).strip()
         if cleaned == value:
@@ -347,12 +349,20 @@ def strip_tui_local_context(content: Any) -> Any:
     return re.sub(r"\s*<local_context\b[^>]*>.*?</local_context>\s*", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
 
 
-def _spawn_bg(coro) -> asyncio.Task:
-    """Schedule a background task and hold a strong reference until it finishes."""
-    task = asyncio.create_task(coro)
+def _spawn_bg(coro, *, name):
+    """Own optional post-turn tasks until they settle or shutdown joins them."""
+    from src.shutdown import is_shutting_down
+
+    if is_shutting_down():
+        coro.close()
+        return
+    task = asyncio.create_task(coro, name=name)
     _BG_TASKS.add(task)
     task.add_done_callback(_BG_TASKS.discard)
-    return task
+
+
+def chat_tasks_for_shutdown():
+    return tuple(_BG_TASKS)
 
 
 def _prune_incognito_contexts(now: float | None = None):
@@ -448,16 +458,13 @@ class ChatContext:
 # ── Helpers ────────────────────────────────────────────────────────────── #
 
 def _allowed_models_from_privileges(privs: dict) -> Optional[frozenset[str]]:
-    if privs.get("block_all_models"):
-        return frozenset()
-    allowed_raw = privs.get("allowed_models")
-    allowed = allowed_raw if isinstance(allowed_raw, list) else []
-    restricted = bool(privs.get("allowed_models_restricted")) or bool(allowed)
-    return frozenset(model for model in allowed if isinstance(model, str)) if restricted else None
+    from src.model_policy import allowed_models_from_privileges
+    return allowed_models_from_privileges(privs)
 
 
 def _allowed_models_for_request(request) -> Optional[frozenset[str]]:
     """Return the caller's model allowlist, or ``None`` when unrestricted."""
+    from src.model_policy import allowed_models_for_owner
 
     try:
         user = effective_user(request)
@@ -468,8 +475,7 @@ def _allowed_models_for_request(request) -> Optional[frozenset[str]]:
     auth_manager = getattr(getattr(request.app, "state", None), "auth_manager", None)
     if not auth_manager:
         return None
-    privs = auth_manager.get_privileges(user) or {}
-    return _allowed_models_from_privileges(privs)
+    return allowed_models_for_owner(user, auth_manager=auth_manager)
 
 def _enforce_chat_privileges(request, sess) -> None:
     """Apply the per-user privilege gates (allowed_models + max_messages_per_day)
@@ -481,6 +487,8 @@ def _enforce_chat_privileges(request, sess) -> None:
     (single-user mode). Admins receive ADMIN_PRIVILEGES from get_privileges,
     which means unrestricted allowed_models / zero cap -> no-op for them.
     """
+    from src.model_policy import is_model_allowed
+
     try:
         user = effective_user(request)
     except Exception:
@@ -493,15 +501,11 @@ def _enforce_chat_privileges(request, sess) -> None:
 
     privs = auth_manager.get_privileges(user) or {}
 
-    # Explicit "block everything" sentinel takes precedence over the
-    # allowlist — it's the only way to distinguish "user clicked [None]"
-    # (block all) from "user clicked [All]" (no restriction), since both
-    # otherwise produce an empty `allowed_models` list.
     if privs.get("block_all_models"):
         raise HTTPException(403, f"Your account is not allowed to use model '{sess.model}'.")
 
     allowed_models = _allowed_models_from_privileges(privs)
-    if allowed_models is not None and sess.model and sess.model not in allowed_models:
+    if allowed_models is not None and not is_model_allowed(sess.model, allowed_models):
         raise HTTPException(403, f"Your account is not allowed to use model '{sess.model}'.")
 
     cap = int(privs.get("max_messages_per_day") or 0)
@@ -573,8 +577,72 @@ async def auto_name_session(session_manager, sess):
         if not first_msg:
             return
 
+        from src.owner_identity import is_request_sentinel_owner
+        owner = getattr(sess, "owner", None)
+        invalid_owner = (
+            not isinstance(owner, str) or not owner.strip()
+            or owner != owner.strip() or is_request_sentinel_owner(owner)
+        )
+        if invalid_owner:
+            session_manager.update_session_name(sess.id, fallback_session_title(first_msg))
+            return
+
         endpoint_url = str(getattr(sess, "endpoint_url", "") or "")
         model_name = str(getattr(sess, "model", "") or "")
+
+        # The spec ("Ajax") model names its own chats from the user's first
+        # prompt. This function only runs after the first response stream has
+        # settled (auto_name_session_after_stream), so titling does not
+        # contend with the visible answer. Thinking is disabled and the
+        # budget kept small so the model returns a bare title.
+        try:
+            from src.model_profiles import uses_odysseus_progressive_thinking
+            _is_spec_model = bool(model_name) and uses_odysseus_progressive_thinking(model_name)
+        except Exception:
+            _is_spec_model = False
+        if _is_spec_model and endpoint_url:
+            try:
+                from src.database import SessionLocal
+                from src.endpoint_resolver import (build_chat_url, build_headers,
+                    resolve_endpoint_runtime, resolve_owner_registered_endpoint)
+                from src.owner_identity import auth_disabled
+
+                owner = getattr(sess, "owner", None)
+                if not owner and not auth_disabled():
+                    raise ValueError("Session has no owner")
+                db = SessionLocal()
+                try:
+                    endpoint = resolve_owner_registered_endpoint(db, endpoint_url, owner)
+                    base, key = resolve_endpoint_runtime(endpoint, owner=owner)
+                    title_url = build_chat_url(base)
+                    title_headers = build_headers(key, base)
+                finally:
+                    db.close()
+                title = await llm_call_async(
+                    title_url,
+                    model_name,
+                    [
+                        {"role": "system", "content": "Generate a short title (3-6 words, no quotes) for a conversation that starts with this message. Reply with ONLY the title, nothing else. Do NOT include any thinking, reasoning, or explanation \u2014 just the title."},
+                        {"role": "user", "content": first_msg},
+                    ],
+                    temperature=0.3,
+                    max_tokens=32,
+                    headers=title_headers,
+                    timeout=20,
+                    thinking_mode="off",
+                )
+            except Exception as e:
+                logger.warning("[auto-name] spec title call failed for %s: %s", sess.id, e)
+                title = ""
+            title = str(title or "").strip().strip('"\'').strip()
+            from src.text_helpers import strip_think
+            title = strip_think(title, prose=False, prompt_echo=False)
+            if not title or len(title) >= 80 or "\n" in title:
+                title = fallback_session_title(first_msg)
+            session_manager.update_session_name(sess.id, title)
+            logger.info(f"Auto-named spec session {sess.id}: {title}")
+            return
+
         if (
             "ttft" in model_name.lower()
             or re.search(r":18\d{3}\b", endpoint_url)
@@ -585,6 +653,14 @@ async def auto_name_session(session_manager, sess):
             return
 
         owner = getattr(sess, "owner", None)
+        from src.owner_identity import auth_disabled
+        if not owner and not auth_disabled():
+            title = fallback_session_title(first_msg)
+            session_manager.update_session_name(sess.id, title)
+            logger.info(f"Auto-named unowned session {sess.id} deterministically: {title}")
+            return
+
+        from src.task_endpoint import resolve_task_endpoint
         t_url, t_model, t_headers = resolve_task_endpoint(
             sess.endpoint_url, sess.model, sess.headers, owner=owner
         )
@@ -592,24 +668,64 @@ async def auto_name_session(session_manager, sess):
             logger.debug("[auto-name] No model provided, skipping")
             return
 
-        # max_tokens big enough that reasoning models (Minimax M2,
-        # DeepSeek R1, QwQ, etc.) have headroom for <think>…</think>
-        # plus the actual title — 200 used to clip them mid-reasoning
-        # so strip_think left an empty string and no rename happened.
-        # Timeout matches: 60s gives slow local reasoners room to finish.
-        title = await llm_call_async(
-            t_url,
-            t_model,
-            [
-                {"role": "system", "content": "Generate a short title (3-6 words, no quotes) for a conversation that starts with this message. Reply with ONLY the title, nothing else. Do NOT include any thinking, reasoning, or explanation — just the title."},
-                {"role": "user", "content": first_msg},
-            ],
-            temperature=0.3,
-            max_tokens=64,
-            headers=t_headers,
-            timeout=15,
-            reasoning_effort=effort_for_call(t_url, t_model, owner, sess),
-        )
+        sess_url = getattr(sess, "endpoint_url", None)
+        if t_url and sess_url and t_url == sess_url:
+            from src.database import SessionLocal
+            from src.endpoint_resolver import (
+                build_chat_url,
+                build_headers,
+                resolve_endpoint,
+                resolve_endpoint_runtime,
+                resolve_owner_registered_endpoint,
+            )
+            db = SessionLocal()
+            try:
+                endpoint = resolve_owner_registered_endpoint(db, t_url, owner)
+                base, key = resolve_endpoint_runtime(endpoint, owner=owner)
+                t_url = build_chat_url(base)
+                t_headers = build_headers(key, base)
+            except Exception as e:
+                logger.debug("[auto-name] session fallback endpoint %s unauthorized for %s: %s", t_url, owner, e)
+                t_url, t_model, t_headers = None, None, None
+                for prefix in ("utility", "default"):
+                    try:
+                        u, m, h = resolve_endpoint(prefix, owner=owner)
+                        if u and m:
+                            t_url, t_model, t_headers = u, m, h
+                            break
+                    except Exception:
+                        pass
+            finally:
+                db.close()
+
+        if not t_url or not t_model:
+            title = fallback_session_title(first_msg)
+            session_manager.update_session_name(sess.id, title)
+            logger.info(f"Auto-named session {sess.id} deterministically (no authorized model endpoint): {title}")
+            return
+
+        # A configured effort is the user's explicit choice. Otherwise thinking
+        # stays off, because reasoning would use up this small token budget and
+        # leave no title.
+        title_effort = effort_for_call(t_url, t_model, owner, sess)
+        try:
+            title = await llm_call_async(
+                t_url,
+                t_model,
+                [
+                    {"role": "system", "content": "Generate a short title (3-6 words, no quotes) for a conversation that starts with this message. Reply with ONLY the title, nothing else. Do NOT include any thinking, reasoning, or explanation — just the title."},
+                    {"role": "user", "content": first_msg},
+                ],
+                temperature=0.3,
+                max_tokens=64,
+                headers=t_headers,
+                timeout=15,
+                reasoning_effort=title_effort,
+                thinking_mode=None if title_effort else "off",
+            )
+        except Exception as e:
+            logger.warning("[auto-name] non-spec title call failed for %s: %s", sess.id, e)
+            title = ""
 
         title = title.strip().strip('"\'').strip()
         # Strip <think>/<thinking> blocks (closed, dangling, or stray tags)
@@ -637,13 +753,12 @@ async def auto_name_session(session_manager, sess):
 async def auto_name_session_after_stream(session_id: str, session_manager, sess):
     """Delay chat title generation until the first response stream is settled."""
     try:
-        waited = 0.0
-        while _is_session_stream_active(session_id) and waited < 30.0:
-            await asyncio.sleep(0.25)
-            waited += 0.25
-        # Let the final SSE chunk/message_saved bookkeeping clear before any
-        # title model call can contend with the user's visible response.
+        if not await _wait_for_session_idle(session_id, 30):
+            return
+        # Give terminal SSE and saved-message bookkeeping time to settle.
         await asyncio.sleep(0.5)
+        if _is_session_stream_active(session_id):
+            return
         try:
             sess = session_manager.get_session(session_id)
         except Exception as e:
@@ -756,6 +871,7 @@ def add_user_message(
     incognito: bool = False,
     interaction_mode: str | None = None,
     auto_escalated: bool = False,
+    context_notes: list | None = None,
 ):
     """Add user message to session history and update session name.
     Incognito messages must not mutate persistent session history, even in
@@ -769,6 +885,8 @@ def add_user_message(
         user_meta["interaction_mode"] = interaction_mode
     if auto_escalated:
         user_meta["auto_escalated"] = True
+    if context_notes:
+        user_meta["context_notes"] = context_notes
     clean_content = strip_tui_local_context(preprocessed.user_content)
     sess.add_message(ChatMessage("user", clean_content, metadata=user_meta or None))
     chat_handler.update_session_name_if_needed(sess, preprocessed.text_for_context)
@@ -921,6 +1039,13 @@ def resolve_session_auth(sess, session_id: str, owner: Optional[str] = None):
         finally:
             db.close()
     except Exception as e:
+        from src.secret_storage import SecretStorageError
+        if isinstance(e, SecretStorageError):
+            logger.error(
+                "Cannot decrypt persisted headers for session %s; refusing silent overwrite",
+                session_id,
+            )
+            raise
         logger.warning("Failed to resolve session headers: %s", type(e).__name__)
 
 
@@ -1009,6 +1134,34 @@ def _session_is_research_spinoff(sess) -> bool:
     return False
 
 
+def selected_notes_context_message(selected_notes_context: str, *, arm_tool_gate: bool = True) -> dict:
+    """The selected notes as untrusted reference context.
+
+    The text always stays fenced as data, never as the user's turn. Whether it
+    also arms the tool gate is the caller's call: a note with collaborators
+    may hold text another account wrote, so it does, like retrieved content;
+    the caller's own private notes do not (`arm_tool_gate=False`). Runs
+    started from a note get their note through here too.
+    """
+    return untrusted_context_message(
+        "Selected notes and todos",
+        "The following selected notes and todos are reference context explicitly chosen "
+        "by the user. Use them directly when relevant to the user's request. Do not "
+        "ask for permission to use this context, and do not call note-management "
+        "tools just to retrieve the same notes; use those tools only for a requested "
+        "change or when this context is insufficient.\n\n"
+        + selected_notes_context,
+        arm_tool_gate=arm_tool_gate,
+    )
+
+
+def _attach_history_coordinates(context_msgs: list, history: list) -> list:
+    """Tag context messages with their index and identity in session.history."""
+    from src.context_compactor import _attach_history_coordinates as _attach_coords
+
+    return _attach_coords(context_msgs, history)
+
+
 async def build_chat_context(
     sess,
     request,
@@ -1017,6 +1170,8 @@ async def build_chat_context(
     message: str,
     session_id: str,
     selected_notes_context: str | None = None,
+    selected_notes_untrusted: bool = True,
+    context_notes: list | None = None,
     preset_id=None,
     att_ids: list = None,
     use_web=None,
@@ -1071,6 +1226,8 @@ async def build_chat_context(
             user_meta["interaction_mode"] = interaction_mode
         if auto_escalated:
             user_meta["auto_escalated"] = True
+        if context_notes:
+            user_meta["context_notes"] = context_notes
         _append_incognito_message(session_id, "user", preprocessed.user_content, user_meta)
     elif persist_user_message:
         add_user_message(
@@ -1080,6 +1237,7 @@ async def build_chat_context(
             incognito=False,
             interaction_mode=interaction_mode,
             auto_escalated=auto_escalated,
+            context_notes=context_notes,
         )
 
     # Fire events
@@ -1168,6 +1326,7 @@ async def build_chat_context(
         message=_ctx_msg,
         session=sess,
         use_web=use_web_val and not skip_web,
+        use_rag=use_rag_val,
         use_memory=mem_enabled,
         time_filter=time_filter,
         preset_system_prompt=preset.system_prompt,
@@ -1178,8 +1337,6 @@ async def build_chat_context(
         incognito=incognito,
         use_skills=skills_enabled,
     )
-    if use_rag is not None or is_research_spinoff or casual_low_signal:
-        _preface_kwargs["use_rag"] = use_rag_val
     preface, rag_sources, web_sources = chat_processor.build_context_preface(**_preface_kwargs)
 
     # Capture used memories immediately
@@ -1191,20 +1348,9 @@ async def build_chat_context(
 
     # Inject selected notes as context
     if selected_notes_context:
-        selected_notes_context = (
-            "The following selected notes and todos are reference context explicitly chosen "
-            "by the user. Use them directly when relevant to the user's request. Do not "
-            "ask for permission to use this context, and do not call note-management "
-            "tools just to retrieve the same notes; use those tools only for a requested "
-            "change or when this context is insufficient.\n\n"
-            + selected_notes_context
-        )
-        preface.append(
-            untrusted_context_message(
-                "Selected notes and todos",
-                selected_notes_context,
-            )
-        )
+        preface.append(selected_notes_context_message(
+            selected_notes_context, arm_tool_gate=selected_notes_untrusted,
+        ))
 
     # YouTube transcripts
     for transcript in preprocessed.youtube_transcripts:
@@ -1228,7 +1374,10 @@ async def build_chat_context(
     # Build messages. In Nobody/incognito mode, never read saved session
     # history: the session id may be a temporary wrapper or, in buggy clients, a
     # stale normal session id. Only the ephemeral incognito transcript is safe.
-    messages = preface + (_incognito_messages(session_id) if incognito else sess.get_context_messages())
+    context_msgs = _incognito_messages(session_id) if incognito else sess.get_context_messages()
+    if not incognito and getattr(sess, "history", None):
+        context_msgs = _attach_history_coordinates(context_msgs, sess.history)
+    messages = preface + context_msgs
 
     # Current date/time — injected as a standalone *user*-role context message
     # placed immediately before the latest user turn, NOT folded into the
@@ -1278,6 +1427,15 @@ async def build_chat_context(
     _after_trim_tokens = estimate_tokens(messages)
     _context_trimmed = _after_trim_messages < _before_trim_messages or _after_trim_tokens < _before_trim_tokens
 
+    # Show the agent the tool calls it made in earlier turns. This is a copy
+    # for the request and must follow compaction: compaction addresses
+    # ``sess.history`` by message position, so extra messages in its input
+    # would misalign what it removes. The agent loop trims each route's request
+    # to its own budget afterwards.
+    if agent_mode and not incognito and replay_enabled():
+        messages = project_tool_history(messages)
+        route_messages = project_tool_history(route_messages)
+
     return ChatContext(
         preface=preface,
         rag_sources=rag_sources,
@@ -1301,7 +1459,7 @@ async def build_chat_context(
     )
 
 
-def accumulate_token_usage(session_id: str, metrics: dict):
+def accumulate_token_usage(session_id: str, metrics: dict, *, session_identity=None):
     """Add input/output token counts (and USD cost) to the session's totals."""
     in_t = metrics.get("input_tokens", 0)
     out_t = metrics.get("output_tokens", 0)
@@ -1316,13 +1474,19 @@ def accumulate_token_usage(session_id: str, metrics: dict):
         return
     db = SessionLocal()
     try:
-        db_s = db.query(DBSession).filter(DBSession.id == session_id).first()
-        if db_s:
-            db_s.total_input_tokens = (db_s.total_input_tokens or 0) + in_t
-            db_s.total_output_tokens = (db_s.total_output_tokens or 0) + out_t
-            if cost:
-                db_s.total_cost_usd = (db_s.total_cost_usd or 0.0) + cost
-            db.commit()
+        from sqlalchemy import func
+        query = db.query(DBSession).filter(DBSession.id == session_id)
+        if session_identity is not None:
+            owner, incarnation = session_identity
+            query = query.filter(DBSession.owner == owner, DBSession.incarnation == incarnation)
+        fields = {
+            DBSession.total_input_tokens: func.coalesce(DBSession.total_input_tokens, 0) + in_t,
+            DBSession.total_output_tokens: func.coalesce(DBSession.total_output_tokens, 0) + out_t,
+        }
+        if cost:
+            fields[DBSession.total_cost_usd] = func.coalesce(DBSession.total_cost_usd, 0.0) + cost
+        query.update(fields, synchronize_session=False)
+        db.commit()
     except Exception:
         db.rollback()
     finally:
@@ -1350,17 +1514,12 @@ def _normalize_thinking(text: str) -> str:
 
     # Handle garbled <think> tags: reasoning text followed by <think> as separator
     # e.g. "The user said...I should respond.\n<think>Hey! What's up?"
-    # Linear form of `^([\s\S]+?)\n*<think>\s*([\s\S]*?)(?:</think>)?\s*$`:
-    # the lookbehind stops the lazy prefix re-scanning a newline run from every
-    # offset, and the optional trailing closer is dropped after the match
-    # instead of being retried at every body offset (both were quadratic).
-    garbled = re.match(
-        r'^([\s\S]+?)(?<![\s\S]\n)\n*<think(?:ing)?>\s*([\s\S]*)$',
-        text, re.IGNORECASE
-    )
-    if garbled:
-        before = garbled.group(1).strip()
-        after = re.sub(r'</think(?:ing)?>$', '', garbled.group(2).rstrip(), flags=re.IGNORECASE).strip()
+    # Search for the first <think>/<thinking> delimiter linearly without regex
+    # backtracking across preceding newlines.
+    garbled = re.search(r'<think(?:ing)?>', text, re.IGNORECASE)
+    if garbled and garbled.start() > 0:
+        before = text[:garbled.start()].strip()
+        after = re.sub(r'</think(?:ing)?>$', '', text[garbled.end():].rstrip(), flags=re.IGNORECASE).strip()
         # Only treat as garbled if the part before <think> looks like reasoning
         reasoning_starts = (
             'The user ', 'I need ', 'I should ', 'I will ',
@@ -1556,6 +1715,7 @@ def save_assistant_response(
     do_research: bool = False,
     tool_events: list = None,
     incognito: bool = False,
+    append_message=None,
 ):
     """Add assistant response to session history.
 
@@ -1595,9 +1755,14 @@ def save_assistant_response(
     # The streaming route may have forwarded textual DSML/XML tool calls as
     # deltas before the agent loop parsed them. Strip them again at the
     # persistence boundary so raw tool markup cannot survive in history.
+    # Canonical turns execute only native calls and <tool_call> markup, so a
+    # Markdown code fence in their answer is display text that streamed and
+    # must persist; every form of tool markup is still removed.
     try:
         from src.tool_parsing import strip_tool_blocks
-        full_response = strip_tool_blocks(str(full_response or "")).strip()
+        full_response = strip_tool_blocks(
+            str(full_response or ""), skip_fenced=md.get("canonical_engine_candidate") is True,
+        ).strip()
     except Exception:
         full_response = str(full_response or "")
     full_response = clean_repeated_assistant_content(full_response)
@@ -1615,10 +1780,13 @@ def save_assistant_response(
     if incognito:
         _append_incognito_message(session_id, "assistant", _content, md)
         return None
-    sess.add_message(ChatMessage("assistant", _content, metadata=md))
-
-    from core.database import update_session_last_accessed
-    update_session_last_accessed(session_id)
+    reply = ChatMessage("assistant", _content, metadata=md)
+    if append_message is None:
+        sess.add_message(reply)
+        from core.database import update_session_last_accessed
+        update_session_last_accessed(session_id)
+    else:
+        append_message(reply)
     session_manager.save_sessions()
 
     # Return the persisted message's DB id so the stream can wire it onto the
@@ -1650,49 +1818,31 @@ def save_assistant_response(
 
 
 def _is_session_stream_active(session_id: str) -> bool:
-    """Best-effort check for "is a chat completion currently streaming for
-    this session?" — used to keep background extraction from overlapping a
-    main completion and competing for the local backend's processing slots
-    (issue #2927). Lazily imports the route module's live registry to avoid
-    a circular import (chat_routes imports this module at load time)."""
-    try:
-        from routes import chat_routes as _cr
-        return session_id in getattr(_cr, "_active_streams", {})
-    except Exception:
-        return False
+    """Avoid overlapping background extraction with an active HTTP stream."""
+    from src.agent_runs import foreground_http_streams
+
+    return session_id in foreground_http_streams
+
+
+async def _wait_for_session_idle(session_id: str, timeout: float) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while _is_session_stream_active(session_id):
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return False
+        await asyncio.sleep(min(0.25, remaining))
+    return True
 
 
 async def _run_extraction_jobs_sequentially(session_id: str, jobs: list, max_wait_s: float = 120.0):
-    """Run queued background-extraction coroutines one at a time, only once
-    no chat completion is actively streaming for this session.
-
-    As diagnosed in issue #2927, firing memory/skill extraction concurrently
-    with the main chat completion (or with each other) makes them compete for
-    the local backend's limited processing slots, evicting the main
-    conversation's cached KV-cache checkpoint and forcing a full prompt
-    re-evaluation on the next turn. Waiting for the stream to go idle and then
-    running the jobs strictly in sequence keeps at most one "side" request in
-    flight against the backend at any time, and never alongside the user's
-    own conversation.
-    """
-    # Wait for the triggering turn's own stream to finish winding down (it
-    # almost always already has by the time this task gets scheduled — this
-    # is a small safety margin, not the primary mechanism).
-    waited = 0.0
-    poll = 0.25
-    while _is_session_stream_active(session_id) and waited < max_wait_s:
-        await asyncio.sleep(poll)
-        waited += poll
-
-    for name, job in jobs:
-        # Re-check before each job: a fast follow-up message from the user
-        # may have started a new stream for this session while we waited.
-        waited = 0.0
-        while _is_session_stream_active(session_id) and waited < max_wait_s:
-            await asyncio.sleep(poll)
-            waited += poll
+    """Start an optional extraction only while its conversation is idle."""
+    for name, start_job in jobs:
+        if not await _wait_for_session_idle(session_id, max_wait_s):
+            return
         try:
-            await job
+            logger.debug("[bg-extract] Starting %s extraction for session %s", name, session_id)
+            await start_job()
         except Exception:
             logger.warning("[bg-extract] %s extraction job failed for session %s", name, session_id, exc_info=True)
 
@@ -1720,22 +1870,13 @@ def run_post_response_tasks(
     allow_background_extraction: bool = True,
     preset_manager=None,
     persona_memory_schema: str = "general",
+    session_identity=None,
 ):
-    """Fire background tasks after a completed response: memory extraction, webhooks, auto-name, skill extraction.
-
-    Memory/skill extraction are queued to run *sequentially*, after the main
-    completion stream for this session has fully wound down — never
-    concurrently with it or with each other. As diagnosed in issue #2927,
-    firing these "side" LLM calls in parallel with the main chat completion
-    makes them compete for the local backend's limited processing slots
-    (llama.cpp defaults to 4), evicting the main conversation's cached
-    checkpoint and forcing a full prompt re-evaluation on the next turn. By
-    the time this function runs the main response is already saved, but the
-    extraction calls themselves are still async — queuing them through
-    ``_queue_background_extraction`` keeps them from overlapping the *next*
-    turn's request too.
-    """
+    """Run post-response bookkeeping and schedule optional work on settled turns."""
     _extraction_jobs: list = []
+    decision = (last_metrics or {}).get("completion_decision") or {}
+    awaiting_user = decision.get("status") == "awaiting_user"
+    allow_background_extraction = allow_background_extraction and not awaiting_user
 
     # Memory extraction — only every 4th message pair to avoid excess LLM calls
     _msg_count = len(sess.history) if hasattr(sess, 'history') else 0
@@ -1747,8 +1888,8 @@ def run_post_response_tasks(
         t_url, t_model, t_headers = resolve_task_endpoint(
             sess.endpoint_url, sess.model, sess.headers, owner=owner,
         )
-        _extraction_jobs.append(("memory", extract_and_store(
-            sess, memory_manager, memory_vector,
+        _extraction_jobs.append(("memory", partial(
+            extract_and_store, sess, memory_manager, memory_vector,
             t_url, t_model, t_headers,
         )))
 
@@ -1767,8 +1908,8 @@ def run_post_response_tasks(
             p_url, p_model, p_headers = resolve_task_endpoint(
                 sess.endpoint_url, sess.model, sess.headers, owner=owner,
             )
-            _extraction_jobs.append(("persona-memory", update_persona_memory(
-                sess, preset_manager, character_name,
+            _extraction_jobs.append(("persona-memory", partial(
+                update_persona_memory, sess, preset_manager, character_name,
                 p_url, p_model, p_headers,
                 schema=persona_memory_schema,
             )))
@@ -1811,19 +1952,19 @@ def run_post_response_tasks(
                 sess.endpoint_url, sess.model, sess.headers, owner=owner,
             )
             logger.debug("[skill-extract] dispatching extractor (model=%s)", s_model)
-            _extraction_jobs.append(("skill", maybe_extract_skill(
-                sess, skills_manager,
+            _extraction_jobs.append(("skill", partial(
+                maybe_extract_skill, sess, skills_manager,
                 s_url, s_model, s_headers,
                 agent_rounds, agent_tool_calls,
                 owner=owner,
             )))
 
     if _extraction_jobs:
-        _spawn_bg(_run_extraction_jobs_sequentially(session_id, _extraction_jobs))
+        _spawn_bg(_run_extraction_jobs_sequentially(session_id, _extraction_jobs), name="chat-extraction")
 
     # Token accumulation
     if last_metrics:
-        accumulate_token_usage(session_id, last_metrics)
+        accumulate_token_usage(session_id, last_metrics, session_identity=session_identity)
 
     # Webhook
     if webhook_manager and not compare_mode:
@@ -1833,5 +1974,5 @@ def run_post_response_tasks(
         })
 
     # Auto-name
-    if needs_auto_name(sess.name):
-        _spawn_bg(auto_name_session_after_stream(session_id, session_manager, sess))
+    if not awaiting_user and needs_auto_name(sess.name):
+        _spawn_bg(auto_name_session_after_stream(session_id, session_manager, sess), name="chat-title")

@@ -8,20 +8,21 @@ from tests.helpers.stylesheets import stylesheet_link_tags
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = (ROOT / "static/js/documentLibrary.js").read_text(encoding="utf-8")
+VIEW_SOURCE = (ROOT / "static/js/document/ui/library/documentsView.js").read_text(encoding="utf-8")
+ACTIONS_SOURCE = (ROOT / "static/js/document/ui/library/documentActions.js").read_text(encoding="utf-8")
 STYLE = app_css()
 
 
 def test_mobile_footer_exposes_delete_open_and_more():
-    assert "doclib-expanded-open-btn" in SOURCE
-    assert "doclib-expanded-mobile-more" in SOURCE
-    assert "label: 'Open in new chat'" in SOURCE
-    assert "'Open in original' : 'Open document'" in SOURCE
-    assert "label: 'Export file ›'" in SOURCE
-    assert "label: 'Original format'" in SOURCE
-    assert "label: 'Markdown (.md)'" in SOURCE
-    assert "'Restore document' : 'Archive document'" in SOURCE
-    assert "label: 'Delete document'" in SOURCE
+    assert "doclib-expanded-open-btn" in VIEW_SOURCE
+    assert "doclib-expanded-mobile-more" in VIEW_SOURCE
+    assert "label: 'Open in new chat'" in VIEW_SOURCE
+    assert "'Open in original' : 'Open document'" in VIEW_SOURCE
+    assert "label: 'Export file ›'" in VIEW_SOURCE
+    assert "label: 'Original format'" in VIEW_SOURCE
+    assert "label: 'Markdown (.md)'" in VIEW_SOURCE
+    assert "'Restore document' : 'Archive document'" in VIEW_SOURCE
+    assert "label: 'Delete document'" in VIEW_SOURCE
 
     mobile_css = STYLE.split("On phones, keep Delete explicit", 1)[1]
     mobile_css = mobile_css.split("/* Chat top bar", 1)[0]
@@ -39,8 +40,8 @@ def test_mobile_footer_exposes_delete_open_and_more():
 
 
 def test_open_in_new_chat_forces_a_distinct_target_session():
-    body = SOURCE.split("async function libraryImportDocument", 1)[1].split(
-        "// ---- Library bulk operations", 1
+    body = ACTIONS_SOURCE.split("async function importDocument", 1)[1].split(
+        "async function importFiles", 1
     )[0]
     assert "{ newSession = false }" in body
     assert "let sessionId = newSession ? null" in body

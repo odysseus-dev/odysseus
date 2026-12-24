@@ -5,8 +5,10 @@ import re
 import uuid
 import json
 import hashlib
+import hmac
 import ipaddress
 import socket
+import secrets
 import time as _time
 import logging
 import threading
@@ -45,6 +47,7 @@ from src.endpoint_resolver import (
     build_chat_url,
     build_models_url,
     build_headers,
+    resolve_endpoint_runtime,
 )
 from src.auth_helpers import _auth_disabled, effective_user, owner_filter
 from src.url_safety import check_outbound_url
@@ -149,9 +152,8 @@ def _active_cookbook_endpoint_ids() -> set[str]:
     try:
         if not os.path.exists(COOKBOOK_STATE_FILE):
             return set()
-        with open(COOKBOOK_STATE_FILE, "r", encoding="utf-8") as fh:
-            raw = fh.read()
-        state = json.loads(raw)
+        from core.optional_json import read_optional_json
+        state = read_optional_json(COOKBOOK_STATE_FILE, store="cookbook")
     except Exception:
         return set()
     out: set[str] = set()
@@ -417,6 +419,7 @@ _HOST_TO_CURATED = (
     ("nvidia.com", "nvidia"),
     ("openrouter.ai", "openrouter"),
     ("ollama.com", "ollama"),
+    ("conifer.build", "openrouter"),
 )
 
 
@@ -471,9 +474,40 @@ def _truthy(value: str | None) -> bool:
     return (value or "").strip().lower() in ("true", "1", "yes", "on")
 
 
+def _coerce_supports_tools(value: Any) -> Optional[bool]:
+    """Map a PATCH or POST `supports_tools` value to True, False, or None.
+
+    Accepts booleans, integers (1/0), and normalized strings:
+      - True: True, 1, 'true', 'on', 'yes', '1'
+      - False: False, 0, 'false', 'off', 'no', '0'
+      - None (Auto): None, 'null', 'auto', 'none', ''
+    Raises ValueError for unrecognized or malformed inputs.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if value == 1:
+            return True
+        if value == 0:
+            return False
+        raise ValueError("Invalid integer for supports_tools; expected 0 or 1")
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in ("true", "1", "yes", "on"):
+            return True
+        if s in ("false", "0", "no", "off"):
+            return False
+        if s in ("null", "auto", "none", ""):
+            return None
+        raise ValueError(f"Unrecognized supports_tools value: {value!r}")
+    raise ValueError(f"Unsupported type for supports_tools: {type(value).__name__}")
+
+
 _ENDPOINT_KINDS = {"auto", "local", "api", "proxy"}
 _REFRESH_MODES = {"auto", "manual", "disabled"}
-_MODEL_TOOL_MODES = {"none", "compact", "full"}
+_MODEL_TOOL_MODES = {"none", "compact", "full", "spec"}
 _MODEL_TOOL_MODE_ALIASES = {
     "regular": "full",
     "odysseus_compact": "compact",
@@ -553,10 +587,10 @@ def _endpoint_refresh_timeout(ep: Any, category: str) -> float:
         val = 0
     if val > 0:
         return float(max(1, min(60, val)))
-    # llama.cpp and other local OpenAI-compatible servers can block briefly
-    # while warming/loading. A 2s local timeout makes working endpoints flicker
-    # offline before /v1/models is ready.
-    return 10.0 if category == "local" else 2.0
+    # Keep the background refresh short so a single dead endpoint cannot stall
+    # the model picker. A timed-out refresh never clears a non-empty model
+    # cache, so a briefly-warming local server is simply retried next round.
+    return 2.0
 
 
 def _manual_refresh_timeout(ep: Any, category: str, requested: Any = None) -> float:
@@ -658,7 +692,7 @@ _NON_CHAT_CONTAINS = (
     "gliner", "riva", "-parse", "-embedqa", "-nemoretriever",
     "topic-control", "calibration",
     "ai-synthetic-video", "cosmos-reason2",
-    "bge", "llama-guard",
+    "bge", "llama-guard", "-embed", "rerank",
 )
 _NON_CHAT_EXACT_PREFIXES = (
     "gpt-audio",  # gpt-audio, gpt-audio-mini etc. (not gpt-4o-audio-preview which is chat)
@@ -752,6 +786,11 @@ def _resolve_probe_key(ep) -> Optional[str]:
         return None
 
 
+def _model_endpoint_block_private() -> bool:
+    """Return True when operator lockdown blocks loopback/private model endpoints."""
+    return os.getenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "false").lower() == "true"
+
+
 def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 10, with_tools: bool = False) -> dict:
     """Send a realistic completion request to a single model. Returns {status, latency_ms, error?}."""
     provider = _safe_detect_provider(base)
@@ -793,8 +832,19 @@ def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 1
             payload["tools"] = _test_tools
 
     try:
+        from src.url_safety import safe_httpx_request
         t0 = _time.time()
-        r = httpx.post(target_url, headers=h, json=payload, timeout=timeout, verify=llm_verify())
+        r = safe_httpx_request(
+            "POST",
+            target_url,
+            block_private=_model_endpoint_block_private(),
+            verify=llm_verify(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            headers=h,
+            json=payload,
+            timeout=timeout,
+        )
         latency = round((_time.time() - t0) * 1000)
         if r.is_success:
             return {"status": "ok", "latency_ms": latency}
@@ -815,7 +865,8 @@ def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 1
     except httpx.TimeoutException:
         return {"status": "timeout", "latency_ms": timeout * 1000, "error": f"Timed out ({timeout}s)"}
     except Exception as e:
-        return {"status": "fail", "error": str(e)[:80]}
+        from core.log_safety import safe_error_message
+        return {"status": "fail", "error": safe_error_message("Endpoint probe failed", e, logger=logger)}
 
 
 # Hostnames / IP prefixes that indicate a local endpoint
@@ -994,7 +1045,18 @@ def _probe_google_models(base_url: str, api_key: str = None, timeout: int = 5, p
         request_params = dict(params)
         if page_token:
             request_params["pageToken"] = page_token
-        r = httpx.get(url, headers=headers, params=request_params, timeout=timeout, verify=llm_verify())
+        from src.url_safety import safe_httpx_request
+        r = safe_httpx_request(
+            "GET",
+            url,
+            block_private=_model_endpoint_block_private(),
+            verify=llm_verify(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            headers=headers,
+            params=request_params,
+            timeout=timeout,
+        )
         r.raise_for_status()
         data = r.json()
         for item in data.get("models") or []:
@@ -1042,7 +1104,17 @@ def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> Lis
         if api_key:
             headers["x-api-key"] = api_key
         try:
-            r = httpx.get(url, headers=headers, timeout=timeout, verify=llm_verify())
+            from src.url_safety import safe_httpx_request
+            r = safe_httpx_request(
+                "GET",
+                url,
+                block_private=_model_endpoint_block_private(),
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                headers=headers,
+                timeout=timeout,
+            )
             r.raise_for_status()
             data = r.json()
             models = _openai_model_ids(data)
@@ -1105,8 +1177,17 @@ def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> Lis
     try:
         parsed = urlparse(base)
         if parsed.port == 11434 or "ollama" in (parsed.hostname or "").lower():
+            from src.url_safety import safe_httpx_request
             root = base[:-3].rstrip("/") if base.endswith("/v1") else base
-            r = httpx.get(root + "/api/tags", timeout=timeout, verify=llm_verify())
+            r = safe_httpx_request(
+                "GET",
+                root + "/api/tags",
+                block_private=_model_endpoint_block_private(),
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                timeout=timeout,
+            )
             r.raise_for_status()
             data = r.json()
             models = _ollama_model_names(data)
@@ -1175,21 +1256,41 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
     last_error: Optional[str] = None
 
     if _host_match(base, "featherless.ai") or _safe_detect_provider(base) == "featherless":
+        from src.url_safety import safe_httpx_request
         plan_base = base if base.endswith("/v1") else f"{base}/v1"
         plan_url = f"{plan_base}/plan"
         try:
-            r = httpx.get(plan_url, headers=headers, timeout=timeout, verify=llm_verify())
+            r = safe_httpx_request(
+                "GET",
+                plan_url,
+                block_private=_model_endpoint_block_private(),
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                headers=headers,
+                timeout=timeout,
+            )
             result = _result_from_response(r)
             if result["reachable"]:
                 return result
             if r.status_code in (401, 403):
                 return {"reachable": False, "status_code": r.status_code, "error": "Featherless API key invalid or unauthorized"}
         except Exception as e:
-            last_error = str(e)[:120]
+            logger.debug("Featherless /plan probe failed: %s", e)
+            last_error = f"Request failed ({type(e).__name__})"
 
         try:
             models_url = f"{plan_base}/models?available_on_current_plan=true&status=active&conversational=true&page=1&per_page=1"
-            r = httpx.get(models_url, headers=headers, timeout=timeout, verify=llm_verify())
+            r = safe_httpx_request(
+                "GET",
+                models_url,
+                block_private=_model_endpoint_block_private(),
+                verify=llm_verify(),
+                follow_redirects=False,
+                httpx_module=httpx,
+                headers=headers,
+                timeout=timeout,
+            )
             result = _result_from_response(r)
             if result["reachable"]:
                 return result
@@ -1197,8 +1298,10 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
                 return {"reachable": False, "status_code": r.status_code, "error": "Featherless API key invalid or unauthorized"}
             return result
         except Exception as e:
-            return {"reachable": False, "status_code": None, "error": str(e)[:120]}
+            logger.debug("Featherless /models probe failed: %s", e)
+            return {"reachable": False, "status_code": None, "error": f"Request failed ({type(e).__name__})"}
 
+    from src.url_safety import safe_httpx_request
     try:
         if looks_like_ollama:
             root = base
@@ -1208,18 +1311,36 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
                     break
             for path in ("/api/version", "/api/tags"):
                 try:
-                    r = httpx.get(root + path, timeout=timeout, verify=llm_verify())
+                    r = safe_httpx_request(
+                        "GET",
+                        root + path,
+                        block_private=_model_endpoint_block_private(),
+                        verify=llm_verify(),
+                        follow_redirects=False,
+                        httpx_module=httpx,
+                        timeout=timeout,
+                    )
                     result = _result_from_response(r)
                     if result["reachable"]:
                         return result
                     last_error = result.get("error")
                 except Exception as e:
-                    last_error = str(e)[:120]
+                    logger.debug("Ollama ping probe failed: %s", e)
+                    last_error = f"Request failed ({type(e).__name__})"
     except Exception:
         pass
 
     try:
-        r = httpx.get(base, headers=headers, timeout=timeout, verify=llm_verify())
+        r = safe_httpx_request(
+            "GET",
+            base,
+            block_private=_model_endpoint_block_private(),
+            verify=llm_verify(),
+            follow_redirects=False,
+            httpx_module=httpx,
+            headers=headers,
+            timeout=timeout,
+        )
         result = _result_from_response(r)
         if result["reachable"]:
             return result
@@ -1227,7 +1348,16 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
         if 400 <= sc < 500 and sc not in (401, 403):
             models_url = _safe_build_models_url(base)
             try:
-                r2 = httpx.get(models_url, headers=headers,timeout=timeout, verify=llm_verify())
+                r2 = safe_httpx_request(
+                    "GET",
+                    models_url,
+                    block_private=_model_endpoint_block_private(),
+                    verify=llm_verify(),
+                    follow_redirects=False,
+                    httpx_module=httpx,
+                    headers=headers,
+                    timeout=timeout,
+                )
                 result2 = _result_from_response(r2)
                 if result2["reachable"]:
                     return result2
@@ -1237,7 +1367,8 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
             return result
         last_error = result.get("error") or last_error
     except Exception as e:
-        last_error = str(e)[:120]
+        logger.debug("Endpoint ping probe failed: %s", e)
+        last_error = f"Request failed ({type(e).__name__})"
 
     return {"reachable": False, "status_code": None, "error": last_error}
 
@@ -1479,11 +1610,21 @@ def _provider_account_metadata(ep: Any) -> Dict[str, Any]:
 
 
 def _api_key_fingerprint(api_key: Optional[str]) -> str:
-    """Stable, non-secret label for distinguishing same-URL credentials."""
+    """Stable, non-secret label for distinguishing same-URL credentials.
+
+    Uses an uncached instance-keyed HMAC-SHA256 derived from the existing
+    data/.app_key secret so raw API keys are never retained in a global cache
+    and fingerprinting stays fast without static-salt password KDF overhead.
+    """
     key = (api_key or "").strip()
     if not key:
         return ""
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
+    from src.secret_storage import get_app_key_bytes
+    return hmac.new(
+        get_app_key_bytes(),
+        b"odysseus-api-key-fp-v1:" + key.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:8]
 
 
 def setup_model_routes(model_discovery):
@@ -1511,6 +1652,9 @@ def setup_model_routes(model_discovery):
     _refresh_inflight = {"v": False, "done": None}  # coarse single-flight guard
     _REFRESH_FAILURE_BASE = 300.0
     _REFRESH_FAILURE_MAX = 3600.0
+    # Even a user-triggered refresh must not re-probe an endpoint that just
+    # failed/timed out on every click; keep a short cooldown.
+    _REFRESH_FAILURE_MIN = 60.0
 
     def _refresh_key(base: str, api_key: Optional[str], provider_auth_id: Optional[str] = None) -> str:
         # Session-backed endpoints carry no static key; include their auth id
@@ -1558,14 +1702,20 @@ def setup_model_routes(model_discovery):
         if mode in ("manual", "disabled") and not force:
             return False, info
         fails = int(state.get("fail_count") or 0)
-        if fails and not force:
+        if fails:
             last_failure = float(state.get("last_failure") or 0.0)
             empty_local = (
                 not cached
                 and category == "local"
                 and str(getattr(ep, "id", "") or "").startswith("local-")
             )
-            if now - last_failure < _failure_delay(fails, empty_local=empty_local):
+            delay = _failure_delay(fails, empty_local=empty_local)
+            if force:
+                # A user-triggered refresh gets a short cooldown instead of the
+                # long background backoff, but still skips a just-failed
+                # endpoint so repeated clicks cannot stall the picker.
+                delay = min(delay, _REFRESH_FAILURE_MIN)
+            if now - last_failure < delay:
                 return False, info
         if cached and not force:
             interval = _endpoint_refresh_interval(ep, category)
@@ -1689,6 +1839,16 @@ def setup_model_routes(model_discovery):
             base = _normalize_base(ep.base_url)
             provider = _safe_detect_provider(base)
             ep_model_type = getattr(ep, "model_type", None) or "llm"
+            configured_model_ids = _merge_model_ids(
+                _cached_model_ids(ep),
+                _normalize_model_ids(getattr(ep, "pinned_models", None)),
+                _normalize_model_ids(getattr(ep, "hidden_models", None)),
+            )
+            model_ids = _visible_models(
+                _cached_model_ids(ep),
+                ep.hidden_models,
+                getattr(ep, "pinned_models", None),
+            )
             # Build correct URL based on provider
             chat_url = build_chat_url(base)
             kind = _effective_endpoint_kind(ep, base)
@@ -1723,6 +1883,7 @@ def setup_model_routes(model_discovery):
                     "endpoint_kind": kind,
                     "model_type": ep_model_type,
                     "models_metadata": models_metadata,
+                    "_foreground_model_catalog_unknown": False,
                 })
             else:
                 # Endpoint unreachable but still show it greyed out
@@ -1740,13 +1901,148 @@ def setup_model_routes(model_discovery):
                     "endpoint_kind": kind,
                     "model_type": ep_model_type,
                     "offline": True,
+                    "_foreground_model_catalog_unknown": not bool(configured_model_ids),
                 })
 
         return {"hosts": [], "items": items}
 
+    def _foreground_catalog_allowed_models(request: Request, owner: str):
+        """Return the caller's foreground model allowlist, if restricted."""
+
+        if not owner:
+            return None
+        auth_mgr = getattr(getattr(request, "app", None), "state", None)
+        auth_mgr = getattr(auth_mgr, "auth_manager", None)
+        if auth_mgr is None:
+            return None
+        try:
+            privileges = auth_mgr.get_privileges(owner) or {}
+        except Exception:
+            # The runtime policy fails closed if it cannot resolve privileges.
+            # Keep the editor equally conservative instead of offering models
+            # whose credentials it may not be allowed to resolve.
+            return frozenset()
+        if privileges.get("block_all_models"):
+            return frozenset()
+        raw = privileges.get("allowed_models")
+        allowed = raw if isinstance(raw, list) else []
+        restricted = bool(privileges.get("allowed_models_restricted")) or bool(allowed)
+        if not restricted:
+            return None
+        return frozenset(model for model in allowed if isinstance(model, str))
+
+    def _foreground_runtime_endpoint_ids(
+        owner: str,
+        candidate_endpoint_ids: set[str],
+    ) -> set[str]:
+        """Return owner-visible LLM endpoints whose runtime route resolves now."""
+
+        if not candidate_endpoint_ids:
+            return set()
+        db = SessionLocal()
+        try:
+            query = db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True)
+            if owner:
+                query = owner_filter(query, ModelEndpoint, owner)
+            endpoint_ids = set()
+            for endpoint in query.all():
+                if endpoint.id not in candidate_endpoint_ids:
+                    continue
+                if (getattr(endpoint, "model_type", None) or "llm") != "llm":
+                    continue
+                try:
+                    base_url, _api_key = resolve_endpoint_runtime(
+                        endpoint,
+                        owner=owner or None,
+                    )
+                except Exception:
+                    # Match exact fallback resolution: a provider-auth route
+                    # whose current credentials cannot resolve is not offered
+                    # as an eligible concrete candidate. Never expose the
+                    # credential failure or secret material in this feed.
+                    continue
+                if base_url:
+                    endpoint_ids.add(endpoint.id)
+            return endpoint_ids
+        finally:
+            db.close()
+
+    def _foreground_catalog_result(
+        result: dict,
+        allowed_models,
+        owner: str,
+    ) -> dict:
+        """Copy the safe model feed and apply foreground-only constraints."""
+
+        if allowed_models is not None and not allowed_models:
+            return {"hosts": [], "items": []}
+        prepared_items = []
+        runtime_candidates = set()
+        for source in result.get("items", []):
+            if not isinstance(source, dict):
+                continue
+            if (source.get("model_type") or "llm") != "llm":
+                continue
+            item = dict(source)
+            catalog_unknown = item.pop(
+                "_foreground_model_catalog_unknown",
+                False,
+            ) is True
+            for key, display_key in (
+                ("models", "models_display"),
+                ("models_extra", "models_extra_display"),
+            ):
+                models = item.get(key) if isinstance(item.get(key), list) else []
+                if allowed_models is not None:
+                    models = [model for model in models if model in allowed_models]
+                item[key] = models
+                item[display_key] = [_model_display_name(model) for model in models]
+            item["model_catalog_unknown"] = catalog_unknown
+            item["allowed_unknown_models"] = (
+                sorted(allowed_models)
+                if catalog_unknown and allowed_models is not None
+                else None
+            )
+            potentially_eligible = bool(
+                item.get("models")
+                or item.get("models_extra")
+                or catalog_unknown
+            )
+            if potentially_eligible:
+                runtime_candidates.add(item.get("endpoint_id"))
+            prepared_items.append((item, potentially_eligible))
+        runtime_endpoint_ids = _foreground_runtime_endpoint_ids(
+            owner,
+            runtime_candidates,
+        )
+        items = [
+            item
+            for item, potentially_eligible in prepared_items
+            if not potentially_eligible
+            or item.get("endpoint_id") in runtime_endpoint_ids
+        ]
+        return {"hosts": [], "items": items}
+
+    def _public_model_result(result: dict) -> dict:
+        """Strip foreground-only cache metadata from the ordinary picker feed."""
+
+        items = []
+        for source in result.get("items", []):
+            if not isinstance(source, dict):
+                continue
+            item = dict(source)
+            item.pop("_foreground_model_catalog_unknown", None)
+            items.append(item)
+        return {"hosts": result.get("hosts", []), "items": items}
+
     @router.get("/models")
-    def api_models(request: Request, refresh: bool = False, background: bool = False,
-                   wait_refresh: bool = False):
+    def api_models(
+        request: Request,
+        refresh: bool = False,
+        background: bool = False,
+        wait_refresh: bool = False,
+        foreground_fallback: bool = False,
+    ):
         """Get available models — per-user (caller sees only their endpoints +
         legacy/shared null-owner rows). Cached per-user for 30s."""
         # Require auth; "" is the unconfigured single-user mode, treated as
@@ -1782,12 +2078,17 @@ def setup_model_routes(model_discovery):
         now = _time.time()
         # Cache key includes the admin flag so a demotion / promotion doesn't
         # serve the wrong scoped view from cache.
-        _cache_key = (owner, _is_admin)
+        # The foreground Settings editor must mirror the runtime resolver's
+        # exact owner boundary, including for admins. The ordinary picker keeps
+        # its historical admin-wide inventory behavior.
+        catalog_is_admin = _is_admin and not foreground_fallback
+        _cache_key = (owner, catalog_is_admin)
         cache_entry = _models_cache.get(_cache_key)
         if not refresh and cache_entry is not None and (now - cache_entry["time"]) < _MODELS_CACHE_TTL:
-            return cache_entry["data"]
-        result = _fetch_models(owner=owner, is_admin=_is_admin)
-        _models_cache[_cache_key] = {"data": result, "time": now}
+            result = cache_entry["data"]
+        else:
+            result = _fetch_models(owner=owner, is_admin=catalog_is_admin)
+            _models_cache[_cache_key] = {"data": result, "time": now}
         # Kick off background refresh to update caches from live endpoints.
         # Page boot can opt out with background=false so opening Odysseus does
         # not start endpoint probes against slow/offline model servers.
@@ -1799,9 +2100,18 @@ def setup_model_routes(model_discovery):
                 if refreshed is not None:
                     result = refreshed["data"]
                 else:
-                    result = _fetch_models(owner=owner, is_admin=_is_admin)
+                    result = _fetch_models(owner=owner, is_admin=catalog_is_admin)
                     _models_cache[_cache_key] = {"data": result, "time": _time.time()}
-        return result
+        if foreground_fallback:
+            allowed_models = _foreground_catalog_allowed_models(request, owner)
+            if allowed_models is not None and not allowed_models:
+                return {"hosts": [], "items": []}
+            return _foreground_catalog_result(
+                result,
+                allowed_models,
+                owner,
+            )
+        return _public_model_result(result)
 
     # Brief cache for local-probe results so picker-open doesn't hammer
     # endpoint health checks every time. 8s TTL — long enough to amortize cost,
@@ -1868,7 +2178,8 @@ def setup_model_routes(model_discovery):
                         "error": ping.get("error"),
                     }
                 except Exception as e:
-                    return {"alive": False, "latency_ms": None, "status_code": None, "error": str(e)[:120]}
+                    logger.debug("Local endpoint health probe failed: %s", e)
+                    return {"alive": False, "latency_ms": None, "status_code": None, "error": f"Probe failed ({type(e).__name__})"}
 
             results_list = await _asyncio.gather(
                 *[_probe_one(data) for data in grouped.values()],
@@ -1923,9 +2234,15 @@ def setup_model_routes(model_discovery):
                 entry["error"] = ping.get("error")
                 entry["model_count"] = cached_count or (len(ANTHROPIC_MODELS) if provider == "anthropic" else 0)
             except Exception as e:
+                from core.log_safety import safe_error_message
                 entry["latency_ms"] = None
                 entry["status"] = "online" if cached_count else "offline"
-                entry["error"] = str(e)
+                entry["error"] = safe_error_message(
+                    "Endpoint health check failed",
+                    e,
+                    logger=logger,
+                    public_message="Endpoint health check failed",
+                )
                 entry["model_count"] = cached_count
             results.append(entry)
 
@@ -2316,8 +2633,10 @@ def setup_model_routes(model_discovery):
         ep_id = str(uuid.uuid4())[:8]
         db = SessionLocal()
         try:
-            _st_raw = (supports_tools or "").strip().lower()
-            _st = True if _st_raw in ("true", "1", "yes") else (False if _st_raw in ("false", "0", "no") else None)
+            try:
+                _st = _coerce_supports_tools(supports_tools)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
             from src.chatgpt_subscription import is_chatgpt_subscription_base
             if is_chatgpt_subscription_base(base_url):
                 _st = False
@@ -2687,7 +3006,19 @@ def setup_model_routes(model_discovery):
         }
 
         try:
-            async with httpx.AsyncClient(timeout=10.0, verify=llm_verify()) as client:
+            from src.url_safety import SafeAsyncTransport
+            _verify = llm_verify()
+            _transport = SafeAsyncTransport(
+                block_private=_model_endpoint_block_private(),
+                verify=_verify,
+            )
+            async with httpx.AsyncClient(
+                timeout=10.0,
+                verify=_verify,
+                follow_redirects=False,
+                trust_env=False,
+                transport=_transport,
+            ) as client:
                 r = await client.get(models_url, params=params, headers=headers)
                 if r.status_code in (401, 403):
                     raise HTTPException(r.status_code, "Featherless API key invalid or unauthorized")
@@ -2766,6 +3097,9 @@ def setup_model_routes(model_discovery):
 
     @router.get("/default-chat")
     def get_default_chat(request: Request):
+        from src.auth_helpers import is_delegated_credential, require_chat_api_token_scope
+        if is_delegated_credential(request):
+            require_chat_api_token_scope(request)
         # SECURITY: resolve the default endpoint + model from the CALLER's
         # per-user prefs ONLY. We deliberately do NOT fall back to the
         # global `default_model` / `default_endpoint_id` in settings.json
@@ -2836,11 +3170,12 @@ def setup_model_routes(model_discovery):
                 return {"endpoint_id": "", "endpoint_url": "", "model": ""}
             base = _normalize_base(ep.base_url)
             chat_url = build_chat_url(base)
+            if model and not _is_chat_model(model):
+                model = ""
             if not model and (getattr(ep, "cached_models", None) or getattr(ep, "pinned_models", None)):
                 try:
                     visible = _visible_models(ep.cached_models, getattr(ep, "hidden_models", None), getattr(ep, "pinned_models", None))
-                    if visible:
-                        model = visible[0]
+                    model = next((mid for mid in visible if _is_chat_model(mid)), "")
                 except Exception:
                     pass
             return {"endpoint_id": ep.id, "endpoint_url": chat_url, "model": model}
@@ -2850,15 +3185,17 @@ def setup_model_routes(model_discovery):
     @router.patch("/model-endpoints/{ep_id}")
     async def toggle_model_endpoint(ep_id: str, request: Request):
         require_admin(request)
-        # Optional JSON body for field-targeted updates. No body → toggle is_enabled (legacy behaviour).
+        # Optional JSON body for field-targeted updates. No body -> toggle is_enabled (legacy behavior).
+        raw_body = await request.body()
         body: Dict[str, Any] = {}
-        try:
-            if int(request.headers.get("content-length") or 0) > 0:
-                body = await request.json()
-                if not isinstance(body, dict):
-                    body = {}
-        except Exception:
-            body = {}
+        if raw_body and raw_body.strip():
+            try:
+                parsed = json.loads(raw_body)
+                if not isinstance(parsed, dict):
+                    raise HTTPException(400, "JSON body must be an object")
+                body = parsed
+            except json.JSONDecodeError as exc:
+                raise HTTPException(400, f"Invalid JSON body: {exc}")
         db = SessionLocal()
         try:
             ep = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
@@ -2866,8 +3203,10 @@ def setup_model_routes(model_discovery):
                 raise HTTPException(404, "Endpoint not found")
             if body:
                 if "supports_tools" in body:
-                    v = body["supports_tools"]
-                    ep.supports_tools = {True: True, False: False, 'true': True, 'false': False, 1: True, 0: False}.get(v)
+                    try:
+                        ep.supports_tools = _coerce_supports_tools(body["supports_tools"])
+                    except ValueError as exc:
+                        raise HTTPException(400, str(exc))
                 if "is_enabled" in body:
                     v_ie = body['is_enabled']
                     ep.is_enabled = v_ie.lower() in ('true', '1', 'yes') if isinstance(v_ie, str) else bool(v_ie)
@@ -3033,20 +3372,44 @@ def setup_model_routes(model_discovery):
         return {"dependents": _settings_using_endpoint(ep_id)}
 
     @router.delete("/model-endpoints/{ep_id}")
-    def delete_model_endpoint(ep_id: str, request: Request):
+    def delete_model_endpoint(
+        ep_id: str,
+        request: Request,
+        expected_cookbook_serve_session_id: Optional[str] = None,
+    ):
         require_admin(request)
         db = SessionLocal()
         try:
             ep = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
             if not ep or not _chatgpt_endpoint_visible(ep, request):
                 raise HTTPException(404, "Endpoint not found")
+            if expected_cookbook_serve_session_id is not None:
+                # The DELETE itself checks ownership. An old serve must never
+                # mutate the settings of an endpoint reused by another serve.
+                if (
+                    not ep_id.startswith(("local-", "img-"))
+                    or not expected_cookbook_serve_session_id
+                ):
+                    raise HTTPException(409, "Cookbook endpoint ownership mismatch")
+                deleted = (
+                    db.query(ModelEndpoint)
+                    .filter(
+                        ModelEndpoint.id == ep_id,
+                        ModelEndpoint.cookbook_serve_session_id
+                        == expected_cookbook_serve_session_id,
+                    )
+                    .delete(synchronize_session=False)
+                )
+                if not deleted:
+                    raise HTTPException(409, "Cookbook endpoint ownership changed")
             # Clean up any settings that reference this endpoint
             cleared = _clear_settings_for_endpoint(ep_id)
             cleared_user_preferences = _clear_user_prefs_for_endpoint(ep_id)
             cleared_sessions = _clear_sessions_for_endpoint(db, ep.base_url, ep.id, ep.owner)
             cleared_loaded_sessions = _clear_loaded_sessions_for_endpoint(ep.base_url, ep.id, ep.owner)
             auth_id = getattr(ep, "provider_auth_id", None)
-            db.delete(ep)
+            if expected_cookbook_serve_session_id is None:
+                db.delete(ep)
             cleared_provider_auth = _delete_orphaned_provider_auth(db, auth_id, exclude_ep_id=ep_id)
             db.commit()
             _invalidate_models_cache()
@@ -3065,11 +3428,23 @@ def setup_model_routes(model_discovery):
     # ── Tool management ──
 
     @router.get("/tools")
-    def list_tools():
+    def list_tools(request: Request):
         """List all available tools with their enabled/disabled status."""
+        from src.auth_helpers import is_delegated_credential, require_chat_api_token_scope
+        if is_delegated_credential(request):
+            require_chat_api_token_scope(request)
         from src.agent_tools import TOOL_TAGS
-        settings = _load_settings()
-        disabled = set(settings.get("disabled_tools", []))
+        from src.settings import get_setting, held_native_authority_enabled
+
+        if held_native_authority_enabled():
+            from src.agent_runtime.tool_policy_authority import ToolPolicyError
+
+            try:
+                disabled = set(get_setting("disabled_tools", []))
+            except ToolPolicyError:
+                raise HTTPException(503, "Authoritative tool policy is unavailable") from None
+        else:
+            disabled = set(_load_settings().get("disabled_tools", []))
         tools = []
         for tag in sorted(TOOL_TAGS):
             tools.append({"id": tag, "enabled": tag not in disabled})
@@ -3082,11 +3457,43 @@ def setup_model_routes(model_discovery):
     def update_tools(body: ToolsUpdate, request: Request):
         """Update which tools are disabled."""
         require_admin(request)
-        settings = _load_settings()
-        settings["disabled_tools"] = body.disabled
-        _save_settings(settings)
+        from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
+        internal_token = request.headers.get(INTERNAL_TOOL_HEADER)
+        if internal_token and secrets.compare_digest(internal_token, INTERNAL_TOOL_TOKEN):
+            # Owner impersonation can carry an admin username, so check the
+            # authenticated transport rather than request.state.current_user.
+            raise HTTPException(403, "Change tool policy in Settings > Agent Tools, not from chat")
+        from src.settings import held_native_authority_enabled
+
+        if held_native_authority_enabled():
+            from src.agent_runtime.tool_policy_authority import (
+                _get_raw_connection,
+                project_tool_policy_to_settings,
+                set_disabled_tools_in_db,
+            )
+
+            try:
+                with SessionLocal() as db:
+                    raw = _get_raw_connection(db.connection())
+                    admin_user = getattr(request.state, "current_user", None) or "admin"
+                    set_disabled_tools_in_db(raw, body.disabled, disabled_by=str(admin_user))
+                    policy_engine = db.get_bind()
+                    db.commit()
+            except Exception:
+                raise HTTPException(503, "Authoritative tool policy is unavailable") from None
+            project_tool_policy_to_settings(policy_engine)
+        else:
+            settings = _load_settings()
+            settings["disabled_tools"] = body.disabled
+            _save_settings(settings)
         return {"ok": True, "disabled": body.disabled}
 
     router._should_refresh_endpoint = _should_refresh_endpoint
     router._search_endpoint_catalog = search_endpoint_catalog
+    # Exposed for tests: the in-memory backoff state, its key function, and the
+    # background refresh driver (probes endpoints in parallel with the short
+    # per-endpoint timeout).
+    router._refresh_state = _refresh_state
+    router._refresh_key = _refresh_key
+    router._refresh_caches_bg = _refresh_caches_bg
     return router

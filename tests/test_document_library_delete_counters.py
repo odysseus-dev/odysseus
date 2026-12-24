@@ -9,11 +9,11 @@ remove the card and decrement `_libraryTotal`, but the header/chips render from
 from pathlib import Path
 
 
-SRC = Path(__file__).resolve().parent.parent / "static/js/documentLibrary.js"
+LIBRARY_DIR = Path(__file__).resolve().parent.parent / "static/js/document/ui/library"
 
 
-def _src() -> str:
-    return SRC.read_text(encoding="utf-8")
+def _read(name: str) -> str:
+    return (LIBRARY_DIR / name).read_text(encoding="utf-8")
 
 
 def _between(text: str, start: str, end: str) -> str:
@@ -23,31 +23,29 @@ def _between(text: str, start: str, end: str) -> str:
 
 
 def test_single_delete_updates_language_counters_and_chips():
-    text = _src()
+    view_text = _read("documentsView.js")
+    actions_text = _read("documentActions.js")
 
     helper = _between(
-        text,
-        "function libraryRemoveDocumentFromState(docId)",
-        "function libraryRenderGrid()",
+        view_text,
+        "function removeDocumentFromState(docId)",
+        "function renderLoadMore()",
     )
-    assert "_libraryLanguages[lang]" in helper
-    assert "delete _libraryLanguages[lang]" in helper
-    assert "libraryRenderStats();" in helper
-    assert "libraryRenderLangChips();" in helper
+    assert "_languages[lang]" in helper
+    assert "delete _languages[lang]" in helper
+    assert "renderStats();" in helper
+    assert "renderLangChips();" in helper
 
-    delete_body = _between(
-        text,
-        "async function libraryDeleteSingle(docId, card)",
-        "async function libraryBulkDelete()",
-    )
-    assert "libraryRemoveDocumentFromState(docId);" in delete_body
+    delete_body = actions_text[actions_text.index("async function deleteSingle(docId, card, onRemoved)"):]
+    assert "onRemoved?.(docId);" in delete_body
+    assert view_text.count("actions.deleteSingle(doc.id, card, removeDocumentFromState)") >= 2
 
 
 def test_library_sort_options_have_distinct_icons():
-    text = _src()
+    text = _read("sortPicker.js")
 
-    assert "const _LIBRARY_SORT_ICONS = {" in text
+    assert "export const LIBRARY_SORT_ICONS = Object.freeze({" in text
     for value in ("recent", "oldest", "most-messages", "most-sources", "edits", "alpha"):
         assert f"{value}:" in text or f"'{value}':" in text
-    assert "_librarySortIcon(option.value)" in text
-    assert "_librarySortIcon(selected?.value)" in text
+    assert "librarySortIcon(option.value)" in text
+    assert "librarySortIcon(selected?.value)" in text

@@ -29,15 +29,15 @@ def _real_core_package():
     return core
 
 
-def _fresh_auth_manager(tmp_path):
+def _fresh_auth_manager(tmp_path, monkeypatch):
     auth_mod = importlib.import_module("core.auth", package=_real_core_package())
-    auth_mod._hash_password = lambda password: f"hash:{password}"
-    auth_mod._verify_password = lambda password, hashed: hashed == f"hash:{password}"
+    monkeypatch.setattr(auth_mod, "_hash_password", lambda password: f"hash:{password}")
+    monkeypatch.setattr(auth_mod, "_verify_password", lambda password, hashed: hashed == f"hash:{password}")
     return auth_mod.AuthManager(str(tmp_path / "auth.json"))
 
 
-def test_rename_user_updates_mixed_case_session_username(tmp_path):
-    mgr = _fresh_auth_manager(tmp_path)
+def test_rename_user_updates_mixed_case_session_username(tmp_path, monkeypatch):
+    mgr = _fresh_auth_manager(tmp_path, monkeypatch)
     assert mgr.create_user("admin", "pw-123456", is_admin=True) is True
     assert mgr.create_user("bob", "pw-123456") is True
     with mgr._sessions_lock:

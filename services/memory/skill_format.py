@@ -80,14 +80,18 @@ def slugify(text: str, fallback: str = "skill") -> str:
 # and block lists with `-`. That covers everything in our schema and avoids
 # a new dependency.
 
-_FM_KEY_RE = re.compile(r"^([a-z_][a-z0-9_]*):\s*(.*)$", re.IGNORECASE)
-_FM_BLOCK_LIST_RE = re.compile(r"^\s*-\s*(.*)$")
+_FM_KEY_RE = re.compile(r"^([a-z_][a-z0-9_]*):", re.IGNORECASE)
+_FM_BLOCK_LIST_RE = re.compile(r"^\s*-")
 
 
-def _parse_scalar(raw: str) -> Any:
+def _parse_scalar(raw: str, *, string_only: bool = False) -> Any:
     raw = raw.strip()
     if raw == "":
         return ""
+    # String fields keep their spelling; quoted values still use the decoder
+    # below so existing escapes round-trip as before.
+    if string_only and not (raw[0] == raw[-1] and raw[0] in ("'", '"')):
+        return raw
     if raw.startswith("[") and raw.endswith("]"):
         inner = raw[1:-1].strip()
         if not inner:
@@ -126,10 +130,15 @@ def _parse_scalar(raw: str) -> Any:
 def _split_top_level(s: str, sep: str) -> List[str]:
     """Split `s` on `sep` ignoring separators inside [] or quotes."""
     out, buf, depth, quote = [], [], 0, None
+    escaped = False
     for ch in s:
         if quote:
             buf.append(ch)
-            if ch == quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
                 quote = None
             continue
         if ch in ("'", '"'):
@@ -166,12 +175,13 @@ def parse_frontmatter(text: str) -> tuple[Dict[str, Any], str]:
             continue
         m = _FM_KEY_RE.match(line)
         if m:
-            key, val = m.group(1), m.group(2)
+            key = m.group(1)
+            val = line[m.end():].lstrip()
             if val.strip() == "":
                 pending_key = key
                 fm[key] = []
             else:
-                fm[key] = _parse_scalar(val)
+                fm[key] = _parse_scalar(val, string_only=(key == "version"))
                 pending_key = None
             continue
         m2 = _FM_BLOCK_LIST_RE.match(line)
@@ -179,7 +189,7 @@ def parse_frontmatter(text: str) -> tuple[Dict[str, Any], str]:
             existing = fm.get(pending_key)
             if not isinstance(existing, list):
                 fm[pending_key] = []
-            fm[pending_key].append(_parse_scalar(m2.group(1)))
+            fm[pending_key].append(_parse_scalar(line[m2.end():].lstrip()))
     return fm, body
 
 
@@ -288,9 +298,9 @@ def parse_body(body: str) -> Dict[str, Any]:
 
     sections: List[tuple[Optional[str], List[str]]] = [(None, [])]
     for line in body.splitlines():
-        m = re.match(r"^##\s+(.*?)\s*$", line)
+        m = re.match(r"^##\s+", line)
         if m:
-            heading = m.group(1).strip().lower()
+            heading = line[m.end():].strip().lower()
             key = _HEADING_TO_KEY.get(heading)
             sections.append((key, []))
             continue
@@ -318,9 +328,9 @@ def _parse_list_lines(text: str) -> List[str]:
         s = line.strip()
         if not s:
             continue
-        m = re.match(r"^(?:[-*]|\d+[.)])\s+(.*)$", s)
+        m = re.match(r"^(?:[-*]|\d+[.)])\s+", s)
         if m:
-            items.append(m.group(1).strip())
+            items.append(s[m.end():].strip())
         elif items:
             # continuation of previous bullet
             items[-1] = items[-1] + " " + s

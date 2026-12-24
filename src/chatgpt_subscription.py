@@ -775,11 +775,22 @@ def get_account_usage(
     except ChatGPTSubscriptionAuthNotFound:
         raise
     except ChatGPTSubscriptionRateLimited as exc:
-        raise ChatGPTUsageUnavailable("rate_limited", str(exc), status_code=429) from exc
+        raise ChatGPTUsageUnavailable(
+            "rate_limited",
+            "ChatGPT usage is temporarily rate limited.",
+            status_code=429,
+        ) from exc
     except ChatGPTSubscriptionReauthRequired as exc:
-        raise ChatGPTUsageUnavailable("reauth", str(exc), status_code=401) from exc
+        raise ChatGPTUsageUnavailable(
+            "reauth",
+            "ChatGPT rejected the usage request; the account may need reconnecting.",
+            status_code=401,
+        ) from exc
     except ChatGPTSubscriptionError as exc:
-        raise ChatGPTUsageUnavailable("upstream", str(exc)) from exc
+        raise ChatGPTUsageUnavailable(
+            "upstream",
+            "ChatGPT usage is unavailable.",
+        ) from exc
     raw = fetch_usage_payload(creds.get("api_key") or "")
     normalized = normalize_usage_payload(raw)
     normalized["auth_id"] = auth_id
