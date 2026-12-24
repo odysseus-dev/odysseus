@@ -8,7 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.agent_runtime.authority import ExactOperation, RequestAuthority, create_request_authority
+from src.agent_runtime.authority import (
+    ExactOperation, RequestAuthority, create_request_authority, restore_task_authority, seal_task_authority,
+    task_operation,
+)
 from src.agent_runtime.canonical_history import validate_raw_history
 from src.agent_runtime.owned_resources import admit_owned_operation, resolve_owned_operation
 from src.agent_runtime.resources import ResourceIdentityError
@@ -243,3 +246,30 @@ def test_a_deleted_and_recreated_chat_is_another_chat_without_sign_in(monkeypatc
         manager.create_session("chat", "New", "http://test", "model", owner=None)
         assert session_routes._verify_session_owner(http, "chat") != identity
         assert not manager.add_stream_message(session, ChatMessage("assistant", "Late"), identity)
+
+
+@pytest.mark.parametrize("stored_owner", ["", DEFAULT_LOCAL_OWNER])
+@pytest.mark.parametrize("task_owner", [None, "alice"])
+def test_a_scheduled_task_keeps_its_permission_after_the_sweep(monkeypatch, security_admin, stored_owner, task_owner):
+    """Saved by this or an earlier version, and stored under the account since."""
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+
+    def stored(*task):
+        snapshot = json.loads(seal_task_authority(*task, owner=None))
+        text = json.dumps(snapshot).replace(f'"{DEFAULT_LOCAL_OWNER}"', json.dumps(stored_owner))
+        return text, *task
+
+    action = stored("", "action", "daily_brief")
+    prompt = stored("List my notes", "llm", None)
+    listing = ExactOperation.normalize("manage_notes", '{"action": "list"}')
+
+    assert restore_task_authority(*action, owner=task_owner).permits(task_operation("action", "daily_brief", ""))
+    authority = restore_task_authority(*prompt, owner=task_owner, session_id="run")
+    assert authority.bound_to(owner=task_owner, session_id="run") and authority.permits(listing)
+    assert [(scope.namespace, scope.owner) for scope in authority.owned_scopes] == [
+        ("notes", acting_owner(task_owner))]
+
+    # With accounts, an unnamed task gives no account any permission.
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    assert not restore_task_authority(*action, owner="alice").grants
+    assert not restore_task_authority(*prompt, owner="alice", session_id="run").grants

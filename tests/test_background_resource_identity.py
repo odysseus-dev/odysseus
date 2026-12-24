@@ -30,14 +30,14 @@ def store(tmp_path, monkeypatch):
     return workspace
 
 
-def seed(workspace, job_id="job", status="running"):
+def seed(workspace, job_id="job", status="running", owner="alice"):
     bg_jobs._JOBS_DIR.mkdir(parents=True, exist_ok=True)
     record = {"id": job_id, "session_id": "thread", "command": "printf output", "pid": 4321,
               "status": status, "started_at": time.time(), "max_runtime_s": 3600,
               "exit_path": str(bg_jobs._JOBS_DIR / (job_id + ".exit")),
               "result_path": str(bg_jobs._JOBS_DIR / (job_id + ".result.json")),
               "log_path": str(bg_jobs._JOBS_DIR / (job_id + ".log"))}
-    resource = seed_linkage(record, workspace, owner="alice", request_id="origin")
+    resource = seed_linkage(record, workspace, owner=owner, request_id="origin")
     # A seeded job has the same durable launch evidence as a real dispatch.
     # Follow-up safety must never depend on skipping the owning journal.
     from uuid import uuid4

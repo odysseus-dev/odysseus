@@ -18,6 +18,7 @@ from src.agent_runtime.authority import (
 )
 from src.tool_policy import ToolPolicy
 from src.tool_types import ToolBlock
+from tests.approval_security_helpers import security_admin  # noqa: F401
 
 
 def authority(*tools, owner="alice", session_id="s", workspace=""):
@@ -406,6 +407,22 @@ def test_tool_http_task_payload_is_not_new_user_authority():
     snapshot = _seal_request_task_authority(request, "Run bash in workspace", "llm", None, "alice")
     restored = restore_task_authority(snapshot, "Run bash in workspace", "llm", None, owner="alice")
     assert not restored.permits(ExactOperation.normalize("bash", "pwd"))
+
+
+def test_a_task_from_the_panel_can_use_the_collection_it_was_granted(security_admin):
+    """It is saved without a chat, and each run brings one."""
+    task = ("List my notes", "llm", None)
+    snapshot = seal_task_authority(*task, owner="alice")
+    restored = restore_task_authority(snapshot, *task, owner="alice", session_id="run")
+    assert restored.permits(ExactOperation.normalize("manage_notes", '{"action": "list"}'))
+    assert [(s.namespace, s.owner, s.thread_id) for s in restored.owned_scopes] == [("notes", "alice", "run")]
+    # Only what was granted, only with a chat, and only for its owner.
+    assert restore_task_authority(snapshot, *task, owner="alice").owned_scopes == ()
+    assert restore_task_authority(snapshot, *task, owner="bob", session_id="run").owned_scopes == ()
+    # A task that a model created keeps the limits of the chat it came from.
+    created = seal_task_authority(*task, owner="alice", parent_authority=authority("web_search"))
+    limited = restore_task_authority(created, *task, owner="alice", session_id="run")
+    assert limited.owned_scopes == () and "manage_notes" not in {grant.tool for grant in limited.grants}
 
 
 @pytest.mark.parametrize("marker", ["header", "middleware"])

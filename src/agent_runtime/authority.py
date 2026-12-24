@@ -20,7 +20,7 @@ from src.agent_runtime.resources import (
     backend_from_dict, intersect_roots, seal_owned_scopes,
 )
 from src.agent_runtime.execution_policy import AutonomyBinding, AUTONOMOUS_MODES, PolicyMode
-from src.owner_identity import acting_owner as _owner
+from src.owner_identity import acting_owner as _owner, is_local_operator
 from src.tool_policy import ToolPolicy, build_effective_tool_policy
 from src.tool_security import (
     PLAN_MODE_UNQUALIFIED_DENY, owner_is_admin_or_single_user,
@@ -299,7 +299,7 @@ class RequestAuthority:
                        owner_created=_owner_created(_owner(owner)))
 
     def bound_to(self, *, owner=None, session_id=None, workspace=None):
-        return (self.owner == _owner(owner) and self.session_id == str(session_id or "")
+        return (_owner(self.owner) == _owner(owner) and self.session_id == str(session_id or "")
                 and self.workspace == str(workspace or ""))
 
     def owner_is_current(self):
@@ -438,8 +438,12 @@ class RequestAuthority:
                        autonomy=autonomy)
 
     def continuation(self, *, owner=None, session_id=None):
-        """A server continuation may rebind a session, never change owner/grants."""
-        if self.owner != _owner(owner):
+        """A server continuation may rebind a session, never change owner/grants.
+
+        The local operator of an install without sign-in continues in any of its
+        chats: the startup sweep stores them under the account that exists.
+        """
+        if _owner(self.owner) != _owner(owner) and not is_local_operator(_owner(self.owner)):
             return RequestAuthority.empty(owner=owner, session_id=session_id)
         rebound = str(session_id or "")
         if self.project_id is not None and self.session_id != rebound:
@@ -1101,6 +1105,31 @@ def _narrow_legacy_background_authority(authority):
     return replace(authority, grants=kept, approvable=frozenset(), approval_grants=())
 
 
+def _task_authority_for(authority, owner, session_id):
+    """Fit a stored task authority to the owner and the chat of this run."""
+    # A task from the Tasks panel is saved before it has a chat.
+    without_chat = not authority.inherited and not authority.session_id
+    owner = _owner(owner)
+    if owner != authority.owner and is_local_operator(_owner(authority.owner)):
+        # Saved without sign-in. The startup sweep then stores the task under
+        # the account that exists, and the same operator still runs it.
+        def owned(resource):
+            return replace(resource, owner=owner) if getattr(resource, "owner", "") else resource
+        authority = replace(
+            authority, owner=owner, owner_created=_owner_created(owner),
+            resource_roots=tuple(owned(root) for root in authority.resource_roots),
+            backend_resources=tuple(owned(backend) for backend in authority.backend_resources),
+            owned_scopes=tuple(owned(scope) for scope in authority.owned_scopes),
+            launch_scopes=tuple(replace(scope, root=owned(scope.root)) for scope in authority.launch_scopes),
+            process_resources=(), job_resources=(), browser_sessions=(), browser_pages=())
+    authority = authority.without_autonomy().continuation(owner=owner, session_id=session_id)
+    if without_chat and authority.session_id:
+        # Its grants for notes, documents and the like had no collection yet.
+        authority = replace(authority, owned_scopes=seal_owned_scopes(
+            authority.owner, authority.session_id, {grant.tool for grant in authority.grants}))
+    return authority
+
+
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):
     try:
         value = json.loads(snapshot)
@@ -1111,7 +1140,7 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         version = document.get("version") if isinstance(document, dict) else None
         if type(version) is int and version < 6:
             authority = _narrow_legacy_task_authority(authority, prompt, task_type, action)
-        return authority.without_autonomy().continuation(owner=owner, session_id=session_id)
+        return _task_authority_for(authority, owner, session_id)
     except (ValueError, TypeError, KeyError, AttributeError):
         return RequestAuthority.empty(owner=owner, session_id=session_id)
 
