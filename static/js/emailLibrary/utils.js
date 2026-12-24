@@ -174,6 +174,16 @@ export function _initials(s) {
   return (first + last).toUpperCase();
 }
 
+// A mail may not carry the ids, classes and data attributes that this page's own
+// click handlers and styles look for. Those that mail programs put on signatures
+// and quotes stay, because signatureFold.js needs them.
+const _MAIL_MARK = /^(?:gmail_[\w-]+|(?:moz|yahoo)[\w-]*|[Ss]ignature|divRplyFwdMsg)$/;
+function _keepMailMark(el, name, value) {
+  const kept = value.split(/\s+/).filter(token => _MAIL_MARK.test(token)).join(' ');
+  if (kept) el.setAttribute(name, kept);
+  else el.removeAttribute(name);
+}
+
 // HTML sanitizer for rendering remote email bodies. Strips script/iframe/
 // form/style/etc., kills `on*` handlers, blocks `javascript:`/`vbscript:`/
 // `data:` URLs on every known URL attribute, scrubs inline colour/font/
@@ -201,6 +211,10 @@ function _sanitizeHtmlOnce(html) {
       const name = attr.name.toLowerCase();
       if (name.startsWith('on')) { el.removeAttribute(attr.name); continue; }
       if (name === 'srcdoc') { el.removeAttribute(attr.name); continue; }
+      if (name === 'id' || name === 'class' || name.startsWith('data-')) {
+        _keepMailMark(el, attr.name, attr.value);
+        continue;
+      }
       if (URL_ATTRS.includes(name) && (name === 'srcset' ? _isDangerousSrcset(attr.value) : _isDangerousUrl(attr.value))) {
         el.removeAttribute(attr.name);
         continue;

@@ -102,6 +102,12 @@ export function withImagesAsLinks(on, render) {
   try { return render(); } finally { _imagesAsLinks = before; }
 }
 
+// A Run button sends its code to the server, so only the ones written below
+// count. HTML from an email, an answer or a note can copy the class, but it
+// cannot know this page's key.
+const RUN_KEY = _randomSlotToken();
+export const isOwnRunButton = (button) => button.dataset.runKey === RUN_KEY;
+
 /**
  * Load Mermaid on first use and initialize it once.
  */
@@ -109,7 +115,7 @@ export function ensureMermaid() {
   return (_mermaidPromise ??= _loadScript(MERMAID_SRC)
     .then(() => {
       if (!window.mermaid) throw new Error('mermaid global missing after load');
-      window.mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose' });
+      window.mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'strict' });
       return window.mermaid;
     })
     .catch((err) => {
@@ -523,9 +529,25 @@ function _stripHtmlTags(text) {
   return out;
 }
 
-function _enforceSafeElementAttributes(el, note) {
+// Raw HTML kept in an answer or a note carries no styles and none of the marks
+// that the page's own styles and click handlers look for, apart from those that
+// this renderer writes on links and images.
+const _RENDERER_CLASSES = new Set(['chat-link', 'chat-image', 'chat-inline-image', 'chat-image-fallback']);
+function _isPageHook(name, value) {
+  return name === 'style' || name === 'id' || name === 'name'
+    || (name === 'class' && !_RENDERER_CLASSES.has(value))
+    || (name.startsWith('data-') && !name.startsWith('data-md-'));
+}
+
+function _enforceSafeElementAttributes(el, note, bare = false) {
+  // Never lay foreign content over the rest of the page.
+  if (el.style?.position === 'fixed') el.style.removeProperty('position');
   for (const attr of Array.from(el.attributes)) {
     const name = attr.name.toLowerCase();
+    if (bare && _isPageHook(name, attr.value)) {
+      el.removeAttribute(attr.name);
+      continue;
+    }
     if (note && ((note.images && _isNoteFetch(name, attr.value))
       || (NOTE_LINK_ATTRS.has(name) && !noteLinkAllowed(attr.value)))) {
       el.removeAttribute(attr.name);
@@ -577,7 +599,7 @@ function _enforceSafeElementAttributes(el, note) {
   }
 }
 
-function _cleanAllowedHtmlOnce(htmlString, note) {
+function _cleanAllowedHtmlOnce(htmlString, note, bare) {
   if (!DOMPurify || !DOMPurify.isSupported || typeof DOMPurify.sanitize !== 'function' || typeof DOMParser !== 'function') {
     return escapeHtml(String(htmlString || ''));
   }
@@ -594,7 +616,7 @@ function _cleanAllowedHtmlOnce(htmlString, note) {
       el.remove();
       continue;
     }
-    _enforceSafeElementAttributes(el, note);
+    _enforceSafeElementAttributes(el, note, bare);
   }
   return parsed.body.innerHTML;
 }
@@ -663,7 +685,7 @@ export function replaceWithProcessedMarkdown(element, rawMarkdown) {
 // `note` is mdToHtml's notes mode: link targets must pass noteLinkAllowed,
 // and with `note.images` nothing may fetch from another origin (see
 // _isNoteFetch).
-function _sanitizeAllowedHtmlTo(html, note) {
+function _sanitizeAllowedHtmlTo(html, note, bare = false) {
   const raw = String(html == null ? '' : html);
   // Non-browser context (e.g. a future SSR/Node import): fail closed by
   // escaping rather than trusting the markup.
@@ -673,7 +695,7 @@ function _sanitizeAllowedHtmlTo(html, note) {
   // tree (the basis of mutation-XSS), so re-clean until it stops changing.
   let out = raw;
   for (let i = 0; i < 4; i++) {
-    const next = _cleanAllowedHtmlOnce(out, note);
+    const next = _cleanAllowedHtmlOnce(out, note, bare);
     if (next === out) break;
     out = next;
   }
@@ -1594,7 +1616,7 @@ export function mdToHtml(src, opts) {
     const langClass = lang ? ` class="language-${lang}"` : '';
     const runnableLangs = ['python','py','javascript','js','html','bash','sh','shell','zsh'];
     const runBtn = (lang && runnableLangs.includes(lang.toLowerCase()))
-      ? `<button type="button" class="run-code" data-code="${escapeHtml(escaped)}" data-lang="${lang}" title="Run code"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`
+      ? `<button type="button" class="run-code" data-code="${escapeHtml(escaped)}" data-lang="${lang}" data-run-key="${RUN_KEY}" title="Run code"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`
       : '';
     const editBtn = `<button type="button" class="edit-code" title="Edit"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>`;
     const fenceStamp = sourceMap && fence
@@ -1735,7 +1757,7 @@ export function mdToHtml(src, opts) {
   // the documents' tokens. Character references cannot introduce structural
   // markup.
   const cleanAllowedHtml = (html) => _sanitizeAllowedHtmlTo(
-    restoreEscapes(restoreNoteEscapes(html), (char) => `&#${char.charCodeAt(0)};`), noteHtml);
+    restoreEscapes(restoreNoteEscapes(html), (char) => `&#${char.charCodeAt(0)};`), noteHtml, !commonmark);
   // `raw` is what the block stood for in the source, for the editor's stamps.
   const pushAllowedHtml = (html, raw) => {
     const placeholder = `___ALLOWED_HTML_${allowedHtmlBlocks.length}___`;
@@ -2169,6 +2191,7 @@ const markdownModule = {
   squashOutsideCode,
   renderContent,
   processWithThinking,
+  isOwnRunButton,
   setImagesAsLinks,
   withImagesAsLinks,
   createCollapsible,

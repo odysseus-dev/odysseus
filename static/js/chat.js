@@ -6813,9 +6813,9 @@ import { invalidateSettings } from './appConfig.js';
     // Run code button delegation
     document.addEventListener('click', (e) => {
       const btn = e.target.closest('.run-code');
-      if (!btn) return;
+      if (!btn || !markdownModule.isOwnRunButton(btn)) return;
       e.stopPropagation();
-      if (codeRunnerModule) codeRunnerModule.run(btn);
+      codeRunnerModule.run(btn);
     });
 
     // Edit code button delegation — toggle contentEditable on the code element

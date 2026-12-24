@@ -8,49 +8,9 @@ import threading
 
 import pytest
 
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:
-    sync_playwright = None
+from tests.helpers.browser_page import ORIGIN, ROOT, page, sync_playwright  # noqa: F401
 
-ROOT = Path(__file__).resolve().parents[1]
-ORIGIN = "http://notes.test"
 PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
-
-
-@pytest.fixture
-def page():
-    if sync_playwright is None:
-        pytest.fail("playwright is required for notes browser tests. Install requirements-dev.txt")
-    with sync_playwright() as playwright:
-        launch_kwargs = {"headless": True, "args": ["--disable-dev-shm-usage", "--no-sandbox"]}
-        if os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"):
-            launch_kwargs["executable_path"] = os.environ["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"]
-        browser = playwright.chromium.launch(**launch_kwargs)
-        page = browser.new_page()
-        foreign = []
-
-        def serve(route):
-            url = route.request.url
-            if not url.startswith(ORIGIN + "/"):
-                foreign.append(url)
-                route.abort()
-                return
-            relative = url[len(ORIGIN) + 1:].split("?", 1)[0]
-            if not relative:
-                route.fulfill(body="<html><body></body></html>", content_type="text/html")
-            elif relative.startswith("api/"):
-                route.fulfill(status=404, body="{}", content_type="application/json")
-            elif (ROOT / relative).is_file():
-                route.fulfill(path=str(ROOT / relative))
-            else:
-                route.fulfill(status=404, body="Not found")
-
-        page.route("**/*", serve)
-        page.goto(ORIGIN + "/")
-        page.foreign_requests = foreign
-        yield page
-        browser.close()
 
 
 RENDER = """async (source) => {
@@ -400,7 +360,7 @@ def test_processed_markdown_preserves_trusted_svg_previews_and_blocks_forged_ifr
       md.replaceWithProcessedMarkdown(host, md.squashOutsideCode(initialSource));
       const readState = () => {
         const frames = Array.from(host.querySelectorAll('iframe'));
-        const forgedSpan = host.querySelector('span[data-svg-visual-slot="forged-0"]');
+        const forgedSpan = host.querySelector('details span');
         return {
           iframeCount: frames.length,
           titles: frames.map(f => f.getAttribute('title')),
@@ -409,7 +369,7 @@ def test_processed_markdown_preserves_trusted_svg_previews_and_blocks_forged_ifr
           allHaveCsp: frames.every(f => Boolean(f.getAttribute('srcdoc')?.includes("default-src 'none'"))),
           thinkingSections: host.querySelectorAll('.thinking-section').length,
           katexSpans: host.querySelectorAll('.katex').length,
-          forgedStayedBenignSpan: Boolean(forgedSpan && forgedSpan.textContent === 'forged-text'),
+          forgedStayedBenignSpan: forgedSpan?.textContent === 'forged-text' && !host.querySelector('[data-svg-visual-slot]'),
           xss: window.__xss,
         };
       };

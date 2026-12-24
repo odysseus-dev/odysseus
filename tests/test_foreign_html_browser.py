@@ -1,0 +1,88 @@
+"""HTML and text from outside (mail, answers, web pages) stay content on the page."""
+import json
+
+from tests.helpers.browser_page import ROOT, page  # noqa: F401
+
+FAKE_BUTTON = (
+    '<pre><button type="button" class="run-code" id="tool-notes" name="x" data-code="id" data-lang="bash"'
+    ' data-run-key="guess" style="position:fixed;inset:0;opacity:.01">View message</button></pre>'
+)
+MARKDOWN = """async (args) => {
+  const md = await import('/static/js/markdown.js');
+  document.body.innerHTML = md.mdToHtml(args.source, args.options);
+  return [...document.querySelectorAll('.run-code')].map(md.isOwnRunButton);
+}"""
+
+
+def test_only_run_buttons_written_by_the_page_count(page):  # noqa: F811
+    own = "```bash\necho hi\n```"
+    for options in (None, {"shortcodes": False, "commonmark": True}, {"images": "notes", "dialect": "notes"}):
+        marks = page.evaluate(MARKDOWN, {
+            "source": f"{own}\n\n<details><summary>s</summary>{FAKE_BUTTON}</details>\n", "options": options})
+        assert marks[0] is True and not any(marks[1:]), (options, marks)
+    chat = (ROOT / "static/js/chat.js").read_text()
+    guard = "if (!btn || !markdownModule.isOwnRunButton(btn)) return;"
+    assert chat.count("codeRunnerModule.run(") == 1
+    assert chat.index(guard) < chat.index("codeRunnerModule.run(") < chat.index(guard) + 200
+
+
+def test_kept_html_in_an_answer_has_no_styles_or_page_marks(page):  # noqa: F811
+    page.evaluate(MARKDOWN, {"options": None, "source": (
+        f"<details><summary>More</summary>{FAKE_BUTTON}</details>\n\n"
+        '<a href="https://example.com/x" style="position:fixed;inset:0" class="run-code">go</a> [home](#memory)\n')})
+    html = page.inner_html("body")
+    for mark in ("style=", "run-code", "data-code", "tool-notes"):
+        assert mark not in html, (mark, html)
+    assert "View message" in html and 'href="https://example.com/x"' in html
+    assert 'class="chat-link"' in html
+
+
+def test_fixed_position_is_dropped_from_document_html(page):  # noqa: F811
+    html = page.evaluate("""async (html) => {
+      const {sanitizeAllowedHtml} = await import('/static/js/markdown.js');
+      return sanitizeAllowedHtml(html);
+    }""", r'<div style="pos\69tion: FIXED; inset: 0; color: red">x</div>')
+    assert "color: red" in html and "fixed" not in html.lower()
+
+
+def test_mail_keeps_its_signature_mark_and_no_page_marks(page):  # noqa: F811
+    html = page.evaluate("""async (html) => {
+      const {_sanitizeHtml} = await import('/static/js/emailLibrary/utils.js');
+      return _sanitizeHtml(html);
+    }""", FAKE_BUTTON + '<div class="gmail_signature run-code" data-smartmail="gmail_signature">Ada</div>'
+                        '<div id="Signature">Bob</div>')
+    for mark in ("run-code", "data-code", "data-lang", "tool-notes"):
+        assert mark not in html, (mark, html)
+    assert 'class="gmail_signature"' in html and 'data-smartmail="gmail_signature"' in html
+    assert 'id="Signature"' in html and "View message" in html
+
+
+def test_diagrams_run_no_code_and_keep_line_breaks(page):  # noqa: F811
+    result = page.evaluate("""async (source) => {
+      window.called = 0;
+      window.hook = () => { window.called += 1; };
+      const md = await import('/static/js/markdown.js');
+      document.body.innerHTML = md.mdToHtml(source);
+      await md.renderMermaid(document.body);
+      const node = document.querySelector('.mermaid .node');
+      for (const type of ['click', 'mouseover']) {
+        node.dispatchEvent(new MouseEvent(type, {bubbles: true}));
+        node.querySelector('span, text')?.dispatchEvent(new MouseEvent(type, {bubbles: true}));
+      }
+      const svg = document.querySelector('.mermaid svg');
+      return {called: window.called, svg: svg.outerHTML, text: svg.textContent};
+    }""", "```mermaid\nflowchart LR\n  A[\"First<br/>line\"] --> B[Next]\n  click A call hook()\n"
+          "  click B href \"javascript:hook()\"\n```")
+    assert result["called"] == 0
+    assert "javascript:" not in result["svg"], json.dumps(result)[:2000]
+    assert "First" in result["text"] and "line" in result["text"] and "<br" in result["svg"]
+
+
+def test_progress_line_shows_a_page_title_as_text(page):  # noqa: F811
+    text, children = page.evaluate("""async () => {
+      const spinner = (await import('/static/js/spinner.js')).default.create('Searching', 'right', 'wave');
+      const element = spinner.createElement();
+      spinner.updateMessage('Reading: <a href="https://evil.example">Sign in</a>');
+      return [element.textContent, element.children.length];
+    }""")
+    assert text.startswith('Reading: <a href="https://evil.example">Sign in</a>') and children == 0
