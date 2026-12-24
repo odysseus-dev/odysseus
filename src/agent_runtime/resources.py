@@ -11,9 +11,13 @@ import os
 from pathlib import Path
 import stat
 import sys
+from typing import TYPE_CHECKING
 
 from src.agent_runtime.path_policy import _is_sensitive_path
 from src.path_confinement import canonical_root, confine
+
+if TYPE_CHECKING:
+    from src.process_lifecycle import ProcessIdentity
 
 
 def _text(value, label, *, optional=False):

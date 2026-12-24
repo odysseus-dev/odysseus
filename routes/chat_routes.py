@@ -4450,7 +4450,7 @@ def setup_chat_routes(
                             schemas=[s for s in _contract_schemas
                                      if canonical(s['function']['name']) in _clean_runtime_tools],
                             policy=_contract_policy,
-                        ), selection_mode=MODE),
+                        ), selection_mode=COMPACT_PREVIEW_MODE),
                         _routed_turn_contract, _turn_history, _experiment_mode,
                         user_text=message,
                         browser_requested=_explicit_browser_intent,

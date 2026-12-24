@@ -100,6 +100,11 @@ jobs:
           python-version: "3.11"
       # Byte-compile sources — catches syntax errors without installing deps.
       - run: python -m compileall -q app.py backend core routes src services scripts tests
+      # A name that does not exist only fails when that line runs.
+      - name: Check for undefined names
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: "ruff==0.15.15"
+          ruff check --isolated --select F821 app.py backend companion core mcp_servers routes services src
       - name: Check committed frontend deployment modules
         run: python scripts/build_frontend.py --check
 

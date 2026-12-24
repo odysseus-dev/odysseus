@@ -2269,11 +2269,8 @@ def strip_tool_blocks(
     declared_xml_calls = _parse_declared_direct_xml_calls(
         cleaned, _declared_tool_name_map(additional_tool_names)
     )
-    if declared_xml_calls:
-        cleaned = _strip_spans(
-            cleaned,
-            [(start, start, end, end) for _block, start, end in declared_xml_calls],
-        )
+    for _block, start, end in reversed(declared_xml_calls):
+        cleaned = cleaned[:start] + cleaned[end:]
     cleaned = _QWEN_OPEN_TOOLS_RE.sub('', cleaned)
     cleaned = _QWEN_ROLE_MARKER_RE.sub('', cleaned)
     cleaned = _QWEN_BARE_MARKER_RE.sub(' ', cleaned)
