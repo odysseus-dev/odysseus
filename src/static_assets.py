@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 _SOURCES = (".js", ".mjs", ".css")
 _VERSIONED = re.compile(r"v-([0-9a-f]{16})/(.+)")
-_TAG = re.compile(r"<(?:script|link)\b[^>]*>")
+_TAG = re.compile(r"<(?:script|link)\b[^>]*>", re.I)
 _ADDRESS = re.compile(r"""(\s(?:src|href)=["'])/static/(?=[^"'?#]+\.(?:js|mjs|css)["'?#])""")
 
 

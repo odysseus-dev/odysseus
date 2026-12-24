@@ -121,4 +121,6 @@ def test_unreadable_static_files_do_not_stop_the_page(site, monkeypatch):
 
 
 def test_a_page_without_sources_is_left_alone():
+    assert f'src="/static/v-{"0" * 16}/js/a.js"' in use_versioned_addresses(
+        '<SCRIPT src="/static/js/a.js"></SCRIPT>', "0" * 16, "n")
     assert use_versioned_addresses("<p>/static/js/a.js</p>", "0" * 16, "n") == "<p>/static/js/a.js</p>"
