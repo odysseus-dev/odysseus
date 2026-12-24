@@ -230,29 +230,55 @@ def read_merges(raw: str, numbered: dict[int, Memory]) -> list[Merge] | None:
     return merges
 
 
+def _unique_records(rows: list[Memory]) -> dict[str, Memory]:
+    # The vector store uses the id alone, even for an owner-scoped tidy.
+    unique = {}
+    duplicates = set()
+    for entry in _entries(rows):
+        key = entry.get("id")
+        if not isinstance(key, str) or not key.strip():
+            continue
+        if key in unique:
+            duplicates.add(key)
+        unique[key] = entry
+    for key in duplicates:
+        del unique[key]
+    return unique
+
+
+def _by_owner(entries: Iterable[Memory]) -> list[list[Memory]]:
+    groups = defaultdict(list)
+    for entry in entries:
+        groups[entry.get("owner")].append(entry)
+    return list(groups.values())
+
+
 def apply_merges(stored: list[Memory], merges: list[Merge]) -> tuple[list[str], list[Memory]]:
     """Change the stored entries. Returns the ids that are gone and the entries with a new text."""
-    current = {entry.get("id"): entry for entry in _entries(stored)}
+    current = _unique_records(stored)
     gone, rewritten = [], []
-
-    def unchanged(seen: Memory) -> Memory | None:
-        entry = current.get(seen.get("id"))
-        return entry if entry is not None and entry.get("text") == seen.get("text") else None
-
+    removed = set()
     for merge in merges:
-        keep = unchanged(merge.keep)
-        drop = [entry for entry in map(unchanged, merge.drop) if entry is not None]
-        if keep is None or not drop:
+        # A rewrite can depend on every input. Reject the entire merge if
+        # any member changed while the model was answering.
+        members = (merge.keep, *merge.drop)
+        if not merge.drop or any(
+            row.get("owner") != merge.keep.get("owner") or current.get(row["id"]) != row
+            for row in members
+        ):
             continue
-        for entry in drop:
+        if len({row["id"] for row in members}) != len(members):
+            continue
+        keep = current[merge.keep["id"]]
+        for seen in merge.drop:
+            entry = current.pop(seen["id"])
+            removed.add(id(entry))
             absorb_memory(keep, entry)
             gone.append(entry["id"])
-            del current[entry["id"]]
         if merge.text and merge.text != keep["text"]:
             rewrite_memory(keep, merge.text, reason="merged")
             rewritten.append(keep)
-    removed = set(gone)
-    stored[:] = [row for row in stored if not (isinstance(row, dict) and row.get("id") in removed)]
+    stored[:] = [row for row in stored if id(row) not in removed]
     return gone, rewritten
 
 
@@ -284,9 +310,12 @@ async def tidy_memories(manager, vector, ask: Ask | None, *, owner: str | None,
     """
     key = owner or ""
 
-    def mine() -> list[Memory]:
-        rows = manager.load(owner=owner) if belongs is None else [e for e in manager.load_all() if belongs(e)]
-        return [entry for entry in _entries(rows) if entry.get("id") and str(entry.get("text") or "").strip()]
+    def mine() -> tuple[list[Memory], list[Memory]]:
+        rows = manager.load_all()
+        unique = _unique_records(rows)
+        entries = [e for e in _entries(rows) if str(e.get("text") or "").strip()
+                   and (belongs(e) if belongs else owner is None or e.get("owner") == owner)]
+        return entries, [e for e in entries if isinstance(e.get("id"), str) and unique.get(e["id"]) is e]
 
     def commit(merges: list[Merge]) -> list[str]:
         gone, rewritten = manager.change(lambda stored: apply_merges(stored, merges)) if merges else ([], [])
@@ -299,16 +328,16 @@ async def tidy_memories(manager, vector, ask: Ask | None, *, owner: str | None,
         return gone
 
     merged: list[str] = []
-    entries = mine()
+    entries, eligible = mine()
     result: dict[str, Any] = {"before": len(entries), "after": len(entries), "merged": merged}
     if not entries:
         return result
-    if (_load_state(manager).get(key) or {}).get("fingerprint") == fingerprint(entries):
+    if len(eligible) == len(entries) and (_load_state(manager).get(key) or {}).get("fingerprint") == fingerprint(entries):
         return {**result, "already_tidy": True}
-    commit(obvious_merges(entries))
-    complete = ask is not None
+    commit([merge for group in _by_owner(eligible) for merge in obvious_merges(group)])
+    complete = ask is not None and len(eligible) == len(entries)
     if ask is not None:
-        for groups in _batches(related_groups(mine())):
+        for groups in (batch for group in _by_owner(mine()[1]) for batch in _batches(related_groups(group))):
             messages, numbered = _question(groups)
             try:
                 merges = read_merges(await ask(messages), numbered)
@@ -319,7 +348,7 @@ async def tidy_memories(manager, vector, ask: Ask | None, *, owner: str | None,
                 complete, result["error"] = False, "no_answer"
                 continue
             commit(merges)
-    left = mine()
+    left, _ = mine()
     result["after"] = len(left)
     if complete:
         _save_state(manager, key, fingerprint(left))

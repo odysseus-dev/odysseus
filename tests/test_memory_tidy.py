@@ -160,3 +160,77 @@ def test_an_unreadable_store_is_never_written(manager):
 
     with open(manager.memory_file, encoding="utf-8") as handle:
         assert handle.read() == '[{"id": "1", "text": "cut'
+
+
+class _Index:
+    healthy = True
+
+    def __init__(self, rows):
+        self.documents = {row["id"]: row["text"] for row in rows}
+        self.touched = []
+
+    def remove(self, key):
+        self.touched.append(key)
+        del self.documents[key]
+
+    def add(self, key, text):
+        self.touched.append(key)
+        self.documents[key] = text
+
+
+@pytest.mark.parametrize("owner", ["alex", "sam"])
+@pytest.mark.parametrize("collision", [0, 1])
+def test_ambiguous_ids_never_change_either_record_or_index(manager, owner, collision):
+    repeat = _rows("User lives in Porto", start=4)
+    other = dict(COFFEE[collision], owner=owner, pinned=True, uses=7)
+    rows = [*COFFEE, other, *repeat]
+    manager.save(rows)
+    index = _Index(rows)
+
+    async def ask(messages):
+        return '{"merges": [{"keep": 2, "drop": [1]}]}'
+
+    result = asyncio.run(tidy_memories(manager, index, ask, owner="alex"))
+
+    assert result["merged"] == ["alex-3"]
+    expected = [*COFFEE[:2], other, *repeat]
+    assert manager.load_all() == expected
+    assert index.touched == ["alex-3"]
+    assert index.documents == {row["id"]: row["text"] for row in expected}
+
+
+@pytest.mark.parametrize("change", ["owner", "collision", "rewrite"])
+def test_recheck_identity_and_index_only_committed_changes(manager, change):
+    manager.save(COFFEE)
+    index = _Index(COFFEE)
+    text = "User drinks two cups of coffee every morning before work"
+
+    async def ask(messages):
+        if change == "owner":
+            manager.change(lambda rows: rows[0].update(owner="sam"))
+        elif change == "collision":
+            manager.change(lambda rows: rows.append(dict(rows[0], owner="sam")))
+        return json.dumps({"merges": [{"keep": 2, "drop": [1], "text": text}]})
+
+    result = asyncio.run(tidy_memories(manager, index, ask, owner="alex"))
+    saved = manager.load_all()
+    if change == "rewrite":
+        assert result["merged"] == ["alex-1"]
+        assert index.touched == ["alex-1", "alex-2"]
+        assert saved[0]["text"] == text and saved[1:] == COFFEE[2:]
+    else:
+        assert result["merged"] == index.touched == []
+        assert saved[1:3] == COFFEE[1:]
+        assert saved == ([dict(COFFEE[0], owner="sam"), *COFFEE[1:]] if change == "owner"
+                         else [*COFFEE, dict(COFFEE[0], owner="sam")])
+    assert index.documents == {row["id"]: row["text"] for row in saved}
+
+
+def test_unfiltered_tidy_still_separates_owners(manager):
+    rows = COFFEE + _rows("Sam drinks coffee every morning", "Sam drinks two cups of coffee before work",
+                          "User lives in Porto", owner="sam")
+    manager.save(rows)
+    prompts = []
+    _tidy(manager, lambda messages: prompts.append(messages[-1]["content"]) or '{"merges":[]}', owner=None)
+    assert manager.load_all() == rows
+    assert len(prompts) == 2 and all(("Sam" in prompt) != ("User" in prompt) for prompt in prompts)
