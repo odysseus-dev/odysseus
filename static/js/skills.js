@@ -1443,12 +1443,6 @@ function _applyVerdictToHeader(card, verdict) {
   if (header) {
     header.querySelectorAll('.skill-audit-dot').forEach(n => n.remove());
   }
-  const newConf = { pass: 95, needs_work: 60, fail: 40 }[verdict];
-  const statsEl = card.querySelector('.skill-stats');
-  if (statsEl && newConf != null) {
-    const confEl = statsEl.querySelector('.skill-conf');
-    if (confEl) { confEl.textContent = newConf + '%'; confEl.style.color = _confColor(newConf); }
-  }
   // Fold the verdict into the status (draft / published) pill — colour the
   // pill itself and append a tiny check/warn/cross glyph so the audit result
   // lives next to the label instead of dangling in the stats row.

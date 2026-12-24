@@ -9,6 +9,7 @@
 // are, so the chips are rendered late and the card icon repaired afterwards.
 
 import spinnerModule from '../spinner.js';
+import { showError, showToast } from '../ui.js?v=20260916largetoolscroll1';
 import * as Modals from '../modalManager.js';
 import { state } from './state.js';
 import { _esc } from './utils.js';
@@ -71,10 +72,10 @@ function _wireAttachmentHandlers(reader, folder) {
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
-        try { uiModule.showToast && uiModule.showToast(`Downloading ${count || 'all'} attachments`); } catch (_) {}
+        showToast(`Downloading ${count || 'all'} attachments`);
       } catch (e) {
         console.error('attachments zip download error', e);
-        try { const { showError } = await import('../ui.js?v=20260916largetoolscroll1'); showError('Could not download attachments'); } catch (_) {}
+        showError('Could not download attachments');
       } finally {
         delete btn.dataset.downloading;
         btn.classList.remove('is-loading');
@@ -121,14 +122,11 @@ function _wireAttachmentHandlers(reader, folder) {
         if (existingEventUid && Number(result.imported || 0) === 0 && Number(result.skipped || 0) > 0) {
           _openCalendarEventFromEmail(existingEventUid);
         }
-        try { uiModule.showToast && uiModule.showToast(`${result.imported || 0} event${result.imported === 1 ? '' : 's'} added to ${result.calendar || 'calendar'}`); } catch (_) {}
+        showToast(`${result.imported || 0} event${result.imported === 1 ? '' : 's'} added to ${result.calendar || 'calendar'}`);
         window.dispatchEvent(new CustomEvent('calendar-refresh'));
       } catch (e) {
         console.error('calendar attachment import failed', e);
-        try {
-          const { showError } = await import('../ui.js?v=20260916largetoolscroll1');
-          showError(`Couldn't add ${name} to calendar: ${e?.message || 'Import failed'}`);
-        } catch (_) {}
+        showError(`Couldn't add ${name} to calendar: ${e?.message || 'Import failed'}`);
       } finally {
         delete openBtn.dataset.opening;
         openBtn.classList.remove('is-loading');
@@ -171,7 +169,7 @@ function _wireAttachmentHandlers(reader, folder) {
         const json = await res.json().catch(() => ({}));
         if (!res.ok || !json.doc_id) {
           const msg = (json && json.error) || `HTTP ${res.status}`;
-          try { const { showError } = await import('../ui.js?v=20260916largetoolscroll1'); showError(`Couldn't open ${name}: ${msg}`); } catch (_) { alert(`Couldn't open ${name}: ${msg}`); }
+          showError(`Couldn't open ${name}: ${msg}`);
           return;
         }
         try {
@@ -196,14 +194,14 @@ function _wireAttachmentHandlers(reader, folder) {
           }
         } catch (e) {
           console.error('Open document failed:', e);
-          try { const { showError } = await import('../ui.js?v=20260916largetoolscroll1'); showError('Document opened but panel could not mount'); } catch (_) {}
+          showError('Document opened but panel could not mount');
         }
       } catch (e) {
         console.error('attachment-as-doc error', e);
         const msg = e && e.name === 'AbortError'
           ? `Opening ${name} timed out. Try downloading it instead.`
           : `Couldn't open ${name}`;
-        try { const { showError } = await import('../ui.js?v=20260916largetoolscroll1'); showError(msg); } catch (_) {}
+        showError(msg);
       } finally {
         delete openBtn.dataset.opening;
         openBtn.classList.remove('is-loading');

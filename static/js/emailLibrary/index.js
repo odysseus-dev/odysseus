@@ -11,7 +11,7 @@ import { downloadBlob } from '../shared/platform/downloads.js';
 import { withClipboardTextarea } from '../shared/platform/clipboard.js';
 import { escapeHtmlText } from '../shared/domain/html.js';
 import { formatRecentAge } from '../shared/domain/relativeTime.js';
-import { styledConfirm, showToast, emptyStateIcon } from '../ui.js?v=20260916largetoolscroll1';
+import { styledConfirm, showError, showToast, emptyStateIcon } from '../ui.js?v=20260916largetoolscroll1';
 import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20260914aireply4';
 import settingsModule from '../settings.js?v=20260912writingstyle3';
 import * as Modals from '../modalManager.js';
@@ -6038,7 +6038,7 @@ export async function _translateEmail(reader, language, opts = {}) {
   const targetLanguage = language || 'English';
   const sourceText = _emailBodyTextForTranslate(reader);
   if (!sourceText) {
-    try { uiModule?.showError?.('No email body to translate'); } catch {}
+    showError('No email body to translate');
     return;
   }
 
@@ -6089,12 +6089,12 @@ export async function _translateEmail(reader, language, opts = {}) {
         .trim();
     } else {
       panel.remove();
-      try { uiModule?.showError?.(result.error || 'Failed to translate'); } catch {}
+      showError(result.error || 'Failed to translate');
     }
   } catch (_) {
     sp.destroy();
     panel.remove();
-    try { uiModule?.showError?.('Failed to translate'); } catch {}
+    showError('Failed to translate');
   }
 }
 

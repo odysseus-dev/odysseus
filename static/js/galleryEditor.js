@@ -3542,7 +3542,6 @@ export function closeEditor(options = {}) {
   // doesn't leave stale chips/panels behind on top of the gallery.
   try { _closeFxMenu(); } catch {}
   try { _closeAdjPopup(); } catch {}
-  try { _closeHistoryPanel(); } catch {}
   try {
     const dock = document.getElementById('ge-fx-dock');
     if (dock) dock.remove();

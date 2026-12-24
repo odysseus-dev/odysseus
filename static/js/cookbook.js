@@ -29,7 +29,7 @@ import {
 } from './cookbookDownload.js';
 
 import {
-  initServe,
+  initServe, SERVE_FAVORITES_KEY,
   _fetchCachedModels, _cachedAllModels, _filterCachedList, _rerenderCachedModels, _deleteCachedModel, _cancelCachedModelScan,
 } from './cookbookServe.js';
 

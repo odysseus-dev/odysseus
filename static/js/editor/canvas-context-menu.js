@@ -194,7 +194,6 @@ function buildItemEl(item, close) {
     caret.className = 'ge-canvas-menu-caret';
     caret.textContent = '›';
     btn.appendChild(caret);
-    btn.addEventListener('pointerenter', () => openSubmenu(btn, item.submenu));
   } else if (item.hint) {
     const hint = document.createElement('span');
     hint.className = 'ge-canvas-menu-hint';
@@ -205,10 +204,13 @@ function buildItemEl(item, close) {
     event.preventDefault();
     event.stopPropagation();
     if (item.disabled) return;
-    if (item.submenu) return;
+    if (item.submenu) { openSubmenu(btn, item.submenu); return; }
     try { item.onSelect?.(); } finally { close(); }
   });
-  btn.addEventListener('pointerenter', () => { closeSubmenu(); });
+  btn.addEventListener('pointerenter', () => {
+    if (item.submenu) openSubmenu(btn, item.submenu);
+    else if (rootMenu?.contains(btn)) closeSubmenu();
+  });
   return btn;
 }
 
@@ -240,7 +242,7 @@ function openSubmenu(anchor, spec) {
   closeSubmenu();
   const items = typeof spec === 'function' ? spec() : spec;
   if (!items || !items.length) return;
-  subMenu = buildMenuEl(items, closeAll);
+  subMenu = buildMenuEl(items, closeCanvasContextMenu);
   subMenu.classList.add('ge-canvas-menu-sub');
   document.body.appendChild(subMenu);
   const a = anchor.getBoundingClientRect();

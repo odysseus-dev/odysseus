@@ -312,7 +312,7 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
     if (collapsed) {
       sidebar.style.width = '';
       sidebar.classList.add('hidden');
-      if (typeof syncRailSide === 'function') syncRailSide();
+      window.syncRailSide?.();
     } else {
       const finalWidth = parseInt(sidebar.style.width, 10);
       if (finalWidth >= MIN_WIDTH) {
@@ -348,14 +348,14 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
       // Didn't drag far enough — snap back to icon rail
       sidebar.style.width = '';
       sidebar.classList.add('hidden');
-      if (typeof syncRailSide === 'function') syncRailSide();
+      window.syncRailSide?.();
     } else {
       // Expanded — save width and sync
       const finalWidth = parseInt(sidebar.style.width, 10);
       if (finalWidth >= MIN_WIDTH) {
         Storage.set(STORAGE_KEY, String(finalWidth));
       }
-      if (typeof syncRailSide === 'function') syncRailSide();
+      window.syncRailSide?.();
     }
   }
 

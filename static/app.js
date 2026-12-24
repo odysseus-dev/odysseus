@@ -1341,7 +1341,6 @@ function initializeEventListeners() {
       // install, whom the server treats as an administrator.
       window._canManageSettings = settingsAccessFromStatus(d).canManage;
       if (typeof settingsModule.syncAdminVisibility === 'function') settingsModule.syncAdminVisibility();
-      if (window._canManageSettings && userBarAdmin) userBarAdmin.style.display = '';
       const userBarName = el('user-bar-name');
       const userBarAvatar = el('user-bar-avatar');
       if (userBarName && d.username) {
