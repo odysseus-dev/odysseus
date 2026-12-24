@@ -2115,7 +2115,7 @@ def _resolve_workspace_from_message_path(request, message: str) -> tuple[str, st
         return "", ""
 
     from src.tool_security import owner_is_admin_or_single_user
-    if not owner_is_admin_or_single_user(get_current_user(request)):
+    if is_delegated_credential(request) or not owner_is_admin_or_single_user(get_current_user(request)):
         return "", ""
 
     from src.tool_execution import vet_workspace

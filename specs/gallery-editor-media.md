@@ -123,7 +123,7 @@ Research routes and handler code own hidden-image persistence. Visual reports re
 
 ## Security Policy
 
-Media routes are cookie/current-user surfaces unless they explicitly implement token owner/scope handling. Bearer-token callers that arrive as synthetic `api` users should not be treated as owner-scoped media API clients without explicit policy.
+Media routes are cookie/current-user surfaces unless they explicitly implement token owner/scope handling. Other bearer-token callers get 403.
 
 Known boundaries:
 
