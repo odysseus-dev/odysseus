@@ -20,7 +20,7 @@ from src.task_action_policy import (
     is_admin_only_task_action,
     owner_has_admin_task_privileges,
 )
-from src.task_scheduler import compute_next_run, is_valid_cron, HOUSEKEEPING_DEFAULTS, PERMISSION_PAUSE_ERRORS
+from src.task_scheduler import compute_next_run, is_valid_cron, HOUSEKEEPING_DEFAULTS, paused_for_permission
 from routes.prefs_routes import _load_for_user, _update_off_loop
 
 logger = logging.getLogger(__name__)
@@ -957,10 +957,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                                      task.action, owner=task.owner):
                 task.request_authority_json = _seal_request_task_authority(
                     request, task.prompt, task.task_type, task.action, user)
-                last = db.query(TaskRun).filter(TaskRun.task_id == task.id).order_by(
-                    TaskRun.started_at.desc()).first()
-                if (task.status == "paused" and last is not None and last.status == "skipped"
-                        and last.error in PERMISSION_PAUSE_ERRORS):
+                if paused_for_permission(db, task):
                     _activate(task)
                 db.commit()
                 db.refresh(task)

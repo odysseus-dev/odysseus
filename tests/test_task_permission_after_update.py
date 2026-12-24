@@ -1,4 +1,4 @@
-"""Tasks from before permissions were stored: nothing grants one but their owner, by hand."""
+"""Tasks from before permissions were stored: their owner allows them, except those the app made itself."""
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -107,3 +107,41 @@ async def test_the_run_says_what_to_do(tasks, monkeypatch):
         text, ok = await task_scheduler.TaskScheduler(session_manager=None)._execute_action(
             db.get(ScheduledTask, "old"))
     assert not ok and text == task_scheduler.TASK_NEEDS_PERMISSION
+
+
+async def _start(sessions, owner="alice"):
+    await task_scheduler.TaskScheduler(session_manager=None).ensure_defaults(owner)
+    with sessions() as db:
+        return {task.action: (task.status, task.next_run) for task in db.query(ScheduledTask).filter_by(owner=owner)}
+
+
+async def test_a_built_in_task_continues_after_the_update(tasks, monkeypatch):
+    monkeypatch.setattr("routes.prefs_routes._load_for_user", lambda owner: {"tasks_enabled": True})
+    message = min(task_scheduler.PERMISSION_PAUSE_ERRORS)
+    _add(tasks, "ran", action="audit_skills", status="paused", error=message)
+    _add(tasks, "off", action="tidy_documents", status="paused")
+    after = await _start(tasks)
+    assert after["audit_skills"][0] == "active" and after["audit_skills"][1] is not None
+    assert after["tidy_documents"][0] == "paused"
+    assert _may_run(tasks, "ran") and _may_run(tasks, "off")
+
+
+@pytest.mark.parametrize("fields", [
+    dict(action="daily_brief"),
+    dict(action="audit_skills", prompt="Also mail me the result"),
+    dict(action="audit_skills", request_authority_json="not json"),
+])
+async def test_the_update_allows_nothing_else(tasks, monkeypatch, fields):
+    """Not another action, not one with a text of its own, and not one whose permission is broken."""
+    monkeypatch.setattr("routes.prefs_routes._load_for_user", lambda owner: {"tasks_enabled": True})
+    _add(tasks, **fields)
+    await _start(tasks)
+    assert not _may_run(tasks)
+
+
+async def test_a_limited_built_in_task_stays_limited(tasks, monkeypatch):
+    monkeypatch.setattr("routes.prefs_routes._load_for_user", lambda owner: {"tasks_enabled": True})
+    _add(tasks, action="audit_skills", request_authority_json=seal_task_authority(
+        None, "action", "audit_skills", owner="alice", parent_authority=None))
+    await _start(tasks)
+    assert not _may_run(tasks)

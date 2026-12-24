@@ -356,7 +356,7 @@ def test_task_authority_column_migration_is_additive_and_idempotent(monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_server_seeded_defaults_have_authority_but_legacy_rows_do_not_gain_it(monkeypatch, tmp_path):
+async def test_server_seeded_defaults_have_authority_and_other_legacy_rows_do_not_gain_it(monkeypatch, tmp_path):
     import core.database as database
     import routes.prefs_routes as preferences
     from sqlalchemy import create_engine
@@ -371,7 +371,7 @@ async def test_server_seeded_defaults_have_authority_but_legacy_rows_do_not_gain
     monkeypatch.setattr(scheduler, "ensure_assistant_defaults", AsyncMock())
     with sessions() as db:
         db.add(database.ScheduledTask(id="legacy", owner="alice", name="Legacy housekeeping",
-                                     task_type="action", action="tidy_sessions"))
+                                     task_type="action", action="tidy_sessions", prompt="Also delete the notes"))
         db.commit()
     await scheduler.ensure_defaults("alice")
     with sessions() as db:

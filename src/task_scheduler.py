@@ -33,6 +33,15 @@ PERMISSION_PAUSE_ERRORS = frozenset({
     TASK_NEEDS_PERMISSION, "Scheduled task needs authorization for the current account."})
 
 
+def paused_for_permission(db, task) -> bool:
+    """Whether a task is paused only because its last run had no permission."""
+    from core.database import TaskRun
+    if task.status != "paused":
+        return False
+    last = db.query(TaskRun).filter(TaskRun.task_id == task.id).order_by(TaskRun.started_at.desc()).first()
+    return last is not None and last.status == "skipped" and last.error in PERMISSION_PAUSE_ERRORS
+
+
 def _require_task_owner(owner):
     if not str(owner or "").strip() and not auth_disabled():
         raise TaskEndpointAuthorityError("Scheduled task has no owner in authenticated mode")
@@ -2652,6 +2661,7 @@ class TaskScheduler:
             # rows cannot keep running as scheduled LLM tasks forever.
             name_to_action = {}
             for action, defs in HOUSEKEEPING_DEFAULTS.items():
+        from src.agent_runtime.authority import seal_task_authority
                 name_to_action[defs["name"]] = action
                 for legacy in defs.get("legacy_names") or []:
                     name_to_action[legacy] = action
@@ -2823,7 +2833,6 @@ class TaskScheduler:
                 if (task.output_target or "session") == "session":
                     task.output_target = defs.get("output_target", "none")
             seeded = []
-            from src.agent_runtime.authority import seal_task_authority
             for action, defs in HOUSEKEEPING_DEFAULTS.items():
                 if action in existing_actions:
                     continue
@@ -2837,6 +2846,21 @@ class TaskScheduler:
                 ships_paused = bool(defs.get("ship_paused"))
                 task = ScheduledTask(
                     id=str(uuid.uuid4())[:8],
+                if not task.request_authority_json and not task.prompt:
+                    # Saved before permissions were stored. The app made this
+                    # task itself and it holds no text, so it gets what a new
+                    # one gets. Every other task waits for its owner.
+                    task.request_authority_json = seal_task_authority(
+                        task.prompt, "action", task.action, owner=owner)
+                    if paused_for_permission(db, task):
+                        task.status = "active"
+                        if (task.trigger_type or "schedule") == "schedule":
+                            task.next_run = compute_next_run(
+                                task.schedule, task.scheduled_time,
+                                task.scheduled_day, task.scheduled_date,
+                                after=_utcnow(), cron_expression=task.cron_expression,
+                                tz_name=_resolve_task_timezone(db, task),
+                            )
                     owner=owner,
                     name=defs["name"],
                     task_type="action",
