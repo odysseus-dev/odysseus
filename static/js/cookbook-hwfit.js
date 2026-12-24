@@ -12,8 +12,6 @@ import {
   modelLogo,
   _detectBackend,
   _runModelDownload,
-  _runPanelCmd,
-  _buildDownloadCmd,
   _addTask,
   _renderRunningTab,
   _detectToolParser,
@@ -1732,12 +1730,8 @@ export function _expandModelRow(row, modelData) {
   const dlBtn = panel.querySelector('.hwfit-dl-btn');
   if (dlBtn) {
     dlBtn.addEventListener('click', () => {
-      const host = _syncHostFromScanDropdown();   // host the user picked, passed explicitly
-      if (backend === 'ollama') {
-        _runPanelCmd(panel, _buildDownloadCmd(modelData, backend), { timeout: 0 });
-      } else {
-        _runModelDownload(panel, modelData, backend, host);
-      }
+      _syncHostFromScanDropdown();
+      _runModelDownload(modelData, backend, _currentServerValue());
     });
   }
 
@@ -1761,11 +1755,7 @@ export function _expandModelRow(row, modelData) {
       );
       if (_cachedModelIds && !_downloaded) {
         uiModule.showToast('Model not downloaded yet — starting download. Run again to serve once it finishes.');
-        if (backend === 'ollama') {
-          _runPanelCmd(panel, _buildDownloadCmd(modelData, backend), { timeout: 0 });
-        } else {
-          _runModelDownload(panel, modelData, backend, _qrHost);
-        }
+        _runModelDownload(modelData, backend, _currentServerValue());
         return;
       }
       // Detect backend and port now — the pre-launch guard below needs them.

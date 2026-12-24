@@ -599,8 +599,7 @@ body:not(.email-doc-split-active) #email-lib-modal.email-lib-fullscreen:not(.mod
   #cookbook-modal .cookbook-section-body,
   #cookbook-modal .hwfit-cached-list,
   #cookbook-modal .doclib-grid,
-  #cookbook-modal .hwfit-list,
-  #cookbook-modal .hwfit-panel-cmd {
+  #cookbook-modal .hwfit-list {
     overflow: visible !important;
     max-height: none !important;
     min-height: 0 !important;

@@ -462,14 +462,13 @@ def test_serve_gpu_and_context_actions_use_bounded_requests():
     assert "await fetch(" not in source
 
 
-def test_download_control_requests_are_bounded_but_sse_stream_remains_cancellable():
+def test_download_control_requests_are_bounded():
     source = _read("static/js/cookbookDownload.js")
 
     assert "function _fetchDownloadControlWithTimeout(input, init = {}, timeoutMs = 20000)" in source
     assert "setTimeout(() => controller.abort(), timeoutMs)" in source
     assert "_fetchDownloadControlWithTimeout('/api/shell/exec'" in source
     assert "_fetchDownloadControlWithTimeout('/api/model/download'" in source
-    assert "const res = await fetch('/api/shell/stream'" in source
     assert "signal: controller.signal" in source
 
 

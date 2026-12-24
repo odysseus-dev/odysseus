@@ -24,7 +24,7 @@ import {
 import {
   initDownload,
   _setPanelField, _setPanelCheckbox,
-  _wirePanelEvents, _runPanelCmd, _runModelDownload, _buildDownloadCmd,
+  _runModelDownload,
 } from './cookbookDownload.js';
 
 import {
@@ -3715,7 +3715,7 @@ export {
   _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace, _serveAutoRetryRemove,
   _startBackgroundMonitor,
   _setPanelField, _setPanelCheckbox,
-  _wirePanelEvents, _runPanelCmd, _runModelDownload, _buildDownloadCmd,
+  _runModelDownload,
   _isLocalEntry,
 };
 

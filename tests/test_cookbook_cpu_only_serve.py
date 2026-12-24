@@ -133,6 +133,54 @@ def test_every_backend_listens_on_this_computer_only_unless_a_host_is_chosen():
         assert f"{flag}0.0.0.0" in remote, backend
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+def test_the_model_list_downloads_for_the_selected_server_profile():
+    script = r'''
+      import { chromium } from 'playwright';
+      const browser = await chromium.launch();
+      try {
+        const page = await browser.newPage();
+        const errors = [], started = [];
+        page.on('pageerror', error => errors.push(String(error)));
+        await page.goto(process.env.ODYSSEUS_TEST_STATIC_ORIGIN + '/static/js/cookbook.js');
+        await page.route('**/api/**', route => {
+          if (route.request().url().endsWith('/api/model/download')) started.push(route.request().postDataJSON());
+          return route.fulfill({ json: { ok: true, session_id: 'cookbook-1' } });
+        });
+        await page.evaluate(async () => {
+          const { _envState, _serverKey } = await import('/static/js/cookbook.js');
+          _envState.servers = [
+            { name: 'Local', host: '', downloadDir: '/models' },
+            { name: 'first', host: 'me@gpu-box', port: '22', downloadDir: '/first' },
+            { name: 'second', host: 'me@gpu-box', port: '2222', downloadDir: '/second' },
+          ];
+          const key = _serverKey(_envState.servers[2]);
+          document.body.innerHTML = '<div id="toast"></div><div class="hwfit-list"><div class="hwfit-row"></div></div>'
+            + '<select id="hwfit-server-select"><option value="local"><option></select>';
+          document.querySelector('option:last-child').value = key;
+          const { _expandModelRow } = await import('/static/js/cookbook-hwfit.js');
+          _expandModelRow(document.querySelector('.hwfit-row'), { name: 'qwen2.5:7b' });
+        });
+        for (const option of [0, 1]) {
+          await page.selectOption('#hwfit-server-select', { index: option });
+          await page.click('.hwfit-dl-btn');
+          await page.waitForTimeout(300);
+        }
+        console.log(JSON.stringify({ errors, started }));
+      } finally { await browser.close(); }
+    '''
+    result = subprocess.run(
+        ["node", "--input-type=module", "--eval", script], cwd=ROOT, capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    seen = json.loads(result.stdout)
+    assert seen["errors"] == []
+    local, remote = seen["started"]
+    assert local == {"repo_id": "qwen2.5:7b", "backend": "ollama", "local_dir": "/models"}
+    assert (remote["remote_host"], remote["remote_server_name"]) == ("me@gpu-box", "second")
+    assert (remote["ssh_port"], remote["local_dir"]) == ("2222", "/second")
+
+
 def test_diffusers_is_not_blocked_on_windows_dependencies_panel():
     text = SRC.read_text(encoding="utf-8")
 
