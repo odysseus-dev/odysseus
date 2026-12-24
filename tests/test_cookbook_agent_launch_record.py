@@ -90,17 +90,6 @@ def cookbook_base():
     return _INTERNAL_BASE
 
 
-@pytest.mark.parametrize("stop", [cookbook.do_stop_served_model, cookbook.do_cancel_download])
-@pytest.mark.parametrize("args", [{"session_id": "serve-1"}, {"session_id": "serve-1", "remote_host": "gpu-box"}])
-@pytest.mark.asyncio
-async def test_the_agent_stops_nothing_and_says_what_the_user_can_do(monkeypatch, stop, args):
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *a, **k: pytest.fail("the agent ran a command"))
-    seen = _serve_requests(monkeypatch, lambda url: _answer(200, {}))
-    result = await stop(json.dumps(args))
-    assert result["failure_kind"] == "resource_identity_denied" and "under Active" in result["error"]
-    assert seen == []
-
-
 def test_the_log_comes_from_the_host_of_the_saved_task(monkeypatch):
     asked = []
     monkeypatch.setattr(task_status, "probe_sessions", lambda tasks: asked.extend(tasks) or {

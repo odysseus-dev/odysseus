@@ -1417,7 +1417,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "stop_served_model",
-            "description": "Stop a running model server.",
+            "description": "Stop a model server that Odysseus started. Call list_served_models first to get its session ID.",
             "parameters": {
                 "type": "object",
                 "properties": {

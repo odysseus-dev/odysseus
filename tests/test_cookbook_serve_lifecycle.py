@@ -1,4 +1,4 @@
-"""A scheduled model server is stopped when its time window ends, and only that server."""
+"""Servers that the app started can be stopped by the agent or by a schedule, and only those."""
 import asyncio
 import json
 import subprocess
@@ -21,7 +21,7 @@ SERVER = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 
 
 @pytest.fixture
 def stops(tmp_path, monkeypatch):
-    monkeypatch.setattr(lifecycle, "COOKBOOK_STOPS_FILE", str(tmp_path / "stops.json"))
+    monkeypatch.setattr(lifecycle, "COOKBOOK_STARTED_FILE", str(tmp_path / "started.json"))
     monkeypatch.setattr(lifecycle, "GRACE_S", 2)
     marked = []
     monkeypatch.setattr(lifecycle, "mark_task_stopped", marked.append)
@@ -39,8 +39,7 @@ def server():
 
 
 def _due():
-    stops = {name: {**stop, "at": 0} for name, stop in lifecycle._load().items()}
-    lifecycle._save(stops)
+    lifecycle._save({name: {**note, "at": 0} for name, note in lifecycle._load().items()})
 
 
 @pytest.mark.asyncio
@@ -50,7 +49,8 @@ async def test_the_server_and_its_workers_end_when_the_window_ends(stops, server
     family = process_ownership.descendants([server.pid])
     assert len(family) == 2
     monkeypatch.setattr(lifecycle, "_local_pid", lambda session_id: server.pid)
-    assert await lifecycle.schedule_stop("serve-1", 30)
+    await lifecycle.note_started("serve-1")
+    assert lifecycle.schedule_stop("serve-1", 30)
     await lifecycle._tick()
     assert server.poll() is None and stops == []
 
@@ -64,7 +64,7 @@ async def test_the_server_and_its_workers_end_when_the_window_ends(stops, server
 @pytest.mark.asyncio
 async def test_a_process_that_took_over_the_number_is_left_alone(stops, server, monkeypatch):
     monkeypatch.setattr(lifecycle, "_local_pid", lambda session_id: server.pid)
-    await lifecycle.schedule_stop("serve-1", 30)
+    await lifecycle.note_started("serve-1")
     lifecycle._save({"serve-1": {**lifecycle._load()["serve-1"], "at": 0, "start_token": "boot:somebody-else"}})
     await lifecycle._tick()
     assert server.poll() is None
@@ -74,8 +74,53 @@ async def test_a_process_that_took_over_the_number_is_left_alone(stops, server, 
 @pytest.mark.asyncio
 async def test_a_server_that_cannot_be_identified_gets_no_stop(stops, monkeypatch):
     monkeypatch.setattr(lifecycle, "_local_pid", lambda session_id: None)
-    assert await lifecycle.schedule_stop("serve-1", 30) is False
+    await lifecycle.note_started("serve-1")
+    assert lifecycle.schedule_stop("serve-1", 30) is False
+    assert await lifecycle.stop_started("serve-1") is None
     assert lifecycle._load() == {}
+
+
+@pytest.mark.asyncio
+async def test_the_agent_stops_a_server_that_the_app_started(stops, server, monkeypatch):
+    from src.tools.cookbook import do_stop_served_model
+
+    monkeypatch.setattr(lifecycle, "_local_pid", lambda session_id: server.pid)
+    await lifecycle.note_started("serve-1")
+    unknown = await do_stop_served_model('{"session_id": "serve-2"}')
+    assert unknown["failure_kind"] == "resource_identity_denied" and "under Active" in unknown["error"]
+    assert server.poll() is None
+
+    assert (await do_stop_served_model('{"session_id": "serve-1"}'))["exit_code"] == 0
+    server.wait(timeout=5)
+    assert stops == ["serve-1"] and lifecycle._load() == {}
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_goes_on_is_reported_and_kept(stops, monkeypatch):
+    from src.tools.cookbook import do_stop_served_model
+
+    async def ssh(*args, **options):
+        return 255, b"", b"No route to host"
+
+    monkeypatch.setattr("routes.cookbook_helpers.run_ssh_command_async", ssh)
+    await lifecycle.note_started("serve-1", host="me@gpu-box")
+    assert "did not stop" in (await do_stop_served_model('{"session_id": "serve-1"}'))["error"]
+    assert stops == [] and "serve-1" in lifecycle._load()
+
+
+@pytest.mark.asyncio
+async def test_notes_of_ended_processes_are_forgotten(stops, server, monkeypatch):
+    monkeypatch.setattr(lifecycle, "_local_pid", lambda session_id: server.pid)
+    await lifecycle.note_started("serve-1")
+    await lifecycle.note_started("serve-2", host="me@gpu-box")
+    await lifecycle.note_started("serve-3", host="me@gpu-box")
+    lifecycle._save({**lifecycle._load(), "serve-3": {**lifecycle._load()["serve-3"], "started": 0}})
+    await lifecycle._tick()
+    assert set(lifecycle._load()) == {"serve-1", "serve-2"}
+    server.kill()
+    server.wait()
+    await lifecycle._tick()
+    assert set(lifecycle._load()) == {"serve-2"} and stops == []
 
 
 @pytest.mark.parametrize("answer,over", [((0, b"", b""), True), ((1, b"", b"can't find session: serve-1"), True),
@@ -92,7 +137,7 @@ async def test_a_server_on_another_host_is_asked_again_until_it_is_over(stops, m
         return answer
 
     monkeypatch.setattr("routes.cookbook_helpers.run_ssh_command_async", ssh)
-    await lifecycle.schedule_stop("serve-1", 30, host="me@gpu-box", ssh_port="2222", platform="linux")
+    await lifecycle.note_started("serve-1", host="me@gpu-box", ssh_port="2222", platform="linux")
     _due()
     await lifecycle._tick()
     assert asked[0][:2] == ("me@gpu-box", "2222") and "kill-session -t serve-1" in asked[0][2]

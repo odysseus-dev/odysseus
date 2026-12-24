@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 from core.middleware import require_admin
 from services.cookbook import gguf_files
+from src.cookbook_serve_lifecycle import note_started
 from routes._validators import validate_remote_host, validate_ssh_port
 from core.platform_compat import (
     IS_WINDOWS,
@@ -1308,6 +1309,7 @@ def setup_cookbook_routes() -> APIRouter:
         except Exception:
             pass
 
+        await note_started(session_id, host=remote, ssh_port=req.ssh_port, platform=req.platform)
         return {"ok": True, "session_id": session_id, "remote": remote or "local", "files": files, "note": note}
 
     @router.get("/api/model/cached")
@@ -2505,6 +2507,8 @@ def setup_cookbook_routes() -> APIRouter:
         except Exception:
             pass
 
+        await note_started(session_id, endpoint_id=endpoint_id, host=remote,
+                           ssh_port=req.ssh_port, platform=req.platform)
         return {"ok": True, "session_id": session_id, "remote": remote or "local",
                 "endpoint_id": endpoint_id}
 

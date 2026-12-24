@@ -3248,9 +3248,7 @@ async def action_cookbook_serve(
     # "stops 8 min after that" gives the user everything they need.
     if sid and end_after_min > 0:
         from src.cookbook_serve_lifecycle import schedule_stop
-        stops = await schedule_stop(sid, end_after_min, endpoint_id=endpoint_id, host=host,
-                                    ssh_port=body.get("ssh_port") or "", platform=body.get("platform") or "")
-        when = (f"stops {end_after_min} min after this ran" if stops
+        when = (f"stops {end_after_min} min after this ran" if schedule_stop(sid, end_after_min)
                 else "it will not stop by itself, please stop it under Cookbook > Active")
         return f"Launched {repo_id} (session {sid}); {when}", True
     return f"Launched {repo_id} (session {sid})", True

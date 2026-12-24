@@ -1,9 +1,9 @@
-"""Stop the model servers of scheduled tasks when their time window ends.
+"""Stop model servers and downloads that the app started.
 
-``schedule_stop`` notes which process a server runs in, right after the app
-started it. Only that note decides what is stopped: the Cookbook's saved tasks
-can be edited in the browser, so they prove nothing. A process that no longer
-matches its note is left alone.
+``note_started`` notes which process a session runs in, right after the app
+started it. Only that note decides what the agent and a scheduled task's end time
+may stop: the Cookbook's saved tasks can be edited in the browser, so they prove
+nothing. A process that no longer matches its note is left alone.
 """
 from __future__ import annotations
 
@@ -23,38 +23,74 @@ from core.constants import internal_api_base
 from core.platform_compat import IS_WINDOWS
 from services.cookbook.task_records import mark_task_stopped
 from src import process_lifecycle
-from src.constants import COOKBOOK_STOPS_FILE
+from src.constants import COOKBOOK_STARTED_FILE
 from src.process_lifecycle import ProcessIdentity
 
 logger = logging.getLogger(__name__)
 
 # How long a server may take to shut down by itself before it is killed.
 GRACE_S = 10
+# A session on another host does not tell when it ends, so its note is kept this long.
+KEEP_REMOTE_S = 30 * 86400
 
 
 def _load() -> dict[str, dict]:
-    path = Path(COOKBOOK_STOPS_FILE)
+    path = Path(COOKBOOK_STARTED_FILE)
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def _save(stops: dict[str, dict]) -> None:
-    atomic_write_json(COOKBOOK_STOPS_FILE, stops, indent=2, mode=0o600)
+def _save(notes: dict[str, dict]) -> None:
+    atomic_write_json(COOKBOOK_STARTED_FILE, notes, indent=2, mode=0o600)
 
 
-async def schedule_stop(session_id: str, minutes: int, *, endpoint_id: str = "", host: str = "",
-                        ssh_port: str = "", platform: str = "") -> bool:
-    """Stop the server that was just started after ``minutes``. False when it cannot be identified."""
-    stop = {"at": time.time() + minutes * 60, "endpoint_id": endpoint_id,
-            "host": host, "ssh_port": ssh_port, "platform": platform}
-    if not host:
-        pid = await asyncio.to_thread(_local_pid, session_id)
-        process = ProcessIdentity.capture(pid) if pid else None
-        if process is None or not process.start_token:
-            logger.warning("Scheduled stop: the process of %s cannot be identified", session_id)
-            return False
-        stop.update(process.to_record())
-    _save({**_load(), session_id: stop})
+async def note_started(session_id: str, *, endpoint_id: str = "", host: str = "",
+                       ssh_port: str = "", platform: str = "") -> None:
+    """Remember the process of a server or download that was just started."""
+    note = {"started": time.time(), "endpoint_id": endpoint_id or "",
+            "host": host or "", "ssh_port": ssh_port or "", "platform": platform or ""}
+    try:
+        if not host:
+            pid = await asyncio.to_thread(_local_pid, session_id)
+            process = ProcessIdentity.capture(pid) if pid else None
+            if process is None or not process.start_token:
+                logger.warning("The process of %s cannot be identified, so only the user can stop it", session_id)
+                return
+            note.update(process.to_record())
+        _save({**_load(), session_id: note})
+    except (OSError, ValueError) as error:
+        logger.warning("The process of %s could not be noted: %s", session_id, error)
+
+
+def schedule_stop(session_id: str, minutes: int) -> bool:
+    """Stop what the app started after ``minutes``. False when it is not known."""
+    notes = _load()
+    if session_id not in notes:
+        return False
+    notes[session_id]["at"] = time.time() + minutes * 60
+    _save(notes)
     return True
+
+
+async def stop_started(session_id: str) -> bool | None:
+    """Stop it now. None when the app did not start it, False when it still runs."""
+    note = _load().get(session_id)
+    if note is None:
+        return None
+    if not await _stop(session_id, note):
+        return False
+    await _delete_endpoint(note["endpoint_id"], session_id)
+    mark_task_stopped(session_id)
+    _save({name: other for name, other in _load().items() if name != session_id})
+    return True
+
+
+def _forget_ended() -> None:
+    notes = _load()
+    kept = {name: note for name, note in notes.items() if "at" in note or (
+        note["started"] > time.time() - KEEP_REMOTE_S if note["host"]
+        else not ProcessIdentity.from_record(note).exited())}
+    if kept != notes:
+        _save(kept)
 
 
 def _local_pid(session_id: str) -> int | None:
@@ -100,7 +136,7 @@ async def _stop(session_id: str, stop: dict) -> bool:
     try:
         return await (_stop_remote(session_id, stop) if stop["host"] else asyncio.to_thread(_stop_local, stop))
     except (OSError, RuntimeError, TimeoutError) as error:
-        logger.warning("Scheduled stop of %s failed, trying again in a minute: %s", session_id, error)
+        logger.warning("%s could not be stopped: %s", session_id, error)
         return False
 
 
@@ -118,21 +154,18 @@ async def _delete_endpoint(endpoint_id: str, session_id: str) -> None:
                 headers={INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN},
             )
     except httpx.HTTPError as error:
-        logger.warning("Scheduled stop: endpoint %s was not removed: %s", endpoint_id, error)
+        logger.warning("Endpoint %s was not removed: %s", endpoint_id, error)
         return
     if answer.status_code not in (200, 404, 409):
-        logger.warning("Scheduled stop: removing endpoint %s returned HTTP %s", endpoint_id, answer.status_code)
+        logger.warning("Removing endpoint %s returned HTTP %s", endpoint_id, answer.status_code)
 
 
 async def _tick() -> None:
-    due = {session_id: stop for session_id, stop in _load().items() if stop["at"] <= time.time()}
-    for session_id, stop in due.items():
-        if not await _stop(session_id, stop):
-            continue
-        logger.info("Scheduled stop of %s on %s: done", session_id, stop["host"] or "this machine")
-        await _delete_endpoint(stop["endpoint_id"], session_id)
-        mark_task_stopped(session_id)
-        _save({name: other for name, other in _load().items() if name != session_id})
+    for session_id, note in _load().items():
+        # One that does not answer is tried again in a minute.
+        if note.get("at", float("inf")) <= time.time() and await stop_started(session_id):
+            logger.info("Scheduled stop of %s on %s: done", session_id, note["host"] or "this machine")
+    await asyncio.to_thread(_forget_ended)
 
 
 async def cookbook_serve_lifecycle_loop() -> None:

@@ -778,14 +778,22 @@ async def do_list_served_models(content: str, owner: Optional[str] = None) -> Di
 
 
 async def do_stop_served_model(content: str, owner: Optional[str] = None) -> Dict:
-    """Say how a server or download can be stopped.
-
-    The agent may not do it: it knows a session only by its name in the saved
-    tasks, and that does not prove that the process is ours.
-    """
-    return {"error": "Not stopped. The agent is not allowed to stop servers and downloads. "
-                     "The user can stop it in the Cookbook, under Active.",
-            "exit_code": 1, "blocked": True, "failure_kind": "resource_identity_denied"}
+    """Stop a server or download that the app started. The user approved this call."""
+    from src.cookbook_serve_lifecycle import stop_started
+    try:
+        session_id = _string_arg(_parse_tool_args(content).get("session_id"))
+    except ValueError:
+        return {"error": "Invalid JSON arguments", "exit_code": 1}
+    if not session_id:
+        return {"error": "session_id is required (from list_served_models or list_downloads)", "exit_code": 1}
+    stopped = await stop_started(session_id)
+    if stopped:
+        return {"output": f"Stopped {session_id}.", "session_id": session_id, "exit_code": 0}
+    if stopped is None:
+        return {"error": f"Not stopped. There is no record that Odysseus started {session_id}. "
+                         "The user can stop it in the Cookbook, under Active.",
+                "exit_code": 1, "blocked": True, "failure_kind": "resource_identity_denied"}
+    return {"error": f"{session_id} did not stop. The user can look at it in the Cookbook, under Active.", "exit_code": 1}
 
 
 async def do_tail_serve_output(content: str, owner: Optional[str] = None) -> Dict:
