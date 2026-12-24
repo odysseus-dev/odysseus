@@ -330,13 +330,10 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
             raise HTTPException(502, "The model gave no usable answer. Your memories are unchanged.")
 
         return {
-            "ok": "error" not in result,
+            "ok": "error" not in result and not result.get("incomplete"),
             "before": result.get("before", 0),
             "after": result.get("after", 0),
-            "removed": result.get("before", 0) - result.get("after", 0),
-            # True when the audit skipped the LLM because nothing changed
-            # since the last tidy. Frontend already says "Already clean"
-            # for removed==0, so this is here for future use / debugging.
+            "removed": len(result["merged"]),
             "already_tidy": bool(result.get("already_tidy")),
         }
 

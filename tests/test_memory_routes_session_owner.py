@@ -288,3 +288,37 @@ def test_import_owned_session_uses_session_endpoint(monkeypatch):
         owner="alice",
     )
     resolve_endpoint.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["add", "delete", "timeout", "timeout_no_merge"])
+def test_audit_counts_only_its_committed_merges(tmp_path, monkeypatch, operation):
+    from src.memory import MemoryManager
+
+    manager = MemoryManager(str(tmp_path))
+    rows = [{"id": str(i), "owner": "alice", "text": text} for i, text in enumerate([
+        "User drinks coffee every morning", "User drinks two cups of coffee each morning before work",
+        "User lives in Porto", "User lives in Porto", "User plays cello"])]
+    manager.save(rows[:2] if operation == "timeout_no_merge" else rows)
+
+    async def answer(messages):
+        if operation.startswith("timeout"):
+            raise TimeoutError
+        if operation == "add":
+            manager.change(lambda stored: stored.append({"id": "new", "owner": "alice", "text": "User skis"}))
+        else:
+            manager.change(lambda stored: stored.pop())
+        return '{"merges":[]}'
+
+    monkeypatch.setattr(mr, "resolve_task_endpoint", lambda *a, **kw: ("url", "model", {}))
+    monkeypatch.setattr(mr, "ask_model", lambda *a: answer)
+    route = _route(mr.setup_memory_routes(manager, MagicMock()), "/api/memory/audit", "POST")
+    if operation == "timeout_no_merge":
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(route(_request("alice"), session=None))
+        assert exc.value.status_code == 502
+        assert len(manager.load_all()) == 2
+        return
+    result = asyncio.run(route(_request("alice"), session=None))
+    assert result["removed"] == 1
+    assert result["after"] == len(manager.load_all())
+    assert result["ok"] is False

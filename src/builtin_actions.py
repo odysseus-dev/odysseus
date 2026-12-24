@@ -602,7 +602,7 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
         # Housekeeping can run without an owner. Each owner's memories are then
         # tidied on their own, and no prompt holds those of two people.
         owners = [selected] if selected else sorted({owner_of(entry) for entry in manager.load_all()})
-        scanned, merged, unanswered = 0, 0, False
+        scanned, merged, incomplete = 0, 0, False
         for name in owners:
             candidates = resolve_task_candidates(
                 owner=name or None, override_url=kwargs.get("endpoint_url"), override_model=kwargs.get("model"))
@@ -617,14 +617,14 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                 belongs=lambda entry, name=name: owner_of(entry) == name)
             scanned += result["before"]
             merged += len(result["merged"])
-            unanswered = unanswered or "error" in result
+            incomplete = incomplete or "error" in result or result.get("incomplete", False)
     except Exception as e:
         logger.error(f"consolidate_memory action failed: {e}")
         return str(e), False
-    note = " The model gave no usable answer, so only repeated memories were merged." if unanswered else ""
+    note = " Tidy is incomplete. Some memories still need review." if incomplete else ""
     if merged:
         return f"Merged {merged} of {scanned} memories. Their earlier wording is kept.{note}", True
-    if unanswered:
+    if incomplete:
         return f"Checked {scanned} memories.{note}", True
     raise TaskNoop(f"scanned {scanned} memories, no duplicates")
 

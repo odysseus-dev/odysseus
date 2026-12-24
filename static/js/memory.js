@@ -638,6 +638,11 @@ export async function tidyMemories() {
     }
 
     const data = await res.json();
+    if (data.ok === false) {
+      await loadMemories();
+      showToast(`Merged ${data.removed} memories. Tidy is incomplete. Review the list and try again.`);
+      return;
+    }
     if ((data.removed || 0) === 0) {
       if (tidySpinner) tidySpinner.destroy();
       if (tidyBtn) { tidyBtn.disabled = false; tidyBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-1px;margin-right:2px;color:var(--accent, var(--red));"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg> Tidy'; }

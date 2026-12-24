@@ -83,3 +83,12 @@ async def test_nothing_to_do_is_no_run(monkeypatch, store):
         await action_consolidate_memory("alice")
 
     assert questions == []
+
+
+@pytest.mark.asyncio
+async def test_unresolved_identities_are_reported_instead_of_no_duplicates(monkeypatch, store):
+    manager = store(("a", "alice", "Likes coffee"), ("a", "bob", "Lives in Cairo"))
+    questions = _model(monkeypatch, lambda question: "")
+    message, ok = await action_consolidate_memory("alice")
+    assert ok and "incomplete" in message
+    assert len(manager.load_all()) == 2 and not questions
