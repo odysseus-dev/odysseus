@@ -75,6 +75,7 @@ from routes.chat_helpers import (
     generate_followups,
     generate_answer_followups,
     generate_image_results,
+    attach_late_response_extras,
     add_browser_followup,
     add_search_followup,
     run_post_response_tasks,
@@ -5390,27 +5391,8 @@ def setup_chat_routes(
                                             _metrics_to_save["thinking"] = thinking_response.strip()
                                         _followups = []
                                         _images = []
-                                        if not incognito:
-                                            if web_sources:
-                                                _followups = add_browser_followup(
-                                                    await generate_followups(sess, message, web_sources),
-                                                    _metrics_to_save,
-                                                )
-                                                if _search_enabled:
-                                                    try:
-                                                        _images = await generate_image_results(message)
-                                                    except Exception:
-                                                        _images = []
-                                            else:
-                                                _followups = add_browser_followup(
-                                                    add_search_followup(
-                                                        await generate_answer_followups(
-                                                            sess, message, _saveable_no_tool_response
-                                                        ),
-                                                        _metrics_to_save,
-                                                    ),
-                                                    _metrics_to_save,
-                                                )
+                                        # Save and announce the answer first; suggestions and image results
+                                        # are generated afterwards so the turn does not stall on them.
                                         _saved_id = save_assistant_response(
                                             sess,
                                             session_manager,
@@ -5422,12 +5404,39 @@ def setup_chat_routes(
                                             rag_sources=ctx.rag_sources,
                                             used_memories=ctx.used_memories,
                                             incognito=incognito,
-                                            followups=_followups,
-                                            images=_images,
                                         )
                                         _terminal_saved = True
                                         if _saved_id:
                                             yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
+                                        try:
+                                            if not incognito:
+                                                if web_sources:
+                                                    _followups = add_browser_followup(
+                                                        await generate_followups(sess, message, web_sources),
+                                                        _metrics_to_save,
+                                                    )
+                                                    if _search_enabled:
+                                                        try:
+                                                            _images = await generate_image_results(message)
+                                                        except Exception:
+                                                            _images = []
+                                                else:
+                                                    _followups = add_browser_followup(
+                                                        add_search_followup(
+                                                            await generate_answer_followups(
+                                                                sess, message, _saveable_no_tool_response
+                                                            ),
+                                                            _metrics_to_save,
+                                                        ),
+                                                        _metrics_to_save,
+                                                    )
+                                        except Exception:
+                                            logger.exception('Late follow-up generation failed')
+                                            _followups, _images = _followups or [], _images or []
+                                        if _followups or _images:
+                                            attach_late_response_extras(
+                                                sess, _saved_id, followups=_followups, images=_images,
+                                            )
                                         if _followups:
                                             yield f'data: {json.dumps({"type": "followups", "data": _followups})}\n\n'
                                         if _images:
@@ -5496,27 +5505,8 @@ def setup_chat_routes(
                                     _metrics_to_save["thinking"] = thinking_response.strip()
                                 _followups = []
                                 _images = []
-                                if not incognito:
-                                    if web_sources:
-                                        _followups = add_browser_followup(
-                                            await generate_followups(sess, message, web_sources),
-                                            _metrics_to_save,
-                                        )
-                                        if _search_enabled:
-                                            try:
-                                                _images = await generate_image_results(message)
-                                            except Exception:
-                                                _images = []
-                                    else:
-                                        _followups = add_browser_followup(
-                                            add_search_followup(
-                                                await generate_answer_followups(
-                                                    sess, message, _response_to_save
-                                                ),
-                                                _metrics_to_save,
-                                            ),
-                                            _metrics_to_save,
-                                        )
+                                # Save and announce the answer first; suggestions and image results
+                                # are generated afterwards so the turn does not stall on them.
                                 _saved_id = save_assistant_response(
                                     sess, session_manager, session, _response_to_save, _metrics_to_save,
                                     character_name=ctx.preset.character_name,
@@ -5524,11 +5514,38 @@ def setup_chat_routes(
                                     rag_sources=ctx.rag_sources,
                                     used_memories=ctx.used_memories,
                                     incognito=incognito,
-                                    followups=_followups,
-                                    images=_images,
                                 )
                                 if _saved_id:
                                     yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
+                                try:
+                                    if not incognito:
+                                        if web_sources:
+                                            _followups = add_browser_followup(
+                                                await generate_followups(sess, message, web_sources),
+                                                _metrics_to_save,
+                                            )
+                                            if _search_enabled:
+                                                try:
+                                                    _images = await generate_image_results(message)
+                                                except Exception:
+                                                    _images = []
+                                        else:
+                                            _followups = add_browser_followup(
+                                                add_search_followup(
+                                                    await generate_answer_followups(
+                                                        sess, message, _response_to_save
+                                                    ),
+                                                    _metrics_to_save,
+                                                ),
+                                                _metrics_to_save,
+                                            )
+                                except Exception:
+                                    logger.exception('Late follow-up generation failed')
+                                    _followups, _images = _followups or [], _images or []
+                                if _followups or _images:
+                                    attach_late_response_extras(
+                                        sess, _saved_id, followups=_followups, images=_images,
+                                    )
                                 if _followups:
                                     yield f'data: {json.dumps({"type": "followups", "data": _followups})}\n\n'
                                 if _images:

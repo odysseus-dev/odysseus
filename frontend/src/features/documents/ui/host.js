@@ -4,7 +4,7 @@
  * Only UI layer modules may import this bridge; domain and application must not.
  */
 
-export { default as uiModule } from '/static/js/ui.js?v=20261121spacefix1';
+export { default as uiModule } from '/static/js/ui.js?v=20261221mobileautoscroll1';
 export { default as sessionModule } from '/static/js/sessions.js';
 export { default as emojiPicker } from '/static/js/emojiPicker.js';
 export { readEmailReplyResponse } from '/static/js/emailReplyStream.js';

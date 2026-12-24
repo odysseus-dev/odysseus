@@ -1,7 +1,7 @@
 // static/js/group.js
 // Group Chat — multi-model conversations (parallel or round-robin)
 
-import uiModule from './ui.js?v=20261121spacefix1';
+import uiModule from './ui.js?v=20261221mobileautoscroll1';
 import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';
 import chatRenderer from './chatRenderer.js?v=20261220notesrowspace1';
 import spinnerModule from './spinner.js';

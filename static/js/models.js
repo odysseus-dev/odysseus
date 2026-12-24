@@ -5,7 +5,7 @@
  */
 
 import Storage from './storage.js';
-import uiModule from './ui.js?v=20261121spacefix1';
+import uiModule from './ui.js?v=20261221mobileautoscroll1';
 import sessionModule from './sessions.js';
 import dragSortModule from './dragSort.js';
 import spinnerModule from './spinner.js';

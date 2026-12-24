@@ -2,7 +2,7 @@
 // SSE event handlers extracted from chat.js handleChatSubmit
 // Handles: ui_control events, background stream management
 
-import uiModule from './ui.js?v=20261121spacefix1';
+import uiModule from './ui.js?v=20261221mobileautoscroll1';
 import Storage from './storage.js';
 import themeModule from './theme.js?v=20261119appicon1';
 import markdownModule from './markdown.js?v=20261205eventsmorecalendar1';

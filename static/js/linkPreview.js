@@ -407,10 +407,29 @@ function queuePreviewHref(href) {
   schedulePreloadQueue();
 }
 
+// A streaming reply re-renders its links many times, each with a longer,
+// still-incomplete URL. Preloading those asks the server to fetch pages that
+// do not exist and stalls the stream. Only preload a link once it has stayed
+// in the page, unchanged, for a moment.
+const PRELOAD_SETTLE_MS = 1500;
+const settlePending = new WeakSet();
+
+function queueWhenSettled(link) {
+  if (!link || settlePending.has(link)) return;
+  settlePending.add(link);
+  const href = link.href;
+  setTimeout(() => {
+    settlePending.delete(link);
+    if (!link.isConnected) return;
+    if (link.href !== href) { queueWhenSettled(link); return; }
+    if (isPreviewable(link)) queuePreviewHref(href);
+  }, PRELOAD_SETTLE_MS);
+}
+
 function collectPreviewLinks(root) {
   if (!root || !root.querySelectorAll) return;
   root.querySelectorAll('.msg .body a[href]').forEach((link) => {
-    if (isPreviewable(link)) queuePreviewHref(link.href);
+    if (isPreviewable(link)) queueWhenSettled(link);
   });
 }
 
@@ -422,7 +441,7 @@ function startPreviewPreloader() {
       for (const node of mutation.addedNodes) {
         if (node.nodeType !== 1) continue;
         if (node.matches?.('a[href]')) {
-          if (isPreviewable(node)) queuePreviewHref(node.href);
+          if (isPreviewable(node)) queueWhenSettled(node);
         } else {
           collectPreviewLinks(node);
         }

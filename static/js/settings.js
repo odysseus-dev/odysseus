@@ -5,7 +5,7 @@
 // the shell and initializes the panels once, in a fixed order. It keeps the
 // public API that app.js, admin.js and the other callers depend on.
 
-import uiModule from './ui.js?v=20261121spacefix1';
+import uiModule from './ui.js?v=20261221mobileautoscroll1';
 import searchModule from './search.js';
 import { byId } from './settings/dom.js';
 import { esc } from './settings/html.js';

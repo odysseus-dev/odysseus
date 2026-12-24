@@ -639,6 +639,16 @@ export function scrollHistory(options = {}) {
   if (!_scrollBox || !_scrollBox.isConnected) {
     _scrollBox = document.getElementById('chat-history');
   }
+  if (!options.force && _scrollBox && window.innerWidth <= 768
+      && _scrollBox.scrollHeight > _scrollBox.clientHeight + 8) {
+    // Mobile: follow only while the conversation still fits on the page.
+    // Once the page is full, stop pulling the viewport so the reader is not
+    // dragged down by every streamed token.
+    autoScrollEnabled = false;
+    if (_scrollRafId) { cancelAnimationFrame(_scrollRafId); _scrollRafId = null; }
+    if (_scrollThrottleTimer) { clearTimeout(_scrollThrottleTimer); _scrollThrottleTimer = null; }
+    return;
+  }
   if (options.force) {
     if (_scrollThrottleTimer) {
       clearTimeout(_scrollThrottleTimer);

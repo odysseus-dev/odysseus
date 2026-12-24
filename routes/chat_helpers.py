@@ -2019,6 +2019,49 @@ def save_assistant_response(
     return None
 
 
+def attach_late_response_extras(sess, message_id, *, followups: list = None, images: list = None) -> bool:
+    """Attach follow-up suggestions / image results to an already-saved reply.
+
+    The stream saves and announces the answer before these are generated, so
+    the turn never stalls on them; this stores them on the saved message
+    (in memory and in the DB row) once they arrive.
+    """
+    if not message_id or not (followups or images):
+        return False
+    target = None
+    for _msg in reversed(getattr(sess, "history", None) or []):
+        _meta = getattr(_msg, "metadata", None)
+        if isinstance(_meta, dict) and _meta.get("_db_id") == message_id:
+            target = _msg
+            break
+    if target is None:
+        return False
+    if followups:
+        target.metadata["followups"] = followups
+    if images:
+        target.metadata["images"] = images
+    try:
+        from core.database import SessionLocal, ChatMessage as DbChatMessage
+        db = SessionLocal()
+        try:
+            row = db.query(DbChatMessage).filter(DbChatMessage.id == message_id).first()
+            if row is None:
+                return False
+            meta = json.loads(row.meta_data) if row.meta_data else {}
+            if followups:
+                meta["followups"] = followups
+            if images:
+                meta["images"] = images
+            row.meta_data = json.dumps(meta)
+            db.commit()
+        finally:
+            db.close()
+    except Exception:
+        logger.exception("Failed to persist late follow-ups for message %s", message_id)
+        return False
+    return True
+
+
 def _is_session_stream_active(session_id: str) -> bool:
     """Best-effort check for "is a chat completion currently streaming for
     this session?" — used to keep background extraction from overlapping a
