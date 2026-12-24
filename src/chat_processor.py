@@ -398,13 +398,15 @@ class ChatProcessor:
                     if m.get("id"):
                         _used_ids.append(m["id"])
 
-            remaining_memory_slots = max(self.MEMORY_CONTEXT_LIMIT - len(self._last_used_memories), 0)
-            if extended and remaining_memory_slots:
-                relevant = self._hybrid_retrieve(message, extended, k=remaining_memory_slots)
-                # In Agent mode the model can look into the memories itself.
-                if not agent_mode and asks_about_themselves(message):
+            # Pins and recall share one request budget. Agent mode can look up more itself.
+            expand = not agent_mode and asks_about_themselves(message)
+            limit = self.ABOUT_USER_LIMIT if expand else self.MEMORY_CONTEXT_LIMIT
+            remaining = max(limit - len(selected_pinned), 0)
+            if extended and remaining:
+                relevant = self._hybrid_retrieve(message, extended, k=min(remaining, self.MEMORY_CONTEXT_LIMIT))
+                if expand:
                     newest = sorted(extended, key=lambda m: m.get("timestamp") or 0, reverse=True)
-                    relevant += [m for m in newest if m not in relevant][:self.ABOUT_USER_LIMIT - len(relevant)]
+                    relevant += [m for m in newest if m not in relevant][:remaining - len(relevant)]
                 if relevant:
                     relevant.sort(key=lambda m: m.get("timestamp") or 0)
                     ext_text = "\n".join([f"- {m['text']}" for m in relevant])

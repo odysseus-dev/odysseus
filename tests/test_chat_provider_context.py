@@ -60,3 +60,35 @@ async def test_sync_chat_resumes_with_guarded_report_and_summary(sent):
     assert sent[-1] == {"role": "user", "content": body.message}
     assert session.history[1].role == "system" and session.history[1].content == "Report sample 18"
     sessions.save_sessions.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pins", range(6))
+@pytest.mark.parametrize("message,agent,limit", [
+    ("Which car do I drive?", False, 40),
+    ("Which car do I drive?", True, 5),
+    ("Explain car engines", False, 5),
+])
+async def test_pins_and_recall_share_one_provider_budget(sent, pins, message, agent, limit):
+    from src.chat_processor import ChatProcessor
+
+    rows = [{"id": f"entry-{i:02}", "text": f"Car engines sample [{i:02}]", "timestamp": i,
+             "pinned": i < pins, "category": "identity" if i < pins else "fact"} for i in range(60)]
+    manager = Mock()
+    manager.load.return_value = rows
+    vector = SimpleNamespace(healthy=True, search=lambda query, k: [
+        {"memory_id": row["id"], "score": 1.0} for row in rows[pins:pins + k]
+    ])
+    processor = ChatProcessor(manager, None, memory_vector=vector)
+    session = Session("s", "chat", URL, "model", owner="alice")
+    preface, _, _ = processor.build_context_preface(message, session, use_rag=False, owner="alice",
+                                                     agent_mode=agent, use_skills=False)
+    await llm_core.llm_call_async(URL, "model", [*preface, {"role": "user", "content": message}])
+
+    payload = "\n".join(m["content"] for m in sent)
+    included = [row for row in rows if row["text"] in payload]
+    assert len(included) == payload.count("Car engines sample") == limit
+    assert included[:pins] == rows[:pins]
+    assert {m["text"] for m in processor._last_used_memories} == {row["text"] for row in included}
+    manager.load.assert_called_once_with(owner="alice")
+    manager.increment_uses.assert_called_once_with([row["id"] for row in included])
