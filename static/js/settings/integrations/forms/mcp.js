@@ -1,6 +1,7 @@
 // MCP server integration form. Extracted from the unified integrations host.
 
 import { byId as el } from '../../dom.js';
+import { esc } from '../../html.js';
 
 // ── MCP form — full management view ──
 export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
@@ -74,7 +75,6 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
       const servers = await res.json();
       const srv = servers.find(s => (s.id || s.name) === editId);
       if (!srv) { formEl.innerHTML = '<div class="admin-card" style="margin-top:8px">Server not found</div>'; return; }
-      const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
       const statusColor = srv.needs_oauth ? '#e5a33a' : srv.status === 'connected' ? 'var(--green,#50fa7b)' : srv.status === 'error' ? 'var(--red)' : 'var(--fg)';
       const toolInfo = srv.status === 'connected' ? `${srv.enabled_tool_count}/${srv.tool_count} tools` : '';
       const statusText = srv.needs_oauth ? 'Needs authorization' : srv.status === 'connected' ? `Connected (${toolInfo})` : srv.status === 'error' ? `Error: ${esc(srv.error || 'unknown')}` : 'Disconnected';

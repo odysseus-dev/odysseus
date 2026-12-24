@@ -86,3 +86,20 @@ def test_progress_line_shows_a_page_title_as_text(page):  # noqa: F811
       return [element.textContent, element.children.length];
     }""")
     assert text.startswith('Reading: <a href="https://evil.example">Sign in</a>') and children == 0
+
+
+def test_tool_names_of_an_mcp_server_stay_text_in_settings(page):  # noqa: F811
+    result = page.evaluate("""async () => {
+      const server = {id: 's"1', name: 'Files "x"', transport: 'stdio', status: 'connected', tool_count: 1, enabled_tool_count: 1};
+      const tool = {name: 'tool" data-hook="1" x="', description: 'safe" autofocus data-hook="2" x="'};
+      window.fetch = async (url) => new Response(JSON.stringify(String(url).endsWith('/tools') ? [tool] : [server]));
+      const formEl = document.createElement('div');
+      document.body.append(formEl);
+      const {showMcpForm} = await import('/static/js/settings/integrations/forms/mcp.js');
+      await showMcpForm({formEl, renderList() {}, closeForm() {}}, server.id);
+      const box = formEl.querySelector('[data-mcp-tool-name]');
+      return {hooks: formEl.querySelectorAll('[data-hook], [autofocus]').length, name: box.dataset.mcpToolName,
+              title: box.closest('label').title, tool};
+    }""")
+    assert result["hooks"] == 0
+    assert (result["name"], result["title"]) == (result["tool"]["name"], result["tool"]["description"])

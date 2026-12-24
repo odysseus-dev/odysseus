@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from src.database import McpServer, SessionLocal
 
+from src.prompt_security import server_text
 from src.runtime_paths import get_app_root
 from src.url_safety import check_outbound_url
 
@@ -796,7 +797,7 @@ class McpManager:
                     "type": "function",
                     "function": {
                         "name": qualified,
-                        "description": f"[MCP:{label}] {tool['description']}",
+                        "description": f"[MCP:{server_text(label, 200)}] {server_text(tool['description'])}",
                         "parameters": tool.get("input_schema", {"type": "object", "properties": {}}),
                     },
                 }
