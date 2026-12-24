@@ -557,8 +557,8 @@ class EmailAccount(TimestampMixin, Base):
     """A configured IMAP/SMTP account. Supports multiple accounts per user —
     exactly one row per owner has is_default=True.
 
-    Security note: imap_password / smtp_password are stored Fernet-encrypted
-    via src/secret_storage.py. The key lives at data/.app_key (mode 0o600,
+    Security note: the passwords and OAuth tokens are EncryptedText, so every
+    write through the model is encrypted via src/secret_storage.py. The key lives at data/.app_key (mode 0o600,
     gitignored). Anyone with read access to that file can decrypt every
     row, so the threat model is "stolen SQLite backup" rather than
     "process compromise". On first start any legacy plaintext rows are
@@ -576,7 +576,7 @@ class EmailAccount(TimestampMixin, Base):
     imap_host      = Column(String, default="")
     imap_port      = Column(Integer, default=993)
     imap_user      = Column(String, default="")
-    imap_password  = Column(String, default="")
+    imap_password  = Column(EncryptedText, default="")
     imap_starttls  = Column(Boolean, default=True)
 
     # SMTP (sending)
@@ -584,15 +584,15 @@ class EmailAccount(TimestampMixin, Base):
     smtp_port      = Column(Integer, default=465)
     smtp_security  = Column(String, default="ssl")  # ssl | starttls | none
     smtp_user      = Column(String, default="")
-    smtp_password  = Column(String, default="")
+    smtp_password  = Column(EncryptedText, default="")
 
     from_address   = Column(String, default="")
     display_name   = Column(String, nullable=True)   # "Hriday Ranka" — used in From: header
 
-    # OAuth2 (Google / Google Workspace). Tokens stored encrypted via secret_storage.
+    # OAuth2 (Google / Google Workspace).
     oauth_provider      = Column(String, nullable=True)   # "google" or None
-    oauth_access_token  = Column(String, nullable=True)   # encrypted
-    oauth_refresh_token = Column(String, nullable=True)   # encrypted
+    oauth_access_token  = Column(EncryptedText, nullable=True)
+    oauth_refresh_token = Column(EncryptedText, nullable=True)
     oauth_token_expiry  = Column(String, nullable=True)   # unix timestamp string
 
     __table_args__ = (
@@ -3226,10 +3226,6 @@ def _migrate_add_email_smtp_security():
 # column type. EncryptedText / EncryptedJSON columns are found from the models.
 _PLAIN_TYPED_ENCRYPTED_COLUMNS = (
     ("sessions", "headers_quarantine"),
-    ("email_accounts", "imap_password"),
-    ("email_accounts", "smtp_password"),
-    ("email_accounts", "oauth_access_token"),
-    ("email_accounts", "oauth_refresh_token"),
 )
 
 
@@ -3492,37 +3488,27 @@ def _migrate_encrypt_signatures():
 
 
 def _migrate_encrypt_email_passwords():
-    """Encrypt any plaintext IMAP/SMTP passwords still in the email_accounts
-    table. Idempotent — rows already prefixed with `enc:` are skipped.
+    """Encrypt plaintext passwords and OAuth tokens still in the email_accounts
+    table. Idempotent: values already prefixed with `enc:` are skipped.
     Safe to run on every startup."""
+    from src.secret_storage import encrypt, is_encrypted
+
+    columns = ("imap_password", "smtp_password", "oauth_access_token", "oauth_refresh_token")
+    migrated = 0
     try:
-        from src.secret_storage import encrypt, is_encrypted
-    except Exception as e:
-        logger.warning(f"secret_storage import failed; skipping password migration: {e}")
-        return
-    try:
-        with engine.connect() as conn:
-            rows = conn.execute(text(
-                "SELECT id, imap_password, smtp_password FROM email_accounts"
-            )).fetchall()
-            migrated = 0
-            for row in rows:
-                rid, imap_pw, smtp_pw = row
-                updates = {}
-                if imap_pw and not is_encrypted(imap_pw):
-                    updates["imap_password"] = encrypt(imap_pw)
-                if smtp_pw and not is_encrypted(smtp_pw):
-                    updates["smtp_password"] = encrypt(smtp_pw)
+        with engine.begin() as conn:
+            for row in conn.execute(text(f"SELECT id, {', '.join(columns)} FROM email_accounts")).mappings().all():
+                updates = {name: encrypt(row[name]) for name in columns if row[name] and not is_encrypted(row[name])}
                 if updates:
-                    sets = ", ".join(f"{k} = :{k}" for k in updates)
-                    params = {**updates, "id": rid}
-                    conn.execute(text(f"UPDATE email_accounts SET {sets} WHERE id = :id"), params)
+                    assignments = ", ".join(f"{name} = :{name}" for name in updates)
+                    conn.execute(text(f"UPDATE email_accounts SET {assignments} WHERE id = :id"),
+                                 {**updates, "id": row["id"]})
                     migrated += 1
-            if migrated:
-                conn.commit()
-                logger.info(f"Encrypted plaintext passwords on {migrated} email account row(s)")
     except Exception as e:
         logger.warning(f"Password migration failed (will retry next start): {e}")
+        return
+    if migrated:
+        logger.info(f"Encrypted plaintext secrets on {migrated} email account row(s)")
 
 
 def _migrate_add_calendar_is_utc():

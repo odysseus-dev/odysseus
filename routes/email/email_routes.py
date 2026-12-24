@@ -7289,11 +7289,10 @@ def setup_email_routes():
                     setattr(row, col_name, val)
             # Passwords: only update when a non-empty value is given.
             # Stored encrypted; see src/secret_storage.py.
-            from src.secret_storage import encrypt as _enc
             if data.get("imap_password"):
-                row.imap_password = _enc(data["imap_password"])
+                row.imap_password = data["imap_password"]
             if data.get("smtp_password"):
-                row.smtp_password = _enc(data["smtp_password"])
+                row.smtp_password = data["smtp_password"]
             clear_q = db.query(EmailAccount).filter(EmailAccount.id != row.id)
             clear_q = _email_account_owner_scope(clear_q, owner)
             clear_q.update({EmailAccount.is_default: False})
@@ -7379,7 +7378,6 @@ def setup_email_routes():
     async def create_email_account(data: dict, owner: str = Depends(require_email_browser_session)):
         """Create a new email account."""
         from core.database import SessionLocal, EmailAccount
-        from src.secret_storage import encrypt as _enc
         import uuid as _uuid
         name = (data.get("name") or "").strip()
         if not name:
@@ -7406,13 +7404,13 @@ def setup_email_routes():
                 imap_host=(data.get("imap_host") or "").strip(),
                 imap_port=imap_port,
                 imap_user=(data.get("imap_user") or "").strip(),
-                imap_password=_enc(data.get("imap_password") or ""),
+                imap_password=data.get("imap_password") or "",
                 imap_starttls=bool(data.get("imap_starttls", True)),
                 smtp_host=(data.get("smtp_host") or "").strip(),
                 smtp_port=smtp_port,
                 smtp_security=_smtp_security_mode({"smtp_security": data.get("smtp_security"), "smtp_port": smtp_port}),
                 smtp_user=(data.get("smtp_user") or "").strip(),
-                smtp_password=_enc(data.get("smtp_password") or ""),
+                smtp_password=data.get("smtp_password") or "",
                 from_address=(data.get("from_address") or "").strip(),
                 display_name=(data.get("display_name") or "").strip(),
                 # SECURITY: stamp the creator so all subsequent reads / mutations
@@ -7468,11 +7466,10 @@ def setup_email_routes():
                     setattr(row, key, bool(data[key]))
             # Passwords — only overwrite when a non-empty value is
             # provided. Stored encrypted; see src/secret_storage.py.
-            from src.secret_storage import encrypt as _enc
             if data.get("imap_password"):
-                row.imap_password = _enc(data["imap_password"])
+                row.imap_password = data["imap_password"]
             if data.get("smtp_password"):
-                row.smtp_password = _enc(data["smtp_password"])
+                row.smtp_password = data["smtp_password"]
             db.commit()
             return {"ok": True, "id": row.id}
         finally:
@@ -7676,14 +7673,10 @@ def setup_email_routes():
         # while keeping any edited form fields from the request. This lets the UI
         # test unsaved host/port changes without forcing the user to retype the
         # stored password.
-        # `imap_password` / `smtp_password` are Fernet-encrypted at rest
-        # (see _migrate_encrypt_email_passwords); decrypt before use so
-        # the test actually sends the real password to the server.
         acc_id = body.get("account_id")
         if acc_id:
             _assert_owns_account(acc_id, owner)
             from core.database import SessionLocal, EmailAccount
-            from src.secret_storage import decrypt as _decrypt
             db = SessionLocal()
             try:
                 row = db.get(EmailAccount, acc_id)
@@ -7693,13 +7686,13 @@ def setup_email_routes():
                     "imap_host": row.imap_host or "",
                     "imap_port": row.imap_port or 993,
                     "imap_user": row.imap_user or "",
-                    "imap_password": _decrypt(row.imap_password or ""),
+                    "imap_password": row.imap_password or "",
                     "imap_starttls": bool(row.imap_starttls),
                     "smtp_host": row.smtp_host or "",
                     "smtp_port": row.smtp_port or 465,
                     "smtp_security": _smtp_security_mode({"smtp_security": getattr(row, "smtp_security", ""), "smtp_port": row.smtp_port}),
                     "smtp_user": row.smtp_user or "",
-                    "smtp_password": _decrypt(row.smtp_password or ""),
+                    "smtp_password": row.smtp_password or "",
                     "oauth_provider": row.oauth_provider or "",
                     "oauth_access_token": row.oauth_access_token or "",
                     "oauth_refresh_token": row.oauth_refresh_token or "",
@@ -7825,7 +7818,6 @@ def setup_email_routes():
         except Exception:
             pass
         from core.database import SessionLocal, EmailAccount
-        from src.secret_storage import encrypt as _enc
         db = SessionLocal()
         try:
             row = db.query(EmailAccount).filter(EmailAccount.id == account_id).first()
@@ -7860,8 +7852,8 @@ def setup_email_routes():
                 return _RR("/?section=integrations&email_oauth_error=identity_verification_failed")
 
             row.oauth_provider = "google"
-            row.oauth_access_token = _enc(access_token)
-            row.oauth_refresh_token = _enc(refresh_token)
+            row.oauth_access_token = access_token
+            row.oauth_refresh_token = refresh_token
             row.oauth_token_expiry = expiry
             # Auto-fill Google IMAP/SMTP settings if not already configured.
             if not row.imap_host:

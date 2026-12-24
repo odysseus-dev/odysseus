@@ -40,7 +40,6 @@ from typing import Optional, List
 from src.email_mime import decode_text_part as _decode_text_part
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
-from src.secret_storage import decrypt as _decrypt
 from src.url_safety import OutboundAddressBlocked, connect_outbound_tcp
 from src.imap_expunge import copy_then_delete_uids
 
@@ -110,7 +109,6 @@ def _refresh_google_token(account_id: str) -> str | None:
     """Exchange the stored refresh token for a new access token and persist it."""
     import httpx
     from core.database import SessionLocal as _SL, EmailAccount as _EA
-    from src.secret_storage import encrypt as _enc, decrypt as _dec
     client_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
     client_secret = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
     if not client_id or not client_secret:
@@ -120,19 +118,16 @@ def _refresh_google_token(account_id: str) -> str | None:
         row = db.get(_EA, account_id)
         if not row or not row.oauth_refresh_token:
             return None
-        refresh_token = _dec(row.oauth_refresh_token or "")
-        if not refresh_token:
-            return None
         resp = httpx.post("https://oauth2.googleapis.com/token", data={
             "client_id": client_id,
             "client_secret": client_secret,
-            "refresh_token": refresh_token,
+            "refresh_token": row.oauth_refresh_token,
             "grant_type": "refresh_token",
         }, timeout=10)
         resp.raise_for_status()
         data = resp.json()
         access_token = data["access_token"]
-        row.oauth_access_token = _enc(access_token)
+        row.oauth_access_token = access_token
         row.oauth_token_expiry = str(int(time.time()) + data.get("expires_in", 3600))
         db.commit()
         return access_token
@@ -145,8 +140,7 @@ def _refresh_google_token(account_id: str) -> str | None:
 
 def _get_valid_google_token(account_id: str, cfg: dict) -> str | None:
     """Return a valid Google access token, refreshing if expired or missing."""
-    from src.secret_storage import decrypt as _dec
-    access_token = _dec(cfg.get("oauth_access_token") or "")
+    access_token = cfg.get("oauth_access_token") or ""
     expiry_str = cfg.get("oauth_token_expiry") or ""
     if access_token and expiry_str:
         try:
@@ -1519,11 +1513,11 @@ def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
                     "smtp_port": int(row.smtp_port or 465),
                     "smtp_security": _smtp_security_mode({"smtp_security": getattr(row, "smtp_security", ""), "smtp_port": row.smtp_port}),
                     "smtp_user": row.smtp_user or "",
-                    "smtp_password": _decrypt(row.smtp_password or ""),
+                    "smtp_password": row.smtp_password or "",
                     "imap_host": row.imap_host or "",
                     "imap_port": int(row.imap_port or 993),
                     "imap_user": row.imap_user or "",
-                    "imap_password": _decrypt(row.imap_password or ""),
+                    "imap_password": row.imap_password or "",
                     "imap_starttls": bool(row.imap_starttls),
                     "from_address": row.from_address or row.imap_user or "",
                     "oauth_provider": row.oauth_provider or "",
