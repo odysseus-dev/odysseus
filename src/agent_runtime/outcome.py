@@ -48,7 +48,7 @@ class RunOutcome:
     retry_safe: bool = False
     parent_run_id: str | None = None
     actual_model: str | None = None
-    images_as_links: bool = False  # see ToolRunSecurityContext.mixes_own_data
+    images_as_links: bool = False  # see ToolRunSecurityContext.images_as_links
     # Operations the server refused (authorization denied). Read from the
     # server-authored action receipt, never from model text.
     refusals: list[dict] = field(default_factory=list)

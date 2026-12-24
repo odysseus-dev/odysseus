@@ -670,6 +670,7 @@ async function _streamToHolder(modelIdx, sessionId, msg, holderEl, abortCtrl) {
 
         try {
           const json = JSON.parse(line.slice(6));
+          if (json.images_as_links) markdownModule.setImagesAsLinks(true);
 
           // Text delta (OpenAI format)
           if (json.choices?.[0]?.delta?.content) {

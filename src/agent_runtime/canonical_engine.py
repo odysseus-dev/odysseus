@@ -1485,7 +1485,7 @@ async def stream_execution(options, profile):
                     state.rounds += 1
                     state.usage.begin_round()
                     yield event({'type': 'agent_step', 'round': state.rounds,
-                                 **({'images_as_links': True} if security.mixes_own_data else {})})
+                                 **({'images_as_links': True} if security.images_as_links else {})})
                 if context_budget and d13 is None and not defer_context and approval_exchange is None:
                     requested_output = max(0, int(options.get('max_tokens', 4096) or 0))
                     history = trim_for_context(history, max(1, int(context_budget) - requested_output))

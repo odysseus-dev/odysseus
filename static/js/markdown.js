@@ -84,9 +84,9 @@ function _loadStylesheet(href) {
   });
 }
 
-// An answer that mixes the user's own data with text from outside may name an
-// image whose address holds that data, and showing it would send the address.
-// While this is on, images from other sites are links and diagrams are code.
+// Text from outside can ask the model for an image whose address holds what the
+// chat knows, and showing it would send that address without a click. While this
+// is on, images from other sites are links and diagrams are code.
 // Documents (`shortcodes: false`) and notes follow their own rules.
 let _imagesAsLinks = false;
 

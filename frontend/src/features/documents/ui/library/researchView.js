@@ -138,7 +138,7 @@ export function createResearchView(deps) {
 
     const summary = (detail.summary || detail.report_summary || detail.result || detail.raw_report || '').toString().trim();
     const summaryHtml = summary
-      ? `<div class="doclib-research-summary"><div class="doclib-research-section-label">Report</div><div>${markdownModule?.mdToHtml ? markdownModule.mdToHtml(summary) : esc(summary)}</div></div>`
+      ? `<div class="doclib-research-summary"><div class="doclib-research-section-label">Report</div><div>${markdownModule?.mdToHtml ? markdownModule.withImagesAsLinks(true, () => markdownModule.mdToHtml(summary)) : esc(summary)}</div></div>`
       : '';
 
     preview.innerHTML =

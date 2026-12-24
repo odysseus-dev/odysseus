@@ -96,6 +96,7 @@ from src.tool_policy import (
     web_search_enabled_for_turn,
 )
 from src.tool_approvals import tool_approval_store
+from src.tool_capabilities import ToolRunSecurityContext
 from src.tool_approval_scopes import stamp_chat_session_grant
 from src.tool_history import REPLAY_ONLY_EVENT_KEYS
 from src.tool_security import delegated_credential_blocked_tools
@@ -429,7 +430,7 @@ class _AgentRenderState:
 
     def __init__(self, takeover=None, images_as_links=False):
         self.takeover = takeover  # why a teacher answers instead of the chosen model
-        self.images_as_links = images_as_links  # see ToolRunSecurityContext.mixes_own_data
+        self.images_as_links = images_as_links  # see ToolRunSecurityContext.images_as_links
         self.owner = "streamed"
         self.content = ""
         self.replaced_turn = False
@@ -4480,7 +4481,14 @@ def setup_chat_routes(
             if not _stream_session_current():
                 raise asyncio.CancelledError
 
+        # What the chat holds before this answer. A tool can add to it: agent_step says so.
+        _chat_context = ToolRunSecurityContext()
+        _chat_context.observe_messages(ctx.messages)
+        _images_as_links = {"images_as_links": True} if _chat_context.images_as_links else {}
+
         def _append_stream_message(reply):
+            if _images_as_links:
+                reply.metadata = {**(reply.metadata or {}), **_images_as_links}
             if not session_manager.add_stream_message(sess, reply, _session_identity):
                 raise asyncio.CancelledError
 
@@ -4505,7 +4513,7 @@ def setup_chat_routes(
             # Register active stream for partial-save safety net
             _active_streams[session] = stream_record
             if not tool_approval_continuation:
-                yield f"data: {json.dumps({'type': 'turn_mode', 'mode': _effective_mode, 'auto_escalated': auto_escalated})}\n\n"
+                yield f"data: {json.dumps({'type': 'turn_mode', 'mode': _effective_mode, 'auto_escalated': auto_escalated, **_images_as_links})}\n\n"
 
             # The client sent a workspace the server refused to bind (deleted
             # folder, file path, sensitive dir, filesystem root). Tell it up
@@ -4591,7 +4599,7 @@ def setup_chat_routes(
                             if not _s or not _stream_session_current():
                                 logger.warning(f"Session {_sid} expired before research completed")
                                 return
-                            _md = {"research": True, "model": _s.model}
+                            _md = {"research": True, "images_as_links": True, "model": _s.model}
                             if _sources:
                                 _md["research_sources"] = _sources
                             if _findings:

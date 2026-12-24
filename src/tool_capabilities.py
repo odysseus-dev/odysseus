@@ -1106,7 +1106,9 @@ _EXTERNAL_MESSAGE_SOURCES = frozenset(
     }
 )
 _EXTERNAL_MESSAGE_SOURCE_PREFIXES = ("web page:",)
-_CONTROL_PLANE_CONTEXT_SOURCES = frozenset(
+_OPENED_FILE_SOURCES = frozenset(
+    {"active editor document", "active email reader", "current chat uploaded files"})
+_CONTROL_PLANE_CONTEXT_SOURCES = _OPENED_FILE_SOURCES | frozenset(
     {
         "skills",
         # The owner's skill names and descriptions (ChatProcessor's index of
@@ -1117,10 +1119,7 @@ _CONTROL_PLANE_CONTEXT_SOURCES = frozenset(
         "integrations",
         "mcp tools",
         "agents.md",
-        "active editor document",
-        "active email reader",
         "email writing style",
-        "current chat uploaded files",
         "saved memory: minimal context",
         "recent tool context",
     }
@@ -1486,12 +1485,14 @@ class ToolRunSecurityContext:
     # None means "unknown": an inherited taint then counts as external. Only a
     # server handoff that tracked the origin (a teacher takeover) passes False.
     external_origin_seen: bool | None = None
-    # The user's data is in this run. Together with outside text, which may ask
-    # to send it away, the answer must not contact other sites (`mixes_own_data`).
+    # The user's data is in this run.
     own_data_read: bool = False
     # It was read after outside text was seen, so that text may have asked for
     # it: contacting an address of the model's choice asks first.
     private_read_after_outside: bool = False
+    # A file, document or mail that the user opened or attached is in this run.
+    # Tools do not ask because of it, but it can still hold text from outside.
+    opened_file_seen: bool = False
     # Owner and workspace a replayed observation's signature must match.
     provenance_owner: str = ""
     provenance_workspace: str = ""
@@ -1510,7 +1511,7 @@ class ToolRunSecurityContext:
             )
         ):
             self.prompt_external_untrusted_seen = True
-        self.private_read_after_outside |= self.mixes_own_data
+        self.private_read_after_outside |= self.own_data_read and self._outside_text_seen
 
     def observe_messages(self, messages: Iterable[dict]) -> None:
         """Promote untrusted prompt context without deriving authority from messages."""
@@ -1521,8 +1522,12 @@ class ToolRunSecurityContext:
             if not isinstance(message, dict):
                 continue
             metadata = message.get("metadata")
-            if not isinstance(metadata, dict) or metadata.get("trusted") is not False:
+            if not isinstance(metadata, dict):
                 continue
+            self.opened_file_seen |= bool(metadata.get("attachments"))
+            if metadata.get("trusted") is not False:
+                continue
+            self.opened_file_seen |= metadata.get("source") in _OPENED_FILE_SOURCES
             if metadata.get("tool_gate_untrusted") is not True:
                 if messages_contain_external_untrusted_context([message]):
                     self.external_untrusted_context_seen = True
@@ -1546,9 +1551,13 @@ class ToolRunSecurityContext:
             not self.external_sources or any(map(_written_outside, self.external_sources)))
 
     @property
-    def mixes_own_data(self) -> bool:
-        """The user's data and outside text are in one run: images in its answer show as links."""
-        return self.own_data_read and self._outside_text_seen
+    def images_as_links(self) -> bool:
+        """Whether the answer shows images from other sites as links.
+
+        Outside text can ask the model to put what it knows in the address of an
+        image. Showing that image would send the address without a click.
+        """
+        return self.opened_file_seen or self._outside_text_seen
 
     def _note_private_read(self, tool_name: Any) -> None:
         if _reads_own_data(tool_name):

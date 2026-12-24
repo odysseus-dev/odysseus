@@ -4126,6 +4126,7 @@ import { invalidateSettings } from './appConfig.js';
             }
             try {
               const json = JSON.parse(data);
+              if (json.images_as_links && !_isBg) markdownModule.setImagesAsLinks(true);
               if (['stable', 'complete', 'error', 'agent_terminal', 'chat_terminal'].includes(json.type)) {
                 _cancelThinkingTimer();
                 _removeThinkingSpinner();
@@ -5241,7 +5242,6 @@ import { invalidateSettings } from './appConfig.js';
 
               } else if (json.type === 'agent_step') {
                 if (!_turnRendering.accepts(json)) continue;
-                if (json.images_as_links && !_isBg) markdownModule.setImagesAsLinks(true);
                 if (!startsContinuationRound(json)) {
                   // Keep the current label stable; the TTFT ticker owns it
                   // until visible output arrives.
@@ -6491,6 +6491,7 @@ import { invalidateSettings } from './appConfig.js';
           }
           let json;
           try { json = JSON.parse(payload); } catch (_) { continue; }
+          if (json.images_as_links) markdownModule.setImagesAsLinks(true);
           if (eventIsError || ['stable', 'complete', 'error', 'agent_terminal', 'chat_terminal'].includes(json.type)) replayRendering.settle();
           if (eventIsError) {
             replayError = createTerminalStreamError(json);
@@ -6617,7 +6618,6 @@ import { invalidateSettings } from './appConfig.js';
               replayNodes.push(note);
               startReplayRound();
             } else if (json.type === 'agent_step') {
-              if (json.images_as_links) markdownModule.setImagesAsLinks(true);
               if (replayRendering.accepts(json) && startsContinuationRound(json)) startReplayRound();
             }
           }
@@ -7544,6 +7544,7 @@ import { invalidateSettings } from './appConfig.js';
             }
             var findingsBox = chatRenderer.buildFindingsBox(resultData.raw_findings);
             var cleanResult = resultData.result;
+            markdownModule.setImagesAsLinks(true);
             // Build DOM directly to avoid double-processing through addMessage
             chatRenderer.hideWelcomeScreen();
             var _box = document.getElementById('chat-history');
@@ -7714,6 +7715,7 @@ import { invalidateSettings } from './appConfig.js';
                     srcHtml = _buildSourcesBox(rData.sources, 'research');
                   }
                   var findingsHtml = chatRenderer.buildFindingsBox(rData.raw_findings);
+                  markdownModule.setImagesAsLinks(true);
                   bodyDiv.innerHTML = srcHtml + markdownModule.processWithThinking(
                     markdownModule.squashOutsideCode(rData.result)
                   ) + findingsHtml;

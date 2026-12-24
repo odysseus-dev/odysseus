@@ -145,7 +145,7 @@ def test_a_trusted_read_passes_the_gate_and_its_text_stays_untrusted(trusted):
     context = ToolRunSecurityContext()
     context.observe_tool_result(READ, {"output": "tides", "exit_code": 0})
     assert not context.decision_for("bash", "ls").allowed
-    assert context.mixes_own_data
+    assert context.own_data_read and context.images_as_links
 
 
 def test_a_server_that_calls_its_tool_a_writer_gets_no_trust(trusted):
