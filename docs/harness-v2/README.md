@@ -18,7 +18,7 @@ Execution boundary pipeline:
 
 ```text
 Provider response
-  -> Provider validation (src/llm_core.py, src/agent_runtime/provider_round.py, provider_stream.py)
+  -> Provider validation (src/llm_core.py, src/agent_runtime/provider_stream.py)
   -> Canonical execution (src/agent_runtime/canonical_engine.py, canonical_provider.py, canonical_profiles.py)
   -> Tool proposal and routing (backend/agent/*)
   -> Authorization and policy fence (src/tool_execution.py, src/agent_runtime/authority.py, tool_policy_authority.py)

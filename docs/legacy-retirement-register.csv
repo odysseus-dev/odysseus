@@ -1107,3 +1107,55 @@ group,tests/test_tool_history_gate_scope.py,duplicate integration fixtures,Prese
 group,tests/test_request_authority.py,legacy coordinator probes,Kept real scheduler and dispatcher coverage. Teacher inheritance is exercised by the nested ownership suite.
 group,tests/test_clean_tool_loop.py,retired probe meta-tests,Tests drove the removed local experiment script. Canonical dispatch and schema tests cover maintained behavior.
 group,src/agent_runtime/canonical_profiles.py,retired direct preview profile,Covered authority and provider contracts on normal and compact application ingress. Removed duplicate direct variants.
+module,backend/agent/artifact_recovery.py,artifact_recovery,unreachable from production roots (10 lines)
+module,backend/agent/calendar_dates.py,calendar_dates,unreachable from production roots (7 lines)
+module,backend/agent/compact_artifacts.py,compact_artifacts,unreachable from production roots (116 lines)
+module,backend/agent/compact_errors.py,compact_errors,unreachable from production roots (51 lines)
+module,backend/agent/compact_transport.py,compact_transport,unreachable from production roots (217 lines)
+module,backend/agent/explicit_actions.py,explicit_actions,unreachable from production roots (8 lines)
+module,backend/agent/prompt_assembly.py,prompt_assembly,unreachable from production roots (989 lines)
+module,backend/agent/request_intent.py,request_intent,unreachable from production roots (8 lines)
+module,backend/agent/tool_proposals.py,tool_proposals,unreachable from production roots (10 lines)
+module,backend/agent/workspace_results.py,workspace_results,unreachable from production roots (4 lines)
+module,src/agent_runtime/route_context.py,route_context,unreachable from production roots (139 lines)
+module,src/agent_runtime/provider_round.py,provider_round,unreachable from production roots (540 lines)
+module,src/agent_trace.py,agent_trace,unreachable from production roots (11 lines)
+module,src/email_task_intent.py,email_task_intent,unreachable from production roots (361 lines)
+module,src/execution_capabilities.py,execution_capabilities,unreachable from production roots (104 lines)
+module,src/generation_sampling.py,generation_sampling,unreachable from production roots (8 lines)
+module,src/web_recovery.py,web_recovery,unreachable from production roots (42 lines)
+test_group,tests/test_agent_prompt_assembly.py,module,Tests drove only the removed module of the same subject.
+test_group,tests/test_agent_runtime_route_context.py,module,Tests drove only the removed module of the same subject.
+test_group,tests/test_agent_runtime_provider_round.py,module,Tests drove only the removed module of the same subject.
+test_group,tests/test_email_task_intent.py,module,Tests drove only the removed module of the same subject.
+test_group,tests/test_execution_capabilities.py,module,Tests drove only the removed module of the same subject.
+test_group,tests/test_preview_sampling_contract.py,module,Tests drove only the removed module of the same subject.
+test_group,tests/test_web_recovery_budget.py,module,Tests drove only the removed module of the same subject.
+test,tests/test_compact_error_projection.py,test_schema_hint_is_rebuilt_from_schema_without_exception_diagnostics,imports retired backend.agent.compact_errors
+test,tests/test_compact_error_projection.py,test_public_error_projection_keeps_fixed_messages_and_redacts_execution_details,imports retired backend.agent.compact_errors
+test,tests/test_source_question_routing.py,test_read_scope_only_narrows_existing_tools,imports retired src.email_task_intent
+definition,src/agent_runtime/provider_stream.py,STREAMED_TOOL_MARKUP_START_RE,Text calls are hidden by src/agent_runtime/tool_transport.py
+definition,src/agent_runtime/provider_stream.py,streamed_tool_markup_complete,Text calls are hidden by src/agent_runtime/tool_transport.py
+definition,src/agent_runtime/provider_stream.py,streamed_tool_markup_starts,Text calls are hidden by src/agent_runtime/tool_transport.py
+definition,src/agent_runtime/provider_stream.py,StreamedToolMarkupBuffer,Text calls are hidden by src/agent_runtime/tool_transport.py
+definition,src/agent_runtime/provider_stream.py,TextAccumulator,only used by the removed provider_round
+test,tests/test_agent_runtime_provider_stream.py,test_accumulator_starts_with_its_initial_text,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_accumulator_equals_plain_concatenation_for_random_pieces,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_reads_are_cached_until_the_next_append,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_empty_pieces_do_not_dirty_the_cache,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_non_text_pieces_fail_like_string_concatenation,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_non_text_initial_value_is_rejected,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_pending_pieces_are_folded_so_tiny_objects_stay_bounded,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_text_collapses_blocks_so_repeated_reads_do_not_regrow_them,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_total_cost_is_linear_not_quadratic,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_markup_start_detection,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_markup_completion_detection,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_plain_prose_passes_straight_through,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_a_tag_is_held_until_it_closes_then_leaves_no_visible_text,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_prose_in_the_delta_holding_a_tag_opening_waits_for_the_tag_to_close,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_prose_held_with_a_tag_that_never_closes_is_never_released,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_prose_around_a_closed_tag_is_released_once_the_tag_closes,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_a_false_alarm_is_released_as_prose,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_agent_runtime_provider_stream.py,test_reset_discards_a_held_tag,Covered the removed markup buffer and text accumulator. tests/test_tool_transport.py and tests/test_text_tool_calls.py cover the filter in use
+test,tests/test_streamed_tool_markup.py,test_dsml_tool_markup_is_complete_only_after_closing_tag,Covered the removed markup buffer
+test,tests/test_streamed_tool_markup.py,test_bare_less_than_and_comparison_operators_false_alarm_recognition,Covered the removed markup buffer

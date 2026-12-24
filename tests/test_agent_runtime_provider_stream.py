@@ -1,121 +1,17 @@
-"""Bounded accumulators and typed observations for a provider stream."""
+"""Typed observations for a provider stream."""
 
 import json
-import random
-import time
 
 import pytest
 
 from src.agent_runtime.provider_stream import (
     StreamEventKind,
-    StreamedToolMarkupBuffer,
-    TextAccumulator,
     UsageAccumulator,
     UsageObservation,
     classify_stream_chunk,
     parse_cost_usd,
     parse_usage_observation,
-    streamed_tool_markup_complete,
-    streamed_tool_markup_starts,
 )
-
-
-# --- TextAccumulator --------------------------------------------------------
-
-def test_accumulator_starts_with_its_initial_text():
-    acc = TextAccumulator("seed")
-
-    assert acc.text == "seed"
-    assert len(acc) == 4
-
-
-def test_accumulator_equals_plain_concatenation_for_random_pieces():
-    rng = random.Random(7)
-    pieces = [
-        "".join(rng.choice("ab<>é😀 \n") for _ in range(rng.randint(0, 9)))
-        for _ in range(5000)
-    ]
-    acc = TextAccumulator("start:")
-    expected = "start:"
-    for index, piece in enumerate(pieces):
-        acc.append(piece)
-        expected += piece
-        if index % 997 == 0:
-            assert acc.text == expected
-    assert acc.text == expected
-    assert len(acc) == len(expected)
-
-
-def test_reads_are_cached_until_the_next_append():
-    acc = TextAccumulator()
-    acc.append("a")
-    acc.append("b")
-
-    first = acc.text
-    assert acc.text is first
-    acc.append("c")
-    assert acc.text == "abc"
-    assert acc.text is acc.text
-
-
-def test_empty_pieces_do_not_dirty_the_cache():
-    acc = TextAccumulator("x")
-    cached = acc.text
-    acc.append("")
-
-    assert acc.text is cached
-    assert len(acc) == 1
-
-
-@pytest.mark.parametrize("bad", [None, 3, b"x", ["x"]])
-def test_non_text_pieces_fail_like_string_concatenation(bad):
-    acc = TextAccumulator("ok")
-
-    with pytest.raises(TypeError):
-        acc.append(bad)
-    assert acc.text == "ok"
-
-
-def test_non_text_initial_value_is_rejected():
-    with pytest.raises(TypeError):
-        TextAccumulator(None)
-
-
-def test_pending_pieces_are_folded_so_tiny_objects_stay_bounded():
-    acc = TextAccumulator()
-    for _ in range(TextAccumulator.FOLD_PARTS * 3 + 5):
-        acc.append("x")
-
-    assert len(acc._pending) < TextAccumulator.FOLD_PARTS
-    assert acc.text == "x" * (TextAccumulator.FOLD_PARTS * 3 + 5)
-
-
-def test_text_collapses_blocks_so_repeated_reads_do_not_regrow_them():
-    acc = TextAccumulator()
-    for _ in range(TextAccumulator.FOLD_PARTS * 2):
-        acc.append("y")
-    acc.text
-
-    assert len(acc._blocks) == 1
-    assert acc._pending == []
-
-
-def test_total_cost_is_linear_not_quadratic():
-    """Appending 4x the pieces must cost about 4x, not 16x."""
-
-    def elapsed(count):
-        acc = TextAccumulator()
-        piece = "x" * 64
-        started = time.perf_counter()
-        for _ in range(count):
-            acc.append(piece)
-        assert len(acc.text) == count * 64
-        return time.perf_counter() - started
-
-    small = min(elapsed(30000) for _ in range(3))
-    large = min(elapsed(120000) for _ in range(3))
-
-    assert large / max(small, 1e-6) < 10, (small, large)
 
 
 # --- event classification ---------------------------------------------------
@@ -308,84 +204,8 @@ def test_only_truthy_speeds_replace_the_last_report():
     assert (totals.gen_tps, totals.prefill_tps) == (30, 60)
 
 
-# --- textual tool markup ----------------------------------------------------
-
-@pytest.mark.parametrize(
-    "text, starts",
-    [
-        ("plain prose", False),
-        ("<tool_call>", True),
-        ("I will search<tool_cal", True),
-        ("<invoke name=x>", True),
-        ("x <", True),
-        (" < 2", False),
-        ("a < b and c > d", False),
-        ("", False),
-    ],
-)
-def test_markup_start_detection(text, starts):
-    assert streamed_tool_markup_starts(text) is starts
-
-
-def test_markup_completion_detection():
-    assert not streamed_tool_markup_complete("<tool_call>{}")
-    assert streamed_tool_markup_complete("<tool_call>{}</tool_call>")
-    assert streamed_tool_markup_complete("<invoke name=x></invoke>")
-
-
 def _feed(buffer, deltas):
     return [buffer.feed(delta) for delta in deltas]
-
-
-def test_plain_prose_passes_straight_through():
-    assert _feed(StreamedToolMarkupBuffer(), ["Hello ", "world"]) == ["Hello ", "world"]
-
-
-def test_a_tag_is_held_until_it_closes_then_leaves_no_visible_text():
-    buffer = StreamedToolMarkupBuffer()
-
-    assert _feed(buffer, ["Hello ", "<tool_c", "all>", '{"x":1}', "</tool_call>", " bye"]) == [
-        "Hello ", None, None, None, None, " bye",
-    ]
-
-
-def test_prose_in_the_delta_holding_a_tag_opening_waits_for_the_tag_to_close():
-    buffer = StreamedToolMarkupBuffer()
-
-    assert buffer.feed("one <tool_c") is None
-    # Closing the tag releases the prose that was held with it.
-    assert buffer.feed("all>x</tool_call>") == "one"
-    assert buffer.feed("after") == "after"
-
-
-def test_prose_held_with_a_tag_that_never_closes_is_never_released():
-    buffer = StreamedToolMarkupBuffer()
-
-    assert buffer.feed("one <tool_c") is None
-    buffer.reset()
-    assert buffer.feed("two") == "two"
-
-
-def test_prose_around_a_closed_tag_is_released_once_the_tag_closes():
-    buffer = StreamedToolMarkupBuffer()
-
-    assert buffer.feed("before <tool_call>") is None
-    assert buffer.feed("{}</tool_call> after") == "before  after"
-
-
-def test_a_false_alarm_is_released_as_prose():
-    buffer = StreamedToolMarkupBuffer()
-
-    assert _feed(buffer, ["x ", "<", " 2 done"]) == ["x ", None, "< 2 done"]
-    assert buffer.feed("next") == "next"
-
-
-def test_reset_discards_a_held_tag():
-    buffer = StreamedToolMarkupBuffer()
-    buffer.feed("<tool_c")
-    buffer.reset()
-
-    assert buffer.feed("two") == "two"
 
 
 # --- provider cost ----------------------------------------------------------
