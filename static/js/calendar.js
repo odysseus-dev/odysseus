@@ -11,12 +11,9 @@ import { attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { escapeHtml } from './shared/domain/html.js';
 import {
-  WEEKDAYS, WEEKDAYS_SUN, MONTHS, MON_SHORT,
-  CAL_PALETTE, CAL_COLORS, _CAL_CUSTOM_GRADIENT, _TYPE_PALETTE,
-  _trashIcon, _moreIcon, _bellIcon,
-  _isCalBgImage, _calBgImageUrl, _calBgCss, _cssUrlEscape,
-  _calReadableTextColor,
-  _ds, _addDays, _shiftDT, _tzOffset, _localDateOf,
+  WEEKDAYS, WEEKDAYS_SUN, MONTHS, MON_SHORT, CAL_PALETTE, CAL_COLORS, _CAL_CUSTOM_GRADIENT,
+  _TYPE_PALETTE, _trashIcon, _moreIcon, _bellIcon, _isCalBgImage, _calBgImageUrl, _cssUrlEscape,
+  _calReadableTextColor, _ds, _shiftDT, _tzOffset, _localDateOf,
 } from './calendar/utils.js';
 
 const API_BASE = window.location.origin;
@@ -992,23 +989,7 @@ function _renderEmpty() {
   document.getElementById('cal-empty-caldav')?.addEventListener('click', (e) => {
     e.preventDefault();
     closeCalendar();
-    // Integrations is an admin tab — settingsModule.open() only sets
-    // the .active class for admin tabs; the actual panel renders via
-    // adminModule.open(). Without the admin-first branch the modal
-    // appears with Integrations highlighted but showing the previous
-    // panel, so the user has to click the tab again to land there.
-    if (window.adminModule && typeof window.adminModule.open === 'function') {
-      try { window.adminModule.open('integrations'); return; } catch (_) {}
-    }
-    if (window.settingsModule && typeof window.settingsModule.open === 'function') {
-      try { window.settingsModule.open('integrations'); return; } catch (_) {}
-    }
-    const modal = document.getElementById('settings-modal');
-    if (modal) {
-      modal.classList.remove('hidden');
-      const tab = modal.querySelector('[data-settings-tab="integrations"]');
-      if (tab) tab.click();
-    }
+    window.settingsModule.open('integrations');
   });
 }
 
@@ -1850,7 +1831,6 @@ async function _renderWeek() {
       const ev = _events.find(x => x.uid === uid);
       if (!ev || !grid || !ds) return;
       const startMin = _timeToMin(ev.dtstart) ?? 0;
-      const initialTop = parseFloat(block.style.top || '0');
       const gridRect = grid.getBoundingClientRect();
       let newEndMin = startMin;
       let resized = false;
@@ -3104,8 +3084,7 @@ async function _showCalSettings() {
       }, 30);
     } catch (err) {
       btn.disabled = false;
-      if (window.showError) window.showError(err.message || 'Failed to create calendar');
-      else console.error(err);
+      uiModule.showError(err.message || 'Failed to create calendar');
     }
   });
 
@@ -3233,15 +3212,7 @@ async function _showCalSettings() {
   overlay.querySelector('#cal-settings-open-caldav')?.addEventListener('click', (e) => {
     e.preventDefault();
     cleanup();
-    if (window.settingsModule && typeof window.settingsModule.open === 'function') {
-      try { window.settingsModule.open('integrations'); return; } catch (_) {}
-    }
-    const modal = document.getElementById('settings-modal');
-    if (modal) {
-      modal.classList.remove('hidden');
-      const tabBtn = modal.querySelector('[data-settings-tab="integrations"]');
-      if (tabBtn) tabBtn.click();
-    }
+    window.settingsModule.open('integrations');
   });
 }
 
@@ -3985,19 +3956,6 @@ function _fmtTime(s) {
     }
   }
   return s.slice(11, 16);
-}
-
-function _fmtTimeSeconds(s) {
-  if (!s || s.length < 16) return '';
-  if (/[Zz]$|[+\-]\d{2}:?\d{2}$/.test(s)) {
-    const d = new Date(s);
-    if (!isNaN(d)) {
-      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-    }
-  }
-  const m = String(s).match(/T(\d{2}:\d{2})(?::(\d{2}))?/);
-  if (!m) return '';
-  return `${m[1]}:${m[2] || '00'}`;
 }
 
 function _timeToMin(iso) {

@@ -42,15 +42,3 @@ def test_user_skill_card_does_not_collapse_while_editing():
         "user-skill card click handler must skip collapse while a "
         ".skill-md-editor is present (issue #4002)"
     )
-
-
-def test_builtin_card_does_not_collapse_while_editing():
-    text = SRC.read_text(encoding="utf-8")
-    # The built-in capability card has a single handler ending in
-    # _expandBuiltinCard; take the click handler that immediately precedes it.
-    before = text[: text.index("_expandBuiltinCard(card, b.name)")]
-    body = before[before.rindex("card.addEventListener('click'"):]
-    assert GUARD.search(body), (
-        "built-in capability card click handler must skip collapse while a "
-        ".skill-md-editor is present (issue #4002)"
-    )

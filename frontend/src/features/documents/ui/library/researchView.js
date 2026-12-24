@@ -460,17 +460,6 @@ export function createResearchView(deps) {
       }
     });
 
-    document.getElementById('doclib-research-archived-btn')?.addEventListener('click', (e) => {
-      _researchArchivedView = !_researchArchivedView;
-      e.currentTarget.classList.toggle('active', _researchArchivedView);
-      e.currentTarget.title = _researchArchivedView ? 'Show active research' : 'Show archived research';
-      if (_researchSelectMode) {
-        _researchSelectMode = false;
-        _researchSelected.clear();
-        document.getElementById('doclib-research-bulk')?.classList.add('hidden');
-      }
-      load();
-    });
 
     document.getElementById('doclib-research-bulk-cancel')?.addEventListener('click', () => {
       _researchSelectMode = false;

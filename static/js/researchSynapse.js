@@ -19,7 +19,6 @@ const PHASE_LABEL = {
 };
 
 function rand(a, b) { return Math.random() * (b - a) + a; }
-function pick(arr)  { return arr[Math.floor(Math.random() * arr.length)]; }
 
 export default function createResearchSynapse(container, opts = {}) {
   const W = 520, H = 220;

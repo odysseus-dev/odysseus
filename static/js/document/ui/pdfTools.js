@@ -1020,72 +1020,6 @@ function _removeAnnotation(refOrId, explicitDocId = null) {
   _schedulePdfPaneSave(docId);
 }
 
-// Prompt user for an instruction and ask the backend's VL pipeline to propose annotations
-async function _aiFillAnnotations(docId = _getActiveDocId()) {
-  if (!docId) return;
-  const doc = _getDoc(docId);
-  if (!doc) return;
-
-  const instruction = typeof window !== 'undefined' && window.prompt
-    ? window.prompt('What should the AI fill in?\n(e.g. "My name is Jane Doe, address 123 Main St, dob 1990-01-15")')
-    : null;
-  if (!instruction || !instruction.trim()) return;
-
-  _setPdfSaveStatus('saving', undefined, docId);
-  const btn = typeof document !== 'undefined' ? document.getElementById('doc-pdf-ai-fill-btn') : null;
-  if (btn) { btn.disabled = true; btn.textContent = 'Thinking…'; }
-  try {
-    const apiBase = _getApiBase();
-    const res = await fetch(`${apiBase}/api/document/${docId}/ai-fill-annotations`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ instruction: instruction.trim() }),
-    });
-    if (!res.ok) {
-      const t = await res.text().catch(() => res.statusText);
-      throw new Error(t || res.statusText);
-    }
-    const data = await res.json();
-    const proposed = (data && data.annotations) || [];
-    if (!proposed.length) {
-      _setPdfSaveStatus('idle', undefined, docId);
-      const ui = _getUiModule();
-      if (ui?.showToast) ui.showToast('AI found nothing to fill');
-      return;
-    }
-    const existing = _parseAnnotations(doc.content || '');
-    const combined = existing.slice();
-    for (const a of proposed) {
-      combined.push({
-        id: _newAnnotationId(),
-        page: parseInt(a.page, 10) || 1,
-        x: Math.max(0, Math.min(100, parseFloat(a.x) || 0)),
-        y: Math.max(0, Math.min(100, parseFloat(a.y) || 0)),
-        w: Math.max(0.5, Math.min(100, parseFloat(a.w) || 22)),
-        h: Math.max(0.3, Math.min(100, parseFloat(a.h) || 3.5)),
-        value: String(a.value || ''),
-      });
-    }
-    const newMd = _writeAnnotations(doc.content || '', combined);
-    _cancelPdfPaneSave(docId);
-    const ok = await _persistPdfDocument(docId, newMd);
-    if (!ok) {
-      throw new Error('Save failed');
-    }
-    _setPdfSaveStatus('saved', undefined, docId);
-    const ui = _getUiModule();
-    if (ui?.showToast) ui.showToast(`AI added ${proposed.length} annotations`);
-    if (docId === _getActiveDocId()) {
-      _renderPdfPane(docId);
-    }
-  } catch (e) {
-    console.error('AI fill failed:', e);
-    _setPdfSaveStatus('error', `AI fill failed: ${e.message || e}`, docId);
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'AI fill'; }
-  }
-}
-
 function _cleanupPdfDocState(docId) {
   if (!docId) return;
   const wasMounted = _pdfMountedDocId === docId;
@@ -1172,7 +1106,6 @@ function initPdfTools(options = {}) {
     await _flushPdfPaneSave(id);
     if (id === _getActiveDocId()) _renderPdfPane(id);
   });
-  bind('doc-pdf-ai-fill-btn', () => _aiFillAnnotations());
   const beforeUnload = () => {
     for (const docId of Array.from(_pdfPaneSaveTimers.keys())) {
       _cancelPdfPaneSave(docId);
@@ -1242,7 +1175,6 @@ export {
   _renderPdfPane,
   _buildAnnotation,
   _removeAnnotation,
-  _aiFillAnnotations,
   _schedulePdfPaneSave,
   _cancelPdfPaneSave,
   _hasPendingPdfPaneSave,

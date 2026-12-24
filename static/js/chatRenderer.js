@@ -5,9 +5,7 @@ import uiModule from './ui.js?v=20260916largetoolscroll1';
 import markdownModule from './markdown.js';
 import { generatedImageResult } from './generatedImageResult.js';
 import { svgifyEmoji } from './markdown.js';
-import { addAITTSButton } from './tts-ai.js';
 import { providerLogo, providerLabel } from './providers.js';
-import settingsModule from './settings.js?v=20260912writingstyle3';
 import spinnerModule from './spinner.js';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { loadPanel } from './panels.js?v=20260909movepicklayer1';
@@ -1420,21 +1418,6 @@ export function getSessionCost(sessionId) {
   } catch (_e) { return 0; }
 }
 
-/** Reset session cost for the given session (defaults to current). */
-export function resetSessionCost(sessionId) {
-  const sid = sessionId || (window.sessionModule && window.sessionModule.getCurrentSessionId());
-  if (!sid) return;
-  try {
-    const costs = _readCostLedger(_COST_KEY);
-    costs.delete(sid);
-    _writeCostLedger(_COST_KEY, costs);
-    const runCosts = _readCostRunLedger();
-    runCosts.delete(sid);
-    _writeCostRunLedger(runCosts);
-  } catch (_e) { /* ignore */ }
-  updateSessionCostUI();
-}
-
 /** Update the persistent session-cost badge in the input bar. */
 export function updateSessionCostUI() {
   const el = document.getElementById('session-cost-display');
@@ -1974,8 +1957,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
     import('./tasks.js?v=20260914taskmodel1').then(mod => {
       const open = mod.openTasks || (mod.default && mod.default.openTasks);
       if (open) open(id);
-      else { const b = document.getElementById('tasks-btn'); if (b) b.click(); }
-    }).catch(() => { const b = document.getElementById('tasks-btn'); if (b) b.click(); });
+    }).catch(() => {});
   } else if (kind === 'skill') {
     import('./skills.js?v=20260909kebabconsistency1').then(mod => {
       const open = mod.openSkill || (mod.default && mod.default.openSkill);
@@ -2148,12 +2130,12 @@ export function buildImageBubble(imageUrl, prompt, model, size, quality, imageId
       const input = document.getElementById('message');
       if (input) input.focus();
       reuseBtn.innerHTML = CHECK_ICON;
-      if (window.showToast) window.showToast('Image attached');
+      uiModule.showToast('Image attached');
       setTimeout(() => { reuseBtn.innerHTML = PAPERCLIP_ICON; reuseBtn.disabled = false; }, 1400);
     } catch (err) {
       console.warn('Attach generated image failed', err);
       reuseBtn.textContent = '\u2717';
-      if (window.showToast) window.showToast('Could not attach image');
+      uiModule.showToast('Could not attach image');
       setTimeout(() => { reuseBtn.innerHTML = PAPERCLIP_ICON; reuseBtn.disabled = false; }, 1600);
     }
   });
@@ -3979,7 +3961,6 @@ const chatRenderer = {
   isSubscriptionEndpoint,
   getImageCost,
   getSessionCost,
-  resetSessionCost,
   updateSessionCostUI,
   recordSessionMetricsCost,
   roleTimestamp,

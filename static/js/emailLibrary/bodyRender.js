@@ -23,17 +23,8 @@ import {
 } from './signatureFold.js';
 import { state } from './state.js';
 import {
-  _SIG_BLOAT_MIN_CHARS,
-  _TALON_ORIG_RE,
-  _TALON_WROTE,
-  _esc,
-  _escLinkify,
-  _formatBubbleDate,
-  _formatRecipients,
-  _initials,
-  _parseTurnMeta,
-  _sanitizeHtml,
-  _senderColor,
+  _TALON_ORIG_RE, _TALON_WROTE, _esc, _escLinkify, _formatBubbleDate, _initials, _parseTurnMeta,
+  _sanitizeHtml, _senderColor,
 } from './utils.js';
 import { _disableInlineImages } from './settingsPage.js';
 

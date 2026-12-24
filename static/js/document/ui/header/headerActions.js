@@ -49,7 +49,7 @@ import { _setMarkdownPreviewActive, toggleCsvPreview, toggleDocxPreview, toggleH
 import { showExportMenu } from '../exportDocx.js';
 import { _importFromDevice } from '../importFromDevice.js';
 
-import { openLibrary, uiModule } from '../host.js';
+import { uiModule } from '../host.js';
 
 function _syncHeaderBarVisibility() {
     const hdr = document.getElementById('doc-editor-actions');
@@ -136,7 +136,6 @@ export function _syncHeaderActions() {
     if (!actionBtn) return;
 
     const lang = (document.getElementById('doc-language-select')?.value || '').toLowerCase();
-    const canPreview = ['markdown', 'csv'].includes(lang) || _isRenderLang(lang);
     const canRun = ['javascript', 'js', 'python', 'py', 'bash', 'sh', 'shell', 'zsh'].includes(lang);
 
     const _penIco = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
@@ -355,9 +354,6 @@ export function _syncHeaderActions() {
 export function bindHeaderActionsPrimary({ pane, divider, paneLifetime, isRight }) {
 _wireSwipeDismiss(document.getElementById('doc-mobile-grabber'));
 document.getElementById('doc-mobile-grabber')?.addEventListener('click', () => closePanel('down'));
-document.getElementById('doc-close-btn')?.addEventListener('click', () => closePanel('down'));
-document.getElementById('doc-footer-close-btn')?.addEventListener('click', () => { if (activeDocId) closeTab(activeDocId); });
-document.getElementById('doc-import-btn')?.addEventListener('click', () => openLibrary());
 document.getElementById('doc-rich-empty-import')?.querySelector('button')?.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();

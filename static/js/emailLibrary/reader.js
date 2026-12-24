@@ -11,7 +11,6 @@
 
 import spinnerModule from '../spinner.js';
 import * as Modals from '../modalManager.js';
-import { clampWindowLeft } from '../modalSnap.js';
 import { showError, showToast } from '../ui.js?v=20260916largetoolscroll1';
 import { state } from './state.js';
 import { _esc, _extractName, _renderEmailSummaryError } from './utils.js';
@@ -21,32 +20,13 @@ import {
   _loadDeferredAttachmentsIntoReader,
   _wireEmailAttachmentWrap,
 } from './attachments.js';
+import { _safeRenderEmailBody, _wireEmailInlineImages } from './bodyRender.js';
 import {
-  _renderEmailBody,
-  _safeRenderEmailBody,
-  _wireEmailInlineImages,
-} from './bodyRender.js';
-import {
-  _acct,
-  _emailReaderSkeletonHtml,
-  _makeDraggable,
-  _markEmailReaderActive,
-  _maybeAutoTranslateEmail,
-  _normalizeEmailStateFlags,
-  _recipientChipHtml,
-  _recipientMetaToggleHtml,
-  _setSummaryCollapsedPref,
-  _showEmailReaderLoadError,
-  _snapEmailModalToLeftSidebar,
-  _splitRecipientList,
-  _stampReaderContext,
-  _summaryCollapsedPref,
-  _syncEmailDoneState,
-  _syncEmailReadState,
-  _toggleCardPreview,
-  _wireMetaToggle,
-  _wireReaderActionOverflow,
-  _wireRecipientChips,
+  _acct, _emailReaderSkeletonHtml, _markEmailReaderActive, _maybeAutoTranslateEmail,
+  _normalizeEmailStateFlags, _recipientChipHtml, _recipientMetaToggleHtml,
+  _setSummaryCollapsedPref, _showEmailReaderLoadError, _snapEmailModalToLeftSidebar,
+  _splitRecipientList, _stampReaderContext, _summaryCollapsedPref, _syncEmailDoneState,
+  _syncEmailReadState, _wireMetaToggle, _wireReaderActionOverflow, _wireRecipientChips,
 } from './index.js';
 import { _showReaderMoreMenu } from './menus.js';
 
@@ -376,167 +356,6 @@ export async function _openEmailAsTab(em, folder) {
   }
 }
 
-
-// "Open in new window" — spawns a floating draggable modal that shows just
-// the email content. Multiple windows can stack; each has its own DOM id
-// and close button. Uses `_makeDraggable` so dragging the header pans the
-// window around. Renders the body via _renderEmailBody for parity with the
-// expanded reader.
-let _emailWindowSeq = 0;
-export async function _openEmailWindow(em, folder) {
-  const useFolder = folder || state._libFolder || 'INBOX';
-  _emailWindowSeq += 1;
-  const winId = `email-window-${em.uid}-${_emailWindowSeq}`;
-  const modal = document.createElement('div');
-  modal.className = 'modal email-window-modal';
-  modal.id = winId;
-  modal.style.cssText = 'pointer-events:none;background:transparent;';
-  modal.innerHTML = `
-    <div class="modal-content email-window-content" style="width:min(640px, 92vw);display:flex;flex-direction:column;background:var(--bg);">
-      <div class="modal-header">
-        <h4 style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
-          <span class="email-window-subject" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_esc(em.subject || '(no subject)')}</span>
-        </h4>
-        <button class="close-btn" type="button" title="Close">&#x2716;</button>
-      </div>
-      <div class="modal-body email-window-body" style="overflow:auto;padding:14px 16px;flex:1;min-height:0;">
-        <div class="email-window-loading" style="display:flex;justify-content:center;padding:24px;"></div>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(modal);
-  modal.style.display = 'block';
-  const content = modal.querySelector('.modal-content');
-  // Position offset from screen center so successive windows cascade.
-  const isMobile = window.innerWidth <= 768;
-  if (isMobile) {
-    content.style.position = 'fixed';
-    content.style.pointerEvents = 'auto';
-    content.style.left = '0';
-    content.style.right = '0';
-    content.style.bottom = '0';
-    content.style.top = 'auto';
-  } else {
-    content.style.position = 'fixed';
-    content.style.pointerEvents = 'auto';
-    requestAnimationFrame(() => {
-      const w = content.offsetWidth, h = content.offsetHeight;
-      const off = (_emailWindowSeq % 6) * 28;
-      content.style.left = clampWindowLeft(Math.max(20, (window.innerWidth  - w) / 2 + off), w) + 'px';
-      content.style.top  = Math.max(20, (window.innerHeight - h) / 3 + off) + 'px';
-    });
-  }
-  modal.querySelector('.close-btn')?.addEventListener('click', () => modal.remove());
-  try { _makeDraggable(content, modal, 'email-window-fullscreen'); } catch {}
-
-  // Load + render
-  const bodyEl = modal.querySelector('.email-window-body');
-  const loading = modal.querySelector('.email-window-loading');
-  try {
-    if (loading) loading.remove();
-    if (bodyEl) {
-      bodyEl.classList.add('email-card-reader', 'email-card-reader-loading');
-      bodyEl.style.padding = '0';
-      bodyEl.innerHTML = _emailReaderSkeletonHtml();
-    }
-    const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct()}`);
-    let data = await res.json();
-    if (data.error) {
-      bodyEl.innerHTML = `<div style="color:var(--red,#e55);padding:16px;">${_esc(data.error)}</div>`;
-      return;
-    }
-    data = _normalizeEmailStateFlags({ ...em, ...data });
-    Object.assign(em, data);
-    _syncEmailDoneState(em.uid, data.is_answered);
-    _syncEmailReadState(em.uid, true);
-    const subjEl = modal.querySelector('.email-window-subject');
-    if (subjEl && data.subject) subjEl.textContent = data.subject;
-    // Build recipient chips the same way the inline reader does so the
-    // standalone viewer looks/feels exactly like a real email view.
-    const _chipsFor = (addrs) => {
-      if (!addrs) return '';
-      const list = _splitRecipientList(addrs);
-      return list.map(a => {
-        const name = _extractName(a);
-        return _recipientChipHtml(a, name);
-      }).join('');
-    };
-    const fromChip = _recipientChipHtml(`${data.from_name || ''} <${data.from_address || ''}>`, data.from_name || data.from_address, 'from-chip');
-    let attsHtml = '';
-    try { attsHtml = _buildAttsHtmlFor(em.uid, data); } catch {}
-    // Repurpose bodyEl as a full email-card-reader so the inline reader's
-    // CSS applies (sized header, action buttons in two rows, etc.).
-    bodyEl.classList.add('email-card-reader');
-    bodyEl.classList.remove('email-card-reader-loading');
-    _stampReaderContext(bodyEl, { ...em, ...data }, useFolder, state._libAccountId);
-    _markEmailReaderActive(bodyEl);
-    bodyEl.style.padding = '0';
-    bodyEl.innerHTML = `
-      <div class="email-reader-header">
-        <div class="email-reader-meta">
-          <div class="email-reader-meta-row email-reader-meta-from">
-            <strong>From:</strong>
-            <span class="recipient-chips">${fromChip}${_recipientMetaToggleHtml(data)}</span>
-          </div>
-          ${(data.to || data.cc) ? `<div class="email-reader-meta-details" hidden>
-            ${data.to ? `<div class="email-reader-meta-row"><strong>To:</strong><span class="recipient-chips">${_chipsFor(data.to)}</span></div>` : ''}
-            ${data.cc ? `<div class="email-reader-meta-row"><strong>Cc:</strong><span class="recipient-chips">${_chipsFor(data.cc)}</span></div>` : ''}
-          </div>` : ''}
-          <div class="email-reader-actions-inline">
-            <button class="memory-toolbar-btn reader-icon-btn" data-act="ai-reply" title="${data.cached_ai_reply ? 'AI Reply (cached draft ready)' : 'AI Reply (suggest a draft)'}">${_aiReplyIcon(data)}<span class="reader-btn-label">AI reply</span></button>
-            <button class="memory-toolbar-btn reader-icon-btn" data-act="reply" title="Reply"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg><span class="reader-btn-label">Reply</span></button>
-            ${_hasMultipleRecipients(data) ? `<button class="memory-toolbar-btn reader-icon-btn" data-act="reply-all" title="Reply All"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 17 2 12 7 7"/><polyline points="12 17 7 12 12 7"/><path d="M22 18v-2a4 4 0 0 0-4-4H7"/></svg><span class="reader-btn-label">Reply all</span></button>` : ''}
-            <button class="memory-toolbar-btn reader-icon-btn" data-act="forward" title="Forward"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/></svg><span class="reader-btn-label">Forward</span></button>
-            <div class="email-reader-more-wrap" style="position:relative">
-              <button class="memory-toolbar-btn reader-icon-btn" data-act="more" title="More actions"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg><span class="reader-btn-label">More</span></button>
-            </div>
-          </div>
-        </div>
-      </div>
-      ${attsHtml}
-      <div class="email-reader-body${data.body_html ? ' html-body' : ''}">${_safeRenderEmailBody(data)}</div>
-    `;
-    _markEmailReaderActive(bodyEl);
-    _wireRecipientChips(bodyEl);
-    // Wire all the same action handlers the inline reader has.
-    _wireEmailAttachmentWrap(bodyEl, useFolder);
-    _wireEmailInlineImages(bodyEl);
-    _loadDeferredAttachmentsIntoReader(bodyEl, em.uid, useFolder, data, !!em.has_attachments);
-    _maybeAutoTranslateEmail(bodyEl);
-    bodyEl.querySelector('[data-act="reply"]')?.addEventListener('click', async (ev) => {
-      ev.stopPropagation();
-      _snapEmailModalToLeftSidebar(ev.currentTarget.closest('.modal'));
-      if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'reply' });
-    });
-    bodyEl.querySelector('[data-act="reply-all"]')?.addEventListener('click', async (ev) => {
-      ev.stopPropagation();
-      _snapEmailModalToLeftSidebar(ev.currentTarget.closest('.modal'));
-      if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'reply-all' });
-    });
-    bodyEl.querySelector('[data-act="ai-reply"]')?.addEventListener('click', (ev) => _handleAiReplyButton(ev, em, data));
-    bodyEl.querySelector('[data-act="forward"]')?.addEventListener('click', async (ev) => {
-      ev.stopPropagation();
-      if (state._onEmailClick) await state._onEmailClick({ email: em, emailData: data, mode: 'forward' });
-    });
-    bodyEl.querySelector('[data-act="summarize"]')?.addEventListener('click', async (ev) => {
-      ev.stopPropagation();
-      try { await _summarizeEmail(bodyEl, data, ev.currentTarget); } catch {}
-    });
-    _wireMetaToggle(bodyEl);
-    _wireReaderActionOverflow(bodyEl);
-    bodyEl.querySelector('[data-act="more"]')?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      // Use a synthetic "card" — the more-menu only needs the anchor
-      // element and the email data. The card param is mostly used to find
-      // the next sibling; the standalone window has none so we just pass
-      // bodyEl as a stand-in.
-      try { _showReaderMoreMenu(em, modal, bodyEl, ev.currentTarget, data); } catch {}
-    });
-  } catch (err) {
-    bodyEl.innerHTML = `<div style="color:var(--red,#e55);padding:16px;">Failed to load: ${_esc(String(err))}</div>`;
-  }
-}
 
 export async function _summarizeEmail(reader, data, btn) {
   const body = reader.querySelector('.email-reader-body');

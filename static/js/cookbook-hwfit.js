@@ -886,7 +886,6 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
       });
   }
   try {
-    const sortBy = document.getElementById('hwfit-sort')?.value || 'newest';
     const quantPref = document.getElementById('hwfit-quant')?.value || '';
     const targetCtx = _ctxValue();
     // Get active GPU count from toggles
@@ -1550,14 +1549,6 @@ export function _hwfitRenderList(el, models) {
       const modelData = (_hwfitCache?.models || []).find(m => m.name === name);
       if (!modelData) return;
       if (modelData._isOllama) {
-        // Force-open the Download card if it's been collapsed — otherwise
-        // filling the (hidden) input silently swallows the click.
-        const dlBody = document.getElementById('cookbook-download-card-body');
-        const dlArrow = document.getElementById('cookbook-download-card-arrow');
-        if (dlBody && dlBody.style.display === 'none') {
-          dlBody.style.display = 'block';
-          if (dlArrow) dlArrow.style.transform = 'rotate(90deg)';
-        }
         const dlInput = document.getElementById('cookbook-dl-repo');
         if (dlInput) {
           dlInput.value = modelData.name;
@@ -1884,7 +1875,6 @@ export function _expandModelRow(row, modelData) {
       const parser = _detectToolParser(modelData.name);
 
       const host = _envState.remoteHost || '';
-      const hostIp = host.includes('@') ? host.split('@').pop() : host;
       const port = _qrPort;
       const detected = _detectBackend(modelData);
       const runBackend = detected.backend || 'vllm';
@@ -2198,7 +2188,6 @@ export function _hwfitInit() {
   const ctx = document.getElementById('hwfit-context');
   const ctxLabel = document.getElementById('hwfit-context-label');
   const search = document.getElementById('hwfit-search');
-  const remote = document.getElementById('hwfit-host');
   _syncCtxControl();
   if (uc) _bindHwfitUsecasePicker(uc);
   if (uc && !uc.dataset.hwfitScanBound) {
@@ -2252,38 +2241,6 @@ export function _hwfitInit() {
       }
       _hwfitCache = null;
       _hwfitFetch();
-    });
-  }
-  // Rescan — force a fresh hardware probe (bypasses the per-host cache).
-  const rescan = document.getElementById('hwfit-rescan');
-  if (rescan && !rescan.dataset.bound) {
-    rescan.dataset.bound = '1';
-    rescan.addEventListener('click', async () => {
-      if (rescan.dataset.scanning) return;   // ignore re-clicks mid-scan
-      rescan.dataset.scanning = '1';
-      const orig = rescan.innerHTML;
-      rescan.disabled = true;
-      rescan.style.opacity = '0.85';
-      // Swap the ↻ glyph for a live whirlpool so the click feels responsive
-      // during the (often slow) SSH hardware probe.
-      const wp = spinnerModule.createWhirlpool(12);
-      wp.element.style.marginRight = '4px';
-      wp.element.style.position = 'relative';
-      wp.element.style.top = '-2px';   // sit a touch higher, aligned with the label
-      rescan.innerHTML = '';
-      rescan.appendChild(wp.element);
-      rescan.appendChild(document.createTextNode('RESCAN'));
-      // Reset toggle state (no flicker — buttons stay until the fresh scan swaps them).
-      _resetGpuToggleState();
-      try {
-        await _hwfitFetch(true);
-      } finally {
-        try { wp.destroy(); } catch {}
-        rescan.innerHTML = orig;
-        rescan.disabled = false;
-        rescan.style.opacity = '';
-        delete rescan.dataset.scanning;
-      }
     });
   }
   if (search && !search.dataset.hwfitScanBound) {

@@ -11,8 +11,6 @@ import { topPortalZ } from './toolWindowZOrder.js';
 import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from './actionMenuOrder.js';
 import { bindMenuDismiss } from './escMenuStack.js';
 
-var escapeHtml = uiModule.esc;
-
 let memories = [];
 let activeCategory = 'all';
 let sortOrder = 'newest';
@@ -1326,16 +1324,6 @@ export async function addNewMemory() {
   }
 }
 
-export async function editMemory(id) {
-  const memory = memories.find(m => m.id === id);
-  if (!memory) return;
-
-  const newText = prompt('Edit memory:', memory.text);
-  if (!newText || newText === memory.text) return;
-
-  await saveInlineEdit(id, newText);
-}
-
 async function togglePin(id, pinned) {
   try {
     const res = await fetch(`${window.location.origin}/api/memory/${id}/pin`, {
@@ -1375,76 +1363,6 @@ export async function deleteMemory(id) {
   } catch (error) {
     showError('Failed to delete memory');
   }
-}
-
-export async function extractMemory(sessionId) {
-  const res = await fetch(`${window.location.origin}/api/memory/extract`, {
-    method: 'POST',
-    body: new URLSearchParams({ session: sessionId })
-  });
-  if (!res.ok) {
-    showError('Failed to extract memory suggestions');
-    return;
-  }
-  const data = await res.json();
-  const suggestions = data.suggestions || [];
-
-  const modal = document.getElementById('memory-modal');
-  const body = document.getElementById('memory-suggestions-body');
-  if (!body) {
-    console.error('memory-suggestions-body element not found');
-    return;
-  }
-
-  body.innerHTML = '';
-  body.classList.remove('hidden');
-
-  const memList = document.getElementById('memory-list');
-  if (memList) memList.classList.add('hidden');
-
-  if (suggestions.length === 0) {
-    body.innerHTML = '<div class="memory-empty">No useful information detected.</div>';
-  } else {
-    const header = document.createElement('div');
-    header.className = 'memory-suggestions-header';
-    header.innerHTML = '<span>Suggested memories</span>';
-    const backBtn = document.createElement('button');
-    backBtn.className = 'memory-item-btn';
-    backBtn.textContent = 'back';
-    backBtn.addEventListener('click', () => {
-      body.classList.add('hidden');
-      body.innerHTML = '';
-      if (memList) memList.classList.remove('hidden');
-    });
-    header.appendChild(backBtn);
-    body.appendChild(header);
-
-    suggestions.forEach(s => {
-      const div = document.createElement('div');
-      div.className = 'memory-suggestion-item';
-      const txt = document.createElement('span');
-      txt.className = 'memory-item-text';
-      txt.textContent = s;
-      const btn = document.createElement('button');
-      btn.className = 'memory-item-btn save';
-      btn.textContent = 'save';
-      btn.addEventListener('click', async () => {
-        await fetch(`${window.location.origin}/api/memory/add`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: s })
-        });
-        btn.disabled = true;
-        btn.textContent = 'saved';
-        showToast('Saved to memory');
-      });
-      div.appendChild(txt);
-      div.appendChild(btn);
-      body.appendChild(div);
-    });
-  }
-
-  openMemoryModal('browse');
 }
 
 // ---- Export ----
@@ -1723,9 +1641,7 @@ const memoryModule = {
   renderMemoryList,
   updateMemoryCount,
   addNewMemory,
-  editMemory,
   deleteMemory,
-  extractMemory,
   buildCategoryChips,
   tidyMemories,
   importMemories,

@@ -35,7 +35,7 @@ import { emojiPicker } from '../host.js';
 
 const pageBindings = new Set();
 
-export function bindComposerWiring({ pane, paneLifetime }) {
+export function bindComposerWiring({ paneLifetime }) {
 const emojiSlot = document.getElementById('md-toolbar-emoji-slot');
 if (emojiSlot && !emojiSlot.querySelector('.emoji-picker-btn')) {
       // Resolve the live target on click: the WYSIWYG email contenteditable
@@ -241,9 +241,6 @@ document.addEventListener('keydown', (e) => {
       menu.style.display = 'none';
       document.getElementById('doc-email-send-caret')?.setAttribute('aria-expanded', 'false');
     }, { capture: true, signal: paneLifetime.signal });
-document.getElementById('doc-email-attach-btn')?.addEventListener('click', (e) => {
-      _showComposeAttachMenu(e.currentTarget);
-    });
 document.getElementById('md-toolbar-attach-btn')?.addEventListener('click', (e) => {
       if (_activeDocLanguage() === 'email') {
         _showComposeAttachMenu(e.currentTarget);

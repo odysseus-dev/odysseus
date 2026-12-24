@@ -19,7 +19,6 @@ test('closing the edit from the tab x resets the Edit tab label', async ({ page 
   // Open through the landing so the Gallery loads the editor itself, the same
   // module instance its tab x and isEditorOpen() check talk to.
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await page.evaluate(() => localStorage.setItem('ge-preflight-dismissed', '1'));
   await page.locator('#tool-gallery-btn').click();
   await page.locator('#gallery-editor-tab').click();
   await page.locator('.gallery-editor-template-option').first().click();

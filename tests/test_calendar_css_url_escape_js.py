@@ -7,8 +7,7 @@ untrusted) ending in or containing a backslash can then consume the closing
 quote of `url('...')` and break out of the CSS string.
 
 The fix is a single canonical escaper, `_cssUrlEscape`, in calendar/utils.js,
-used by both inline sinks and by `_calBgCss` (which had the same incomplete
-escaping). These tests pin the escaper: backslashes are doubled FIRST, then
+used by every inline sink. These tests pin the escaper: backslashes are doubled FIRST, then
 quotes, so no input can terminate the `url('...')` string early.
 """
 
@@ -64,31 +63,15 @@ def test_backslash_breakout_payload_cannot_close_the_url_string():
     # backslash is doubled, so the quote we add still terminates the string.
     js = textwrap.dedent(
         f"""
-        const {{ _cssUrlEscape, _calBgCss }} = await import('{_UTILS}');
+        const {{ _cssUrlEscape }} = await import('{_UTILS}');
         const payload = 'x\\\\';                       // a string ending in one backslash
         console.log(JSON.stringify({{
           esc: _cssUrlEscape(payload),
-          css: _calBgCss('bg:' + payload, 'var(--accent)'),
         }}));
         """
     )
     out = json.loads(_run(js))
     assert out["esc"] == "x\\\\"                       # doubled backslash
-    # The rendered declaration keeps the backslash doubled inside url('...').
-    assert "url('x\\\\')" in out["css"]
-
-
-def test_calbgcss_escapes_quote_breakout():
-    js = textwrap.dedent(
-        f"""
-        const {{ _calBgCss }} = await import('{_UTILS}');
-        console.log(JSON.stringify(_calBgCss("bg:a'); X{{}}//", 'var(--accent)')));
-        """
-    )
-    css = json.loads(_run(js))
-    # the injected single quote is escaped, so the url() string is not closed early
-    assert r"\'" in css
-    assert "url('a\\'); X{}//')" in css
 
 
 def test_every_calendar_url_interpolation_is_escaped():

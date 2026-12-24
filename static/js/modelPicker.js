@@ -241,10 +241,8 @@ function _initModelPickerDropdown() {
           else location.hash = '#cookbook';
         }
       } else if (kind === 'settings') {
-        if (settingsModule && typeof settingsModule.open === 'function') settingsModule.open();
-      } else if (window.adminModule && typeof window.adminModule.open === 'function') {
-        window.adminModule.open('services');
-      } else if (settingsModule && typeof settingsModule.open === 'function') {
+        settingsModule.open();
+      } else {
         settingsModule.open('services');
       }
     } catch (_) {}

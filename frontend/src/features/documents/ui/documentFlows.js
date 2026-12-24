@@ -4,7 +4,10 @@
  */
 
 import { _ensureDocChipRegistered, _hideLoadingOverlay, _minimizeNotesForDocumentOpen, _showLoadingOverlay, _syncDocIndicator, closePanel, openPanel, renderTabs, saveCurrentToMap, showEmptyState, switchToDoc } from '../application/documentCommands.js';
-import { _docActiveKey, _docMinimizedKey, _docOpenKey, _forgetActiveDoc, _markDocVisibleState, addDocToTabs, clearMarkdownDraft } from '../application/documentSession.js';
+import {
+  _docActiveKey, _docOpenKey, _forgetActiveDoc, _markDocVisibleState, addDocToTabs,
+  clearMarkdownDraft,
+} from '../application/documentSession.js';
 import { API_BASE, _closingDocs, _deletedDocIds, _documentNavigationGeneration, _inFlightDeletes, _lastSessionId, _minimizedDocId, activeDocId, beginDelete, bumpNavigationGeneration, docs, endDelete, isOpen, markDeleted, registerDocument, releaseClosingDraft, removeDocument, retainClosingDraft, setActiveDocId, setLastSessionId, setMinimizedDocId, setPanelOpen } from '../application/documentState.js';
 import { _cancelAutoSave, _pendingAutoSaves, _saveClosingDraft, _scheduleAutoSave, saveDocument } from '../application/persistence.js';
 import { _isRichTextLang } from '../domain/documentKinds.js';
@@ -106,7 +109,7 @@ export async function closeTab(docId) {
     if (!nextId) {
       setActiveDocId(null);
       closePanel();
-      (document.getElementById('message') || document.getElementById('doc-indicator-btn'))?.focus();
+      document.getElementById('message')?.focus();
       return;
     }
     if (activeDocId === docId) {
@@ -376,7 +379,6 @@ export async function loadSessionDocs(sessionId, opts = {}) {
     setLastSessionId(sessionId);
     const restoreMode = !!opts.restoreMode;
     const shouldRestoreOpen = localStorage.getItem(_docOpenKey(sessionId)) === '1';
-    const shouldRestoreMinimized = localStorage.getItem(_docMinimizedKey(sessionId)) === '1';
 
     // Save current editor content to map before tearing down
     if (activeDocId && docs.has(activeDocId)) {

@@ -145,7 +145,7 @@ def test_email_send_saves_recovery_draft_before_send_and_retains_it_on_failure()
 @pytest.mark.skipif(not _HAS_NODE, reason="node binary not on PATH")
 def test_inbox_late_read_response_cannot_apply_after_newer_open():
     source = _INBOX_JS.read_text(encoding="utf-8")
-    function = _extract_between(source, "async function _openEmail", "\nfunction _showEmailMenu")
+    function = js_function_source("_openEmail", source)
     assert "let _openEmailRequestSeq = 0;" in source
 
     harness = f"""
@@ -201,7 +201,7 @@ realLog(JSON.stringify({{ calls, oldRead: oldEmail.is_read, newerRead: newerEmai
 @pytest.mark.parametrize("context_change", ["account", "folder", "library"])
 def test_inbox_late_read_response_cannot_apply_after_mailbox_switch(context_change):
     source = _INBOX_JS.read_text(encoding="utf-8")
-    function = _extract_between(source, "async function _openEmail", "\nfunction _showEmailMenu")
+    function = js_function_source("_openEmail", source)
 
     changes = {
         "account": "window.__odysseusActiveEmailAccount = 'acct-b';",

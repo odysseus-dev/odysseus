@@ -12,43 +12,6 @@ export function layerHasAdjustments(layer) {
 }
 
 
-/**
- * True if the layer carries a non-identity Levels OR Color-Balance
- * adjustment that needs the per-pixel pass (vs the cheap CSS-filter
- * path for plain B/C/H/S).
- */
-export function layerNeedsPixelPass(layer) {
-  if (!layer || !layer.adjustments) return false;
-  const a = layer.adjustments;
-  if (a.levels && (a.levels.inBlack !== 0 || a.levels.inWhite !== 255 ||
-                   a.levels.gamma !== 1 ||
-                   a.levels.outBlack !== 0 || a.levels.outWhite !== 255)) return true;
-  if (a.colorBalance) {
-    for (const tone of ['shadows', 'midtones', 'highlights']) {
-      const v = a.colorBalance[tone];
-      if (v && (v.r || v.g || v.b)) return true;
-    }
-  }
-  return false;
-}
-
-
-/**
- * Compact hash of a layer's Levels + Color-Balance values. Used to
- * key the per-pixel adjustment cache so we can skip recomputing when
- * nothing changed.
- */
-export function adjustmentsKey(adj) {
-  const l = adj.levels || {};
-  const cb = adj.colorBalance || {};
-  const s = cb.shadows || {}, m = cb.midtones || {}, h = cb.highlights || {};
-  return [
-    l.inBlack|0, l.inWhite|0, l.gamma || 1, l.outBlack|0, l.outWhite|0,
-    s.r|0, s.g|0, s.b|0, m.r|0, m.g|0, m.b|0, h.r|0, h.g|0, h.b|0,
-  ].join('|');
-}
-
-
 /** Identity params for each adjustment type. */
 export function defaultAdjParams(type) {
   switch (type) {

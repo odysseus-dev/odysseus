@@ -30,8 +30,6 @@ let _renderRunningTab;
 let _loadTasks;
 let _saveTasks;
 
-// Storage keys
-const SERVE_STATE_KEY = 'cookbook-serve-state';
 const _downloadStartsInFlight = new Set();
 
 function _fetchDownloadControlWithTimeout(input, init = {}, timeoutMs = 20000) {

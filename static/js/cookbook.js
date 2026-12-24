@@ -7,19 +7,18 @@ import uiModule from './ui.js?v=20260916largetoolscroll1';
 import spinnerModule from './spinner.js';
 import { providerLogo } from './providers.js';
 import { makeWindowDraggable } from './windowDrag.js';
-import { _diagnose, _showDiagnosis, _clearDiagnosis, _runQuickCmd, ERROR_PATTERNS } from './cookbook-diagnosis.js';
 import { RECIPE_BACKENDS, recipesForBackend, pickRecipe, recipeCommands, RECIPE_DEFAULT_VARIANT } from './cookbook-deps-recipes.js';
-import { _hwfitCache, _hwfitDebounce, _hwfitFetch, _hwfitInit, _hwfitRenderList, _hwfitRenderHw, _renderGpuToggles, _expandModelRow, _fitColors, _hwfitColumns, _cachedModelIds, _gpuToggleTotal, _resetGpuToggleState, _cancelHwfitRequests } from './cookbook-hwfit.js';
+import {
+  _hwfitCache, _hwfitFetch, _hwfitInit, _cachedModelIds, _gpuToggleTotal, _resetGpuToggleState,
+  _cancelHwfitRequests,
+} from './cookbook-hwfit.js';
 
 // Sub-modules
 import {
-  initRunning,
-  _loadTasks, _saveTasks, _addTask, _removeTask,
-  _tmuxCmd, _renderRunningTab, _clearCookbookNotif,
-  _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace, _serveAutoRetryRemove,
-  _startBackgroundMonitor, _syncFromServer,
-  _retryDownload, _nextAvailablePort, _processQueue,
-  _selfHealStaleTasks,
+  initRunning, _loadTasks, _saveTasks, _addTask, _removeTask, _tmuxCmd, _renderRunningTab,
+  _clearCookbookNotif, _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace,
+  _serveAutoRetryRemove, _startBackgroundMonitor, _syncFromServer, _retryDownload,
+  _nextAvailablePort, _selfHealStaleTasks,
 } from './cookbookRunning.js';
 
 import {
@@ -493,7 +492,6 @@ export function _detectBackend(model) {
   const q = (model.quant || '').toUpperCase();
   const sysBackend = String(_hwfitCache?.system?.backend || '').toLowerCase();
   const isRocm = sysBackend === 'rocm';
-  const isAppleSilicon = ['metal', 'mps', 'apple'].includes(sysBackend);
   const _nm = `${model.repo_id || ''} ${model.path || ''} ${model.name || ''}`.toLowerCase();
   const isImageModel = !!(model.is_image_gen || model.is_diffusion || model._tag === 'image');
   // Image gen models → diffusers
@@ -1209,19 +1207,6 @@ async function _fetchDependencies() {
       const _buildDepsBtn = _bdm.length
         ? `<button type="button" class="cookbook-dep-tag cookbook-dep-install cookbook-dep-install-sysdeps cookbook-dep-build-deps" data-dep-sysdeps="${esc(_bdm.join(','))}" data-dep-target="${isLocal ? 'local' : 'remote'}" title="Install ${esc(_bdm.join(', '))} via the OS package manager on this target (requires passwordless sudo or root).">Install build deps</button>`
         : '';
-      // Partial-state row (replaces the cryptic yellow "Partial ▾" tag).
-      // Renders inline as a yellow banner with two clear actions: one-tap
-      // Install (runs the reinstall in cookbook) or Copy command (paste
-      // into a terminal). Same content surfaces whether the user solves
-      // it from inside Cookbook or from a shell.
-      const _gpuWheelCmd = 'CMAKE_ARGS="-DGGML_CUDA=on" python3 -m pip install --user --break-system-packages --force-reinstall --no-cache-dir "llama-cpp-python[server]" --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124';
-      const _gpuUpgradeBox = (pkg.partial && pkg.partial_action === 'reinstall_llama_cpp_cuda')
-        ? `<div class="cookbook-dep-gpu-upgrade" style="margin-top:6px;font-size:11px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:color-mix(in srgb, var(--yellow, #f1fa8c) 14%, transparent);border:1px solid color-mix(in srgb, var(--yellow, #f1fa8c) 40%, var(--border));padding:6px 8px;border-radius:6px;">`
-          + `<span style="flex:1;min-width:160px;">Installed CPU-only — GPU detected on this target. Upgrade for ~10× faster inference.</span>`
-          + `<button type="button" class="cookbook-dep-tag cookbook-dep-install cookbook-dep-install-gpu-wheel" data-dep-target="${isLocal ? 'local' : 'remote'}" data-dep-gpu-cmd="${esc(_gpuWheelCmd)}" style="font-weight:600;">Install GPU wheel</button>`
-          + `<button type="button" class="cookbook-dep-tag cookbook-dep-cmd-copy" data-dep-cmd-copy="${esc(_gpuWheelCmd)}" title="Copy command to clipboard">Copy command</button>`
-          + `</div>`
-        : '';
       return `<div class="cookbook-dep-row${winBlocked ? ' cookbook-dep-blocked' : ''}" data-pkg-name="${esc(pkg.name)}" data-dep-pip="${esc(pkg.pip || '')}" data-dep-target="${isLocal ? 'local' : 'remote'}" data-dep-kind="${esc(pkg.kind || 'python')}">`
         + `<div class="cookbook-dep-info">`
         + `<div class="memory-item-title">${_depGlyphHtml(pkg.name)}${esc(pkg.name)}</div>`
@@ -1578,20 +1563,6 @@ async function _fetchDependencies() {
       });
     });
 
-    // Inline command "Copy" buttons, currently used by targeted recipe
-    // repair panels such as the llama.cpp CUDA wheel reinstall.
-    list.querySelectorAll('.cookbook-dep-cmd-copy').forEach(btn => {
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const cmd = btn.dataset.depCmdCopy || '';
-        if (!cmd) return;
-        try { await navigator.clipboard.writeText(cmd); }
-        catch { /* fall through */ }
-        const orig = btn.textContent;
-        btn.textContent = 'Copied';
-        setTimeout(() => { if (btn.isConnected) btn.textContent = orig; }, 1200);
-      });
-    });
     list.querySelectorAll('.cookbook-dep-install-sysdeps').forEach(btn => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -2150,7 +2121,6 @@ function _wireTabEvents(body) {
 
   // Cache server selector
   const cacheServer = document.getElementById('hwfit-cache-server');
-  const cacheDirEl = document.getElementById('hwfit-cache-dir');
   if (cacheServer) {
     cacheServer.addEventListener('change', () => {
       _applyServerSelection(cacheServer.value);
@@ -2161,7 +2131,6 @@ function _wireTabEvents(body) {
       } else {
         srv = _serverByVal(val) || {};
       }
-      if (cacheDirEl) cacheDirEl.value = srv.modelDir || '~/.cache/huggingface/hub';
       const dirsEl = document.querySelector('.cookbook-serve-dirs');
       if (dirsEl) {
         const dirs = (Array.isArray(srv.modelDirs) ? srv.modelDirs : [srv.modelDir || '~/.cache/huggingface/hub']).map(d => normalizeCookbookModelDir(d)).filter(Boolean);
@@ -2269,24 +2238,6 @@ function _wireTabEvents(body) {
   }
   _syncServerSelectColors(body);
 
-  // "Rebuild llama.cpp" clears the cached build so the next serve recompiles.
-  // The serve bootstrap only builds llama-server when it is missing from PATH,
-  // so a host that first built CPU-only (no nvcc at build time) keeps reusing
-  // that binary forever; this is the lever to force a fresh GPU build after a
-  // CUDA/ROCm toolkit is installed.
-  const rebuildBtn = document.getElementById('cookbook-rebuild-engine');
-  if (rebuildBtn && !rebuildBtn._wired) {
-    rebuildBtn._wired = true;
-    rebuildBtn.addEventListener('click', async () => {
-      // Match _installDep: honor the Dependencies server selector so the clear
-      // runs on the same host the build runs on.
-      const sel = document.getElementById('hwfit-deps-server');
-      if (sel) _applyServerSelection(sel.value);
-      const host = _envState.remoteHost || '';
-      const where = host || 'this server';
-      if (window._cookbookRebuildLlamaCpp) await window._cookbookRebuildLlamaCpp(false, rebuildBtn);
-    });
-  }
 
   // "Reinstall" buttons for pip-based serving stacks (vllm, sglang). The
   // deps list renders ASYNCHRONOUSLY after _fetchDependencies resolves, so
@@ -2409,16 +2360,6 @@ function _wireTabEvents(body) {
   const dlGgufRow = document.getElementById('cookbook-dl-gguf-row');
   const dlGgufQuant = document.getElementById('cookbook-dl-gguf-quant');
   const dlGgufNote = document.getElementById('cookbook-dl-gguf-note');
-  const dlCardToggle = document.getElementById('cookbook-download-card-toggle');
-  const dlCardBody = document.getElementById('cookbook-download-card-body');
-  const dlCardArrow = document.getElementById('cookbook-download-card-arrow');
-  if (dlCardToggle && dlCardBody) {
-    dlCardToggle.addEventListener('click', () => {
-      const isOpen = dlCardBody.style.display !== 'none';
-      dlCardBody.style.display = isOpen ? 'none' : 'block';
-      if (dlCardArrow) dlCardArrow.style.transform = isOpen ? 'rotate(0deg)' : 'rotate(90deg)';
-    });
-  }
   if (dlBtn && dlInput) {
     function _stripHfUrl(input) {
       let repo = input.trim();
@@ -2767,8 +2708,6 @@ function _wireTabEvents(body) {
     async function _loadLatest() {
       const useCase = document.getElementById('hwfit-usecase')?.value || 'general';
       const useCaseLabel = { general: 'Standard', multimodal: 'Vision', image_gen: 'Image' }[useCase] || 'Standard';
-      const latestTitle = document.getElementById('cookbook-hf-latest-title');
-      if (latestTitle) latestTitle.textContent = `Trending · ${useCaseLabel}`;
       // Match the Dependencies loader: whirlpool spinner + text label so the
       // user gets immediate feedback while the scan runs.
       hfList.innerHTML = '';
@@ -2887,84 +2826,6 @@ function _wireTabEvents(body) {
     });
   }
 
-  // Browse Ollama library popup removed — Engine = Ollama in the
-  // Scan / Download filter covers this use case. The handler below is a
-  // no-op now because the elements no longer exist.
-  const olToggle = document.getElementById('cookbook-ollama-toggle');
-  const olArrow = document.getElementById('cookbook-ollama-arrow');
-  const olList = document.getElementById('cookbook-ollama-list');
-  const olRefresh = document.getElementById('cookbook-ollama-refresh');
-  if (olToggle && olList) {
-    let _olLoaded = false;
-    async function _loadOllama(refresh = false) {
-      olList.innerHTML = '<div class="hwfit-loading" style="opacity:0.5;font-size:11px;text-align:center;padding:12px;">Loading…</div>';
-      try {
-        const res = await _fetchCookbookUiWithTimeout(`/api/cookbook/ollama/library${refresh ? '?refresh=1' : ''}`, {}, 30000);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        const models = data.models || [];
-        if (!models.length) {
-          olList.innerHTML = '<div class="hwfit-loading">No models</div>';
-          return;
-        }
-        let html = '';
-        for (const m of models) {
-          const sizes = Array.isArray(m.sizes) && m.sizes.length ? m.sizes : ['latest'];
-          const sizeChips = sizes.map(s => `<button type="button" class="memory-toolbar-btn cookbook-ol-size" data-name="${esc(m.name)}" data-size="${esc(s)}" style="height:20px;padding:0 6px;font-size:10px;border-radius:3px;">${esc(s)}</button>`).join('');
-          html += `<div class="doclib-card memory-item cookbook-ollama-card" data-name="${esc(m.name)}">`;
-          html += `<div style="flex:1;min-width:0;">`;
-          html += `<div class="memory-item-title">${esc(m.name)} <a href="https://ollama.com/library/${esc(m.name)}" target="_blank" rel="noopener" class="cookbook-hf-link">ollama ↗</a></div>`;
-          if (m.description) html += `<div class="memory-item-meta" style="font-size:10px;opacity:0.55;margin-top:2px;">${esc(m.description)}</div>`;
-          html += `<div style="display:flex;flex-wrap:wrap;gap:3px;margin-top:4px;">${sizeChips}</div>`;
-          html += `</div></div>`;
-        }
-        olList.innerHTML = html;
-        olList.querySelectorAll('.cookbook-ol-size').forEach(btn => {
-          btn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const name = btn.dataset.name;
-            const size = btn.dataset.size;
-            if (dlInput) {
-              dlInput.value = `${name}:${size}`;
-              dlInput.focus();
-            }
-          });
-        });
-        // Clicking the card body (not a size chip / link) → default to first size
-        olList.querySelectorAll('.cookbook-ollama-card').forEach(card => {
-          card.addEventListener('click', (e) => {
-            if (e.target.closest('a') || e.target.closest('.cookbook-ol-size')) return;
-            const name = card.dataset.name;
-            const firstSize = card.querySelector('.cookbook-ol-size')?.dataset.size || 'latest';
-            if (dlInput) {
-              dlInput.value = `${name}:${firstSize}`;
-              dlInput.focus();
-            }
-          });
-        });
-      } catch (e) {
-        olList.innerHTML = '<div class="hwfit-loading">Failed to load</div>';
-      }
-    }
-    olToggle.addEventListener('click', () => {
-      const isOpen = olList.style.display !== 'none';
-      olList.style.display = isOpen ? 'none' : 'flex';
-      if (olArrow) olArrow.style.transform = isOpen ? 'rotate(0deg)' : 'rotate(90deg)';
-      if (!isOpen && !_olLoaded) {
-        _olLoaded = true;
-        _loadOllama(false);
-      }
-    });
-    if (olRefresh) olRefresh.addEventListener('click', (e) => {
-      e.stopPropagation();
-      _olLoaded = true;
-      _loadOllama(true);
-      if (olList.style.display === 'none') {
-        olList.style.display = 'flex';
-        if (olArrow) olArrow.style.transform = 'rotate(90deg)';
-      }
-    });
-  }
 
   // Server add button, row removal, model-dir add/remove, and per-row wiring
   // are ALL owned by cookbook-hwfit.js's _hwfitInit / _wireServerEntry.

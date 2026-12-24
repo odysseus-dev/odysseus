@@ -49,7 +49,6 @@ import {
 } from '../frontend/src/features/documents/domain/emailMessage.js';
 
 import {
-  _clearCurrentEmailLocalDraft,
   _clearEmailLocalDraft,
   _emailFieldsWithLocalDraft,
   _emailLocalDraftDebounce,
@@ -449,23 +448,6 @@ describe('Document Editor Email Workflows', () => {
       assert.equal(mockLocalStorage.store.size, 1);
 
       _clearEmailLocalDraft('300', 'Sent', '<thread-300>');
-      assert.equal(mockLocalStorage.store.size, 0);
-    });
-
-    it('clears current active email draft via DOM inputs', () => {
-      const doc = { id: 'doc-draft-curr', language: 'email', content: 'draft' };
-      registerDocument(doc);
-      setActiveDocId('doc-draft-curr');
-
-      elementsById.get('doc-email-source-uid').value = '350';
-      elementsById.get('doc-email-source-folder').value = 'INBOX';
-      elementsById.get('doc-email-in-reply-to').value = '<thread-350>';
-      elementsById.get('doc-editor-textarea').value = 'Draft to clear via current';
-
-      _persistEmailLocalDraftNow();
-      assert.equal(mockLocalStorage.store.size, 1);
-
-      _clearCurrentEmailLocalDraft();
       assert.equal(mockLocalStorage.store.size, 0);
     });
 

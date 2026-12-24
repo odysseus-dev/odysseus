@@ -56,16 +56,7 @@ export function createDocumentsSelection(deps) {
     if (countEl) countEl.textContent = `${_selectedIds.size} Selected`;
     if (actionsBtn) actionsBtn.style.color = _selectedIds.size > 0 ? 'var(--fg)' : '';
     const deleteBtn = document.getElementById('doclib-bulk-delete');
-    const exportBtn = document.getElementById('doclib-bulk-export');
-    const archiveBtn = document.getElementById('doclib-bulk-archive');
-    const cloneBtn = document.getElementById('doclib-bulk-clone');
     if (deleteBtn) deleteBtn.disabled = _selectedIds.size === 0;
-    if (exportBtn) exportBtn.disabled = _selectedIds.size === 0;
-    if (cloneBtn) cloneBtn.disabled = _selectedIds.size === 0;
-    if (archiveBtn) {
-      archiveBtn.disabled = _selectedIds.size === 0;
-      archiveBtn.textContent = isArchivedView() ? 'Restore' : 'Archive';
-    }
   }
 
   function enterSelectMode() {

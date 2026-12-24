@@ -9,7 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _run(outcomes, *, bulk=False, clear=False, statuses=None):
+def _run(outcomes, *, bulk=False, statuses=None):
     if not shutil.which("node"):
         pytest.skip("node is required to execute research controllers")
     script = r"""
@@ -20,7 +20,7 @@ const errors = [], calls = [];
 const context = {
   localStorage: {getItem:k=>saved.get(k)||null, setItem:(k,v)=>saved.set(k,v)},
   document: {getElementById:()=>null},
-  uiModule: {showError:message=>errors.push(message)},
+  showError: message=>errors.push(message),
   window: {styledConfirm:async()=>true},
   fetch: async (url, opts) => {
     const id = url.split('/').pop();calls.push({id, method:opts.method, credentials:opts.credentials});
@@ -41,7 +41,7 @@ const end = panel.indexOf('function _renderJobs(', start);
 if (start < 0 || end < 0) throw new Error('history controller boundaries missing');
 vm.runInContext("_apiBase=''; let _historySelectMode=true; let _historySelectedIds=new Set(['a','b']); let _visibleHistoryIds=['a','b']; function _renderJobs(){};"+panel.slice(start,end), context);
 (async()=>{
-  const command = options.clear ? '_clearHistory()' : options.bulk ? '_bulkDeleteHistory()' : "_deleteHistoryJobs(['a','b'])";
+  const command = options.bulk ? '_bulkDeleteHistory()' : "_deleteHistoryJobs(['a','b'])";
   await vm.runInContext(command, context);
   console.log(JSON.stringify({
     ids:vm.runInContext('getJobs().map(j=>j.id)',context),
@@ -52,7 +52,7 @@ vm.runInContext("_apiBase=''; let _historySelectMode=true; let _historySelectedI
   }));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
-    args = dict(outcomes=outcomes, bulk=bulk, clear=clear, statuses=statuses)
+    args = dict(outcomes=outcomes, bulk=bulk, statuses=statuses)
     result = subprocess.run(["node", "-e", script, json.dumps(args)], cwd=ROOT,
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
@@ -94,10 +94,3 @@ def test_local_failed_job_removal_needs_no_server_request():
     assert result["ids"] == []
     assert result["calls"] == []
     assert result["errors"] == []
-
-
-def test_clear_history_preserves_running_jobs_and_failed_deletions():
-    result = _run({"a": 500}, clear=True, statuses={"a": "done", "b": "running"})
-    assert result["ids"] == ["a", "b"]
-    assert result["dismissed"] == []
-    assert [call["id"] for call in result["calls"]] == ["a"]

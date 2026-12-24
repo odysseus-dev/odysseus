@@ -12,36 +12,33 @@
 // ── Submodule imports ──
 import state from './state.js';
 import { downloadBlob } from '../shared/platform/downloads.js';
-import { EVAL_PROMPTS, WAVE_FRAMES,
-  ICON_DICE, ICON_EXPAND, ICON_COLLAPSE, ICON_CLOSE,
-  ICON_REROLL, ICON_COPY, ICON_PLAY, ICON_CODE,
-  ICON_PARALLEL, ICON_SEQUENTIAL,
-  EYE_OPEN, EYE_CLOSED, SAVE_ICON, CHAT_ICON,
-  SEND_SVG, VOTES_STORAGE_KEY,
+import {
+  EVAL_PROMPTS, ICON_DICE, ICON_EXPAND, ICON_REROLL, ICON_COPY, ICON_PLAY, SEND_SVG,
 } from './icons.js?v=20260908compareprompts1';
 import { fetchModels, _persistSelections, _modelDisplayNames, getExcludedModels, setExcludedModels } from './models.js';
-import { showModelSelector, disableToolToggles, restoreToolToggles, _syncToolbarIndicator } from './selector.js?v=20260903compareprobe4';
-import { _checkUnprobed, _clearProbeWaves } from './probe.js';
-import { streamToPane, _renderSearchResults, _runSynthForPane, _formatMs, registerStreamActions } from './stream.js?v=20260908panestatspopup2';
 import {
-  stopAll, stopPane, rerollPane, shufflePanePositions, resetCompare,
-  _addPane, _removePane, toggleExpandPane, togglePanePreview, copyPaneResponse,
-  _showModelSwapDropdown, _createAndAppendPane, _autoPreviewHtml,
-  mountMobilePaneTabs, syncShuffleButtonPlacement,
-  paneSettingsButtonHtml, togglePaneSettings,
-  registerPaneActions,
+  showModelSelector, disableToolToggles, _syncToolbarIndicator,
+} from './selector.js?v=20260903compareprobe4';
+import { _checkUnprobed } from './probe.js';
+import {
+  streamToPane, _renderSearchResults, _runSynthForPane, registerStreamActions,
+} from './stream.js?v=20260908panestatspopup2';
+import {
+  stopAll, stopPane, rerollPane, shufflePanePositions, resetCompare, _addPane, _removePane,
+  toggleExpandPane, togglePanePreview, copyPaneResponse, _showModelSwapDropdown,
+  _autoPreviewHtml, mountMobilePaneTabs, syncShuffleButtonPlacement, paneSettingsButtonHtml,
+  togglePaneSettings, registerPaneActions,
 } from './panes.js?v=20260908compareheader1';
-import { handleVote, buildVoteBar, addFinishBadge, spawnConfetti, _saveVote, registerCompareActions } from './vote.js?v=20260828resendcaldrag1';
+import {
+  handleVote, buildVoteBar, registerCompareActions,
+} from './vote.js?v=20260828resendcaldrag1';
 import { showScoreboard } from './scoreboard.js?v=20260909voteconfirmalign1';
 
 // ── External dependency imports ──
 import Storage from '../storage.js';
 import uiModule from '../ui.js?v=20260916largetoolscroll1';
-import sessionModule from '../sessions.js';
 import spinnerModule from '../spinner.js';
 import themeModule from '../theme.js?v=20260911organsrain1';
-import presetsModule from '../presets.js?v=20260908personaname1';
-import markdownModule from '../markdown.js';
 import { bindMenuDismiss } from '../escMenuStack.js';
 
 var escapeHtml = uiModule.esc;
@@ -337,15 +334,9 @@ async function _buildCompareUI() {
     }
   }
 
-  // 3. Hide mobile new-chat button during compare
-  const _mobileNewBtn = document.getElementById('mobile-new-chat-btn');
-  if (_mobileNewBtn) {
-    _mobileNewBtn.dataset.cmpWasDisplay = _mobileNewBtn.style.display;
-    _mobileNewBtn.style.display = 'none';
-  }
 
   // 4. Save toolbar indicator display states before hiding
-  const indicatorIds = ['overflow-tts-btn', 'overflow-attach-btn', 'overflow-rag-btn', 'overflow-research-btn', 'overflow-doc-btn', 'rag-indicator-btn', 'research-toggle-btn'];
+  const indicatorIds = ['overflow-tts-btn', 'overflow-attach-btn', 'overflow-rag-btn', 'overflow-doc-btn', 'rag-indicator-btn', 'research-toggle-btn'];
   state._savedIndicatorDisplay = {};
   indicatorIds.forEach(id => {
     const el = document.getElementById(id);
@@ -646,7 +637,7 @@ async function _buildCompareUI() {
   _setupEvalPicker();
 
   // 12. Hide tool buttons that don't apply during compare
-  ['overflow-tts-btn', 'overflow-attach-btn', 'overflow-rag-btn', 'overflow-research-btn', 'overflow-doc-btn', 'rag-indicator-btn', 'web-toggle-btn', 'bash-toggle-btn', 'overflow-plus-btn'].forEach(id => {
+  ['overflow-tts-btn', 'overflow-attach-btn', 'overflow-rag-btn', 'overflow-doc-btn', 'rag-indicator-btn', 'web-toggle-btn', 'bash-toggle-btn', 'overflow-plus-btn'].forEach(id => {
     const el = document.getElementById(id);
     if (el) { el.style.display = 'none'; el.style.pointerEvents = 'none'; }
   });
@@ -1471,11 +1462,6 @@ function cleanupResults() {
     const sidebar = document.getElementById('sidebar');
     if (sidebar) sidebar.classList.remove('hidden');
     state._sidebarWasHidden = false;
-  }
-  const _mobileNewRestore = document.getElementById('mobile-new-chat-btn');
-  if (_mobileNewRestore && _mobileNewRestore.dataset.cmpWasDisplay !== undefined) {
-    _mobileNewRestore.style.display = _mobileNewRestore.dataset.cmpWasDisplay;
-    delete _mobileNewRestore.dataset.cmpWasDisplay;
   }
   state._hasVisibleResults = false;
 

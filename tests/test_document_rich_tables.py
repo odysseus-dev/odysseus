@@ -18,13 +18,9 @@ def test_rich_tables_module_exports_and_function_declarations():
     assert "export function _richTableHeaderModes" in DOC_JS
     assert "export function _applyRichTableHeaderModes" in DOC_JS
     assert "export function _appendRichTableRow" in DOC_JS
-    assert "export function _appendRichTableColumn" in DOC_JS
-    assert "export function _deleteRichTableRow" in DOC_JS
-    assert "export function _deleteRichTableColumn" in DOC_JS
     assert "export function _mergeRichTableCellRight" in DOC_JS
     assert "export function _mergeRichTableCellDown" in DOC_JS
     assert "export function _splitRichTableCell" in DOC_JS
-    assert "export function _setRichTableCellAlignment" in DOC_JS
     assert "export function _insertRichTable" in DOC_JS
     assert "export function _replaceRichTable" in DOC_JS
 
@@ -138,66 +134,41 @@ def test_row_and_column_additions_and_deletions():
       await page.setContent('__ODY_STYLESHEETS__<div id="toast"></div><div id="rich" contenteditable="true"><table><tbody><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></tbody></table><p>After</p></div>');
 
       const outcome = await page.evaluate(async () => {
-        const {
-          _appendRichTableRow,
-          _appendRichTableColumn,
-          _deleteRichTableRow,
-          _deleteRichTableColumn,
-        } = await import('/static/js/document/ui/richTables.js');
+        const { _applyRichTableAction } = await import('/static/js/document/ui/richTables.js');
 
+        // The same call the table menu makes, with the caret in the given cell.
         const rich = document.getElementById('rich');
-        const table = rich.querySelector('table');
+        const table = () => rich.querySelector('table');
+        const run = (action, row, column) => {
+          const range = document.createRange();
+          range.selectNodeContents(table().rows[row].cells[column]);
+          range.collapse(true);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+          return _applyRichTableAction(rich, action);
+        };
 
-        // 1. Append row below row 1
-        const cell1 = table.rows[1].cells[0];
-        _appendRichTableRow(rich, cell1, false);
-        const t1 = rich.querySelector('table');
-        const rowsAfterAddBelow = t1.rows.length;
+        run('table:row-below', 1, 0);
+        const rowsAfterAddBelow = table().rows.length;
+        run('table:row-above', 0, 0);
+        const rowsAfterAddAbove = table().rows.length;
+        run('table:column-right', 1, 1);
+        const colsAfterAddRight = table().rows[0].cells.length;
+        run('table:column-left', 1, 0);
+        const colsAfterAddLeft = table().rows[0].cells.length;
+        run('table:delete-row', 0, 0);
+        const rowsAfterDelete = table().rows.length;
+        run('table:delete-column', 0, 0);
+        const colsAfterDelete = table().rows[0].cells.length;
 
-        // 2. Append row above row 0
-        const cell0 = t1.rows[0].cells[0];
-        _appendRichTableRow(rich, cell0, true);
-        const t2 = rich.querySelector('table');
-        const rowsAfterAddAbove = t2.rows.length;
+        // Down to one cell; deleting its row then removes the table.
+        while (table().rows.length > 1) run('table:delete-row', 0, 0);
+        while (table().rows[0].cells.length > 1) run('table:delete-column', 0, 0);
+        run('table:delete-row', 0, 0);
+        const tableAfterDeleteAll = table();
 
-        // 3. Append column right of column 1
-        const curCell = t2.rows[1].cells[1];
-        _appendRichTableColumn(rich, curCell, false);
-        const t3 = rich.querySelector('table');
-        const colsAfterAddRight = t3.rows[0].cells.length;
-
-        // 4. Append column left of column 0
-        const firstColCell = t3.rows[1].cells[0];
-        _appendRichTableColumn(rich, firstColCell, true);
-        const t4 = rich.querySelector('table');
-        const colsAfterAddLeft = t4.rows[0].cells.length;
-
-        // 5. Delete row
-        _deleteRichTableRow(rich, t4.rows[0].cells[0]);
-        const t5 = rich.querySelector('table');
-        const rowsAfterDelete = t5.rows.length;
-
-        // 6. Delete column
-        _deleteRichTableColumn(rich, t5.rows[0].cells[0]);
-        const t6 = rich.querySelector('table');
-        const colsAfterDelete = t6.rows[0].cells.length;
-
-        // 7. Delete until 1x1 then delete last row
-        while (rich.querySelector('table')?.rows.length > 1) {
-          const currentTable = rich.querySelector('table');
-          _deleteRichTableRow(rich, currentTable.rows[0].cells[0]);
-        }
-        while (rich.querySelector('table')?.rows[0].cells.length > 1) {
-          const currentTable = rich.querySelector('table');
-          _deleteRichTableColumn(rich, currentTable.rows[0].cells[0]);
-        }
-        const singleRowCell = rich.querySelector('table').rows[0].cells[0];
-        _deleteRichTableRow(rich, singleRowCell);
-        const tableAfterDeleteAll = rich.querySelector('table');
-
-        // 8. Test undo restores table
         document.execCommand('undo');
-        const tableAfterUndo = rich.querySelector('table');
+        const tableAfterUndo = table();
 
         return {
           rowsAfterAddBelow,
@@ -244,66 +215,41 @@ def test_colspan_and_rowspan_cell_merge_and_split():
       await page.setContent('__ODY_STYLESHEETS__<div id="toast"></div><div id="rich" contenteditable="true"><table><tbody><tr><th>H1</th><th>H2</th><th>H3</th></tr><tr><td>A</td><td>B</td><td>C</td></tr><tr><td>D</td><td>E</td><td>F</td></tr></tbody></table></div>');
 
       const outcome = await page.evaluate(async () => {
-        const {
-          _richTableCanMergeRight,
-          _mergeRichTableCellRight,
-          _richTableCanSplitCell,
-          _splitRichTableCell,
-          _richTableCanMergeDown,
-          _mergeRichTableCellDown,
-          _setRichTableCellAlignment,
-        } = await import('/static/js/document/ui/richTables.js');
+        const { _applyRichTableAction } = await import('/static/js/document/ui/richTables.js');
 
+        // The same call the table menu makes, with the caret in the given cell.
         const rich = document.getElementById('rich');
-        let table = rich.querySelector('table');
+        const table = () => rich.querySelector('table');
+        const run = (action, row, column) => {
+          const range = document.createRange();
+          range.selectNodeContents(table().rows[row].cells[column]);
+          range.collapse(true);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+          return _applyRichTableAction(rich, action);
+        };
 
-        // 1. Horizontal merge: Cell (1, 0) with Cell (1, 1)
-        const cellA = table.rows[1].cells[0];
-        const canMergeRight = _richTableCanMergeRight(cellA);
-        _mergeRichTableCellRight(rich, cellA);
-        table = rich.querySelector('table');
-        const mergedCell = table.rows[1].cells[0];
-        const colSpanAfterMerge = mergedCell.colSpan;
-        const cellCountRow1 = table.rows[1].cells.length;
-        const textAfterMerge = mergedCell.textContent.replace(/\s+/g, '');
+        const canMergeRight = run('table:merge-right', 1, 0);
+        const colSpanAfterMerge = table().rows[1].cells[0].colSpan;
+        const cellCountRow1 = table().rows[1].cells.length;
+        const textAfterMerge = table().rows[1].cells[0].textContent.replace(/\s+/g, '');
+        const canSplitH = run('table:split-cell', 1, 0);
+        const splitCellCountRow1 = table().rows[1].cells.length;
+        const colSpanAfterSplit = table().rows[1].cells[0].colSpan;
 
-        // 2. Horizontal split
-        const canSplitH = _richTableCanSplitCell(mergedCell);
-        _splitRichTableCell(rich, mergedCell);
-        table = rich.querySelector('table');
-        const splitCellCountRow1 = table.rows[1].cells.length;
-        const colSpanAfterSplit = table.rows[1].cells[0].colSpan;
+        const canMergeDown = run('table:merge-down', 1, 2);
+        const rowSpanAfterMerge = table().rows[1].cells[2].rowSpan;
+        const cellCountRow2AfterVMerge = table().rows[2].cells.length;
+        const canSplitV = run('table:split-cell', 1, 2);
+        const rowSpanAfterSplit = table().rows[1].cells[2].rowSpan;
+        const cellCountRow2AfterVSplit = table().rows[2].cells.length;
 
-        // 3. Vertical merge: Cell (1, 2) with Cell (2, 2)
-        const cellC = table.rows[1].cells[2];
-        const canMergeDown = _richTableCanMergeDown(cellC);
-        _mergeRichTableCellDown(rich, cellC);
-        table = rich.querySelector('table');
-        const vMergedCell = table.rows[1].cells[2];
-        const rowSpanAfterMerge = vMergedCell.rowSpan;
-        const cellCountRow2AfterVMerge = table.rows[2].cells.length;
-
-        // 4. Vertical split
-        const canSplitV = _richTableCanSplitCell(vMergedCell);
-        _splitRichTableCell(rich, vMergedCell);
-        table = rich.querySelector('table');
-        const vSplitCell = table.rows[1].cells[2];
-        const rowSpanAfterSplit = vSplitCell.rowSpan;
-        const cellCountRow2AfterVSplit = table.rows[2].cells.length;
-
-        // 5. Alignment
-        const alignCell = table.rows[1].cells[0];
-        _setRichTableCellAlignment(rich, alignCell, 'middle');
-        table = rich.querySelector('table');
-        const middleAlign = table.rows[1].cells[0].style.verticalAlign;
-
-        _setRichTableCellAlignment(rich, table.rows[1].cells[0], 'bottom');
-        table = rich.querySelector('table');
-        const bottomAlign = table.rows[1].cells[0].style.verticalAlign;
-
-        _setRichTableCellAlignment(rich, table.rows[1].cells[0], 'top');
-        table = rich.querySelector('table');
-        const topAlign = table.rows[1].cells[0].style.verticalAlign;
+        run('table:cell-align:middle', 1, 0);
+        const middleAlign = table().rows[1].cells[0].style.verticalAlign;
+        run('table:cell-align:bottom', 1, 0);
+        const bottomAlign = table().rows[1].cells[0].style.verticalAlign;
+        run('table:cell-align:top', 1, 0);
+        const topAlign = table().rows[1].cells[0].style.verticalAlign;
 
         return {
           canMergeRight,

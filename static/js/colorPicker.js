@@ -548,4 +548,3 @@ export function attachColorPicker(inputEl) {
 export function initColorPickers(root = document) {
   root.querySelectorAll('input[type="color"]').forEach(attachColorPicker);
 }
-

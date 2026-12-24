@@ -352,7 +352,7 @@ export async function initSearchSettings() {
       var origHtml = testBtn.innerHTML;
       var wp = null;
       try {
-        var sp = window.spinnerModule || (await import('../spinner.js')).default;
+        var sp = (await import('../spinner.js')).default;
         wp = sp.createWhirlpool(11);
         wp.element.style.cssText = 'display:inline-flex;width:11px;height:11px;margin:0 4px 0 0;';
         testBtn.innerHTML = '';

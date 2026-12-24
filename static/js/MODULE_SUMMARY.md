@@ -65,7 +65,6 @@ The largest and most central subsystem. Chat submission → backend SSE → prog
 | **`slashCommands.js`** | Slash-command registry (`/help`, `/setup`, etc.), parsing, and dispatch handlers. Exported functions are consumed by `chat.js` and `slashAutocomplete.js`. |
 | **`slashAutocomplete.js`** | Composer autocomplete popup for `/` commands. |
 | **`composerArrowUpRecall.js`** | Recall last user message with `↑` on an empty composer. |
-| **`assistant.js`** | Assistant/persona behaviors and message styling helpers. |
 | **`tts-ai.js`** | AI text-to-speech manager, enqueueing, streaming TTS, and playback button injection. |
 | **`voiceRecorder.js`** | Voice recording from the composer microphone. |
 | **`fileHandler.js`** | Attachment picker, paste/drop handling, upload, attachment strip rendering, pending-file management. |
@@ -108,7 +107,6 @@ The largest and most central subsystem. Chat submission → backend SSE → prog
 | Module | Responsibility |
 |---|---|
 | **`memory.js`** | AI memory CRUD, search/filter UI, memory extraction, count badge. |
-| **`rag.js`** | Personal document RAG: load documents, add directories/files, show included paths. |
 | **`group.js`** | Group-chat UI and model orchestration. |
 
 ---
@@ -139,7 +137,7 @@ The largest and most central subsystem. Chat submission → backend SSE → prog
 |---|---|
 | **`gallery.js`** / **`galleryEditor.js`** | Gallery/image library and canvas editor entry points. |
 | **`emailInbox.js`** / **`emailLibrary/`** | Email inbox reader and library modal. `emailLibrary.js` is a re-export wrapper; `emailLibrary/index.js` owns the panel, list and cards, with `settingsPage.js`, `unsubscribe.js`, `reader.js`, `menus.js`, `bodyRender.js`, `attachments.js` and `aiReply.js` alongside it plus the `utils.js` / `signatureFold.js` / `replyRecipients.js` / `state.js` leaves. |
-| **`calendar.js`** / **`calendar/utils.js`** / **`calendar/reminders.js`** | Calendar views, event forms, reminders. |
+| **`calendar.js`** / **`calendar/utils.js`** | Calendar views, event forms, reminders. |
 | **`tasks.js`** | Scheduled task/recurring LLM job UI. |
 | **`notes.js`** | Notes and todo panel, reminders, pinboard. |
 
@@ -165,7 +163,7 @@ The largest and most central subsystem. Chat submission → backend SSE → prog
 | **`platform.js`** | Platform detection (macOS/Windows/Linux) and keyboard-modifier helpers. |
 | **`escMenuStack.js`** | Stack manager for dismissible popups. |
 | **`dragSort.js`** | Drag-to-sort shared behavior. |
-| **`tourHints.js`** / **`tourAutoplay.js`** | Onboarding tour helpers. |
+| **`tourHints.js`** | Onboarding tour helpers. |
 | **`color/hex.js`**, **`colorPicker.js`**, **`langIcons.js`**, **`util/ordinal.js`** | Small utility modules for color, language icons, and formatting. |
 
 ---

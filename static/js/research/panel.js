@@ -540,10 +540,6 @@ function _wireEvents(pane) {
   });
   pane.querySelector('#research-history-bulk-cancel')?.addEventListener('click', _exitHistorySelectMode);
   pane.querySelector('#research-history-bulk-delete')?.addEventListener('click', _bulkDeleteHistory);
-  pane.querySelector('#research-history-clear')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    _clearHistory();
-  });
 
   pane.querySelector('#research-settings-toggle').addEventListener('click', () => {
     const body = document.getElementById('research-settings-body');
@@ -973,16 +969,6 @@ async function _bulkDeleteHistory() {
   }
   if (await _deleteHistoryJobs(ids)) _exitHistorySelectMode();
   else _updateHistoryBulkBar();
-}
-
-async function _clearHistory() {
-  const history = jobs.getJobs().filter(job => job.status !== 'queued' && job.status !== 'running');
-  if (!history.length) return;
-  if (window.styledConfirm) {
-    const ok = await window.styledConfirm(`Clear ${history.length} research ${history.length === 1 ? 'report' : 'reports'} from history?`, { confirmText: 'Clear all', danger: true });
-    if (!ok) return;
-  }
-  await _deleteHistoryJobs(history.map(job => job.id));
 }
 
 function _renderJobs() {
@@ -1747,12 +1733,3 @@ function _esc(s) {
   d.textContent = s || '';
   return d.innerHTML;
 }
-
-function _safeSourceHref(raw) {
-  try {
-    const parsed = new URL(String(raw || '').trim(), window.location.origin);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return _esc(parsed.href);
-  } catch {}
-  return '';
-}
-

@@ -358,7 +358,6 @@ def test_link_toolbar_toggles_link_when_selection_is_already_linked():
 
 def test_rich_text_exports_include_structural_styles():
     assert "function _richTextExportCss()" in DOC_JS
-    assert "<style>${_richTextExportCss()}</style>" in DOC_JS
     assert "style.textContent = _richTextExportCss();" in DOC_JS
 
 

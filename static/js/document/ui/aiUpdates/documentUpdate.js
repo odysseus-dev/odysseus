@@ -33,11 +33,7 @@ import { _splitEmailReplyQuote } from '../email/emailBody.js';
 import { _clearEmailLocalDraft } from '../email/localDraft.js';
 import { _showRichTextEditor, _showMarkdownVisualEditor, _hideMarkdownVisualEditor } from '../richEditor/richBodyWiring.js';
 import { hideMarkdownCompatBanner, isMarkdownVisualModeActive, isVisualMarkdownDoc, renderMarkdownCompatBanner, resolveMarkdownEditorMode } from '../richEditor/markdownVisualSync.js';
-import {
-  diffLines,
-  exitDiffMode,
-  _diffModeActive,
-} from '../diffViewer.js';
+import { exitDiffMode, _diffModeActive } from '../diffViewer.js';
 import {
   suspendSuggestions,
   _restoreSuggestionsFromStorage,
@@ -59,124 +55,6 @@ import { streamDocFinalize } from './liveStream.js';
 import { _closeVersionPanel } from '../history/versionHistory.js';
 import { _syncEditorPlaceholder } from '../status/documentStatus.js';
 import { autoTitleFromContent } from '../documentActions.js';
-
-let _animationCancel = null;
-
-function lineDiff(oldText, newText) {
-    const raw = diffLines(oldText, newText, { maxCells: 500000 });
-    if (!raw) return null;
-    return raw.map(e => ({
-      type: e.type === 'equal' ? 'same' : (e.type === 'insert' ? 'add' : 'del'),
-      text: e.text,
-    }));
-  }
-
-async function animateDocChange(oldText, newText) {
-    if (_animationCancel) _animationCancel();
-
-    const textarea = document.getElementById('doc-editor-textarea');
-    const wrap = document.getElementById('doc-editor-wrap');
-    if (!textarea) return false;
-    if (oldText === newText) return true;
-
-    const diff = lineDiff(oldText, newText);
-    if (!diff) return false; // too large for diff
-
-    // Count changes
-    const delCount = diff.filter(d => d.type === 'del').length;
-    const addCount = diff.filter(d => d.type === 'add').length;
-    if (delCount + addCount === 0) return true;
-
-    let cancelled = false;
-    _animationCancel = () => { cancelled = true; };
-
-    textarea.readOnly = true;
-    if (wrap) wrap.classList.add('animating');
-
-    try {
-      // Build diff overlay HTML
-      const overlay = document.createElement('div');
-      overlay.className = 'doc-diff-overlay';
-
-      // Stats bar
-      const stats = document.createElement('div');
-      stats.className = 'doc-diff-stats';
-      stats.innerHTML = `<span class="diff-stat-del">\u2212${delCount}</span> <span class="diff-stat-add">+${addCount}</span>`;
-      overlay.appendChild(stats);
-
-      const content = document.createElement('div');
-      content.className = 'doc-diff-content';
-
-      let skipped = 0;
-      diff.forEach((line, idx) => {
-        if (line.type === 'same') {
-          // Show 2 lines of context around changes
-          const nearChange = diff.slice(Math.max(0, idx - 2), idx + 3).some(d => d.type !== 'same');
-          if (nearChange) {
-            if (skipped > 0) {
-              const sep = document.createElement('div');
-              sep.className = 'doc-diff-sep';
-              sep.textContent = `\u22EF ${skipped} unchanged`;
-              content.appendChild(sep);
-              skipped = 0;
-            }
-            const row = document.createElement('div');
-            row.className = 'doc-diff-line same';
-            row.textContent = line.text || '\u00A0';
-            content.appendChild(row);
-          } else {
-            skipped++;
-          }
-        } else {
-          if (skipped > 0) {
-            const sep = document.createElement('div');
-            sep.className = 'doc-diff-sep';
-            sep.textContent = `\u22EF ${skipped} unchanged`;
-            content.appendChild(sep);
-            skipped = 0;
-          }
-          const row = document.createElement('div');
-          row.className = 'doc-diff-line ' + line.type;
-          row.textContent = (line.type === 'del' ? '\u2212 ' : '+ ') + (line.text || '\u00A0');
-          content.appendChild(row);
-        }
-      });
-
-      overlay.appendChild(content);
-
-      // Insert overlay over the textarea
-      const editorArea = textarea.parentElement;
-      if (editorArea) editorArea.appendChild(overlay);
-
-      // Show diff for a moment, then fade to final content
-      overlay.offsetHeight; // force reflow
-      overlay.classList.add('visible');
-
-      const DIFF_DISPLAY_MS = 2500;
-      await new Promise(r => setTimeout(r, cancelled ? 0 : DIFF_DISPLAY_MS));
-
-      if (!cancelled) {
-        overlay.classList.remove('visible');
-        overlay.classList.add('fading');
-        textarea.value = newText;
-        syncHighlighting();
-        await new Promise(r => setTimeout(r, 400));
-      }
-
-      overlay.remove();
-
-      if (!cancelled) {
-        textarea.value = newText;
-        syncHighlighting();
-      }
-
-      return !cancelled;
-    } finally {
-      textarea.readOnly = false;
-      _animationCancel = null;
-      if (wrap) wrap.classList.remove('animating');
-    }
-  }
 
 export function handleDocUpdate(data) {
     suspendSuggestions();
@@ -330,8 +208,6 @@ export function handleDocUpdate(data) {
       toggleBtn.classList.remove('toolbar-collapsed');
       toggleBtn.classList.add('has-docs');
     }
-    const docInd = document.getElementById('doc-indicator-btn');
-    if (docInd) docInd.classList.add('visible');
 
     // Switch to this doc's tab
     setActiveDocId(docId);

@@ -161,11 +161,6 @@ def test_add_server_still_defaults_empty_args_to_empty_list(monkeypatch):
 _REPO = Path(__file__).resolve().parents[1]
 
 
-def test_admin_form_reports_the_reason_the_route_gave():
-    source = (_REPO / "static" / "js" / "admin.js").read_text(encoding="utf-8")
-    assert "msg.textContent = data.detail || `Failed (${res.status})`;" in source
-
-
 def test_unified_integrations_form_reports_the_reason_the_route_gave():
     source = (_REPO / "static" / "js" / "settings" / "integrations" / "forms" / "mcp.js").read_text(encoding="utf-8")
     assert (

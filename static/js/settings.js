@@ -28,15 +28,14 @@ import { initTeacherModel } from './settings/teacherModel.js';
 import { initUtilityModel } from './settings/utilityModel.js';
 import { initImageSettings } from './settings/imageModels.js';
 import { initVisionSettings } from './settings/visionModel.js';
-import { initTtsSettings, initSttSettings } from './settings/speech.js';
+import { initTtsSettings } from './settings/speech.js';
 import { initSearchSettings, initResearchSearchSettings } from './settings/searchProviders.js';
 import { initResearchSettings } from './settings/researchModel.js';
 import { initAgentSettings } from './settings/agent.js';
 import { initAppearance, syncAppearanceCheckboxes } from './settings/appearance.js';
 import { initShortcuts } from './settings/shortcuts.js';
 import { initAccount } from './settings/account.js';
-import { initIntegrations } from './settings/integrations/legacy.js';
-import { initEmailSettings, initEmailAccountsSettings } from './settings/email.js';
+import { initEmailAccountsSettings } from './settings/email.js';
 import { initReminderSettings } from './settings/reminders.js';
 import {
   initUnifiedIntegrations as _initUnifiedIntegrations,
@@ -142,7 +141,6 @@ function initAll() {
   initImageSettings({ restricted: _access.restricted });
   initVisionSettings({ catalog: _catalog });
   initTtsSettings({ restricted: _access.restricted });
-  initSttSettings({ restricted: _access.restricted });
   initSearchSettings();
   initResearchSettings({ catalog: _catalog, cards: _cards });
   initResearchSearchSettings();
@@ -150,8 +148,6 @@ function initAll() {
   initAppearance(modalEl, { canManage: _access.canManage });
   initShortcuts();
   initAccount();
-  initIntegrations();
-  initEmailSettings({ restricted: _access.restricted });
   initEmailAccountsSettings({ openSettings: open });
   initReminderSettings(modalEl, { canManage: _access.canManage, restricted: _access.restricted });
   initUnifiedIntegrations();
@@ -173,6 +169,6 @@ function syncAdminVisibility() { _shell.syncAdminVisibility(); }
 
 handleSettingsOauthReturn({ openSettings: open });
 
-const settingsModule = { open, close, initIntegrations, initUnifiedIntegrations, syncAdminVisibility, refreshAiModelEndpoints };
+const settingsModule = { open, close, initUnifiedIntegrations, syncAdminVisibility, refreshAiModelEndpoints };
 
 export default settingsModule;

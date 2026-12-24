@@ -14,7 +14,6 @@ import * as Modals from '../modalManager.js';
 import { state } from './state.js';
 import { _esc } from './utils.js';
 import { _acct, _openCalendarEventFromEmail, _prepareEmailWindowForDocument } from './index.js';
-import { _openEmailAsTab, _openEmailWindow } from './reader.js';
 
 const API_BASE = window.location.origin;
 
@@ -43,7 +42,7 @@ function _wireAttachmentHandlers(reader, folder) {
       btn.dataset.downloading = '1';
       btn.classList.add('is-loading');
       try {
-        const sp = window.spinnerModule || (await import('../spinner.js')).default;
+        const sp = (await import('../spinner.js')).default;
         const wp = sp.createWhirlpool(12);
         wp.element.style.margin = '0';
         btn.textContent = '';
@@ -267,7 +266,7 @@ function _wireAttachmentHandlers(reader, folder) {
       let _wp = null;
       let _spinnerHost = null;
       try {
-        const sp = window.spinnerModule || (await import('../spinner.js')).default;
+        const sp = (await import('../spinner.js')).default;
         _wp = sp.createWhirlpool(12);
         _spinnerHost = document.createElement('span');
         _spinnerHost.className = 'email-attachment-spinner';

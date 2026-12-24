@@ -58,9 +58,6 @@ export function renderTabs() {
     const focusedDocId = focused?.closest('.doc-tab')?.dataset.docId;
     const focusedControl = ['doc-tab-select', 'doc-tab-version', 'doc-tab-close'].find(name => focused?.classList.contains(name));
     // Build tab HTML with scroll arrows
-    // When doc panel is on right (default), + goes on far left; on left, + goes inside scroll area
-    const paneEl = document.querySelector('.doc-editor-pane');
-    const isDocLeft = paneEl && paneEl.classList.contains('doc-left');
     let html = '';
     html += '<button class="doc-tab-arrow doc-tab-arrow-left" id="doc-tab-left" title="Scroll left">&#x2039;</button>';
     html += '<div class="doc-tab-scroll" id="doc-tab-scroll" role="tablist" aria-label="Open documents">';

@@ -4,22 +4,10 @@
 // ============================================
 
 import {
-  _envState,
-  _loadTasks,
-  _removeTask,
-  _launchServeTask,
-  _buildEnvPrefix,
-  _sshCmd,
-  _setPanelField,
-  _setPanelCheckbox,
-  _copyText,
-  _persistEnvState,
-  _tmuxCmd,
-  _serveAutoRetry,
-  _serveAutoRetryReplace,
-  _serveAutoRetryRemove,
+  _envState, _loadTasks, _launchServeTask, _sshCmd, _setPanelField, _setPanelCheckbox, _copyText,
+  _persistEnvState, _serveAutoRetry, _serveAutoRetryReplace, _serveAutoRetryRemove,
   _serveAutoFix,
-  // Plain specifier (no ?v=) — must match every other cookbook.js importer so the
+  // Plain specifier (no ?v=): it must match every other cookbook.js importer so the
   // browser loads it once. See cookbook-hwfit.js.
 } from './cookbook.js';
 import uiModule from './ui.js?v=20260916largetoolscroll1';

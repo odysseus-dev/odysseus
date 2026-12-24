@@ -1541,63 +1541,6 @@ def setup_shell_routes() -> APIRouter:
                     pkg["installed"] = package_status.is_installed(pkg["name"], probe)
                     pkg["status_note"] = package_status.status_note(pkg["name"], probe) or None
 
-            # llama_cpp partial-state probe: when the package is installed
-            # but the wheel was built CPU-only AND the target has NVIDIA
-            # hardware, mark the row as partial (yellow/orange) with a
-            # one-click upgrade to the CUDA wheel. Without this the row
-            # reads "ready" green while inference runs at 3 tok/s on GPU
-            # silicon — actively misleading.
-            if pkg["name"] == "llama_cpp" and pkg.get("installed"):
-                _native_llama_server = bool(
-                    isinstance(probe, dict)
-                    and isinstance(probe.get("binaries"), dict)
-                    and probe["binaries"].get("llama-server")
-                )
-                _gpu_capable = False
-                _has_nvidia_target = False
-                if _native_llama_server:
-                    # Native llama-server is the launcher path Cookbook now
-                    # prefers. Do not mark this as a CPU-only Python wheel just
-                    # because llama-cpp-python is absent from the selected venv.
-                    _gpu_capable = True
-                elif on_remote and host:
-                    try:
-                        # Activate the configured venv FIRST so the probe
-                        # runs against the same python the launch script
-                        # would activate. Without this prefix, bare
-                        # `python3` was checked — which can disagree with
-                        # the venv's wheel (e.g. user-site has CUDA wheel
-                        # but venv has CPU-only), and the dep panel then
-                        # showed "ready" green while every launch fell to
-                        # CPU.
-                        _vp = _venv_activate_prefix(venv)
-                        probe = (
-                            f'{_vp}python3 -c "import llama_cpp; import sys; '
-                            'sys.exit(0 if llama_cpp.llama_supports_gpu_offload() else 1)" '
-                            '&& echo llama_cpp_gpu=1 || echo llama_cpp_gpu=0; '
-                            'command -v nvidia-smi >/dev/null 2>&1 '
-                            '&& nvidia-smi -L 2>/dev/null | grep -q "GPU " '
-                            '&& echo nvidia=1 || echo nvidia=0'
-                        )
-                        argv = _ssh_script_argv(host, ssh_port, probe)
-                        proc = await asyncio.create_subprocess_exec(
-                            *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                        )
-                        out, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
-                        txt = out.decode("utf-8", errors="replace")
-                        if "llama_cpp_gpu=1" in txt:
-                            _gpu_capable = True
-                        if "nvidia=1" in txt:
-                            _has_nvidia_target = True
-                    except Exception:
-                        pass
-                else:
-                    _gpu_capable = bool(probe and probe.get("gpu"))
-                    _has_nvidia_target = shutil.which("nvidia-smi") is not None
-                if (not _gpu_capable) and _has_nvidia_target:
-                    pkg["partial"] = True
-                    pkg["partial_reason"] = "Installed but CPU-only wheel — GPU detected on this target. Upgrade to a CUDA wheel for ~10× faster inference."
-                    pkg["partial_action"] = "reinstall_llama_cpp_cuda"
             # Attach per-package system_prereqs status. We probed each
             # prereq name above; surface "Missing build deps: …" ONLY
             # when the package itself is not installed — if the package

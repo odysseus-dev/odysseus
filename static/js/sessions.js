@@ -1873,8 +1873,6 @@ function _enterSelectMode() {
   _selectedIds.clear();
   const bulkBar = document.getElementById('session-bulk-bar');
   if (bulkBar) bulkBar.classList.remove('hidden');
-  const selectBtn = document.getElementById('session-select-btn');
-  if (selectBtn) selectBtn.style.opacity = '1';
   // Add select dots to all session items
   document.querySelectorAll('.list-item[data-session-id]').forEach(item => {
     if (item.querySelector('.session-select-cb')) return;
@@ -1904,8 +1902,6 @@ function _exitSelectMode() {
   _selectedIds.clear();
   const bulkBar = document.getElementById('session-bulk-bar');
   if (bulkBar) bulkBar.classList.add('hidden');
-  const selectBtn = document.getElementById('session-select-btn');
-  if (selectBtn) selectBtn.style.opacity = '0.5';
   const selectAll = document.getElementById('session-select-all');
   if (selectAll) selectAll.checked = false;
   // Remove checkboxes
@@ -1921,14 +1917,6 @@ function _updateBulkCount() {
 }
 
 function _initBulkSelect() {
-  const selectBtn = document.getElementById('session-select-btn');
-  if (selectBtn) {
-    selectBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (_selectMode) _exitSelectMode();
-      else _enterSelectMode();
-    });
-  }
   const cancelBtn = document.getElementById('session-bulk-cancel');
   if (cancelBtn) cancelBtn.addEventListener('click', () => _exitSelectMode());
 
@@ -2248,7 +2236,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     }
     // Restore character preset for persistent chats
     try {
-      const presetsModule = window.presetsModule || (await import('./presets.js?v=20260908personaname1')).default;
+      const presetsModule = window.presetsModule;
       if (presetsModule && presetsModule.onSessionSwitch) presetsModule.onSessionSwitch(id);
     } catch (e) {}
     const meta = sessions.find(s => s.id === id);
@@ -2498,8 +2486,6 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
         docBtn.classList.remove('active');
         docBtn.classList.toggle('has-docs', hasDocs);
       }
-      const docInd = document.getElementById('doc-indicator-btn');
-      if (docInd) docInd.classList.toggle('visible', hasDocs);
       if (hasDocs) {
         // Wait for session UI to settle, then slide in documents
         setTimeout(() => window.documentModule.loadSessionDocs(id, { restoreMode: true }), 300);
@@ -2630,8 +2616,6 @@ export function createDirectChat(url, modelId, endpointId, opts = {}) {
     if (!keepDocument) docBtn.classList.remove('active', 'has-docs');
     docBtn.style.display = ''; // show in overflow menu again
   }
-  const docInd = document.getElementById('doc-indicator-btn');
-  if (docInd && !keepDocument) docInd.classList.remove('visible', 'active');
 
   // Clear chat area and show welcome
   const box = document.getElementById('chat-history');
@@ -2751,19 +2735,6 @@ export async function materializePendingSession() {
       _pendingMaterializePromise = null;
     }
   }
-}
-
-export function preMaterializePendingSession() {
-  if (!_pendingChat || _pendingMaterializePromise) return;
-  const incognitoChk = document.getElementById('incognito-toggle');
-  if (incognitoChk && incognitoChk.checked) return;
-  setTimeout(() => {
-    const chk = document.getElementById('incognito-toggle');
-    if (chk && chk.checked) return;
-    if (_pendingChat && !_pendingMaterializePromise) {
-      materializePendingSession().catch(() => {});
-    }
-  }, 250);
 }
 
 export function hasPendingChat() { return !!_pendingChat; }
@@ -3339,9 +3310,6 @@ function _showDropdown(anchorEl, items) {
 // Archive Browser
 // ──────────────────────────────────────────────
 
-// All mutable archive state lives here; reset on each openArchive().
-const _arc = { data: [], total: 0, search: '', offset: 0, sort: 'recent', model: '', debounce: null, selectMode: false, selected: new Set(), allModelCounts: null };
-
 function _arcRelativeTime(iso) {
   return formatArchiveAge(iso, Date.now());
 }
@@ -3351,45 +3319,6 @@ function _arcRelativeTime(iso) {
 // Peek at an archived session — load its history without unarchiving
 let _peekingSessionId = null;
 
-async function _arcPeekOpen(sid) {
-  try {
-    _peekingSessionId = sid;
-    closeArchive();
-    // Load history directly without unarchiving
-    const res = await fetch(`${API_BASE}/api/history/${sid}`);
-    const data = await res.json();
-    const history = data.history || [];
-
-    // Set as current session so chat renders
-    currentSessionId = sid;
-
-    // Find the archived session metadata
-    const meta = _arc.data.find(s => s.id === sid);
-    const metaEl = document.getElementById('current-meta');
-    if (metaEl) metaEl.textContent = (meta?.name || 'Archived') + ' (archived)';
-
-    // Render the chat history
-    const chatBox = document.getElementById('chat-history');
-    if (chatBox) chatBox.innerHTML = '';
-    if (window.chatModule && window.chatModule.hideWelcomeScreen) window.chatModule.hideWelcomeScreen();
-
-    const addMsg = window.chatModule && window.chatModule.addMessage;
-    if (addMsg) {
-      for (const msg of history) {
-        if (msg.role === 'user' || msg.role === 'assistant') {
-          const model = String((msg.metadata && msg.metadata.model) || '');
-          const content = typeof msg.content === 'string' ? msg.content : (Array.isArray(msg.content) ? msg.content : String(msg.content || ''));
-          try { addMsg(msg.role, content, model, msg.metadata || null); } catch (e) { console.warn('Failed to render message:', e); }
-        }
-      }
-    }
-    if (window.uiModule) window.uiModule.scrollHistory();
-  } catch (e) {
-    console.error('Peek open failed:', e);
-    uiModule.showError('Failed to open archived session');
-  }
-}
-
 // When navigating away from a peeked session, just clear the state
 function _checkPeekCleanup(newSessionId) {
   if (_peekingSessionId && _peekingSessionId !== newSessionId) {
@@ -3397,229 +3326,9 @@ function _checkPeekCleanup(newSessionId) {
   }
 }
 
-async function _arcRestore(sid) {
-  try {
-    const res = await fetch(`${API_BASE}/api/session/${sid}/unarchive`, { method: 'POST' });
-    if (!res.ok) throw new Error('Failed');
-    _arcRemove(sid);
-    _arcRefreshUI();
-    uiModule.showToast('Session restored');
-    loadSessions();
-  } catch { uiModule.showError('Failed to restore session'); }
-}
-
-async function _arcDelete(sid) {
-  if (!await _confirmSessionDeletion([sid], 'Delete this chat permanently?')) return;
-  try {
-    const res = await fetch(_sessionDeletionUrl(sid), { method: 'DELETE' });
-    if (!res.ok) throw new Error('Failed');
-    await _animateSessionRowsRemoving([sid], '#archive-grid .archive-row[data-session-id]');
-    _arcRemove(sid);
-    _arcRefreshUI();
-    uiModule.showToast('Session deleted');
-  } catch { uiModule.showError('Failed to delete session'); }
-}
-
-function _arcRemove(sid) {
-  _arc.data = _arc.data.filter(x => x.id !== sid);
-  _arc.total--;
-  _arc.selected.delete(sid);
-}
-
-async function _arcBulkRestore() {
-  const ids = [..._arc.selected];
-  if (!ids.length) return;
-  for (const sid of ids) {
-    try {
-      await fetch(`${API_BASE}/api/session/${sid}/unarchive`, { method: 'POST' });
-      _arcRemove(sid);
-    } catch {}
-  }
-  _arc.selected.clear();
-  _arcRefreshUI();
-  uiModule.showToast(`${ids.length} session${ids.length > 1 ? 's' : ''} restored`);
-  loadSessions();
-}
-
-async function _arcBulkDelete() {
-  const ids = [..._arc.selected];
-  if (!ids.length) return;
-  const ok = await _confirmSessionDeletion(ids, `Delete ${ids.length} chats permanently?`);
-  if (!ok) return;
-  const deletedIds = [];
-  for (const sid of ids) {
-    try {
-      const res = await fetch(_sessionDeletionUrl(sid), { method: 'DELETE' });
-      if (res.ok) {
-        deletedIds.push(sid);
-        _arcRemove(sid);
-      }
-    } catch {}
-  }
-  await _animateSessionRowsRemoving(deletedIds, '#archive-grid .archive-row[data-session-id]');
-  _arc.selected.clear();
-  _arcRefreshUI();
-  uiModule.showToast(`${deletedIds.length} session${deletedIds.length > 1 ? 's' : ''} deleted`);
-}
-
-function _arcToggleSelectMode() {
-  _arc.selectMode = !_arc.selectMode;
-  _arc.selected.clear();
-  _arcRefreshUI();
-}
-
-function _arcUpdateBulkBar() {
-  const bar = document.getElementById('archive-bulk-bar');
-  const count = document.getElementById('archive-selected-count');
-  const selectBtn = document.getElementById('archive-select-btn');
-  if (bar) bar.classList.toggle('hidden', !_arc.selectMode);
-  if (count) count.textContent = `${_arc.selected.size} selected`;
-  if (selectBtn) {
-    selectBtn.textContent = _arc.selectMode ? 'Cancel' : 'Select';
-    selectBtn.classList.toggle('active', _arc.selectMode);
-  }
-}
-
 // ── Data fetching ──
 
-async function _arcFetch(append) {
-  if (!append) _arc.offset = 0;
-  const params = new URLSearchParams({ offset: String(_arc.offset), limit: '20', sort: _arc.sort });
-  if (_arc.search) params.set('search', _arc.search);
-  if (_arc.model) params.set('model', _arc.model);
-  try {
-    const res = await fetch(`${API_BASE}/api/sessions/archived?${params}`);
-    if (!res.ok) throw new Error(res.statusText);
-    const data = await res.json();
-    _arc.data = append ? _arc.data.concat(data.sessions) : data.sessions;
-    _arc.total = data.total;
-    // Cache model counts from unfiltered first fetch
-    if (!_arc.allModelCounts && !_arc.model && !_arc.search) {
-      const counts = {};
-      _arc.data.forEach(s => {
-        const m = (s.model || '').split('/').pop();
-        if (m) counts[m] = (counts[m] || 0) + 1;
-      });
-      _arc.allModelCounts = { counts, total: _arc.total };
-    }
-    _arcRefreshUI();
-  } catch (e) {
-    console.error('Archive fetch failed:', e);
-  }
-}
-
 // ── Rendering (dumb — reads _arc, writes DOM) ──
-
-function _arcRefreshUI() {
-  _arcRenderStats();
-  _arcRenderChips();
-  _arcRenderGrid();
-  _arcRenderLoadMore();
-  _arcUpdateBulkBar();
-}
-
-function _arcRenderStats() {
-  const el = document.getElementById('archive-stats');
-  if (el) el.textContent = _arc.total ? `${_arc.total}` : '';
-}
-
-function _arcRenderChips() {
-  const el = document.getElementById('archive-chips');
-  if (!el) return;
-  // Use cached counts so chips don't disappear when filtering
-  const cached = _arc.allModelCounts;
-  if (!cached) return;
-  const modelCounts = cached.counts;
-  const models = Object.keys(modelCounts).sort();
-  if (models.length < 2) { el.innerHTML = ''; return; }
-  el.innerHTML = '';
-  const mkChip = (label, value, count) => {
-    const chip = document.createElement('button');
-    chip.className = 'doclib-chip' + (_arc.model === value ? ' active' : '');
-    chip.textContent = `${label} (${count})`;
-    chip.addEventListener('click', () => { _arc.model = (_arc.model === value ? '' : value); _arcFetch(false); });
-    el.appendChild(chip);
-  };
-  mkChip('All', '', cached.total);
-  models.forEach(m => mkChip(m, m, modelCounts[m]));
-}
-
-function _arcRenderCard(s) {
-  const card = document.createElement('div');
-  card.className = 'memory-item archive-row' + (_arc.selected.has(s.id) ? ' selected' : '');
-  card.dataset.sessionId = s.id;
-  const modelShort = uiModule.esc((s.model || '').split('/').pop());
-  const msgCount = s.message_count || 0;
-  const checkboxHtml = _arc.selectMode
-    ? `<input type="checkbox" class="memory-select-cb archive-checkbox" data-sid="${s.id}" ${_arc.selected.has(s.id) ? 'checked' : ''}>`
-    : '';
-
-  card.innerHTML = `
-    ${checkboxHtml}
-    <div style="flex:1;min-width:0;">
-      <div class="memory-item-title">${uiModule.esc(s.name || 'Untitled')}</div>
-      <div class="memory-item-meta" style="font-size:10px;opacity:0.4;margin-top:2px;">
-        <span>${modelShort || 'no model'}</span>
-        <span>\u00b7</span>
-        <span>${msgCount} msg${msgCount !== 1 ? 's' : ''}</span>
-        <span>\u00b7</span>
-        <span>${_arcRelativeTime(s.updated_at)}</span>
-      </div>
-    </div>
-    <div class="memory-item-actions">
-      <button class="memory-item-btn archive-menu-btn" title="Actions"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
-    </div>
-  `;
-
-  const checkbox = card.querySelector('.archive-checkbox');
-  if (checkbox) {
-    checkbox.addEventListener('change', (e) => {
-      e.stopPropagation();
-      if (e.target.checked) _arc.selected.add(s.id);
-      else _arc.selected.delete(s.id);
-      card.classList.toggle('selected', e.target.checked);
-      _arcUpdateBulkBar();
-    });
-  }
-  card.querySelector('.archive-menu-btn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    _showDropdown(e.currentTarget, [
-      { label: 'Open', action: () => _arcPeekOpen(s.id) },
-      { label: 'Restore', action: () => _arcRestore(s.id) },
-      { label: 'Delete', action: () => _arcDelete(s.id), danger: true },
-    ]);
-  });
-  card.addEventListener('click', () => {
-    if (_arc.selectMode) {
-      if (_arc.selected.has(s.id)) _arc.selected.delete(s.id);
-      else _arc.selected.add(s.id);
-      const cb = card.querySelector('.archive-checkbox');
-      if (cb) cb.checked = _arc.selected.has(s.id);
-      card.classList.toggle('selected', _arc.selected.has(s.id));
-      _arcUpdateBulkBar();
-    } else {
-      _arcPeekOpen(s.id);
-    }
-  });
-  return card;
-}
-
-function _arcRenderGrid() {
-  const grid = document.getElementById('archive-grid');
-  if (!grid) return;
-  if (_arc.data.length === 0) {
-    grid.innerHTML = '<div class="doclib-empty">No archived sessions</div>';
-    return;
-  }
-  grid.innerHTML = '';
-  for (const s of _arc.data) grid.appendChild(_arcRenderCard(s));
-}
-
-function _arcRenderLoadMore() {
-  const btn = document.getElementById('archive-load-more');
-  if (!btn) return;
-  btn.style.display = _arc.data.length < _arc.total ? '' : 'none';
-}
 
 
 // ── Unified Library Modal (Chats / Documents / Archive) ──
@@ -4010,85 +3719,6 @@ export function closeLibrary() {
   }
 }
 
-export function openArchive() {
-  if (document.getElementById('archive-modal')) return;
-  Object.assign(_arc, { data: [], total: 0, search: '', offset: 0, sort: 'recent', model: '', debounce: null, selectMode: false, selected: new Set(), allModelCounts: null });
-
-  const modal = document.createElement('div');
-  modal.className = 'modal';
-  modal.id = 'archive-modal';
-  modal.innerHTML = `
-    <div class="modal-content doclib-modal-content">
-      <div class="modal-header">
-        <h4><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:6px"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>Archive <span id="archive-stats" style="font-size:0.8em;opacity:0.5;font-weight:normal;margin-left:4px"></span></h4>
-        <button class="close-btn" id="archive-close">✖</button>
-      </div>
-      <div class="modal-body">
-        <div class="doclib-chips" id="archive-chips"></div>
-        <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;">
-          <select class="memory-sort-select" id="archive-sort">
-            <option value="recent">Recent</option>
-            <option value="oldest">Oldest</option>
-            <option value="most-messages">Most messages</option>
-            <option value="alpha">A\u2013Z</option>
-          </select>
-          <input type="text" class="memory-search-input" id="archive-search" placeholder="Filter\u2026" style="flex:1;" />
-          <button class="memory-toolbar-btn" id="archive-select-btn" title="Select sessions">Select</button>
-        </div>
-        <div class="memory-bulk-bar hidden" id="archive-bulk-bar">
-          <label class="memory-bulk-check-all"><input type="checkbox" id="archive-select-all"> All</label>
-          <span id="archive-selected-count" style="color:color-mix(in srgb, var(--fg) 50%, transparent);font-size:10px;flex:1;">0 selected</span>
-          <button class="memory-toolbar-btn" id="archive-bulk-restore">Restore</button>
-          <button class="memory-toolbar-btn danger" id="archive-bulk-delete">Delete</button>
-        </div>
-        <div class="doclib-grid archive-list" id="archive-grid"></div>
-        <button class="doclib-load-more" id="archive-load-more" style="display:none">Load more</button>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(modal);
-
-  // Make draggable via header
-  const _arcContent = modal.querySelector('.modal-content');
-  const _arcHeader = modal.querySelector('.modal-header');
-  if (themeModule && themeModule.makeDraggable && _arcContent && _arcHeader) {
-    themeModule.makeDraggable(_arcContent, _arcHeader);
-  }
-
-  document.getElementById('archive-close').addEventListener('click', closeArchive);
-  document.getElementById('archive-sort').addEventListener('change', (e) => { _arc.sort = e.target.value; _arcFetch(false); });
-  document.getElementById('archive-search').addEventListener('input', (e) => {
-    clearTimeout(_arc.debounce);
-    _arc.debounce = setTimeout(() => { _arc.search = e.target.value.trim(); _arcFetch(false); }, 300);
-  });
-  document.getElementById('archive-load-more').addEventListener('click', () => { _arc.offset = _arc.data.length; _arcFetch(true); });
-  document.getElementById('archive-select-btn').addEventListener('click', _arcToggleSelectMode);
-  document.getElementById('archive-bulk-restore').addEventListener('click', _arcBulkRestore);
-  document.getElementById('archive-bulk-delete').addEventListener('click', _arcBulkDelete);
-  document.getElementById('archive-select-all').addEventListener('change', (e) => {
-    if (e.target.checked) _arc.data.forEach(s => _arc.selected.add(s.id));
-    else _arc.selected.clear();
-    _arcRefreshUI();
-  });
-  modal.addEventListener('click', (e) => { if (uiModule.isTouchInsideModal()) return; if (e.target === modal) closeArchive(); });
-
-  _arcFetch(false);
-}
-
-export function closeArchive() {
-  const modal = document.getElementById('archive-modal');
-  if (modal) {
-    const content = modal.querySelector('.modal-content');
-    if (content) {
-      content.classList.add('modal-closing');
-      content.addEventListener('animationend', () => modal.remove(), { once: true });
-      setTimeout(() => { if (modal.parentElement) modal.remove(); }, 250);
-    } else {
-      modal.remove();
-    }
-  }
-}
-
 /** Update has_documents flag for a session and re-render the sidebar icon */
 export function getSortMode() { return _sortMode; }
 export function setSortMode(mode) {
@@ -4115,7 +3745,6 @@ const sessionModule = {
   prepareHistoryForPrint,
   createDirectChat,
   materializePendingSession,
-  preMaterializePendingSession,
   hasPendingChat,
   getPendingChat,
   getCurrentSessionId,
@@ -4133,8 +3762,6 @@ const sessionModule = {
   clearStreamComplete,
   openLibrary,
   closeLibrary,
-  openArchive,
-  closeArchive,
   setSessionHasDocs,
   getSortMode,
   setSortMode,

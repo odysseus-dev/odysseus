@@ -9,7 +9,9 @@ import { effectiveTemperature, temperatureHint } from './sessionTemperature.js';
 import Storage from './storage.js';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
-import chatRenderer, { renderToolIcon, noteEditCommandHtml, mcpToolLabel, toolDisplayInfo } from './chatRenderer.js?v=20260914metricssummary1';
+import chatRenderer, {
+  renderToolIcon, toolDisplayInfo,
+} from './chatRenderer.js?v=20260914metricssummary1';
 import chatStream from './chatStream.js?v=20261026devsync1';
 import { addAITTSButton } from './tts-ai.js';
 import markdownModule from './markdown.js';
@@ -331,8 +333,7 @@ import { invalidateSettings } from './appConfig.js';
   // recovery (which fired only on visibilitychange and silently reloaded).
   let _stallWatchdog = null;
   let _stallBannerShown = false;
-  const STALL_THRESHOLD_MS = 60000;
-  let _sendInFlight = false;   // covers the window from click → streaming start
+    let _sendInFlight = false;   // covers the window from click → streaming start
   let _displayOverride = null; // Override visible user bubble text (hides injected prompts)
   let _hideUserBubble = false; // Skip user bubble entirely (e.g. continue after stop)
   // The user bubble a regenerate keeps on screen. Its resubmitted message is
@@ -414,11 +415,8 @@ import { invalidateSettings } from './appConfig.js';
   }
 
   function _ensurePrivateBrowserPreview(contentEl) {
-    const host = contentEl || (typeof currentToolBubble !== 'undefined' && currentToolBubble
-      ? currentToolBubble.querySelector('.agent-thread-content')
-      : null);
-    if (!host) return null;
-    let root = host.querySelector('.private-browser-preview');
+    if (!contentEl) return null;
+    let root = contentEl.querySelector('.private-browser-preview');
     if (root) {
       return {
         root,
@@ -440,7 +438,7 @@ import { invalidateSettings } from './appConfig.js';
         <img class="private-browser-preview-img" alt="Private browser screenshot" />
       </div>
     `;
-    host.appendChild(root);
+    contentEl.appendChild(root);
     _mountPrivateBrowserSpinners(root);
     return {
       root,
@@ -1615,8 +1613,6 @@ import { invalidateSettings } from './appConfig.js';
 
   // Model/image pricing, _buildImageBubble now in chatRenderer.js
   var _buildImageBubble = chatRenderer.buildImageBubble;
-  var getModelCost = chatRenderer.getModelCost;
-  var getImageCost = chatRenderer.getImageCost;
 
   function _appendGeneratedImageBubble(data, sessionId = null) {
     const imageUrl = data?.image_url || data?.url || '';
@@ -1693,8 +1689,6 @@ import { invalidateSettings } from './appConfig.js';
   var addMessage = chatRenderer.addMessage;
   var createMsgFooter = chatRenderer.createMsgFooter;
   var displayMetrics = chatRenderer.displayMetrics;
-  var hideWelcomeScreen = chatRenderer.hideWelcomeScreen;
-  var showWelcomeScreen = chatRenderer.showWelcomeScreen;
 
   /**
    * Update submit button state
@@ -1958,14 +1952,6 @@ import { invalidateSettings } from './appConfig.js';
     return wrap;
   }
 
-  function _removeQueuedRequest(id) {
-    const idx = _queuedAgentRequests.findIndex(item => item.id === id);
-    if (idx < 0) return null;
-    const [item] = _queuedAgentRequests.splice(idx, 1);
-    if (item && item.el && item.el.parentNode) item.el.remove();
-    _persistQueuedRequests();
-    return item;
-  }
 
   function _consumeQueuedRequestStack() {
     const sid = _queuedSessionId();
@@ -5883,7 +5869,6 @@ import { invalidateSettings } from './appConfig.js';
                 // Preserve the live answer and append the escaped error.
                 const terminalBody =
                   _catchViewHolder?.querySelector('.body')
-                  || roundHolder?.querySelector('.body')
                   || document.querySelector('.msg-ai:last-of-type .body');
                 if (terminalBody) {
                   const terminalNote = document.createElement('div');
@@ -6012,9 +5997,6 @@ import { invalidateSettings } from './appConfig.js';
           _researchBtn.classList.remove('active');
           _researchBtn.style.display = 'none';
         }
-        // Also sync overflow and tool sidebar buttons
-        const _overflowRes = _el('overflow-research-btn');
-        if (_overflowRes) _overflowRes.classList.remove('active');
         const _toolRes = _el('tool-research-btn');
         if (_toolRes) _toolRes.classList.remove('active');
 
@@ -6130,8 +6112,6 @@ import { invalidateSettings } from './appConfig.js';
   }
 
   function _removeStallBanner() {
-    const b = document.getElementById('stall-banner');
-    if (b) b.remove();
     _stallBannerShown = false;
   }
   async function _probeStaleLocalStream() {

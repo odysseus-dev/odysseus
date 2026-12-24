@@ -102,17 +102,14 @@ def load(name, found):
         prepare_optional_dependency_import(name)
     except ImportError:
         pass
-    result = {"loads": True}
     try:
         for item, state in found["modules"].items():
             if state["real_module"]:
-                loaded = importlib.import_module(item)
-                if item == "llama_cpp":
-                    result["gpu"] = bool(loaded.llama_supports_gpu_offload())
+                importlib.import_module(item)
     except (Exception, SystemExit) as error:  # some packages exit when a library is missing
         text = str(error).strip().splitlines()
-        result = {"loads": False, "error": (type(error).__name__ + ": " + (text[0] if text else ""))[:200]}
-    return result
+        return {"loads": False, "error": (type(error).__name__ + ": " + (text[0] if text else ""))[:200]}
+    return {"loads": True}
 
 
 def main(names):

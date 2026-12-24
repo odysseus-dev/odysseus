@@ -3,23 +3,19 @@
  * live filter (zoom blur through unsharp mask), each opening the shared
  * live-preview dialog with its parameters and renderer, plus the four
  * renderers that live here rather than in effects.js (offset, box blur,
- * surface blur, glowing edges) and the edge feather/delete command used by
- * the topbar Edge popup.
+ * surface blur, glowing edges).
  *
- * The factory takes the three coordinator functions the commands call.
+ * The factory takes the coordinator function that opens the dialog.
  * Everything else is a pure renderer imported from the filter modules.
  *
  * @param {{
  *   _applyLiveBlur:        (opts: { title: string, label: string, params: object[], renderer: Function }) => void,
- *   _saveState:            (label: string) => void,
- *   _canMutateLayerPixels: (layer: object, action: string) => Promise<boolean>,
  * }} deps
  */
 import {
   zoomBlur as _zoomBlur,
   motionBlur as _motionBlur,
 } from './blur.js';
-import { edgeFeather as _edgeFeather } from './edge-feather.js';
 import {
   addNoise as _addNoise,
   despeckle as _despeckle,
@@ -75,7 +71,7 @@ import {
 } from './effects.js';
 import { boxBlurRGB as _boxBlurRGB } from '../retouch.js';
 
-export function createFilterCommands({ _applyLiveBlur, _saveState, _canMutateLayerPixels }) {
+export function createFilterCommands({ _applyLiveBlur, }) {
   function _applyZoomBlur() {
     _applyLiveBlur({
       title: 'Zoom Blur',
@@ -818,17 +814,6 @@ export function createFilterCommands({ _applyLiveBlur, _saveState, _canMutateLay
     });
   }
 
-  async function _applyEdgeFeather(layer, width, hardDelete) {
-    if (!await _canMutateLayerPixels(layer, 'feathering pixels')) return false;
-    _saveState(hardDelete ? 'Delete edges' : 'Feather edges');
-    const w = layer.canvas.width;
-    const h = layer.canvas.height;
-    const imgData = layer.ctx.getImageData(0, 0, w, h);
-    _edgeFeather(imgData, width, hardDelete);
-    layer.ctx.putImageData(imgData, 0, 0);
-    return true;
-  }
-
   return {
     _applyZoomBlur,
     _applyMotionBlur,
@@ -887,6 +872,5 @@ export function createFilterCommands({ _applyLiveBlur, _saveState, _canMutateLay
     _applySharpen,
     _applySharpenEdges,
     _applyUnsharpMask,
-    _applyEdgeFeather,
   };
 }

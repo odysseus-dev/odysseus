@@ -394,7 +394,7 @@ export function createQuickEdit({
     if (state.tool !== 'sam') {
       _clickToolButton('sam');
     } else {
-      const controls = document.getElementById('ge-controls') || document.querySelector('.ge-controls');
+      const controls = document.querySelector('.ge-controls');
       controls?.classList.remove('dismissed');
       document.getElementById('ge-sam-section')?.style.removeProperty('display');
     }

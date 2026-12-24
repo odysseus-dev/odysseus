@@ -479,7 +479,6 @@ def test_main_cookbook_catalog_lookups_surface_http_failures_and_timeout():
     assert "function _fetchCookbookUiWithTimeout(input, init = {}, timeoutMs = 20000)" in source
     assert "_fetchCookbookUiWithTimeout(`/api/hwfit/system?${qp}`, {}, 20000)" in source
     assert "_fetchCookbookUiWithTimeout(`/api/cookbook/hf-latest?${params}`, {}, 30000)" in source
-    assert "_fetchCookbookUiWithTimeout(`/api/cookbook/ollama/library${refresh ? '?refresh=1' : ''}`, {}, 30000)" in source
     assert "if (!res.ok) throw new Error(`HTTP ${res.status}`);" in source
 
 

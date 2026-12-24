@@ -5,27 +5,18 @@
 
 import spinnerModule from './spinner.js';
 import sessionModule from './sessions.js';
-import { initEmailLibrary, openEmailLibrary, closeEmailLibrary, isOpen as isLibOpen, prewarmEmailLibrary, prewarmUnreadEmails } from './emailLibrary.js?v=20260915trashmove2';
+import {
+  initEmailLibrary, openEmailLibrary, isOpen as isLibOpen, prewarmEmailLibrary,
+  prewarmUnreadEmails,
+} from './emailLibrary.js?v=20260915trashmove2';
 import * as Modals from './modalManager.js';
 import { applyEdgeDock } from './modalSnap.js';
 import { buildReplyAllCc, extractEmail } from './emailLibrary/replyRecipients.js';
-import { emailApiUrl, emailAccountQuery } from './emailShared.js';
-import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
+import { emailApiUrl } from './emailShared.js';
 import { _htmlToPlainText } from './document/domain/documentKinds.js';
 
 const API_BASE = window.location.origin;
-const _acct = () => emailAccountQuery('&');
 
-const _emailSetupHint = () => '<div style="margin-top:6px;opacity:0.72;font-size:11px;">Setup: <span style="color:var(--accent,var(--red));">Settings &rsaquo; Integrations</span></div>';
-
-// SVG icons matching sessions.js dropdown style
-const _replyIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>';
-const _spamIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 2.9 1.8 17a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 2.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>';
-const _archiveIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>';
-const _deleteIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>';
-const _unreadIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>';
-const _bellIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
-const _icon = (svg) => `<span class="dropdown-icon">${svg}</span>`;
 const _replySeparator = '---------- Previous message ----------';
 const _DONE_RESPONSE_TAGS = new Set(['urgent', 'reply-soon', 'action-needed']);
 
@@ -44,54 +35,6 @@ function _isMyEmailAddress(addr, myAddresses) {
 
 function _withoutMyAddresses(raw, myAddresses) {
   return _splitEmailAddresses(raw).filter(addr => !_isMyEmailAddress(addr, myAddresses));
-}
-
-function _openCalendarEventFromEmail(uid) {
-  const target = String(uid || '').trim();
-  if (!target) return;
-  import('./calendar.js?v=20260914emailsource11').then(mod => {
-    const open = mod.openCalendarTo || (mod.default && mod.default.openCalendarTo);
-    if (open) open(target);
-  }).catch(() => {});
-}
-
-function _openEmailTagFilter(tag) {
-  const normalized = String(tag || '').trim().toLowerCase().replace(/_/g, '-');
-  if (!normalized || normalized === 'calendar') return;
-  try { openEmailLibrary(); } catch (_) {}
-  setTimeout(() => {
-    document.dispatchEvent(new CustomEvent('odysseus:email-filter-tag', { detail: { tag: normalized } }));
-  }, 0);
-}
-
-function _emailTagPillHtml(tag, em) {
-  const normalized = String(tag || '').trim().toLowerCase().replace(/_/g, '-');
-  if (!normalized) return '';
-  const eventUid = normalized === 'calendar' && Array.isArray(em?.calendar_event_uids)
-    ? String(em.calendar_event_uids[0] || '').trim()
-    : '';
-  if (normalized === 'calendar') {
-    if (!eventUid) return '';
-    return `<button type="button" class="email-tag email-tag-${_esc(normalized)} email-tag-clickable" data-calendar-event-uid="${_esc(eventUid)}" title="Open calendar event">${_esc(normalized)}</button>`;
-  }
-  return `<button type="button" class="email-tag email-tag-${_esc(normalized)} email-tag-clickable" data-email-filter-tag="${_esc(normalized)}" title="Show ${_esc(normalized)} emails">${_esc(normalized)}</button>`;
-}
-
-function _emailTagGroupHtml(tags, em) {
-  const visible = (Array.isArray(tags) ? tags : [])
-    .map(t => _emailTagPillHtml(t, em))
-    .filter(Boolean);
-  if (!visible.length) return '';
-  if (visible.length === 1) return `<span class="email-tags">${visible[0]}</span>`;
-  if (visible.length === 2) return `<span class="email-tags">${visible.join('')}</span>`;
-  const extra = visible.slice(1).map(html => `<span class="email-tag-extra">${html}</span>`).join('');
-  return `<span class="email-tags email-tags-collapsed">${visible[0]}${extra}<button type="button" class="email-tags-more" data-email-tags-more aria-expanded="false" title="Show all tags">+${visible.length - 1}<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></button></span>`;
-}
-
-function _visibleEmailTagsForRender(em) {
-  const tags = Array.isArray(em?.tags) ? em.tags : [];
-  if (!em?.is_answered) return tags;
-  return tags.filter(t => !_DONE_RESPONSE_TAGS.has(String(t || '').trim().toLowerCase().replace(/_/g, '-')));
 }
 
 function _clearDoneResponseTagsLocal(em) {
@@ -119,8 +62,6 @@ function _cleanAiReplyText(text) {
 
 let _emails = [];
 let _currentFolder = 'INBOX';
-let _offset = 0;
-let _total = 0;
 
 // Replying to an email marks the source \Answered server-side and fires
 // `email-answered`. Reflect it live in the inbox list so it shows as done
@@ -146,13 +87,10 @@ window.addEventListener('email-answered', (e) => {
     setTimeout(() => item.classList.remove('email-auto-done-flash'), 1200);
   });
 });
-let _loading = false;
-let _expanded = false;
 let _docModule = null;
-let _listSpinner = null;
 let _openEmailRequestSeq = 0;
-let _senderFilter = null;       // email address (lowercased) to filter by, or null
-let _senderFilterLabel = null;  // display label for the active filter chip
+// email address (lowercased) to filter by, or null
+// display label for the active filter chip
 let _showEmailTags = localStorage.getItem('odysseus.email.showTags') !== '0';
 
 export function init(documentModule) {
@@ -394,59 +332,6 @@ export function markInboxAsSeen() {
   } catch (e) {}
 }
 
-export async function loadEmails(append = false) {
-  if (_loading) return;
-  _loading = true;
-
-  const list = document.getElementById('email-list');
-  if (!list) { _loading = false; return; }
-
-  if (!append) {
-    list.innerHTML = '';
-    // Show whirlpool spinner
-    if (_listSpinner) { _listSpinner.destroy(); _listSpinner = null; }
-    const sp = spinnerModule.createWhirlpool(20);
-    _listSpinner = sp;
-    list.appendChild(sp.element);
-  }
-
-  try {
-    const fromQS = _senderFilter ? `&from=${encodeURIComponent(_senderFilter)}` : '';
-    const applyListData = (data) => {
-      if (!append) _emails = [];
-      _emails.push(...(data.emails || []));
-      _total = data.total || 0;
-      if (_listSpinner) { _listSpinner.destroy(); _listSpinner = null; }
-      _renderList();
-      const unreadCount = _emails.filter(e => !e.is_read).length;
-      const dot = document.getElementById('email-unread-dot');
-      if (dot) dot.style.display = unreadCount > 0 ? '' : 'none';
-    };
-    if (!append && !_senderFilter) {
-      try {
-        const cachedRes = await fetch(`${API_BASE}/api/email/list?folder=${encodeURIComponent(_currentFolder)}&limit=50&offset=${_offset}&cached_only=1${_acct()}`);
-        const cachedData = await cachedRes.json();
-        if (!cachedData.error && (cachedData.emails || []).length) {
-          applyListData(cachedData);
-        }
-      } catch (_) {}
-    }
-    const res = await fetch(`${API_BASE}/api/email/list?folder=${encodeURIComponent(_currentFolder)}&limit=50&offset=${_offset}${fromQS}${_acct()}`);
-    const data = await res.json();
-    if (data.error) throw new Error(data.error);
-    applyListData(data);
-  } catch (e) {
-    console.error('Failed to load emails:', e);
-    if (_listSpinner) { _listSpinner.destroy(); _listSpinner = null; }
-    if (!append && list) {
-      const msg = e && e.message ? `Failed to load: ${e.message}` : 'Failed to load';
-      list.innerHTML = `<div class="email-loading">${msg.replace(/&/g, '&amp;').replace(/</g, '&lt;')}${_emailSetupHint()}</div>`;
-    }
-  } finally {
-    _loading = false;
-  }
-}
-
 
 export function sortedFolders(folders) {
   const roleOf = (folder) => {
@@ -491,242 +376,7 @@ export function folderDisplayName(folder) {
 
 
 function _renderList() {
-  const list = document.getElementById('email-list');
-  if (!list) return;
-  list.innerHTML = '';
-
-  if (_senderFilter) {
-    const chip = document.createElement('div');
-    chip.className = 'email-filter-chip';
-    chip.innerHTML = `<span class="email-filter-chip-label">From: ${_esc(_senderFilterLabel || _senderFilter)}</span><button class="email-filter-chip-clear" title="Clear filter">&times;</button>`;
-    chip.querySelector('.email-filter-chip-clear').addEventListener('click', () => _clearSenderFilter());
-    list.appendChild(chip);
-  }
-
-  if (_emails.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'email-loading';
-    empty.textContent = _senderFilter ? `No emails from ${_senderFilterLabel || _senderFilter}` : 'No emails';
-    list.appendChild(empty);
-    return;
-  }
-
-  for (const em of _emails) {
-    list.appendChild(_createEmailItem(em));
-  }
-
-  const loadMore = document.getElementById('email-load-more');
-  if (loadMore) {
-    loadMore.style.display = (_emails.length < _total) ? '' : 'none';
-  }
-}
-
-function _setSenderFilter(addr, label) {
-  _senderFilter = addr;
-  _senderFilterLabel = label || addr;
-  _offset = 0;
-  loadEmails(false);
-}
-
-function _clearSenderFilter() {
-  _senderFilter = null;
-  _senderFilterLabel = null;
-  _offset = 0;
-  loadEmails(false);
-}
-
-function _createEmailItem(em) {
-  const item = document.createElement('div');
-  item.className = 'list-item email-item' + (em.is_spam_verdict ? ' email-item-spam' : '');
-  item.setAttribute('role', 'option');
-  item.setAttribute('data-uid', em.uid);
-
-  let dateStr = '';
-  if (em.date) {
-    try {
-      const d = new Date(em.date);
-      const now = new Date();
-      const isToday = d.toDateString() === now.toDateString();
-      if (isToday) {
-        dateStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      } else {
-        dateStr = d.toLocaleDateString([], { month: 'short', day: 'numeric' });
-      }
-    } catch (_) {}
-  }
-
-  const senderName = em.from_name || em.from_address;
-  const initial = (senderName || '?')[0].toUpperCase();
-  const color = _senderColor(senderName);
-
-  const attachIcon = em.has_attachments
-    ? '<span title="Has attachments" style="opacity:0.6;display:inline-flex;flex-shrink:0;margin-left:4px;"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 17.93 8.8l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></span>'
-    : '';
-
-  // Per-row dot tint: if the urgency scanner flagged this UID, override the
-  // per-sender pastel with red (3) / orange (2). Look up by any cached key
-  // ending in `:<uid>` since the per_uid map is keyed `<account_id>:<uid>`
-  // and the inbox list doesn't surface the account id per row.
-  let _unreadColor = color;
-  let _unreadTitle = 'Unread';
-  try {
-    const us = window._emailUrgencyState;
-    if (us && us.per_uid && em.uid != null) {
-      const suffix = ':' + String(em.uid);
-      for (const k of Object.keys(us.per_uid)) {
-        if (k.endsWith(suffix)) {
-          const v = us.per_uid[k] || {};
-          const score = v.score || 0;
-          if (score >= 3) { _unreadColor = 'var(--color-error, #e06c75)'; _unreadTitle = 'Urgent — ' + (v.reason || 'needs reply now'); }
-          else if (score === 2) { _unreadColor = '#f0ad4e'; _unreadTitle = 'Reply soon — ' + (v.reason || ''); }
-          break;
-        }
-      }
-    }
-  } catch (_) {}
-  const unreadIcon = (!em.is_read && !em.is_answered)
-    ? `<span class="email-unread-dot-inline" title="${_esc(_unreadTitle)}" style="display:inline-flex;align-items:center;flex-shrink:0;margin-left:4px;color:${_unreadColor}"><svg width="8" height="8" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="6"/></svg></span>`
-    : '';
-
-  const tags = _showEmailTags ? _visibleEmailTagsForRender(em) : [];
-  const tagPills = _emailTagGroupHtml(tags, em);
-
-  const spamTag = _showEmailTags && em.is_spam_verdict
-    ? `<span class="email-tag email-tag-spam" title="AI flagged as spam — click ✓ to unflag">spam <button class="email-spam-unflag" data-uid="${em.uid}" title="Not spam">\u2713</button></span>`
-    : '';
-
-  const senderAddr = (em.from_address || '').toLowerCase();
-  item.innerHTML = `
-    <span class="email-avatar" style="background:${color}">${initial}</span>
-    <div class="email-item-content">
-      <div class="email-item-top">
-        <span class="email-sender email-sender-clickable" style="color:${color}" data-from-addr="${_esc(senderAddr)}" data-from-name="${_esc(senderName)}" title="Show all emails from ${_esc(senderName)}">${_esc(senderName)}</span>
-        <span class="email-date">${_esc(dateStr)}</span>
-      </div>
-      <div class="email-subject">${_esc(em.subject)}${unreadIcon}${attachIcon}${tagPills}${spamTag}</div>
-    </div>
-  `;
-
-  // Click sender name → filter list to that sender
-  const senderEl = item.querySelector('.email-sender-clickable');
-  item.querySelectorAll('[data-calendar-event-uid]').forEach(btn => {
-    btn.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      _openCalendarEventFromEmail(btn.dataset.calendarEventUid);
-    });
-  });
-  item.querySelectorAll('[data-email-filter-tag]').forEach(btn => {
-    btn.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      _openEmailTagFilter(btn.dataset.emailFilterTag);
-    });
-  });
-  item.querySelectorAll('[data-email-tags-more]').forEach(btn => {
-    btn.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const wrap = btn.closest('.email-tags');
-      if (!wrap) return;
-      const expanded = wrap.classList.toggle('email-tags-expanded');
-      btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-    });
-  });
-  if (senderEl) {
-    senderEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const addr = senderEl.dataset.fromAddr || '';
-      const name = senderEl.dataset.fromName || addr;
-      if (addr) _setSenderFilter(addr, name);
-    });
-  }
-
-  // Wire the "not spam" button
-  const unflagBtn = item.querySelector('.email-spam-unflag');
-  if (unflagBtn) {
-    unflagBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      try {
-        await fetch(`${API_BASE}/api/email/${em.uid}/unflag-spam`, {
-          method: 'POST', credentials: 'same-origin',
-        });
-        em.is_spam_verdict = false;
-        item.classList.remove('email-item-spam');
-        const tag = item.querySelector('.email-tag-spam');
-        if (tag) tag.remove();
-      } catch (_) {}
-    });
-  }
-
-  // Click to open — do NOT close sidebar
-  item.addEventListener('click', (e) => {
-    if (item.dataset.swipeBlock === '1') return;
-    _openEmail(em, item);
-  });
-
-  // Swipe left to archive (mobile). Mirrors sidebar-layout.js swipe pattern.
-  if ('ontouchstart' in window) {
-    let startX = 0, startY = 0, dx = 0, dy = 0, swiping = false, swiped = false;
-    const HORIZ_THRESHOLD = 70; // px to trigger archive
-    const VERT_CANCEL = 30;     // px vertical motion cancels swipe (treat as scroll)
-
-    item.addEventListener('touchstart', (e) => {
-      const t = e.touches[0];
-      startX = t.clientX; startY = t.clientY;
-      dx = 0; dy = 0; swiping = true; swiped = false;
-      item.style.transition = 'none';
-    }, { passive: true });
-
-    item.addEventListener('touchmove', (e) => {
-      if (!swiping) return;
-      const t = e.touches[0];
-      dx = t.clientX - startX;
-      dy = t.clientY - startY;
-      if (Math.abs(dy) > VERT_CANCEL) {
-        // Vertical scroll — cancel swipe
-        swiping = false;
-        item.style.transform = '';
-        return;
-      }
-      if (dx < 0) {
-        // Only swipe-left for archive; clamp at -160 so it doesn't fly off
-        const offset = Math.max(dx, -160);
-        item.style.transform = `translateX(${offset}px)`;
-        item.style.background = `linear-gradient(to right, transparent, transparent ${100 + offset/1.6}%, var(--red) ${100 + offset/1.6}%)`;
-      }
-    }, { passive: true });
-
-    item.addEventListener('touchend', () => {
-      if (!swiping) return;
-      swiping = false;
-      item.style.transition = 'transform 0.2s ease, opacity 0.2s ease';
-      if (dx <= -HORIZ_THRESHOLD) {
-        // Trigger archive — animate off-screen, suppress next click
-        swiped = true;
-        item.dataset.swipeBlock = '1';
-        item.style.transform = 'translateX(-100%)';
-        item.style.opacity = '0';
-        setTimeout(() => {
-          _archiveEmail(em);
-          delete item.dataset.swipeBlock;
-        }, 200);
-      } else {
-        // Snap back
-        item.style.transform = '';
-        item.style.background = '';
-      }
-    });
-
-    item.addEventListener('touchcancel', () => {
-      swiping = false;
-      item.style.transition = 'transform 0.2s ease';
-      item.style.transform = '';
-      item.style.background = '';
-    });
-  }
-
-  return item;
+  return;
 }
 
 async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', noteHint = '', prefilledBody = '', mailboxContext = null) {
@@ -1111,252 +761,7 @@ async function _openEmail(em, itemEl, preloadedData = null, mode = 'reply', note
   }
 }
 
-function _showEmailMenu(em, anchor, itemEl) {
-  document.querySelectorAll('.email-dropdown').forEach(dismissOrRemove);
-
-  const dropdown = document.createElement('div');
-  dropdown.className = 'dropdown email-dropdown show';
-
-  const actions = [
-    { label: 'Open', icon: _replyIcon, action: () => _openEmail(em, itemEl) },
-    { label: 'Remind to reply', icon: _bellIcon, submenu: 'remind' },
-    { label: 'Spam', icon: _spamIcon, action: () => _spamEmail(em) },
-    { label: 'Archive', icon: _archiveIcon, action: () => _archiveEmail(em) },
-    { label: 'Delete', icon: _deleteIcon, danger: true, action: () => _deleteEmail(em) },
-  ];
-
-  for (const a of actions) {
-    const menuItem = document.createElement('div');
-    menuItem.className = 'dropdown-item-compact' + (a.danger ? ' dropdown-item-danger' : '');
-    const arrow = a.submenu ? ' <span style="margin-left:auto;opacity:0.5;">›</span>' : '';
-    menuItem.innerHTML = _icon(a.icon) + `<span>${a.label}</span>${arrow}`;
-    menuItem.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (a.submenu === 'remind') {
-        _showRemindSubmenu(em, dropdown);
-        return;
-      }
-      close();
-      a.action();
-    });
-    dropdown.appendChild(menuItem);
-  }
-
-  anchor.appendChild(dropdown);
-
-  const close = bindMenuDismiss(dropdown, () => { dropdown.remove(); }, (ev) => !dropdown.contains(ev.target) && !anchor.contains(ev.target));
-}
-
 // ---- Reminder submenu (creates a Note with a reminder for this email) ----
-
-function _showRemindSubmenu(em, parentDropdown) {
-  // Replace content of parent dropdown with time presets
-  parentDropdown.innerHTML = '';
-  const header = document.createElement('div');
-  header.className = 'dropdown-item-compact';
-  header.style.cssText = 'opacity:0.5;font-size:10px;pointer-events:none;text-transform:uppercase;letter-spacing:0.5px;padding-top:6px;';
-  header.innerHTML = '<span>Remind me</span>';
-  parentDropdown.appendChild(header);
-
-  const now = new Date();
-  const laterToday = new Date(now);
-  const sixPm = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 18, 0);
-  if (sixPm - now < 60*60*1000) laterToday.setTime(now.getTime() + 3 * 60 * 60 * 1000);
-  else laterToday.setTime(sixPm.getTime());
-
-  const tomorrow = new Date(now); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(8, 0, 0, 0);
-  const daysUntilMon = (8 - now.getDay()) % 7 || 7;
-  const nextWeek = new Date(now); nextWeek.setDate(now.getDate() + daysUntilMon); nextWeek.setHours(8, 0, 0, 0);
-
-  const presets = [
-    { label: 'Later today', sub: laterToday.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), date: laterToday },
-    { label: 'Tomorrow', sub: tomorrow.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), date: tomorrow },
-    { label: 'Next week', sub: nextWeek.toLocaleDateString([], { weekday: 'short' }) + ' ' + nextWeek.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), date: nextWeek },
-  ];
-  for (const p of presets) {
-    const item = document.createElement('div');
-    item.className = 'dropdown-item-compact';
-    item.innerHTML = `<span>${p.label}</span><span style="margin-left:auto;opacity:0.5;font-size:10px;">${p.sub}</span>`;
-    item.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      dismissOrRemove(parentDropdown);
-      await _createReplyReminder(em, p.date);
-    });
-    parentDropdown.appendChild(item);
-  }
-  const customItem = document.createElement('div');
-  customItem.className = 'dropdown-item-compact';
-  customItem.innerHTML = '<span>Pick date and time…</span>';
-  customItem.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    dismissOrRemove(parentDropdown);
-    const tmp = document.createElement('input');
-    tmp.type = 'datetime-local';
-    const def = new Date(tomorrow);
-    const pad = n => String(n).padStart(2, '0');
-    tmp.value = `${def.getFullYear()}-${pad(def.getMonth()+1)}-${pad(def.getDate())}T${pad(def.getHours())}:${pad(def.getMinutes())}`;
-    tmp.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:99999;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:13px;';
-    document.body.appendChild(tmp);
-    tmp.focus();
-    if (typeof tmp.showPicker === 'function') { try { tmp.showPicker(); } catch {} }
-    // Cleanup helper — also unwires the global listeners so they don't
-    // linger after dismiss.
-    const _cleanup = () => {
-      tmp.remove();
-      document.removeEventListener('keydown', _onKey);
-      document.removeEventListener('mousedown', _onDocClick, true);
-    };
-    const _onKey = (ev) => { if (ev.key === 'Escape') _cleanup(); };
-    // Click-outside dismiss. Replaces the old blur-based auto-remove —
-    // blur fires whenever the native datetime popup steals focus, so
-    // the input vanished before the user could click any date. Now we
-    // only dismiss when the user clicks something that is NOT the
-    // input itself (the native picker popup is a browser-owned overlay
-    // OUTSIDE the document, so its clicks don't fire here at all — no
-    // false dismissals).
-    const _onDocClick = (ev) => { if (ev.target !== tmp) _cleanup(); };
-    tmp.addEventListener('change', async () => {
-      if (tmp.value) {
-        await _createReplyReminder(em, new Date(tmp.value));
-      }
-      _cleanup();
-    });
-    document.addEventListener('keydown', _onKey);
-    // Defer the click-outside listener so the click that opened this
-    // input doesn't immediately close it.
-    setTimeout(() => document.addEventListener('mousedown', _onDocClick, true), 50);
-  });
-  parentDropdown.appendChild(customItem);
-}
-
-async function _createReplyReminder(em, dueDate) {
-  const pad = n => String(n).padStart(2, '0');
-  const iso = `${dueDate.getFullYear()}-${pad(dueDate.getMonth()+1)}-${pad(dueDate.getDate())}T${pad(dueDate.getHours())}:${pad(dueDate.getMinutes())}`;
-  const from = em.from || em.sender || 'someone';
-  const payload = {
-    title: `Reply: ${em.subject || '(no subject)'}`,
-    content: `From: ${from}\n\nRemember to reply to this email.`,
-    note_type: 'note',
-    label: 'email',
-    due_date: iso,
-    source: 'email',
-  };
-  try {
-    const res = await fetch(`${API_BASE}/api/notes`, {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) throw new Error('Failed');
-    const { showToast } = await import('./ui.js?v=20260916largetoolscroll1');
-    const fmt = dueDate.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    showToast(`Reminder set for ${fmt}`);
-    // Request notification permission if needed
-    if ('Notification' in window && Notification.permission === 'default') {
-      try { Notification.requestPermission(); } catch {}
-    }
-  } catch (e) {
-    const { showError } = await import('./ui.js?v=20260916largetoolscroll1');
-    showError('Failed to create reminder');
-  }
-}
-
-async function _archiveEmail(em) {
-  try {
-    await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
-    _emails = _emails.filter(e => e.uid !== em.uid);
-    _renderList();
-  } catch (e) {
-    console.error('Failed to archive:', e);
-  }
-}
-
-async function _spamEmail(em) {
-  try {
-    const res = await fetch(`${API_BASE}/api/email/move/${em.uid}?folder=${encodeURIComponent(_currentFolder)}&dest=${encodeURIComponent('Junk')}${_acct()}`, { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.success === false) throw new Error(data.error || `HTTP ${res.status}`);
-    _emails = _emails.filter(e => e.uid !== em.uid);
-    _renderList();
-    const { showToast } = await import('./ui.js?v=20260916largetoolscroll1');
-    showToast('Moved to Spam');
-  } catch (e) {
-    console.error('Failed to mark as spam:', e);
-    const { showError } = await import('./ui.js?v=20260916largetoolscroll1');
-    showError('Failed to move email to Spam');
-  }
-}
-
-async function _deleteEmail(em) {
-  const subject = em.subject || '(no subject)';
-  const { styledConfirm } = await import('./ui.js?v=20260916largetoolscroll1');
-  const ok = await styledConfirm(`Delete "${subject}"?`, { confirmText: 'Delete', cancelText: 'Cancel', danger: true });
-  if (!ok) return;
-  const row = document.querySelector(`.email-item[data-uid="${CSS.escape(String(em.uid))}"]`);
-  const busy = _showEmailDeleteOverlay(row);
-  await busy?.ready;
-  try {
-    await fetch(`${API_BASE}/api/email/delete/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'DELETE' });
-    busy?.remove?.();
-    _emails = _emails.filter(e => e.uid !== em.uid);
-    _renderList();
-  } catch (e) {
-    busy?.remove?.();
-    console.error('Failed to delete:', e);
-  }
-}
-
-function _showEmailDeleteOverlay(target) {
-  if (!target) return null;
-  const wp = spinnerModule.createWhirlpool(16);
-  const overlay = document.createElement('div');
-  overlay.className = 'email-delete-overlay';
-  overlay.appendChild(wp.element);
-  const prevPos = target.style.position;
-  const prevPointerEvents = target.style.pointerEvents;
-  if (getComputedStyle(target).position === 'static') target.style.position = 'relative';
-  target.style.pointerEvents = 'none';
-  target.classList.add('email-delete-busy');
-  target.appendChild(overlay);
-  const ready = new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  return {
-    ready,
-    remove() {
-      try { wp.destroy?.(); } catch (_) {}
-      overlay.remove();
-      target.classList.remove('email-delete-busy');
-      target.style.pointerEvents = prevPointerEvents;
-      target.style.position = prevPos;
-    }
-  };
-}
-
-async function _toggleDone(em, itemEl) {
-  const newState = !em.is_answered;
-  em.is_answered = newState;
-  if (newState) em.is_read = true; // mark-done implies mark-read
-  if (itemEl) {
-    if (newState) {
-      _clearDoneResponseTagsLocal(em);
-      itemEl.classList.remove('email-unread');
-      // Also drop any inline unread indicator dots the renderer may have added
-      itemEl.querySelectorAll('.email-unread-dot, [data-unread-dot]').forEach(n => n.remove());
-      itemEl.querySelectorAll('.email-tag-urgent, .email-tag-reply-soon, .email-tag-action-needed').forEach(n => n.remove());
-    }
-    const check = itemEl.querySelector('.email-done-check');
-    if (check) check.classList.toggle('active', newState);
-  }
-  try {
-    if (newState) {
-      await fetch(`${API_BASE}/api/email/mark-answered/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
-      await fetch(`${API_BASE}/api/email/mark-read/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
-    } else {
-      await fetch(`${API_BASE}/api/email/clear-answered/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
-    }
-  } catch (e) {
-    console.error('Failed to toggle done:', e);
-  }
-}
 
 async function _createEmailChat(emailData, opts = {}) {
   const subject = String(emailData?.subject || 'New Email').trim() || 'New Email';
@@ -1464,21 +869,4 @@ async function _composeNew() {
   } catch (e) {
     console.error('Failed to create email:', e);
   }
-}
-
-function _esc(text) {
-  const div = document.createElement('div');
-  div.textContent = text || '';
-  return div.innerHTML;
-}
-
-function _senderColor(name) {
-  if (!name) return 'hsl(220, 55%, 65%)';
-  const key = name.toLowerCase();
-  let hash = 0;
-  for (let i = 0; i < key.length; i++) {
-    hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
-  }
-  const hue = ((hash % 360) + 360) % 360;
-  return `hsl(${hue}, 55%, 65%)`;
 }

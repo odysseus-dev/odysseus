@@ -6,8 +6,6 @@
  */
 import { state } from '../state.js';
 
-const HANDLE = 14;
-
 function clamp(value, min, max) {
   return value < min ? min : value > max ? max : value;
 }

@@ -1180,14 +1180,6 @@ function _renderList() {
   _tasksCascadeNext = false;
 }
 
-function _btn(label, onClick) {
-  const b = document.createElement('button');
-  b.className = 'task-btn';
-  b.textContent = label;
-  b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
-  return b;
-}
-
 function _esc(s) {
   const d = document.createElement('div');
   d.textContent = s;
@@ -1334,7 +1326,6 @@ function _showPresetPicker() {
       _showForm(null, p.taskType, p.triggerType);
     });
   });
-  document.getElementById('task-preset-cancel')?.addEventListener('click', () => _renderMainView());
 
   // Describe a task in plain language → AI drafts the structured task + opens the form.
   const aiInput = document.getElementById('task-ai-input');
@@ -3456,13 +3447,6 @@ function startNotificationPolling() {
   _notifInterval = setInterval(_pollTaskNotifications, 30000);
 }
 
-function stopNotificationPolling() {
-  if (_notifInterval) {
-    clearInterval(_notifInterval);
-    _notifInterval = null;
-  }
-}
-
-const tasksModule = { openTasks, closeTasks, isTasksOpen, startNotificationPolling, stopNotificationPolling };
+const tasksModule = { openTasks, closeTasks, isTasksOpen, startNotificationPolling, };
 export default tasksModule;
 window.tasksModule = tasksModule;

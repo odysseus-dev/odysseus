@@ -151,7 +151,6 @@ jobs:
             tests/selectionHighlights.test.mjs \
             tests/documentLiveStream.test.mjs \
             tests/documentToolbar.test.mjs \
-            tests/documentOverflow.test.mjs \
             tests/documentFlows.test.mjs
 
   python-tests:

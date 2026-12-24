@@ -16,12 +16,7 @@ import {
 import { SELECT_MENU_ICON } from './actionMenuOrder.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 import {
-  auditNumber,
-  filterSkillsByQuickFilter,
-  necessityKind,
-  skillIsApproved,
-  skillNeedsReview,
-  skillSavedTurnsValue,
+  auditNumber, filterSkillsByQuickFilter, necessityKind, skillIsApproved, skillNeedsReview,
   skillsSummaryMetrics,
 } from './skillsMetrics.js?v=20260908autonomousskills1';
 
@@ -587,41 +582,6 @@ function _openSkillMenu(btn, card, sk, name, isPublished) {
   }
   const close = bindMenuDismiss(menu, () => { menu.remove(); }, (ev) => !menu.contains(ev.target));
   menu._dismiss = close;
-}
-
-
-async function _expandBuiltinCard(card, name) {
-  const grid = card.closest('.doclib-grid');
-  if (card.classList.contains('doclib-card-expanded')) {
-    unbindExpandedCardDismiss(card);
-    card.classList.remove('doclib-card-expanded');
-    return;
-  }
-  if (grid) grid.querySelectorAll('.doclib-card-expanded').forEach(c => {
-    unbindExpandedCardDismiss(c);
-    c.classList.remove('doclib-card-expanded');
-  });
-  card.classList.add('doclib-card-expanded');
-  bindExpandedCardDismiss(card, () => {
-    unbindExpandedCardDismiss(card);
-    card.classList.remove('doclib-card-expanded');
-  });
-  if (grid) grid.scrollTop = 0;
-  const pre = card.querySelector('.skill-md-pre');
-  if (pre && !card._loaded) {
-    pre.textContent = 'Loading…';
-    try {
-      const res = await fetch(`${API}/api/skills/builtin/${encodeURIComponent(name)}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      pre.textContent = data.text || '(empty)';
-      card._loaded = true;
-      card._text = data.text || '';
-      card._default = data.default || '';
-    } catch (e) {
-      pre.textContent = `Failed to load: ${e.message || 'Unknown error'}`;
-    }
-  }
 }
 
 
@@ -1869,11 +1829,8 @@ function _updateBulkBar() {
   const countEl = document.getElementById('skills-selected-count');
   const delBtn = document.getElementById('skills-bulk-delete');
   const delNonPassingBtn = document.getElementById('skills-bulk-delete-nonpassing');
-  const pubBtn = document.getElementById('skills-bulk-publish');
-  const auditBtn = document.getElementById('skills-bulk-audit');
   if (countEl) countEl.textContent = `${_selectedNames.size} Selected`;
   if (delBtn) delBtn.disabled = _selectedNames.size === 0;
-  if (auditBtn) auditBtn.disabled = _selectedNames.size === 0;
   if (delNonPassingBtn) {
     const count = _selectedNonPassingSkills().length;
     delNonPassingBtn.disabled = count === 0;
@@ -1886,7 +1843,6 @@ function _updateBulkBar() {
     const sk = skills.find(s => (s.name || s.id) === n);
     return sk && (sk.status || 'draft') !== 'published';
   });
-  if (pubBtn) pubBtn.disabled = !anyDraft;
 }
 
 function _toggleSelectAll() {
@@ -1994,36 +1950,6 @@ async function _bulkDeleteNonPassing() {
   uiModule.showToast(`Moved ${binned} to bin`);
 }
 
-async function _bulkApprove() {
-  if (!_selectedNames.size) return;
-  let published = 0;
-  for (const name of _selectedNames) {
-    const sk = skills.find(s => (s.name || s.id) === name);
-    if (sk && sk.status === 'published') continue;
-    try {
-      const res = await fetch(`${API}/api/skills/${encodeURIComponent(name)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'published' }),
-      });
-      if (res.ok) published++;
-    } catch {}
-  }
-  _exitSelectMode();
-  await loadSkills();
-  uiModule.showToast(`Published ${published}`);
-}
-
-async function _bulkAudit() {
-  if (!_selectedNames.size) return;
-  const selected = new Set(_selectedNames);
-  const ordered = _getFilteredSkills()
-    .map(sk => sk.name || sk.id)
-    .filter(n => selected.has(n));
-  _exitSelectMode();
-  await _auditAllSkills({ names: ordered });
-}
-
 
 async function importSkillFromUrl() {
   const input = document.getElementById('skill-import-url');
@@ -2055,19 +1981,13 @@ async function importSkillFromUrl() {
 }
 
 async function addSkill() {
-  const name = document.getElementById('new-skill-name')?.value.trim()
-    || document.getElementById('new-skill-title')?.value.trim();
-  const description = document.getElementById('new-skill-description')?.value.trim()
-    || document.getElementById('new-skill-title')?.value.trim();
-  const whenToUse = document.getElementById('new-skill-when')?.value.trim()
-    || document.getElementById('new-skill-problem')?.value.trim() || '';
-  const procedureRaw = document.getElementById('new-skill-procedure')?.value.trim()
-    || document.getElementById('new-skill-solution')?.value.trim() || '';
+  const description = document.getElementById('new-skill-title')?.value.trim();
+  const whenToUse = document.getElementById('new-skill-problem')?.value.trim() || '';
+  const procedureRaw = document.getElementById('new-skill-solution')?.value.trim() || '';
   const tagsRaw = document.getElementById('new-skill-tags')?.value.trim();
-  const category = document.getElementById('new-skill-category')?.value.trim() || 'general';
 
-  if (!description && !name) {
-    uiModule.showError('Description (or name) is required');
+  if (!description) {
+    uiModule.showError('Description is required');
     return;
   }
   const procedure = procedureRaw
@@ -2080,9 +2000,9 @@ async function addSkill() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        name: name || undefined,
+        name: description,
         description,
-        category,
+        category: 'general',
         when_to_use: whenToUse,
         procedure,
         tags,
@@ -2090,9 +2010,7 @@ async function addSkill() {
       }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    ['new-skill-name', 'new-skill-title', 'new-skill-description', 'new-skill-when',
-     'new-skill-problem', 'new-skill-procedure', 'new-skill-solution', 'new-skill-tags',
-     'new-skill-category']
+    ['new-skill-title', 'new-skill-problem', 'new-skill-solution', 'new-skill-tags']
       .forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
     await loadSkills();
     uiModule.showToast('Skill added (draft)');
@@ -2144,17 +2062,11 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('skills-select-btn')?.addEventListener('click', () => {
     if (_selectMode) _exitSelectMode(); else _enterSelectMode();
   });
-  document.getElementById('skills-audit-btn')?.addEventListener('click', _auditAllSkills);
   document.getElementById('skills-select-all')?.addEventListener('change', _toggleSelectAll);
   document.getElementById('skills-bulk-cancel')?.addEventListener('click', _exitSelectMode);
-  document.getElementById('skills-bulk-audit')?.addEventListener('click', _bulkAudit);
   document.getElementById('skills-bulk-delete')?.addEventListener('click', _bulkDelete);
   document.getElementById('skills-bulk-delete-nonpassing')?.addEventListener('click', _bulkDeleteNonPassing);
-  document.getElementById('skills-bulk-publish')?.addEventListener('click', _bulkApprove);
   document.getElementById('new-skill-title')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') addSkill();
-  });
-  document.getElementById('new-skill-name')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') addSkill();
   });
 });

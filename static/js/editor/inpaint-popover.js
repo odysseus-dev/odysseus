@@ -78,7 +78,7 @@ function _wireInpaintPopoverWindow() {
     e.stopPropagation();
     panel.classList.add('dismissed');
     panel.style.display = 'none';
-    document.getElementById('ge-controls')?.classList.remove('ge-inpaint-popover-host');
+    document.querySelector('.ge-controls')?.classList.remove('ge-inpaint-popover-host');
   });
   const head = panel.querySelector('[data-inpaint-drag]');
   if (!head) return;

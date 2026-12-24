@@ -16,14 +16,7 @@ import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20260914air
 import settingsModule from '../settings.js?v=20260912writingstyle3';
 import * as Modals from '../modalManager.js';
 import { makeWindowDraggable } from '../windowDrag.js';
-import {
-  _esc,
-  _escLinkify,
-  _extractName,
-  _formatRecipients,
-  _senderColor,
-  _sanitizeHtml,
-} from './utils.js';
+import { _esc, _extractName, _formatRecipients, _senderColor } from './utils.js';
 import { state } from './state.js';
 import { getSettings } from '../appConfig.js';
 import { clampWindowLeft, collapseSidebarToRail, leftNavRight, safeInsetPx } from '../modalSnap.js';
@@ -1392,19 +1385,7 @@ export async function _exportSelectedAttachments() {
 // Open the Settings modal and activate a specific tab. Used by empty-state
 // "Set up at: Settings › X" links across email/calendar/etc.
 function _openSettingsTab(tab) {
-  if (tab === 'integrations' && window.adminModule && typeof window.adminModule.open === 'function') {
-    window.adminModule.open('integrations');
-    return;
-  }
-  if (settingsModule && typeof settingsModule.open === 'function') {
-    settingsModule.open(tab || 'services');
-    return;
-  }
-  const modal = document.getElementById('settings-modal');
-  if (!modal) return;
-  modal.classList.remove('hidden');
-  const tabBtn = modal.querySelector(`[data-settings-tab="${tab || 'services'}"]`);
-  if (tabBtn) tabBtn.click();
+  settingsModule.open(tab || 'services');
 }
 
 function _openGlobalEmailSettings(focus) {
@@ -3533,10 +3514,8 @@ export async function _loadFolders({ resetMissing = false, live = false } = {}) 
       _libListCache.clear();
       const searchEl = document.getElementById('email-lib-search');
       const filterEl = document.getElementById('email-lib-filter');
-      const attachEl = document.getElementById('email-attachments-btn');
       if (searchEl) searchEl.value = '';
       if (filterEl) filterEl.value = 'all';
-      if (attachEl) attachEl.classList.remove('active');
       _syncUnreadWindowGlow();
       _syncReminderClearButton();
     }
@@ -3816,11 +3795,6 @@ function _applyPillFilter() {
   const filtered = source.filter(em => effective.every(p => _emailMatchesPill(em, p, _emailClock)));
   state._libEmails = filtered;
   _renderGrid();
-}
-// Back-compat shim: older call sites still expect _localSearchFilter.
-function _localSearchFilter(query) {
-  state._libSearchDraft = String(query || '');
-  _applyPillFilter();
 }
 
 // Render the active pills inside the chip bar. Each pill carries a × to
@@ -4337,7 +4311,7 @@ window.addEventListener('click', (e) => {
     if (!email) return;
     e.preventDefault();
     e.stopPropagation();
-    try { window.openEmailLibrary && window.openEmailLibrary(); } catch (_) {}
+    openEmailLibrary();
     _addSearchPill({ type: 'contact', name, email });
     return;
   }

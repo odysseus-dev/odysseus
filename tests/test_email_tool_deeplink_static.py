@@ -11,9 +11,8 @@ def test_read_email_tool_links_include_mailbox_identity_in_live_and_saved_render
     assert "function _emailTarget" in saved
     assert "[clean(folder), uid, clean(account)]" in saved
     assert "agent-thread-summary agent-thread-summary-link" in saved
-    assert "function _emailToolHash" in live
-    assert "[clean(folder), uid, clean(account)]" in live
-    assert "agent-thread-summary agent-thread-summary-link" in live
+    # The live view uses the renderer's function, so both show the same link.
+    assert "toolDisplayInfo(json.tool, cmd, json)" in live
 
 
 def test_email_deeplink_opens_exact_folder_uid_and_optional_account():

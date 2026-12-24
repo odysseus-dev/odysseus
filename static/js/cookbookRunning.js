@@ -1543,8 +1543,6 @@ export async function _serveAutoRetry(panel, flag) {
   }
 }
 
-// ── Edit-command prompt ──
-
 // ── Launch serve task ──
 
 // Best-effort reconstruction of serve-form field values from a raw launch

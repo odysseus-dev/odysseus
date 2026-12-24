@@ -402,7 +402,7 @@ export async function showEmailForm({ formEl, renderList, setNotice, closeForm }
     // Use the canonical whirlpool spinner so this matches Probe / Test
     // elsewhere; fall back to the inline CSS ring if the module fails.
     try {
-      const sp = window.spinnerModule || (await import('../../../spinner.js')).default;
+      const sp = (await import('../../../spinner.js')).default;
       const wp = sp.createWhirlpool(11);
       wp.element.style.cssText = 'display:inline-flex;width:11px;height:11px;position:relative;top:-2px;';
       ico.innerHTML = '';

@@ -7,8 +7,8 @@ CSS = (ROOT / "static/css/13-image-editor.css").read_text(encoding="utf-8")
 
 def test_dock_head_button_glyphs_are_16px():
     # The group-head buttons (collapse/expand, more) use the same 16px glyph
-    # as the float-window dock button. (The group detach glyph was removed.)
-    assert DOCK_JS.count('width="16" height="16"') >= 4
+    # across the dock.
+    assert DOCK_JS.count('width="16" height="16"') >= 2
     assert 'width="11" height="11"' not in DOCK_JS
 
 

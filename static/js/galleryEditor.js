@@ -9,27 +9,8 @@ import { attachColorPicker } from './colorPicker.js?v=20260910eyedropper1';
 import modalManager from './modalManager.js';
 import { canvasCoords as _canvasCoords } from './editor/canvas-coords.js';
 import { dilateMask as _dilateMask, applyInpaintFeather as _applyInpaintFeather } from './editor/mask-utils.js';
-import { drawHistogram as _drawHistogram } from './editor/fx/histogram.js';
 import {
-  applyAdjustment as _applyAdjToCanvas,
-} from './editor/fx/pixel-pass.js';
-import {
-  layerFilterString as _layerFilterString,
-  fxFilterToSlider as _fxFilterToSlider,
-} from './editor/fx/filter-string.js';
-import {
-  layerHasAdjustments as _layerHasAdjustments,
-  layerNeedsPixelPass as _layerNeedsPixelPass,
-  ADJ_ICONS as _ADJ_ICONS,
-  HISTORY_ICON as _HISTORY_ICON,
-  isMaskCanvasEmpty as _isMaskCanvasEmpty,
-  isLayerEmpty as _isLayerEmpty,
-  relTime as _relTime,
-} from './editor/layer-helpers.js';
-import {
-  computeSnap as _computeSnapImpl,
-  computeTransformSnap as _computeTransformSnapImpl,
-  cursorForHandle as _cursorForHandle,
+  computeTransformSnap as _computeTransformSnapImpl, cursorForHandle as _cursorForHandle,
 } from './editor/snap.js';
 import { createFilterCommands } from './editor/filters/filter-commands.js';
 import { createFilterPrompt } from './editor/filters/filter-prompt.js';
@@ -40,14 +21,6 @@ import {
   controlsHTML as _controlsHTML,
   layerPanelHTML as _layerPanelHTML,
 } from './editor/build/controls.js?v=20260830editor2';
-import {
-  transformPopupHTML as _transformPopupHTML,
-  attachSpinRepeat as _attachSpinRepeat,
-} from './editor/build/transform-popup.js';
-import {
-  shortcutsPopupHTML as _shortcutsPopupHTML,
-  historyPanelHTML as _historyPanelHTMLImpl,
-} from './editor/build/popups.js';
 import { createCanvasSizePrompt } from './editor/canvas-size-prompt.js';
 import { createCookbookPrompts } from './editor/cookbook-prompts.js';
 import { createExportCommands } from './editor/export-commands.js';
@@ -156,9 +129,7 @@ import {
   layerReorderDirection as _layerReorderDirection,
 } from './editor/quick-edit/control-ops.js';
 import {
-  syncOverlay as _syncTransformOverlayImpl,
-  drawHandles as _drawTransformHandlesImpl,
-  getHandleAt as _getTransformHandleImpl,
+  drawHandles as _drawTransformHandlesImpl, getHandleAt as _getTransformHandleImpl,
   containsFramePoint as _containsTransformFramePoint,
 } from './editor/tools/transform-handles.js';
 import { createCanvasTransforms } from './editor/canvas-transforms.js';
@@ -239,7 +210,6 @@ const _TRANSFORM_OVERLAY_MARGIN = 60; // screen-space px of slack on each side
 // before opening the popup, so Transform showed no handles / no popup.
 function _drawTransformHandles() { _drawTransformHandlesImpl(_TRANSFORM_OVERLAY_MARGIN); }
 function _getTransformHandle(x, y, options) { return _getTransformHandleImpl(x, y, options); }
-function _syncTransformOverlay() { _syncTransformOverlayImpl(_TRANSFORM_OVERLAY_MARGIN); }
 function _computeTransformSnap(frame, center) {
   const selectedIds = new Set(state.selectedLayerIds || []);
   return _computeTransformSnapImpl(frame, center, {
@@ -526,7 +496,6 @@ const _compositor = createCompositor({
   uiModule,
 });
 const _renderLayerOutput = _compositor.renderLayerOutput;
-const _drawDocumentLayers = _compositor.drawDocumentLayers;
 const flatten = _compositor.flatten;
 const composite = _compositor.composite;
 const _toggleCompare = _compositor.toggleCompare;
@@ -942,7 +911,6 @@ const _transformSession = createTransformSession({
 });
 const _startTransform      = _transformSession.startTransform;
 const _startSelectionTransform = _transformSession.startSelectionTransform;
-const _openTransformPopup  = _transformSession.openTransformPopup;
 const _reapplyTransform    = _transformSession.reapplyTransform;
 const _nudgeTransform      = _transformSession.nudgeTransform;
 const _confirmTransform    = _transformSession.confirmTransform;
@@ -1003,7 +971,6 @@ const _lassoTool = createLassoTool({
   saveState: _saveState,
   commitSelectionMask: (mask, layer, mode, source, offset) => _commitSelectionMask(mask, layer, mode, source, offset),
   composite,
-  drawLassoOverlay: () => _drawLassoOverlay(),
   syncToolClearIndicators: () => _syncToolClearIndicators(),
 });
 const _beginLasso    = _lassoTool.begin;
@@ -1507,8 +1474,7 @@ const {
   _applySharpen,
   _applySharpenEdges,
   _applyUnsharpMask,
-  _applyEdgeFeather,
-} = createFilterCommands({ _applyLiveBlur, _saveState, _canMutateLayerPixels });
+} = createFilterCommands({ _applyLiveBlur, });
 
 // Quick Mask and the selection nudge live in editor/quick-mask.js.
 const _quickMask = createQuickMask({
@@ -1708,9 +1674,6 @@ function _buildEditor(container) {
       if (pick) { pick.value = hex; pick.dispatchEvent(new Event('input', { bubbles: true })); }
     },
     requestRender: () => composite(),
-    zoomIn: () => document.getElementById('ge-zoom-in')?.click(),
-    zoomOut: () => document.getElementById('ge-zoom-out')?.click(),
-    zoomFit: () => document.getElementById('ge-zoom-100')?.click(),
     applyGradient: () => _applyFullGradient(),
   });
   // Let the module-level _renderLayerPanel keep these panels fresh (histogram et al).
@@ -1746,7 +1709,6 @@ function _buildEditor(container) {
       composite();
       _renderLayerPanel();
     },
-    requestRender: () => composite(),
   });
   const actionsPanel = createActionsPanel({
     signal,
@@ -1859,7 +1821,6 @@ function _buildEditor(container) {
     const hdr = container.querySelector('.ge-layers-header');
     const fh = container.querySelector('.ge-footer-history');
     const fz = container.querySelector('.ge-footer-zoom');
-    const setupBtn = document.getElementById('ge-setup-btn');
     const aiBtn = document.getElementById('ge-ai-settings-btn');
     const optionsBar = container.querySelector('.ge-options-bar');
 
@@ -2260,12 +2221,7 @@ function _buildEditor(container) {
     exportToGallery, downloadPNG, exportPNGFile,
     saveProject: () => _saveProject(),
     loadProjectPrompt: () => _loadProjectPrompt(),
-    activeLayer,
-    saveState: _saveState,
-    applyEdgeFeather: _applyEdgeFeather,
-    composite,
     registerDocClickAway: _registerDocClickAway,
-    uiModule,
   });
   wireViewMenu({
     closeOtherTopbarMenus: _closeOtherTopbarMenus,
@@ -2475,8 +2431,6 @@ function _buildEditor(container) {
     rotateAllLayersArbitrary: (deg) => _rotateAllLayersArbitrary(deg),
     openPerspectiveCrop: () => _openPerspectiveCrop(),
     flipAllLayers: (axis) => _flipAllLayers(axis),
-    rotateActiveLayer: (deg) => _rotateActiveLayer(deg),
-    flipActiveLayer: (axis) => _flipActiveLayer(axis),
     applyGaussianBlur: () => _applyGaussianBlur(),
     applyDehaze: () => _applyDehaze(),
     applyZoomBlur: () => _applyZoomBlur(),
@@ -2735,7 +2689,6 @@ function _buildEditor(container) {
     applyInpaintFeather: _applyInpaintFeather,
     autoMatchInpaint: _autoMatchLastInpaintLayer,
     syncToolClearIndicators: () => _syncToolClearIndicators(),
-    attachColorPicker,
     uiModule,
   });
 
@@ -2781,12 +2734,10 @@ function _buildEditor(container) {
   // Sharpen + Bg Remove + edge cleanup — full implementation in
   // editor/ai-rembg.js. Returns the selection-hint-mask builder so
   // the wand-rembg button (in the wand controls section) can reuse it.
-  const { buildSelectionHintMask: _buildSelectionHintMask } = wireRembgAndSharpen({
+  wireRembgAndSharpen({
     applyImageTool: _applyImageTool,
     openCookbookForDependency: (pkg) => _openCookbookForDependency(pkg),
     composite,
-    renderLayerPanel: () => _renderLayerPanel(),
-    uiModule,
   });
 
   // Image import (topbar / panel File / Clipboard / Gallery picker) —
@@ -2814,7 +2765,6 @@ function _buildEditor(container) {
     composite,
     createLayer,
     renderLayerPanel: () => _renderLayerPanel(),
-    spinnerModule,
     uiModule,
     openAdjustmentLayer: (type, anchor) => _addAdjustmentLayer(type, anchor),
   });
@@ -2836,9 +2786,6 @@ function _buildEditor(container) {
     wandDeleteSelection: _wandDeleteSelection,
     wandCopyToNewLayer: _wandCopyToNewLayer,
     wandToMask: _wandToMask,
-    buildSelectionHintMask: _buildSelectionHintMask,
-    applyImageTool: _applyImageTool,
-    uiModule,
     toggleQuickMask: _toggleQuickMask,
   });
   document.getElementById('ge-sam-find')?.addEventListener('click', () => _runSamTextSelection());
@@ -2984,7 +2931,6 @@ function _buildEditor(container) {
     composite, saveState: _saveState, undo, redo,
     toggleShortcuts: _toggleShortcuts,
     confirmTransform: _confirmTransform,
-    cancelTransform: _cancelTransform,
     startTransform: _enterTransform,
     nudgeTransform: _nudgeTransform,
     resizeCustomPrompt: _resizeCustomPrompt,

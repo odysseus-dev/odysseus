@@ -330,7 +330,7 @@ export async function showAgentForm({ formEl, renderList, closeForm }, kind, edi
       pending.innerHTML = '';
       pending.style.display = 'flex';
       try {
-        const sp = window.spinnerModule || (await import('../../../spinner.js')).default;
+        const sp = (await import('../../../spinner.js')).default;
         _wp = sp.createWhirlpool(14);
         _wp.element.style.cssText = 'display:inline-flex;width:14px;height:14px;margin:0 4px 0 0;';
         pending.appendChild(_wp.element);
