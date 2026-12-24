@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from src.database import McpServer, SessionLocal
 
 from src.runtime_paths import get_app_root
+from src.url_safety import check_outbound_url
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +155,12 @@ class McpManager:
             owner = self._owner_tasks[server_id]
             return not owner.done() and self.get_server_status(server_id).get("status") == "connected"
         try:
+            if transport in {"sse", "http"}:
+                # Local and private servers are normal here; cloud metadata
+                # and link-local addresses are not.
+                ok, reason = await asyncio.to_thread(check_outbound_url, url)
+                if not ok:
+                    raise ValueError(f"The server address is not allowed: {reason}")
             from src.agent_runtime.remote_resources import endpoint_identity, configuration_incarnation
             self._resource_endpoints[server_id] = (
                 endpoint_identity(url) if transport in {"sse", "http"} else f"stdio:{server_id}",

@@ -18,6 +18,7 @@ from src.auth_helpers import get_current_user, _auth_disabled
 from src.constants import MAIL_ATTACHMENTS_DIR
 from src.session_search import _escape_like
 from src.upload_handler import reserve_upload_references
+from src.upload_limits import EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -1890,6 +1891,10 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
 
             # 2) Move/copy into COMPOSE_UPLOADS_DIR with the token format
             #    `<uuid>_<original_name>` that /api/email/send expects.
+            if os.path.getsize(out_path) > EMAIL_COMPOSE_UPLOAD_MAX_BYTES:
+                for _p in _to_unlink:
+                    _Path(_p).unlink(missing_ok=True)
+                raise HTTPException(413, "The signed PDF is too large to attach to an email")
             filename = _slug(doc.title or "signed") + "_signed.pdf"
             token = f"{_uuid.uuid4().hex}_{filename}"
             dest = _COMPOSE_DIR / token
