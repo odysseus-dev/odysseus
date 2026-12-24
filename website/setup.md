@@ -652,6 +652,17 @@ SECURE_COOKIES=true
 OAUTH_REDIRECT_BASE_URL=https://odysseus.example.com
 ```
 
+If the proxy runs in another container or on another machine, name its address,
+so that the sign-in and upload limits count each visitor and not the proxy:
+
+```bash
+TRUSTED_PROXIES=172.18.0.5   # IPs or CIDRs, separated by commas
+```
+
+The proxy must set or extend `X-Forwarded-For` itself. Caddy and Traefik do; in
+nginx use `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Never
+pass on the header as the visitor sent it.
+
 Gmail OAuth needs nothing here when the proxy runs on the same host: the
 redirect URI is built from the incoming request, and uvicorn rewrites the
 scheme from `X-Forwarded-Proto` for proxies it trusts — by default only
@@ -740,6 +751,7 @@ Key settings:
 | `LOCALHOST_BYPASS` | `false` | Development-only auth bypass for loopback requests. Keep false for shared/network deployments. |
 | `ALLOWED_ORIGINS` | `http://localhost,http://127.0.0.1` | Comma-separated exact permitted origins for cross-origin browser/API clients. |
 | `SECURE_COOKIES` | derived from the request scheme | Marks session cookies `Secure` on HTTPS requests. Set true to force it on, false to force it off. |
+| `TRUSTED_PROXIES` | empty | Reverse proxies (IPs or CIDRs) whose `X-Forwarded-For` header names the visitor for the sign-in and upload limits. |
 | `DATABASE_URL` | `sqlite:///./data/app.db` | Database connection string |
 | `CHROMADB_HOST` | `localhost` | ChromaDB host for vector memory. Docker overrides this to `chromadb`. |
 | `CHROMADB_PORT` | `8100` | ChromaDB port for manual host runs. Docker overrides this to `8000`. |

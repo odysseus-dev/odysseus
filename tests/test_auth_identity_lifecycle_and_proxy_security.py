@@ -217,3 +217,54 @@ def test_trusted_proxy_client_ip_extraction_and_spoof_resistance(monkeypatch):
     assert extract_client_ip(_req("10.0.0.5", "1.1.1.1, 203.0.113.55, 10.0.0.9")) == "203.0.113.55"
     # Untrusted peer still cannot spoof:
     assert extract_client_ip(_req("198.51.100.10", "203.0.113.55")) == "198.51.100.10"
+
+
+@pytest.fixture
+def two_step_login(tmp_path, monkeypatch):
+    """An account with two-step sign-in, and a way to try sign-ins from any address."""
+    import pyotp
+
+    monkeypatch.setenv("TRUSTED_PROXIES", "testclient,127.0.0.1")
+    monkeypatch.setattr("routes.auth_routes.extract_client_ip", lambda request: request.headers["x-from"])
+    mgr = AuthManager(str(tmp_path / "auth.json"))
+    mgr.setup("ada", "AdaPass12345!")
+    totp = pyotp.TOTP(mgr.totp_generate_secret("ada"))
+    assert mgr.totp_confirm_enable("ada", totp.now())
+    app = FastAPI()
+    app.include_router(setup_auth_routes(mgr))
+    client = TestClient(app)
+
+    def login(password="AdaPass12345!", code=None, address="198.51.100.1", name="ada"):
+        return client.post("/api/auth/login", headers={"x-from": address},
+                           json={"username": name, "password": password, "totp_code": code})
+
+    return mgr, totp, login
+
+
+def test_refused_sign_in_never_says_which_part_was_wrong(two_step_login):
+    _, totp, login = two_step_login
+    refused = [login(password="wrong"), login(), login(code="000000"), login(name="nobody")]
+    assert {(r.status_code, r.text) for r in refused} == {(401, refused[0].text)}
+    assert login(code=totp.now()).status_code == 200
+
+
+def test_many_failures_stop_strangers_but_not_the_owner(two_step_login):
+    _, totp, login = two_step_login
+    assert login(code=totp.now(), address="192.0.2.7").status_code == 200
+    for n in range(20):
+        assert login(password="wrong", address=f"198.51.100.{n}").status_code == 401
+    # The right password no longer helps from an unknown address.
+    assert login(code=totp.now(), address="203.0.113.5").status_code == 429
+    assert login(code=totp.now(), address="192.0.2.7").status_code == 200
+    # Other accounts are not affected.
+    assert login(name="nobody", address="203.0.113.5").status_code == 401
+
+
+def test_backup_codes_are_long_and_work_once(two_step_login):
+    mgr, _, _ = two_step_login
+    codes = mgr.users["ada"]["totp_backup_codes"]
+    assert len(set(codes)) == 8 and all(len(code) == 16 for code in codes)
+    code = codes[0]
+    assert mgr.totp_verify("ada", code) is True
+    assert mgr.totp_verify("ada", code) is False
+    assert AuthManager(mgr.auth_path).totp_verify("ada", code) is False

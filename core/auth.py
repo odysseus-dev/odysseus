@@ -1283,7 +1283,7 @@ class AuthManager:
             self._config["users"][username]["totp_enabled"] = True
             self._config["users"][username].pop("totp_secret_pending", None)
             # Generate backup codes
-            backup = [secrets.token_hex(4) for _ in range(8)]
+            backup = [secrets.token_hex(8) for _ in range(8)]
             self._config["users"][username]["totp_backup_codes"] = backup
             self._save()
         logger.info(f"2FA enabled for '{username}'")
@@ -1301,15 +1301,15 @@ class AuthManager:
             # auth.json). Fail closed — returning True here bypassed the second
             # factor entirely.
             return False
-        # Check backup codes first
-        backup = user.get("totp_backup_codes", [])
-        if code in backup:
-            with self._config_lock:
-                backup.remove(code)
-                self._config["users"][username]["totp_backup_codes"] = backup
+        # Check backup codes first; each one works once.
+        with self._config_lock:
+            backup = self.users.get(username, {}).get("totp_backup_codes", [])
+            used = [b for b in backup if secrets.compare_digest(b.encode(), code.encode())]
+            if used:
+                backup.remove(used[0])
                 self._save()
-            logger.info(f"Backup code used for '{username}' ({len(backup)} remaining)")
-            return True
+                logger.info(f"Backup code used for '{username}' ({len(backup)} remaining)")
+                return True
         totp = pyotp.TOTP(secret)
         return totp.verify(code, valid_window=1)
 
