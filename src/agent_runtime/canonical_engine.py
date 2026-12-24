@@ -408,7 +408,7 @@ def _selection_name(name):
 _DEFERRED_NOTICE = ('Not run: an earlier operation in this batch is waiting for exact user approval. '
                     'After that decision this operation is checked again under current policy and '
                     'needs its own approval when required.')
-# Confirmed no-effect failures of approved operations recovered per logical turn.
+# Failures of approved operations in a row that the model may answer per logical turn.
 _MAX_APPROVED_FAILURE_RECOVERIES = 2
 
 
@@ -468,6 +468,30 @@ def _confirmed_no_effect(action, output, before, after, effect_entries):
     claims = [entry for entry in effect_entries if entry['assessment'].action_id == action.action_id]
     return bool(claims) and all(entry['assessment'].execution is ExecutionOutcome.FAILED
                                 and not entry['mutation_attempted'] for entry in claims)
+
+
+def _failure_is_settled(journal, pending, action, output, before, after):
+    """An approved operation ran, failed, and left no doubt that the user must resolve.
+
+    The model may then read the error and go on, as after any other failed call.
+    A refused, cancelled or interrupted operation ends the turn, and so does one
+    that may have changed something it should not: a file edit needs proof that
+    its targets are untouched, and any producer can report a possible mutation.
+    """
+    from .effects import ExecutionOutcome
+
+    if journal.effects is None or not action.execution_attempted or action.operation_succeeded:
+        return False
+    if any(source.get(key) for source in (output, action.outcome or {})
+           for key in ('effect_uncertain', 'mutation_attempted')):
+        return False
+    entries = journal.effect_entries()
+    claims = [entry for entry in entries if entry['assessment'].action_id == action.action_id]
+    if claims and pending.resource_operation is not None:
+        return _confirmed_no_effect(action, output, before, after, entries)
+    # A call without a claim only reads.
+    return all(entry['assessment'].execution in {ExecutionOutcome.FAILED, ExecutionOutcome.TIMED_OUT}
+               for entry in claims)
 
 
 def _observation_provenance(authority, block, output, text):
@@ -1286,14 +1310,12 @@ async def stream_execution(options, profile):
                 for projection in result_events(approved_block, approved_result):
                     yield event(projection)
                 deferred_calls = list(continuation['deferred']) if continuation else []
-                no_effect = (
-                    not action.operation_succeeded
-                    and recovered_failures < _MAX_APPROVED_FAILURE_RECOVERIES
-                    and _confirmed_no_effect(
-                        action, approved_result, targets_before,
-                        _sealed_target_versions(approved, options.get('workspace')),
-                        invocation.journal.effect_entries()))
-                if not action.operation_succeeded and not no_effect:
+                targets_after = _sealed_target_versions(approved, options.get('workspace'))
+                settled_failure = (
+                    recovered_failures < _MAX_APPROVED_FAILURE_RECOVERIES
+                    and _failure_is_settled(invocation.journal, approved, action, approved_result,
+                                            targets_before, targets_after))
+                if not action.operation_succeeded and not settled_failure:
                     approval_error = str(
                         approved_result.get('error')
                         or approved_result.get('output')
@@ -1301,7 +1323,8 @@ async def stream_execution(options, profile):
                             if approved_result.get('exit_code') is None
                             else f"exit code {approved_result['exit_code']}")
                     ).strip()
-                    answer = f"The approved {approved.tool_name} action could not run: {approval_error}"
+                    answer = (f"The approved {approved.tool_name} action "
+                              f"{'failed' if action.execution_attempted else 'could not run'}: {approval_error}")
                     if deferred_calls:
                         answer += (f" {len(deferred_calls)} later operation(s) from the same request "
                                    "were not run.")
@@ -1315,17 +1338,21 @@ async def stream_execution(options, profile):
                         'tool_name': approved.tool_name, 'content': approved.content,
                         'result': approved_result, 'text': formatted_approved,
                     }
-                    if no_effect:
+                    if settled_failure:
                         # The approval is spent. Refuse the identical operation
                         # without a new card; a corrected one is a new proposal.
                         recovered_failures += 1
                         failed = ExactOperation.normalize(approved_block.tool_type, approved_block.content)
                         previous_failed_batch = ((failed.tool, failed.input),)
-                        status = (' failed without changing its targets, confirmed by comparing them before '
-                                  'and after dispatch. It was not retried and its approval is spent. Correct '
-                                  'the operation from the reported error if it is still needed; a corrected '
-                                  'operation is a new proposal that requires its own approval.')
+                        status = (
+                            (' failed without changing its targets, confirmed by comparing them before '
+                             'and after dispatch.' if targets_before else
+                             ' failed; the reported error is all that is known about its effect.')
+                            + ' It was not retried and its approval is spent. Correct the operation from '
+                              'the reported error if it is still needed; a corrected operation is a new '
+                              'proposal that requires its own approval.')
                     else:
+                        recovered_failures = 0
                         state.required_succeeded.add(canonical_tool(approved_block.tool_type))
                         external_effect = any(
                             entry['external'] and entry['assessment'].action_id == action.action_id
