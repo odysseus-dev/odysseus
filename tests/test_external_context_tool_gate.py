@@ -344,7 +344,6 @@ def test_producer_marked_untrusted_result_overrides_system_default():
         "manage_settings",
         "manage_tokens",
         "manage_webhooks",
-        "adopt_served_model",
         "cancel_download",
         "download_model",
         "serve_model",

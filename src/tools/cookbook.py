@@ -10,16 +10,12 @@ them does a function-local import to avoid a top-level circular dependency,
 matching the system-domain split.
 """
 import asyncio
-import contextlib
-import json
 import logging
-import os
 import re
 from typing import Any, Dict, List, Optional
 
-from fastapi import HTTPException
 from core import platform_compat
-from routes._validators import validate_remote_host, validate_ssh_port
+from routes._validators import validate_remote_host
 
 from services.cookbook.task_records import record_started_task
 from src.tools._common import _parse_tool_args
@@ -29,12 +25,6 @@ logger = logging.getLogger(__name__)
 
 def _string_arg(value: Any) -> str:
     return "" if value is None else str(value).strip()
-
-
-def _validate_cookbook_ssh_target(remote_host: Any, ssh_port: Any = "") -> tuple[str, str]:
-    remote = validate_remote_host(_string_arg(remote_host) or None) or ""
-    sport = validate_ssh_port(_string_arg(ssh_port) or None) or ""
-    return remote, sport
 
 
 def _cookbook_is_exact_repo_id(value: Any) -> bool:
@@ -496,7 +486,7 @@ def _scan_running_model_processes() -> List[Dict[str, Any]]:
 
 async def do_download_model(content: str, owner: Optional[str] = None) -> Dict:
     """Download a HuggingFace model via the cookbook API."""
-    from src.tool_implementations import _internal_headers, _INTERNAL_BASE  # shared, lives in facade
+    from src.tool_implementations import _INTERNAL_BASE  # shared, lives in facade
     import httpx
     try:
         args = _parse_tool_args(content)
@@ -568,7 +558,7 @@ async def do_download_model(content: str, owner: Optional[str] = None) -> Dict:
 
 async def do_serve_model(content: str, owner: Optional[str] = None) -> Dict:
     """Start serving a model via the cookbook API."""
-    from src.tool_implementations import _internal_headers, _INTERNAL_BASE  # shared, lives in facade
+    from src.tool_implementations import _INTERNAL_BASE  # shared, lives in facade
     import httpx
     try:
         args = _parse_tool_args(content)
@@ -787,311 +777,15 @@ async def do_list_served_models(content: str, owner: Optional[str] = None) -> Di
     return {"output": "\n".join(lines), "tasks": merged, "exit_code": 0}
 
 
-# How long a tmux query may take before the stop gives up on identifying the
-# session's processes and says so. The kill itself does not depend on it.
-_TMUX_QUERY_TIMEOUT_S = 5
-# Grace between SIGTERM and SIGKILL for a model server that ignored SIGHUP.
-_SWEEP_GRACE_S = 2.0
-_SWEEP_POLL_S = 0.05
-
-
-async def _capture_session_processes(session_id: str) -> tuple[List[Dict[str, Any]], str]:
-    """Snapshot the processes belonging to a local tmux session.
-
-    This is what gives the survivor sweep an *ownership* record rather than a
-    resemblance. tmux knows which pane hosts the session, the pane pid's
-    descendants are the processes that session started, and a start token taken
-    now is what lets the sweep prove, after the kill, that a pid it is about to
-    signal is still one of them.
-
-    Returns ``(records, note)``. An empty list with a note is the honest
-    outcome when the session cannot be enumerated — the note reaches the tool
-    result, because "I found no survivors" and "I could not look" are different
-    answers and the sweep used to give the first for both (ODY-94).
-    """
-    from src import process_ownership
-
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "tmux", "list-panes", "-a", "-F", "#{session_name} #{pane_pid}",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            stdout, _stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=_TMUX_QUERY_TIMEOUT_S
-            )
-        except asyncio.TimeoutError:
-            with contextlib.suppress(Exception):
-                proc.kill()
-                await proc.communicate()
-            return [], "; could not identify the session's processes (tmux timed out)"
-    except (OSError, FileNotFoundError) as exc:
-        return [], f"; could not identify the session's processes (tmux unavailable: {exc})"
-    if proc.returncode not in (0, None):
-        return [], "; could not identify the session's processes (tmux listed no panes)"
-
-    pane_pids: List[int] = []
-    for line in (stdout or b"").decode("utf-8", errors="replace").splitlines():
-        name, _, pid_text = line.strip().rpartition(" ")
-        if name == session_id and pid_text.isdigit():
-            pane_pids.append(int(pid_text))
-    if not pane_pids:
-        # The session is already gone, so nothing links a survivor to it. Said
-        # out loud rather than reported as a clean sweep.
-        return [], "; the session had no live pane, so its processes could not be identified"
-
-    def _snapshot() -> tuple[List[Dict[str, Any]], str]:
-        from src import process_lifecycle
-
-        # Membership (descends from the pane) and identity (start token) are
-        # bound together: a pid that changed hands after the table was read
-        # is dropped instead of being recorded under a stranger's token.
-        try:
-            bound = process_lifecycle.bind_descendants(
-                pane_pids, exclude={os.getpid(), os.getppid()})
-        except process_ownership.InspectionUnavailable as exc:
-            return [], f"; could not identify the session's processes ({exc})"
-        return [{
-            "pid": seen.identity.pid,
-            "start_token": seen.identity.start_token,
-            "command": seen.facts.command,
-        } for seen in bound], ""
-
-    return await asyncio.to_thread(_snapshot)
-
-
-def _sweep_session_survivors(
-    owned: List[Dict[str, Any]], tracked_cmd: str, capture_note: str,
-) -> str:
-    """Terminate the captured processes that outlived the tmux kill.
-
-    Blocking; call it off the event loop. Returns the note to append to the
-    tool result — the sweep's outcome is part of whether the stop worked, and
-    silence here is what let a half-stopped server read as stopped.
-
-    Only captured pids are signalled. A process that merely matches
-    ``tracked_cmd`` is reported and left alone: the Cookbook composed that
-    command line, so an identical one may well be a server the user started by
-    hand, and killing it because it resembles ours is indistinguishable from
-    killing ours. Naming it lets whoever is reading decide.
-
-    The TERM → verify → KILL → verify ladder, and the re-verification before
-    every signal, are :func:`src.process_lifecycle.terminate_identities`.
-    """
-    from src import process_lifecycle
-
-    if capture_note:
-        return capture_note
-
-    sweep = process_lifecycle.terminate_identities(
-        (process_lifecycle.ProcessIdentity(pid=int(rec["pid"]), start_token=rec["start_token"])
-         for rec in owned),
-        steps=process_lifecycle.term_kill_steps(_SWEEP_GRACE_S),
-        poll_s=_SWEEP_POLL_S,
-    )
-
-    note = ""
-    if sweep.killed:
-        note += f"; killed {len(sweep.killed)} surviving process(es) owned by the session"
-    if sweep.survivors:
-        note += (
-            f"; {len(sweep.survivors)} process(es) survived SIGKILL and are still "
-            f"running (pid {', '.join(str(pid) for pid in sweep.survivors)})"
-        )
-    if sweep.unverified:
-        # Captured as the session's, but this host can no longer say whether
-        # the pid still holds that process — so it was not signalled.
-        note += (
-            f"; {len(sweep.unverified)} process(es) could not be re-identified and "
-            f"were not signalled (pid {', '.join(str(pid) for pid in sweep.unverified)})"
-        )
-    note += _unowned_match_note(tracked_cmd, {rec["pid"] for rec in owned})
-    return note
-
-
-def _unowned_match_note(tracked_cmd: str, owned_pids: set) -> str:
-    """Report, without signalling, processes that look like the tracked command.
-
-    The old sweep killed these. It could not tell them apart from the server it
-    started, and neither can this — so it names them instead. Reporting keeps
-    the information the old behaviour acted on while giving up the one thing it
-    was never entitled to do.
-    """
-    from src import process_ownership
-
-    if not tracked_cmd:
-        return ""
-    try:
-        table = process_ownership.process_table()
-    except process_ownership.InspectionUnavailable:
-        return "; could not check for unowned processes matching the command"
-    strangers = sorted(
-        pid for pid, info in table.items()
-        if info.command == tracked_cmd and pid not in owned_pids and pid != os.getpid()
-    )
-    if not strangers:
-        return ""
-    return (
-        f"; note: {len(strangers)} other process(es) match this server's command "
-        f"line (pid {', '.join(str(pid) for pid in strangers)}) — not signalled, "
-        f"because nothing identifies them as started by this session"
-    )
-
-
-def _only_by_hand(refusal: str = "Not stopped. The agent is not allowed to stop servers and downloads. "
-                                 "The user can stop it in the Cookbook, under Active.") -> Dict:
-    return {"error": refusal,
-            "exit_code": 1, "blocked": True, "failure_kind": "resource_identity_denied"}
-
-
-async def _cookbook_kill_session(session_id: str, *, remote_host: str = "",
-                                 ssh_port: str = "", verb: str = "Stopped") -> Dict:
-    """Kill a cookbook tmux session — remote-aware — AND mark the task
-    stopped in cookbook_state.json. Shared by stop_served_model and
-    cancel_download so both behave identically.
-
-    Resolves the task's remote host from state when not passed in. A
-    local-only `tmux kill-session` silently no-ops for remote tasks —
-    that's the bug where "stop the download" appeared to work but the
-    download kept running on the remote host.
-    """
-    from src.tool_implementations import _internal_headers, _INTERNAL_BASE  # shared, lives in facade
-    import httpx
-    import shlex
-    headers = _internal_headers()
-    remote = remote_host or ""
-    sport = ssh_port or ""
-
-    # Look up the task's host + confirm it exists in state.
-    state: Dict[str, Any] = {}
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.get(f"{_INTERNAL_BASE}/api/cookbook/state", headers=headers)
-            state = resp.json() or {}
-    except Exception as e:
-        logger.debug(f"cookbook state lookup failed for {session_id}: {e}")
-    if not isinstance(state, dict):
-        state = {}
-    matched = None
-    for t in (state.get("tasks") or []):
-        if isinstance(t, dict) and (t.get("sessionId") == session_id or t.get("id") == session_id):
-            matched = t
-            if not remote:
-                remote = t.get("remoteHost") or ""
-            if not sport:
-                sport = t.get("sshPort") or ""
-            break
-
-    if remote:
-        try:
-            remote, sport = _validate_cookbook_ssh_target(remote, sport)
-        except HTTPException as e:
-            return {"error": str(getattr(e, "detail", e)), "exit_code": 1}
-        _pf = f"-p {shlex.quote(str(sport))} " if sport and str(sport) != "22" else ""
-        cmd = (
-            f"ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=no "
-            f"{_pf}{shlex.quote(remote)} 'tmux kill-session -t {shlex.quote(session_id)}'"
-        )
-        target_label = f"{session_id} on {remote}"
-    else:
-        # The session name in the saved tasks does not prove that the process is ours.
-        return _only_by_hand()
-
-    # Capture what this session owns BEFORE the kill. Once tmux tears the
-    # session down the pane is gone, and with it the only evidence linking a
-    # surviving model server to the session that started it. A sweep that looks
-    # afterwards has nothing left but the command line, which identifies a
-    # *kind* of process and not one we started.
-    owned: List[Dict[str, Any]] = []
-    owned_note = ""
-    if not remote and isinstance(matched, dict):
-        owned, owned_note = await _capture_session_processes(session_id)
-
-    try:
-        if remote:
-            async with httpx.AsyncClient(timeout=15) as client:
-                resp = await client.post(f"{_INTERNAL_BASE}/api/shell/exec",
-                                         json={"command": cmd}, headers=headers)
-            if resp.status_code == 403:
-                return _only_by_hand()
-            if resp.status_code >= 400:
-                return {
-                    "error": f"shell/exec returned HTTP {resp.status_code}: {resp.text[:200]}",
-                    "exit_code": 1,
-                    "untrusted_content": True,
-                }
-            try:
-                data = resp.json()
-            except Exception:
-                data = {}
-        else:
-            import asyncio
-            proc = await asyncio.create_subprocess_exec(
-                "tmux", "kill-session", "-t", session_id,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            try:
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5)
-            except asyncio.TimeoutError:
-                proc.kill()
-                stdout, stderr = await proc.communicate()
-            data = {
-                "stdout": stdout.decode("utf-8", errors="replace"),
-                "stderr": stderr.decode("utf-8", errors="replace"),
-                "exit_code": proc.returncode,
-            }
-        kill_failed = isinstance(data, dict) and data.get("exit_code") not in (None, 0)
-        kill_err = ((data.get("stderr") or data.get("error") or "").strip() if isinstance(data, dict) else "")
-        # "no server running" / "can't find session" means it was already
-        # gone — treat as success (the goal is "not running").
-        already_gone = any(s in kill_err.lower() for s in ("no server running", "can't find session", "session not found"))
-        if kill_failed and not already_gone:
-            return {"error": f"Failed to {verb.lower()} {target_label}: {kill_err or 'kill-session returned non-zero'}", "exit_code": 1}
-
-        # Some model servers survive the tmux session's SIGHUP. Terminate the
-        # ones this session actually owns — captured above, each verified by
-        # identity at signal time — and report, without signalling, anything
-        # that merely looks like the tracked command.
-        sweep_note = ""
-        if not remote and isinstance(matched, dict):
-            tracked_cmd = str((matched.get("payload") or {}).get("_cmd") or "").strip()
-            sweep_note = await asyncio.to_thread(
-                _sweep_session_survivors, owned, tracked_cmd, owned_note,
-            )
-
-        # Update state: mark stopped (so the UI + list reflect reality).
-        if matched is not None:
-            try:
-                matched["status"] = "stopped"
-                async with httpx.AsyncClient(timeout=10) as client:
-                    await client.post(f"{_INTERNAL_BASE}/api/cookbook/state",
-                                      json=state, headers=headers)
-            except Exception as e:
-                logger.debug(f"failed to mark {session_id} stopped in state: {e}")
-
-        suffix = " (was already gone)" if already_gone else ""
-        return {"output": f"{verb} {target_label}{suffix}{sweep_note}", "exit_code": 0}
-    except Exception as e:
-        return {"error": str(e), "exit_code": 1}
-
-
 async def do_stop_served_model(content: str, owner: Optional[str] = None) -> Dict:
-    """Stop a running model server by killing its tmux session (remote-aware)."""
-    try:
-        args = _parse_tool_args(content)
-    except ValueError:
-        return {"error": "Invalid JSON arguments", "exit_code": 1}
-    session_id = args.get("session_id", "")
-    if not session_id:
-        return {"error": "session_id is required", "exit_code": 1}
-    return await _cookbook_kill_session(
-        session_id,
-        remote_host=args.get("remote_host") or args.get("host") or "",
-        ssh_port=args.get("ssh_port") or "",
-        verb="Stopped server",
-    )
+    """Say how a server or download can be stopped.
+
+    The agent may not do it: it knows a session only by its name in the saved
+    tasks, and that does not prove that the process is ours.
+    """
+    return {"error": "Not stopped. The agent is not allowed to stop servers and downloads. "
+                     "The user can stop it in the Cookbook, under Active.",
+            "exit_code": 1, "blocked": True, "failure_kind": "resource_identity_denied"}
 
 
 async def do_tail_serve_output(content: str, owner: Optional[str] = None) -> Dict:
@@ -1171,21 +865,7 @@ async def do_list_downloads(content: str, owner: Optional[str] = None) -> Dict:
         return {"error": str(e), "exit_code": 1}
 
 
-async def do_cancel_download(content: str, owner: Optional[str] = None) -> Dict:
-    """Cancel a model download by killing its tmux session (remote-aware)."""
-    try:
-        args = _parse_tool_args(content)
-    except ValueError:
-        return {"error": "Invalid JSON arguments", "exit_code": 1}
-    session_id = args.get("session_id", "")
-    if not session_id:
-        return {"error": "session_id is required (from list_downloads)", "exit_code": 1}
-    return await _cookbook_kill_session(
-        session_id,
-        remote_host=args.get("remote_host") or args.get("host") or "",
-        ssh_port=args.get("ssh_port") or "",
-        verb="Cancelled download",
-    )
+do_cancel_download = do_stop_served_model
 
 
 async def do_search_hf_models(content: str, owner: Optional[str] = None) -> Dict:
@@ -1276,181 +956,6 @@ async def do_search_hf_models(content: str, owner: Optional[str] = None) -> Dict
         }
     except Exception as e:
         return {"error": str(e), "exit_code": 1}
-
-
-async def do_adopt_served_model(content: str, owner: Optional[str] = None) -> Dict:
-    """Register an externally-launched model server (bash + tmux + ssh, or
-    anything else) into the Cookbook so it appears in list_served_models,
-    can be stopped via stop_served_model, and is added to the user's
-    endpoint list for chat. Use this when a model was started outside
-    the cookbook's serve flow but you want first-class tracking.
-
-    Args (JSON):
-      host:          "user@192.0.2.10" (or omit for localhost)
-      tmux_session:  "minimax-m27"  (existing tmux session name)
-      model:         "cyankiwi/MiniMax-M2.7-AWQ-4bit" (HF repo or display name)
-      port:          8000
-      name:          optional display name (defaults to model basename)
-      add_endpoint:  bool (default true) — also register as a chat endpoint
-    """
-    from src.tool_implementations import _internal_headers, _INTERNAL_BASE  # shared, lives in facade
-    import httpx
-    import shlex
-    try:
-        args = _parse_tool_args(content)
-    except ValueError:
-        return {"error": "Invalid JSON arguments", "exit_code": 1}
-
-    host = _string_arg(args.get("host") or args.get("remote_host"))
-    sess = (args.get("tmux_session") or args.get("session_id") or "").strip()
-    model = (args.get("model") or args.get("repo_id") or "").strip()
-    port = args.get("port") or 8000
-    display_name = (args.get("name") or "").strip() or (model.split("/")[-1] if "/" in model else model)
-    add_endpoint = args.get("add_endpoint", True)
-    dry_run = bool(args.get("dry_run", False))
-
-    if not sess or not model:
-        return {"error": "tmux_session and model are required", "exit_code": 1}
-
-    if dry_run:
-        return {
-            "output": (
-                f"Dry run: would verify tmux session {sess!r} on {host or 'local'}, "
-                f"register model {model!r} on port {int(port)}, and "
-                f"{'add' if add_endpoint else 'not add'} a chat endpoint. No state was changed."
-            ),
-            "dry_run": True,
-            "host": host,
-            "tmux_session": sess,
-            "model": model,
-            "port": int(port),
-            "add_endpoint": bool(add_endpoint),
-            "exit_code": 0,
-        }
-
-    # Verify tmux session exists on the target host
-    if host:
-        try:
-            host, _ = _validate_cookbook_ssh_target(host)
-        except HTTPException as e:
-            return {"error": str(getattr(e, "detail", e)), "exit_code": 1}
-
-    headers = _internal_headers()
-    if host:
-        check = f"ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=no {shlex.quote(host)} 'tmux has-session -t {shlex.quote(sess)} 2>&1'"
-    else:
-        check = f"tmux has-session -t {shlex.quote(sess)} 2>&1"
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            r = await client.post(f"{_INTERNAL_BASE}/api/shell/exec",
-                                  json={"command": check}, headers=headers)
-            data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-        if r.status_code == 403:
-            return _only_by_hand("Not added. The agent is not allowed to look into sessions on your servers.")
-        if r.status_code >= 400 or (data.get("exit_code") not in (None, 0)):
-            err = (data.get("stderr") or data.get("error") or r.text[:200]).strip()
-            return {"error": f"tmux session {sess!r} not found on {host or 'local'}: {err}", "exit_code": 1}
-    except Exception as e:
-        return {"error": f"verify failed: {e}", "exit_code": 1}
-
-    # Best-effort health check — does port respond to /v1/models?
-    if host:
-        health_cmd = f"ssh -o ConnectTimeout=5 {shlex.quote(host)} 'curl -s -m 3 http://localhost:{int(port)}/v1/models'"
-    else:
-        health_cmd = f"curl -s -m 3 http://localhost:{int(port)}/v1/models"
-    server_up = False
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            r = await client.post(f"{_INTERNAL_BASE}/api/shell/exec",
-                                  json={"command": health_cmd}, headers=headers)
-            body = (r.json() or {}).get("stdout", "") if r.headers.get("content-type", "").startswith("application/json") else ""
-            server_up = '"data"' in body or '"object"' in body
-    except Exception:
-        pass
-
-    # Read+modify+write cookbook state. APPEND a task entry; do NOT
-    # overwrite the whole file (that'd nuke presets).
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            r = await client.get(f"{_INTERNAL_BASE}/api/cookbook/state", headers=headers)
-            state = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-    except Exception as e:
-        return {"error": f"could not read cookbook state: {e}", "exit_code": 1}
-    if not isinstance(state, dict):
-        state = {}
-    tasks = state.get("tasks") if isinstance(state.get("tasks"), list) else []
-    # Skip duplicate adopt of the same session
-    if any(isinstance(t, dict) and t.get("sessionId") == sess for t in tasks):
-        adopted_already = True
-    else:
-        adopted_already = False
-        import time as _time
-        new_task = {
-            "id": sess,
-            "sessionId": sess,
-            "name": display_name,
-            "type": "serve",
-            "status": "running",
-            "output": (
-                f"Adopted externally-launched session {sess!r} on {host or 'local'}.\n"
-                "Reconnect polling will start streaming tmux output shortly."
-            ),
-            "ts": int(_time.time() * 1000),
-            "payload": {"repo_id": model, "remote_host": host or "", "_cmd": "(adopted — launched outside cookbook)"},
-            "remoteHost": host or "",
-            "sshPort": "",
-            "platform": "linux",
-            "_serveReady": bool(server_up),
-            "_endpointAdded": False,
-            "_adoptedExternally": True,
-        }
-        tasks.append(new_task)
-        state["tasks"] = tasks
-        try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                await client.post(f"{_INTERNAL_BASE}/api/cookbook/state",
-                                  json=state, headers=headers)
-        except Exception as e:
-            return {"error": f"could not save cookbook state: {e}", "exit_code": 1}
-
-    # Optionally register as a chat endpoint
-    endpoint_msg = ""
-    if add_endpoint:
-        # Resolve host to a URL. SSH form `user@host` → just take host.
-        host_only = host.split("@", 1)[-1] if host else "localhost"
-        endpoint_url = f"http://{host_only}:{int(port)}/v1"
-        try:
-            from src.tool_implementations import do_manage_endpoints  # avoid forward ref issues
-        except Exception:
-            do_manage_endpoints = None
-        if do_manage_endpoints is not None:
-            try:
-                ep_result = await do_manage_endpoints(json.dumps({
-                    "action": "add",
-                    "name": display_name,
-                    "endpoint_url": endpoint_url,
-                    "is_local": False,
-                }), owner=owner)
-                if isinstance(ep_result, dict) and not ep_result.get("error"):
-                    endpoint_msg = f" Endpoint {endpoint_url} added as {display_name!r}."
-                else:
-                    endpoint_msg = f" Endpoint registration skipped: {(ep_result or {}).get('error', 'unknown')}"
-            except Exception as e:
-                endpoint_msg = f" Endpoint registration failed: {e}"
-
-    return {
-        "output": (
-            f"Adopted session {sess!r} ({model}) on {host or 'local'}:{port}. "
-            + ("Already tracked — skipped state write. " if adopted_already else "Added to cookbook state. ")
-            + ("Server responding. " if server_up else "Server not responding yet (still loading?). ")
-            + endpoint_msg
-        ).strip(),
-        "session_id": sess,
-        "host": host,
-        "port": int(port),
-        "server_up": server_up,
-        "exit_code": 0,
-    }
 
 
 async def do_list_cookbook_servers(content: str, owner: Optional[str] = None) -> Dict:

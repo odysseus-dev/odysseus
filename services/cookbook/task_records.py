@@ -41,3 +41,14 @@ def record_started_task(launch: dict, session_id: str, *, task_type: str = "serv
     except (OSError, ValueError) as error:
         logger.warning("Cookbook could not record task %s: %s", session_id, error)
         return False
+
+
+def mark_task_stopped(session_id: str, *, state_file: str | Path = COOKBOOK_STATE_FILE) -> None:
+    try:
+        state = read_optional_json(state_file, store="cookbook")
+        for task in state.get("tasks") or []:
+            if isinstance(task, dict) and task.get("sessionId") == session_id:
+                task.update(status="stopped", _lastStatusFlipAt=int(time.time() * 1000))
+                write_optional_json(state_file, state, store="cookbook")
+    except (OSError, ValueError) as error:
+        logger.warning("Cookbook could not mark task %s as stopped: %s", session_id, error)

@@ -2330,7 +2330,7 @@ async def _execute_tool_block_impl(
         do_download_model, do_serve_model, do_list_served_models, do_stop_served_model,
         do_tail_serve_output,
         do_list_downloads, do_cancel_download, do_search_hf_models, do_list_cached_models,
-        do_list_serve_presets, do_serve_preset, do_adopt_served_model,
+        do_list_serve_presets, do_serve_preset,
         do_list_cookbook_servers,
         do_edit_image, do_trigger_research, do_manage_research, do_resolve_contact,
         do_manage_contact,
@@ -2720,9 +2720,6 @@ async def _execute_tool_block_impl(
     elif tool == "serve_preset":
         desc = "serve_preset"
         result = await dispatched(do_serve_preset(content, owner=owner))
-    elif tool == "adopt_served_model":
-        desc = "adopt_served_model"
-        result = await dispatched(do_adopt_served_model(content, owner=owner))
     elif tool == "list_cookbook_servers":
         desc = "list_cookbook_servers"
         result = await dispatched(do_list_cookbook_servers(content, owner=owner))

@@ -3082,13 +3082,9 @@ async def action_cookbook_serve(
     (handled by cookbook_serve_lifecycle_loop in src/cookbook_serve_lifecycle.py).
     """
     import json
-    import time as _time
     import httpx
     from pathlib import Path
-    from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
-    from core.atomic_io import atomic_write_json
 
-    headers = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}
     try:
         cfg = json.loads(command or "{}")
     except Exception:
@@ -3242,21 +3238,21 @@ async def action_cookbook_serve(
             logger.warning(f"cookbook_serve: default endpoint update failed: {e}")
     if sid:
         from services.cookbook.task_records import record_started_task
-        marks = {"_scheduledByTask": task_name or "", "_scheduledByOwner": owner or ""}
-        if end_after_min > 0:
-            marks["_scheduledStopAtMs"] = int(_time.time() * 1000) + end_after_min * 60 * 1000
-        record_started_task(body, sid, endpoint_id=endpoint_id, state_file=state_path, **marks)
+        record_started_task(body, sid, endpoint_id=endpoint_id, state_file=state_path,
+                            _scheduledByTask=task_name or "", _scheduledByOwner=owner or "")
     # Don't try to render absolute clock time in the message — the
     # server runs in UTC (Docker default), the user reads it as local,
     # and the offset depends on the user's TZ which the action doesn't
     # have a reliable handle on. The Tasks UI already shows the RUN
     # timestamp in the user's local time right above this message, so
     # "stops 8 min after that" gives the user everything they need.
-    if end_after_min:
-        return (
-            f"Launched {repo_id} (session {sid}); stops {end_after_min} min after this ran",
-            True,
-        )
+    if sid and end_after_min > 0:
+        from src.cookbook_serve_lifecycle import schedule_stop
+        stops = await schedule_stop(sid, end_after_min, endpoint_id=endpoint_id, host=host,
+                                    ssh_port=body.get("ssh_port") or "", platform=body.get("platform") or "")
+        when = (f"stops {end_after_min} min after this ran" if stops
+                else "it will not stop by itself, please stop it under Cookbook > Active")
+        return f"Launched {repo_id} (session {sid}); {when}", True
     return f"Launched {repo_id} (session {sid})", True
 
 

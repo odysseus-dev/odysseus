@@ -284,7 +284,6 @@ _register(
 )
 _register(
     {
-        "adopt_served_model",
         "cancel_download",
         "download_model",
         "serve_model",

@@ -298,9 +298,12 @@ def _remote_posix_path_prefix() -> str:
     return 'PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; '
 
 
-def _remote_tmux_command(*args: str) -> str:
-    """Shell command for remote tmux when non-login SSH has a thin PATH."""
-    tmux = (
+def _remote_tmux_script(script: str) -> str:
+    """Shell command for ``script``, which calls remote tmux as "$ODYSSEUS_TMUX".
+
+    A non-login SSH session often has a PATH without it.
+    """
+    find_tmux = (
         'ODYSSEUS_TMUX="$(command -v tmux '
         '|| command -v /opt/homebrew/bin/tmux '
         '|| command -v /usr/local/bin/tmux '
@@ -308,28 +311,36 @@ def _remote_tmux_command(*args: str) -> str:
         '|| true)"; '
         'if [ -z "$ODYSSEUS_TMUX" ]; then echo "tmux not found" >&2; exit 127; fi; '
     )
-    quoted = " ".join(shlex.quote(str(arg)) for arg in args)
-    return posix_shell_command(f'{_remote_posix_path_prefix()}{tmux}"$ODYSSEUS_TMUX" {quoted}')
+    return posix_shell_command(f"{_remote_posix_path_prefix()}{find_tmux}{script}")
+
+
+def _remote_tmux_command(*args: str) -> str:
+    return _remote_tmux_script(f'"$ODYSSEUS_TMUX" {shlex.join(map(str, args))}')
 
 
 def _remote_tmux_launch_command(session_id: str, runner: str) -> str:
     """Shell command that chmods a runner and starts it in remote tmux."""
-    tmux = (
-        'ODYSSEUS_TMUX="$(command -v tmux '
-        '|| command -v /opt/homebrew/bin/tmux '
-        '|| command -v /usr/local/bin/tmux '
-        '|| command -v /usr/bin/tmux '
-        '|| true)"; '
-        'if [ -z "$ODYSSEUS_TMUX" ]; then echo "tmux not found" >&2; exit 127; fi; '
-    )
-    sid = shlex.quote(str(session_id))
-    runner_q = shlex.quote(str(runner))
-    runner_exec = shlex.quote(f"./{runner}")
-    return posix_shell_command(
-        f'{_remote_posix_path_prefix()}{tmux}'
-        f'chmod +x {runner_q} && '
+    return _remote_tmux_script(
+        f'chmod +x {shlex.quote(runner)} && '
         f'"$ODYSSEUS_TMUX" set-option -g history-limit 100000 2>/dev/null; '
-        f'"$ODYSSEUS_TMUX" new-session -d -s {sid} {runner_exec}'
+        f'"$ODYSSEUS_TMUX" new-session -d -s {shlex.quote(session_id)} {shlex.quote(f"./{runner}")}'
+    )
+
+
+def remote_stop_command(session_id: str, platform: str) -> str:
+    """Command that ends a server on another host, as its Stop button does."""
+    if platform == "windows":
+        files = f"$env:TEMP\\odysseus-sessions\\{session_id}"
+        return (
+            'powershell -Command "function Stop-Tree([int]$Id) { '
+            "Get-CimInstance Win32_Process -Filter ('ParentProcessId = ' + $Id) -ErrorAction SilentlyContinue "
+            "| ForEach-Object { Stop-Tree ([int]$_.ProcessId) }; Stop-Process -Id $Id -Force -ErrorAction SilentlyContinue }; "
+            f"$p = Get-Content {files}.pid -ErrorAction SilentlyContinue; if ($p) {{ Stop-Tree ([int]$p) }}; "
+            f'Remove-Item {files}.* -Force -ErrorAction SilentlyContinue"'
+        )
+    session = shlex.quote(session_id)
+    return _remote_tmux_script(
+        f'"$ODYSSEUS_TMUX" send-keys -t {session} C-c 2>/dev/null && sleep 2; "$ODYSSEUS_TMUX" kill-session -t {session}'
     )
 
 
@@ -3743,8 +3754,7 @@ def setup_cookbook_routes() -> APIRouter:
         # to the cookbook UI even though it's a live model server. The
         # sweep finds those orphans on each configured remote host and
         # writes them into state.tasks with _adoptedExternally=True, so
-        # they show up in the UI on the next poll without anyone having
-        # to remember to call adopt_served_model. Rate-limited via the
+        # they show up in the UI on the next poll. Rate-limited via the
         # module-level _last_orphan_sweep so we don't SSH every 3s.
         try:
             _maybe_sweep_orphans(tasks, state)

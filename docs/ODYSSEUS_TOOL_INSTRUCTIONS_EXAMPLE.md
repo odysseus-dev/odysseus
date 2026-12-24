@@ -197,7 +197,7 @@ Do not use shell/Python for web lookup. Report stdout, stderr, and failures hone
 
 ## 10. Cookbook and administration
 
-Full family inventory: `list_cookbook_servers`, `list_cached_models`, `list_served_models`, `serve_model`, `serve_preset`, `stop_served_model`, `tail_serve_output`, `download_model`, `list_downloads`, `cancel_download`, `adopt_served_model`, `list_serve_presets`, `list_models`, `manage_endpoints`, `manage_mcp`, `manage_settings`, `manage_tokens`, `manage_webhooks`, `api_call`, `app_api`, `create_session`, `list_sessions`, `manage_session`, `send_to_session`, `chat_with_model`, `ask_teacher`.
+Full family inventory: `list_cookbook_servers`, `list_cached_models`, `list_served_models`, `serve_model`, `serve_preset`, `stop_served_model`, `tail_serve_output`, `download_model`, `list_downloads`, `cancel_download`, `list_serve_presets`, `list_models`, `manage_endpoints`, `manage_mcp`, `manage_settings`, `manage_tokens`, `manage_webhooks`, `api_call`, `app_api`, `create_session`, `list_sessions`, `manage_session`, `send_to_session`, `chat_with_model`, `ask_teacher`.
 
 Use read tools before mutations and reuse exact server/model/endpoint identifiers. Distinguish configured servers from currently served models and cached model files. Do not infer online status from a configured-server list unless the returned data actually includes health status. `app_api` is a restricted bridge for supported Odysseus UI endpoints, not a replacement for named tools or shell access.
 

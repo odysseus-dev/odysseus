@@ -1,197 +1,146 @@
-"""Cookbook serve lifecycle: kills scheduler-owned serves whose end-of-
-window has passed.
+"""Stop the model servers of scheduled tasks when their time window ends.
 
-Pairs with action_cookbook_serve in builtin_actions.py — that action
-stamps the task it launches with `_scheduledStopAtMs`, this loop ticks
-every 60s and kills any serve whose stamp is in the past.
-
-Single small module. Delete this file + the registration line in app.py
-and the feature stops doing anything; scheduler-launched serves just
-stay up until the user kills them manually.
+``schedule_stop`` notes which process a server runs in, right after the app
+started it. Only that note decides what is stopped: the Cookbook's saved tasks
+can be edited in the browser, so they prove nothing. A process that no longer
+matches its note is left alone.
 """
-
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import re
+import subprocess
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
+
+from core.atomic_io import atomic_write_json
 from core.constants import internal_api_base
-from src.constants import COOKBOOK_STATE_FILE
+from core.platform_compat import IS_WINDOWS
+from services.cookbook.task_records import mark_task_stopped
+from src import process_lifecycle
+from src.constants import COOKBOOK_STOPS_FILE
+from src.process_lifecycle import ProcessIdentity
 
 logger = logging.getLogger(__name__)
 
-
-def _internal_headers() -> dict:
-    from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
-    return {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}
+# How long a server may take to shut down by itself before it is killed.
+GRACE_S = 10
 
 
-async def _delete_endpoint_for_task(task: dict) -> None:
-    """Remove a stopped serve's endpoint using the normal deletion contract."""
-    import re
-    from urllib.parse import quote
+def _load() -> dict[str, dict]:
+    path = Path(COOKBOOK_STOPS_FILE)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
-    endpoint_id = str(task.get("_endpointId") or task.get("endpointId") or "").strip()
-    serve_session_id = str(task.get("sessionId") or task.get("id") or "").strip()
-    if (
-        not re.fullmatch(r"(?:local|img)-[0-9a-f]{8}", endpoint_id)
-        or not serve_session_id
-    ):
-        logger.info("cookbook_serve_lifecycle: missing endpoint/session identity")
-        return
 
+def _save(stops: dict[str, dict]) -> None:
+    atomic_write_json(COOKBOOK_STOPS_FILE, stops, indent=2, mode=0o600)
+
+
+async def schedule_stop(session_id: str, minutes: int, *, endpoint_id: str = "", host: str = "",
+                        ssh_port: str = "", platform: str = "") -> bool:
+    """Stop the server that was just started after ``minutes``. False when it cannot be identified."""
+    stop = {"at": time.time() + minutes * 60, "endpoint_id": endpoint_id,
+            "host": host, "ssh_port": ssh_port, "platform": platform}
+    if not host:
+        pid = await asyncio.to_thread(_local_pid, session_id)
+        process = ProcessIdentity.capture(pid) if pid else None
+        if process is None or not process.start_token:
+            logger.warning("Scheduled stop: the process of %s cannot be identified", session_id)
+            return False
+        stop.update(process.to_record())
+    _save({**_load(), session_id: stop})
+    return True
+
+
+def _local_pid(session_id: str) -> int | None:
+    """The process that a session on this machine runs in."""
     try:
-        async with httpx.AsyncClient(timeout=8) as client:
-            response = await client.delete(
-                f"{internal_api_base()}/api/model-endpoints/{quote(endpoint_id, safe='')}",
-                params={"expected_cookbook_serve_session_id": serve_session_id},
-                headers=_internal_headers(),
-            )
-        if response.status_code == 200:
-            logger.info(
-                "cookbook_serve_lifecycle: deleted endpoint %s for serve %s",
-                endpoint_id, serve_session_id,
-            )
-        elif response.status_code in (404, 409):
-            logger.info(
-                "cookbook_serve_lifecycle: endpoint %s absent or reassigned; keeping it",
-                endpoint_id,
-            )
-        else:
-            logger.warning(
-                "cookbook_serve_lifecycle: endpoint %s deletion returned HTTP %s",
-                endpoint_id, response.status_code,
-            )
-    except Exception as exc:
-        logger.warning("cookbook_serve_lifecycle: cleanup failed: %s", exc)
+        if IS_WINDOWS:
+            from routes.shell_routes import TMUX_LOG_DIR
+            return int((TMUX_LOG_DIR / f"{session_id}.pid").read_text(encoding="utf-8"))
+        answer = subprocess.run(["tmux", "list-panes", "-t", f"={session_id}", "-F", "#{pane_pid}"],
+                                capture_output=True, text=True, timeout=5)
+        return int(answer.stdout.split()[0])
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
 
 
-async def _stop_serve(session_id: str, remote_host: str = "", ssh_port: str = "") -> bool:
-    """Kill the tmux session that hosts the serve.
+def _stop_local(stop: dict) -> bool:
+    """End the noted process with everything it started. True when it is over."""
+    process = ProcessIdentity.from_record(stop)
+    if process.exited():
+        return True
+    if not process.owned():
+        return False
+    if IS_WINDOWS:
+        process_lifecycle.taskkill_tree(process.pid)
+        return process.exited()
+    members = [seen.identity for seen in process_lifecycle.bind_descendants([process.pid])]
+    return process_lifecycle.terminate_identities(
+        members, steps=process_lifecycle.term_kill_steps(GRACE_S)).dead
 
-    There's no `/api/model/stop` route — the cookbook UI and the chat
-    agent both kill via `/api/shell/exec` running a `tmux kill-session`
-    (wrapped in ssh for remote hosts). Mirror that here so the
-    lifecycle loop can actually stop scheduler-launched serves at
-    window-end. Without this, the action stamped `_scheduledStopAtMs`
-    correctly but every kill attempt failed silently (the route
-    returned 404 and the result was logged as "failed").
-    """
-    import shlex
-    if remote_host:
-        port_flag = f"-p {shlex.quote(str(ssh_port))} " if ssh_port and str(ssh_port) != "22" else ""
-        cmd = (
-            f"ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=no "
-            f"{port_flag}{shlex.quote(remote_host)} "
-            f"'tmux kill-session -t {shlex.quote(session_id)}'"
-        )
-    else:
-        cmd = f"tmux kill-session -t {shlex.quote(session_id)}"
+
+async def _stop_remote(session_id: str, stop: dict) -> bool:
+    from routes.cookbook_helpers import run_ssh_command_async
+    from routes.cookbook_routes import remote_stop_command
+
+    code, _, err = await run_ssh_command_async(
+        stop["host"], stop["ssh_port"], remote_stop_command(session_id, stop["platform"]),
+        timeout=30, connect_timeout=5)
+    # The server is over too when its session, or the whole tmux, is gone.
+    return code == 0 or bool(re.search(rb"can't find session|no server running|error connecting to .*tmux", err))
+
+
+async def _stop(session_id: str, stop: dict) -> bool:
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            r = await client.post(
-                f"{internal_api_base()}/api/shell/exec",
-                json={"command": cmd},
-                headers=_internal_headers(),
-            )
-            if r.status_code >= 400:
-                return False
-            data = r.json() if r.content else {}
-            ec = data.get("exit_code")
-            # tmux returns non-zero when the session is already gone
-            # ("can't find session: ..."). That's still "stop succeeded"
-            # from our POV — the goal is no live session at the end.
-            if ec in (None, 0):
-                return True
-            stderr = (data.get("stderr") or "").lower()
-            return "no server" in stderr or "can't find session" in stderr or "session not found" in stderr
-    except Exception as e:
-        logger.warning(f"cookbook_serve_lifecycle: stop {session_id} failed: {e}")
+        return await (_stop_remote(session_id, stop) if stop["host"] else asyncio.to_thread(_stop_local, stop))
+    except (OSError, RuntimeError, TimeoutError) as error:
+        logger.warning("Scheduled stop of %s failed, trying again in a minute: %s", session_id, error)
         return False
 
 
-async def _tick() -> None:
-    state_path = Path(COOKBOOK_STATE_FILE)
-    if not state_path.exists():
+async def _delete_endpoint(endpoint_id: str, session_id: str) -> None:
+    """Remove the server from the model list, unless a newer server took its place."""
+    from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
+
+    if not re.fullmatch(r"(?:local|img)-[0-9a-f]{8}", endpoint_id):
         return
     try:
-        from core.optional_json import read_optional_json
-        state = read_optional_json(state_path, store="cookbook")
-    except Exception as e:
-        logger.warning("cookbook_serve_lifecycle: state file unreadable (%s), skipping tick", e)
+        async with httpx.AsyncClient(timeout=8) as client:
+            answer = await client.delete(
+                f"{internal_api_base()}/api/model-endpoints/{quote(endpoint_id, safe='')}",
+                params={"expected_cookbook_serve_session_id": session_id},
+                headers={INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN},
+            )
+    except httpx.HTTPError as error:
+        logger.warning("Scheduled stop: endpoint %s was not removed: %s", endpoint_id, error)
         return
-    tasks = state.get("tasks") or []
-    now_ms = int(time.time() * 1000)
-    to_stop = []
-    for t in tasks:
-        if not isinstance(t, dict):
+    if answer.status_code not in (200, 404, 409):
+        logger.warning("Scheduled stop: removing endpoint %s returned HTTP %s", endpoint_id, answer.status_code)
+
+
+async def _tick() -> None:
+    due = {session_id: stop for session_id, stop in _load().items() if stop["at"] <= time.time()}
+    for session_id, stop in due.items():
+        if not await _stop(session_id, stop):
             continue
-        stop_at = t.get("_scheduledStopAtMs")
-        if not isinstance(stop_at, (int, float)):
-            continue
-        if stop_at > now_ms:
-            continue
-        if (t.get("status") or "").lower() in {"stopped", "ended", "killed", "crashed"}:
-            continue
-        sid = t.get("sessionId") or t.get("id")
-        if not sid:
-            continue
-        to_stop.append((sid, t.get("remoteHost") or "", t.get("sshPort") or ""))
-    if not to_stop:
-        return
-    # Re-read state once before writing so we capture any updates from
-    # concurrent UI syncs.
-    stopped_any = False
-    successfully_stopped_sids = set()
-    for sid, host, port in to_stop:
-        ok = await _stop_serve(sid, host, port)
-        logger.info(f"cookbook_serve_lifecycle: stop {sid} (host={host or 'local'}): {'ok' if ok else 'failed'}")
-        if ok:
-            stopped_any = True
-            successfully_stopped_sids.add(sid)
-            # Drop the auto-registered endpoint so the model picker and
-            # the chat router don't keep pointing at a dead server.
-            for t in tasks:
-                if isinstance(t, dict) and (t.get("sessionId") == sid or t.get("id") == sid):
-                    if t.get("type") == "serve":
-                        await _delete_endpoint_for_task(t)
-                    t["status"] = "stopped"
-                    t["_scheduledStopAtMs"] = None
-                    t["_lastStatusFlipAt"] = now_ms
-                    break
-    if stopped_any:
-        try:
-            from core.atomic_io import atomic_write_json
-            # Re-read the state file so concurrent UI writes (task adds,
-            # status flips, config edits) are not silently overwritten.
-            # Apply only our stop mutations to the fresh snapshot.
-            fresh = read_optional_json(state_path, store="cookbook")
-            fresh_tasks = fresh.get("tasks") or []
-            for ft in fresh_tasks:
-                if not isinstance(ft, dict):
-                    continue
-                ft_sid = ft.get("sessionId") or ft.get("id")
-                if ft_sid in successfully_stopped_sids:
-                    ft["status"] = "stopped"
-                    ft["_scheduledStopAtMs"] = None
-                    ft["_lastStatusFlipAt"] = now_ms
-            fresh["tasks"] = fresh_tasks
-            from core.optional_json import write_optional_json
-            write_optional_json(state_path, fresh, store="cookbook")
-        except Exception as e:
-            logger.warning(f"cookbook_serve_lifecycle: state write failed: {e}")
+        logger.info("Scheduled stop of %s on %s: done", session_id, stop["host"] or "this machine")
+        await _delete_endpoint(stop["endpoint_id"], session_id)
+        mark_task_stopped(session_id)
+        _save({name: other for name, other in _load().items() if name != session_id})
 
 
 async def cookbook_serve_lifecycle_loop() -> None:
-    """Forever-loop. Registered as a startup task in app.py."""
+    """Runs for as long as the app does."""
     await asyncio.sleep(20)  # let the rest of startup settle
     while True:
         try:
             await _tick()
-        except Exception as e:
-            logger.warning(f"cookbook_serve_lifecycle tick failed: {e}")
+        except Exception as error:
+            logger.warning("Scheduled stops could not be checked: %s", error)
         await asyncio.sleep(60)

@@ -1,7 +1,12 @@
+"""A scheduled model server is stopped when its time window ends, and only that server."""
+import asyncio
 import json
+import subprocess
+import sys
 
 import pytest
 
+import services.cookbook.task_records as records
 from src import cookbook_serve_lifecycle as lifecycle
 
 from tests.test_cookbook_endpoint_registration import (
@@ -11,51 +16,95 @@ from tests.test_cookbook_endpoint_registration import (
     _launch_llm,
 )
 
+SERVER = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True); print('up', flush=True); time.sleep(60)"
+
+
+@pytest.fixture
+def stops(tmp_path, monkeypatch):
+    monkeypatch.setattr(lifecycle, "COOKBOOK_STOPS_FILE", str(tmp_path / "stops.json"))
+    monkeypatch.setattr(lifecycle, "GRACE_S", 2)
+    marked = []
+    monkeypatch.setattr(lifecycle, "mark_task_stopped", marked.append)
+    return marked
+
+
+@pytest.fixture
+def server():
+    """A server with a worker in a process group of its own, as vLLM starts them."""
+    process = subprocess.Popen([sys.executable, "-c", SERVER], stdout=subprocess.PIPE, text=True)
+    assert process.stdout.readline() == "up\n"
+    yield process
+    process.kill()
+    process.wait()
+
+
+def _due():
+    stops = {name: {**stop, "at": 0} for name, stop in lifecycle._load().items()}
+    lifecycle._save(stops)
+
 
 @pytest.mark.asyncio
-async def test_tick_persists_only_successfully_stopped_serves(tmp_path, monkeypatch):
-    state_path = tmp_path / "cookbook_state.json"
-    state_path.write_text(
-        json.dumps({
-            "tasks": [
-                {
-                    "id": "stop-succeeds",
-                    "type": "serve",
-                    "status": "running",
-                    "_scheduledStopAtMs": 0,
-                },
-                {
-                    "id": "stop-fails",
-                    "type": "serve",
-                    "status": "running",
-                    "_scheduledStopAtMs": 0,
-                },
-            ]
-        }),
-        encoding="utf-8",
-    )
+async def test_the_server_and_its_workers_end_when_the_window_ends(stops, server, monkeypatch):
+    from src import process_ownership
 
-    async def fake_stop_serve(session_id, remote_host="", ssh_port=""):
-        return session_id == "stop-succeeds"
-
-    async def fake_delete_endpoint(task):
-        return None
-
-    monkeypatch.setattr(lifecycle, "COOKBOOK_STATE_FILE", str(state_path))
-    monkeypatch.setattr(lifecycle, "_stop_serve", fake_stop_serve)
-    monkeypatch.setattr(lifecycle, "_delete_endpoint_for_task", fake_delete_endpoint)
-
+    family = process_ownership.descendants([server.pid])
+    assert len(family) == 2
+    monkeypatch.setattr(lifecycle, "_local_pid", lambda session_id: server.pid)
+    assert await lifecycle.schedule_stop("serve-1", 30)
     await lifecycle._tick()
+    assert server.poll() is None and stops == []
 
-    tasks = {
-        task["id"]: task
-        for task in json.loads(state_path.read_text(encoding="utf-8"))["tasks"]
-    }
-    assert tasks["stop-succeeds"]["status"] == "stopped"
-    assert tasks["stop-succeeds"]["_scheduledStopAtMs"] is None
-    assert tasks["stop-fails"]["status"] == "running"
-    assert tasks["stop-fails"]["_scheduledStopAtMs"] == 0
+    _due()
+    await lifecycle._tick()
+    server.wait(timeout=5)
+    assert not [pid for pid in family if process_ownership.start_token(pid)]
+    assert stops == ["serve-1"] and lifecycle._load() == {}
 
+
+@pytest.mark.asyncio
+async def test_a_process_that_took_over_the_number_is_left_alone(stops, server, monkeypatch):
+    monkeypatch.setattr(lifecycle, "_local_pid", lambda session_id: server.pid)
+    await lifecycle.schedule_stop("serve-1", 30)
+    lifecycle._save({"serve-1": {**lifecycle._load()["serve-1"], "at": 0, "start_token": "boot:somebody-else"}})
+    await lifecycle._tick()
+    assert server.poll() is None
+    assert stops == ["serve-1"]  # the server that was started is over
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_cannot_be_identified_gets_no_stop(stops, monkeypatch):
+    monkeypatch.setattr(lifecycle, "_local_pid", lambda session_id: None)
+    assert await lifecycle.schedule_stop("serve-1", 30) is False
+    assert lifecycle._load() == {}
+
+
+@pytest.mark.parametrize("answer,over", [((0, b"", b""), True), ((1, b"", b"can't find session: serve-1"), True),
+                                         ((255, b"", b"ssh: connect to host gpu-box port 22: No route to host"), False),
+                                         (asyncio.TimeoutError(), False)])
+@pytest.mark.asyncio
+async def test_a_server_on_another_host_is_asked_again_until_it_is_over(stops, monkeypatch, answer, over):
+    asked = []
+
+    async def ssh(host, port, command, **options):
+        asked.append((host, port, command))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("routes.cookbook_helpers.run_ssh_command_async", ssh)
+    await lifecycle.schedule_stop("serve-1", 30, host="me@gpu-box", ssh_port="2222", platform="linux")
+    _due()
+    await lifecycle._tick()
+    assert asked[0][:2] == ("me@gpu-box", "2222") and "kill-session -t serve-1" in asked[0][2]
+    assert (lifecycle._load() == {}, stops == ["serve-1"]) == (over, over)
+
+
+def test_only_the_stopped_task_is_marked(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"tasks": [{"sessionId": "serve-1", "status": "running"},
+                                          {"sessionId": "serve-2", "status": "running"}]}), encoding="utf-8")
+    records.mark_task_stopped("serve-1", state_file=path)
+    assert [task["status"] for task in json.loads(path.read_text(encoding="utf-8"))["tasks"]] == ["stopped", "running"]
 
 
 @pytest.mark.asyncio
@@ -77,19 +126,11 @@ async def test_scheduled_stop_preserves_endpoint_reused_by_newer_serve(
 
     assert original == reused
 
-    await lifecycle._delete_endpoint_for_task({
-        "_endpointId": original,
-        "sessionId": "serve-old",
-        "type": "serve",
-    })
+    await lifecycle._delete_endpoint(original, "serve-old")
 
     assert _endpoint(endpoint_db, reused) is not None
 
-    await lifecycle._delete_endpoint_for_task({
-        "_endpointId": reused,
-        "sessionId": "serve-new",
-        "type": "serve",
-    })
+    await lifecycle._delete_endpoint(reused, "serve-new")
 
     assert _endpoint(endpoint_db, reused) is None
 
@@ -104,11 +145,7 @@ async def test_scheduled_stop_preserves_legacy_endpoint_without_owner(
         8002,
     )
 
-    await lifecycle._delete_endpoint_for_task({
-        "_endpointId": endpoint_id,
-        "sessionId": "serve-old",
-        "type": "serve",
-    })
+    await lifecycle._delete_endpoint(endpoint_id, "serve-old")
 
     assert _endpoint(endpoint_db, endpoint_id) is not None
 
@@ -129,30 +166,9 @@ async def test_scheduled_stop_cannot_delete_manual_endpoint(
         ))
         db.commit()
 
-    await lifecycle._delete_endpoint_for_task({
-        "_endpointId": "manual-endpoint",
-        "sessionId": "serve-old",
-        "type": "serve",
-    })
+    await lifecycle._delete_endpoint("manual-endpoint", "serve-old")
 
     assert _endpoint(endpoint_db, "manual-endpoint") is not None
-
-
-@pytest.mark.asyncio
-async def test_scheduled_stop_requires_session_identity(endpoint_db, endpoint_http_api):
-    endpoint_id = _launch_llm(
-        "organization-a/Model-A",
-        8003,
-        serve_session_id="serve-current",
-    )
-
-    await lifecycle._delete_endpoint_for_task({
-        "_endpointId": endpoint_id,
-        "type": "serve",
-    })
-
-    assert _endpoint(endpoint_db, endpoint_id) is not None
-
 
 
 def _launch_image(repo_id, port, serve_session_id):
@@ -200,11 +216,7 @@ async def test_scheduled_stop_deletes_owned_image_endpoint(
         endpoint = db.get(ModelEndpoint, endpoint_id)
         assert endpoint.cookbook_serve_session_id == "serve-image-a"
 
-    await lifecycle._delete_endpoint_for_task({
-        "_endpointId": endpoint_id,
-        "sessionId": "serve-image-a",
-        "type": "serve",
-    })
+    await lifecycle._delete_endpoint(endpoint_id, "serve-image-a")
 
     assert _endpoint(endpoint_db, endpoint_id) is None
 
@@ -238,18 +250,10 @@ async def test_old_image_serve_cannot_delete_reused_endpoint(
 
     assert original == reused
 
-    await lifecycle._delete_endpoint_for_task({
-        "_endpointId": original,
-        "sessionId": "serve-old",
-        "type": "serve",
-    })
+    await lifecycle._delete_endpoint(original, "serve-old")
 
     assert _endpoint(endpoint_db, reused) is not None
 
-    await lifecycle._delete_endpoint_for_task({
-        "_endpointId": reused,
-        "sessionId": "serve-new",
-        "type": "serve",
-    })
+    await lifecycle._delete_endpoint(reused, "serve-new")
 
     assert _endpoint(endpoint_db, reused) is None

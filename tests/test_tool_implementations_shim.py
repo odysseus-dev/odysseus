@@ -26,7 +26,7 @@ import src.tool_implementations as ti
 
 # Historical do_* tool functions.
 _EXPECTED = [
-    "do_adopt_served_model", "do_api_call", "do_app_api", "do_cancel_download",
+    "do_api_call", "do_app_api", "do_cancel_download",
     "do_download_model", "do_edit_image", "do_list_cached_models",
     "do_list_cookbook_servers", "do_list_downloads", "do_list_served_models",
     "do_list_serve_presets", "do_manage_calendar", "do_manage_contact",
@@ -39,12 +39,11 @@ _EXPECTED = [
     "do_vault_search", "do_vault_unlock",
     # module-private helpers (importable by name too)
     "_cookbook_apply_retry_suggestion", "_cookbook_env_for_host",
-    "_cookbook_kill_session", "_cookbook_servers",
+    "_cookbook_servers",
     "_ensure_served_endpoint", "_infer_serve_host", "_infer_serve_port",
     "_internal_headers", "_load_vault_config", "_mcp_allowed_commands",
     "_parse_tool_args", "_resolve_cookbook_host", "_run_bw",
     "_scan_running_model_processes", "_skill_dump", "_string_arg",
-    "_validate_cookbook_ssh_target",
 ]
 
 

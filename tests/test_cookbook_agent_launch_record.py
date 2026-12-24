@@ -1,4 +1,5 @@
 """A model server that the agent starts is shown in the Cookbook, and its log can be read."""
+import asyncio
 import contextlib
 import json
 
@@ -52,13 +53,13 @@ def test_a_started_task_is_added_to_the_saved_ones(tmp_path, before):
     launch = {"repo_id": "org/model", "cmd": CMD, "remote_host": "gpu-box", "ssh_port": "2222",
               "platform": "linux", "hf_token": "secret"}
     assert records.record_started_task(launch, "serve-1", endpoint_id="local-1", state_file=path)
-    assert records.record_started_task(launch, "serve-1", state_file=path, _scheduledStopAtMs=5)
+    assert records.record_started_task(launch, "serve-1", state_file=path, _scheduledByTask="night")
     state = json.loads(path.read_text(encoding="utf-8"))
     task = state["tasks"][-1]
     assert [t["sessionId"] for t in state["tasks"]] == (["serve-old"] if before else []) + ["serve-1"]
     assert state.get("presets") == (before or {}).get("presets")
-    assert (task["name"], task["remoteHost"], task["sshPort"], task["_endpointId"], task["_scheduledStopAtMs"]) == (
-        "model", "gpu-box", "2222", "local-1", 5)
+    assert (task["name"], task["remoteHost"], task["sshPort"], task["_endpointId"], task["_scheduledByTask"]) == (
+        "model", "gpu-box", "2222", "local-1", "night")
     assert "secret" not in path.read_text(encoding="utf-8")
 
 
@@ -89,12 +90,15 @@ def cookbook_base():
     return _INTERNAL_BASE
 
 
+@pytest.mark.parametrize("stop", [cookbook.do_stop_served_model, cookbook.do_cancel_download])
 @pytest.mark.parametrize("args", [{"session_id": "serve-1"}, {"session_id": "serve-1", "remote_host": "gpu-box"}])
 @pytest.mark.asyncio
-async def test_a_refused_stop_says_what_the_user_can_do(monkeypatch, args):
-    _serve_requests(monkeypatch, lambda url: _answer(403, {"detail": "no"}) if "shell" in url else _answer(200, {}))
-    result = await cookbook.do_stop_served_model(json.dumps(args))
+async def test_the_agent_stops_nothing_and_says_what_the_user_can_do(monkeypatch, stop, args):
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *a, **k: pytest.fail("the agent ran a command"))
+    seen = _serve_requests(monkeypatch, lambda url: _answer(200, {}))
+    result = await stop(json.dumps(args))
     assert result["failure_kind"] == "resource_identity_denied" and "under Active" in result["error"]
+    assert seen == []
 
 
 def test_the_log_comes_from_the_host_of_the_saved_task(monkeypatch):
