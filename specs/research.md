@@ -99,7 +99,7 @@ Research library thumbnails prefer visible source/report images and Open Graph i
 - `/api/research*` is exempt from the app-level hard request timeout.
 - `ResearchHandler.start_research()` applies `research_run_timeout_seconds`; `0` means unlimited and bounded settings protect accidental extremes. User-selected round count is threaded into `DeepResearcher`; `max_rounds=0` means automatic mode capped by the route/handler rather than unbounded research.
 - Deep extraction has separate timeout and concurrency controls.
-- Scheduled research currently uses its own fixed max-time behavior.
+- No further search round starts after `search_time_limit()`: 300 seconds for hosted models, three quarters of the run limit for self-hosted ones, so the report has time left. The caller of `/api/research/start` can choose another value with `max_time`. Scheduled research uses the same rule with at least 600 seconds.
 - Probe failures are formatted before long jobs start.
 - Search provider failure records `_last_search_error` and degrades through provider chains or empty results.
 - Fetch/extraction failures skip individual sources when possible.

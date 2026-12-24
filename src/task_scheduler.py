@@ -2407,12 +2407,13 @@ class TaskScheduler:
             _resolve_research_settings(get_setting)
         )
 
+        from src.research_handler import run_time_limit, search_time_limit
         researcher = DeepResearcher(
             llm_endpoint=endpoint_url,
             llm_model=model,
             llm_headers=headers,
             max_rounds=8,
-            max_time=600,  # 10 min for scheduled research
+            max_time=max(600, search_time_limit(endpoint_url, run_time_limit())),
             max_report_tokens=max_tokens,
             extraction_timeout=extraction_timeout,
             extraction_concurrency=extraction_concurrency,
@@ -2660,6 +2661,7 @@ class TaskScheduler:
     async def ensure_defaults(self, owner: str):
         """Create default housekeeping tasks for this owner (idempotent per action)."""
         from core.database import SessionLocal, ScheduledTask
+        from src.agent_runtime.authority import seal_task_authority
         try:
             from routes.prefs_routes import _load_for_user
             _prefs = _load_for_user(owner) or {}
@@ -2675,7 +2677,6 @@ class TaskScheduler:
             # rows cannot keep running as scheduled LLM tasks forever.
             name_to_action = {}
             for action, defs in HOUSEKEEPING_DEFAULTS.items():
-        from src.agent_runtime.authority import seal_task_authority
                 name_to_action[defs["name"]] = action
                 for legacy in defs.get("legacy_names") or []:
                     name_to_action[legacy] = action
@@ -2846,20 +2847,6 @@ class TaskScheduler:
                 task.notifications_enabled = False
                 if (task.output_target or "session") == "session":
                     task.output_target = defs.get("output_target", "none")
-            seeded = []
-            for action, defs in HOUSEKEEPING_DEFAULTS.items():
-                if action in existing_actions:
-                    continue
-                trigger_type = defs.get("trigger_type", "schedule")
-                next_run = None
-                if trigger_type == "schedule":
-                    next_run = compute_next_run(
-                        defs["schedule"], defs["scheduled_time"], None, None,
-                        after=_utcnow(), cron_expression=defs["cron_expression"],
-                    )
-                ships_paused = bool(defs.get("ship_paused"))
-                task = ScheduledTask(
-                    id=str(uuid.uuid4())[:8],
                 if not task.request_authority_json and not task.prompt:
                     # Saved before permissions were stored. The app made this
                     # task itself and it holds no text, so it gets what a new
@@ -2875,6 +2862,20 @@ class TaskScheduler:
                                 after=_utcnow(), cron_expression=task.cron_expression,
                                 tz_name=_resolve_task_timezone(db, task),
                             )
+            seeded = []
+            for action, defs in HOUSEKEEPING_DEFAULTS.items():
+                if action in existing_actions:
+                    continue
+                trigger_type = defs.get("trigger_type", "schedule")
+                next_run = None
+                if trigger_type == "schedule":
+                    next_run = compute_next_run(
+                        defs["schedule"], defs["scheduled_time"], None, None,
+                        after=_utcnow(), cron_expression=defs["cron_expression"],
+                    )
+                ships_paused = bool(defs.get("ship_paused"))
+                task = ScheduledTask(
+                    id=str(uuid.uuid4())[:8],
                     owner=owner,
                     name=defs["name"],
                     task_type="action",
