@@ -10,6 +10,8 @@ from __future__ import annotations
 import copy
 from typing import Any, Callable, Mapping, Sequence
 
+from src.owner_identity import owner_key, owns_record
+
 from .authority import RequestAuthority
 from .canonical_errors import RunValidationError
 
@@ -70,7 +72,7 @@ def validate_raw_history(
         session_owner = getattr(history_session, "owner", None) or getattr(history_session, "user_id", None)
         if session_owner is not None and (
             not isinstance(session_owner, str) or not effective_owner
-            or session_owner.strip().casefold() != effective_owner
+            or not owns_record(effective_owner, owner_key(session_owner))
         ):
             raise RunValidationError("History session owner mismatch or missing caller authority")
         session_id = getattr(history_session, "id", None) or getattr(history_session, "session_id", None)
@@ -107,7 +109,7 @@ def validate_raw_history(
             msg_owner = fields.get("owner")
             if msg_owner is not None and (
                 not isinstance(msg_owner, str) or not effective_owner
-                or msg_owner.strip().casefold() != effective_owner
+                or not owns_record(effective_owner, owner_key(msg_owner))
             ):
                 raise RunValidationError("Message owner mismatch or missing caller authority")
             if fields.get("session_id") is not None and (

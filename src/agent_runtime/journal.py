@@ -11,6 +11,8 @@ import logging
 from typing import Any
 from uuid import uuid4
 
+from src.owner_identity import is_local_operator
+
 from .identity import ActionDispatchId, artifact_identity, artifact_version, digest
 
 
@@ -350,7 +352,8 @@ def record_resource_commit(commit: ResourceCommit) -> None:
 
     receipt = current_action_receipt()
     authority = active_request_authority()
-    if commit.owner and receipt is not None and receipt.execution_attempted:
+    owned = commit.owner or (authority is not None and is_local_operator(authority.owner))
+    if owned and receipt is not None and receipt.execution_attempted:
         receipt._resource_commit = (commit if authority is None else replace(
             commit, session_id=str(authority.session_id or ''), project_id=authority.project_id,
             actor=str(getattr(authority, 'owner', '') or '')))

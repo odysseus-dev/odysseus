@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from backend.agent.compact_tool_surface import canonical
 from src.agent_runtime.canonical_errors import RunValidationError
+from src.owner_identity import is_local_operator
 from src.prompt_security import untrusted_context_message
 
 
@@ -73,7 +74,7 @@ def load_active_document_context(active_document, *, owner, session_id, expected
         raise RunValidationError('Active document requires a bound editor selection')
     with SessionLocal() as db:
         document = db.query(Document).filter(
-            Document.id == document_id, Document.owner == owner,
+            Document.id == document_id, *(() if is_local_operator(owner) else (Document.owner == owner,)),
             Document.session_id == session_id, Document.is_active.is_(True),
         ).first()
         if document is None and expected is not None:

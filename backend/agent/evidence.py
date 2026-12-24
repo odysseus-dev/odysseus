@@ -1114,7 +1114,9 @@ class EvidenceLedger:
         """
         from backend.agent.compact_tool_guards import _BATCH_SIDE_EFFECTS
         from src.agent_runtime.journal import ResourceCommit
+        from src.owner_identity import is_local_operator, owns_record, record_owner_for
 
+        everything, absent = is_local_operator(owner), object()
         events = list(events)
         commits = [(event, commit) for event in events
                    if event.get('operation_authoritative') is True
@@ -1137,30 +1139,30 @@ class EvidenceLedger:
         from src.database import Document, DocumentVersion, Note, SessionLocal
 
         documents = [commit.record_id for _, commit in commits if commit.resource == 'document']
-        note_owners = {}
         notes = [commit.record_id for _, commit in commits if commit.resource == 'note']
-        current = set()
+        # What is stored now, with the owner it is stored under.
+        current = {}
         if documents or notes:
             try:
                 with SessionLocal() as db:
                     if documents:
-                        rows = db.query(Document.id, DocumentVersion.id, Document.title).join(
+                        rows = db.query(Document.id, DocumentVersion.id, Document.title, Document.owner).join(
                             DocumentVersion, DocumentVersion.document_id == Document.id,
                         ).filter(
-                            Document.owner == owner, Document.is_active.is_(True),
+                            *(() if everything else (Document.owner == owner,)), Document.is_active.is_(True),
                             Document.id.in_(documents), DocumentVersion.version_number == Document.version_count,
                         )
-                        current.update(('document', identifier, revision, title) for identifier, revision, title in rows)
+                        current.update((('document', identifier, revision, title), row_owner)
+                                       for identifier, revision, title, row_owner in rows)
                     if notes:
                         from core.notes_sharing import normalize_user, readable_notes_query
                         from src.tools.notes import note_revision
 
                         # The requester's own notes, plus those shared with them now.
-                        readable = (readable_notes_query(db, owner) if normalize_user(owner)
+                        readable = (readable_notes_query(db, record_owner_for(owner)) if normalize_user(owner)
                                     else db.query(Note).filter(Note.owner == owner))
                         rows = readable.filter(Note.id.in_(notes)).all()
-                        current.update(('note', row.id, note_revision(row), row.title) for row in rows)
-                        note_owners.update((row.id, row.owner) for row in rows)
+                        current.update((('note', row.id, note_revision(row), row.title), row.owner) for row in rows)
             except SQLAlchemyError:
                 logger.warning("Could not verify committed document or note revisions", exc_info=True)
                 current.clear()
@@ -1169,13 +1171,13 @@ class EvidenceLedger:
             from src.agent_runtime.identity import digest
 
             if _memory_manager is not None:
-                current.update(('memory', row.get('id'), digest(row), row.get('text'))
-                               for row in _memory_manager.load(owner=owner) if row.get('owner') == owner)
+                current.update((('memory', row.get('id'), digest(row), row.get('text')), row.get('owner'))
+                               for row in _memory_manager.load(owner=record_owner_for(owner))
+                               if owns_record(owner, row.get('owner')))
 
         confirmed, confirmed_events = [], []
         for event, commit in commits:
-            if ((commit.resource, commit.record_id, commit.revision, commit.label) in current
-                    and (note_owners.get(commit.record_id) if commit.resource == 'note' else owner) == commit.owner):
+            if current.get((commit.resource, commit.record_id, commit.revision, commit.label), absent) == commit.owner:
                 confirmed.append(commit)
                 confirmed_events.append(event)
                 self._append(

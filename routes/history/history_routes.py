@@ -13,6 +13,7 @@ from fastapi import APIRouter, Request, HTTPException, Depends
 from core.models import ChatMessage
 from core.database import SessionLocal, ChatMessage as DbChatMessage, Session as DbSession
 from src.auth_helpers import effective_user, require_chat_api_token_scope
+from src.owner_identity import acting_owner
 from src.topic_analyzer import analyze_topics
 from src.upload_handler import reserve_message_upload_references
 from src.tool_approval_scopes import sanitize_client_message_metadata
@@ -51,7 +52,7 @@ def _display_approvals(history, request, session_id):
             available = False
             if not card.get("resolved"):
                 pending = tool_approval_store.peek(card.get("approval_id"))
-                owner = (effective_user(request) or "").strip().casefold()
+                owner = acting_owner(effective_user(request))
                 if (pending and pending.owner == owner and pending.session_id == session_id
                         and not is_delegated_credential(request) and not is_internal_tool_request(request)
                         and pending.public_payload()["action"] == card.get("action")):

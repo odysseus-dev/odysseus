@@ -20,6 +20,7 @@ from sqlalchemy import func
 from .database import Session as DbSession, ChatMessage as DbChatMessage, Document as DbDocument, SessionLocal, utcnow_naive
 from .models import Session, ChatMessage
 from src.attachment_refs import persistable_message_content
+from src.owner_identity import owns_record
 from src.upload_handler import reserve_message_upload_references
 
 # Re-export singleton accessors from models for convenience
@@ -349,7 +350,8 @@ class SessionManager:
                     query = query.with_for_update()
             db_session = query.first()
             if expected_identity is not None and (
-                db_session is None or (db_session.owner, db_session.incarnation) != expected_identity
+                db_session is None or db_session.incarnation != expected_identity[1]
+                or not owns_record(expected_identity[0], db_session.owner)
             ):
                 return False
             if db_session is None:

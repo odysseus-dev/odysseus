@@ -569,9 +569,10 @@ async def _run_owned_command(command, ctx: dict, *, tool: str, timeout: int, arg
     try:
         from src.agent_runtime.process_resources import require_launch, publish_launch, validate_launch_spec
         from src.agent_runtime.authority import active_request_authority
+        from src.owner_identity import acting_owner
         launch = require_launch(tool, cwd=agent_cwd())
         authority = active_request_authority()
-        if (str(ctx.get("owner") or "").strip().casefold(), str(ctx.get("session_id") or "")) != (
+        if (acting_owner(ctx.get("owner")), str(ctx.get("session_id") or "")) != (
                 authority.owner, authority.session_id):
             raise ValueError("Native producer owner or session changed")
         spec = _owned_spec(agent_cwd(), ctx.get("subproc_env"), timeout, readonly_extra)

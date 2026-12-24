@@ -29,6 +29,7 @@ from src.agent_loop import (
     _local_media_needs_browser_render,
     _looks_like_workspace_coding_request,
 )
+from src.owner_identity import acting_owner
 from src.agent_runtime.provider_error import ProviderFailure, parse_provider_failure
 from src.agent_runtime.model_tool_surface import (
     _configured_model_tool_surface,
@@ -3340,10 +3341,9 @@ def setup_chat_routes(
                 from src.agent_runtime.authority import require_user_approval_request
                 require_user_approval_request(request)
                 pending_tool_approval = tool_approval_store.peek(tool_approval_id)
-                normalized_owner = str(owner or "").strip().casefold()
                 if (
                     pending_tool_approval is None
-                    or pending_tool_approval.owner != normalized_owner
+                    or pending_tool_approval.owner != acting_owner(owner)
                     or pending_tool_approval.session_id != str(session)
                 ):
                     raise HTTPException(

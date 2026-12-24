@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from typing import Dict, Any, Optional
 from fastapi import HTTPException, UploadFile
 
+from src.owner_identity import auth_disabled
 from src.path_confinement import is_inside
 from src.upload_deletion import (
     DeletionPaths, UploadCleanupSafetyError, legacy_reference_at, unlink_confined_upload,
@@ -1020,10 +1021,14 @@ class UploadHandler:
 
             now = datetime.now()
             current_info = matching_rows[0]
-            if owner and not is_admin and current_info.get("owner") != owner:
-                return None
-            if not owner and current_info.get("owner") is not None:
-                return None
+            # Without sign-in there is one operator, who reaches every upload,
+            # as in the upload routes. A chat and its files can then be stored
+            # under different owners: the startup sweep claims only the chat.
+            if not auth_disabled():
+                if owner and not is_admin and current_info.get("owner") != owner:
+                    return None
+                if not owner and current_info.get("owner") is not None:
+                    return None
 
             existing_paths: set[str] = set()
             for row in matching_rows:

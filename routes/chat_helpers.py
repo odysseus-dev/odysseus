@@ -17,6 +17,7 @@ from core.database import Session as DBSession, ModelEndpoint
 from src.llm_core import normalize_model_id
 from src.endpoint_resolver import normalize_base
 from src.context_compactor import maybe_compact, start_with_user_message, trim_for_context
+from src.owner_identity import is_local_operator
 from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
 from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
@@ -1458,7 +1459,9 @@ def accumulate_token_usage(session_id: str, metrics: dict, *, session_identity=N
         query = db.query(DBSession).filter(DBSession.id == session_id)
         if session_identity is not None:
             owner, incarnation = session_identity
-            query = query.filter(DBSession.owner == owner, DBSession.incarnation == incarnation)
+            query = query.filter(DBSession.incarnation == incarnation)
+            if not is_local_operator(owner):
+                query = query.filter(DBSession.owner == owner)
         fields = {
             DBSession.total_input_tokens: func.coalesce(DBSession.total_input_tokens, 0) + in_t,
             DBSession.total_output_tokens: func.coalesce(DBSession.total_output_tokens, 0) + out_t,

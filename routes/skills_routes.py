@@ -26,6 +26,7 @@ from services.skills import prompts as _prompts
 from services.skills import publication as _publication
 from services.skills import job_coordinator as _job_coordinator
 from services.skills.dependencies import AuditDependencies
+from src.owner_identity import acting_owner
 from src.utility_effort import effort_for_call
 from core.middleware import require_admin
 
@@ -697,10 +698,9 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             raise HTTPException(400, "Invalid tool approval decision.")
 
         pending = tool_approval_store.peek(approval_id)
-        normalized_owner = str(user or "").strip().casefold()
         if (
             pending is None
-            or pending.owner != normalized_owner
+            or pending.owner != acting_owner(user)
             or pending.session_id != ""
         ):
             raise HTTPException(409, "This tool approval is invalid or expired.")

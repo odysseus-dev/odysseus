@@ -51,6 +51,7 @@ from .tool_transport import (TextCallError, read_text_calls, remember_native_too
                              text_tools_prompt, tries_a_text_call, without_text_calls)
 from .tool_policy_authority import ToolPolicyError
 from core.log_safety import safe_error_message
+from src.owner_identity import acting_owner, record_owner_for
 from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
 from src.tool_history import flatten_tool_history, supports_native_history
 
@@ -627,8 +628,11 @@ async def stream_execution(options, profile):
                 raise RunValidationError('Forced offer narrowing is outside the held native cohort')
             if options.get('exact_approval') is not None:
                 raise RunValidationError('Held native execution does not support exact_approval')
-        owner, session_id = invocation.owner, invocation.session_id
-        if options.get('owner') is not None and options['owner'].strip().casefold() != owner:
+        session_id = invocation.session_id
+        # Tools and lookups get the owner that records are saved under; checks
+        # of what this turn may use compare the identity it acts as.
+        acting, owner = invocation.owner, record_owner_for(invocation.owner)
+        if options.get('owner') is not None and acting_owner(options['owner']) != acting:
             raise RunValidationError('Invocation owner mismatch')
         if options.get('session_id') is not None and options['session_id'] != session_id:
             raise RunValidationError('Invocation session mismatch')
@@ -777,14 +781,14 @@ async def stream_execution(options, profile):
             if editor_mutations & (set(forced or ()) | set(getattr(contract, 'required', ()))):
                 raise RunValidationError('Active document operation requires a revision-bound editor dispatch')
             editor_context, editor_revision = load_active_document_context(
-                options['active_document'], owner=owner, session_id=session_id,
+                options['active_document'], owner=acting, session_id=session_id,
             )
         if options.get('active_email') is not None:
             from src.tool_security import BUILTIN_EMAIL_TOOLS
             from .mailbox import MailboxMessage
 
             mailbox_message = MailboxMessage.from_reader(
-                options['active_email'], owner=owner, session_id=session_id,
+                options['active_email'], owner=acting, session_id=session_id,
             )
             email_context = active_email_context_message(options['active_email'])
             if email_context is None:
@@ -826,7 +830,7 @@ async def stream_execution(options, profile):
                 or estimate_tool_schema_tokens(extra) <= options['context_length'] // 16,
             )
         if d13 is None:
-            history, shown, temperature = profile.prepare(options, menu, raw_history, owner=owner)
+            history, shown, temperature = profile.prepare(options, menu, raw_history, owner=acting)
             if menu is schemas:
                 schemas = shown
             menu = shown
@@ -908,7 +912,7 @@ async def stream_execution(options, profile):
                     for identifier in scope.record_ids
                 )
             upload_context = inline_uploaded_files_context(
-                options['uploaded_files'], owner=owner, readable_ids=attachment_ids,
+                options['uploaded_files'], owner=acting, readable_ids=attachment_ids,
             )
         context_notes = [note for note in
                          (approved_plan_context(options), editor_context, email_context, upload_context)
@@ -1045,7 +1049,7 @@ async def stream_execution(options, profile):
             from src.agent_runs import get_active_run
 
             active_run = get_active_run(session_id)
-            if active_run is not None and active_run.task is asyncio.current_task() and active_run.owner == owner:
+            if active_run is not None and active_run.task is asyncio.current_task() and acting_owner(active_run.owner) == acting:
                 finish_event = active_run.finish_event
 
         @asynccontextmanager
@@ -1403,7 +1407,7 @@ async def stream_execution(options, profile):
                 # revision. A concurrent user save must never renew edit authority.
                 if next_editor_revision is not None:
                     note, revision = load_active_document_context(
-                        options['active_document'], owner=owner, session_id=session_id, expected=next_editor_revision,
+                        options['active_document'], owner=acting, session_id=session_id, expected=next_editor_revision,
                     )
                     if revision is not None:
                         context_notes[context_notes.index(editor_context)] = note

@@ -16,6 +16,7 @@ from sqlalchemy.orm import relationship, sessionmaker, backref, deferred
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import FunctionElement
 
+from src.owner_identity import is_local_operator
 from src.runtime_paths import get_app_root
 from core import database_stats as _database_stats
 from core.platform_compat import safe_chmod, IS_WINDOWS
@@ -3731,7 +3732,9 @@ def set_session_mode(session_id: str, mode: str, *, session_identity=None) -> bo
             query = db.query(Session).filter(Session.id == session_id)
             if session_identity is not None:
                 owner, incarnation = session_identity
-                query = query.filter(Session.owner == owner, Session.incarnation == incarnation)
+                query = query.filter(Session.incarnation == incarnation)
+                if not is_local_operator(owner):
+                    query = query.filter(Session.owner == owner)
             query.update({"mode": mode})
         return True
     except Exception:

@@ -20,6 +20,7 @@ from src.agent_runtime.resources import (
     backend_from_dict, intersect_roots, seal_owned_scopes,
 )
 from src.agent_runtime.execution_policy import AutonomyBinding, AUTONOMOUS_MODES, PolicyMode
+from src.owner_identity import acting_owner as _owner
 from src.tool_policy import ToolPolicy, build_effective_tool_policy
 from src.tool_security import (
     PLAN_MODE_UNQUALIFIED_DENY, owner_is_admin_or_single_user,
@@ -29,10 +30,6 @@ from src.turn_contract import (
     FAMILY_TOOLS, canonical_tool, requested_capabilities,
     RequiredReadOperation, required_read_operation_for_request, selected_tools_for_request,
 )
-
-
-def _owner(value):
-    return str(value or "").strip().casefold()
 
 
 def _owner_created(owner):
@@ -72,6 +69,7 @@ def _invalid_constant(value):
 
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
 
 
 @dataclass(frozen=True)
@@ -726,11 +724,12 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     """
     if not isinstance(request_text, str):
         raise TypeError("Authority requires trusted request text")
+    owner = _owner(owner)
     grant = None
     if autonomy is not None:
         if not isinstance(autonomy, AutonomyBinding):
             raise TypeError("Autonomy must be a server-issued binding")
-        grant = autonomy.current(owner=_owner(owner), session_id=str(session_id or ""),
+        grant = autonomy.current(owner=owner, session_id=str(session_id or ""),
                                  workspace=str(workspace or ""),
                                  project_id=str(project_id).strip() if project_id else None)
     autonomous_workspace = bool(grant is not None and workspace and "workspace" in grant.permissions)
@@ -822,7 +821,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         else:
             tools = {name for name in tools if not is_public_blocked_tool(name)}
     from src.agent_runtime.remote_resources import seal_backends
-    backends = seal_backends(sorted(tools), context=client_runtime_context, owner=_owner(owner))
+    backends = seal_backends(sorted(tools), context=client_runtime_context, owner=owner)
     if canonical_catalog:
         # Only the generic API selector can bind its backend during exact
         # approval. Other external capabilities require a seal at ingress.
@@ -859,17 +858,17 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                        if isinstance(resource, NativeBackendResource)
                        and resource.tool_id in exact_only
                        and resource.tool_id in approvable)
-    owner_id, thread_id = _owner(owner), str(session_id or "")
-    authority = RequestAuthority(uuid4().hex, owner_id, thread_id,
+    thread_id = str(session_id or "")
+    authority = RequestAuthority(uuid4().hex, owner, thread_id,
         str(workspace or ""), tuple(grants), backend_resources=tuple(
             r for r in backends if canonical_tool(r.tool_id) in resolution.ceiling),
-        owned_scopes=seal_owned_scopes(owner_id, thread_id, owned_tools),
+        owned_scopes=seal_owned_scopes(owner, thread_id, owned_tools),
         approvable=frozenset(approvable),
         project_id=str(project_id).strip() if project_id else None,
         autonomy=grant.binding() if grant is not None else None,
         approval_grants=tuple(g for g in resolution.approval_grants
                               if NativeBackendResource(g.tool) in backends),
-        owner_created=_owner_created(owner_id))
+        owner_created=_owner_created(owner))
     return authority.restrict(policy or build_effective_tool_policy(last_user_message=request_text))
 
 
