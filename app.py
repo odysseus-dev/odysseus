@@ -875,7 +875,7 @@ app.include_router(execution_policy_router)
 
 # Admin Danger Zone wipes (Settings → System → Danger Zone)
 from routes.admin_wipe.admin_wipe_routes import setup_admin_wipe_routes
-app.include_router(setup_admin_wipe_routes(session_manager))
+app.include_router(setup_admin_wipe_routes(session_manager, memory_vector))
 
 # Memory
 from routes.memory.memory_routes import setup_memory_routes
