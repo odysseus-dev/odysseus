@@ -860,11 +860,14 @@ class EvidenceLedger:
     def effect_disclosures(self) -> tuple[str, ...]:
         """Server-authored facts for unverified mutations."""
         from src.agent_runtime.effects import ExecutionOutcome
+        from src.agent_runtime.user_mcp import describe
         facts = []
         if self.uncertain_patch_effect:
             facts.append("Patch effect is unverified; the mutation may have occurred.")
         for entry in self.unverified_external_effects():
-            tool = str(entry.get("tool") or "external operation")
+            source = describe(entry.get("tool"))
+            tool = (f"{source['tool']} (MCP server: {source['server']})" if source
+                    else str(entry.get("tool") or "external operation"))
             execution = entry["assessment"].execution
             if execution is ExecutionOutcome.REPORTED_SUCCESS:
                 facts.append(f"External operation {tool} reported success; any external change it made was "

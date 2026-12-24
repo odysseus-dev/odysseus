@@ -441,7 +441,7 @@ def written_artifact(tmp_path, store):
     return journal, CompletionRequirements(required_artifacts=("out.txt",), workspace_root=str(workspace))
 
 
-DISCLOSURE = ("External operation mcp__server__send_email reported success; any external change it made was "
+DISCLOSURE = ("External operation send_email (MCP server: server) reported success; any external change it made was "
               "not independently verified.")
 
 
@@ -522,7 +522,7 @@ def test_unknown_external_outcome_is_disclosed_as_unknown(store, monkeypatch):
     remote_act(journal, monkeypatch, error=TimeoutError("transport closed after send"))
     ledger = _ledger(journal, CompletionRequirements())
     answer, _ = completion_answer("Here is the draft.", ledger, ledger.evaluate())
-    assert answer.endswith("External operation mcp__server__send_email has an unknown outcome; it may or may "
+    assert answer.endswith("External operation send_email (MCP server: server) has an unknown outcome; it may or may "
                            "not have taken effect.")
 
 

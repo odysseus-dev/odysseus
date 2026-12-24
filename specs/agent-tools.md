@@ -123,6 +123,8 @@ Approval replay injects the sealed first tool result before the resumed model ro
 
 Native bash, python, file, web search, and web fetch tools continue through native fallback even when MCP is unavailable. Browser MCP is optional and can be skipped when cached Playwright/NPX packages are missing. Public users get no MCP schemas, and any `mcp__*` execution attempt must be blocked.
 
+Tools of servers that the user added reach the native engine as proposals only (`src.agent_runtime.user_mcp.proposable_tools`): administrators see them in Agent chats, each call needs an exact approval, and the card and the effect note show the tool and server names. A large catalogue is reduced to the tools whose names and descriptions match the last requests. Names that providers do not accept as function names are skipped with a warning.
+
 MCP prompt/schema rendering includes server-provided input schemas, but names, types, and parameter hint text are sanitized and length-capped before entering the prompt. Per-server disabled tools filter listings, prompt descriptions, and function schemas; execution-time disabled-tool enforcement remains a separate hardening item.
 
 ## Intent And Recovery Helpers

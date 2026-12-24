@@ -294,6 +294,10 @@ class PendingToolApproval:
                 "document_version": self.document_version,
             },
         }
+        from src.agent_runtime.user_mcp import describe
+
+        if mcp_source := describe(self.tool_name):
+            payload["action"]["mcp_source"] = mcp_source
         if self.exact_only:
             payload['question'] = 'Allow this exact operation?'
             payload['options'] = [

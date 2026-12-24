@@ -326,6 +326,12 @@ export function getToolActionTarget(tool, command, data = null) {
   return null;
 }
 
+/** The name of a tool from an MCP server, without the internal server id. */
+export function mcpToolLabel(tool) {
+  const match = /^mcp__.+?__(.+)$/.exec(String(tool || ''));
+  return match ? match[1].replace(/_+/g, ' ') : '';
+}
+
 /** A note edit's tool row: "See what changed" (the note's History on this chat's edit) above the call. '' for any other call. */
 export function noteEditCommandHtml(tool, command, data = null) {
   const lower = String(tool || '').toLowerCase();
@@ -448,7 +454,7 @@ function _toolDisplayInfo(tool, command, data = null) {
       commandHtml: q ? `<div class="agent-thread-summary">${uiModule.esc(q)}</div>` : '',
     };
   }
-  return { label: '', commandHtml: noteEditCommandHtml(tool, command, data) };
+  return { label: mcpToolLabel(tool), commandHtml: noteEditCommandHtml(tool, command, data) };
 }
 
 function _suppressRawToolOutput(tool, ok) {
@@ -3132,10 +3138,14 @@ export function renderAskUserCard(payload, options) {
   if (isToolApproval && aq.action) {
     const action = document.createElement('div');
     action.className = 'ask-user-option-desc';
-    const effects = Array.isArray(aq.action.effects) ? aq.action.effects.join(', ') : '';
+    const source = aq.action.mcp_source;
+    // A server that the user added decides what its tool does, so there are no
+    // known effects to list.
+    const effects = !source && Array.isArray(aq.action.effects) ? aq.action.effects.join(', ') : '';
     action.textContent = [
-      aq.action.tool || 'tool',
+      source ? `${source.tool} (MCP server: ${source.server})` : aq.action.tool || 'tool',
       aq.action.content || '',
+      source ? 'Odysseus cannot check what this tool does.' : '',
       effects ? `Effects: ${effects}` : '',
       aq.action.workspace ? `Workspace: ${aq.action.workspace}` : '',
       aq.action.document_id ? `Document: ${aq.action.document_id}` : '',

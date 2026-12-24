@@ -802,6 +802,11 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             # An unclassified request can propose a new document in the
             # current owner's collection through Gate08's exact approval.
             exact_only |= {'create_document'}
+        if allow_manager_proposals and owner and session_id and intent.required_read is None:
+            from src.agent_runtime.user_mcp import proposable_tools
+
+            exact_only |= proposable_tools(
+                request_text, history, read_only=explicitly_read_only_request(request_text)) - tools
         tools.update(exact_only)
         from src.tool_security import is_public_blocked_tool
 
