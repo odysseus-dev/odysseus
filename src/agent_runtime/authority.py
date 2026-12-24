@@ -768,6 +768,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
                              image_attachment=False, capabilities=None, client_runtime_context=None,
                              execution_allowed=False, project_id=None, autonomy=None,
                              autonomy_enables_execution=False, canonical_catalog=False,
+                             observations=frozenset(),
                              allow_manager_proposals=False):
     """Deterministic server policy over semantic facts, never schema inventory.
 
@@ -777,6 +778,8 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     under YOLO turns approval-only tools inside the chosen permissions into
     grants. Eligibility (``execution_allowed``), tool policy and denials are
     unchanged; a stale or mismatched binding is dropped.
+
+    ``observations`` adds tools for reading only, whatever the wording suggests.
     """
     if not isinstance(request_text, str):
         raise TypeError("Authority requires trusted request text")
@@ -844,7 +847,9 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     tools.update(autonomy_floor)
     if execution_allowed is True and workspace_execution:
         tools.update(WORKSPACE_TOOLS)
-    observation_only = exact_only = frozenset()
+    observation_only = frozenset(observations) - tools
+    exact_only = frozenset()
+    tools.update(observation_only)
     if canonical_catalog:
         # Keep the existing consent ceiling for mutations while exposing
         # eligible observations independently of lexical task families.
@@ -1062,8 +1067,15 @@ def task_operation(task_type, action, prompt):
 def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY):
     """Only direct ingress grants; a model-created task is capped by its parent."""
     operation = task_operation(task_type, action, prompt)
+def _task_observations(prompt, task_type):
+    from backend.agent.capabilities import named_collection_reads
+
+    return named_collection_reads(prompt) if task_type == "llm" else frozenset()
+
+
     authority = create_request_authority(str(prompt or ""), owner=owner,
-        execution_allowed=(task_type == 'llm' and owner_is_admin_or_single_user(owner)))
+        execution_allowed=(task_type == 'llm' and owner_is_admin_or_single_user(owner)),
+        observations=_task_observations(prompt, task_type))
     if operation is not None:
         authority = replace(authority, grants=(OperationGrant(operation.tool,
             inputs=frozenset({operation.input})),))
@@ -1104,7 +1116,8 @@ def _current_task_authority(prompt, task_type, action, *, owner, workspace):
     operation = task_operation(task_type, action, prompt)
     authority = create_request_authority(
         str(prompt or ""), owner=owner, workspace=workspace or None,
-        execution_allowed=(task_type == "llm" and owner_is_admin_or_single_user(owner)))
+        execution_allowed=(task_type == "llm" and owner_is_admin_or_single_user(owner)),
+        observations=_task_observations(prompt, task_type))
     if operation is not None:
         authority = replace(authority, grants=(OperationGrant(
             operation.tool, inputs=frozenset({operation.input})),))

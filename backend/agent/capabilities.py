@@ -391,7 +391,30 @@ def canonical_observation_tools(*, workspace_bound):
     } | CANONICAL_OBSERVATION_MANAGERS | {'todowrite'}
 
 
-# Only managers with native owned-resource binding can propose through this path.
+_COLLECTION_NAMES = {
+    r"notes?|to-?dos?|check-?lists?|(?:shopping|grocery|to-?do|task)\s+lists?|reminders?": {"manage_notes"},
+    r"calendars?|agenda|events?|meetings?|appointments?|birthdays?|my\s+(?:day|week|month|schedule)": {"manage_calendar"},
+    r"documents?|docs": {"manage_documents"},
+    r"memor(?:y|ies)|remember\s+about\s+me|know\s+about\s+me": {"manage_memory"},
+    r"chats?|conversations?": {"list_sessions", "search_chats"},
+    r"contacts?|address\s+book": {"manage_contact"},
+    r"(?:scheduled\s+)?tasks?": {"manage_tasks"},
+    r"skills?": {"manage_skills"},
+}
+
+
+def named_collection_reads(text):
+    """The user's own collections that a scheduled task names, for reading only.
+
+    Nobody is there to approve anything while it runs, so it gets no more than its
+    text mentions. What else it may do still depends on the operation it asks for.
+    """
+    text = presentation_text(text)
+    return frozenset().union(*(tools for names, tools in _COLLECTION_NAMES.items()
+                               if re.search(rf"\b(?:{names})\b", text, re.I)))
+
+
+# These managers bind the record itself when a change is proposed.
 OWNED_MANAGER_PROPOSALS = frozenset({"manage_memory", "manage_notes"})
 
 
