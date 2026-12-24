@@ -1151,7 +1151,7 @@ async def test_write_file_inline_json_args(monkeypatch):
     from src.tool_execution import execute_tool_block
 
     monkeypatch.setattr(tool_execution, "_owner_is_admin", lambda owner: True)
-    monkeypatch.setattr(tool_execution, "is_public_blocked_tool", lambda t: False)
+    monkeypatch.setattr(tool_execution, "tool_needs_admin", lambda t, content=None: False)
     monkeypatch.setattr(tool_execution, "get_mcp_manager", lambda: None)
 
     captured = {}

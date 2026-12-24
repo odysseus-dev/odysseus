@@ -28,10 +28,14 @@ from typing import Any, Awaitable, Callable, Dict, Iterator, Optional, Tuple
 from src.tool_security import (
     BUILTIN_EMAIL_TOOLS,
     email_tool_policy_names,
-    is_public_blocked_tool,
     owner_is_admin_or_single_user,
 )
-from src.tool_capabilities import ToolRunSecurityContext, blocked_tool_result, qualified_native_capability
+from src.tool_capabilities import (
+    ToolRunSecurityContext,
+    blocked_tool_result,
+    qualified_native_capability,
+    tool_needs_admin,
+)
 from src.tool_approvals import ExactToolApproval
 from src.tool_policy import ToolPolicy
 from src.client_tool_contract import TUI_ROUTED_BRIDGE_TOOL_NAMES
@@ -1749,8 +1753,7 @@ async def execute_tool_block(
     # Credential denial precedes authority, exact approval claim and bridges.
     if (isinstance(security_context, ToolRunSecurityContext)
             and security_context.delegated_credential):
-        from src.tool_capabilities import delegated_tool_is_blocked
-        if delegated_tool_is_blocked(getattr(block, "tool_type", None), getattr(block, "content", None)):
+        if tool_needs_admin(getattr(block, "tool_type", None), getattr(block, "content", None)):
             decision = security_context.decision_for(block.tool_type, block.content)
             return blocked_tool_result(block.tool_type, decision.reason)
         if exact_approval is not None:
@@ -2449,7 +2452,7 @@ async def _execute_tool_block_impl(
     # container). User-disabled, guide-only, and admin-tool gates above still
     # win; only the deployment-local public restriction is inapplicable.
     if (
-        is_public_blocked_tool(tool)
+        tool_needs_admin(tool, content)
         and not _owner_is_admin(owner)
         and not bridge_owns_tool
     ):
@@ -2754,7 +2757,7 @@ async def _execute_tool_block_impl(
     elif tool in BUILTIN_EMAIL_TOOLS:
         # Bare email tool name from fenced-block models (e.g. Ollama) — route to MCP email server.
         # Non-admin owners never reach here: BUILTIN_EMAIL_TOOLS ⊆ NON_ADMIN_BLOCKED_TOOLS,
-        # so is_public_blocked_tool() above already rejected them.
+        # so tool_needs_admin() above already rejected them.
         mcp = get_mcp_manager()
         qualified = f"mcp__email__{tool}"
         desc = f"email: {tool}"

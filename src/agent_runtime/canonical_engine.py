@@ -765,8 +765,8 @@ async def stream_execution(options, profile):
             selected = {_selection_name(n) for n in forced}
             schemas = [s for s in schemas if _selection_name(s['function']['name']) in selected]
         if options.get('delegated_credential'):
-            from src.tool_capabilities import delegated_tool_is_blocked
-            schemas = [s for s in schemas if not delegated_tool_is_blocked(s['function']['name'])]
+            from src.tool_capabilities import tool_needs_admin
+            schemas = [s for s in schemas if not tool_needs_admin(s['function']['name'])]
         from .route_request import is_direct_conversation_message, message_content_text
 
         last_user = next((message_content_text(message) for message in reversed(options['messages'])

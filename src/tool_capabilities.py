@@ -1156,8 +1156,13 @@ def messages_contain_external_untrusted_context(messages: Iterable[dict]) -> boo
     return False
 
 
-def delegated_tool_is_blocked(tool_name: Any, content: Any = None) -> bool:
-    """Filter tool names for discovery and concrete workspace reads at dispatch."""
+def tool_needs_admin(tool_name: Any, content: Any = None) -> bool:
+    """Whether only an administrator's own session may make this call.
+
+    API tokens and accounts without administrator rights get the same answer.
+    Discovery asks with the tool name alone; dispatch also passes the content,
+    because some shared tools can read local files.
+    """
     # The bridge exposes these spellings for the same filesystem surfaces.
     if isinstance(tool_name, str):
         tool_name = tool_name.strip()
@@ -1577,7 +1582,7 @@ class ToolRunSecurityContext:
         # Checked before the bypasses below, because neither may lift it, and
         # kept independent of external_untrusted_context_seen so it holds on a
         # run where that gate never arms and raises no prompt to bypass.
-        if self.delegated_credential and delegated_tool_is_blocked(tool_name, content):
+        if self.delegated_credential and tool_needs_admin(tool_name, content):
             return ToolGateDecision(
                 False,
                 (
