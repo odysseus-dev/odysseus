@@ -148,7 +148,7 @@ def test_ollama_cookbook_runner_does_not_force_public_bind():
     assert '_ollama_default_host = "0.0.0.0" if remote else "127.0.0.1"' in route
     assert "WARNING: remote Ollama will bind" in route
     assert "OLLAMA_HOST=0.0.0.0:${ollamaPort}" not in cookbook_js
-    assert "const bindHost = _envState.remoteHost ? '0.0.0.0' : '127.0.0.1';" in cookbook_js
+    assert "return host ? '0.0.0.0' : '127.0.0.1';" in cookbook_js
     assert "OLLAMA_HOST=${bindHost}:${ollamaPort}" in cookbook_js
 
 

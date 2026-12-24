@@ -135,6 +135,13 @@ Odysseus SSH key and add the public key to the remote server's
 ssh-copy-id -i data/ssh/id_ed25519.pub user@server
 ```
 
+**Who can reach a model server.** A model that Cookbook starts on this computer
+only accepts connections from this computer (`--host 127.0.0.1`). To use it from
+other devices as well, change the address in the start command to
+`--host 0.0.0.0`. These servers have no login of their own, so do that only on a
+network you trust. A model started on a remote server listens on that server's
+network, because Odysseus has to reach it from here.
+
 **Serve commands.** Cookbook uses POSIX-style quoting even for Windows targets.
 Use forward slashes or single-quote Windows paths (including UNC paths) to
 preserve backslashes. Direct operator launches support target-side HOME,

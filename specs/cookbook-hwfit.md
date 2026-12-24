@@ -180,6 +180,8 @@ Kill-pid guardrails:
 - validated remote host/port;
 - frontend confirmation for TERM/KILL cleanup.
 
+A model server that Cookbook starts on this computer listens on `127.0.0.1`. When the launch goes to another host, it listens on `0.0.0.0` there, because Odysseus has to reach it over the network (`_serveBindHost` in `static/js/cookbook.js`; Ollama gets the same default on the server). A local start inside the Docker container is reached inside the same container. The command stays editable, so an operator can add `--host 0.0.0.0`; commands that were saved before keep the address they had.
+
 Shell-bound Cookbook inputs must pass helper validation before command construction. HF tokens, Cookbook state secrets, and endpoint API keys must remain encrypted or masked and must not be written back to clients in raw form. Host Docker socket access must stay opt-in and clearly distinguished from merely having a Docker CLI in the container.
 
 ## Testing Coverage

@@ -23,6 +23,7 @@ import {
   _serverKey,
   _currentServerValue,
   _shellQuote,
+  _serveBindHost,
   _MODELDIR_CHECK_ON,
   _MODELDIR_CHECK_OFF,
   _serverEntryHtml,
@@ -1880,25 +1881,24 @@ export function _expandModelRow(row, modelData) {
       const runBackend = detected.backend || 'vllm';
 
       // Build serve command
+      const bindHost = _serveBindHost(host);
       let cmd = '';
       if (runBackend === 'sglang') {
-        cmd = `python3 -m sglang.launch_server --model-path ${modelData.name} --host 0.0.0.0 --port ${port}`;
+        cmd = `python3 -m sglang.launch_server --model-path ${modelData.name} --host ${bindHost} --port ${port}`;
         if (tp > 1) cmd += ` --tp ${tp}`;
         cmd += ` --context-length ${maxCtx}`;
         cmd += ` --mem-fraction-static ${gpuUtil}`;
         cmd += ' --trust-remote-code';
       } else if (runBackend === 'mlx_image') {
-        const bindHost = host ? '0.0.0.0' : '127.0.0.1';
         cmd = `python3 scripts/mlx_image_server.py --model ${_shellQuote(modelData.name)} --host ${bindHost} --port ${port} --steps 20`;
       } else if (runBackend === 'mlx') {
-        const bindHost = host ? '0.0.0.0' : '127.0.0.1';
         cmd = `python3 -m mlx_lm.server --model ${_shellQuote(modelData.name)} --host ${bindHost} --port ${port} --max-tokens ${maxCtx}`;
       } else if (runBackend === 'llamacpp') {
         const dir = `"$HOME/.cache/huggingface/hub/models--${modelData.name.replace(/\//g, '--')}/snapshots"`;
         const ggufPath = `$({ find ${dir} -name '*-00001-of-*.gguf' 2>/dev/null | sort; find ${dir} -name '*.gguf' 2>/dev/null | sort; } | head -1)`;
-        cmd = `llama-server --model "${ggufPath}" --host 0.0.0.0 --port ${port} -c ${maxCtx} --flash-attn auto`;
+        cmd = `llama-server --model "${ggufPath}" --host ${bindHost} --port ${port} -c ${maxCtx} --flash-attn auto`;
       } else {
-        cmd = `vllm serve ${modelData.name} --host 0.0.0.0 --port ${port}`;
+        cmd = `vllm serve ${modelData.name} --host ${bindHost} --port ${port}`;
         cmd += ` --tensor-parallel-size ${tp}`;
         cmd += ` --max-model-len ${maxCtx}`;
         cmd += ` --gpu-memory-utilization ${gpuUtil}`;

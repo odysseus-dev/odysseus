@@ -97,6 +97,40 @@ def test_llamacpp_gpu_prefix_matches_launch_target_and_mode():
         "$env:GGML_CUDA_ENABLE_UNIFIED_MEMORY = '1'; $env:CUDA_VISIBLE_DEVICES = '0,2'; "
         "& 'python' '-m' 'llama_cpp.server' '--model' 'C:/Models/m.gguf' "
     )
+    # Only a server on another host has to accept connections from outside it.
+    for mode, cmd in cmds.items():
+        local = mode in ("linux", "linuxGpu", "linuxCpu", "localWin")
+        assert f" --host {'127.0.0.1' if local else '0.0.0.0'} " in cmd, mode
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+def test_every_backend_listens_on_this_computer_only_unless_a_host_is_chosen():
+    script = r'''
+      import { chromium } from 'playwright';
+      const browser = await chromium.launch();
+      try {
+        const page = await browser.newPage();
+        await page.goto(process.env.ODYSSEUS_TEST_STATIC_ORIGIN + '/static/js/cookbook.js');
+        await page.route('**/api/**', route => route.fulfill({ json: {} }));
+        console.log(JSON.stringify(await page.evaluate(async () => {
+          const { _buildServeCmd } = await import('/static/js/cookbook.js');
+          const made = {};
+          for (const backend of ['vllm', 'sglang', 'llamacpp', 'diffusers', 'mlx', 'mlx_image']) {
+            made[backend] = ['', 'me@gpu-box'].map(host => _buildServeCmd({ host, _gguf_path: '/m.gguf' }, 'org/model', backend));
+          }
+          made.ollama = ['', 'me@gpu-box'].map(host => _buildServeCmd({ host, port: '11500' }, '', 'ollama'));
+          return made;
+        })));
+      } finally { await browser.close(); }
+    '''
+    result = subprocess.run(
+        ["node", "--input-type=module", "--eval", script], cwd=ROOT, capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    for backend, (local, remote) in json.loads(result.stdout).items():
+        flag = "OLLAMA_HOST=" if backend == "ollama" else "--host "
+        assert f"{flag}127.0.0.1" in local and "0.0.0.0" not in local, backend
+        assert f"{flag}0.0.0.0" in remote, backend
 
 
 def test_diffusers_is_not_blocked_on_windows_dependencies_panel():
@@ -198,7 +232,6 @@ def test_local_windows_llamacpp_prefers_native_llama_server():
     assert "if (_localWindows) {" in text
     assert "cmd += _lcServer;" in text
     assert '"llama-server.exe"' in helpers
-
 
 
 def test_serve_command_preview_uses_selected_target_host():

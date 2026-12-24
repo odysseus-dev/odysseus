@@ -659,6 +659,12 @@ function _envHasKey(envText, key) {
   return String(envText || '').split(/\s+/).some(part => part.startsWith(`${key}=`));
 }
 
+// A server on this computer is for this app only. One on another host has to
+// accept connections from here.
+export function _serveBindHost(host) {
+  return host ? '0.0.0.0' : '127.0.0.1';
+}
+
 export function _buildServeCmd(f, modelName, backend) {
   // When a venv is configured on the chosen server, use the venv's binaries
   // by absolute path. Bare `vllm` / `python3` relies on PATH, and SSH non-
@@ -671,6 +677,7 @@ export function _buildServeCmd(f, modelName, backend) {
   const _venvBin = _activeVenvPath ? (_activeVenvPath + '/bin/') : '';
   const _vllmBin = _venvBin ? `${_venvBin}vllm` : 'vllm';
   const _py3Bin = _venvBin ? `${_venvBin}python3` : 'python3';
+  const bindHost = _serveBindHost(f.host);
   let cmd = '';
   if (backend === 'vllm') {
     // GPU list comes from the Row-1 button strip (data-field="gpus") —
@@ -695,7 +702,7 @@ export function _buildServeCmd(f, modelName, backend) {
     // rejects \n / \r) doesn't trip on a multi-line paste from a model card.
     const _extraEnv = (f.extra_env ?? '').toString().replace(/\s+/g, ' ').trim();
     if (_extraEnv) cmd += _extraEnv + ' ';
-    cmd += `${_vllmBin} serve ${modelName} --host 0.0.0.0 --port ${f.port || '8000'}`;
+    cmd += `${_vllmBin} serve ${modelName} --host ${bindHost} --port ${f.port || '8000'}`;
     const _servedModelName = (f.served_model_name ?? '').toString().trim();
     if (_servedModelName) cmd += ` --served-model-name ${_servedModelName}`;
     // Pinned attention backend (Attention field). Empty = let vLLM pick.
@@ -748,7 +755,7 @@ export function _buildServeCmd(f, modelName, backend) {
       _extraEnv = (`SGLANG_DSV4_COMPRESS_STATE_DTYPE=bf16 ${_extraEnv}`).trim();
     }
     if (_extraEnv) cmd += _extraEnv + ' ';
-    cmd += `${_py3Bin} -m sglang.launch_server --model-path ${modelName} --host 0.0.0.0 --port ${f.port || '30000'}`;
+    cmd += `${_py3Bin} -m sglang.launch_server --model-path ${modelName} --host ${bindHost} --port ${f.port || '30000'}`;
     const _gemma4ChatTemplate = _gemma4ThinkingChatTemplateArg(modelName);
     if (_gemma4ChatTemplate) cmd += ` --chat-template ${_gemma4ChatTemplate}`;
     if (f.tp && f.tp !== '1') cmd += ` --tp ${f.tp}`;
@@ -894,8 +901,8 @@ export function _buildServeCmd(f, modelName, backend) {
       // llama-cpp-python takes the projector via --clip_model_path.
       _lcpExtra += ` --clip_model_path "${f._mmproj_path}"`;
     }
-    const _lcServer = `${lcPrefix}llama-server --model ${modelArg} --host 0.0.0.0 --port ${f.port || '8080'}${_layers ? ` -ngl ${_layers}` : ''} -c ${f.ctx || '8192'}${_lcExtra}`;
-    const _lcpServer = `${lcPrefix}${py} -m llama_cpp.server --model ${modelArg} --host 0.0.0.0 --port ${f.port || '8080'} --n_gpu_layers ${_ngl || '99'} --n_ctx ${f.ctx || '8192'}${_lcpExtra}`;
+    const _lcServer = `${lcPrefix}llama-server --model ${modelArg} --host ${bindHost} --port ${f.port || '8080'}${_layers ? ` -ngl ${_layers}` : ''} -c ${f.ctx || '8192'}${_lcExtra}`;
+    const _lcpServer = `${lcPrefix}${py} -m llama_cpp.server --model ${modelArg} --host ${bindHost} --port ${f.port || '8080'} --n_gpu_layers ${_ngl || '99'} --n_ctx ${f.ctx || '8192'}${_lcpExtra}`;
     if (_localWindows) {
       // Local Windows serve is launched through Git Bash, so use the native
       // llama-server shape and let PATH resolve the CUDA Release wrapper.
@@ -934,7 +941,6 @@ export function _buildServeCmd(f, modelName, backend) {
       // tag exists, then the backend auto-registers http://host.docker.internal:11434/v1.
       cmd = `docker exec ollama-rocm ollama show ${modelName}`;
     } else {
-      const bindHost = _envState.remoteHost ? '0.0.0.0' : '127.0.0.1';
       const hostEnv = ollamaPort !== '11434' ? `OLLAMA_HOST=${bindHost}:${ollamaPort} ` : '';
       cmd = `${hostEnv}ollama serve`;
     }
@@ -942,8 +948,7 @@ export function _buildServeCmd(f, modelName, backend) {
     const gpuStr = f.gpus?.trim();
     cmd += _gpuEnvPrefix(gpuStr);
     const diffusersPy = _isWindows() ? 'python' : _py3Bin;
-    const diffHost = f.host ? '0.0.0.0' : '127.0.0.1';
-    cmd += `${diffusersPy} scripts/diffusion_server.py --model ${modelName} --host ${diffHost} --port ${f.port || '8100'}`;
+    cmd += `${diffusersPy} scripts/diffusion_server.py --model ${modelName} --host ${bindHost} --port ${f.port || '8100'}`;
     if (f.host) {
       const allowedHost = String(f.host || '').split('@').pop().split(':')[0].trim();
       if (allowedHost) cmd += ` --allowed-host ${allowedHost}`;
@@ -965,8 +970,7 @@ export function _buildServeCmd(f, modelName, backend) {
     if (f.diff_harmonize_gpu) cmd += ` --harmonize-gpu ${f.diff_harmonize_gpu}`;
   } else if (backend === 'mlx_image') {
     const mlxPy = _isWindows() ? 'python' : _py3Bin;
-    const mlxHost = f.host ? '0.0.0.0' : '127.0.0.1';
-    cmd += `${mlxPy} scripts/mlx_image_server.py --model ${_shellQuote(modelName)} --host ${mlxHost} --port ${f.port || '8100'}`;
+    cmd += `${mlxPy} scripts/mlx_image_server.py --model ${_shellQuote(modelName)} --host ${bindHost} --port ${f.port || '8100'}`;
     if (f.diff_steps) cmd += ` --steps ${f.diff_steps}`;
     if (f.diff_width) cmd += ` --width ${f.diff_width}`;
     if (f.diff_height) cmd += ` --height ${f.diff_height}`;
@@ -980,8 +984,7 @@ export function _buildServeCmd(f, modelName, backend) {
     if (_mlxLoraScales.length) cmd += ` --lora-scales ${_mlxLoraScales.map(_shellQuote).join(' ')}`;
   } else if (backend === 'mlx') {
     const mlxPy = _isWindows() ? 'python' : _py3Bin;
-    const mlxHost = f.host ? '0.0.0.0' : '127.0.0.1';
-    cmd += `${mlxPy} -m mlx_lm.server --model ${_shellQuote(modelName)} --host ${mlxHost} --port ${f.port || '8080'}`;
+    cmd += `${mlxPy} -m mlx_lm.server --model ${_shellQuote(modelName)} --host ${bindHost} --port ${f.port || '8080'}`;
     const mlxMaxTokens = String(f.ctx || '').trim();
     if (/minimax|mini-max/i.test(modelName)) {
       cmd += ` --temp 0.7 --top-p 0.9 --max-tokens ${mlxMaxTokens || '2048'}`;
