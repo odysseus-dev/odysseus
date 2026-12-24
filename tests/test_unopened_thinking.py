@@ -79,4 +79,13 @@ def test_the_saved_agent_reply_keeps_earlier_rounds():
                   {"delta": "Now the result."}, {"delta": THINKING_END}, {"delta": " Here it is."}):
         state.consume(event)
     assert state.content == "I will look. Here it is."
-    assert state.unopened_thinking == "Now the result."
+    assert state.reasoning == "Now the result."
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+def test_reasoning_that_the_check_rejects_is_not_saved(rejected):
+    state = _AgentRenderState()
+    for event in ({"delta": "I ran the tests.", "thinking": True}, {"delta": "All tests passed."},
+                  {"type": "final_response", "content": "Checked.", **({"drop_reasoning": True} if rejected else {})}):
+        state.consume(event)
+    assert (state.content, state.reasoning) == ("Checked.", "" if rejected else "I ran the tests.")

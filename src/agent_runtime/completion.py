@@ -444,10 +444,14 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
         else:
             journal = holder.invocation.journal
         journal.completion_requirements = requirements
-        answer_events: list[dict] = []
+        # Answer text goes out at once, as a draft. The checks below run when
+        # the turn ends and replace it if they find a claim without evidence.
+        # A final response comes last, so it waits for them.
+        draft = ''
+        reasoning = ''
+        final_event: dict | None = None
         metrics_events: list[dict] = []
         answer = ''
-        has_final = False
         done = False
         awaiting = False
         exhausted = False
@@ -478,7 +482,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                         if chunk.startswith('event: error'):
                             # The inner stream may still emit failed-terminal
                             # diagnostics. Hold the original error until those
-                            # and the buffered answer have been released.
+                            # and the checked answer have been released.
                             provider_error = provider_error or chunk
                             continue
                         yield chunk
@@ -521,46 +525,50 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                         if first_answer_at is None:
                             first_answer_at = perf_counter()
                         answer = str(data.get('content') or '')
-                        has_final = True
-                        answer_events.append(data)
+                        draft += answer
+                        final_event = data
                         continue
                     if 'delta' in data or isinstance(data.get('thinking'), str):
                         if first_answer_at is None:
                             first_answer_at = perf_counter()
                         # Boolean thinking=True marks a reasoning-only delta;
                         # a textual thinking companion must not hide an answer
-                        # delta. Both shapes remain buffered until the gate.
+                        # delta.
                         if isinstance(data.get('thinking'), str):
-                            answer_events.append({'delta': data['thinking'], 'thinking': True})
+                            reasoning += data['thinking']
+                            yield _event({'delta': data['thinking'], 'thinking': True})
                             data = {key: value for key, value in data.items() if key != 'thinking'}
                             if 'delta' not in data:
                                 continue
-                        if data.get('thinking') is not True and 'delta' in data:
-                            if has_final:
+                        if data.get('thinking') is True:
+                            reasoning += str(data.get('delta') or '')
+                        else:
+                            if final_event is not None:
+                                yield _event(final_event)
+                                final_event = None
                                 answer = ''
-                                has_final = False
                             answer += str(data.get('delta') or '')
-                        answer_events.append(data)
+                            draft += str(data.get('delta') or '')
+                        yield _event(data)
                         continue
                     yield chunk
-            if provider_error and not answer_events and not metrics_events:
+            if provider_error and not draft and not reasoning and not metrics_events:
                 yield provider_error
                 return
             presentation_replaced = False
-            if not provider_error and not has_final and requirements.required_artifacts:
+            if not provider_error and final_event is None and requirements.required_artifacts:
                 terminal_texts = next((event.get('data', {}).get('round_texts')
                                        for event in reversed(metrics_events)
                                        if isinstance(event.get('data', {}).get('round_texts'), list)
                                        and all(isinstance(text, str) for text in event['data']['round_texts'])), None)
                 if terminal_texts is not None:
                     terminal_answer = '\n\n'.join(text for text in terminal_texts if text.strip())
-                    if terminal_answer != answer:
-                        # The loop can retract a rejected round while retaining
-                        # its live deltas. Do not resurrect those buffered drafts
-                        # after recovery. Terminal prose still passes this gate.
+                    if ''.join(terminal_answer.split()) != ''.join(answer.split()):
+                        # The loop can retract a rejected round whose text was
+                        # already shown. Terminal prose still passes this gate.
                         presentation_replaced = True
                         answer = terminal_answer
-                        answer_events = [event for event in answer_events if event.get('thinking') is True]
+                        draft = ''
             ledger = _ledger(journal, requirements)
             decision = ledger.evaluate(exhausted=exhausted, awaiting_user=awaiting)
             if provider_error:
@@ -573,12 +581,10 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
             presentation_decision = ledger.evaluate(awaiting_user=awaiting) if synthesis else decision
             filtered_answer, reason = _completion_answer(answer, ledger, presentation_decision)
             safe_answer = _disclose(filtered_answer, ledger)
-            # Evaluate each earlier draft as well as the final replacement.
-            # Never replay an unsupported intermediate success claim.
-            draft = ''.join(str(e.get('delta') or e.get('content') or '')
-                            for e in answer_events if e.get('thinking') is not True)
+            # Evaluate each earlier draft as well as the final replacement, so
+            # that no unsupported intermediate success claim stays.
             _, unsafe_draft = completion_answer(draft, ledger, presentation_decision)
-            if not has_final and not answer.strip() and unsafe_draft:
+            if final_event is None and not answer.strip() and unsafe_draft:
                 reason = reason or unsafe_draft
                 safe_answer, _ = completion_answer(draft, ledger, presentation_decision)
             if not safe_answer.strip() and not awaiting and not provider_error:
@@ -593,31 +599,25 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                                               decision.evidence_ids, decision.missing_artifacts)
             if holder is not None:
                 holder.record_completion_decision(decision)
-            released_at = perf_counter()
             if not provider_error:
                 yield _event({'type': 'completion_decision', 'data': decision.to_dict()})
             # When the only change is the server's effect disclosure, the
-            # model's answer events are released unchanged and the disclosure
-            # follows them, so no earlier-round text is dropped.
+            # shown answer stays and the disclosure follows it, so no
+            # earlier-round text is dropped.
             disclosure = _disclosure(filtered_answer, ledger)
             disclosure_only = bool(disclosure) and not (presentation_replaced or reason or unsafe_draft
                                                         or filtered_answer != answer)
             replaced_answer = not disclosure_only and bool(
                 presentation_replaced or reason or unsafe_draft or safe_answer != answer)
             if replaced_answer:
-                reasoning = [event for event in answer_events if event.get('thinking') is True]
                 _, unsafe_reasoning = completion_answer(
-                    ''.join(str(event.get('delta') or '') for event in reasoning), ledger,
-                    replace(presentation_decision, can_complete=True))
-                if not unsafe_reasoning:
-                    for event in reasoning:
-                        yield _event(event)
-                yield _event({'type': 'final_response', 'content': safe_answer})
-            else:
-                for event in answer_events:
-                    yield _event(event)
-                if disclosure_only:
-                    yield _event({'delta': disclosure})
+                    reasoning, ledger, replace(presentation_decision, can_complete=True))
+                yield _event({'type': 'final_response', 'content': safe_answer,
+                              **({'drop_reasoning': True} if unsafe_reasoning else {})})
+            elif final_event is not None:
+                yield _event({**final_event, 'content': safe_answer})
+            elif disclosure_only:
+                yield _event({'delta': disclosure})
             if provider_error:
                 yield _event({'type': 'completion_decision', 'data': decision.to_dict()})
             for event in metrics_events:
@@ -629,8 +629,7 @@ def with_completion_gate(func, *, holder: ExecutionInvocationHolder | None = Non
                 if ledger.effects:
                     metadata['effect_assessments'] = [entry['assessment'].to_dict() for entry in ledger.effects]
                 metadata['completion_gate'] = {
-                    'buffer_seconds': released_at - first_answer_at if first_answer_at is not None else 0,
-                    'first_visible_answer_seconds': released_at - started,
+                    'first_visible_answer_seconds': (first_answer_at or perf_counter()) - started,
                     'additional_provider_calls': 0,
                     'answer_replaced': replaced_answer,
                 }

@@ -155,10 +155,10 @@ def test_authenticated_browser_streams_and_isolates_tabs(tmp_path):
                 _send(one, "Tell me a long story and hold browser one.")
                 _send(two, "Tell me a long story and hold browser two.")
                 _wait_state(one, base, lambda state: {"one", "two"} <= set(state["started"]))
-                _wait_history(one, "Processing request", log_path)
-                _wait_history(two, "Processing request", log_path)
+                _wait_history(one, "Started one.", log_path)
+                _wait_history(two, "Started two.", log_path)
                 one.locator("button.send-btn:visible").click()
-                assert "Processing request" in two.locator("#chat-history").inner_text()
+                assert "Started one." not in two.locator("#chat-history").inner_text()
                 release = context.request.post(base + "/__hv2_fixture/release/two")
                 assert release.status == 200
                 _wait_history(two, "Finished two.", log_path)

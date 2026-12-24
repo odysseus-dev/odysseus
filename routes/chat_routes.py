@@ -433,7 +433,7 @@ class _AgentRenderState:
         self.owner = "streamed"
         self.content = ""
         self.replaced_turn = False
-        self.unopened_thinking = ""
+        self.reasoning = ""
         self._round_start = 0
 
     def consume(self, event):
@@ -443,9 +443,11 @@ class _AgentRenderState:
             self.images_as_links |= event.get("images_as_links") is True
         elif event.get("delta") == THINKING_END and not event.get("thinking"):
             # What this round wrote so far was reasoning without an opening tag.
-            self.unopened_thinking = self.content[self._round_start:]
+            self.reasoning += self.content[self._round_start:]
             self.content = self.content[:self._round_start]
         elif event.get("type") == "final_response":
+            if event.get("drop_reasoning"):
+                self.reasoning = ""  # the completion check rejected a claim in it
             from routes.chat_helpers import clean_thinking_for_save as _clean_thinking
             content = str(event.get("content") or event.get("delta") or "")
             visible, _ = _clean_thinking(content)
@@ -456,7 +458,9 @@ class _AgentRenderState:
             self.owner = "streamed" if event.get("render_owner") == "streamed" else "structured"
             self.replaced_turn = True
             event["replacement_scope"] = "turn"
-        elif event.get("delta") and not event.get("thinking"):
+        elif event.get("delta") and event.get("thinking"):
+            self.reasoning += event["delta"]
+        elif event.get("delta"):
             if self.owner == "structured":
                 # final_response can be intermediate. A later model synthesis
                 # replaces it instead of being dropped or concatenated with it.
@@ -5333,11 +5337,7 @@ def setup_chat_routes(
                                     # Reasoning tokens arrive flagged thinking:true.
                                     # Forward them for the live indicator, but keep
                                     # them out of the saved reply (same as chat mode).
-                                    if data.get("thinking"):
-                                        thinking_response += data["delta"]
-                                    else:
-                                        if data["delta"] == THINKING_END:
-                                            thinking_response += _render_state.unopened_thinking
+                                    if not data.get("thinking"):
                                         full_response = _render_state.content
                                         _stream_set(session, partial=full_response)
                                     yield chunk
@@ -5408,7 +5408,7 @@ def setup_chat_routes(
                                     _requested_model = data.get("model") or _requested_model
                                     _agent_requested_route = {}
                                     _agent_actual_endpoint_id = _agent_actual_endpoint_label = None
-                                    full_response = thinking_response = ""
+                                    full_response = ""
                                     last_metrics = None
                                     web_sources = []
                                     _actual_model = _answered_by = None
@@ -5522,8 +5522,8 @@ def setup_chat_routes(
                                 if not _response_to_save:
                                     _response_to_save = "The model ended without a visible answer."
                                     yield f'data: {json.dumps({"type": "final_response", "content": _response_to_save})}\n\n'
-                                if thinking_response.strip() and not _metrics_to_save.get("thinking"):
-                                    _metrics_to_save["thinking"] = thinking_response.strip()
+                                if _render_state.reasoning.strip() and not _metrics_to_save.get("thinking"):
+                                    _metrics_to_save["thinking"] = _render_state.reasoning.strip()
                                 _saved_id = _save_stream_response(
                                     sess, session_manager, session, _response_to_save, _metrics_to_save,
                                     character_name=ctx.preset.character_name,

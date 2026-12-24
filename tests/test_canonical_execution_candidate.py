@@ -14,6 +14,7 @@ from src.agent_runtime.canonical_engine import event
 from src.agent_runtime.invocation import current_invocation
 from src.agent_runtime.journal import current_journal
 from src.agent_runtime.authority import active_request_authority
+from tests.helpers.answers import shown_answer
 
 DONE = 'data: [DONE]\n\n'
 
@@ -402,8 +403,8 @@ async def test_empty_source_answer_has_one_bounded_dispatch_free_recovery(monkey
 async def test_one_unverified_claim_cannot_become_successful_prose(monkeypatch, security_admin, entry):
     script(monkeypatch, [frames(answer='I created result.txt. Tests passed.')] * 2)
     chunks, events = await run(request(security_admin, entry), entry)
-    answer = ''.join(e.get('content', '') + e.get('delta', '') for e in events
-                     if e.get('thinking') is not True)
+    answer = shown_answer(events)
+    assert answer.startswith('The task is incomplete:')
     assert 'I created result.txt.' not in answer
     assert 'Tests passed.' not in answer
     assert chunks.count(DONE) == 1

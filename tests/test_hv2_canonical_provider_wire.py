@@ -1268,7 +1268,7 @@ async def test_real_wire_preserves_error_precedence_without_retry(monkeypatch, s
     assert "data: [DONE]\n\n" not in chunks
     errors = [json.loads(c.partition("data: ")[2]) for c in chunks if c.startswith("event: error")]
     assert [e["status"] for e in errors] == [status]
-    terminals = [e["data"] for e in events if e["type"] == "agent_terminal"]
+    terminals = [e["data"] for e in events if e.get("type") == "agent_terminal"]
     assert len(terminals) == 1
     if case == "primary":
         assert errors[0]["secondary_framing_error"] == "Malformed provider trailer"

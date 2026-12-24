@@ -3219,13 +3219,13 @@ import { invalidateSettings } from './appConfig.js';
           + markdownModule.processWithThinking(markdownModule.squashOutsideCode(markdownModule.normalizeThinkingMarkup(_streamDisplayText(text, { final: _docFenceOpened }))))
           + (_findingsData ? chatRenderer.buildFindingsBox(_findingsData) : '');
       }
-      function _renderTerminalAnswer(text, messageId = '', renderOwner, replacementScope) {
+      function _renderTerminalAnswer(text, messageId = '', renderOwner, replacementScope, dropReasoning = false) {
         if (renderOwner && !_turnRendering.accepts({ type: 'final_response', render_owner: renderOwner, replacement_scope: replacementScope })) return false;
         _ensureVisibleRoundForDelta();
         const body = roundHolder?.querySelector('.body');
         if (!body) return false;
         const result = _turnRendering.render({
-          body, html: _terminalAnswerHtml(text, body), raw: text, messageId, render_owner: renderOwner, replacement_scope: replacementScope,
+          body, html: _terminalAnswerHtml(text, body), raw: text, messageId, render_owner: renderOwner, replacement_scope: replacementScope, drop_reasoning: dropReasoning,
         });
         if (result.changed && window.hljs) body.querySelectorAll('pre code').forEach(block => window.hljs.highlightElement(block));
         if (result.accepted) _turnRendering.settle();
@@ -4223,7 +4223,7 @@ import { invalidateSettings } from './appConfig.js';
                 if (threadAbove && threadAbove.classList.contains('agent-thread')) {
                   threadAbove.classList.add('has-bottom');
                 }
-                terminalFinalResponseRendered = _renderTerminalAnswer(finalText, '', json.render_owner, json.replacement_scope);
+                terminalFinalResponseRendered = _renderTerminalAnswer(finalText, '', json.render_owner, json.replacement_scope, json.drop_reasoning);
                 if (json.photo_editor_action) renderPhotoEditorApplyButton(roundHolder, json.photo_editor_action);
                 lastContentRoundHolder = roundHolder || lastContentRoundHolder;
                 uiModule.scrollHistory();
@@ -6397,7 +6397,7 @@ import { invalidateSettings } from './appConfig.js';
           ? markdownModule.processWithThinking(source)
           : markdownModule.mdToHtml(source);
         replayRendering.render({ body: contentDiv, html, raw: roundText, messageId: replayMessageId,
-          render_owner: event.render_owner, replacement_scope: event.replacement_scope });
+          render_owner: event.render_owner, replacement_scope: event.replacement_scope, drop_reasoning: event.drop_reasoning });
       }
       if (scroll) uiModule.scrollHistory();
     };
@@ -6500,6 +6500,7 @@ import { invalidateSettings } from './appConfig.js';
             if (!finalText.trim()) continue;
             if (!replayRendering.accepts(json)) continue;
             roundText = finalText;
+            if (json.drop_reasoning) replayThinking = '';
             gotDelta = true;
             try { spinner.destroy(); } catch (_) {}
             renderDelta(json);

@@ -29,6 +29,7 @@ from src.agent_runtime.resources import (
 )
 from src.process_lifecycle import ProcessIdentity
 from src.tool_types import ToolBlock
+from tests.helpers.answers import shown_answer
 
 
 GENERATION = "c" * 32
@@ -464,10 +465,8 @@ async def test_streaming_external_disclosure_survives_trailing_whitespace(store,
         yield "data: " + json.dumps({"type": "metrics", "data": {"round_texts": [answer]}}) + "\n\n"
 
     events = [json.loads(chunk[6:]) async for chunk in stream([])]
-    disclosure = next(event["delta"] for event in events if event.get("delta") != answer and "delta" in event)
-    assert disclosure == ("\n\n" if answer.strip() else "") + DISCLOSURE
-    visible = "".join(event.get("delta", event.get("content", "")) for event in events)
-    assert visible.count(DISCLOSURE) == 1
+    visible = shown_answer(events)
+    assert visible.split() == [*answer.split(), *DISCLOSURE.split()]
     metrics = next(event["data"] for event in events if event.get("type") == "metrics")
     assert metrics["round_texts"] == expected
     assert expected[0].count(DISCLOSURE) == 1
