@@ -74,6 +74,10 @@ Request authority narrows which tool families a turn may use, but within an admi
 
 When a supervisor installs a broker-owned workspace, the application process has no access to its files. Reads (`read_file`, `ls`, `glob`, `grep`) are bounded broker queries that never follow links; `apply_patch` is the only writer and goes through Gate08 and broker admission with preimage checks. `bash` and `python` run inside bubblewrap over a private, disposable copy exported from the broker; their changes come back as an exact `apply_patch` proposal and nothing is written until that patch is admitted. Writers that cannot be mediated (`write_file`, `edit_file`, `host_shell`, background jobs) are unavailable for that workspace.
 
+### A workspace that contains Odysseus
+
+Odysseus runs its own files outside of any containment, so a tool that could change them could leave its limits. File tools and contained commands can read the code of the running installation and cannot change it, in every policy and with every approval. Of the data directory only the agent's own folders (`agent_workspace`, uploads, mail attachments, personal documents) are there, and `.env` files of the installation are empty inside a command. To work on Odysseus with Odysseus, choose a separate clone or worktree as the workspace. `host_shell` runs outside of containment after an exact approval and has no such limit.
+
 ### Execution policies: Plan, Ask, Auto, YOLO
 
 Autonomy is a per-chat execution policy (`src/agent_runtime/execution_policy.py`), chosen by the chat's authenticated owner on `PUT /api/sessions/{id}/execution-policy`. Internal tool loopback is refused and a bearer API token can read or end a grant but never start one. No request field, client runtime context, model output, tool result or history can activate, widen or extend a policy.

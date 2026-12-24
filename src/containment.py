@@ -70,7 +70,9 @@ from core.platform_compat import IS_WINDOWS, find_bash, pid_alive
 
 from src import process_lifecycle, process_ownership
 from src.constants import (
+    BASE_DIR,
     CONTAINMENT_STATE_FILE,
+    DATA_DIR,
     MAX_OUTPUT_CHARS,
     WORKSPACE_MOUNT,
 )
@@ -893,6 +895,38 @@ def _dir_chain(path: str, mounted: tuple[str, ...] = ()) -> list[str]:
     return args
 
 
+def _own_files_args(source: str, destination: str) -> list[str]:
+    """Keep this installation's files safe in a workspace that contains them.
+
+    The file tools have the same rules: the code can be read and not changed,
+    and of the data directory only the agent's own folders are there.
+    """
+    def within(path: str, root: str) -> bool:
+        return Path(path).is_relative_to(root)
+
+    def mounted(path: str) -> str:
+        return os.path.normpath(os.path.join(destination, os.path.relpath(path, source)))
+
+    source, code, data = (os.path.realpath(path) for path in (source, BASE_DIR, DATA_DIR))
+    if within(source, data) or not (within(source, code) or within(code, source) or within(data, source)):
+        return []
+    from src.tool_execution import _agent_readable_data_subdirs, _is_sensitive_path
+
+    args: list[str] = []
+    if within(source, code) or within(code, source):
+        code = source if within(source, code) else code
+        args.extend(("--ro-bind", code, mounted(code)))
+        for entry in os.scandir(code):  # .env holds the keys of the server
+            if entry.is_file(follow_symlinks=False) and _is_sensitive_path(entry.path):
+                args.extend(("--ro-bind", os.devnull, mounted(entry.path)))
+    if within(data, source):
+        args.extend(("--tmpfs", mounted(data)))
+        for folder in _agent_readable_data_subdirs():
+            if within(folder, data) and os.path.isdir(folder):
+                args.extend(("--bind", folder, mounted(folder)))
+    return args
+
+
 def _bwrap_prefix(spec: ContainmentSpec) -> list[str]:
     """The bubblewrap argv establishing the boundary this spec asked for.
 
@@ -927,12 +961,14 @@ def _bwrap_prefix(spec: ContainmentSpec) -> list[str]:
     # A protected workspace view binds its private copy at the logical path.
     source = workspace_view_source(spec.workspace) or spec.workspace
     args.extend(("--dir", WORKSPACE_MOUNT, "--bind", source, WORKSPACE_MOUNT))
+    args.extend(_own_files_args(source, WORKSPACE_MOUNT))
     # Preserve absolute workspace paths in generated scripts without exposing
     # a writable parent directory.
     workspace = os.path.realpath(spec.workspace)
     if workspace not in _RESERVED_BIND_DESTS and workspace not in {"/usr", "/etc"}:
         args.extend(_dir_chain(workspace, mounted))
         args.extend(("--bind", source, workspace))
+        args.extend(_own_files_args(source, workspace))
     if spec.network == NETWORK_NONE:
         args.append("--unshare-net")
     args.extend(("--chdir", WORKSPACE_MOUNT))

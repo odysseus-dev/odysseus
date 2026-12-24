@@ -306,6 +306,9 @@ def resolve_filesystem_operation(operation, *, roots, workspace="", request_id="
 
     def bind(selector, role, *, missing=False):
         resource = _resolve(roots, selector, workspace=workspace, allow_missing=missing)
+        if role in {"target", "destination"}:
+            from src.tool_execution import require_not_own_code
+            require_not_own_code(resource.path)
         bindings.append(ResourceBinding(role, resource))
         return resource.path
 

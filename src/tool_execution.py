@@ -959,6 +959,18 @@ def _is_app_state_path(resolved: str) -> bool:
     )
 
 
+def require_not_own_code(resolved: str) -> None:
+    """Refuse to change this installation: its files run outside of any containment.
+
+    The data directory has rules of its own (``_is_app_state_path``).
+    """
+    from src.constants import BASE_DIR, DATA_DIR
+    if (_path_within_conservative(resolved, os.path.realpath(BASE_DIR))
+            and not _path_within(resolved, os.path.realpath(DATA_DIR))):
+        raise ValueError("this file belongs to the running Odysseus installation, which tools can read but not "
+                         "change; use a separate copy of the project as the workspace")
+
+
 def _is_hardlinked_regular_file(resolved: str) -> bool:
     """Reject inode aliases that can smuggle DATA_DIR state into an allow root."""
     try:
@@ -1099,6 +1111,13 @@ def _resolve_tool_path(raw_path: str) -> str:
     raise ValueError(
         f"path '{raw_path}' is outside the allowed roots"
     )
+
+
+def _resolve_write_path(raw_path: str) -> str:
+    """:func:`_resolve_tool_path` for a tool that changes the file."""
+    resolved = _resolve_tool_path(raw_path)
+    require_not_own_code(resolved)
+    return resolved
 
 
 def _resolve_tool_path_in_workspace(workspace: str, raw_path: str) -> str:

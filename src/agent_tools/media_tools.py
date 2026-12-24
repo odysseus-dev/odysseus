@@ -189,6 +189,9 @@ def _resolve_workspace_path(
         raise ValueError(f"{tool_name} {field_name} addresses execution-control state")
     if must_exist and not resolved.is_file():
         raise FileNotFoundError(f"media file not found: {raw}")
+    if not must_exist:
+        from src.tool_execution import require_not_own_code
+        require_not_own_code(str(resolved))
     return resolved
 
 
