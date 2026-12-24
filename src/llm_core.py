@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from typing import Optional, Dict, List, Tuple
 from src.model_context import get_context_length, DEFAULT_CONTEXT, is_local_endpoint
 from src.model_profiles import is_odysseus_merged_tools_model
+from src.prompt_security import untrusted_context_message
 from src.text_helpers import THINKING_END
 from src import model_customization
 from urllib.parse import urlparse
@@ -2802,6 +2803,12 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
         role = item.get("role")
         if not role:
             continue
+        metadata = msg.get("metadata")
+        if role == "system" and isinstance(metadata, dict) and metadata.get("trusted") is False:
+            # Summaries and research reports hold text from outside.
+            role = "user"
+            item = {"role": role, "content": untrusted_context_message(
+                str(metadata.get("source") or "context"), item.get("content"))["content"]}
         if role == "assistant":
             if "tool_calls" in item and not isinstance(item["tool_calls"], list):
                 item.pop("tool_calls")

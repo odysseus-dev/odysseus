@@ -207,6 +207,9 @@ class Session:
         # A stored summary may contain earlier tool output even when legacy
         # compaction discarded its provenance. Stored negative markers cannot
         # establish trust; derive a positive marker while this text is retained.
+        # The report that a "Discuss" chat starts from was written from web pages.
+        # Both keep their system role here, which protects them when a long chat
+        # is trimmed; llm_core sends them to the model as source data.
         for message in messages:
             metadata = message.get("metadata") or {}
             content = message.get("content")
@@ -216,6 +219,9 @@ class Session:
             ):
                 message["metadata"] = {**metadata, "trusted": False,
                     "source": "compacted tool context", "tool_gate_untrusted": True}
+            elif message.get("role") == "system" and metadata.get("research_spinoff_from"):
+                message["metadata"] = {**metadata, "trusted": False,
+                    "source": "research report", "tool_gate_untrusted": True}
         from src.background_tool_jobs import background_result_context
         messages = [part for message in messages for part in (
             *background_result_context(message.get('metadata')), message,
