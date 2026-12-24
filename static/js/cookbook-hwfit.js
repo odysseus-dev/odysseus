@@ -1681,33 +1681,6 @@ function _cmpSemver(a, b) {
   return 0;
 }
 
-// Map the detected GPU + the model's quant to SGLang's URL-hash params so
-// the cookbook page lands on the right preset. SGLang supports:
-//   hw      = b200 | b300 | gb200 | gb300 | mi300x | mi325x | mi350x | mi355x | h200
-//   quant   = mxfp8 | bf16
-//   variant = default        strategy = balanced       nodes = single
-// We only set what we can confidently infer; anything missing degrades to
-// SGLang's own default (which is `h200` + bf16 single-node balanced).
-function _sglangHashFor(modelData) {
-  const sys = (typeof _hwfitCache !== 'undefined' ? _hwfitCache?.system : null) || {};
-  const gpuName = String(sys.gpu_name || '').toLowerCase();
-  let hw = '';
-  if (/\bgb300/.test(gpuName)) hw = 'gb300';
-  else if (/\bgb200/.test(gpuName)) hw = 'gb200';
-  else if (/\bb300/.test(gpuName)) hw = 'b300';
-  else if (/\bb200/.test(gpuName)) hw = 'b200';
-  else if (/\bh200/.test(gpuName)) hw = 'h200';
-  else if (/mi355/.test(gpuName)) hw = 'mi355x';
-  else if (/mi350/.test(gpuName)) hw = 'mi350x';
-  else if (/mi325/.test(gpuName)) hw = 'mi325x';
-  else if (/mi300/.test(gpuName)) hw = 'mi300x';
-  const qRaw = String(modelData?.quant || '').toLowerCase();
-  // mxfp8 covers fp8 / mxfp8 / nvfp4; bf16 covers everything else cheap.
-  const quant = /fp8|mxfp|nvfp/.test(qRaw) ? 'mxfp8' : 'bf16';
-  const parts = ['variant=default', `quant=${quant}`, 'strategy=balanced', 'nodes=single'];
-  if (hw) parts.unshift(`hw=${hw}`);
-  return '#' + parts.join('&');
-}
 
 export function _expandModelRow(row, modelData) {
   const list = row.closest('.hwfit-list');
@@ -1725,8 +1698,6 @@ export function _expandModelRow(row, modelData) {
 
   row.classList.add('hwfit-row-active');
   const { backend, label } = _detectBackend(modelData);
-  const isVllm = backend === 'vllm';
-  const isLlamaCpp = backend === 'llamacpp';
   const ctx = modelData.context || 8192;
 
   const dlSource = _downloadSourceRepo(modelData, backend);

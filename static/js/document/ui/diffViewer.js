@@ -663,13 +663,6 @@ export function initDiffViewer(options = {}) {
   _deps = { ...options };
 }
 
-export function getDiffChunks() {
-  return _diffChunks;
-}
-
-export function getDiffUnresolvedCount() {
-  return _diffUnresolvedCount;
-}
 
 export function getCurrentChunkIndex() {
   return _currentChunkIndex;

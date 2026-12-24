@@ -185,19 +185,6 @@ function _webSearchQueryFromCommand(command) {
   return raw;
 }
 
-function _searxngSearchUrl(query) {
-  const q = String(query || '').trim();
-  if (!q) return '';
-  try {
-    const url = new URL('/search/web', window.location.origin);
-    url.search = '';
-    url.hash = '';
-    url.searchParams.set('q', q);
-    return url.href;
-  } catch (_) {
-    return '';
-  }
-}
 
 function _toolHeaderLinkHtml(url, title = 'Open link') {
   const href = _safeExternalToolUrl(url);

@@ -33,16 +33,6 @@ import {
 } from './placed-layer.js';
 import { parsePsd, decodeLayeredPsd } from './psd.js';
 
-const PSD_TO_EDITOR_BLEND = {
-  norm: 'source-over', mul: 'multiply', scrn: 'screen', over: 'overlay',
-  dark: 'darken', lite: 'lighten', div: 'color-dodge', idiv: 'color-burn',
-  hLit: 'hard-light', sLit: 'soft-light', diff: 'difference', smud: 'exclusion',
-  hue: 'hue', sat: 'saturation', colr: 'color', lum: 'luminosity',
-};
-
-function editorBlendForPsd(key) {
-  return PSD_TO_EDITOR_BLEND[(key || '').trim()] || null;
-}
 
 export function wireImport({ container, saveState, createLayer, composite, renderLayerPanel, uiModule }) {
   // Hidden <input type="file"> the topbar + File buttons both click.

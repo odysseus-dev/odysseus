@@ -117,9 +117,6 @@ export function isSyncingVisualToTextarea() {
   return _syncingVisualToTextarea;
 }
 
-export function setSyncingVisualToTextarea(val) {
-  _syncingVisualToTextarea = Boolean(val);
-}
 
 /**
  * Return true if the document is a regular editable Markdown document

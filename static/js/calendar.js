@@ -712,17 +712,6 @@ async function _createEventReminder(ev, dueDate) {
 
 // ── Sidebar collapse ──
 
-function _collapseSidebar() {
-  const sb = document.getElementById('sidebar');
-  if (sb && !sb.classList.contains('hidden')) {
-    // Only remember the prior state on desktop. On mobile the sidebar is an
-    // overlay that the user intentionally swipes/taps away when the tool
-    // opens — popping it back on close is unwanted.
-    if (window.innerWidth >= 700) _sidebarWasOpen = true;
-    sb.classList.add('hidden');
-    if (window.syncRailSide) window.syncRailSide();
-  }
-}
 
 function _restoreSidebar() {
   if (_sidebarWasOpen) {
@@ -862,15 +851,6 @@ function _initQuickAddHintCycle() {
 // re-render so background fetches don't kick the user out mid-type. Picked
 // up by _wireAll after the new DOM lands.
 let _qaPendingRestore = null;
-function _saveQuickAddState() {
-  const el = document.getElementById('cal-quickadd');
-  if (!el || document.activeElement !== el) { _qaPendingRestore = null; return; }
-  _qaPendingRestore = {
-    value: el.value,
-    selStart: el.selectionStart,
-    selEnd: el.selectionEnd,
-  };
-}
 
 // True while the user is actively in the quick-add field. On mobile a
 // programmatic re-focus after a DOM rebuild can't reopen the soft keyboard, so
@@ -2190,58 +2170,6 @@ async function _renderAgenda() {
 
 // ── Search View ──
 
-async function _renderSearch() {
-  const body = document.getElementById('cal-body');
-  if (!body) return;
-  // Search across all events in pool (no fetch needed — use what we have)
-  const q = _searchQuery.toLowerCase();
-  const results = Object.values(_allEvents)
-    .filter(ev => !!_eventVisible(ev))
-    .filter(ev =>
-      (ev.summary || '').toLowerCase().includes(q) ||
-      (ev.description || '').toLowerCase().includes(q) ||
-      (ev.location || '').toLowerCase().includes(q)
-    )
-    .sort((a, b) => a.dtstart < b.dtstart ? -1 : 1);
-
-  let h = _headerHTML() + _filtersRowHTML() + '<div class="cal-search-results">';
-  h += `<div class="cal-search-count">${results.length} result${results.length !== 1 ? 's' : ''} for "${_e(_searchQuery)}"</div>`;
-  if (!results.length) {
-    h += '<div class="cal-empty">No events match your search</div>';
-  } else {
-    for (const ev of results) {
-      const evDate = _localDateOf(ev.dtstart);
-      const t = ev.all_day ? 'All day' : _fmtTime(ev.dtstart) + ' – ' + _fmtTime(ev.dtend);
-      h += `<div class="cal-agenda-event" data-uid="${_e(ev.uid)}">
-        <div class="cal-event-dot" style="background:${_calColor(ev)}"></div>
-        <div class="cal-event-info">
-          <div class="cal-event-name">${_e(ev.summary)}${_eventReminderHtml(ev)}${_eventSourceHtml(ev)}</div>
-          <div class="cal-event-time">${_fmtDate(evDate)} · ${t}${ev.location ? ' · ' + _locHTML(ev.location, ev.description) : ''}</div>
-        </div>
-        <button class="cal-event-more" data-uid="${_e(ev.uid)}" title="More">${_moreIcon}</button>
-      </div>`;
-    }
-  }
-  h += '</div>';
-  // If the user grabbed the quick-add field mid-fetch, skip the swap (which
-  // would destroy the focused input + drop the keyboard) and defer until blur.
-  if (_qaTyping()) { _renderPending = true; return; }
-  body.innerHTML = h;
-  _wireAll(body);
-  _wireQuickDelete(body);
-  body.querySelectorAll('.cal-agenda-event').forEach(el => el.addEventListener('click', (e) => {
-    if (e.target.closest('.cal-event-more, .cal-event-source, a')) return;
-    const ev = _allEvents[el.dataset.uid];
-    if (ev) _showEventForm(ev);
-  }));
-  // Focus search input after re-render
-  const searchInput = document.getElementById('cal-search');
-  if (searchInput && document.activeElement !== searchInput) {
-    searchInput.focus();
-    searchInput.setSelectionRange(searchInput.value.length, searchInput.value.length);
-  }
-  _applyPendingEventHighlight(body);
-}
 
 // ── Year View ──
 
@@ -4159,32 +4087,6 @@ function _locHTML(loc, description = '') {
 
 // ── Open / Close ──
 
-let _wheelDebounce = 0;
-function _wheelNav(e) {
-  if (!_open) return;
-  // Don't intercept scroll inside the day-detail panel or any other inner scroll area
-  if (e.target.closest('.cal-day-detail') || e.target.closest('.cal-form')) return;
-  const body = document.getElementById('cal-body');
-  if (!body) return;
-  const now = Date.now();
-  if (now - _wheelDebounce < 300) { e.preventDefault(); return; }
-  if (Math.abs(e.deltaY) < 30) return;
-  _wheelDebounce = now;
-  e.preventDefault();
-  if (e.deltaY > 0) {
-    _slideDir = 1;
-    if (_view === 'year') _currentDate = new Date(_currentDate.getFullYear() + 1, 0, 1);
-    else if (_view === 'week') _currentDate.setDate(_currentDate.getDate() + 7);
-    else _currentDate = new Date(_currentDate.getFullYear(), _currentDate.getMonth() + 1, 1);
-  } else {
-    _slideDir = -1;
-    if (_view === 'year') _currentDate = new Date(_currentDate.getFullYear() - 1, 0, 1);
-    else if (_view === 'week') _currentDate.setDate(_currentDate.getDate() - 7);
-    else _currentDate = new Date(_currentDate.getFullYear(), _currentDate.getMonth() - 1, 1);
-  }
-  _selectedDay = null;
-  _render();
-}
 
 function _restoreCalendarFromMinimized() {
   const modal = _getModal();

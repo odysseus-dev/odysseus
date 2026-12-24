@@ -240,10 +240,6 @@ document.addEventListener('DOMContentLoaded', markComposerUserEdited, { once: tr
   const MAX_WIDTH = 700;
   const COLLAPSE_THRESHOLD = 150;
 
-  function getSavedWidth() {
-    const w = parseInt(Storage.get(STORAGE_KEY, '340'), 10);
-    return (w >= MIN_WIDTH && w <= MAX_WIDTH) ? w : 340;
-  }
 
   // Restore saved width
   const savedWidth = Storage.get(STORAGE_KEY);

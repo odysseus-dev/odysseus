@@ -632,25 +632,11 @@ export function onFindTextareaScroll() {
   }
 }
 
-export function handleFindKeydown(e) {
-  const mod = e.ctrlKey || e.metaKey;
-  const key = e.key.toLowerCase();
-  if (mod && (key === 'f' || key === 'h')) {
-    e.preventDefault();
-    e.stopPropagation();
-    _openFindBar(key === 'h');
-    return true;
-  }
-  return false;
-}
 
 export function getFindMatches() {
   return _findMatches;
 }
 
-export function getFindIndex() {
-  return _findIdx;
-}
 
 let _findResizeObserver = null;
 

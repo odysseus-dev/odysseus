@@ -810,10 +810,6 @@ function initializeEventListeners() {
   });
 
   // ── Shared modal dismiss helper ──
-  const _modalSidebarMap = {
-    'memory-modal': null,
-    'theme-modal': null,
-  };
   const _dynamicModalIds = ['library-modal', 'archive-modal', 'doclib-modal', 'gallery-modal', 'tasks-modal'];
   function dismissModal(modal) {
     if (!modal || modal.classList.contains('hidden')) return;
@@ -1145,16 +1141,6 @@ function initializeEventListeners() {
   // URL-based panel routing — bookmark /calendar, /notes, /cookbook etc
   // and the matching tool opens automatically on page load.
   const urlPath = window.location.pathname;
-  // Current width of the always-visible icon rail. The rail is resizable
-  // and hides on narrow viewports, so read it live each call rather than
-  // baking 48px in. Returns 0 when the rail isn't rendered.
-  const _iconRailWidth = () => {
-    const r = document.getElementById('icon-rail');
-    if (!r) return 0;
-    const cs = window.getComputedStyle(r);
-    if (cs.display === 'none' || cs.visibility === 'hidden') return 0;
-    return Math.round(r.getBoundingClientRect().width);
-  };
   // Collapse the wide sidebar so the icon rail (48px mini sidebar) shows
   // in its place. The two are mutually exclusive — sidebar-layout.js:57
   // only displays the rail when `.sidebar.hidden` is set. Used by /email
@@ -1529,7 +1515,6 @@ function initializeEventListeners() {
       });
     });
   }
-
 
 
   // Feature visibility — hide admin-disabled features

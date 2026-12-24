@@ -561,16 +561,6 @@ function _dependencyPkgForServeBackend(backend, modelName = '') {
   return packageByBackend[backend];
 }
 
-function _looksLikeAdapterModel(m) {
-  const repo = String(m?.repo_id || '');
-  const n = repo.toLowerCase();
-  return !!(
-    m?.is_adapter
-    || /\b(lora|adapter|peft|qlora)\b/i.test(n)
-    || /(?:^|[-_/])(lora|adapter|peft|qlora)(?:[-_/]|$)/i.test(repo)
-    || /control[-_]?lora|diffusion[-_]?lora/i.test(repo)
-  );
-}
 
 function _cachedAdapterModels(currentRepo = '') {
   const current = String(currentRepo || '');

@@ -76,12 +76,6 @@ function _freeReaderSlot(modalId) {
   _emailReaderSlots.delete(modalId);
 }
 
-// JS-driven gate: sets [data-email-tabs="N"] on <body> so CSS can show
-// the per-chip number badge only when 2+ tabs exist.
-function _syncEmailTabsCount() {
-  const tabs = document.querySelectorAll('.minimized-dock-chip[data-modal-id^="email-view-"]');
-  document.body.dataset.emailTabs = String(tabs.length);
-}
 
 // Recompute the email menu chip's tab-count whenever the dock contents
 // change. Counts "email-view-*" chips both inside #minimized-dock and

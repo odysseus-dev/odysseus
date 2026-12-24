@@ -111,54 +111,6 @@ export function buildDock({ entries = [], persistKey = 'ge-dock-active', default
     return item;
   }
 
-  // Float a single panel into its own draggable window (Photoshop undock-tab).
-  function floatPanel(group, entry) {
-    const groupEl = groupEls.get(group.name);
-    if (!groupEl) return;
-    const panelEl = groupEl.querySelector(`.ge-dock-panel[data-panel="${entry.id}"]`);
-    if (!panelEl || panelEl.closest('.ge-float-window')) return;
-    const win = document.createElement('div');
-    win.className = 'ge-float-window';
-    win.innerHTML = `
-      <div class="ge-float-head">
-        <span class="ge-float-title">${entry.label}</span>
-        <span class="ge-float-btns">
-          <button class="ge-float-dock" type="button" title="Dock panel" aria-label="Dock panel">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
-          </button>
-        </span>
-      </div>
-      <div class="ge-float-body"></div>`;
-    win.querySelector('.ge-float-body').appendChild(panelEl);
-    panelEl.hidden = false;
-    document.body.appendChild(win);
-    const r = groupEl.getBoundingClientRect();
-    win.style.left = `${Math.max(8, Math.min(window.innerWidth - 240, r.left - 260))}px`;
-    win.style.top = `${Math.max(8, r.top)}px`;
-    makeFloatDraggable(win, win.querySelector('.ge-float-head'));
-    const tabsEl = groupEl.querySelector('.ge-dock-tabs');
-    const itemEl = tabsEl?.querySelector(`.ge-dock-tab-item[data-panel="${entry.id}"]`);
-    itemEl?.remove();
-    const wasActive = activeId === entry.id;
-    win.querySelector('.ge-float-dock').addEventListener('click', () => {
-      const bodyEl = groupEl.querySelector('.ge-dock-panels');
-      if (bodyEl) bodyEl.appendChild(panelEl); else groupEl.appendChild(panelEl);
-      panelEl.hidden = activeId !== entry.id;
-      win.remove();
-      if (tabsEl) tabsEl.appendChild(makeTabItem(group, entry, groupEl));
-      if (wasActive) activateInGroup(group, entry.id);
-      detachPlacers.get(group.name)?.();
-      syncTabsOverflow(groupEl);
-    });
-    if (wasActive) {
-      const next = group.entries.find(e => {
-        const p = groupEl.querySelector(`.ge-dock-panel[data-panel="${e.id}"]`);
-        return p && !p.closest('.ge-float-window');
-      });
-      if (next) activateInGroup(group, next.id);
-    }
-    syncTabsOverflow(groupEl);
-  }
 
   if (compact) {
     const tabbar = document.createElement('div');
@@ -474,70 +426,6 @@ export function buildDock({ entries = [], persistKey = 'ge-dock-active', default
     });
   }
 
-  // Move a panel group out of the dock into a floating, draggable
-  // window; the window offers a "Dock" control that returns the exact
-  // same `.ge-dock-group` node (DOM identity preserved) to its original
-  // position in the stack.
-  function detachGroup(group, groupEl, dockEl) {
-    if (groupEl.classList.contains('is-floating')) return;
-    const prevDivider = groupEl.previousElementSibling;
-    const hadDivider = !!prevDivider && prevDivider.classList.contains('ge-dock-divider');
-    if (hadDivider) prevDivider.hidden = true;
-    const dockIndex = Array.from(dockEl.querySelectorAll('.ge-dock-group')).indexOf(groupEl);
-    groupEl.classList.add('is-floating');
-    const win = document.createElement('div');
-    win.className = 'ge-float-window';
-    win.dataset.group = group.name;
-    win.innerHTML = `
-      <div class="ge-float-head">
-        <span class="ge-float-title">${group.name}</span>
-        <span class="ge-float-btns">
-          <button class="ge-float-dock" type="button" title="Dock panel group" aria-label="Dock panel group">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
-          </button>
-        </span>
-      </div>
-      <div class="ge-float-body"></div>`;
-    win.querySelector('.ge-float-body').appendChild(groupEl);
-    document.body.appendChild(win);
-    const r = groupEl.getBoundingClientRect();
-    win.style.left = `${Math.max(8, Math.min(window.innerWidth - 260, r.left - 60))}px`;
-    win.style.top = `${Math.max(8, r.top)}px`;
-    makeFloatDraggable(win, win.querySelector('.ge-float-head'));
-    win.querySelector('.ge-float-dock').addEventListener('click', () => {
-      const groupsNow = Array.from(dockEl.querySelectorAll('.ge-dock-group'));
-      const anchor = groupsNow[dockIndex] || null;
-      if (anchor) dockEl.insertBefore(groupEl, anchor); else dockEl.appendChild(groupEl);
-      if (hadDivider) prevDivider.hidden = false;
-      groupEl.classList.remove('is-floating');
-      win.remove();
-    });
-  }
-
-  function makeFloatDraggable(win, handle) {
-    if (!handle) return;
-    handle.style.touchAction = 'none';
-    handle.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('button')) return;
-      e.preventDefault();
-      const startX = e.clientX, startY = e.clientY;
-      const r0 = win.getBoundingClientRect();
-      try { handle.setPointerCapture(e.pointerId); } catch {}
-      handle.style.cursor = 'grabbing';
-      const onMove = (ev) => {
-        win.style.left = `${Math.max(0, Math.min(window.innerWidth - 80, r0.left + (ev.clientX - startX)))}px`;
-        win.style.top = `${Math.max(0, Math.min(window.innerHeight - 30, r0.top + (ev.clientY - startY)))}px`;
-      };
-      const onUp = () => {
-        try { handle.releasePointerCapture(e.pointerId); } catch {}
-        handle.style.cursor = '';
-        handle.removeEventListener('pointermove', onMove);
-        handle.removeEventListener('pointerup', onUp);
-      };
-      handle.addEventListener('pointermove', onMove);
-      handle.addEventListener('pointerup', onUp);
-    });
-  }
 
   groupEls.forEach((groupEl, name) => {
     const group = groups.find(g => g.name === name);

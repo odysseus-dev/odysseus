@@ -24,8 +24,6 @@ const _spamIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" s
 const _archiveIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>';
 const _deleteIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>';
 const _unreadIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>';
-const _starIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
-const _starFilledIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
 const _bellIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
 const _icon = (svg) => `<span class="dropdown-icon">${svg}</span>`;
 const _replySeparator = '---------- Previous message ----------';
@@ -449,18 +447,6 @@ export async function loadEmails(append = false) {
   }
 }
 
-async function loadFolders() {
-  try {
-    const accountQS = _acct().replace(/^&/, '');
-    const res = await fetch(`${API_BASE}/api/email/folders${accountQS ? `?${accountQS}` : ''}`);
-    const data = await res.json();
-    const select = document.getElementById('email-folder-select');
-    if (!select || !data.folders) return;
-    _populateFolderSelect(select, data.folders);
-  } catch (e) {
-    console.error('Failed to load folders:', e);
-  }
-}
 
 export function sortedFolders(folders) {
   const roleOf = (folder) => {
@@ -503,33 +489,6 @@ export function folderDisplayName(folder) {
   return raw;
 }
 
-function _populateFolderSelect(select, folders) {
-  select.innerHTML = '';
-  const { priority, others } = sortedFolders(folders);
-
-  for (const folder of priority) {
-    const opt = document.createElement('option');
-    opt.value = folder;
-    opt.textContent = folderDisplayName(folder);
-    if (folder === _currentFolder) opt.selected = true;
-    select.appendChild(opt);
-  }
-
-  if (priority.length > 0 && others.length > 0) {
-    const sep = document.createElement('option');
-    sep.disabled = true;
-    sep.textContent = '─────────';
-    select.appendChild(sep);
-  }
-
-  for (const folder of others) {
-    const opt = document.createElement('option');
-    opt.value = folder;
-    opt.textContent = folderDisplayName(folder);
-    if (folder === _currentFolder) opt.selected = true;
-    select.appendChild(opt);
-  }
-}
 
 function _renderList() {
   const list = document.getElementById('email-list');

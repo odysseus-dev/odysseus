@@ -779,13 +779,6 @@ export function setSuggestionTotal(num) {
   _suggestionTotal = typeof num === 'number' ? num : 0;
 }
 
-export function getSuggestionIndex() {
-  return _suggestionIndex;
-}
-
-export function setSuggestionIndex(idx) {
-  _suggestionIndex = typeof idx === 'number' ? idx : 0;
-}
 
 export {
   _activeSuggestions,

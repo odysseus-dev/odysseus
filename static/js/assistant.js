@@ -419,46 +419,6 @@ export async function openAssistantSettings() {
 
 // ── Chat-header affordances when the assistant session is active ───────────
 
-async function _ensureHeaderAffordances(sessionId) {
-  return;
-  /* Legacy header-gear implementation removed; assistant controls now live
-     in the Tasks modal. */
-  /*
-  try {
-    const settings = await _getSettings();
-    if (settings?.crew?.session_id !== sessionId) return;
-  } catch {
-    return;
-  }
-  const headerRight = document.querySelector('.chat-header-right, #chat-header .actions, .chat-header');
-  if (!headerRight) return;
-  if (headerRight.querySelector('#assistant-header-gear')) return;
-  const gear = document.createElement('button');
-  gear.id = 'assistant-header-gear';
-  gear.type = 'button';
-  gear.title = 'Assistant settings';
-  gear.className = 'chat-header-btn';
-  gear.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
-  gear.addEventListener('click', openAssistantSettings);
-  headerRight.appendChild(gear);
-  */
-}
-
-// Run a short polling check after session loads so we can add the gear button
-// once the chat header DOM is in place. Fire-and-forget.
-function _watchForAssistantActivation() {
-  let retries = 0;
-  const interval = setInterval(async () => {
-    retries += 1;
-    const activeSessionId = window.sessionModule?.getActiveSession?.()?.id
-      || document.body.dataset.activeSessionId
-      || null;
-    if (activeSessionId) {
-      await _ensureHeaderAffordances(activeSessionId);
-    }
-    if (retries > 120) clearInterval(interval); // ~2 minutes
-  }, 1000);
-}
 
 // ── Boot ───────────────────────────────────────────────────────────────────
 

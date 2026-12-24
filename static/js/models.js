@@ -69,9 +69,6 @@ function _trackUsage(mid) {
 function _getSortMode() {
   return Storage.get(SORT_KEY, '');
 }
-function _setSortMode(mode) {
-  Storage.set(SORT_KEY, mode);
-}
 
 /**
  * Build a single model row element.

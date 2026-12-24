@@ -107,8 +107,6 @@ async function animateDocChange(oldText, newText) {
       const content = document.createElement('div');
       content.className = 'doc-diff-content';
 
-      // Render diff lines: show context around changes
-      let inContext = false;
       let skipped = 0;
       diff.forEach((line, idx) => {
         if (line.type === 'same') {

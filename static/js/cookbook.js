@@ -3108,7 +3108,6 @@ function _renderRecipes() {
   if (!body) return;
 
   const presets = _loadPresets();
-  const hasSaved = presets.length > 0;
 
   let html = '';
 

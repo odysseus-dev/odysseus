@@ -2736,16 +2736,6 @@ function initEndpointForm() {
    TOOLS TAB — MCP
    ═══════════════════════════════════════════ */
 
-const _GOOGLE_OAUTH_HELP = `To get Google OAuth credentials:
-1. Go to console.cloud.google.com
-2. Click the project dropdown (top left) > New Project > name it > Create
-3. APIs & Services > Library > enable the API you need (Gmail, Calendar, Drive, etc.)
-4. APIs & Services > OAuth consent screen > configure (External, app name + email)
-5. Under Audience, click Add Users > add your Google email as a test user
-6. APIs & Services > Credentials > + Create Credentials > OAuth Client ID > Desktop App
-7. Copy the Client ID and Client Secret into the fields above
-8. After adding the server, click Authorize to sign in with Google
-9. If accessing remotely: sign in, then copy the URL from the error page and paste it back`;
 
 const MCP_PRESETS = [
   { name: "Gmail",           command: "npx", args: ["-y", "@gongrzhe/server-gmail-autoauth-mcp"],      env: { GOOGLE_CLIENT_ID: "", GOOGLE_CLIENT_SECRET: "" },
@@ -3423,52 +3413,6 @@ function ragMsg(text, isError, persist) {
   if (text && !persist) _ragMsgTimer = setTimeout(() => { s.textContent = ''; }, 5000);
 }
 
-async function ragUpload(files) {
-  if (!files || files.length === 0) return;
-  ragMsg('Uploading ' + files.length + ' file(s)...', false, true);
-  const fd = new FormData();
-  for (const f of files) fd.append('files', f);
-  try {
-    const res = await fetch('/api/personal/upload', { method: 'POST', body: fd });
-    const data = await res.json();
-    if (data.success) { ragMsg(`Uploaded ${data.uploaded.length} file(s), ${data.indexed_count} chunks indexed`); loadRag(); }
-    else ragMsg(data.detail || 'Upload failed', true);
-  } catch (e) { ragMsg('Upload error: ' + e.message, true); }
-}
-
-function initRag() {
-  const dropZone = el('adm-ragDropZone');
-  const fileInput = el('adm-ragFileInput');
-  dropZone.addEventListener('click', () => fileInput.click());
-  fileInput.addEventListener('change', () => ragUpload(fileInput.files));
-  dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('dragover'); });
-  dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
-  dropZone.addEventListener('drop', e => { e.preventDefault(); dropZone.classList.remove('dragover'); ragUpload(e.dataTransfer.files); });
-  el('adm-ragAddDirBtn').addEventListener('click', async () => {
-    const dir = el('adm-ragDirInput').value.trim();
-    if (!dir) return;
-    const btn = el('adm-ragAddDirBtn');
-    btn.disabled = true; btn.textContent = 'Indexing...';
-    try {
-      const res = await fetch('/api/personal/add_directory', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ directory: dir }) });
-      const data = await res.json();
-      if (data.success) { ragMsg(`Indexed ${data.indexed_count} chunks from directory`); el('adm-ragDirInput').value = ''; loadRag(); }
-      else ragMsg(data.detail || data.message || 'Failed', true);
-    } catch (e) { ragMsg('Error: ' + e.message, true); }
-    btn.disabled = false; btn.textContent = 'Add Directory';
-  });
-  el('adm-ragReloadBtn').addEventListener('click', async () => {
-    const btn = el('adm-ragReloadBtn');
-    btn.disabled = true; btn.textContent = 'Reloading...';
-    try {
-      const res = await fetch('/api/personal/reload', { method: 'POST' });
-      const data = await res.json();
-      ragMsg(`Index reloaded: ${data.count} documents`);
-      loadRag();
-    } catch (e) { ragMsg('Reload failed: ' + e.message, true); }
-    btn.disabled = false; btn.textContent = 'Reload Index';
-  });
-}
 
 /* ═══════════════════════════════════════════
    SYSTEM TAB — Tokens
@@ -3694,52 +3638,6 @@ async function loadWebhooks() {
   } catch (e) { list.innerHTML = '<div class="admin-error">Failed to load webhooks</div>'; }
 }
 
-function initWebhookForm() {
-  el('adm-whAddBtn').addEventListener('click', async () => {
-    const msg = el('adm-whMsg');
-    msg.textContent = ''; msg.className = '';
-    const name = el('adm-whName').value.trim();
-    const url = el('adm-whUrl').value.trim();
-    const secret = el('adm-whSecret').value.trim();
-    const events = Array.from(modalEl.querySelectorAll('.adm-wh-event:checked')).map(e => e.value).join(',');
-    if (!name) { msg.textContent = 'Name is required'; msg.className = 'admin-error'; return; }
-    if (!url) { msg.textContent = 'URL is required'; msg.className = 'admin-error'; return; }
-    if (!events) { msg.textContent = 'Select at least one event'; msg.className = 'admin-error'; return; }
-    const fd = new FormData();
-    fd.append('name', name); fd.append('url', url); fd.append('secret', secret); fd.append('events', events);
-    try {
-      const res = await fetch('/api/webhooks', { method: 'POST', body: fd, credentials: 'same-origin' });
-      if (res.ok) { msg.textContent = 'Webhook added'; msg.className = 'admin-success'; el('adm-whName').value = ''; el('adm-whUrl').value = ''; el('adm-whSecret').value = ''; loadWebhooks(); }
-      else { const d = await res.json(); msg.textContent = d.detail || 'Failed'; msg.className = 'admin-error'; }
-    } catch (e) { msg.textContent = 'Failed: ' + e.message; msg.className = 'admin-error'; }
-  });
-}
-
-/* ── Features ── */
-const featureLabels = {
-  web_search: 'Web Search', deep_research: 'Deep Research',
-  memory: 'Memory', document_editor: 'Document Editor', rag: 'RAG Knowledge Base', sensitive_filter: 'Sensitive Info Filter',
-  gallery: 'Gallery'
-};
-
-async function loadFeatures() {
-  const container = el('adm-featureToggles');
-  try {
-    const res = await fetch('/api/auth/features', { credentials: 'same-origin' });
-    const features = await res.json();
-    container.innerHTML = Object.entries(featureLabels).map(([key, label]) => `
-      <div class="admin-toggle-row" style="padding:0.4rem 0;border-bottom:1px solid var(--border);">
-        <div class="admin-toggle-label">${label}</div>
-        <label class="admin-switch"><input type="checkbox" data-adm-feature="${key}" ${features[key] ? 'checked' : ''}><span class="admin-slider"></span></label>
-      </div>`).join('');
-    container.querySelectorAll('input[data-adm-feature]').forEach(toggle => {
-      toggle.addEventListener('change', async () => {
-        const body = {}; body[toggle.dataset.admFeature] = toggle.checked;
-        await fetch('/api/auth/features', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      });
-    });
-  } catch (e) { container.innerHTML = '<div class="admin-error">Failed to load features</div>'; }
-}
 
 /* ── CalDAV Config ── */
 function initCalDAV() {

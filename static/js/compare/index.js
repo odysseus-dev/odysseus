@@ -1266,64 +1266,6 @@ function _exportPrint() {
   w.document.close();
 }
 
-async function _exportComparison(btn) {
-  const grid = document.querySelector('.compare-grid');
-  if (!grid) return;
-  const panes = grid.querySelectorAll('.compare-pane');
-  if (!panes.length) return;
-
-  const prompt = state._lastPrompt || '(no prompt yet — run a comparison first)';
-  const expected = state._expectedAnswer || '';
-  const date = new Date().toISOString().slice(0, 19).replace('T', ' ');
-
-  let md = '# Compare\n\n';
-  md += '**When:** ' + date + '\n';
-  md += '**Type:** ' + (state._compareMode || 'chat') + (state._blindMode ? ' (blind)' : '') + '\n';
-  md += '**Prompt:**\n\n```\n' + prompt + '\n```\n\n';
-  if (expected) md += '**Expected answer:** `' + expected + '`\n\n';
-
-  panes.forEach((pane, i) => {
-    const m = state._selectedModels[i];
-    const name = m ? (m.name || m.model) + (m.endpointName ? ' (' + m.endpointName + ')' : '') : 'Model ' + (i + 1);
-    const body = pane.querySelector('.compare-text-content, .msg-body, .body');
-    const text = body ? (body.innerText || body.textContent || '').trim() : '';
-    const metrics = state._paneMetrics[i];
-    const grade = pane.querySelector('.pane-grade-badge');
-    const gradeMark = grade ? (grade.classList.contains('pass') ? ' ✓' : ' ✗') : '';
-
-    md += '## ' + name + gradeMark + '\n\n';
-    if (metrics) {
-      const bits = [];
-      if (metrics.output_tokens != null) bits.push(metrics.output_tokens + ' tokens');
-      if (metrics.tokens_per_second != null) bits.push(metrics.tokens_per_second + ' tok/s');
-      if (metrics.response_time != null) bits.push(metrics.response_time + 's');
-      if (bits.length) md += '_' + bits.join(' · ') + '_\n\n';
-    }
-    md += text ? text + '\n\n' : '_(no response)_\n\n';
-    md += '---\n\n';
-  });
-
-  // Copy to clipboard
-  const origLabel = btn ? btn.innerHTML : '';
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(md);
-    } else {
-      const ta = document.createElement('textarea');
-      ta.value = md; document.body.appendChild(ta);
-      ta.select(); document.execCommand('copy'); ta.remove();
-    }
-    if (btn) {
-      btn.innerHTML = '<span style="font-size:11px;">Copied!</span>';
-      setTimeout(() => { btn.innerHTML = origLabel; }, 1500);
-    }
-  } catch (e) {
-    if (btn) {
-      btn.innerHTML = '<span style="font-size:11px;color:var(--color-error);">Failed</span>';
-      setTimeout(() => { btn.innerHTML = origLabel; }, 2000);
-    }
-  }
-}
 
 /**
  * Build the eval-prompts picker — shown only during compare. Mirrors the

@@ -19,9 +19,6 @@ function writeUint32(view, offset, value) {
   view.setUint32(offset, value >>> 0, false);
 }
 
-function writeUint64(view, offset, value) {
-  view.setBigUint64(offset, BigInt(value), false);
-}
 
 /** PackBits (RLE) encode a byte array. */
 export function packBits(input) {
@@ -402,10 +399,8 @@ export function decodeLayeredPsd(arrayBuffer) {
   const sectionLength = psb ? Number(view.getBigUint64(offset, false)) : view.getUint32(offset, false);
   offset += longLen;
   if (!sectionLength) return { width, height, layers: [] };
-  const sectionEnd = offset + sectionLength;
   const layerInfoLength = psb ? Number(view.getBigUint64(offset, false)) : view.getUint32(offset, false);
   offset += longLen;
-  const layerInfoEnd = offset + layerInfoLength;
   const rawCount = view.getInt16(offset, false);
   offset += 2;
   const layerCount = Math.abs(rawCount);

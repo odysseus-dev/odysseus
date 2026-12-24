@@ -903,41 +903,6 @@ export function _tmuxGracefulKill(task) {
   return _onTaskHost(task, `tmux send-keys -t ${task.sessionId} C-c 2>/dev/null; sleep 2; tmux kill-session -t ${task.sessionId} 2>/dev/null`);
 }
 
-// Force-kill escalation: SIGKILL the tmux pane's owning PID and any children,
-// then nuke the session. Use AFTER the graceful kill when the process is
-// still detected — vLLM sometimes ignores SIGINT during model init, and a
-// stuck CUDA context can survive `tmux kill-session` alone.
-export function _tmuxForceKill(task) {
-  if (_isWindows(task)) {
-    // Windows graceful path already does Stop-Process -Force, so the same
-    // command serves as the "force" variant.
-    return _tmuxGracefulKill(task);
-  }
-  const sid = task.sessionId;
-  const inner =
-    `PIDS=$(tmux list-panes -t ${sid} -F "#{pane_pid}" 2>/dev/null); ` +
-    `if [ -n "$PIDS" ]; then ` +
-    `  for P in $PIDS; do ` +
-    `    pkill -KILL -P "$P" 2>/dev/null; ` +
-    `    kill -9 "$P" 2>/dev/null; ` +
-    `  done; ` +
-    `fi; ` +
-    `tmux kill-session -t ${sid} 2>/dev/null`;
-  return _onTaskHost(task, inner);
-}
-
-// Returns a shell snippet that prints "ALIVE" if the tmux session still
-// exists (or its main PID is still listed in /proc), "DEAD" otherwise.
-// Used by the Stop-all escalation to decide whether to force-kill.
-export function _tmuxIsAliveCheck(task) {
-  if (_isWindows(task)) {
-    // Skip the check on Windows — the graceful path already force-kills.
-    return null;
-  }
-  const sid = task.sessionId;
-  const inner = `if tmux has-session -t ${sid} 2>/dev/null; then echo ALIVE; else echo DEAD; fi`;
-  return _onTaskHost(task, inner);
-}
 
 function _taskLooksOllama(task, outputText = '') {
   const haystack = `${task?.payload?.backend || ''} ${task?.payload?._cmd || ''} ${task?.payload?._fields?.backend || ''} ${outputText || ''}`;
@@ -1579,41 +1544,6 @@ export async function _serveAutoRetry(panel, flag) {
 }
 
 // ── Edit-command prompt ──
-// Shows a small modal with a textarea pre-filled with the current serve cmd.
-// Resolves to the edited string on Save, or null on Cancel.
-function _promptEditServeCmd(currentCmd) {
-  return new Promise((resolve) => {
-    const overlay = document.createElement('div');
-    overlay.className = 'cookbook-edit-overlay';
-    overlay.innerHTML = `
-      <div class="cookbook-edit-modal">
-        <div class="cookbook-edit-title">Edit serve command</div>
-        <textarea class="cookbook-edit-textarea" spellcheck="false"></textarea>
-        <div class="cookbook-edit-actions">
-          <button class="cookbook-edit-cancel memory-toolbar-btn">Cancel</button>
-          <button class="cookbook-edit-save memory-toolbar-btn">Save &amp; relaunch</button>
-        </div>
-      </div>`;
-    const ta = overlay.querySelector('.cookbook-edit-textarea');
-    ta.value = currentCmd || '';
-    document.body.appendChild(overlay);
-    setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
-
-    const close = (result) => {
-      overlay.remove();
-      document.removeEventListener('keydown', onKey);
-      resolve(result);
-    };
-    const onKey = (e) => {
-      if (e.key === 'Escape') close(null);
-      else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) close(ta.value.trim() || null);
-    };
-    overlay.querySelector('.cookbook-edit-cancel').addEventListener('click', () => close(null));
-    overlay.querySelector('.cookbook-edit-save').addEventListener('click', () => close(ta.value.trim() || null));
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(null); });
-    document.addEventListener('keydown', onKey);
-  });
-}
 
 // ── Launch serve task ──
 
@@ -2075,7 +2005,6 @@ export function _renderRunningTab() {
     const bodyId = `server-body-${safeKey}`;
     let sec = _ensureSection(sectionCls, sg.name, allTasks);
     if (allTasks.length && !sec.querySelector('.cookbook-section-header')) {
-      const clearId = `clear-server-${key || 'local'}`;
       // Glowy status dot next to the server name (like the Settings server card):
       // green when reachable, red if any serve task on it is crashed/unreachable.
       const _secDot = (key && allTasks.some(_serveTaskFailed)) ? 'fail' : 'ok';

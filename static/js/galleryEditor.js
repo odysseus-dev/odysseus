@@ -943,7 +943,6 @@ const _transformSession = createTransformSession({
 const _startTransform      = _transformSession.startTransform;
 const _startSelectionTransform = _transformSession.startSelectionTransform;
 const _openTransformPopup  = _transformSession.openTransformPopup;
-const _closeTransformPopup = _transformSession.closeTransformPopup;
 const _reapplyTransform    = _transformSession.reapplyTransform;
 const _nudgeTransform      = _transformSession.nudgeTransform;
 const _confirmTransform    = _transformSession.confirmTransform;

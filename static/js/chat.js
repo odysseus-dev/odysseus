@@ -45,7 +45,6 @@ import { invalidateSettings } from './appConfig.js';
   const RESEARCH_TIMEOUT_MS = 360000;
   const DEFAULT_TIMEOUT_MS = 120000;
   const RUN_ID_ABORT_GRACE_MS = 2000; // timeout waits this long for a run-id header before hard-aborting
-  const RESEARCH_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>';
 
   // Inline chat images share the editor's 8192px dimension ceiling, with a
   // conservative 16MP budget for its multiple canvas surfaces. No blob URLs are
@@ -216,9 +215,6 @@ import { invalidateSettings } from './appConfig.js';
     return null;
   }
 
-  function _currentAttachedImageUrl(container, action) {
-    return _attachedImageForTurn(container, action);
-  }
 
   function _notifyError(msg) {
     try {
@@ -1661,48 +1657,6 @@ import { invalidateSettings } from './appConfig.js';
   // stripToolBlocks and roleTimestamp now in chatRenderer.js
   var stripToolBlocks = chatRenderer.stripToolBlocks;
 
-  function _normalizeEndpointForCompare(url) {
-    if (!url) return '';
-    try {
-      const u = new URL(String(url), window.location.origin);
-      let path = u.pathname.replace(/\/+$/, '');
-      const suffixes = [
-        '/v1/chat/completions', '/chat/completions',
-        '/v1/completions', '/completions',
-        '/v1/messages', '/messages',
-        '/v1/models', '/models',
-      ];
-      for (const suffix of suffixes) {
-        if (path.toLowerCase().endsWith(suffix)) {
-          path = path.slice(0, -suffix.length).replace(/\/+$/, '');
-          break;
-        }
-      }
-      return (u.origin + path).toLowerCase();
-    } catch (_) {
-      return String(url).trim().replace(/\/+$/, '').toLowerCase();
-    }
-  }
-
-  async function _probeCurrentEndpointStatus(endpointUrl, signal) {
-    const target = _normalizeEndpointForCompare(endpointUrl);
-    if (!target) return null;
-    const modelsRes = await fetch(`${API_BASE}/api/models`, { credentials: 'same-origin', signal });
-    if (!modelsRes.ok) return null;
-    const modelsData = await modelsRes.json().catch(() => ({}));
-    const item = (modelsData.items || []).find(ep =>
-      _normalizeEndpointForCompare(ep.url || ep.endpoint_url || ep.base_url) === target
-    );
-    if (!item || !item.endpoint_id) return null;
-
-    const probesRes = await fetch(`${API_BASE}/api/model-endpoints/probe-local`, {
-      credentials: 'same-origin',
-      signal,
-    });
-    if (!probesRes.ok) return null;
-    const probes = await probesRes.json().catch(() => ({}));
-    return probes[item.endpoint_id] || null;
-  }
 
   /**
    * Initialize with dependencies
@@ -2475,7 +2429,6 @@ import { invalidateSettings } from './appConfig.js';
 
 
     const messageInput = el('message');
-    const originalBtnText = submitBtn ? submitBtn.innerHTML : '';
 
     // Re-enable the textarea now that we've handed off to the stream: the
     // user wants to compose the next message while the AI is still talking.
@@ -2590,19 +2543,6 @@ import { invalidateSettings } from './appConfig.js';
     const clearFirstTokenWaitTimers = () => {
       firstTokenWaitTimers.forEach(t => { try { clearTimeout(t); } catch (_) {} });
       firstTokenWaitTimers = [];
-    };
-    const scheduleFirstTokenWaitMessages = () => {
-      clearFirstTokenWaitTimers();
-      const steps = [
-        [20000, 'Still waiting for first token'],
-        [60000, 'Large local model is pre-filling context'],
-        [120000, 'Still working - no tokens yet from the model'],
-      ];
-      firstTokenWaitTimers = steps.map(([ms, text]) => setTimeout(() => {
-        if (!accumulated && spinner && spinner.element && !(abortCtrl && abortCtrl.signal.aborted)) {
-          spinner.updateMessage(text);
-        }
-      }, ms));
     };
     const clearProcessingProbe = () => {
       if (processingProbeTimer) {
@@ -3552,10 +3492,6 @@ import { invalidateSettings } from './appConfig.js';
         uiModule.scrollHistory();
       }
 
-      function _replaceThinkingSpinner(label) {
-        _removeThinkingSpinner();
-        _showThinkingSpinner(label);
-      }
 
       // Show waiting feedback only between tool rounds, never infer thinking
       // from a text pause (which also occurs while a finished reply is saved).
@@ -6197,39 +6133,6 @@ import { invalidateSettings } from './appConfig.js';
     const b = document.getElementById('stall-banner');
     if (b) b.remove();
     _stallBannerShown = false;
-  }
-  function _showStallBanner(secs) {
-    if (document.getElementById('stall-banner')) return;
-    _stallBannerShown = true;
-    const box = document.getElementById('chat-history');
-    if (!box) return;
-    const bar = document.createElement('div');
-    bar.id = 'stall-banner';
-    bar.className = 'stall-banner';
-    const mins = Math.floor(secs / 60);
-    const label = mins >= 1 ? `${mins}m` : `${secs}s`;
-    bar.innerHTML = `<span class="stall-banner-txt">Quiet for ${label} — still working?</span>`;
-    const cont = document.createElement('button');
-    cont.className = 'stall-banner-btn';
-    cont.textContent = 'Nudge it';
-    cont.title = 'Stop the stalled stream and ask it to continue';
-    cont.addEventListener('click', () => {
-      _removeStallBanner();
-      const mi = uiModule.el('message');
-      if (mi) {
-        mi.value = 'Are you still working? If you stopped, continue exactly where you left off and finish the task.';
-        const sb = document.querySelector('.send-btn');
-        if (sb) sb.click();
-      }
-    });
-    const stop = document.createElement('button');
-    stop.className = 'stall-banner-btn stall-banner-stop';
-    stop.textContent = 'Stop';
-    stop.addEventListener('click', () => { _removeStallBanner(); abortCurrentRequest(true); });
-    bar.appendChild(cont);
-    bar.appendChild(stop);
-    box.appendChild(bar);
-    if (uiModule.scrollHistory) uiModule.scrollHistory();
   }
   async function _probeStaleLocalStream() {
     const active = _getForegroundStreamState();
