@@ -876,9 +876,9 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         if owner_is_admin_or_single_user(owner):
             # Generic API operations still require a separately bound approval.
             tools.add('app_api')
-            from src.integrations import load_integrations
+            from src.integrations import enabled_integrations
 
-            if load_integrations():
+            if enabled_integrations():
                 tools.add('api_call')
             else:
                 tools.discard('api_call')

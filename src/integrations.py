@@ -744,29 +744,19 @@ async def execute_api_call(
 
 
 # ---------------------------------------------------------------------------
-# System prompt helper
+# What the agent is told
 # ---------------------------------------------------------------------------
 
-def get_integrations_prompt() -> str:
-    """Return a string describing all enabled integrations for system prompt injection.
+def enabled_integrations() -> List[Dict[str, Any]]:
+    return [item for item in load_integrations() if item.get("enabled", True)]
 
-    Returns empty string if no integrations are enabled.
-    """
-    integrations = load_integrations()
-    enabled = [i for i in integrations if i.get("enabled", True)]
-    if not enabled:
-        return ""
 
-    lines = ["You have access to the following API integrations via the api_call tool:\n"]
-    for integ in enabled:
-        name = integ.get("name", integ.get("id", "unknown"))
-        lines.append(f"## {name} (id: {integ['id']})")
-        desc = integ.get("description", "")
-        if desc:
-            lines.append(desc)
-        lines.append("")
-
-    return "\n".join(lines)
+def describe_integrations() -> str:
+    """The name of every enabled integration and what the admin wrote about it."""
+    return "\n\n".join(
+        f"{item.get('name') or item['id']}: {item.get('description') or 'no description'}"
+        for item in enabled_integrations()
+    )
 
 
 # ---------------------------------------------------------------------------
