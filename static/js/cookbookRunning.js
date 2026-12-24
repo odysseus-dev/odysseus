@@ -3906,8 +3906,14 @@ async function _probeEndpointUntilOnline(epId, host, port) {
   }
 }
 
-async function _pollBackgroundStatus() {
-  if (!_canBackgroundPoll() || _bgPollInFlight) return;
+// Somebody opened the window: show the real status now. The regular poll waits
+// while a chat is busy and for the first seconds after the page has loaded.
+export async function _refreshTaskStatus() {
+  if (_loadTasks().length) await _pollBackgroundStatus(true);
+}
+
+async function _pollBackgroundStatus(now = false) {
+  if (_bgPollInFlight || !(now || _canBackgroundPoll())) return;
   _bgPollInFlight = true;
   try {
     // Pull any tasks the server knows about that aren't in localStorage

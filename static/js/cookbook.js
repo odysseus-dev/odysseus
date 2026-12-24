@@ -18,7 +18,7 @@ import {
   initRunning, _loadTasks, _saveTasks, _addTask, _removeTask, _tmuxCmd, _renderRunningTab,
   _clearCookbookNotif, _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace,
   _serveAutoRetryRemove, _startBackgroundMonitor, _syncFromServer, _retryDownload,
-  _nextAvailablePort, _selfHealStaleTasks,
+  _nextAvailablePort, _refreshTaskStatus, _selfHealStaleTasks,
 } from './cookbookRunning.js';
 
 import {
@@ -3456,6 +3456,7 @@ export async function open(opts) {
   // listeners; the full shell refresh handles server/settings changes in the
   // other tabs when no field is being edited.
   _stateSync.then((synced) => {
+    _refreshTaskStatus();
     if (!synced || modal.classList.contains('hidden') || _openGeneration !== _cookbookOpenGeneration) return;
     const activeTab = modal.querySelector('.cookbook-tab.active')?.dataset?.backend || '';
     const active = document.activeElement;
@@ -3600,9 +3601,7 @@ async function _refreshSharedCookbookState(reason = '') {
     try { Object.assign(_envState, _readStoredEnvState()); } catch {}
     const modal = document.getElementById('cookbook-modal');
     const activeTab = modal?.querySelector('.cookbook-tab.active')?.dataset?.backend || '';
-    if (activeTab === 'Running') {
-      _renderRunningTab();
-    } else if (activeTab === 'Settings') {
+    if (activeTab === 'Settings') {
       const active = document.activeElement;
       const editingSettings = active && active.closest && active.closest('.cookbook-settings-stack');
       if (!editingSettings) {
@@ -3621,9 +3620,11 @@ async function _refreshSharedCookbookState(reason = '') {
 document.addEventListener('cookbook:state-synced', () => {
   try { Object.assign(_envState, _readStoredEnvState()); } catch {}
   if (isVisible()) {
+    // On every tab: this also adds the Active tab when the window opened before
+    // the first state arrived, or another device started a server.
+    _renderRunningTab();
     const activeTab = document.querySelector('#cookbook-modal .cookbook-tab.active')?.dataset?.backend || '';
-    if (activeTab === 'Running') _renderRunningTab();
-    else if (activeTab === 'Serve') _rerenderCachedModels();
+    if (activeTab === 'Serve') _rerenderCachedModels();
   }
 });
 
