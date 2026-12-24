@@ -1172,12 +1172,14 @@ class TaskScheduler:
                     actual_model = outcome.actual_model if outcome is not None else None
                     run.status = outcome.scheduler_status if outcome is not None else "success"
                     run.result = str(result)
-                    if outcome is not None and outcome.completion is not None:
-                        # Retain the gate's reason and unverified distinction in
-                        # the existing log column without changing run statuses.
-                        run.steps = json.dumps([{
-                            "type": "completion_decision", "data": outcome.completion,
-                        }])
+                    # Retain the gate's reason and unverified distinction in
+                    # the existing log column without changing run statuses.
+                    steps = [] if outcome is None else [
+                        *([{"type": "completion_decision", "data": outcome.completion}]
+                          if outcome.completion is not None else []),
+                        *([{"type": "images_as_links"}] if outcome.images_as_links else [])]
+                    if steps:
+                        run.steps = json.dumps(steps)
                     if outcome is not None and run.status != "success":
                         run.error = outcome.scheduler_error
                 if not authority.owner_is_current():
@@ -2083,6 +2085,8 @@ class TaskScheduler:
             meta["model"] = model_name
         if crew and crew.is_default_assistant:
             meta.update({"source": "cron", "task_id": task.id, "task_name": task.name})
+        if getattr(getattr(result, "outcome", None), "images_as_links", False):
+            meta["images_as_links"] = True
 
         # Use SessionManager for persistence so in-memory cache stays in sync
         if self._session_manager and session_id:

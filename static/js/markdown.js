@@ -84,6 +84,24 @@ function _loadStylesheet(href) {
   });
 }
 
+// An answer that mixes the user's own data with text from outside may name an
+// image whose address holds that data, and showing it would send the address.
+// While this is on, images from other sites are links and diagrams are code.
+// Documents (`shortcodes: false`) and notes follow their own rules.
+let _imagesAsLinks = false;
+
+/** On for the rest of the open chat; the first message of the next one turns it off. */
+export function setImagesAsLinks(on) {
+  _imagesAsLinks = !!on;
+}
+
+/** Run one synchronous render with its own setting. */
+export function withImagesAsLinks(on, render) {
+  const before = _imagesAsLinks;
+  _imagesAsLinks = !!on;
+  try { return render(); } finally { _imagesAsLinks = before; }
+}
+
 /**
  * Load Mermaid on first use and initialize it once.
  */
@@ -1508,7 +1526,9 @@ export function mdToHtml(src, opts) {
   // characters as placeholders, so they go back first: the sanitizer must
   // see `javascript\:` as the `javascript:` the page would end up with.
   const restoreNoteEscapes = html => (escapedChars.length ? html.replace(/___MD_ESC_(\d+)___/g, (_m, i) => escapeHtml(escapedChars[Number(i)])) : html);
-  const noteHtml = notesImages || notesDialect || interactiveTasks ? { images: notesImages } : null;
+  const imagesAsLinks = _imagesAsLinks && !notesImages && opts?.shortcodes !== false;
+  const noteHtml = notesImages || notesDialect || interactiveTasks || imagesAsLinks
+    ? { images: notesImages || imagesAsLinks } : null;
   const allowedHtmlBlocks = [];
   const codeBlocks = [];
   const inlineCodeBlocks = [];
@@ -1558,7 +1578,7 @@ export function mdToHtml(src, opts) {
     }
 
     // Mermaid diagrams: render as diagram instead of code block
-    if (lang && lang.toLowerCase() === 'mermaid') {
+    if (lang && lang.toLowerCase() === 'mermaid' && !imagesAsLinks) {
       const mermaidId = 'mermaid-' + Date.now() + '-' + mermaidBlocks.length;
       const raw = cleaned.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
       const placeholder = `___MERMAID_BLOCK_${mermaidBlocks.length}___`;
@@ -1730,6 +1750,7 @@ export function mdToHtml(src, opts) {
     alt = literal(alt);
     url = literal(url);
     if (title !== undefined) title = literal(title);
+    if (imagesAsLinks) return linkHtml(alt || url, url);
     if (!notesImages) return imageHtml(alt, url, title);
     // The image's markdown as written, for the editor's stamps.
     const stamps = (extra = '') => (sourceMap
@@ -2148,6 +2169,8 @@ const markdownModule = {
   squashOutsideCode,
   renderContent,
   processWithThinking,
+  setImagesAsLinks,
+  withImagesAsLinks,
   createCollapsible,
   hasUnclosedThinkTag,
   extractThinkingBlocks,

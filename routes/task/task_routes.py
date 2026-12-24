@@ -263,6 +263,7 @@ def _run_to_dict(r: TaskRun) -> dict:
         "error": r.error,
         "tokens_used": r.tokens_used,
         "model": r.model,
+        "images_as_links": '"images_as_links"' in (r.steps or ""),
     }
 
 

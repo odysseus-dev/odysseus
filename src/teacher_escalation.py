@@ -326,6 +326,7 @@ async def run_teacher_inline(
     request_authority=None,
     delegated_credential: bool = False,
     external_origin_seen: Optional[bool] = None,
+    own_data_read: bool = False,
 ):
     """Yield the teacher's turn as SSE events, live in the student's chat stream."""
     from src.settings import get_setting
@@ -395,6 +396,7 @@ async def run_teacher_inline(
             request_authority=request_authority,
             external_untrusted_context_seen=external_untrusted_context_seen,
             external_origin_seen=external_origin_seen,
+            own_data_read=own_data_read,
             client_runtime_context=deepcopy(client_runtime_context),
             plan_mode=plan_mode,
             delegated_credential=delegated_credential,

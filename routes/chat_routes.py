@@ -427,8 +427,9 @@ def _native_runtime_requires_local_browser(client_runtime_context):
 class _AgentRenderState:
     """Track replacement snapshots versus resumed synthesis at the SSE boundary."""
 
-    def __init__(self, takeover=None):
+    def __init__(self, takeover=None, images_as_links=False):
         self.takeover = takeover  # why a teacher answers instead of the chosen model
+        self.images_as_links = images_as_links  # see ToolRunSecurityContext.mixes_own_data
         self.owner = "streamed"
         self.content = ""
         self.replaced_turn = False
@@ -439,6 +440,7 @@ class _AgentRenderState:
         event = dict(event)
         if event.get("type") == "agent_step":
             self._round_start = len(self.content)
+            self.images_as_links |= event.get("images_as_links") is True
         elif event.get("delta") == THINKING_END and not event.get("thinking"):
             # What this round wrote so far was reasoning without an opening tag.
             self.unopened_thinking = self.content[self._round_start:]
@@ -473,6 +475,8 @@ class _AgentRenderState:
             result["replacement_scope"] = "turn"
         if self.takeover:
             result["takeover"] = self.takeover
+        if self.images_as_links:
+            result["images_as_links"] = True
         return result
 
     def message_saved(self, message_id):
@@ -5399,7 +5403,8 @@ def setup_chat_routes(
                                         if _saved_id:
                                             yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
                                     _render_state = _AgentRenderState(takeover={
-                                        key: data.get(key) for key in ("model", "student_failure")})
+                                        key: data.get(key) for key in ("model", "student_failure")},
+                                        images_as_links=_render_state.images_as_links)
                                     _requested_model = data.get("model") or _requested_model
                                     _agent_requested_route = {}
                                     _agent_actual_endpoint_id = _agent_actual_endpoint_label = None
@@ -5603,6 +5608,7 @@ def setup_chat_routes(
                                 full_response,
                                 {
                                     "stopped": True,
+                                    **({"images_as_links": True} if _render_state.images_as_links else {}),
                                     "model": _actual_model or _answered_by or _requested_model,
                                     "requested_model": _requested_model,
                                     "endpoint_id": _agent_actual_endpoint_id,

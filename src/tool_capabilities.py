@@ -1032,6 +1032,29 @@ POST_EXTERNAL_BLOCKED_EFFECTS = frozenset(
 )
 
 
+# Reading these never asks: it shows the user's own data to the user's own model.
+# Passwords, MCP servers and administrator settings are left out on purpose.
+_OWN_DATA_READERS = frozenset({
+    "extract_text", "get_editor_screenshot", "list_cached_models", "list_cookbook_servers",
+    "list_downloads", "list_email_accounts", "list_emails", "list_models", "list_serve_presets",
+    "list_served_models", "list_sessions", "manage_calendar", "manage_contact", "manage_documents",
+    "manage_memory", "manage_notes", "manage_research", "manage_session", "manage_skills",
+    "manage_tasks", "read_email", "resolve_contact", "scan_email_unsubscribes", "scan_spam",
+    "search_chats", "search_emails", "tail_serve_output",
+})
+# These contact an address that the model chooses, so they could carry data out.
+_CHOSEN_ADDRESS_TOOLS = frozenset({"pdf_extract", "private_browser", "youtube_tool"})
+
+
+def _written_outside(source: str) -> bool:
+    """Whether a context source can hold text that the user did not write or keep themselves."""
+    tool = source.removeprefix("tool result: ")
+    if tool in _CONTROL_PLANE_CONTEXT_SOURCES:
+        return False
+    return tool in BUILTIN_EMAIL_TOOLS or not (
+        capabilities_for_tool(tool).effects <= {ToolEffect.READ_PRIVATE, ToolEffect.WRITE_PRIVATE})
+
+
 # Always on. ODYSSEUS_TOOL_APPROVAL_GATE used to switch the gate off for every
 # chat, owner and run with no scope, lifetime or revocation, which made
 # autonomous execution the same thing as unrestricted authorization. It is
@@ -1444,6 +1467,12 @@ class ToolRunSecurityContext:
     # None means "unknown": an inherited taint then counts as external. Only a
     # server handoff that tracked the origin (a teacher takeover) passes False.
     external_origin_seen: bool | None = None
+    # The user's data is in this run. Together with outside text, which may ask
+    # to send it away, the answer must not contact other sites (`mixes_own_data`).
+    own_data_read: bool = False
+    # It was read after outside text was seen, so that text may have asked for
+    # it: contacting an address of the model's choice asks first.
+    private_read_after_outside: bool = False
     # Owner and workspace a replayed observation's signature must match.
     provenance_owner: str = ""
     provenance_workspace: str = ""
@@ -1462,6 +1491,7 @@ class ToolRunSecurityContext:
             )
         ):
             self.prompt_external_untrusted_seen = True
+        self.private_read_after_outside |= self.mixes_own_data
 
     def observe_messages(self, messages: Iterable[dict]) -> None:
         """Promote untrusted prompt context without deriving authority from messages."""
@@ -1481,6 +1511,7 @@ class ToolRunSecurityContext:
                     self.external_origin_seen = True
                 continue
             source = str(metadata.get("source") or "").strip().casefold()
+            self._note_private_read(source.removeprefix("tool result: "))
             if source and source not in self.external_sources:
                 self.external_sources.append(source)
             self.external_untrusted_context_seen = True
@@ -1489,6 +1520,21 @@ class ToolRunSecurityContext:
                 self.external_origin_seen = True
         if messages_contain_untrusted_beyond_note(message_list):
             self.untrusted_beyond_note = True
+
+    @property
+    def _outside_text_seen(self) -> bool:
+        return self.external_untrusted_context_seen and (
+            not self.external_sources or any(map(_written_outside, self.external_sources)))
+
+    @property
+    def mixes_own_data(self) -> bool:
+        """The user's data and outside text are in one run: images in its answer show as links."""
+        return self.own_data_read and self._outside_text_seen
+
+    def _note_private_read(self, tool_name: Any) -> None:
+        if tool_name in _OWN_DATA_READERS:
+            self.own_data_read = True
+            self.private_read_after_outside |= self._outside_text_seen
 
     def _verified_workspace_carrier(self, message: dict, metadata: dict) -> bool:
         from src.observation_provenance import verify_carrier
@@ -1591,19 +1637,16 @@ class ToolRunSecurityContext:
         )
         if control_plane_only and capabilities.known and not (capabilities.effects - read_only_effects):
             return ToolGateDecision(True)
-        if control_plane_only and tool_name == "manage_skills":
-            try:
-                action = str(json.loads(content or "{}").get("action") or "").strip().lower()
-            except (TypeError, ValueError, json.JSONDecodeError, AttributeError):
-                action = str(content or "").strip().splitlines()[0].lower()
-            if action in {"list", "index", "search", "view", "view_ref"}:
-                return ToolGateDecision(True)
         if not capabilities.known:
             return ToolGateDecision(
                 False,
                 "external untrusted context blocks unknown/high-impact tool",
             )
+        if self.private_read_after_outside and tool_name in _CHOSEN_ADDRESS_TOOLS:
+            return ToolGateDecision(False, "opening an address after reading private data needs approval")
         blocked_effects = capabilities.effects & POST_EXTERNAL_BLOCKED_EFFECTS
+        if blocked_effects == {ToolEffect.READ_PRIVATE} and tool_name in _OWN_DATA_READERS:
+            return ToolGateDecision(True)
         if blocked_effects:
             effects = ", ".join(sorted(effect.value for effect in blocked_effects))
             return ToolGateDecision(
@@ -1620,6 +1663,7 @@ class ToolRunSecurityContext:
     ) -> None:
         if not tool_result_should_arm_gate(tool_name, result, content):
             return
+        self._note_private_read(tool_name)
         self.external_untrusted_context_seen = True
         from src.observation_provenance import is_workspace_observation
         if not (self.provenance_workspace and is_workspace_observation(tool_name, content, result)):

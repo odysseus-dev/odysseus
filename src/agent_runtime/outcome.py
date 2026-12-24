@@ -48,6 +48,7 @@ class RunOutcome:
     retry_safe: bool = False
     parent_run_id: str | None = None
     actual_model: str | None = None
+    images_as_links: bool = False  # see ToolRunSecurityContext.mixes_own_data
     # Operations the server refused (authorization denied). Read from the
     # server-authored action receipt, never from model text.
     refusals: list[dict] = field(default_factory=list)
@@ -327,6 +328,7 @@ class OutcomeReader:
         if kind in {'cancelled', 'stopped'}:
             self._cancelled = True
         if kind == 'agent_step':
+            out.images_as_links |= data.get('images_as_links') is True
             self._round = data.get('round', self._round)
         if kind in {'tool_start', 'tool_progress', 'tool_output'}:
             self._dispatched = True

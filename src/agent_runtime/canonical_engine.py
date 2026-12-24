@@ -919,6 +919,7 @@ async def stream_execution(options, profile):
             external_untrusted_context_seen=bool(options.get('external_untrusted_context_seen')),
             external_origin_seen=(options['external_origin_seen']
                                   if type(options.get('external_origin_seen')) is bool else None),
+            own_data_read=bool(options.get('own_data_read')),
             delegated_credential=bool(options.get('delegated_credential')),
             unattended_tools=NATIVE_WORKSPACE_TOOLS if native else frozenset(),
             approval_gate_bypassed=bool(
@@ -1483,7 +1484,8 @@ async def stream_execution(options, profile):
                     state.transition(Phase.MODEL)
                     state.rounds += 1
                     state.usage.begin_round()
-                    yield event({'type': 'agent_step', 'round': state.rounds})
+                    yield event({'type': 'agent_step', 'round': state.rounds,
+                                 **({'images_as_links': True} if security.mixes_own_data else {})})
                 if context_budget and d13 is None and not defer_context and approval_exchange is None:
                     requested_output = max(0, int(options.get('max_tokens', 4096) or 0))
                     history = trim_for_context(history, max(1, int(context_budget) - requested_output))
@@ -1864,6 +1866,7 @@ async def stream_execution(options, profile):
             active_document=options.get('active_document'), active_email=options.get('active_email'),
             external_untrusted_context_seen=security.external_untrusted_context_seen,
             external_origin_seen=security.external_origin_seen,
+            own_data_read=security.own_data_read,
             client_runtime_context=options.get('client_runtime_context'), plan_mode=bool(options.get('plan_mode')),
             delegated_credential=bool(options.get('delegated_credential')),
         )

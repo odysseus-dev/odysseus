@@ -5242,6 +5242,7 @@ import { invalidateSettings } from './appConfig.js';
 
               } else if (json.type === 'agent_step') {
                 if (!_turnRendering.accepts(json)) continue;
+                if (json.images_as_links && !_isBg) markdownModule.setImagesAsLinks(true);
                 if (!startsContinuationRound(json)) {
                   // Keep the current label stable; the TTFT ticker owns it
                   // until visible output arrives.
@@ -6616,6 +6617,7 @@ import { invalidateSettings } from './appConfig.js';
               replayNodes.push(note);
               startReplayRound();
             } else if (json.type === 'agent_step') {
+              if (json.images_as_links) markdownModule.setImagesAsLinks(true);
               if (replayRendering.accepts(json) && startsContinuationRound(json)) startReplayRound();
             }
           }

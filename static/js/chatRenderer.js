@@ -3319,6 +3319,8 @@ export function addMessage(role, content, modelName, metadata) {
     if (role === 'user') _answerAskUserCards(box, Array.isArray(content) ? markdownModule.renderContent(content) : content);
 
     if (role === 'assistant' && metadata?.takeover) box.appendChild(takeoverNote(metadata.takeover));
+    if (metadata?.images_as_links) markdownModule.setImagesAsLinks(true);
+    else if (!box.querySelector('.msg')) markdownModule.setImagesAsLinks(false);
 
     var esc = uiModule.esc;
     const textRaw = Array.isArray(content) ? markdownModule.renderContent(content) : content;

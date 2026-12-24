@@ -222,6 +222,7 @@ async def stream_agent_loop(
     # Whether that taint came from outside the bound workspace; None treats
     # any taint passed here as external.
     external_origin_seen: Optional[bool] = None,
+    own_data_read: bool = False,
     delegated_credential: bool = False,
     exact_approval: Optional[ExactToolApproval] = None,
     client_runtime_context: Optional[Dict[str, Any]] = None,

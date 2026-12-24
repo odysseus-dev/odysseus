@@ -2168,6 +2168,7 @@ function _runToActivityEntry(r) {
     ts: r.finished_at || r.started_at,
     status: r.status,
     model: r.model || '',
+    imagesAsLinks: r.images_as_links === true,
     endpointUrl: r.endpoint_url || '',
     sessionId: r.session_id || '',
     researchId: r.research_id || '',
@@ -2603,7 +2604,7 @@ function _renderCompletedPreviewEntry(entry) {
     .trim();
   let body;
   try {
-    body = markdownModule.mdToHtml(cleaned);
+    body = markdownModule.withImagesAsLinks(entry.imagesAsLinks, () => markdownModule.mdToHtml(cleaned));
   } catch {
     body = _escHtml(cleaned);
   }
@@ -2853,7 +2854,8 @@ function _renderActivityEntry(entry, opts = {}) {
     resultHtml = '';
   } else {
     try {
-      resultHtml = markdownModule.processWithThinking(markdownModule.squashOutsideCode(entry.result || ''));
+      resultHtml = markdownModule.withImagesAsLinks(entry.imagesAsLinks,
+        () => markdownModule.processWithThinking(markdownModule.squashOutsideCode(entry.result || '')));
     } catch {
       resultHtml = `<pre style="white-space:pre-wrap;word-break:break-word;">${_escHtml(entry.result || '')}</pre>`;
     }
