@@ -274,6 +274,7 @@ async def test_scheduler_pauses_stale_non_admin_cookbook_serve_task(
 
     scheduler = TaskScheduler.__new__(TaskScheduler)
     scheduler._task_handles = {}
+    scheduler._on_time = set()
     await scheduler._execute_task_locked(
         "alice-task",
         "run-1",

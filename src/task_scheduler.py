@@ -328,6 +328,15 @@ RETIRED_HOUSEKEEPING_ACTIONS = frozenset({
 })
 
 
+# Planned for a certain time by the user and done in moments, so they do not wait
+# until nobody uses the app, and using it does not stop them.
+ON_TIME_ACTIONS = frozenset({"cookbook_serve"})
+
+
+def _runs_on_time(task) -> bool:
+    return (task.task_type or "") == "action" and (task.action or "") in ON_TIME_ACTIONS
+
+
 def _digest_windows(now):
     """(label, start, end) buckets for the calendar check-in digest.
 
@@ -444,6 +453,7 @@ class TaskScheduler:
         self._executing_lock = threading.RLock()
         self._pending_notifications = []  # completed task notifications
         self._task_defer_counts = {}
+        self._on_time = set()  # running tasks that the user's activity does not stop
         # Strict serial execution — exactly one task runs at a time. Anything
         # else (manual trigger, scheduled dispatch, task chain) waits behind
         # the semaphore as "queued" and starts when the current run finishes.
@@ -914,7 +924,7 @@ class TaskScheduler:
                 for task in due:
                     if task.id in self._executing:
                         continue
-                    if foreground_active:
+                    if foreground_active and not _runs_on_time(task):
                         task.next_run = now + timedelta(minutes=15)
                         continue
                     self._executing.add(task.id)
@@ -1075,6 +1085,9 @@ class TaskScheduler:
                 db.commit()
                 return
 
+            if _runs_on_time(task):
+                gate_foreground = False
+                self._on_time.add(task_id)
             if gate_foreground:
                 waiting = db.query(TaskRun).filter(TaskRun.id == run_id).first()
                 if waiting and waiting.status == "queued":
@@ -1408,6 +1421,7 @@ class TaskScheduler:
         finally:
             admission.close()
             db.close()
+            self._on_time.discard(task_id)
             handle = self._task_handles.get(task_id)
             if handle is asyncio.current_task():
                 self._task_handles.pop(task_id, None)
@@ -2625,7 +2639,7 @@ class TaskScheduler:
         deferred by their cancellation path instead of stealing the app.
         """
         async with self._executing_guard():
-            task_ids = list(self._executing)
+            task_ids = [task_id for task_id in self._executing if task_id not in self._on_time]
         stopped = 0
         for task_id in task_ids:
             handle = self._task_handles.get(task_id)
