@@ -89,6 +89,7 @@ async def test_timeout_preserves_partial_and_drains_queue(scheduler, monkeypatch
         rows = {row.task_id: row for row in db.query(database.TaskRun)}
         failed, completed = rows["first"], rows["second"]
         assert failed.status == "error" and "timed out" in failed.error
+        assert "task_agent_timeout_seconds" in failed.error
         assert failed.result == "Partial answer"
         assert failed.finished_at and failed.task.last_run and failed.task.next_run
         assert completed.status == "success" and completed.result == "Finished"
@@ -99,6 +100,39 @@ async def test_timeout_preserves_partial_and_drains_queue(scheduler, monkeypatch
     scheduler._log_to_assistant.assert_called_once()
     scheduler._run_chained.assert_not_called()
     assert not scheduler._task_handles and not scheduler._executing
+
+
+async def test_stalled_provider_draft_is_not_released_by_completion_gate(scheduler, monkeypatch):
+    """Stub only the provider; keep the canonical turn and completion gate real."""
+    entered = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def provider(**kwargs):
+        try:
+            yield 'data: {"delta":"Buffered provider draft"}\n\n'
+            entered.set()
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    monkeypatch.setattr("src.llm_core.stream_llm", provider)
+    try:
+        assert await scheduler.run_task_now("first")
+        handle = scheduler._task_handles["first"]
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        await asyncio.wait_for(handle, timeout=4)
+    finally:
+        await scheduler.stop()
+
+    assert closed.is_set()
+    with database.SessionLocal() as db:
+        row = db.query(database.TaskRun).filter_by(task_id="first").one()
+        assert row.status == "error"
+        assert "task_agent_timeout_seconds" in row.error
+        assert row.result == row.error
+        assert "Buffered provider draft" not in row.result
+    scheduler._deliver_task_result.assert_not_awaited()
+    scheduler._run_chained.assert_not_called()
 
 
 async def test_provider_timeout_is_not_the_scheduler_deadline(scheduler, monkeypatch):
@@ -145,8 +179,8 @@ async def test_expired_stream_cannot_override_timeout(scheduler, monkeypatch, te
 
 
 @pytest.mark.parametrize(("value", "expected"), [
-    (1, 1), ("3600", 3600), (86400, 86400), (86401, 86400), (0, 900), (-1, 900), (True, 900),
-    (1.5, 900), ("invalid", 900), (None, 900), (float("inf"), 900),
+    (1, 1), ("3600", 3600), (86400, 86400), (86401, 86400), (0, 1800), (-1, 1800), (True, 1800),
+    (1.5, 1800), ("invalid", 1800), (None, 1800), (float("inf"), 1800),
 ])
 def test_scheduled_agent_deadline_is_bounded(monkeypatch, value, expected):
     from src.task_scheduler import _task_agent_timeout_seconds

@@ -1450,6 +1450,16 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             if key not in body:
                 continue
             val = body[key]
+            if key == "task_agent_timeout_seconds":
+                # Unlike a generic clamp, rejecting zero makes clear that the
+                # scheduled-turn deadline cannot be disabled.
+                if isinstance(val, str):
+                    try:
+                        val = int(val)
+                    except ValueError:
+                        pass
+                if type(val) is not int or not 1 <= val <= 86400:
+                    raise HTTPException(400, f"{key} must be an integer from 1 to 86400")
             if key in _INT_RANGES:
                 lo, hi = _INT_RANGES[key]
                 try:

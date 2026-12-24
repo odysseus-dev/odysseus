@@ -2334,7 +2334,8 @@ class TaskScheduler:
             # Preserve its evidence, but the scheduler owns this interruption.
             outcome = replace(
                 outcome, status="interrupted", retry_safe=False,
-                error=f"Scheduled agent timed out (limit {seconds}s).",
+                error=(f"Scheduled agent timed out (limit {seconds}s). "
+                       "Adjust task_agent_timeout_seconds in settings if needed."),
             )
         elif approval_pause is not None:
             return RunText(
