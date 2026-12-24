@@ -11,6 +11,8 @@ import os
 import asyncio 
 import contextlib
 from typing import Any, Dict, List, Mapping, Optional, Set
+from sqlalchemy.exc import SQLAlchemyError
+
 from src.database import McpServer, SessionLocal
 
 from src.runtime_paths import get_app_root
@@ -125,9 +127,15 @@ class McpManager:
         """Whether this is a reading tool, as its server declares it, of a trusted server."""
         prefix, _, rest = qualified_name.partition("__")
         server_id, _, tool = rest.partition("__")
-        if prefix != "mcp" or self.is_builtin(server_id) or server_id not in self.trusted_servers():
+        if prefix != "mcp" or self.is_builtin(server_id):
             return False
-        return any(row.get("name") == tool and mcp_tool_is_readonly(row) for row in self._tools.get(server_id, ()))
+        if not any(row.get("name") == tool and mcp_tool_is_readonly(row) for row in self._tools.get(server_id, ())):
+            return False
+        try:
+            return server_id in self.trusted_servers()
+        except SQLAlchemyError as e:
+            logger.warning("Cannot read which MCP servers are trusted, so %s asks first: %s", qualified_name, type(e).__name__)
+            return False
 
     async def connect_server(
         self,

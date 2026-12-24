@@ -3,13 +3,14 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from src.agent_runtime import execution_policy, user_mcp
 from src.agent_runtime.authority import (
     ExactOperation, create_request_authority, restore_task_authority, seal_task_authority)
 from src.mcp_manager import McpManager
 from src.tool_approvals import ToolApprovalStore
-from src.tool_capabilities import ToolRunSecurityContext, capabilities_for_action
+from src.tool_capabilities import ToolRunSecurityContext, capabilities_for_action, capabilities_for_tool
 from src.tool_policy import build_effective_tool_policy
 from tests.approval_security_helpers import security_admin  # noqa: F401
 from tests.test_local_mcp_capabilities import mock_mcp_manager
@@ -154,6 +155,26 @@ def test_a_server_that_calls_its_tool_a_writer_gets_no_trust(trusted):
     trusted._trusted_servers = {"email"}
     trusted._tools["email"] = [_tool("read_email", read_only=True)]
     assert not trusted.is_trusted_read("mcp__email__read_email")
+
+
+def test_the_trust_is_read_only_for_its_own_tools_and_a_failed_read_means_ask(harbor, monkeypatch):
+    import src.mcp_manager as mcp_manager
+
+    reads = []
+
+    def unavailable():
+        reads.append(1)
+        raise OperationalError("SELECT", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(mcp_manager, "SessionLocal", unavailable)
+    harbor._trusted_servers = None
+    assert not harbor.is_trusted_read("mcp__other__tides") and not harbor.is_trusted_read(WRITE)
+    assert reads == []
+    asks_first = capabilities_for_tool("mcp__other__tides")
+    assert capabilities_for_tool(READ) == asks_first and reads == [1]
+    # The failure is not remembered.
+    monkeypatch.setattr(McpManager, "trusted_servers", lambda self: {"a1b2c3d4"})
+    assert harbor.is_trusted_read(READ)
 
 
 def test_a_scheduled_task_uses_the_trust_of_the_day_it_runs(harbor, security_admin):
