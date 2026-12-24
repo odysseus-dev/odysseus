@@ -282,7 +282,7 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
     from src.tool_parsing import _strict_json_loads
     from src.tool_schemas import function_call_to_tool_block, normalize_native_function_args, unsupported_field_error
     from src.tool_types import ToolBlock
-    from .authority import ExactOperation
+    from .authority import ExactOperation, is_same_read
 
     offered = {s['function']['name']: s['function'] for s in schemas}
     denial_schemas = {s['function']['name']: s['function'] for s in denial_inventory}
@@ -378,7 +378,8 @@ def validate_batch(round_result, schemas, dispatched_ids, *, external_names=froz
             if canonical_tool(name) == canonical_tool(required_read.tool):
                 expected = ExactOperation.normalize(required_read.tool, json.dumps(required_read.execution_args()))
                 actual = ExactOperation.normalize(block.tool_type, block.content)
-                if (expected.tool, expected.input) != (actual.tool, actual.input):
+                if ((expected.tool, expected.input) != (actual.tool, actual.input)
+                        and not (expected.action == actual.action and is_same_read(actual, expected.input))):
                     raise RunValidationError('Tool proposal changed the required read operation')
         operation = ExactOperation.normalize(block.tool_type, block.content)
         if denial_only and (denial_authority is None or denial_authority.permits(operation)):

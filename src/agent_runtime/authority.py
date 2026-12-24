@@ -124,6 +124,41 @@ def _whole_attachment_read(operation):
     return _json({"path": path}) if isinstance(path, str) and path.startswith(_ATTACHMENT_REF) else None
 
 
+def _read_arguments(tool, action, content):
+    """The arguments of a declared read, without those that ask for nothing.
+
+    A grant stores a read as JSON, while some tools receive their calls as
+    text. Models also spell out defaults: an empty filter, archived=false.
+    """
+    from src.turn_contract import _SAFE_READ_ARGS
+
+    declared = _SAFE_READ_ARGS.get((tool, action))
+    if declared is None:
+        return None
+    if content.startswith("{"):
+        args = json.loads(content)
+    elif tool in {"list_sessions", "list_models"}:
+        args = {"filter": content.strip()}
+    elif tool == "manage_memory":
+        args = {"action": action, "text": content.partition("\n")[2].strip()}
+    else:
+        return None
+    return {name: value for name, value in args.items()
+            if value not in (None, "") and not (value is False and declared.get(name) is bool)}
+
+
+def is_same_read(operation, content):
+    """Whether *operation* is the read that *content* stores for the same tool."""
+    wanted = _read_arguments(operation.tool, operation.action, content)
+    asked = _read_arguments(operation.tool, operation.action, operation.input)
+    if wanted is None or asked is None:
+        return False
+    if "limit" not in wanted and type(asked.get("limit")) is int and asked["limit"] > 0:
+        # The request named no number, and a page of the list is the same list.
+        del asked["limit"]
+    return _json(asked) == _json(wanted)
+
+
 @dataclass(frozen=True)
 class OperationGrant:
     tool: str
@@ -145,7 +180,8 @@ class OperationGrant:
         return (self.tool == operation.tool
                 and (self.actions is None or operation.action in self.actions)
                 and (self.inputs is None or operation.input in self.inputs
-                     or _whole_attachment_read(operation) in self.inputs))
+                     or _whole_attachment_read(operation) in self.inputs
+                     or any(is_same_read(operation, content) for content in self.inputs)))
 
     def intersect(self, other):
         if self.tool != other.tool:
