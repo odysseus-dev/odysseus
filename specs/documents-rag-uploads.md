@@ -100,11 +100,11 @@ Office/EPUB attachment extraction is optional and MarkItDown-backed for `.docx`,
 
 `src.rag_vector.VectorRAG` owns Chroma/embedding-backed indexing and owner-filtered retrieval. Chunk ids are owner-scoped so byte-identical chunks from different owners do not suppress each other. `src.rag_singleton` owns lazy initialization, retry throttling, and reset behavior.
 
-`routes/personal_routes.py` owns personal-doc and direct RAG-upload routes. Directory list/index/delete routes are admin-gated, and directory indexing runs in a worker thread so traversal/extraction does not block the async event loop. Direct RAG upload is user-authenticated, requires document privilege, forwards owner into the manager wrapper, writes unique files under per-owner subdirectories of `data/personal_uploads`, and has looser file-type validation than normal uploads.
+`routes/personal_routes.py` owns the three routes behind the `/rag` slash commands: list, add a directory, and remove a directory. All three are admin-gated, directory paths are confined to `data/personal_docs`, and indexing runs in a worker thread so traversal/extraction does not block the async event loop. Earlier releases could also upload files into `data/personal_uploads/<owner>`. Those files stay indexed, move along when an account is renamed, and an admin can take their own folder out of the index with `/rag remove <folder>`; the files themselves stay on disk.
 
 Current call sites include:
 
-- admin RAG pages and slash commands;
+- the `/rag` slash commands;
 - chat RAG preface building;
 - AI interaction and MCP RAG management tools;
 - CLI scripts for document/personal indexing.

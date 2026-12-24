@@ -680,7 +680,7 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_PERSONAL_UPLOAD_MAX_BYTES": (
         "Upload and media limits", USER,
-        "Maximum bytes accepted for a personal-documents upload.",
+        "Maximum bytes accepted for a writing-style sample document.",
     ),
     "ODYSSEUS_EMAIL_COMPOSE_UPLOAD_MAX_BYTES": (
         "Upload and media limits", USER,

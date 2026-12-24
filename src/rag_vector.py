@@ -654,32 +654,6 @@ class VectorRAG:
         return chunks if chunks else [text]
 
     # ------------------------------------------------------------------
-    # Delete by metadata
-    # ------------------------------------------------------------------
-
-    def delete_by_source(self, source: str) -> int:
-        """Remove all chunks whose metadata['source'] matches *source*.
-        Returns the number of removed chunks."""
-        if not self.healthy:
-            return 0
-        try:
-            removed_ids = set()
-            for _lane_name, collection in self._collections_for_delete():
-                results = collection.get(
-                    where={"source": source},
-                    include=[],
-                )
-                ids = results.get("ids", [])
-                if ids:
-                    collection.delete(ids=ids)
-                    removed_ids.update(ids)
-            logger.info(f"Deleted {len(removed_ids)} chunks for source={source}")
-            return len(removed_ids)
-        except Exception as e:
-            logger.error(f"delete_by_source failed: {e}")
-            return 0
-
-    # ------------------------------------------------------------------
     # Convenience
     # ------------------------------------------------------------------
 
