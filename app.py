@@ -405,11 +405,11 @@ if AUTH_ENABLED:
         # Assign through State: writing to its __dict__ would shadow the attribute
         # and leave the cache dirty for good.
         app.state._token_cache_dirty = True
-    app.state.invalidate_token_cache = _token_cache_invalidate
     app.state._token_cache = _token_cache
     app.state._token_cache_dirty = True
-    from core.auth import register_token_cache_invalidator
+    from core.auth import invalidate_token_cache, register_token_cache_invalidator, token_change_marker
     register_token_cache_invalidator(_token_cache_invalidate)
+    app.state.invalidate_token_cache = invalidate_token_cache
 
     def _refresh_token_cache():
         """Rebuild the prefix→[(id,hash)] map from the DB."""
@@ -442,26 +442,24 @@ if AUTH_ENABLED:
         app.state._token_cache = _token_cache
         app.state._token_cache_dirty = False
 
-    async def _refresh_token_cache_if_stale():
-        dirty_marker = Path(DATA_DIR) / "tokens.dirty"
-        if dirty_marker.exists():
-            try:
-                if dirty_marker.stat().st_mtime > getattr(app.state, "_token_cache_mtime", 0.0):
-                    app.state._token_cache_dirty = True
-            except Exception:
-                pass
-        auth_mgr = getattr(app.state, "auth_manager", None)
-        if auth_mgr and hasattr(auth_mgr, "_last_loaded_mtime"):
-            if getattr(app.state, "_token_cache_auth_mtime", 0.0) != auth_mgr._last_loaded_mtime:
-                app.state._token_cache_dirty = True
+    def _token_sources():
+        """Changes when another process changed the tokens or the accounts."""
+        try:
+            marker = token_change_marker().stat().st_mtime_ns
+        except OSError:
+            marker = 0
+        return marker, getattr(getattr(app.state, "auth_manager", None), "_last_loaded_mtime", None)
 
+    async def _refresh_token_cache_if_stale():
+        sources = _token_sources()
+        if getattr(app.state, "_token_cache_sources", None) != sources:
+            app.state._token_cache_dirty = True
         if app.state._token_cache_dirty:
             async with _token_cache_lock:
                 if app.state._token_cache_dirty:
                     await _asyncio.to_thread(_refresh_token_cache)
-                    app.state._token_cache_mtime = time.time()
-                    if auth_mgr and hasattr(auth_mgr, "_last_loaded_mtime"):
-                        app.state._token_cache_auth_mtime = auth_mgr._last_loaded_mtime
+                    # As read before loading, so a change meanwhile is noticed next time.
+                    app.state._token_cache_sources = sources
 
     async def _match_api_token(raw_token: str):
         """Return the active (id, hash, owner, scopes, generation) for a token, or None.

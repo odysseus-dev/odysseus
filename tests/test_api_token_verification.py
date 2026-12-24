@@ -106,3 +106,18 @@ async def test_the_middleware_accepts_and_then_refuses_a_revoked_token(api):
 
     assert accepted.status_code == 403  # authenticated, but tokens may not manage tokens
     assert (refused.status_code, refused.json()) == (401, {"error": "Invalid API token"})
+
+
+async def test_a_change_made_by_another_process_is_noticed(api, monkeypatch, tmp_path):
+    import core.auth
+
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    api.app.app.state.invalidate_token_cache()
+    assert await api.match() == "t1"
+
+    _seed(api.app, [])
+    assert await api.match() == "t1"  # nobody said so yet
+    monkeypatch.setattr(core.auth, "_TOKEN_CACHE_INVALIDATOR", None)  # as in the other process
+    core.auth.invalidate_token_cache()
+
+    assert await api.match() is None

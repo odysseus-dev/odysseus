@@ -22,6 +22,12 @@ def register_token_cache_invalidator(fn: Callable[[], None]) -> None:
     _TOKEN_CACHE_INVALIDATOR = fn
 
 
+def token_change_marker() -> Path:
+    """Touched when API tokens change, so that other processes load them again."""
+    from src.constants import DATA_DIR
+    return Path(DATA_DIR) / "tokens.dirty"
+
+
 def invalidate_token_cache() -> None:
     if _TOKEN_CACHE_INVALIDATOR is not None:
         try:
@@ -29,13 +35,11 @@ def invalidate_token_cache() -> None:
         except Exception:
             pass
     try:
-        from core.paths import DATA_DIR
-        dirty_path = os.path.join(DATA_DIR, "tokens.dirty")
-        os.makedirs(DATA_DIR, exist_ok=True)
-        with open(dirty_path, "a+b") as f:
-            f.write(b"1\n")
-    except Exception:
-        pass
+        marker = token_change_marker()
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    except OSError as exc:
+        logger.warning("Other processes were not told that API tokens changed: %s", exc)
 
 
 def delete_api_tokens_for_user(db, username: str) -> int:
