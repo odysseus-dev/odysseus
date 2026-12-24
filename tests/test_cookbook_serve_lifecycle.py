@@ -3,6 +3,7 @@ import asyncio
 import json
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -302,3 +303,144 @@ async def test_old_image_serve_cannot_delete_reused_endpoint(
     await lifecycle._delete_endpoint(reused, "serve-new")
 
     assert _endpoint(endpoint_db, reused) is None
+
+
+@pytest.mark.asyncio
+async def test_cleanup_rechecks_notes_after_slow_process_inspection(stops, monkeypatch):
+    examining, release = threading.Event(), threading.Event()
+
+    def exited(process):
+        examining.set()
+        assert release.wait(5)
+        return True
+
+    monkeypatch.setattr(lifecycle.ProcessIdentity, "exited", exited)
+    note = {"host": "", "started": 1, "pid": 42, "start_token": "fixture", "endpoint_id": ""}
+    lifecycle._save(dict(ended=note, scheduled=note, replaced=note, stopped=note))
+    cleanup = asyncio.create_task(asyncio.to_thread(lifecycle._forget_ended))
+    try:
+        assert await asyncio.to_thread(examining.wait, 5)
+        assert lifecycle.schedule_stop("scheduled", 10)
+        await lifecycle.note_started("new", host="new-host")
+        await lifecycle.note_started("replaced", host="replacement")
+        async def stop(session_id, record):
+            return True
+
+        monkeypatch.setattr(lifecycle, "_stop", stop)
+        assert await lifecycle.stop_started("stopped")
+        updated = lifecycle._load()
+    finally:
+        release.set()
+        await cleanup
+    del updated["ended"]
+    assert lifecycle._load() == updated
+
+
+@pytest.mark.asyncio
+async def test_slow_launch_inspection_cannot_replace_a_newer_note(stops, monkeypatch):
+    examining, release = threading.Event(), threading.Event()
+
+    def pid(session_id):
+        examining.set()
+        assert release.wait(5)
+        return 42
+
+    monkeypatch.setattr(lifecycle, "_local_pid", pid)
+    monkeypatch.setattr(lifecycle.ProcessIdentity, "capture", lambda pid: lifecycle.ProcessIdentity(pid, "fixture"))
+    pending = asyncio.create_task(lifecycle.note_started("s"))
+    try:
+        assert await asyncio.to_thread(examining.wait, 5)
+        await lifecycle.note_started("s", host="replacement")
+        assert lifecycle.schedule_stop("s", 30)
+        replacement = lifecycle._load()
+    finally:
+        release.set()
+        await pending
+    assert lifecycle._load() == replacement
+
+
+@pytest.mark.parametrize("stage", ["stop", "endpoint"])
+@pytest.mark.asyncio
+async def test_completion_cannot_forget_or_mark_a_replacement(stops, monkeypatch, stage):
+    entered, finish = asyncio.Event(), asyncio.Event()
+    deleted = []
+
+    async def stop(session_id, note):
+        if stage == "stop":
+            entered.set()
+            await finish.wait()
+        return True
+
+    async def delete(endpoint_id, session_id):
+        deleted.append(endpoint_id)
+        entered.set()
+        await finish.wait()
+
+    monkeypatch.setattr(lifecycle, "_stop", stop)
+    monkeypatch.setattr(lifecycle, "_delete_endpoint", delete)
+    await lifecycle.note_started("s", host="first", endpoint_id="first-endpoint")
+    pending = asyncio.create_task(lifecycle.stop_started("s"))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        await lifecycle.note_started("s", host="replacement")
+        assert lifecycle.schedule_stop("s", 10)
+        updated = lifecycle._load()
+    finally:
+        finish.set()
+        await pending
+    assert lifecycle._load() == updated and not stops
+    assert deleted == (["first-endpoint"] if stage == "endpoint" else [])
+
+
+@pytest.mark.asyncio
+async def test_due_snapshot_cannot_stop_a_rescheduled_session(stops, monkeypatch):
+    called = []
+
+    async def stop(session_id, note):
+        called.append(session_id)
+        if session_id == "first":
+            assert lifecycle.schedule_stop("second", 10)
+        return True
+
+    monkeypatch.setattr(lifecycle, "_stop", stop)
+    for name in ("first", "second"):
+        await lifecycle.note_started(name, host="fixture")
+    _due()
+    await lifecycle._tick()
+    assert called == stops == ["first"]
+    assert lifecycle._load()["second"]["at"] > 0
+
+
+@pytest.mark.asyncio
+async def test_cancellation_keeps_a_due_note_for_retry(stops, monkeypatch):
+    async def cancel(*args):
+        raise asyncio.CancelledError
+
+    await lifecycle.note_started("s", host="fixture")
+    _due()
+    before = lifecycle._load()
+    monkeypatch.setattr(lifecycle, "_stop", cancel)
+    with pytest.raises(asyncio.CancelledError):
+        await lifecycle._tick()
+    assert lifecycle._load() == before and not stops
+
+
+@pytest.mark.asyncio
+async def test_existing_ui_deadline_is_preserved_without_granting_stop_authority(stops, tmp_path, monkeypatch):
+    legacy = tmp_path / "cookbook_state.json"
+    monkeypatch.setattr(records, "COOKBOOK_STATE_FILE", str(legacy))
+    monkeypatch.setattr("src.constants.COOKBOOK_STATE_FILE", str(legacy))
+    task = {"sessionId": "serve-old", "_scheduledStopAtMs": 1, "status": "running", "remoteHost": "fixture"}
+    original = json.dumps({"tasks": [task]})
+    legacy.write_text(original, encoding="utf-8")
+
+    async def unexpected_stop(*args):
+        pytest.fail("display state cannot identify a process")
+
+    monkeypatch.setattr(lifecycle, "_stop", unexpected_stop)
+    for _ in range(2):
+        await lifecycle._tick()
+        assert not lifecycle.schedule_stop("serve-old", 5)
+        assert await lifecycle.stop_started("serve-old") is None
+    assert not stops and lifecycle._load() == {}
+    assert legacy.read_text(encoding="utf-8") == original

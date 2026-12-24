@@ -18,7 +18,7 @@ from urllib.parse import quote
 
 import httpx
 
-from core.atomic_io import atomic_write_json
+from core.atomic_io import atomic_write_json, store_transaction
 from core.constants import internal_api_base
 from core.platform_compat import IS_WINDOWS
 from services.cookbook.task_records import mark_task_stopped
@@ -43,12 +43,26 @@ def _save(notes: dict[str, dict]) -> None:
     atomic_write_json(COOKBOOK_STARTED_FILE, notes, indent=2, mode=0o600)
 
 
+_registry_transaction = store_transaction(lambda: COOKBOOK_STARTED_FILE)
+
+
+@_registry_transaction
+def _record_start(session_id: str, previous: dict | None, note: dict) -> None:
+    notes = _load()
+    if notes.get(session_id) != previous:
+        logger.warning("The launch record for %s changed during inspection", session_id)
+        return
+    notes[session_id] = note
+    _save(notes)
+
+
 async def note_started(session_id: str, *, endpoint_id: str = "", host: str = "",
                        ssh_port: str = "", platform: str = "") -> None:
     """Remember the process of a server or download that was just started."""
     note = {"started": time.time(), "endpoint_id": endpoint_id or "",
             "host": host or "", "ssh_port": ssh_port or "", "platform": platform or ""}
     try:
+        previous = _load().get(session_id)
         if not host:
             pid = await asyncio.to_thread(_local_pid, session_id)
             process = ProcessIdentity.capture(pid) if pid else None
@@ -56,11 +70,12 @@ async def note_started(session_id: str, *, endpoint_id: str = "", host: str = ""
                 logger.warning("The process of %s cannot be identified, so only the user can stop it", session_id)
                 return
             note.update(process.to_record())
-        _save({**_load(), session_id: note})
+        _record_start(session_id, previous, note)
     except (OSError, ValueError) as error:
         logger.warning("The process of %s could not be noted: %s", session_id, error)
 
 
+@_registry_transaction
 def schedule_stop(session_id: str, minutes: int) -> bool:
     """Stop what the app started after ``minutes``. False when it is not known."""
     notes = _load()
@@ -71,26 +86,44 @@ def schedule_stop(session_id: str, minutes: int) -> bool:
     return True
 
 
-async def stop_started(session_id: str) -> bool | None:
-    """Stop it now. None when the app did not start it, False when it still runs."""
+@_registry_transaction
+def _forget_current(ended: dict[str, dict], *, stopped: bool = False) -> bool:
+    notes = _load()
+    changed = False
+    for name, seen in ended.items():
+        if notes.get(name) != seen:
+            continue
+        if stopped:
+            mark_task_stopped(name)
+        del notes[name]
+        changed = True
+    if changed:
+        _save(notes)
+    return changed
+
+
+async def stop_started(session_id: str, *, expected: dict | None = None) -> bool | None:
+    """None for unknown sessions, False if stopping failed or the record changed."""
     note = _load().get(session_id)
     if note is None:
         return None
+    if expected is not None and note != expected:
+        return False
     if not await _stop(session_id, note):
         return False
+    if _load().get(session_id) != note:
+        return False
     await _delete_endpoint(note["endpoint_id"], session_id)
-    mark_task_stopped(session_id)
-    _save({name: other for name, other in _load().items() if name != session_id})
-    return True
+    return _forget_current({session_id: note}, stopped=True)
 
 
 def _forget_ended() -> None:
-    notes = _load()
-    kept = {name: note for name, note in notes.items() if "at" in note or (
-        note["started"] > time.time() - KEEP_REMOTE_S if note["host"]
-        else not ProcessIdentity.from_record(note).exited())}
-    if kept != notes:
-        _save(kept)
+    # Process inspection may block. Only lock to apply still-current results.
+    cutoff = time.time() - KEEP_REMOTE_S
+    ended = {name: note for name, note in _load().items() if "at" not in note and (
+        note["started"] <= cutoff if note["host"] else ProcessIdentity.from_record(note).exited())}
+    if ended:
+        _forget_current(ended)
 
 
 def _local_pid(session_id: str) -> int | None:
@@ -163,7 +196,7 @@ async def _delete_endpoint(endpoint_id: str, session_id: str) -> None:
 async def _tick() -> None:
     for session_id, note in _load().items():
         # One that does not answer is tried again in a minute.
-        if note.get("at", float("inf")) <= time.time() and await stop_started(session_id):
+        if note.get("at", float("inf")) <= time.time() and await stop_started(session_id, expected=note):
             logger.info("Scheduled stop of %s on %s: done", session_id, note["host"] or "this machine")
     await asyncio.to_thread(_forget_ended)
 
