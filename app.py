@@ -622,6 +622,9 @@ class _RevalidatingStatic(StaticFiles):
         resp = await super().get_response(path, scope)
         if path.endswith((".js", ".mjs", ".css", ".html")):
             resp.headers["Cache-Control"] = "no-cache"
+        if path == "sw.js":
+            # Served from /static/, but it has to control the app at /.
+            resp.headers["Service-Worker-Allowed"] = "/"
         return resp
 
 
