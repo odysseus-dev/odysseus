@@ -56,9 +56,9 @@ def _entries(rows: Iterable[Any]) -> list[Memory]:
 def fingerprint(entries: Iterable[Any]) -> str:
     """Changes with any added, edited or deleted memory, and not with their order."""
     digest = hashlib.sha256()
-    for triple in sorted((str(e.get("id", "")), str(e.get("text", "")), str(e.get("category", "")))
-                         for e in _entries(entries)):
-        digest.update(("\x1f".join(triple) + "\x1e").encode("utf-8"))
+    fields = ("owner", "id", "text", "category", "timestamp")
+    for record in sorted(json.dumps([e.get(field) for field in fields]) for e in _entries(entries)):
+        digest.update(record.encode("utf-8"))
     return digest.hexdigest()
 
 
@@ -76,10 +76,14 @@ def _load_state(manager) -> dict:
 
 
 def _save_state(manager, owner: str, value: str) -> None:
-    from core.atomic_io import atomic_write_json
+    from core.atomic_io import atomic_write_json, store_transaction
+
+    @store_transaction(lambda: _state_path(manager))
+    def update():
+        atomic_write_json(_state_path(manager), {**_load_state(manager), owner: {"fingerprint": value}}, indent=2)
 
     try:
-        atomic_write_json(_state_path(manager), {**_load_state(manager), owner: {"fingerprint": value}}, indent=2)
+        update()
     except OSError as error:
         logger.warning("Could not store the state of the memory tidy: %s", error)
 
@@ -254,9 +258,9 @@ def _by_owner(entries: Iterable[Memory]) -> list[list[Memory]]:
 
 
 def apply_merges(stored: list[Memory], merges: list[Merge]) -> tuple[list[str], list[Memory]]:
-    """Change the stored entries. Returns the ids that are gone and the entries with a new text."""
+    """Change the stored entries. Returns removed ids and surviving entries of committed merges."""
     current = _unique_records(stored)
-    gone, rewritten = [], []
+    gone, kept = [], []
     removed = set()
     for merge in merges:
         # A rewrite can depend on every input. Reject the entire merge if
@@ -277,9 +281,9 @@ def apply_merges(stored: list[Memory], merges: list[Merge]) -> tuple[list[str], 
             gone.append(entry["id"])
         if merge.text and merge.text != keep["text"]:
             rewrite_memory(keep, merge.text, reason="merged")
-            rewritten.append(keep)
+        kept.append(keep)
     stored[:] = [row for row in stored if id(row) not in removed]
-    return gone, rewritten
+    return gone, kept
 
 
 def ask_model(candidates: list[tuple], owner: str | None) -> Ask:
@@ -317,27 +321,40 @@ async def tidy_memories(manager, vector, ask: Ask | None, *, owner: str | None,
                    and (belongs(e) if belongs else owner is None or e.get("owner") == owner)]
         return entries, [e for e in entries if isinstance(e.get("id"), str) and unique.get(e["id"]) is e]
 
-    def commit(merges: list[Merge]) -> list[str]:
-        gone, rewritten = manager.change(lambda stored: apply_merges(stored, merges)) if merges else ([], [])
+    def commit(merges: list[Merge]) -> None:
+        if not merges:
+            return
+        gone, kept = manager.change(lambda stored: apply_merges(stored, merges))
+        if len(gone) != sum(len(merge.drop) for merge in merges):
+            result["incomplete"] = True
+        for memory_id in gone:
+            del expected[memory_id]
+        rewritten = [entry for entry in kept if expected[entry["id"]]["text"] != entry["text"]]
+        for entry in kept:
+            expected[entry["id"]] = entry
         if vector is not None and vector.healthy:
             for memory_id in gone:
                 vector.remove(memory_id)
             for entry in rewritten:
                 vector.add(entry["id"], entry["text"])
         merged.extend(gone)
-        return gone
 
     merged: list[str] = []
     entries, eligible = mine()
     result: dict[str, Any] = {"before": len(entries), "after": len(entries), "merged": merged}
     if not entries:
         return result
-    if len(eligible) == len(entries) and (_load_state(manager).get(key) or {}).get("fingerprint") == fingerprint(entries):
+    if len(eligible) != len(entries):
+        result["incomplete"] = True
+    elif (_load_state(manager).get(key) or {}).get("fingerprint") == fingerprint(entries):
         return {**result, "already_tidy": True}
+
+    # Advance only the snapshot we actually examined, by our own committed edits.
+    expected = {entry["id"]: entry for entry in eligible}
     commit([merge for group in _by_owner(eligible) for merge in obvious_merges(group)])
-    complete = ask is not None and len(eligible) == len(entries)
     if ask is not None:
-        for groups in (batch for group in _by_owner(mine()[1]) for batch in _batches(related_groups(group))):
+        batches = (batch for group in _by_owner(expected.values()) for batch in _batches(related_groups(group)))
+        for groups in batches:
             messages, numbered = _question(groups)
             try:
                 merges = read_merges(await ask(messages), numbered)
@@ -345,11 +362,14 @@ async def tidy_memories(manager, vector, ask: Ask | None, *, owner: str | None,
                 logger.warning("Memory tidy: the model did not answer: %s", error)
                 merges = None
             if merges is None:
-                complete, result["error"] = False, "no_answer"
+                result["error"] = "no_answer"
                 continue
             commit(merges)
-    left, _ = mine()
+    left, eligible = mine()
     result["after"] = len(left)
-    if complete:
-        _save_state(manager, key, fingerprint(left))
+    checked = fingerprint(expected.values())
+    if len(eligible) != len(left) or fingerprint(left) != checked:
+        result["incomplete"] = True
+    if ask is not None and "error" not in result and not result.get("incomplete"):
+        _save_state(manager, key, checked)
     return result

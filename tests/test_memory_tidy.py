@@ -234,3 +234,50 @@ def test_unfiltered_tidy_still_separates_owners(manager):
     _tidy(manager, lambda messages: prompts.append(messages[-1]["content"]) or '{"merges":[]}', owner=None)
     assert manager.load_all() == rows
     assert len(prompts) == 2 and all(("Sam" in prompt) != ("User" in prompt) for prompt in prompts)
+
+
+@pytest.mark.parametrize("concurrent", ["add", "edit", "remove", "collision"])
+def test_a_tidy_cannot_certify_concurrent_changes(manager, concurrent):
+    manager.save(COFFEE)
+
+    def answer(_messages):
+        def write(rows):
+            if concurrent == "add":
+                rows.extend(_rows("User lives in Porto", start=4))
+            elif concurrent == "edit":
+                rows[2]["text"] = "User moved to Lisbon"
+            elif concurrent == "remove":
+                rows.pop()
+            else:
+                rows.append(dict(rows[0], owner="sam"))
+        manager.change(write)
+        return '{"merges": []}'
+
+    result = _tidy(manager, answer)
+    assert result.get("incomplete")
+    if concurrent == "collision":
+        manager.change(lambda rows: rows.pop())
+    again = _tidy(manager, '{"merges": []}')
+    assert not again.get("already_tidy")
+    if concurrent == "add":
+        assert again["merged"] == ["alex-3"]
+    assert _tidy(manager, "unused")["already_tidy"]
+
+
+def test_a_tidy_can_cache_its_own_changes_despite_another_owners_write(manager):
+    manager.save(COFFEE + _rows("User lives in Porto", start=4))
+
+    def answer(_messages):
+        manager.change(lambda rows: rows.extend(_rows("Sam lives in Porto", owner="sam")))
+        return '{"merges":[{"keep":2,"drop":[1],"text":"User drinks two cups of coffee every morning"}]}'
+
+    assert _tidy(manager, answer)["merged"] == ["alex-3", "alex-1"]
+    assert _tidy(manager, "unused")["already_tidy"]
+
+
+def test_model_sees_the_survivor_after_an_obvious_merge(manager):
+    manager.save([dict(COFFEE[0], uses=3), *COFFEE[1:], dict(COFFEE[0], id="extra", uses=2)])
+    result = _tidy(manager, '{"merges":[{"keep":2,"drop":[1]}]}')
+    assert result["merged"] == ["extra", "alex-1"]
+    assert manager.load_all()[0]["uses"] == 5
+    assert _tidy(manager, "unused")["already_tidy"]
