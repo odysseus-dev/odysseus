@@ -287,6 +287,14 @@ def completion_answer(text: str, ledger: EvidenceLedger, decision: CompletionDec
     return _disclose(answer, ledger), reason
 
 
+def claims_without_evidence(text: str, journal: ActionJournal) -> bool:
+    """Whether the text reports work that this turn has no evidence for."""
+    if journal.completion_requirements is None:
+        return False
+    ledger = _ledger(journal, journal.completion_requirements)
+    return bool(_supported_prose(text, ledger, ledger.evaluate())[1])
+
+
 def _disclose(answer: str, ledger: EvidenceLedger) -> str:
     """Append the server's facts for unverified external effects."""
     disclosure = _disclosure(answer, ledger)

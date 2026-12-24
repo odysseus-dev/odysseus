@@ -133,7 +133,7 @@ async def test_a_listed_tool_the_request_may_not_use_never_runs(monkeypatch, sec
     from tests.test_canonical_execution_candidate import call, frames
 
     (security_admin / "input.txt").write_text("private evidence")
-    answer = frames(answer="Done.")
+    answer = frames(answer="There are two files.")
     refused = frames(call("r1", "read_file", {"path": "input.txt"}))
 
     first, second = await _turns(
@@ -155,7 +155,7 @@ async def test_a_disabled_tool_leaves_the_list_immediately(monkeypatch, security
     import src.settings as settings
     from tests.test_canonical_execution_candidate import frames
 
-    answer = frames(answer="Done.")
+    answer = frames(answer="There are two files.")
     real = settings.get_setting
     disabled = []
     monkeypatch.setattr(settings, "get_setting", lambda key, default=None: (

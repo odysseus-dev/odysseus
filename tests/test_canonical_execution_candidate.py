@@ -399,7 +399,7 @@ async def test_empty_source_answer_has_one_bounded_dispatch_free_recovery(monkey
 
 @pytest.mark.parametrize('entry', ['main', 'wrapped'])
 async def test_one_unverified_claim_cannot_become_successful_prose(monkeypatch, security_admin, entry):
-    script(monkeypatch, [frames(answer='I created result.txt. Tests passed.')])
+    script(monkeypatch, [frames(answer='I created result.txt. Tests passed.')] * 2)
     chunks, events = await run(request(security_admin, entry), entry)
     answer = ''.join(e.get('content', '') + e.get('delta', '') for e in events
                      if e.get('thinking') is not True)

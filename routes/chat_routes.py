@@ -4166,11 +4166,12 @@ def setup_chat_routes(
                 if mailbox_message is not None:
                     _request_authority, _selected_mailbox_read = mailbox_message.bind_read_authority(_request_authority)
 
-            _attached_read_ids = frozenset()
             if chat_mode == "agent" and ctx.uploaded_files and exact_tool_approval is None and not is_internal_tool_request(request):
                 from src.agent_runtime.route_request import bind_current_upload_reads
 
-                _request_authority, _attached_read_ids = bind_current_upload_reads(
+                # The text of the file is in the message already. This lets the
+                # model read the rest of a long one, beside its other tools.
+                _request_authority, _ = bind_current_upload_reads(
                     _request_authority, ctx.uploaded_files, message,
                 )
             if exact_tool_approval is not None:
@@ -4221,7 +4222,7 @@ def setup_chat_routes(
         # Keep the permission policy above, but do not apply routing omissions
         # as denials to this separate execution path.
         if (chat_mode == "agent" and not image_generation_session
-                and (_spec_surface or _photo_editor_active or _attached_read_ids or _selected_mailbox_read)):
+                and (_spec_surface or _photo_editor_active or _selected_mailbox_read)):
             from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
             from src.tool_utils import get_mcp_manager
             from src.tool_security import blocked_tools_for_owner
@@ -4333,11 +4334,6 @@ def setup_chat_routes(
                 _selected_tools = {"read_email"}
                 _required_tools = {"read_email"}
                 _turn_capabilities = frozenset({"email"})
-                _active_turn_capabilities = _turn_capabilities
-            if _attached_read_ids:
-                _selected_tools = {"read_file"}
-                _required_tools = {"read_file"}
-                _turn_capabilities = frozenset({"shell_files"})
                 _active_turn_capabilities = _turn_capabilities
             _turn_contract = resolve_turn_contract(
                 capabilities=_turn_capabilities, schemas=_contract_schemas,

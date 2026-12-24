@@ -43,6 +43,7 @@ from .runtime_selection import NATIVE_WORKSPACE_TOOLS, native_workspace_runtime,
 from .journal import execute_action
 from .provider_error import parse_provider_failure
 from .provider_stream import UsageAccumulator, parse_usage_observation
+from .reminder import CALL_REMINDER, after_reminder, announces_a_call
 from .resource_arbitration import ResourceArbitrationOverloaded, ResourceArbitrationUnavailable
 from .round_usage import _usage_bucket, round_token_usage
 from .tool_menu import menu_order, tool_menus
@@ -574,6 +575,7 @@ async def stream_execution(options, profile):
     from src.llm_core import _stream_failure_message, encode_d13_provider_input
     from src.context_projection import ContextCompactionBlocked, project_d13_snapshot
     from .canonical_profiles import MAIN_PROFILE, ExecutionProfile
+    from .completion import claims_without_evidence
 
     invocation = current_invocation()
     if invocation is None or invocation.authority is None:
@@ -961,6 +963,8 @@ async def stream_execution(options, profile):
 
         requested_output_tokens = options.get('max_tokens', 4096)
         recovering_answer = None
+        reminded = False
+        answer_before_reminder = None  # until the model makes a call
 
         approval_exchange = None
 
@@ -1488,7 +1492,9 @@ async def stream_execution(options, profile):
                     async with provider_round as provider:
                         finish = finish_event if editor_saved else None
                         while (payload := await provider.next_progress(finish=finish)) is not None:
-                            for chunk in result.observe(payload['chunk'], hold_answer=bool(spec_answer_mode or recovering_answer),
+                            for chunk in result.observe(payload['chunk'], hold_answer=bool(
+                                                            spec_answer_mode or recovering_answer
+                                                            or answer_before_reminder is not None),
                                                         round_number=state.rounds,
                                                         hide_text_calls=bool(round_schemas)):
                                 yield chunk
@@ -1614,9 +1620,28 @@ async def stream_execution(options, profile):
                         for ev in state.tool_events
                         if isinstance(ev, dict) and ev.get('blocked')
                     }
-                    if missing_req and not (missing_req <= blocked_tools):
+                    owed = missing_req and not (missing_req <= blocked_tools)
+                    if (not reminded and round_schemas and hook is None and d13 is None
+                            and exact_approval is None and not guide_only and not tools_off
+                            and not uncertain_operations
+                            and (round_limit is None or state.rounds < round_limit)
+                            and (owed or announces_a_call(result.text)
+                                 or not state.tool_events
+                                 and claims_without_evidence(result.text, invocation.journal))):
+                        reminded = True
+                        answer_before_reminder = result.text
+                        history.extend([{'role': 'assistant', 'content': result.text},
+                                        {'role': 'user', 'content': CALL_REMINDER}])
+                        state.transition(Phase.EXECUTING)
+                        continue
+                    if owed:
                         raise RunValidationError('Required turn operations were not successfully performed')
                     answer = result.text
+                    if answer_before_reminder is not None:
+                        addition = after_reminder(answer_before_reminder, result.text)
+                        answer = answer_before_reminder + addition
+                        if addition:
+                            yield event({'delta': addition})
                     if not answer.strip():
                         if (profile is MAIN_PROFILE and hook is None and d13 is None
                                 and exact_approval is None and not options.get('_is_teacher_run')
@@ -1642,6 +1667,7 @@ async def stream_execution(options, profile):
                             answer += suffix
                             yield event({'delta': suffix})
                     break
+                answer_before_reminder = None
                 from .authority import ExactOperation
 
                 operations = tuple(ExactOperation.normalize(block.tool_type, block.content) for _, block in batch)
