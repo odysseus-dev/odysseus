@@ -18,7 +18,6 @@ These tests exercise the real code paths (payload assembly, message-array
 construction, background-task scheduling) rather than asserting on source text.
 """
 import asyncio
-import importlib
 import sys
 import types
 from types import SimpleNamespace
@@ -26,30 +25,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from routes import chat_helpers
+
 
 # --------------------------------------------------------------------------- #
 # 1. Byte-identical static system prefix across turns of the same session
 # --------------------------------------------------------------------------- #
 
-def _install_chat_helpers_stubs(monkeypatch):
-    for mod_name in [
-        "starlette.middleware",
-        "starlette.middleware.base",
-        "core.models",
-        "core.database",
-        "routes.prefs_routes",
-        "routes.research_routes",
-        "src.llm_core",
-        "src.context_compactor",
-        "src.model_context",
-        "src.auth_helpers",
-    ]:
-        if mod_name not in sys.modules:
-            monkeypatch.setitem(sys.modules, mod_name, MagicMock())
-    return importlib.import_module("routes.chat_helpers")
-
-
-def _build_context_harness(monkeypatch, chat_helpers, history):
+def _build_context_harness(monkeypatch, history):
     """Wire up build_chat_context with a fake session/processor that mimics
     the real preface (static system prompt + policy) and returns whatever
     history is currently on the fake session — so two consecutive calls can
@@ -122,14 +105,13 @@ async def test_static_system_prefix_is_byte_identical_across_turns(monkeypatch):
     underlying instructions/project context, must produce a byte-identical
     consolidated system message — the cached-prefix guarantee local backends
     need to reuse their KV cache (issue #2927, root cause #1)."""
-    chat_helpers = _install_chat_helpers_stubs(monkeypatch)
 
     import src.user_time as user_time
     from datetime import datetime, timezone
 
     # Turn 1: clock reads 09:16
     user_time.clear_user_time_context()
-    sess, request, chat_handler, chat_processor = _build_context_harness(monkeypatch, chat_helpers, history=[])
+    sess, request, chat_handler, chat_processor = _build_context_harness(monkeypatch, history=[])
     monkeypatch.setattr(
         user_time, "current_datetime_context_message",
         lambda now_utc=None: {"role": "user", "content": "[Context — current date/time]\nToday is 2026-06-07, 09:16 UTC."},
@@ -177,11 +159,10 @@ async def test_changed_instructions_do_change_the_system_prefix(monkeypatch):
     prompt. When the underlying instructions genuinely change between turns
     (e.g. the user edits project instructions mid-session), the resulting
     system prefix MUST differ — the cache *should* invalidate then."""
-    chat_helpers = _install_chat_helpers_stubs(monkeypatch)
     import src.user_time as user_time
     user_time.clear_user_time_context()
 
-    sess, request, chat_handler, chat_processor = _build_context_harness(monkeypatch, chat_helpers, history=[])
+    sess, request, chat_handler, chat_processor = _build_context_harness(monkeypatch, history=[])
     monkeypatch.setattr(
         user_time, "current_datetime_context_message",
         lambda now_utc=None: {"role": "user", "content": "[Context — current date/time]\nToday is 2026-06-07."},
@@ -242,7 +223,6 @@ async def test_extraction_jobs_wait_for_active_stream_before_running(monkeypatch
     background-extraction jobs must not start. Once the stream goes idle they
     run — strictly one at a time, never overlapping each other or a
     newly-started stream (issue #2927, root cause #2)."""
-    chat_helpers = _install_chat_helpers_stubs(monkeypatch)
 
     state = {"active": True, "events": [], "concurrent": 0, "max_concurrent": 0}
 
@@ -278,7 +258,6 @@ async def test_run_post_response_tasks_does_not_fire_extraction_concurrently(mon
     """run_post_response_tasks must queue extraction through the sequential
     gate (not asyncio.create_task the extractor coroutines directly), so they
     never race the main completion or each other."""
-    chat_helpers = _install_chat_helpers_stubs(monkeypatch)
 
     # Stub out the modules run_post_response_tasks lazily imports.
     mem_extractor_mod = types.ModuleType("services.memory.memory_extractor")
@@ -466,7 +445,6 @@ def test_payload_omits_session_id_when_not_provided(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_extraction_does_not_start_after_an_idle_timeout(monkeypatch):
-    chat_helpers = _install_chat_helpers_stubs(monkeypatch)
     monkeypatch.setattr(chat_helpers, "_is_session_stream_active", lambda _: True)
     start = MagicMock()
     await chat_helpers._run_extraction_jobs_sequentially("busy", [("memory", start)], max_wait_s=0)
@@ -475,7 +453,6 @@ async def test_extraction_does_not_start_after_an_idle_timeout(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_approval_pause_does_not_schedule_optional_inference(monkeypatch):
-    chat_helpers = _install_chat_helpers_stubs(monkeypatch)
     spawn = MagicMock()
     monkeypatch.setattr(chat_helpers, "_spawn_bg", spawn)
     monkeypatch.setattr(chat_helpers, "needs_auto_name", lambda _: True)
@@ -490,7 +467,6 @@ async def test_approval_pause_does_not_schedule_optional_inference(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_optional_chat_inference_cancels_without_starting_queued_work(monkeypatch):
-    chat_helpers = _install_chat_helpers_stubs(monkeypatch)
     monkeypatch.setattr(chat_helpers, "_is_session_stream_active", lambda _: False)
     active = asyncio.Event()
     cancelled = asyncio.Event()
