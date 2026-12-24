@@ -1645,7 +1645,8 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
     if (
         re.search(r"\bteacher(?:\s+model)?\b", text, re.I)
         and re.search(r"\b(?:ask|check|review|second\s+opinion|judge|rewrite|verify)\b", text, re.I)
-    ):
+    ) or re.search(r"\bask\s+(?:a|the|another)\s+(?:stronger|bigger|larger|smarter|better|more\s+capable)\s+model\b",
+                   text, re.I):
         return frozenset({"ask_teacher"})
     if (
         re.search(r"https?://", text, re.I)

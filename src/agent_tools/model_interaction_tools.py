@@ -96,7 +96,7 @@ async def ask_teacher(content: str, session_id: Optional[str] = None, owner: Opt
     if model_spec.lower() in ("auto", ""):
         model_spec = get_setting("teacher_model", "")
         if not model_spec:
-            return {"error": "No teacher model configured. Specify a model name or set teacher_model in settings."}
+            return {"error": "No teacher model is chosen. Name a model, or choose one in Settings under AI Defaults."}
 
     try:
         url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
