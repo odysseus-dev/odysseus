@@ -1145,6 +1145,17 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         return RequestAuthority.empty(owner=owner, session_id=session_id)
 
 
+def task_needs_permission(snapshot, prompt, task_type, action, *, owner=None):
+    """Whether a task has no usable permission, as when an earlier version saved it.
+
+    Nothing grants one afterwards except its owner, by hand. A task whose
+    permission is readable but too small for its action is not reported here:
+    a model may have created it, and its limits are deliberate.
+    """
+    authority = restore_task_authority(snapshot, prompt, task_type, action, owner=owner)
+    return not authority.inherited or not authority.owner_is_current()
+
+
 def _background_path(job_id):
     if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
         raise ValueError("Invalid background authority identity")

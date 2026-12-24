@@ -335,7 +335,7 @@ async def test_scheduled_builtin_missing_authority_does_not_invoke_action(monkey
                            owner="alice", name="task", request_authority_json=None)
     result, success = await TaskScheduler(session_manager=None)._execute_action(task)
     assert not success
-    assert "authority" in result
+    assert "needs your permission" in result
     handler.assert_not_awaited()
 
 

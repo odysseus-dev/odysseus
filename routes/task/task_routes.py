@@ -20,7 +20,7 @@ from src.task_action_policy import (
     is_admin_only_task_action,
     owner_has_admin_task_privileges,
 )
-from src.task_scheduler import compute_next_run, is_valid_cron, HOUSEKEEPING_DEFAULTS
+from src.task_scheduler import compute_next_run, is_valid_cron, HOUSEKEEPING_DEFAULTS, PERMISSION_PAUSE_ERRORS
 from routes.prefs_routes import _load_for_user, _update_off_loop
 
 logger = logging.getLogger(__name__)
@@ -229,6 +229,9 @@ def _task_to_dict(t: ScheduledTask, include_last_run_result: bool = False) -> di
         "created_at": t.created_at.isoformat() + "Z" if t.created_at else None,
         "updated_at": t.updated_at.isoformat() + "Z" if t.updated_at else None,
     }
+    from src.agent_runtime.authority import task_needs_permission
+    d["needs_permission"] = t.status != "completed" and task_needs_permission(
+        t.request_authority_json, t.prompt, t.task_type, t.action, owner=t.owner)
     # Built-in housekeeping tasks (identified by their action) are flagged so
     # the UI can mark them and offer "revert to default" once altered.
     d["is_builtin"] = defs is not None
@@ -904,6 +907,15 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         finally:
             db.close()
 
+    def _activate(task):
+        task.status = "active"
+        if (task.trigger_type or "schedule") == "schedule":
+            task.next_run = compute_next_run(
+                task.schedule, task.scheduled_time,
+                task.scheduled_day, task.scheduled_date,
+                cron_expression=task.cron_expression,
+            )
+
     @router.post("/{task_id}/resume")
     async def resume_task(request: Request, task_id: str):
         user = _owner(request)
@@ -915,15 +927,44 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
             _require_admin_for_task_action(user, task.task_type, task.action)
-            task.status = "active"
-            if (task.trigger_type or "schedule") == "schedule":
-                task.next_run = compute_next_run(
-                    task.schedule, task.scheduled_time,
-                    task.scheduled_day, task.scheduled_date,
-                    cron_expression=task.cron_expression,
-                )
+            _activate(task)
             db.commit()
             return {"ok": True, "status": "active", "next_run": task.next_run.isoformat() + "Z" if task.next_run else None}
+        finally:
+            db.close()
+
+    @router.post("/{task_id}/allow")
+    async def allow_task(request: Request, task_id: str):
+        """The owner permits a task that has no usable permission of its own.
+
+        It seals what saving the same task again would seal, and resumes a
+        task that was paused only for want of it. A tool of the agent cannot
+        call it.
+        """
+        from src.agent_runtime.authority import require_user_approval_request, task_needs_permission
+
+        require_user_approval_request(request)
+        user = _owner(request)
+        db = SessionLocal()
+        try:
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            if not task:
+                raise HTTPException(404, "Task not found")
+            if user and task.owner != user:
+                raise HTTPException(403, "Access denied")
+            _require_admin_for_task_action(user, task.task_type, task.action)
+            if task_needs_permission(task.request_authority_json, task.prompt, task.task_type,
+                                     task.action, owner=task.owner):
+                task.request_authority_json = _seal_request_task_authority(
+                    request, task.prompt, task.task_type, task.action, user)
+                last = db.query(TaskRun).filter(TaskRun.task_id == task.id).order_by(
+                    TaskRun.started_at.desc()).first()
+                if (task.status == "paused" and last is not None and last.status == "skipped"
+                        and last.error in PERMISSION_PAUSE_ERRORS):
+                    _activate(task)
+                db.commit()
+                db.refresh(task)
+            return {"ok": True, "task": _task_to_dict(task)}
         finally:
             db.close()
 

@@ -26,6 +26,13 @@ class TaskEndpointAuthorityError(RuntimeError):
     """A scheduled task's endpoint or its credentials cannot be authorized."""
 
 
+TASK_NEEDS_PERMISSION = ("This task was saved by an earlier version and needs your permission. "
+                         "Open Tasks and choose Allow.")
+# What a run says when it paused its task for that reason, also in earlier versions.
+PERMISSION_PAUSE_ERRORS = frozenset({
+    TASK_NEEDS_PERMISSION, "Scheduled task needs authorization for the current account."})
+
+
 def _require_task_owner(owner):
     if not str(owner or "").strip() and not auth_disabled():
         raise TaskEndpointAuthorityError("Scheduled task has no owner in authenticated mode")
@@ -1051,7 +1058,7 @@ class TaskScheduler:
                 if blocked is not None:
                     blocked.status = "skipped"
                     blocked.finished_at = _utcnow()
-                    blocked.error = "Scheduled task needs authorization for the current account."
+                    blocked.error = TASK_NEEDS_PERMISSION
                 task.status = "paused"
                 task.next_run = None
                 db.commit()
@@ -1499,6 +1506,10 @@ class TaskScheduler:
         authority = authority.restrict(disabled_tools=get_setting("disabled_tools", []) or ())
         operation = task_operation(task.task_type, task.action, task.prompt)
         if operation is None or not authority.owner_is_current() or not authority.permits(operation):
+            from src.agent_runtime.authority import task_needs_permission
+            if task_needs_permission(getattr(task, "request_authority_json", None), task.prompt,
+                                     task.task_type, task.action, owner=task.owner):
+                return TASK_NEEDS_PERMISSION, False
             return "Scheduled action has no matching server request authority.", False
 
         action_fn = BUILTIN_ACTIONS.get(task.action)
@@ -2326,6 +2337,10 @@ class TaskScheduler:
         if not authority.owner_is_current() or not authority.permits(
             task_operation(task.task_type, getattr(task, "action", None), task.prompt)
         ):
+            from src.agent_runtime.authority import task_needs_permission
+            if task_needs_permission(getattr(task, "request_authority_json", None), task.prompt,
+                                     task.task_type, task.action, owner=task.owner):
+                raise PermissionError(TASK_NEEDS_PERMISSION)
             raise PermissionError("Scheduled research has no matching server request authority.")
         from core.database import Session as DbSession, ChatMessage
         from src.deep_research import DeepResearcher
