@@ -724,11 +724,6 @@ function _redactStoredText(value) {
     .replace(/((?:api[_-]?key|token|authorization|password|passwd|secret)\s*[=:]\s*)(["']?)[^\s"']+/gi, '$1$2[redacted]');
 }
 
-function _isServeOutputPlaceholder(value) {
-  const text = String(value || '').trim();
-  return !text || /^Launched via agent\s+—\s+waiting for tmux output/i.test(text);
-}
-
 function _redactTaskForStorage(task) {
   if (!task || typeof task !== 'object') return task;
   const safe = { ...task };
@@ -4118,9 +4113,7 @@ async function _pollBackgroundStatus() {
           const previous = String(task.output || '');
           const tail = String(live.output_tail || '');
           if (tail && !previous.endsWith(tail)) {
-            updates.output = _isServeOutputPlaceholder(previous)
-              ? tail.slice(-5000)
-              : `${previous ? `${previous}\n` : ''}${tail}`.slice(-5000);
+            updates.output = `${previous.trim() ? `${previous}\n` : ''}${tail}`.slice(-5000);
           }
         }
         if (live.diagnosis && !task._diagnosisDismissed) {

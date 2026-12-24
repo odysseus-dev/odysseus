@@ -51,7 +51,7 @@ from routes.cookbook.gpu_probe import (
     _probe_amd_sysfs, _probe_apple_unified_memory, _probe_gpu_device_processes,
     _run_gpu_shell, _run_nvidia_smi,
 )
-from routes.cookbook.task_status import task_statuses
+from routes.cookbook.task_status import task_log, task_statuses
 
 logger = logging.getLogger(__name__)
 
@@ -1494,72 +1494,24 @@ def setup_cookbook_routes() -> APIRouter:
         ssh_port: str | None,
         is_windows: bool,
     ) -> None:
-        """Drop a freshly-registered endpoint when the cookbook serve dies early.
+        """Drop a freshly registered endpoint when its server dies early, so that
+        the model picker does not offer a model that is not there.
 
-        The runner script always emits ``=== Process exited with code N ===``
-        when the launched cmd terminates (success or failure). We poll the
-        tmux pane periodically; on a non-zero exit detected within the watch
-        window, the endpoint row is deleted so the picker doesn't keep a
-        dead model around. A zero exit (rare for a long-running serve, but
-        possible for fast-failing builds that the runner reports as code 0)
-        and "missing exit marker" both leave the endpoint alone — that's
-        the loading-but-not-yet-bound state, which the probe-marks-offline
-        logic already handles.
-
-        Times are picked to outlast realistic vLLM load times (Qwen3.5-122B
-        takes ~3 min to load) without burning resources on a stuck-forever
-        wait. After the last check, the watchdog gives up — the picker's
-        per-endpoint probe takes over from there.
+        The runner prints an exit line when the command ends. Without one the
+        server may still be loading, and after a clean exit there is nothing to
+        tidy up: in both cases the picker's own check marks it as offline.
         """
-        # Cumulative wait points: 25 s, 60 s, 2 min, 5 min.
-        _waits = [25, 35, 60, 180]
-        # Tmux capture-pane equivalent of the polling path used elsewhere in
-        # this file. Build it once and reuse on each tick. Skip the watchdog
-        # entirely on native-Windows local runs (no tmux). The Windows
-        # detached-process path writes its log to a known file and has its
-        # own lifecycle tracking; punting here keeps the code simple.
-        local_win = is_windows and not remote
-        if local_win:
-            return
-        if remote:
-            ssh_args = ["ssh"]
-            if ssh_port and ssh_port != "22":
-                ssh_args.extend(["-p", str(ssh_port)])
-            capture_cmd = ssh_args + [remote, _remote_tmux_command("capture-pane", "-t", session_id, "-p", "-S", "-2000")]
-        else:
-            capture_cmd = ["tmux", "capture-pane", "-t", session_id, "-p", "-S", "-2000"]
-
-        _exit_re = re.compile(r"=== Process exited with code (-?\d+) ===")
-        for wait_s in _waits:
+        saved = [{"sessionId": session_id, "type": "serve", "remoteHost": remote, "sshPort": ssh_port,
+                  "platform": "windows" if is_windows else ""}]
+        # Large models need minutes to load: look after 25 s, 60 s, 2 min and 5 min.
+        for wait_s in (25, 35, 60, 180):
             await asyncio.sleep(wait_s)
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *capture_cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
-                output = stdout.decode("utf-8", errors="replace")
-            except Exception as e:
-                logger.debug(f"crash-watchdog: capture-pane failed (will retry): {e!r}")
+            log = await asyncio.to_thread(task_log, saved, session_id)
+            exits = re.findall(r"=== Process exited with code (-?\d+) ===", log["output"]) if log else []
+            if not exits:
                 continue
-            # Last occurrence wins — a serve that exits/restarts under the
-            # runner's "exec bash -i" trail will emit multiple markers; the
-            # most-recent code is the one that matters.
-            matches = list(_exit_re.finditer(output))
-            if not matches:
-                continue
-            try:
-                exit_code = int(matches[-1].group(1))
-            except (ValueError, IndexError):
-                continue
+            exit_code = int(exits[-1])
             if exit_code == 0:
-                # Exit 0 on a long-running serve is unusual (a normal "loaded
-                # then ready" path keeps the process alive) but it happens for
-                # commands like "ollama pull" the user might launch through
-                # the same form. Don't drop the endpoint on a clean exit;
-                # let the probe layer mark it offline if nothing's listening.
-                logger.info(f"crash-watchdog: serve {session_id} exited cleanly (0); leaving endpoint {endpoint_id}")
                 return
             # A nonzero exit may delete only the endpoint owned by this serve.
             try:
@@ -3758,7 +3710,7 @@ def setup_cookbook_routes() -> APIRouter:
             if _tasks_status_inflight.get("task") is task:
                 _tasks_status_inflight["task"] = None
 
-    def _cookbook_tasks_status_sync():
+    def _read_saved_tasks() -> tuple[dict, list]:
         state = {}
         if _cookbook_state_path.exists():
             try:
@@ -3770,6 +3722,19 @@ def setup_cookbook_routes() -> APIRouter:
             tasks = list(tasks.values())
         elif not isinstance(tasks, list):
             tasks = []
+        return state, tasks
+
+    @router.get("/api/cookbook/tasks/{session_id}/log")
+    def cookbook_task_log(request: Request, session_id: str):
+        """The last output of one saved task, read on the host that runs it."""
+        require_admin(request)
+        log = task_log(_read_saved_tasks()[1], session_id)
+        if log is None:
+            raise HTTPException(404, "No such task in the Cookbook")
+        return log
+
+    def _cookbook_tasks_status_sync():
+        state, tasks = _read_saved_tasks()
 
         # Orphan-tmux auto-adoption sweep. When the agent (or anyone)
         # SSH-launches a `serve-*` tmux session, usually because

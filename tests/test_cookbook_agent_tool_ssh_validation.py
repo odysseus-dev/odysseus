@@ -160,43 +160,6 @@ async def test_cancel_download_rejects_invalid_state_host_before_shell(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_tail_serve_output_rejects_invalid_remote_host_before_shell(monkeypatch):
-    posts = _install_httpx_client(monkeypatch)
-
-    result = await tools.do_tail_serve_output(
-        json.dumps({"session_id": "serve-abc123", "remote_host": "-bad"})
-    )
-
-    assert result["exit_code"] == 1
-    assert "Invalid remote_host" in result["error"]
-    assert posts == []
-
-
-@pytest.mark.asyncio
-async def test_tail_serve_output_rejects_invalid_state_host_before_shell(monkeypatch):
-    posts = _install_httpx_client(
-        monkeypatch,
-        state={
-            "tasks": [
-                {
-                    "sessionId": "serve-abc123",
-                    "remoteHost": "-bad",
-                    "sshPort": "22",
-                }
-            ]
-        },
-    )
-
-    result = await tools.do_tail_serve_output(
-        json.dumps({"session_id": "serve-abc123"})
-    )
-
-    assert result["exit_code"] == 1
-    assert "Invalid remote_host" in result["error"]
-    assert posts == []
-
-
-@pytest.mark.asyncio
 async def test_adopt_served_model_rejects_invalid_remote_host_before_shell(monkeypatch):
     posts = _install_httpx_client(monkeypatch)
 

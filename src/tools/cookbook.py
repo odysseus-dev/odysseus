@@ -21,6 +21,7 @@ from fastapi import HTTPException
 from core import platform_compat
 from routes._validators import validate_remote_host, validate_ssh_port
 
+from services.cookbook.task_records import record_started_task
 from src.tools._common import _parse_tool_args
 
 logger = logging.getLogger(__name__)
@@ -416,84 +417,6 @@ async def _ensure_served_endpoint(
         return {"added": False, "endpoint_id": "", "base_url": base_url, "error": str(e)}
 
 
-async def _cookbook_register_task(
-    session_id: str,
-    model: str,
-    host: str,
-    cmd: str,
-    task_type: str = "serve",
-    *,
-    endpoint_added: bool = False,
-    endpoint_id: str = "",
-    include: str | None = None,
-) -> bool:
-    """Append a task entry to cookbook_state.json after the agent
-    launches via /api/model/serve or /api/model/download. The route
-    spawns tmux but leaves state-writing to the UI; the agent needs to
-    do that here so the task shows up in the Cookbook tab.
-    Returns True on success, False if the write failed (best-effort)."""
-    from src.tool_implementations import _internal_headers, _INTERNAL_BASE  # shared, lives in facade
-    import httpx
-    import time as _time
-    headers = _internal_headers()
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            r = await client.get(f"{_INTERNAL_BASE}/api/cookbook/state", headers=headers)
-            state = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-    except Exception as e:
-        logger.debug(f"cookbook state read failed: {e}")
-        return False
-    if not isinstance(state, dict):
-        state = {}
-    tasks = state.get("tasks") if isinstance(state.get("tasks"), list) else []
-    # Skip duplicate (same session_id) entries
-    if any(isinstance(t, dict) and t.get("sessionId") == session_id for t in tasks):
-        return True
-    display_name = model.split("/")[-1] if "/" in model else model
-    # Placeholder output — the cookbook UI's CSS hides empty <pre>
-    # via `.cookbook-output-pre:empty { display: none }`, so an
-    # empty-string output makes the expansion appear broken until the
-    # frontend's reconnect-polling loop captures tmux output. A short
-    # placeholder gives the user something to see immediately; it gets
-    # replaced by real tmux output within a few seconds.
-    target = f"{host}:" if host else "local:"
-    placeholder = (
-        f"Launched via agent — waiting for tmux output…\n"
-        f"  session: {session_id}\n"
-        f"  target:  {target}{(cmd.split() or [''])[0] if cmd else ''}\n"
-        f"  cmd:     {cmd[:200]}{'…' if len(cmd) > 200 else ''}"
-    )
-    tasks.append({
-        "id": session_id,
-        "sessionId": session_id,
-        "name": display_name,
-        "modelId": model,
-        "type": task_type,
-        "status": "running",
-        "output": placeholder,
-        "ts": int(_time.time() * 1000),
-        "payload": {"repo_id": model, "remote_host": host or "", "_cmd": cmd,
-                    **({"include": include} if include else {})},
-        "remoteHost": host or "",
-        "sshPort": "",
-        "platform": "linux",
-        "_serveReady": False,
-        "_endpointAdded": bool(endpoint_added),
-        "_endpointId": endpoint_id or "",
-    })
-    state["tasks"] = tasks
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            r = await client.post(f"{_INTERNAL_BASE}/api/cookbook/state",
-                                  json=state, headers=headers)
-        return r.status_code < 400
-    except Exception as e:
-        logger.debug(f"cookbook state write failed: {e}")
-        return False
-
-
-
-
 # Patterns for detecting running LLM/diffusion model servers outside
 # the cookbook's task tracker. Each entry: (label, substring-list).
 # Match is case-insensitive against the FULL cmdline. First-match wins.
@@ -789,13 +712,10 @@ async def do_download_model(content: str, owner: Optional[str] = None) -> Dict:
             data = resp.json()
         if data.get("ok"):
             sid = data.get("session_id", "?")
-            registered = await _cookbook_register_task(
-                session_id=sid, model=repo_id, host=host,
-                cmd=(f"ollama pull {repo_id}" if backend == "ollama" else f"hf download {repo_id}"),
-                include=payload.get("include"),
-                task_type="download",
-            )
-            note = "" if registered else " (state-write failed — download may not show in UI)"
+            fetch = f"ollama pull {repo_id}" if backend == "ollama" else f"hf download {repo_id}"
+            registered = record_started_task({**payload, "cmd": fetch}, sid,
+                                             task_type="download")
+            note = "" if registered else " (it could not be saved, so the Cookbook may not show it)"
             where = host or "local"
             default_note = " (defaulted to the cookbook's selected server — pass host= or local=true to override)" if _host_defaulted else ""
             files = data.get("files") or []
@@ -882,18 +802,11 @@ async def do_serve_model(content: str, owner: Optional[str] = None) -> Dict:
         if data.get("ok"):
             sid = data.get("session_id", "?")
             endpoint_id = data.get("endpoint_id") or ""
-            if endpoint_id:
-                endpoint_added = True
-            else:
+            if not endpoint_id:
                 endpoint_meta = await _ensure_served_endpoint(model=repo_id, cmd=cmd, host=host)
-                endpoint_added = bool(endpoint_meta.get("added"))
-                endpoint_id = endpoint_meta.get("endpoint_id", "") or endpoint_id
-            registered = await _cookbook_register_task(
-                session_id=sid, model=repo_id,
-                host=host, cmd=cmd, task_type="serve",
-                endpoint_added=endpoint_added, endpoint_id=endpoint_id or "",
-            )
-            note = "" if registered else " (state-write failed — task may not show in UI)"
+                endpoint_id = endpoint_meta.get("endpoint_id") or ""
+            registered = record_started_task(payload, sid, endpoint_id=endpoint_id)
+            note = "" if registered else " (it could not be saved, so the Cookbook may not show it)"
             where = host or "local"
             log_path = f"/tmp/odysseus-tmux/{sid}.log"
             return {
@@ -1195,6 +1108,12 @@ def _unowned_match_note(tracked_cmd: str, owned_pids: set) -> str:
     )
 
 
+def _only_by_hand(refusal: str = "Not stopped. The agent is not allowed to stop servers and downloads. "
+                                 "The user can stop it in the Cookbook, under Active.") -> Dict:
+    return {"error": refusal,
+            "exit_code": 1, "blocked": True, "failure_kind": "resource_identity_denied"}
+
+
 async def _cookbook_kill_session(session_id: str, *, remote_host: str = "",
                                  ssh_port: str = "", verb: str = "Stopped") -> Dict:
     """Kill a cookbook tmux session — remote-aware — AND mark the task
@@ -1245,8 +1164,8 @@ async def _cookbook_kill_session(session_id: str, *, remote_host: str = "",
         )
         target_label = f"{session_id} on {remote}"
     else:
-        return {"error": "Local Cookbook control has no admitted process resource; session discovery is not ownership",
-                "exit_code": 1, "blocked": True, "failure_kind": "resource_identity_denied"}
+        # The session name in the saved tasks does not prove that the process is ours.
+        return _only_by_hand()
 
     # Capture what this session owns BEFORE the kill. Once tmux tears the
     # session down the pane is gone, and with it the only evidence linking a
@@ -1263,6 +1182,8 @@ async def _cookbook_kill_session(session_id: str, *, remote_host: str = "",
             async with httpx.AsyncClient(timeout=15) as client:
                 resp = await client.post(f"{_INTERNAL_BASE}/api/shell/exec",
                                          json={"command": cmd}, headers=headers)
+            if resp.status_code == 403:
+                return _only_by_hand()
             if resp.status_code >= 400:
                 return {
                     "error": f"shell/exec returned HTTP {resp.status_code}: {resp.text[:200]}",
@@ -1343,17 +1264,13 @@ async def do_stop_served_model(content: str, owner: Optional[str] = None) -> Dic
 
 
 async def do_tail_serve_output(content: str, owner: Optional[str] = None) -> Dict:
-    """Capture the last N lines of a cookbook task's tmux pane — remote-aware.
+    """The last lines that a Cookbook task printed, on whichever host it runs.
 
-    Used by the agent to debug a failed/stuck serve: list_served_models tells
-    you the task is `crashed`, this tool returns the actual stderr/traceback
-    so the agent can match it against a known fix (compute_89 nvcc mismatch,
-    flashinfer version mismatch, OOM, missing kernels, etc.) and decide
-    whether to relaunch via serve_model with new flags.
+    Used by the agent to find out why a server failed: list_served_models says
+    that it crashed, this shows the traceback.
     """
     from src.tool_implementations import _internal_headers, _INTERNAL_BASE  # shared, lives in facade
     import httpx
-    import shlex
     try:
         args = _parse_tool_args(content)
     except ValueError:
@@ -1361,124 +1278,42 @@ async def do_tail_serve_output(content: str, owner: Optional[str] = None) -> Dic
     session_id = (args.get("session_id") or "").strip()
     if not session_id:
         return {"error": "session_id is required (from list_served_models)", "exit_code": 1}
-    import re as _re
-    if not _re.fullmatch(r"[a-zA-Z0-9_-]+", session_id):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", session_id):
         return {"error": "Invalid session_id format", "exit_code": 1}
     try:
-        tail = int(args.get("tail") or 400)
+        tail = max(20, min(int(args.get("tail") or 400), 4000))
     except (TypeError, ValueError):
         tail = 400
-    tail = max(20, min(tail, 4000))
-    headers = _internal_headers()
-    remote = _string_arg(args.get("remote_host") or args.get("host"))
-    sport = _string_arg(args.get("ssh_port"))
-    # Resolve host from cookbook state if caller didn't pass one — same
-    # lookup _cookbook_kill_session uses.
-    if not remote:
-        state: Dict[str, Any] = {}
-        try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                resp = await client.get(f"{_INTERNAL_BASE}/api/cookbook/state", headers=headers)
-                state = resp.json() or {}
-        except Exception as e:
-            logger.debug(f"cookbook state lookup failed for {session_id}: {e}")
-        if isinstance(state, dict):
-            for t in (state.get("tasks") or []):
-                if isinstance(t, dict) and (t.get("sessionId") == session_id or t.get("id") == session_id):
-                    remote = t.get("remoteHost") or ""
-                    if not sport:
-                        sport = t.get("sshPort") or ""
-                    break
-    if remote:
-        try:
-            remote, sport = _validate_cookbook_ssh_target(remote, sport)
-        except HTTPException as e:
-            return {"error": str(getattr(e, "detail", e)), "exit_code": 1}
-
-    # Prefer the persisted /tmp/odysseus-tmux/SESSION.log file over the
-    # live tmux pane. The pane is what the user would see scrolling on
-    # their screen — including the post-crash neofetch banner and the
-    # idle bash prompt that overwrites the actual traceback the moment
-    # vllm exits. The log file is the raw stdout/stderr of the wrapped
-    # process and survives the crash unchanged. We only fall back to
-    # the pane when the log file doesn't exist (older sessions launched
-    # before the tmux+tee wrapper was added).
-    log_path = f"/tmp/odysseus-tmux/{session_id}.log"
-    pane_inner = f"tmux capture-pane -t {shlex.quote(session_id)} -p -S -{tail} 2>/dev/null"
-    file_inner = f"tail -n {tail} {shlex.quote(log_path)} 2>/dev/null"
-    inner = (
-        f"if [ -s {shlex.quote(log_path)} ]; then {file_inner}; "
-        f"else {pane_inner}; fi"
-    )
-    if remote:
-        _pf = f"-p {shlex.quote(str(sport))} " if sport and str(sport) != "22" else ""
-        cmd = (
-            f"ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=no "
-            f"{_pf}{shlex.quote(remote)} {shlex.quote(inner)}"
-        )
-        host_label = remote
-    else:
-        cmd = inner
-        host_label = "local"
     try:
         async with httpx.AsyncClient(timeout=20) as client:
-            resp = await client.post(f"{_INTERNAL_BASE}/api/shell/exec",
-                                     json={"command": cmd}, headers=headers)
-        if resp.status_code >= 400:
-            return {
-                "error": f"shell/exec returned HTTP {resp.status_code}: {resp.text[:200]}",
-                "exit_code": 1,
-                "untrusted_content": True,
-            }
-        data = resp.json() if resp.content else {}
-        output_text = (data.get("stdout") or "").strip()
-        stderr_text = (data.get("stderr") or "").strip()
-        rc = data.get("exit_code")
-        if rc not in (None, 0) and not output_text:
-            already_gone = any(s in (stderr_text or "").lower() for s in ("no server running", "can't find session", "session not found"))
-            if already_gone:
-                return {"output": f"Tmux session {session_id} on {host_label} is gone (task already exited).", "exit_code": 0, "session_id": session_id, "host": host_label}
-            return {"error": f"capture-pane failed on {host_label}: {stderr_text or f'exit {rc}'}", "exit_code": 1}
-        # Dedupe download-progress noise. A 100-shard HF download produces
-        # tens of thousands of `model-NN-of-MM.safetensors: 91%|...` lines
-        # that all look the same to the agent and drown the actual error.
-        # Keep only one sample per (file, decile-percent) bucket.
-        import re as _re2
-        lines = output_text.splitlines()
-        dedup_lines = []
-        seen_progress = set()
-        progress_re = _re2.compile(r"^([\w./\-]+):\s+(\d+)%")
-        for ln in lines:
-            m = progress_re.match(ln.strip())
-            if m:
-                key = (m.group(1), int(m.group(2)) // 10)  # bucket by 10%
-                if key in seen_progress:
-                    continue
-                seen_progress.add(key)
-            dedup_lines.append(ln)
-        output_text = "\n".join(dedup_lines)
-        # Hard cap so the agent doesn't blow its token budget.
-        MAX_CHARS = 8000
-        if len(output_text) > MAX_CHARS:
-            output_text = "…(earlier output truncated)…\n" + output_text[-MAX_CHARS:]
-        if not output_text:
-            output_text = (
-                f"No log output captured yet for {session_id} on {host_label}. "
-                "This usually means the tmux wrapper has started but the model process "
-                "has not printed anything yet. Do not stop here: call list_served_models "
-                "again to check whether it is still loading, ready, or crashed; if it is "
-                "still not ready, call tail_serve_output again with a larger tail after "
-                "the next status check."
-            )
-        return {
-            "output": output_text,
-            "session_id": session_id,
-            "host": host_label,
-            "tail_lines": tail,
-            "exit_code": 0,
-        }
-    except Exception as e:
-        return {"error": str(e), "exit_code": 1}
+            resp = await client.get(f"{_INTERNAL_BASE}/api/cookbook/tasks/{session_id}/log", headers=_internal_headers())
+        log = resp.json()
+    except (httpx.HTTPError, ValueError) as e:
+        return {"error": f"The log could not be read: {e}", "exit_code": 1}
+    if resp.status_code >= 400:
+        return {"error": log.get("detail") or f"The log could not be read (HTTP {resp.status_code})", "exit_code": 1}
+
+    # A download prints thousands of lines that differ only in their percentage.
+    # One line per file and 10% is enough, and leaves room for the actual error.
+    lines, seen_progress = [], set()
+    for line in log["output"].splitlines()[-tail:]:
+        progress = re.match(r"([\w./\-]+):\s+(\d+)%", line.strip())
+        if progress:
+            step = (progress.group(1), int(progress.group(2)) // 10)
+            if step in seen_progress:
+                continue
+            seen_progress.add(step)
+        lines.append(line)
+    output = "\n".join(lines)
+    if len(output) > 8000:
+        output = "…(earlier output truncated)…\n" + output[-8000:]
+    if not output:
+        output = {
+            "gone": "The task has ended and left no output.",
+            "unknown": f"{log['host']} did not answer, so its log could not be read.",
+        }.get(log["state"], "Nothing printed yet. Call list_served_models to see whether it is still loading, "
+                            "and read the log again if it is still not ready.")
+    return {"output": output, "session_id": session_id, "host": log["host"], "tail_lines": tail, "exit_code": 0}
 
 
 async def do_list_downloads(content: str, owner: Optional[str] = None) -> Dict:
@@ -1679,6 +1514,8 @@ async def do_adopt_served_model(content: str, owner: Optional[str] = None) -> Di
             r = await client.post(f"{_INTERNAL_BASE}/api/shell/exec",
                                   json={"command": check}, headers=headers)
             data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        if r.status_code == 403:
+            return _only_by_hand("Not added. The agent is not allowed to look into sessions on your servers.")
         if r.status_code >= 400 or (data.get("exit_code") not in (None, 0)):
             err = (data.get("stderr") or data.get("error") or r.text[:200]).strip()
             return {"error": f"tmux session {sess!r} not found on {host or 'local'}: {err}", "exit_code": 1}
@@ -1935,18 +1772,11 @@ async def do_serve_preset(content: str, owner: Optional[str] = None) -> Dict:
         if data.get("ok"):
             sid = data.get("session_id", "?")
             endpoint_id = data.get("endpoint_id") or ""
-            if endpoint_id:
-                endpoint_added = True
-            else:
+            if not endpoint_id:
                 endpoint_meta = await _ensure_served_endpoint(model=repo_id, cmd=cmd, host=host)
-                endpoint_added = bool(endpoint_meta.get("added"))
-                endpoint_id = endpoint_meta.get("endpoint_id", "") or endpoint_id
-            registered = await _cookbook_register_task(
-                session_id=sid, model=repo_id, host=host,
-                cmd=cmd, task_type="serve",
-                endpoint_added=endpoint_added, endpoint_id=endpoint_id or "",
-            )
-            note = "" if registered else " (state-write failed — task may not show in UI)"
+                endpoint_id = endpoint_meta.get("endpoint_id") or ""
+            registered = record_started_task(payload, sid, endpoint_id=endpoint_id)
+            note = "" if registered else " (it could not be saved, so the Cookbook may not show it)"
             return {"output": f"Launched preset {chosen.get('name')!r}: {repo_id} on {host or 'local'} (session: {sid}){note}", "session_id": sid, "host": host, "endpoint_id": endpoint_id, "exit_code": 0}
         return {"error": data.get("error") or data.get("detail") or "Serve failed", "exit_code": 1}
     except Exception as e:

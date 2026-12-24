@@ -50,7 +50,7 @@ from src.tools.cookbook import (  # noqa: F401
     do_list_cached_models,
     _cookbook_servers, _resolve_cookbook_host, _cookbook_env_for_host,
     _infer_serve_port, _infer_serve_host, _ensure_served_endpoint,
-    _cookbook_register_task, _cookbook_apply_retry_suggestion,
+    _cookbook_apply_retry_suggestion,
     _scan_running_model_processes, _cookbook_kill_session,
     _MODEL_PROCESS_PATTERNS,
     _string_arg, _validate_cookbook_ssh_target,

@@ -394,3 +394,13 @@ def task_statuses(saved: list) -> list[dict]:
     tasks = [task for raw in saved if isinstance(raw, dict) and (task := Task.load(raw)) is not None]
     sessions = probe_sessions([task for task in tasks if task.needs_a_look])
     return [describe_task(task, sessions.get(task.session_id, Session())) for task in tasks]
+
+
+def task_log(saved: list, session_id: str) -> dict | None:
+    """The last output of one saved task and whether it still runs, or None when there is no such task."""
+    raw = next((raw for raw in saved if isinstance(raw, dict) and raw.get("sessionId") == session_id), None)
+    task = Task.load(raw) if raw else None
+    if task is None:
+        return None
+    session = probe_sessions([task]).get(session_id, Session())
+    return {"state": session.state, "host": task.remote or "local", "output": session.output}

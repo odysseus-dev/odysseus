@@ -3349,62 +3349,12 @@ async def action_cookbook_serve(
                 _save_for_user(owner, _prefs)
         except Exception as e:
             logger.warning(f"cookbook_serve: default endpoint update failed: {e}")
-    # Register the new task in cookbook_state.json + stamp it with our
-    # scheduler-owner markers. /api/model/serve spawns the tmux session
-    # but leaves the state-write to the UI — when a scheduled action
-    # launches a serve from server-side, NOBODY writes the task into
-    # state, so the Cookbook tab never shows it. We do the write here.
     if sid:
-        try:
-            # Re-read fresh (the route may have updated state already).
-            from core.optional_json import read_optional_json
-            fresh = read_optional_json(state_path, store="cookbook")
-            tasks = fresh.get("tasks") if isinstance(fresh.get("tasks"), list) else []
-            existing = next(
-                (t for t in tasks if isinstance(t, dict) and t.get("sessionId") == sid),
-                None,
-            )
-            if existing is None:
-                display_name = repo_id.split("/")[-1] if "/" in repo_id else repo_id
-                ssh_port = str(srv.get("port") or cfg.get("ssh_port") or "")
-                platform = str(srv.get("platform") or cfg.get("platform") or "linux")
-                placeholder = (
-                    f"Launched by scheduled task {task_name!r} — waiting for tmux output…\n"
-                    f"  session: {sid}\n"
-                    f"  target:  {host or 'local'}\n"
-                    f"  cmd:     {cmd[:200]}{'…' if len(cmd) > 200 else ''}"
-                )
-                existing = {
-                    "id": sid,
-                    "sessionId": sid,
-                    "name": display_name,
-                    "modelId": repo_id,
-                    "type": "serve",
-                    "status": "running",
-                    "output": placeholder,
-                    "ts": int(_time.time() * 1000),
-                    "payload": {"repo_id": repo_id, "remote_host": host or "", "_cmd": cmd},
-                    "remoteHost": host or "",
-                    "sshPort": ssh_port or "",
-                    "platform": platform or "linux",
-                    "_serveReady": False,
-                    "_endpointAdded": bool(endpoint_id),
-                }
-                tasks.append(existing)
-            # Stamp ownership + end-at on the task entry.
-            existing["_scheduledByTask"] = task_name or ""
-            existing["_scheduledByOwner"] = owner or ""
-            if endpoint_id:
-                existing["_endpointId"] = endpoint_id
-                existing["endpointId"] = endpoint_id
-                existing["_endpointAdded"] = True
-            if end_after_min > 0:
-                existing["_scheduledStopAtMs"] = int(_time.time() * 1000) + end_after_min * 60 * 1000
-            fresh["tasks"] = tasks
-            from core.optional_json import write_optional_json
-            write_optional_json(state_path, fresh, store="cookbook")
-        except Exception as e:
-            logger.warning(f"cookbook_serve: state register/stamp failed: {e}")
+        from services.cookbook.task_records import record_started_task
+        marks = {"_scheduledByTask": task_name or "", "_scheduledByOwner": owner or ""}
+        if end_after_min > 0:
+            marks["_scheduledStopAtMs"] = int(_time.time() * 1000) + end_after_min * 60 * 1000
+        record_started_task(body, sid, endpoint_id=endpoint_id, state_file=state_path, **marks)
     # Don't try to render absolute clock time in the message — the
     # server runs in UTC (Docker default), the user reads it as local,
     # and the offset depends on the user's TZ which the action doesn't
