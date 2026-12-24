@@ -220,6 +220,15 @@
   padding: 4px 6px;
   background: color-mix(in srgb, var(--fg) 3%, transparent);
 }
+.mcp-tool-reads {
+  font-size: 9px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+}
 .mcp-tools-list::-webkit-scrollbar {
   width: 4px;
 }

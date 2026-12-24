@@ -1,7 +1,9 @@
-"""The tools of MCP servers that the user added, as proposals.
+"""The tools of MCP servers that the user added.
 
 The server decides what such a tool does, so a request never grants one. The
 model can propose a call, and each one waits for the user's exact approval.
+The exception is a server that an administrator trusts in Settings: its
+reading tools run without asking.
 """
 from __future__ import annotations
 
@@ -48,6 +50,13 @@ def describe(tool_name: Any) -> dict[str, str] | None:
     manager = get_mcp_manager()
     status = manager.get_server_status(parts[1]) if manager is not None else {}
     return {"tool": parts[2], "server": str(status.get("name") or parts[1])}
+
+
+def trusted_reads(names: Iterable[str]) -> frozenset[str]:
+    """Those of *names* that read from a server that the administrator trusts."""
+    from src.tool_capabilities import _is_trusted_mcp_read_tool
+
+    return frozenset(name for name in names if _is_trusted_mcp_read_tool(name))
 
 
 def proposable_tools(request_text: str, history: Iterable[Any] = (), *, read_only: bool = False) -> frozenset[str]:

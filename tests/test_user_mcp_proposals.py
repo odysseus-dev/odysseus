@@ -1,14 +1,15 @@
-"""Tools of MCP servers that the user added: offered in Agent mode, and every call asks first."""
+"""Tools of MCP servers that the user added: offered in Agent mode, and a call asks first unless it reads from a trusted server."""
 import json
 from types import SimpleNamespace
 
 import pytest
 
 from src.agent_runtime import execution_policy, user_mcp
-from src.agent_runtime.authority import ExactOperation, create_request_authority
+from src.agent_runtime.authority import (
+    ExactOperation, create_request_authority, restore_task_authority, seal_task_authority)
 from src.mcp_manager import McpManager
 from src.tool_approvals import ToolApprovalStore
-from src.tool_capabilities import capabilities_for_action
+from src.tool_capabilities import ToolRunSecurityContext, capabilities_for_action
 from src.tool_policy import build_effective_tool_policy
 from tests.approval_security_helpers import security_admin  # noqa: F401
 from tests.test_local_mcp_capabilities import mock_mcp_manager
@@ -31,6 +32,7 @@ def harbor(monkeypatch):
         _tool("tide_table", "Tide times for a harbor.", True, harbor={"type": "string"}),
         _tool("book_berth", "Book a berth in a harbor.", harbor={"type": "string"}),
     ]
+    manager._trusted_servers = set()
     monkeypatch.setattr("src.tool_utils.get_mcp_manager", lambda: manager)
     monkeypatch.setattr("src.agent_tools.get_mcp_manager", lambda: manager, raising=False)
     monkeypatch.setattr("src.tool_utils.load_mcp_disabled_map", lambda: {})
@@ -115,6 +117,96 @@ def test_a_name_that_providers_refuse_is_left_out(harbor):
 def test_no_server_offers_nothing(monkeypatch, manager):
     monkeypatch.setattr("src.tool_utils.get_mcp_manager", lambda: manager)
     assert user_mcp.proposable_tools("When is high tide?") == frozenset()
+
+
+@pytest.fixture
+def trusted(harbor):
+    harbor._trusted_servers = {"a1b2c3d4"}
+    return harbor
+
+
+def test_a_trusted_server_reads_without_asking_and_writes_after_a_card(trusted, security_admin):
+    authority = _authority(security_admin)
+    assert READ in _granted(authority) and READ not in authority.approvable
+    assert authority.permits(ExactOperation.normalize(READ, json.dumps({"harbor": "Porto"})))
+    assert WRITE in authority.approvable and WRITE not in _granted(authority)
+    # The trust belongs to an administrator, and plan mode offers no MCP tools.
+    assert READ not in _granted(_authority(security_admin, owner="bob"))
+    assert READ not in _granted(_authority(security_admin, proposals=False))
+
+
+def test_a_trusted_read_passes_the_gate_and_its_text_stays_untrusted(trusted):
+    context = ToolRunSecurityContext()
+    context.observe_tool_result("web_search", {"output": "a page", "exit_code": 0})
+    assert context.decision_for(READ, "{}").allowed
+    assert not context.decision_for(WRITE, "{}").allowed
+
+    context = ToolRunSecurityContext()
+    context.observe_tool_result(READ, {"output": "tides", "exit_code": 0})
+    assert not context.decision_for("bash", "ls").allowed
+    assert context.mixes_own_data
+
+
+def test_a_server_that_calls_its_tool_a_writer_gets_no_trust(trusted):
+    trusted._tools["a1b2c3d4"][0]["annotations"] = {"readOnlyHint": False}
+    assert not trusted.is_trusted_read(READ)
+    assert not trusted.is_trusted_read("mcp__a1b2c3d4__gone") and not trusted.is_trusted_read("bash")
+    trusted._trusted_servers = {"email"}
+    trusted._tools["email"] = [_tool("read_email", read_only=True)]
+    assert not trusted.is_trusted_read("mcp__email__read_email")
+
+
+def test_a_scheduled_task_uses_the_trust_of_the_day_it_runs(harbor, security_admin):
+    prompt = "Tell me the tides in Porto"
+    snapshot = seal_task_authority(prompt, "llm", None, owner="alice")
+
+    def granted(owner="alice"):
+        return _granted(restore_task_authority(snapshot, prompt, "llm", None, owner=owner, session_id="s1"))
+
+    assert READ not in granted()
+    harbor._trusted_servers = {"a1b2c3d4"}
+    authority = restore_task_authority(snapshot, prompt, "llm", None, owner="alice", session_id="s1")
+    assert authority.permits(ExactOperation.normalize(READ, json.dumps({"harbor": "Porto"})))
+    assert WRITE not in _granted(authority)
+    harbor._trusted_servers = set()
+    assert READ not in granted()
+
+
+def test_the_trust_is_saved_and_only_an_administrator_changes_it(tmp_path, monkeypatch):
+    import core.database as database
+    import routes.mcp.mcp_routes as mcp_routes
+    import src.mcp_manager as mcp_manager
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from tests.helpers.database import disposable_database
+
+    with disposable_database(tmp_path) as factory:
+        monkeypatch.setattr(mcp_routes, "SessionLocal", factory)
+        monkeypatch.setattr(mcp_manager, "SessionLocal", factory)
+        with factory() as db:
+            db.add(database.McpServer(id="a1b2c3d4", name="Harbor"))
+            db.commit()
+        manager = McpManager()
+        app = FastAPI()
+        app.include_router(mcp_routes.setup_mcp_routes(manager))
+        client = TestClient(app)
+
+        def refuse(request):
+            raise mcp_routes.HTTPException(403, "Admin only")
+
+        monkeypatch.setattr(mcp_routes, "require_admin", refuse)
+        assert client.patch("/api/mcp/servers/a1b2c3d4/trust", data={"trusted": "true"}).status_code == 403
+        assert manager.trusted_servers() == set()
+
+        monkeypatch.setattr(mcp_routes, "require_admin", lambda request: None)
+        token = {mcp_routes.INTERNAL_TOOL_HEADER: mcp_routes.INTERNAL_TOOL_TOKEN}
+        assert client.patch("/api/mcp/servers/a1b2c3d4/trust", data={"trusted": "true"}, headers=token).status_code == 403
+        assert client.patch("/api/mcp/servers/none/trust", data={"trusted": "true"}).status_code == 404
+        assert client.patch("/api/mcp/servers/a1b2c3d4/trust", data={"trusted": "true"}).json()["trusted"] is True
+        assert client.get("/api/mcp/servers").json()[0]["trusted"] is True
+        assert manager.trusted_servers() == McpManager().trusted_servers() == {"a1b2c3d4"}
+        client.patch("/api/mcp/servers/a1b2c3d4/trust", data={"trusted": "false"})
+        assert manager.trusted_servers() == McpManager().trusted_servers() == set()
 
 
 def _card(tool, arguments):

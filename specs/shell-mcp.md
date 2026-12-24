@@ -113,7 +113,7 @@ Current exposure path:
 
 Per-server disabled MCP tools currently hide tools from prompts/schemas while listings still return tools with disabled metadata. They are not a complete execution-time gate if a disabled qualified name reaches tool execution. Plan mode additionally asks `McpManager.plan_mode_blocked_mcp()` to hide write/unknown MCP tools and add qualified names to the runtime disabled set for that turn.
 
-After model-visible external/workspace context, arbitrary MCP actions classify fail-high and require an exact one-use approval unless a specific low-impact capability classification says otherwise. MCP results are marked external-untrusted for continuation security even when a call returns a failed status with remote payload.
+After model-visible external/workspace context, arbitrary MCP actions classify fail-high and require an exact one-use approval unless a specific low-impact capability classification says otherwise. The reading tools of a server that an administrator trusts have such a classification (see `specs/agent-tools.md`). MCP results are marked external-untrusted for continuation security even when a call returns a failed status with remote payload.
 
 ## Degraded And Platform Behavior
 

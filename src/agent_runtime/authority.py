@@ -864,10 +864,12 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
             # current owner's collection through Gate08's exact approval.
             exact_only |= {'create_document'}
         if allow_manager_proposals and owner and session_id and intent.required_read is None:
-            from src.agent_runtime.user_mcp import proposable_tools
+            from src.agent_runtime.user_mcp import proposable_tools, trusted_reads
 
             read_only = explicitly_read_only_request(request_text)
-            exact_only |= proposable_tools(request_text, history, read_only=read_only) - tools
+            proposed = proposable_tools(request_text, history, read_only=read_only)
+            tools |= trusted_reads(proposed)
+            exact_only |= proposed - tools
             if not read_only:
                 exact_only |= cookbook_proposals(request_text) - tools
         tools.update(exact_only)
@@ -1182,6 +1184,19 @@ def _task_authority_for(authority, owner, session_id):
     return authority
 
 
+def _with_trusted_mcp(authority, prompt):
+    """Add the reading tools of trusted MCP servers. The trust and the connection are those of this run."""
+    from src.agent_runtime.remote_resources import seal_backends
+    from src.agent_runtime.user_mcp import proposable_tools, trusted_reads
+
+    if not owner_is_admin_or_single_user(authority.owner):
+        return authority
+    names = trusted_reads(proposable_tools(prompt, read_only=True))
+    backends = seal_backends(sorted(names), owner=authority.owner)
+    return replace(authority, backend_resources=(*authority.backend_resources, *backends),
+                   grants=(*authority.grants, *(OperationGrant(backend.tool_id) for backend in backends)))
+
+
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):
     try:
         value = json.loads(snapshot)
@@ -1192,7 +1207,8 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         version = document.get("version") if isinstance(document, dict) else None
         if type(version) is int and version < 6:
             authority = _narrow_legacy_task_authority(authority, prompt, task_type, action)
-        return _task_authority_for(authority, owner, session_id)
+        authority = _task_authority_for(authority, owner, session_id)
+        return _with_trusted_mcp(authority, prompt) if task_type == "llm" else authority
     except (ValueError, TypeError, KeyError, AttributeError):
         return RequestAuthority.empty(owner=owner, session_id=session_id)
 

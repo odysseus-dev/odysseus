@@ -770,6 +770,7 @@ class McpServer(TimestampMixin, Base):
     is_enabled = Column(Boolean, default=True)
     oauth_config = Column(Text, nullable=True)   # JSON: provider, keys_file, token_file, scopes
     disabled_tools = Column(Text, nullable=True)  # JSON array of tool names to hide from LLM
+    trusted = Column(Boolean, default=False)      # Its reading tools run without asking
     oauth_tokens = Column(EncryptedText, nullable=True)  # JSON {tokens, client_info} for generic MCP OAuth, encrypted at rest
 
 
@@ -2319,12 +2320,13 @@ def _migrate_add_oauth_config():
         if added:
             logging.getLogger(__name__).info("Added oauth_config column to mcp_servers")
 
-def _migrate_add_disabled_tools():
-    """Add disabled_tools column to mcp_servers table if missing."""
+def _migrate_add_mcp_tool_columns():
+    """Add the disabled_tools and trusted columns to mcp_servers table if missing."""
     with engine.begin() as conn:
-        added = _migration_add_columns(conn, "mcp_servers", {"disabled_tools": "TEXT"})
+        added = _migration_add_columns(conn, "mcp_servers", {
+            "disabled_tools": "TEXT", "trusted": "BOOLEAN DEFAULT FALSE"})
         if added:
-            logging.getLogger(__name__).info("Added disabled_tools column to mcp_servers")
+            logging.getLogger(__name__).info("Added %s to mcp_servers", ", ".join(added))
 
 def _migrate_add_mcp_oauth_tokens_column():
     """Add oauth_tokens column to mcp_servers table if missing.
@@ -3005,7 +3007,7 @@ def init_db():
     if not sqlite:
         _migrate_add_task_automation_columns()
     _migrate_add_task_authority_column()
-    _migrate_add_disabled_tools()
+    _migrate_add_mcp_tool_columns()
     _migrate_add_mcp_oauth_tokens_column()
     _migrate_add_task_v2_columns()
     _migrate_add_notifications_enabled()

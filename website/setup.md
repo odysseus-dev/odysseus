@@ -766,6 +766,12 @@ npx -y @playwright/mcp@latest --version
 
 That installs `@playwright/mcp` plus Playwright (~300MB total). Restart Odysseus and the server will register at startup.
 
+### Your own MCP servers
+
+Administrators add MCP servers in Settings, Integrations. In Agent mode the model can propose a call to their tools, and each call waits for your approval on a card that names the server, the tool and the arguments.
+
+If you trust a server, open it in Settings, Integrations and turn on "Trust this server's reading tools". The tools marked "reads" then run without asking, also in scheduled tasks. All its other tools still ask. The server itself says which of its tools only read, so turn this on only for servers you trust.
+
 ## Architecture
 ```
 app.py                   # FastAPI entry point

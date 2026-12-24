@@ -109,6 +109,25 @@ class McpManager:
         self._resource_connections = {}
         self._resource_endpoints = {}
         self._resource_owners = {}
+        self._trusted_servers: Optional[Set[str]] = None  # read from the database on first use
+
+    def trusted_servers(self) -> Set[str]:
+        """Servers whose reading tools the administrator lets run without asking."""
+        if self._trusted_servers is None:
+            with SessionLocal() as db:
+                self._trusted_servers = {row.id for row in db.query(McpServer).filter(McpServer.trusted.is_(True))}
+        return self._trusted_servers
+
+    def set_trusted(self, server_id: str, trusted: bool) -> None:
+        (self.trusted_servers().add if trusted else self.trusted_servers().discard)(server_id)
+
+    def is_trusted_read(self, qualified_name: str) -> bool:
+        """Whether this is a reading tool, as its server declares it, of a trusted server."""
+        prefix, _, rest = qualified_name.partition("__")
+        server_id, _, tool = rest.partition("__")
+        if prefix != "mcp" or self.is_builtin(server_id) or server_id not in self.trusted_servers():
+            return False
+        return any(row.get("name") == tool and mcp_tool_is_readonly(row) for row in self._tools.get(server_id, ()))
 
     async def connect_server(
         self,
@@ -785,6 +804,7 @@ class McpManager:
                     "description": tool.get("description", ""),
                     "input_schema": tool.get("input_schema") or {},
                     "is_disabled": tool["name"] in disabled,
+                    "reads_only": mcp_tool_is_readonly(tool),
                 })
         return result
 

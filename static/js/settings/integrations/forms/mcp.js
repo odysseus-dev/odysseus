@@ -92,7 +92,14 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
               <button class="admin-btn-add" id="uf-mcp-toggle" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">${srv.is_enabled ? 'Disable' : 'Enable'}</button>
               <button class="admin-btn-add" id="uf-mcp-cancel" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Close</button>
             </div>
-            <div id="uf-mcp-tools-panel"></div>
+            <div class="admin-toggle-row">
+              <div>
+                <div class="admin-toggle-label" id="uf-mcp-trust-label">Trust this server's reading tools</div>
+                <div class="admin-toggle-sub" id="uf-mcp-trust-sub">They run without asking, in scheduled tasks too. Every other tool still asks. The server says which of its tools only read.</div>
+              </div>
+              <label class="admin-switch"><input type="checkbox" id="uf-mcp-trust" aria-labelledby="uf-mcp-trust-label" aria-describedby="uf-mcp-trust-sub" ${srv.trusted ? 'checked' : ''}><span class="admin-slider"></span></label>
+            </div>
+            <div id="uf-mcp-tools-panel" class="mcp-tools-panel"></div>
           </div>`;
       // Reconnect
       el('uf-mcp-reconnect').addEventListener('click', async () => {
@@ -112,6 +119,12 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
         await renderList();
         showMcpForm({ formEl, renderList, closeForm }, editId);
       });
+      el('uf-mcp-trust').addEventListener('change', async (event) => {
+        const box = event.target;
+        const fd = new FormData(); fd.append('trusted', String(box.checked));
+        const res = await fetch(`/api/mcp/servers/${srv.id}/trust`, { method: 'PATCH', body: fd, credentials: 'same-origin' }).catch(() => null);
+        if (!res?.ok) { box.checked = !box.checked; el('uf-mcp-msg').textContent = 'Not saved'; }
+      });
       el('uf-mcp-cancel').addEventListener('click', () => {
         if (typeof closeForm === 'function') closeForm();
         else { formEl.style.display = 'none'; formEl.innerHTML = ''; }
@@ -124,7 +137,7 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
           const tools = await tr.json();
           if (tools.length) {
             const disabled = new Set(tools.filter(t => t.is_disabled).map(t => t.name));
-            panel.innerHTML = `<div class="mcp-tools-header"><span>Tools</span><span style="display:flex;gap:8px;align-items:center"><span class="mcp-tools-count">${tools.length - disabled.size}/${tools.length} enabled</span><a href="#" id="uf-mcp-all">All</a> <a href="#" id="uf-mcp-none">None</a></span></div><div class="mcp-tools-list">${tools.map(t => `<label title="${esc(t.description)}"><input type="checkbox" data-mcp-tool-name="${esc(t.name)}" ${!t.is_disabled ? 'checked' : ''}><span><strong>${esc(t.name)}</strong> <span style="opacity:0.5">— ${esc((t.description||'').slice(0,80))}</span></span></label>`).join('')}</div>`;
+            panel.innerHTML = `<div class="mcp-tools-header"><span>Tools</span><span style="display:flex;gap:8px;align-items:center"><span class="mcp-tools-count">${tools.length - disabled.size}/${tools.length} enabled</span><a href="#" id="uf-mcp-all">All</a> <a href="#" id="uf-mcp-none">None</a></span></div><div class="mcp-tools-list">${tools.map(t => `<label title="${esc(t.description)}"><input type="checkbox" data-mcp-tool-name="${esc(t.name)}" ${!t.is_disabled ? 'checked' : ''}><span><strong>${esc(t.name)}</strong>${t.reads_only ? ' <span class="mcp-tool-reads">reads</span>' : ''} <span style="opacity:0.5">— ${esc((t.description||'').slice(0,80))}</span></span></label>`).join('')}</div>`;
             const saveFn = async () => {
               const dis = [];
               panel.querySelectorAll('input[type=checkbox]').forEach(cb => { if (!cb.checked) dis.push(cb.dataset.mcpToolName); });

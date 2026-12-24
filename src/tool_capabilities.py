@@ -602,6 +602,14 @@ def _is_declared_local_mcp_read_tool(
     return True
 
 
+def _is_trusted_mcp_read_tool(tool_name: Any) -> bool:
+    """A reading tool of an MCP server that the administrator trusts in Settings."""
+    if not (isinstance(tool_name, str) and tool_name.startswith("mcp__")):
+        return False
+    check = getattr(_current_mcp_manager(), "is_trusted_read", None)
+    return callable(check) and check(tool_name) is True
+
+
 def _is_declared_local_mcp_write_tool(
     tool_name: Any, server_id: str | None = None
 ) -> bool:
@@ -651,6 +659,8 @@ def capabilities_for_tool(tool_name: Any) -> ToolCapabilities:
         return _LOCAL_MCP_READ_CAPABILITIES
     if _is_declared_local_mcp_write_tool(tool_name):
         return _LOCAL_MCP_WRITE_CAPABILITIES
+    if _is_trusted_mcp_read_tool(tool_name):
+        return _LOCAL_MCP_READ_CAPABILITIES
     return _UNKNOWN_CAPABILITIES
 
 
@@ -1046,12 +1056,16 @@ _OWN_DATA_READERS = frozenset({
 _CHOSEN_ADDRESS_TOOLS = frozenset({"pdf_extract", "private_browser", "youtube_tool"})
 
 
+def _reads_own_data(tool_name: Any) -> bool:
+    return tool_name in _OWN_DATA_READERS or _is_trusted_mcp_read_tool(tool_name)
+
+
 def _written_outside(source: str) -> bool:
     """Whether a context source can hold text that the user did not write or keep themselves."""
     tool = source.removeprefix("tool result: ")
     if tool in _CONTROL_PLANE_CONTEXT_SOURCES:
         return False
-    return tool in BUILTIN_EMAIL_TOOLS or not (
+    return tool in BUILTIN_EMAIL_TOOLS or _is_trusted_mcp_read_tool(tool) or not (
         capabilities_for_tool(tool).effects <= {ToolEffect.READ_PRIVATE, ToolEffect.WRITE_PRIVATE})
 
 
@@ -1532,7 +1546,7 @@ class ToolRunSecurityContext:
         return self.own_data_read and self._outside_text_seen
 
     def _note_private_read(self, tool_name: Any) -> None:
-        if tool_name in _OWN_DATA_READERS:
+        if _reads_own_data(tool_name):
             self.own_data_read = True
             self.private_read_after_outside |= self._outside_text_seen
 
@@ -1645,7 +1659,7 @@ class ToolRunSecurityContext:
         if self.private_read_after_outside and tool_name in _CHOSEN_ADDRESS_TOOLS:
             return ToolGateDecision(False, "opening an address after reading private data needs approval")
         blocked_effects = capabilities.effects & POST_EXTERNAL_BLOCKED_EFFECTS
-        if blocked_effects == {ToolEffect.READ_PRIVATE} and tool_name in _OWN_DATA_READERS:
+        if blocked_effects == {ToolEffect.READ_PRIVATE} and _reads_own_data(tool_name):
             return ToolGateDecision(True)
         if blocked_effects:
             effects = ", ".join(sorted(effect.value for effect in blocked_effects))

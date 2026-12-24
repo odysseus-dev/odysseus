@@ -164,6 +164,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
                     "env": json.loads(srv.env) if srv.env else {},
                     "url": srv.url,
                     "is_enabled": srv.is_enabled,
+                    "trusted": bool(srv.trusted),
                     "status": status.get("status", "disconnected"),
                     "tool_count": total_tools,
                     "disabled_tool_count": len(disabled_list),
@@ -386,6 +387,21 @@ def setup_mcp_routes(mcp_manager: McpManager):
             return {"id": server_id, "is_enabled": enabled}
         finally:
             db.close()
+
+    @router.patch("/servers/{server_id}/trust")
+    async def trust_server(server_id: str, request: Request, trusted: str = Form(...)):
+        """Let the reading tools of an MCP server run without asking, or ask again."""
+        require_admin(request)
+        _reject_internal_tool_mutation(request)
+        value = trusted.lower() == "true"
+        with SessionLocal() as db:
+            srv = db.query(McpServer).filter(McpServer.id == server_id).first()
+            if not srv:
+                raise HTTPException(404, "Server not found")
+            srv.trusted = value
+            db.commit()
+        mcp_manager.set_trusted(server_id, value)
+        return {"id": server_id, "trusted": value}
 
     @router.delete("/servers/{server_id}")
     async def delete_server(server_id: str, request: Request):
