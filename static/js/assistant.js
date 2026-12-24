@@ -5,7 +5,7 @@
 // singleton via /api/assistant/session and hands it to selectSession() so we
 // reuse the full existing chat render path.
 
-import uiModule from './ui.js?v=20261221scrollbudget1';
+import uiModule from './ui.js?v=20261221streamcap1';
 import { selectSession } from './sessions.js';
 import { sortModelIds } from './modelSort.js';
 

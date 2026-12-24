@@ -2,7 +2,7 @@
  * Gallery Module — photo backup + AI-generated image library.
  */
 
-import uiModule from './ui.js?v=20261221scrollbudget1';
+import uiModule from './ui.js?v=20261221streamcap1';
 import { loadPanel } from './panels.js?v=20261130wsdefault1';
 import { formatRecentAge } from './shared/domain/relativeTime.js';
 import { debounceTrailing } from './shared/platform/debounce.js';

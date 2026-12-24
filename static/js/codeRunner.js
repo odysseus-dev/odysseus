@@ -1,6 +1,6 @@
 // static/js/codeRunner.js
 
-import * as uiModule from './ui.js?v=20261221scrollbudget1';
+import * as uiModule from './ui.js?v=20261221streamcap1';
 
 /**
  * In-browser code runner for Python (Pyodide), JavaScript, and HTML

@@ -4,7 +4,7 @@
  * RAG (Retrieval Augmented Generation) management
  */
 
-import uiModule from './ui.js?v=20261221scrollbudget1';
+import uiModule from './ui.js?v=20261221streamcap1';
 import spinnerModule from './spinner.js';
 
 let API_BASE = '';

@@ -1,6 +1,6 @@
 // Search Chat Module — Ctrl+K command palette for searching conversations
 
-import uiModule from './ui.js?v=20261221scrollbudget1';
+import uiModule from './ui.js?v=20261221streamcap1';
 import { debounceTrailing } from './shared/platform/debounce.js';
 import sessionModule from './sessions.js';
 

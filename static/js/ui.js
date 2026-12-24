@@ -676,6 +676,10 @@ export function captureHistoryScroll() {
   };
 }
 
+function _mobileFollowBudget(box) {
+  return Math.max(180, (box?.clientHeight || 0) * 0.6);
+}
+
 export function restoreHistoryScroll(snapshot) {
   const box = snapshot?.box;
   if (!box || !box.isConnected) return;
@@ -699,7 +703,17 @@ export function restoreHistoryScroll(snapshot) {
   const apply = () => {
     if (!box.isConnected || !autoScrollEnabled) return;
     _markProgrammaticScroll(300);
-    box.scrollTop = Math.max(0, box.scrollHeight - box.clientHeight);
+    const target = Math.max(0, box.scrollHeight - box.clientHeight);
+    if (window.innerWidth <= 768) {
+      const remaining = Math.max(0, _mobileFollowBudget(box) - _mobileFollowUsed);
+      if (remaining <= 0) return;
+      const cur = box.scrollTop;
+      const next = Math.min(target, cur + remaining);
+      _mobileFollowUsed += Math.abs(next - cur);
+      box.scrollTop = next;
+      return;
+    }
+    box.scrollTop = target;
   };
   apply();
   // Footer metrics and highlighted code settle on the following frames.
@@ -734,7 +748,7 @@ function _smoothScrollStep() {
     // streamed answer has filled that much of the page, stop chasing it so the
     // reader is not dragged down by every token. Sending again or tapping the
     // scroll-to-bottom button resets the budget.
-    const budget = Math.max(240, box.clientHeight * 0.85);
+    const budget = _mobileFollowBudget(box);
     if (_mobileFollowUsed >= budget) {
       autoScrollEnabled = false;
       _scrollRafId = null;

@@ -13,7 +13,7 @@ SW = (ROOT / "static/sw.js").read_text(encoding="utf-8")
 STYLE = app_css()
 CHAT_VERSION = "20261220notesrowspace1"
 RENDERER_VERSION = "20261220notesrowspace1"
-SHARED_VERSION = "20261221scrollbudget1"
+SHARED_VERSION = "20261221streamcap1"
 TTS_VERSION = "20261105ttsscroll1"
 CSS_VERSION = "20261220notesrowspace1"
 APP_VERSION = CSS_VERSION

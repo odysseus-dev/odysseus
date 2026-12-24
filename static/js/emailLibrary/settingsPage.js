@@ -12,7 +12,7 @@
 
 import spinnerModule from '../spinner.js';
 import { emailApiUrl } from '../emailShared.js';
-import { showToast } from '../ui.js?v=20261221scrollbudget1';
+import { showToast } from '../ui.js?v=20261221streamcap1';
 import { state } from './state.js';
 import { _esc } from './utils.js';
 import { _wireEmailInlineImages } from './bodyRender.js';

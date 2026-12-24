@@ -422,7 +422,7 @@ describe('Legacy Host Bridge Contract (ui/host.js)', () => {
   const hostPath = path.resolve('frontend/src/features/documents/ui/host.js');
 
   const EXPECTED_LEGACY_SPECIFIERS = [
-    '/static/js/ui.js?v=20261221scrollbudget1',
+    '/static/js/ui.js?v=20261221streamcap1',
     '/static/js/sessions.js',
     '/static/js/emojiPicker.js',
     '/static/js/emailReplyStream.js',
