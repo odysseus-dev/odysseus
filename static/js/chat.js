@@ -1698,7 +1698,7 @@ import { invalidateSettings } from './appConfig.js';
 
     if (state === 'streaming') {
       // Clear any pending transitions from + → arrow swap
-      submitBtn.classList.remove('anim-spin', 'anim-spin-swap', 'anim-land', 'mic-mode', 'newchat-mode', 'newchat-expanded', 'recording');
+      submitBtn.classList.remove('anim-spin', 'anim-spin-swap', 'anim-land', 'newchat-mode', 'newchat-expanded');
       // Ensure arrow icon is showing before launch
       var icons = window._odysseusBtnIcons;
       if (icons) submitBtn.innerHTML = icons.send;
@@ -1730,18 +1730,17 @@ import { invalidateSettings } from './appConfig.js';
     } else if (state === 'idle') {
       submitBtn.dataset.mode = '';
       delete submitBtn.dataset.phase;
-      submitBtn.classList.remove('recording');
       isStreaming = false;
       _setForegroundChatBusy(false);
       _stopStallWatchdog();
-      // Defer to global updater which handles mic/newchat/send modes
+      // Defer to global updater which handles newchat/send modes
       if (window._updateSendBtnIcon) {
         setTimeout(window._updateSendBtnIcon, 50);
       } else {
         var icons = window._odysseusBtnIcons;
         submitBtn.innerHTML = icons ? icons.send : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
         submitBtn.title = 'Send message';
-        submitBtn.classList.remove('mic-mode', 'newchat-mode');
+        submitBtn.classList.remove('newchat-mode');
       }
     }
   }

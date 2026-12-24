@@ -72,28 +72,21 @@ with preserve_import_state("core.database", "src.database", "core.session_manage
 
 # ── speech endpoint settings ──
 
-def test_speech_endpoint_dependents_include_stt():
-    settings = {"stt_provider": "endpoint:voice"}
-    assert _speech_settings_using_endpoint(settings, "voice") == ["Speech to Text"]
+def test_speech_endpoint_dependents_include_tts():
+    settings = {"tts_provider": "endpoint:voice"}
+    assert _speech_settings_using_endpoint(settings, "voice") == ["Text to Speech"]
 
 
-def test_clear_speech_endpoint_settings_resets_tts_and_stt():
+def test_clear_speech_endpoint_settings_resets_tts():
     settings = {
         "tts_provider": "endpoint:voice",
         "tts_model": "custom-tts",
-        "stt_provider": "endpoint:voice",
-        "stt_model": "custom-stt",
     }
 
-    assert _clear_speech_settings_for_endpoint(settings, "voice") == [
-        "Text to Speech",
-        "Speech to Text",
-    ]
+    assert _clear_speech_settings_for_endpoint(settings, "voice") == ["Text to Speech"]
     assert settings == {
         "tts_provider": "disabled",
         "tts_model": "tts-1",
-        "stt_provider": "disabled",
-        "stt_model": "base",
     }
 
 
@@ -110,8 +103,8 @@ def test_endpoint_cleanup_preserves_legacy_default_fallback_data():
         ],
         "utility_model_fallbacks": [{"endpoint_id": "dead", "model": "utility"}],
         "vision_model_fallbacks": [{"endpoint_id": "dead", "model": "vision"}],
-        "stt_provider": "endpoint:dead",
-        "stt_model": "whisper",
+        "tts_provider": "endpoint:dead",
+        "tts_model": "custom",
     }
 
     assert _endpoint_settings_using_endpoint(settings, "dead", include_speech=True) == [
@@ -119,14 +112,14 @@ def test_endpoint_cleanup_preserves_legacy_default_fallback_data():
         "Foreground Model Fallbacks",
         "Utility Model Fallbacks",
         "Vision Model Fallbacks",
-        "Speech to Text",
+        "Text to Speech",
     ]
     assert _clear_endpoint_settings_for_endpoint(settings, "dead", include_speech=True) == [
         "Default Model",
         "Foreground Model Fallbacks",
         "Utility Model Fallbacks",
         "Vision Model Fallbacks",
-        "Speech to Text",
+        "Text to Speech",
     ]
     assert settings["default_endpoint_id"] == ""
     assert settings["default_model"] == ""
@@ -137,8 +130,8 @@ def test_endpoint_cleanup_preserves_legacy_default_fallback_data():
     assert settings["foreground_model_fallbacks"] == []
     assert settings["utility_model_fallbacks"] == []
     assert settings["vision_model_fallbacks"] == []
-    assert settings["stt_provider"] == "disabled"
-    assert settings["stt_model"] == "base"
+    assert settings["tts_provider"] == "disabled"
+    assert settings["tts_model"] == "tts-1"
 
 
 def test_endpoint_cleanup_updates_active_scoped_prefs_but_preserves_legacy_data():

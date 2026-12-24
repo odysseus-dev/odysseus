@@ -3173,9 +3173,8 @@ body.bg-pattern-ascii-fireflies {
       background: var(--send-btn-hover, color-mix(in srgb, var(--red) 80%, white));
       color: #fff;
     }
-    .send-btn.mic-mode,
     .send-btn.newchat-mode {
-      /* Idle / new-chat / mic states blend the picked Send Btn color into
+      /* Idle and new-chat states blend the picked Send Btn color into
          the panel so the user's color choice is visible across every state,
          not only briefly while typing. */
       background: color-mix(in srgb, var(--send-btn-bg, var(--red)) 30%, var(--panel, #2a2a2a));
@@ -3183,7 +3182,6 @@ body.bg-pattern-ascii-fireflies {
       border: 1px solid var(--border);
       transition: width 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.25s, border-color 0.25s, color 0.25s, border-radius 0.3s;
     }
-    .send-btn.mic-mode:hover,
     .send-btn.newchat-mode:hover {
       background: color-mix(in srgb, var(--send-btn-hover, var(--send-btn-bg, var(--red))) 85%, var(--panel, #2a2a2a));
       color: #fff;
@@ -3222,16 +3220,6 @@ body.bg-pattern-ascii-fireflies {
     .send-btn.newchat-expanded {
       width: 68px;
       padding: 0 10px 0 8px;
-    }
-    .send-btn.recording {
-      background: var(--red) !important;
-      color: #fff !important;
-      border: none !important;
-      animation: pulse-recording 1.5s infinite;
-    }
-    @keyframes pulse-recording {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.7; }
     }
     /* Mode toggle — Agent / Chat */
     .mode-toggle {
@@ -7583,111 +7571,8 @@ body.bg-pattern-ascii-fireflies {
       color: var(--fg);
     }
 
-/* ── Voice, Search, Themes, Comparison, Censor, Print ── */
+/* ── Search, Themes, Comparison, Censor, Print ── */
 
-    /* Voice recording styles */
-    #mic-btn {
-      color: var(--fg);
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      transition: all 0.2s ease;
-    }
-
-    #mic-btn:hover {
-      background: color-mix(in srgb, var(--fg) 6%, transparent);
-      border-color: var(--fg);
-    }
-
-    #mic-btn.recording {
-      background: var(--color-recording);
-      border-color: var(--color-recording);
-      animation: pulse 1.5s infinite;
-    }
-
-
-
-    #recording-indicator {
-      position: fixed;
-      top: calc(10px + var(--safe-top));
-      left: 0;
-      right: 0;
-      background: rgba(0, 0, 0, 0.8);
-      backdrop-filter: blur(10px);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 12px;
-      margin: 10px;
-      z-index: 1000;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-    }
-
-    #recording-indicator.hidden {
-      display: none !important;
-    }
-
-    .recording-content {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      color: white;
-    }
-
-    .recording-icon {
-      color: var(--color-recording);
-      font-size: 20px;
-      animation: pulse 1.5s infinite;
-    }
-
-    .recording-text {
-      font-size: 16px;
-      font-weight: 500;
-    }
-
-    #stop-recording {
-      background: var(--color-recording);
-      color: white;
-      border: none;
-      border-radius: 6px;
-      padding: 6px 12px;
-      font-size: 14px;
-      font-weight: 500;
-      cursor: pointer;
-      transition: background 0.2s ease;
-    }
-
-    #stop-recording:hover {
-      background: var(--color-recording-hover);
-    }
-
-    /* Error state for recording */
-    #recording-indicator.error {
-      background: rgba(173, 26, 26, 0.9);
-    }
-
-    .recording-error {
-      color: var(--color-recording);
-      font-size: 14px;
-      margin-top: 4px;
-    }
-
-    @media (max-width: 768px) {
-      #recording-indicator {
-        margin: 8px;
-        padding: 10px;
-      }
-
-      .recording-text {
-        font-size: 14px;
-      }
-
-      #stop-recording {
-        padding: 6px 10px;
-        font-size: 12px;
-      }
-    }
 /* SYNTAX HIGHLIGHTING — uses theme vars from style.css, no hardcoded overrides */
 .hljs { color: var(--hl-fg, #9cdef2); background: none !important; }
 pre { background: var(--code-bg, var(--hl-bg, #282c34)) !important; }

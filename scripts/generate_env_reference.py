@@ -686,10 +686,6 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Upload and media limits", USER,
         "Maximum bytes accepted for an attachment added while composing mail.",
     ),
-    "ODYSSEUS_STT_MAX_AUDIO_BYTES": (
-        "Upload and media limits", USER,
-        "Maximum bytes accepted for an audio file submitted for transcription.",
-    ),
     "ODYSSEUS_ICS_MAX_BYTES": (
         "Upload and media limits", USER, "Maximum bytes accepted for an imported ICS file.",
     ),

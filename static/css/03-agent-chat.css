@@ -616,24 +616,10 @@ button.hamburger {
   cursor: not-allowed;
 }
 
-.action-button.recording {
-  background: var(--color-recording);
-  border-color: var(--color-recording);
-  animation: pulse 1.5s infinite;
-}
-
 @keyframes pulse {
   0% { opacity: 1; }
   50% { opacity: 0.7; }
   100% { opacity: 1; }
-}
-
-#stop-icon {
-  display: none;
-  width: 14px;
-  height: 14px;
-  background: var(--color-recording);
-  border-radius: 2px;
 }
 
 /* Attachment strip — centered + max-width to match the chat-input-bar below,
@@ -904,73 +890,6 @@ button.hamburger {
   background: none; border: none; cursor: pointer; opacity: 0.6;
 }
 .thumb-collapsed-x:hover { opacity: 1; }
-
-/* Recording indicator */
-#recording-indicator {
-  position: fixed;
-  top: calc(10px + var(--safe-top));
-  left: 0;
-  right: 0;
-  background: rgba(0, 0, 0, 0.8);
-  backdrop-filter: blur(10px);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 12px;
-  margin: 10px;
-  z-index: 1000;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-}
-
-#recording-indicator.hidden {
-  display: none !important;
-}
-
-.recording-content {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  color: white;
-}
-
-.recording-icon {
-  color: var(--color-recording);
-  font-size: 20px;
-  animation: pulse 1.5s infinite;
-}
-
-.recording-text {
-  font-size: 16px;
-  font-weight: 500;
-}
-
-.stop-recording-btn {
-  background: var(--color-recording);
-  color: white;
-  border: none;
-  border-radius: 6px;
-  padding: 6px 12px;
-  font-size: 14px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.2s ease;
-}
-
-.stop-recording-btn:hover {
-  background: var(--color-recording-hover);
-}
-
-#recording-indicator.error {
-  background: rgba(173, 26, 26, 0.9);
-}
-
-.recording-error {
-  color: var(--color-recording);
-  font-size: 14px;
-  margin-top: 4px;
-}
 
 /* Mermaid diagram containers */
 .mermaid-container {
@@ -2103,22 +2022,6 @@ body.fullwidth-chat .chat-history {
   line-height: 1.5;
 }
 
-/* Mobile responsive styles */
-@media (max-width: 768px) {
-  #recording-indicator {
-    margin: 8px;
-    padding: 10px;
-  }
-
-  .recording-text {
-    font-size: 14px;
-  }
-
-  .stop-recording-btn {
-    padding: 6px 10px;
-    font-size: 12px;
-  }
-}
 /* ===== PANE STYLES (shared by compare) ===== */
 
 .pane-header {

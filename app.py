@@ -941,13 +941,6 @@ app.include_router(setup_chatgpt_subscription_routes())
 from routes.tts_routes import setup_tts_routes
 app.include_router(setup_tts_routes(tts_service))
 
-# STT
-from services.stt import get_stt_service
-stt_service = get_stt_service()
-from routes.stt_routes import setup_stt_routes
-app.include_router(setup_stt_routes(stt_service))
-logger.info("STT service initialized (provider managed via settings)")
-
 # Documents (artifacts/canvas)
 from routes.document.document_routes import setup_document_routes
 document_router = setup_document_routes(session_manager, upload_handler)

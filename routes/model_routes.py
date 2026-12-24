@@ -56,7 +56,6 @@ logger = logging.getLogger(__name__)
 
 _SPEECH_ENDPOINT_SETTINGS = (
     ("tts_provider", "tts_model", "tts-1", "Text to Speech"),
-    ("stt_provider", "stt_model", "base", "Speech to Text"),
 )
 
 _ENDPOINT_SETTING_FIELDS = {

@@ -63,14 +63,14 @@ Use `node --check static/js/<changed-file>.js` for syntax checks on changed JS f
 
 `requirements-optional.txt` owns optional feature dependencies:
 
-- `faster-whisper` and `av==18.1.1` for local STT (`av==18.1.1` replaces yanked `av==18.1.0` for PyAV#2444 double-free memory corruption under the issue #485 security-fix exception);
+- `faster-whisper` and `av==18.1.1` for the `transcribe_media` tool (`av==18.1.1` replaces yanked `av==18.1.0` for PyAV#2444 double-free memory corruption under the issue #485 security-fix exception);
 - `kokoro==0.9.4` and `soundfile` for local TTS on Python 3.11-3.12 only; Kokoro is deliberately skipped on Python 3.13+ because its package metadata excludes those runtimes, and a CUDA-capable torch/GPU is still required at runtime;
 - `ddgs` for DDG library support, while provider code can fall back to HTML scraping;
 - `rapidocr==3.9.2` and `onnxruntime>=1.20,<2` for local OCR, and `psd-tools` for PSD previews/layer inspection;
 - `PyMuPDF` for PDF forms/rendering with AGPL implications for a network-served app;
 - `markitdown[docx,pptx,xlsx,xls]` for Office/EPUB extraction, pinned to a release older than 30 days.
 
-Optional dependencies should produce clear degraded behavior when absent unless intentionally promoted to core. MarkItDown and PyMuPDF already have focused degraded-path coverage; local STT missing-`faster-whisper` behavior is also verified so missing optional STT dependencies fail cleanly with install guidance. Development requirements (`requirements-dev.txt`) include `httpx2` where compatibility tests depend on it. The official Docker image additionally installs `libmagic1` plus `python-magic==0.4.27` for content-based upload MIME sniffing; that pairing is image-owned because `python-magic` needs the system shared library at import time.
+Optional dependencies should produce clear degraded behavior when absent unless intentionally promoted to core. MarkItDown and PyMuPDF already have focused degraded-path coverage; the `transcribe_media` tool is also verified to fail cleanly with install guidance when `faster-whisper` is missing. Development requirements (`requirements-dev.txt`) include `httpx2` where compatibility tests depend on it. The official Docker image additionally installs `libmagic1` plus `python-magic==0.4.27` for content-based upload MIME sniffing; that pairing is image-owned because `python-magic` needs the system shared library at import time.
 
 Chroma has two compatibility modes:
 

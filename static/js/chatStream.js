@@ -20,7 +20,7 @@ document.addEventListener('odysseus:tool-approval', () => {
   if (!sendButton || !chatForm) return;
 
   const interceptApprovalClick = (event) => {
-    // A real user click must retain the normal send/new-chat/STT behavior.
+    // A real user click must retain the normal send/new-chat behavior.
     if (event.isTrusted) return;
     sendButton.removeEventListener('click', interceptApprovalClick, true);
     event.preventDefault();

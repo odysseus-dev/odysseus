@@ -33,7 +33,7 @@ def test_add_memory_form_renders_a_submit_button():
 
 def _new_memory_wiring_block(source):
     start = source.index("const newMemoryInput = el('new-memory-input');")
-    end = source.index("// Voice recording", start)
+    end = source.index("// ── Toggle persistence", start)
     return source[start:end]
 
 

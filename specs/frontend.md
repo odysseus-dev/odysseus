@@ -140,7 +140,7 @@ State mutations belong to `application/state.js`; UI gets live read-only views, 
 - Versioned scripts and styles are kept by the browser. Plain addresses of `.js`, `.css`, and `.html` files are `no-cache`; other static assets are not.
 - Service-worker cache changes can affect frontend behavior even when source files have new addresses. The worker keeps one copy of each file under its plain address.
 - Mobile behavior uses separate CSS/media/hover/safe-area/`100dvh` handling and JS layout code; check it directly.
-- Browser APIs such as service workers, Blob route manifests, Web Speech, `getUserMedia`, visual viewport, and storage can be absent or restricted.
+- Browser APIs such as service workers, Blob route manifests, Web Speech, visual viewport, and storage can be absent or restricted.
 - Local libraries and CDN globals degrade differently; document, markdown, math, diagrams, and code runner flows should handle missing globals where possible.
 - localStorage migrations and cross-user cleanup are part of compatibility.
 

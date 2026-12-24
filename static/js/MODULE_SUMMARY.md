@@ -66,7 +66,6 @@ The largest and most central subsystem. Chat submission → backend SSE → prog
 | **`slashAutocomplete.js`** | Composer autocomplete popup for `/` commands. |
 | **`composerArrowUpRecall.js`** | Recall last user message with `↑` on an empty composer. |
 | **`tts-ai.js`** | AI text-to-speech manager, enqueueing, streaming TTS, and playback button injection. |
-| **`voiceRecorder.js`** | Voice recording from the composer microphone. |
 | **`fileHandler.js`** | Attachment picker, paste/drop handling, upload, attachment strip rendering, pending-file management. |
 | **`codeRunner.js`** | Client-side execution affordances for code blocks returned by the model. |
 
@@ -220,7 +219,7 @@ Foreground vs background streams:
 - New major subsystems added since the original summary: compare mode
   (`compare/`), document editor streaming (`document.js`), research UI
   (`research/`), model cookbook (`cookbook*.js`), group chat (`group.js`),
-  voice/TTS (`voiceRecorder.js`, `tts-ai.js`), skill UI (`skills.js`), and
+  read-aloud (`tts-ai.js`), skill UI (`skills.js`), and
   slash autocomplete (`slashAutocomplete.js`).
 - `sessions.js` now owns sidebar session state, streaming/research indicators,
   and the library/archive modals.

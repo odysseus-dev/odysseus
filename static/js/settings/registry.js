@@ -107,7 +107,7 @@ export const SETTINGS_PANELS = Object.freeze([
     id: 'ai',
     label: 'AI Defaults',
     group: 'models',
-    keywords: ['ai', 'defaults', 'model', 'vision', 'image', 'tts', 'stt'],
+    keywords: ['ai', 'defaults', 'model', 'vision', 'image', 'tts'],
     sections: [
       {
         id: 'default-chat',

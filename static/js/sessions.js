@@ -513,7 +513,6 @@ function _deselectCurrentSession(sid) {
   if (submitBtn) {
     submitBtn.dataset.mode = '';
     delete submitBtn.dataset.phase;
-    submitBtn.classList.remove('recording');
   }
   if (window._updateSendBtnIcon) window._updateSendBtnIcon();
 }

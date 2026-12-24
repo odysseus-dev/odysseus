@@ -24,7 +24,7 @@ This spec covers model/provider behavior in:
 - `src/settings.py`;
 - `core/database.py` model `ModelEndpoint`;
 - frontend modules `static/js/models.js`, `static/js/modelPicker.js`, `static/js/model/matchKey.js`, `static/js/providers.js`, `static/js/settings.js`, `static/js/admin.js`, `static/js/compare/`, and Cookbook model-serving modules;
-- chat, compare, research, STT/TTS, and utility-model call sites.
+- chat, compare, research, TTS, and utility-model call sites.
 
 ## Provider Calls
 

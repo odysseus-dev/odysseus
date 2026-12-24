@@ -1,4 +1,4 @@
-// Text-to-speech and speech-to-text settings panels.
+// Text-to-speech settings panel.
 // Extracted verbatim from static/js/settings.js. Behaviour is unchanged: the
 // functions moved, their bodies did not. settings.js imports them and calls
 // them from the same places, so load order and init sequence are untouched.
