@@ -5,7 +5,7 @@ import { addFinishBadge } from './vote.js?v=20260828resendcaldrag1';
 import { getModelCost, renderAskUserCard, safeDisplayImageSrc } from '../chatRenderer.js?v=20261220notesrowspace1';
 import markdownModule from '../markdown.js?v=20261205eventsmorecalendar1';
 import spinnerModule from '../spinner.js';
-import uiModule from '../ui.js?v=20261221streamcap2';
+import uiModule from '../ui.js?v=20261221streamcap3';
 import presetsModule from '../presets.js?v=20260908personaname1';
 
 var escapeHtml = uiModule.esc;

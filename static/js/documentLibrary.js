@@ -6,7 +6,7 @@
 
 import { formatArchiveAge, formatRecentAge } from './shared/domain/relativeTime.js';
 import { topPortalZ } from './toolWindowZOrder.js';
-import uiModule from './ui.js?v=20261221streamcap2';
+import uiModule from './ui.js?v=20261221streamcap3';
 import { downloadBlob } from './shared/platform/downloads.js';
 import { debounceTrailing } from './shared/platform/debounce.js';
 import sessionModule from './sessions.js';

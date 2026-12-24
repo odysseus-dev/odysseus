@@ -1,4 +1,4 @@
-import uiModule from './ui.js?v=20261221streamcap2';
+import uiModule from './ui.js?v=20261221streamcap3';
 import { makeWindowDraggable } from './windowDrag.js';
 
 const API = '/api/whatsapp';
