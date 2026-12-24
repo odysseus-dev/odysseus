@@ -281,3 +281,37 @@ def test_model_sees_the_survivor_after_an_obvious_merge(manager):
     assert result["merged"] == ["extra", "alex-1"]
     assert manager.load_all()[0]["uses"] == 5
     assert _tidy(manager, "unused")["already_tidy"]
+
+
+@pytest.mark.asyncio
+async def test_overlapping_audits_commit_once_and_both_index_lanes_match_disk(tmp_path, monkeypatch):
+    from src import embedding_lanes
+    from src.memory_vector import MemoryVectorStore
+    from tests.helpers.embedding_lanes import FakeChroma, FakeEmbedder, patch_chroma
+
+    chroma = FakeChroma()
+    patch_chroma(monkeypatch, chroma)
+    monkeypatch.setattr(embedding_lanes, "_build_custom_client", lambda: FakeEmbedder(8, "one", "local://one"))
+    monkeypatch.setattr(embedding_lanes, "_build_fastembed_client", lambda: FakeEmbedder(4, "two", "local://two"))
+    vector = MemoryVectorStore(str(tmp_path))
+    manager = MemoryManager(str(tmp_path))
+    rows = COFFEE + _rows("Sam lives in Porto", owner="sam")
+    manager.save(rows)
+    for row in rows:
+        vector.add(row["id"], row["text"])
+
+    ready = asyncio.Barrier(2)
+    text = "User drinks two cups of coffee every morning before work"
+
+    async def answer(messages):
+        await asyncio.wait_for(ready.wait(), 5)
+        return json.dumps({"merges": [{"keep": 2, "drop": [1], "text": text}]})
+
+    results = await asyncio.gather(*(tidy_memories(manager, vector, answer, owner="alex") for _ in range(2)))
+    assert sorted(result["merged"] for result in results) == [[], ["alex-1"]]
+    assert next(result for result in results if not result["merged"])["incomplete"]
+    saved = MemoryManager(str(tmp_path)).load_all()
+    assert saved[1:] == rows[2:] and saved[0]["text"] == text
+    for lane in ("custom", "fastembed"):
+        docs = chroma.collections[f"odysseus_memories_{lane}"].get()
+        assert dict(zip(docs["ids"], docs["documents"])) == {row["id"]: row["text"] for row in saved}
