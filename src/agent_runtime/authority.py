@@ -71,6 +71,8 @@ def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+_ATTACHMENT_REF = "odysseus://attachment/"
+
 
 @dataclass(frozen=True)
 class ExactOperation:
@@ -89,6 +91,10 @@ class ExactOperation:
         qualified = qualified_native_capability(transport_tool)
         if qualified is not None and transport_tool != "create_document":
             return cls(tool, qualified.canonical_input(content), transport_tool=transport_tool)
+        if tool == "read_file" and content.strip().startswith(_ATTACHMENT_REF):
+            # A call with only a path reaches here as that path. Attachments
+            # are bound, granted and approved by their structured form.
+            content = _json({"path": content.strip()})
         normalized = content
         payload = None
         raw_input = tool in {"bash", "python"} or tool.startswith("scheduled__")
@@ -107,6 +113,15 @@ class ExactOperation:
                 raise ValueError("Browser action must be a string")
             action = action.strip().casefold() if action else None
         return cls(tool, normalized, action, transport_tool)
+
+
+def _whole_attachment_read(operation):
+    """The input that reads all of the attachment a read_file call takes a part of."""
+    if (operation.tool != "read_file" or _ATTACHMENT_REF not in operation.input
+            or not operation.input.startswith("{")):
+        return None
+    path = json.loads(operation.input).get("path")
+    return _json({"path": path}) if isinstance(path, str) and path.startswith(_ATTACHMENT_REF) else None
 
 
 @dataclass(frozen=True)
@@ -129,7 +144,8 @@ class OperationGrant:
     def permits(self, operation):
         return (self.tool == operation.tool
                 and (self.actions is None or operation.action in self.actions)
-                and (self.inputs is None or operation.input in self.inputs))
+                and (self.inputs is None or operation.input in self.inputs
+                     or _whole_attachment_read(operation) in self.inputs))
 
     def intersect(self, other):
         if self.tool != other.tool:
