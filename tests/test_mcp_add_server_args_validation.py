@@ -49,10 +49,7 @@ def _add_server(monkeypatch):
     manager.connect_server = AsyncMock(return_value=True)
     manager.get_server_status = MagicMock(return_value={"status": "connected", "tool_count": 1})
     router = mcp_routes.setup_mcp_routes(manager)
-    # setup_mcp_routes appends new APIRoute objects to the shared router on
-    # every call, so take the LAST "add_server" route: the one just registered
-    # with our fake manager, not an earlier registration from importing app.py.
-    route = [r for r in router.routes if getattr(r, "name", None) == "add_server"][-1]
+    route = next(r for r in router.routes if r.name == "add_server")
     return route.endpoint, manager
 
 

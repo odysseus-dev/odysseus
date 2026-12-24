@@ -21,8 +21,6 @@ from src.path_confinement import confine
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/mcp", tags=["mcp"])
-
 
 def _mcp_oauth_base_dir() -> Path:
     """Directory that may contain OAuth files managed by Odysseus."""
@@ -138,6 +136,7 @@ def _reject_internal_tool_mutation(request: Request) -> None:
 
 def setup_mcp_routes(mcp_manager: McpManager):
     """Setup MCP routes with the provided manager."""
+    router = APIRouter(prefix="/api/mcp", tags=["mcp"])
 
     @router.get("/servers")
     def list_servers(request: Request):
