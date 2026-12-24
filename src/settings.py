@@ -147,7 +147,6 @@ DEFAULT_SETTINGS = {
     # want to actually use (e.g. 900_000 to fill a 1M-context model). See
     # `compute_input_token_budget`.
     "agent_input_token_hard_max": 200_000,
-    "agent_stream_timeout_seconds": 300,
     "auto_compact_threshold_percent": 85,
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each
@@ -187,9 +186,6 @@ DEFAULT_SETTINGS = {
     # qualify. Keeps low-confidence auto-skills out of context until they're
     # vetted/published. 0 disables the gate.
     "skill_autosave_min_confidence": 0.85,
-    # Max relevant skills injected into the prompt for one request. The skills
-    # library can grow beyond this; cleanup/retirement is an explicit review flow.
-    "skill_max_injected": 3,
     # Reminders
     "reminder_channel": "browser",   # "browser" | "email" | "ntfy" | "webhook"
     "reminder_llm_synthesis": False,

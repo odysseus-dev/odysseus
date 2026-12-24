@@ -3226,16 +3226,6 @@ mark.doc-find-mark.current {
   font-size: 11px;
   margin-top: 2px;
 }
-/* Hide the native up/down spinners on the Max auto-skills number input. */
-#skill-max-input {
-  -moz-appearance: textfield;
-  appearance: textfield;
-}
-#skill-max-input::-webkit-inner-spin-button,
-#skill-max-input::-webkit-outer-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
 .admin-switch {
   position: relative;
   width: 30px;

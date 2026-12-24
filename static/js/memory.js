@@ -208,7 +208,6 @@ async function syncToggles() {
   await syncPrefToggle('auto-skills-toggle', 'auto_skills', 'Auto-extract skills enabled', 'Auto-extract skills disabled', false);
   await syncPrefToggle('auto-approve-skills-toggle', 'auto_approve_skills', 'Auto-approve skills enabled', 'Auto-approve skills disabled', false);
   await syncPrefSlider('skill-confidence-slider', 'skill_min_confidence', 'skill-confidence-label', 0.85);
-  await syncPrefNumber('skill-max-input', 'skill_max_injected', 3);
 
   // Reflect the header toggle into the sidebar dim + modal body opacity.
   const headerToggle = document.getElementById('memory-enabled-header-toggle');
@@ -382,48 +381,6 @@ async function syncPrefSlider(elementId, prefKey, labelId, defaultVal) {
         });
         if (!res.ok) { showError('Failed to save preference'); return; }
         showToast(pref === 0 ? 'Skill confidence: All' : `Skill confidence ≥ ${Math.round(pref * 100)}%`);
-      } catch (e) {
-        console.error(`Failed to save ${prefKey} pref:`, e);
-        showError('Failed to save preference');
-      }
-    });
-  }
-}
-
-/** Load/save an integer-valued pref backed by a <input type="number">. */
-async function syncPrefNumber(elementId, prefKey, defaultVal) {
-  const input = document.getElementById(elementId);
-  if (!input) return;
-  const clamp = (raw) => {
-    let v = parseInt(raw, 10);
-    if (isNaN(v)) v = defaultVal;
-    const lo = Number(input.min), hi = Number(input.max);
-    if (!isNaN(lo)) v = Math.max(lo, v);
-    if (!isNaN(hi)) v = Math.min(hi, v);
-    return v;
-  };
-  try {
-    const res = await fetch(`${window.location.origin}/api/prefs/${prefKey}`);
-    if (res.ok) {
-      const data = await res.json();
-      input.value = String((data.value === undefined || data.value === null) ? defaultVal : clamp(data.value));
-    }
-  } catch (e) {
-    console.error(`Failed to load ${prefKey} pref:`, e);
-  }
-  if (!input.dataset.bound) {
-    input.dataset.bound = '1';
-    input.addEventListener('change', async () => {
-      const v = clamp(input.value);
-      input.value = String(v);
-      try {
-        const res = await fetch(`${window.location.origin}/api/prefs/${prefKey}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ value: v })
-        });
-        if (!res.ok) { showError('Failed to save preference'); return; }
-        showToast(v === 0 ? 'No skills injected' : `Max injected skills: ${v}`);
       } catch (e) {
         console.error(`Failed to save ${prefKey} pref:`, e);
         showError('Failed to save preference');
