@@ -25,15 +25,11 @@ WEB_ACCESS_TOOL_NAMES = frozenset({
 
 
 def tools_denied_without_web(*, research_requested: bool) -> frozenset[str]:
-    """Tool names to deny on a turn that did not enable web access.
+    """Tool names to deny on a turn without web access.
 
-    trigger_research reaches the public internet through the same search backend
-    as web_search, only with a much larger crawl behind it, so leaving it callable
-    makes the composer's web toggle advisory. A user who asked for Deep Research
-    has opted in explicitly — and routes/chat_routes.py gates that request on this
-    very tool name, so denying it there would turn the feature off instead.
+    Research searches the web too, unless the user asked for it with the Deep
+    Research toggle.
     """
-
     if research_requested:
         return WEB_TOOL_NAMES
     return WEB_TOOL_NAMES | {"trigger_research"}
