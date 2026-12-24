@@ -34,15 +34,6 @@ def _service_home() -> Path:
     return platform_compat.service_home()
 
 
-def _host_npm_roots() -> list[Path]:
-    """Return user npm roots visible to a runtime using an isolated HOME."""
-
-    roots = [_service_home() / ".npm"]
-    roots.extend(Path("/home").glob("*/.npm"))
-    roots.append(Path("/root/.npm"))
-    return list(dict.fromkeys(roots))
-
-
 def _accessible_glob(roots: list[Path], pattern: str):
     """Yield matches while ignoring roots unreadable by the service account."""
 
@@ -51,27 +42,6 @@ def _accessible_glob(roots: list[Path], pattern: str):
             yield from root.glob(pattern)
         except (OSError, PermissionError):
             continue
-
-
-def _browser_executable_candidates() -> list[Path]:
-    """Return executable Chromium builds from standard host cache layouts."""
-
-    homes = [_service_home()]
-    homes.extend(path for path in _accessible_glob([Path("/home")], "*") if path.is_dir())
-    homes.append(Path("/root"))
-    patterns = (
-        ".cache/ms-playwright/chromium-*/chrome-linux64/chrome",
-        ".cache/ms-playwright/chromium_headless_shell-*/"
-        "chrome-headless-shell-linux64/chrome-headless-shell",
-        ".chromium-browser-snapshots/chromium/linux-*/chrome-linux/chrome",
-    )
-    candidates = [
-        path
-        for pattern in patterns
-        for path in _accessible_glob(list(dict.fromkeys(homes)), pattern)
-        if path.is_file() and os.access(path, os.X_OK)
-    ]
-    return sorted(dict.fromkeys(candidates), reverse=True)
 
 
 def _bounded_browser_identity(value: str, *, max_length: int = 20) -> str:
@@ -102,21 +72,6 @@ def _browser_namespace(env: dict[str, str] | None) -> str:
 _BROWSER_CALL_PROCS: contextvars.ContextVar[list | None] = contextvars.ContextVar(
     "_BROWSER_CALL_PROCS", default=None
 )
-
-
-async def _spawn_browser_cli(*command, **kwargs):
-    proc = await asyncio.create_subprocess_exec(*command, **kwargs)
-    # Identity taken while we hold the unreaped child: teardown later signals
-    # its group only while this identity still verifies, never on the pid
-    # alone (the event loop may reap it before returncode is observed).
-    pid = getattr(proc, "pid", None)
-    if isinstance(pid, int) and pid > 0:
-        with contextlib.suppress(Exception):
-            proc._ody_identity = process_lifecycle.ProcessIdentity.capture(pid, pgid=pid)
-    tracked = _BROWSER_CALL_PROCS.get()
-    if tracked is not None:
-        tracked.append(proc)
-    return proc
 
 
 def _browser_pid_file_candidates(
@@ -272,10 +227,6 @@ def _format_search_metadata(query: str, results: list[dict]) -> tuple[str, list[
     if not results:
         parts.append("\nNo search results found.")
     return "\n".join(parts), sources
-
-
-def _looks_like_youtube_video_id(value: str) -> bool:
-    return bool(re.fullmatch(r"[A-Za-z0-9_-]{10,16}", str(value or "").strip()))
 
 
 def _arxiv_listing_api_hint(url: str, error: str) -> str:
@@ -2701,7 +2652,6 @@ class PrivateBrowserTool:
             }
         except Exception:
             return None
-
 
 
 async def shutdown_private_browser_sessions() -> None:

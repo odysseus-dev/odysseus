@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from backend.agent.tool_results import render_tool_output, tool_output_fields
 
-EXECUTION_PATHS = frozenset({'legacy', 'compatibility', 'native', 'durable_native'})
 UNKNOWN_EXECUTION_PATH = 'unknown'
 
 
@@ -21,26 +20,6 @@ def resolve_canonical_execution_path(action, hook) -> str:
     if action is not None and getattr(action, 'outcome', None) is not None:
         return 'compatibility'
     return UNKNOWN_EXECUTION_PATH
-
-
-def resolve_canonical_execution_attempted(action, hook=None) -> bool:
-    """Derive authoritative execution_attempted from server-owned dispatch evidence.
-
-    The server-owned receipt must record entry with the matching dispatch ID.
-    Later refusal or failure cannot erase entry.
-    """
-    if action is None:
-        return False
-    execution_id = getattr(action, 'execution_id', None)
-    if not isinstance(execution_id, str) or not execution_id:
-        return False
-    transitions = getattr(action, 'transitions', ()) or ()
-    return any(
-        isinstance(step, dict)
-        and step.get('stage') == 'dispatched'
-        and step.get('execution_id') == execution_id
-        for step in transitions
-    )
 
 
 def operation_outcome_fields(action):

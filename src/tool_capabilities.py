@@ -37,6 +37,13 @@ class ToolEffect(str, Enum):
     USER_INTERACTION = "user_interaction"
 
 
+SIDE_EFFECTS = frozenset({
+    ToolEffect.WRITE_PRIVATE, ToolEffect.WRITE_WORKSPACE, ToolEffect.EXECUTE_CODE,
+    ToolEffect.EXTERNAL_SIDE_EFFECT, ToolEffect.DESTRUCTIVE, ToolEffect.ADMIN_CHANGE,
+    ToolEffect.UI_SIDE_EFFECT,
+})
+
+
 class ResultIntegrity(str, Enum):
     SYSTEM = "system"
     WORKSPACE_UNTRUSTED = "workspace_untrusted"

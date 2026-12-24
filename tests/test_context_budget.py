@@ -65,19 +65,6 @@ def test_invalid_numeric_inputs_fall_back_cleanly():
     assert compute_input_token_budget("bad", 128000, explicit=True) == int(128000 * 0.85)
 
 
-def test_is_setting_overridden_reads_raw_saved_file(tmp_path, monkeypatch):
-    import src.settings as settings
-
-    f = tmp_path / "settings.json"
-    f.write_text(json.dumps({"agent_input_token_budget": 12000}), encoding="utf-8")
-    monkeypatch.setattr(settings, "SETTINGS_FILE", str(f))
-    assert settings.is_setting_overridden("agent_input_token_budget") is True
-    assert settings.is_setting_overridden("some_unset_key") is False
-
-    f.write_text(json.dumps({}), encoding="utf-8")
-    assert settings.is_setting_overridden("agent_input_token_budget") is False
-
-
 # ---------------------------------------------------------------------------
 # Configurable hard_max — the ceiling on the auto-derived path is a setting
 # (`agent_input_token_hard_max`), not a hidden constant. History: a reviewer

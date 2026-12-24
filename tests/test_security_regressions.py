@@ -435,13 +435,13 @@ def test_document_upload_lookup_rejects_cross_owner_marker(tmp_path, monkeypatch
 
     sys.modules.pop("routes.document_helpers", None)
     _stub_core_database_for_route_imports(monkeypatch)
-    from routes.document_helpers import _locate_upload
+    from routes.document_helpers import _resolve_user_upload_path
 
     upload_dir, _alice_id, bob_id = _make_upload_store(tmp_path)
     handler = UploadHandler(str(tmp_path), str(upload_dir))
 
-    assert _locate_upload(str(upload_dir), bob_id, owner="alice", upload_handler=handler) is None
-    assert _locate_upload(str(upload_dir), bob_id, owner="bob", upload_handler=handler).endswith(bob_id)
+    assert _resolve_user_upload_path(handler, bob_id, "alice") is None
+    assert _resolve_user_upload_path(handler, bob_id, "bob").endswith(bob_id)
     sys.modules.pop("routes.document_helpers", None)
 
 

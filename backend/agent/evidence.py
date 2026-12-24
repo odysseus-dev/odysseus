@@ -16,7 +16,7 @@ from src.agent_runtime.identity import artifact_identity, artifact_version, exec
 from src.agent_runtime.verification_requests import (
     VerificationRequests, command_matches, requested_verification_commands, user_request_text,
 )
-from src.tool_capabilities import _action_from_content, capabilities_for_action, line_action
+from src.tool_capabilities import SIDE_EFFECTS, _action_from_content, capabilities_for_action, line_action
 from src.turn_contract import canonical_tool
 
 
@@ -67,7 +67,6 @@ class EvidenceKind(str, Enum):
     RESOURCE_MUTATION = "resource_mutation"
     ARTIFACT_VALIDATION = "artifact_validation"
     VERIFIER_RESULT = "verifier_result"
-    MEDIA_INGRESS = "media_ingress"
 
 
 class CompletionStatus(str, Enum):
@@ -514,14 +513,6 @@ def requirements_from_runtime_context(
         path = _clean_path(str(value or ""))
         if path:
             known_inputs.append(path)
-    media_ingress = runtime_context.get("media_ingress")
-    if isinstance(media_ingress, Mapping):
-        for artifact in media_ingress.get("artifacts") or ():
-            if not isinstance(artifact, Mapping):
-                continue
-            path = _clean_path(str(artifact.get("source_path") or ""))
-            if path:
-                known_inputs.append(path)
 
     raw = runtime_context.get("completion_requirements")
     if not isinstance(raw, Mapping):
@@ -1112,7 +1103,6 @@ class EvidenceLedger:
         of the request that judges it, so evidence from another chat or project
         cannot support this turn's claims.
         """
-        from backend.agent.compact_tool_guards import _BATCH_SIDE_EFFECTS
         from src.agent_runtime.journal import ResourceCommit
         from src.owner_identity import is_local_operator, owns_record, record_owner_for
 
@@ -1131,7 +1121,7 @@ class EvidenceLedger:
         attempted_effects = [event for event in events if event.get('execution_attempted') is True
                              and capabilities_for_action(str(event.get('tool') or ''),
                                                          str(event.get('command') or '')).effects
-                             & _BATCH_SIDE_EFFECTS]
+                             & SIDE_EFFECTS]
         if not commits:
             return
 
@@ -1244,10 +1234,8 @@ class EvidenceLedger:
         return len(matching) == 1
 
     def _record_application_write(self, event, tool, command, arguments, succeeded) -> None:
-        from backend.agent.compact_tool_guards import _BATCH_SIDE_EFFECTS
-
         if event.get("execution_attempted") is False or not (
-                capabilities_for_action(tool, command).effects & _BATCH_SIDE_EFFECTS):
+                capabilities_for_action(tool, command).effects & SIDE_EFFECTS):
             return
         write = application_write(
             canonical_tool(tool), _action_from_content(tool, command) or "",
@@ -1391,27 +1379,6 @@ class EvidenceLedger:
             if self.effects and (self._effect_unsettled(path) or self._effect_contradicted(path)):
                 return False
         return True
-
-    def record_media_ingress(self, metadata: Mapping[str, Any]) -> None:
-        for artifact in metadata.get("artifacts") or []:
-            if not isinstance(artifact, Mapping):
-                continue
-            source = str(artifact.get("source_path") or "")
-            payload = {
-                "round": 0,
-                "tool": "media_ingress",
-                "command": source,
-                "output": str(artifact.get("source_sha256") or ""),
-                "exit_code": 0,
-            }
-            self._append(
-                kind=EvidenceKind.MEDIA_INGRESS,
-                success=True,
-                authoritative=True,
-                source=payload,
-                artifact_path=source,
-                detail=str(artifact.get("modality") or "media"),
-            )
 
     def evaluate(
         self,

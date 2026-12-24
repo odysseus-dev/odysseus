@@ -149,7 +149,6 @@ def test_mcp_dispatch_reloads_disabled_tools_after_prompt_cache(monkeypatch):
         "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}},
     }]
 
-    assert "mcp__srv__danger" in mgr.get_tool_descriptions_for_prompt()
     assert any(
         schema["function"]["name"] == "mcp__srv__danger"
         for schema in mgr.get_all_openai_schemas()

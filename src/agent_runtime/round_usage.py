@@ -62,20 +62,3 @@ def _usage_bucket(
     if isinstance(endpoint_cost_tracked, bool):
         bucket["endpoint_cost_tracked"] = endpoint_cost_tracked
     return bucket
-
-def _usage_bucket_summary(usage_buckets: list) -> dict:
-    """Return aggregate token fields without losing per-route attribution."""
-
-    if not usage_buckets:
-        return {}
-    input_tokens = sum(bucket.get("input_tokens", 0) or 0 for bucket in usage_buckets)
-    output_tokens = sum(bucket.get("output_tokens", 0) or 0 for bucket in usage_buckets)
-    sources = {bucket.get("usage_source") for bucket in usage_buckets}
-    usage_source = next(iter(sources)) if len(sources) == 1 else "mixed"
-    return {
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "total_tokens": input_tokens + output_tokens,
-        "usage_source": usage_source,
-        "usage_buckets": [dict(bucket) for bucket in usage_buckets],
-    }

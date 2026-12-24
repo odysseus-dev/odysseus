@@ -172,7 +172,7 @@ async def test_scheduler_approval_pause_closes_gated_stream_in_its_own_context(m
 # GATE 05, LANE 02: TEACHER-AWARE OUTCOME NORMALIZATION TEST MATRIX (A-P)
 # ---------------------------------------------------------------------------
 
-from src.agent_runtime.outcome import OutcomeReader, collect_stream_outcome, read_outcome
+from src.agent_runtime.outcome import OutcomeReader, read_outcome
 
 
 def _decision(status, reason='gate decision'):
@@ -551,17 +551,6 @@ async def test_matrix_o_repeated_streaming_observations():
     assert outcome.answer == 'Final 1. Final 2.'
     assert outcome.run_id == 't-o'
     assert outcome.parent_run_id == 's-o'
-
-    # Test collect_stream_outcome async adapter with async generator
-    async def chunk_stream():
-        for c in chunks:
-            yield c
-
-    async_outcome = await collect_stream_outcome(chunk_stream())
-    assert async_outcome.status == 'completed'
-    assert async_outcome.answer == 'Final 1. Final 2.'
-    assert async_outcome.run_id == 't-o'
-    assert async_outcome.parent_run_id == 's-o'
 
 
 # Case P: Headless scheduler and background consumption

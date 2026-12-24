@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Iterable
 
 from src.agent_evidence import CompletionStatus
 
@@ -397,16 +397,4 @@ def read_outcome(chunks: Iterable[str], *, cancelled: bool = False) -> RunOutcom
     reader = OutcomeReader()
     for chunk in chunks:
         reader.feed(chunk)
-    return reader.finish(cancelled=cancelled)
-
-
-async def collect_stream_outcome(stream: Any, *, cancelled: bool = False) -> RunOutcome:
-    """Read an async or sync stream of SSE chunks to its normalized terminal outcome."""
-    reader = OutcomeReader()
-    if hasattr(stream, '__aiter__'):
-        async for chunk in stream:
-            reader.feed(chunk)
-    else:
-        for chunk in stream:
-            reader.feed(chunk)
     return reader.finish(cancelled=cancelled)

@@ -1509,14 +1509,6 @@ def _client_runtime_context_system_message(
     return {"role": "system", "content": "\n".join(lines)}
 
 
-def _client_runtime_context_requests_workspace_profile(context: Dict[str, Any]) -> bool:
-    return (
-        isinstance(context, dict)
-        and context.get("surface") == "odysseus-tui"
-        and context.get("terminal_agent") is True
-    )
-
-
 def _client_runtime_context_cwd(context: Dict[str, Any]) -> str:
     if not isinstance(context, dict) or context.get("surface") != "odysseus-tui":
         return ""
@@ -1524,26 +1516,6 @@ def _client_runtime_context_cwd(context: Dict[str, Any]) -> str:
     if not cwd or "\n" in cwd or "\r" in cwd:
         return ""
     return backend_workspace_path(cwd)[:400]
-
-
-def _agent_turn_cwd(sess: Any, client_runtime_context: Optional[Dict[str, Any]]) -> Optional[str]:
-    """cwd for an agent turn.
-
-    TUI turns with a live bridge execute tools on the USER's machine, so the
-    prompt must advertise the raw host cwd the TUI sent — not the translated
-    container path. WebUI/headless turns keep the session's cwd.
-    """
-    if isinstance(client_runtime_context, dict):
-        bridge = client_runtime_context.get("host_shell_bridge")
-        if isinstance(bridge, dict) and str(bridge.get("url") or "").strip():
-            raw = str(client_runtime_context.get("session_cwd") or "").strip()
-            if raw and "\n" not in raw and "\r" not in raw:
-                return raw[:400]
-    return (
-        getattr(sess, "cwd", None)
-        or _client_runtime_context_cwd(client_runtime_context)
-        or None
-    )
 
 
 def _effective_agent_rounds(
@@ -2626,18 +2598,6 @@ def _format_selected_notes_context(notes, focus_task: str = "") -> str:
 
     return "\n\n".join(sections)
 
-def _resolve_prompt_thinking_mode(explicit_mode, preset_id, preset_manager):
-    """Use an explicit request override, then fall back to the active preset."""
-    mode = str(explicit_mode or "").strip().lower()
-    if mode in {"on", "off"}:
-        return mode
-    preset = getattr(preset_manager, "presets", {}).get(preset_id) if preset_id else None
-    if isinstance(preset, dict) and preset.get("enabled") is not False:
-        mode = str(preset.get("thinking_mode") or "").strip().lower()
-        if mode in {"on", "off"}:
-            return mode
-    return None
-
 
 def setup_chat_routes(
     session_manager,
@@ -3167,14 +3127,6 @@ def setup_chat_routes(
         active_email_folder = form_data.get("active_email_folder", "INBOX").strip() or "INBOX"
         active_email_account = form_data.get("active_email_account", "").strip()
         active_email_ctx: Optional[Dict[str, str]] = None
-        # Always reset between requests so a stale active-email pointer from
-        # a previous turn (different reader closed, different account, etc.)
-        # can't leak in when the user has no email open this turn.
-        try:
-            from src.tool_implementations import clear_active_email
-            clear_active_email()
-        except Exception:
-            pass
         if active_email_uid:
             active_email_ctx = {
                 "uid": active_email_uid,
@@ -3201,18 +3153,6 @@ def setup_chat_routes(
                         active_email_ctx["body_preview"] = _body_preview
             except Exception as _e:
                 logger.debug(f"[email-inject] cache enrich skipped: {_e}")
-            # Stash so email tools can resolve "this email" without UID guessing.
-            try:
-                from src.tool_implementations import set_active_email
-                set_active_email(
-                    uid=active_email_uid,
-                    folder=active_email_folder,
-                    account=active_email_account or None,
-                    subject=active_email_ctx.get("subject"),
-                    sender=active_email_ctx.get("from"),
-                )
-            except Exception as _e:
-                logger.debug(f"[email-inject] set_active_email failed: {_e}")
             logger.info(
                 "[email-inject] active_email uid=%s folder=%s account=%s subject=%r",
                 active_email_uid, active_email_folder, active_email_account or "(default)",

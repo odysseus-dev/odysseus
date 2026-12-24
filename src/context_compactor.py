@@ -109,90 +109,11 @@ def prune_multimodal_images(
     return pruned
 
 
-_IMAGE_TURN_LABEL_RE = re.compile(r"\[Image(?:s)?(?:[ \t]{1,64}attached)?:[ \t]{0,64}([^\]]{1,512})\]", re.IGNORECASE)
-
-
-def _image_turn_label(message: Dict) -> str:
-    """Best-effort '[Image: name]' label for a message whose image parts are dropped."""
-    name = ""
-    content = message.get("content") if isinstance(message, dict) else None
-    if isinstance(content, list):
-        for item in content:
-            if isinstance(item, dict) and item.get("type") in _MULTIMODAL_IMAGE_TYPES:
-                image_url = item.get("image_url")
-                candidate = item.get("name") or (image_url.get("name") if isinstance(image_url, dict) else None)
-                if candidate:
-                    name = str(candidate)
-                    break
-        if not name:
-            text = _content_as_text(content)
-            match = _IMAGE_TURN_LABEL_RE.search(text)
-            if match:
-                name = match.group(1).strip()
-    return f"[Image: {name}]" if name else "[Image]"
-
-
-def keep_recent_image_turns(messages: List[Dict], *, keep: int = 2) -> List[Dict]:
-    """Keep image parts only for the last `keep` messages that carry an image.
-
-    Older image blocks are dropped and replaced with a short ``[Image: name]``
-    text label so the model still knows a picture was shared (and its name)
-    without paying the image tokens on every later turn. Non-text, non-image
-    multimodal blocks (e.g. audio) are left untouched.
-    """
-    limit = max(0, int(keep))
-    image_messages = [
-        index for index, message in enumerate(messages)
-        if isinstance(message, dict)
-        and isinstance(message.get("content"), list)
-        and any(
-            isinstance(item, dict) and item.get("type") in _MULTIMODAL_IMAGE_TYPES
-            for item in message["content"]
-        )
-    ]
-    if len(image_messages) <= limit:
-        return list(messages)
-    selected = set(image_messages[len(image_messages) - limit:]) if limit else set()
-
-    trimmed: List[Dict] = []
-    for message_index, message in enumerate(messages):
-        if message_index in selected or not isinstance(message, dict):
-            trimmed.append(message)
-            continue
-        content = message.get("content")
-        if not isinstance(content, list):
-            trimmed.append(message)
-            continue
-        kept_blocks = [
-            dict(item) if isinstance(item, dict) else item for item in content
-            if not (isinstance(item, dict) and item.get("type") in _MULTIMODAL_IMAGE_TYPES)
-        ]
-        if len(kept_blocks) == len(content):
-            trimmed.append(message)
-            continue
-        label = _image_turn_label(message)
-        # Attach the label to the trailing text block when possible so we do not
-        # introduce an extra content block; otherwise append a fresh text block.
-        labelled = False
-        for item in reversed(kept_blocks):
-            if isinstance(item, dict) and item.get("type") == "text":
-                item["text"] = (item.get("text") or "").rstrip() + f"\n{label}"
-                labelled = True
-                break
-        if not labelled:
-            kept_blocks.append({"type": "text", "text": label})
-        cloned = dict(message)
-        cloned["content"] = kept_blocks
-        trimmed.append(cloned)
-    return trimmed
-
-
 COMPACT_THRESHOLD = 0.85  # Trigger compaction at 85% of context window
 SUMMARY_MAX_TOKENS = 1024
 # Summaries may take up to one part in this many of the context window.
 SUMMARY_CONTEXT_SHARE = 8
 _SUMMARY_HEADING = "[Conversation summary"
-SMALL_CONTEXT_LIMIT = 8192  # Models with context <= this get aggressive trimming
 
 
 def auto_compact_threshold_percent() -> int:
@@ -1711,24 +1632,6 @@ def apply_compaction_state(
         return False
     state["applied"] = True
     return True
-
-
-def apply_compaction_state_for_session(
-    session_id: Optional[str],
-    compaction_state: Optional[Dict[str, Any]],
-) -> bool:
-    """Resolve an in-memory session and apply a deferred compaction plan."""
-
-    if not session_id:
-        return False
-    try:
-        from core.models import get_session_manager_instance
-
-        manager = get_session_manager_instance()
-        session = manager.get_session(session_id) if manager else None
-    except Exception:
-        session = None
-    return apply_compaction_state(session, compaction_state) if session else False
 
 
 def _update_session_history(

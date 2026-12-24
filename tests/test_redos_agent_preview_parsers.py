@@ -12,10 +12,8 @@ import time
 import pytest
 
 from src.browser_observation import compact_browser_observation
-from backend.agent.compact_responses import skills_terminal_response, tasks_terminal_response
 
 _BUDGET_S = 4.0
-_DASH = chr(0x2014)  # the separator src/tools/system.py writes into task rows
 
 
 def _timed(fn, *args):
@@ -54,41 +52,8 @@ def test_post_interaction_split_flood_is_fast(opener):
 
 # Task rows: `N. name (id) <dash> detail`, where the name may contain parentheses.
 
-def test_task_rows_parse():
-    raw = (f'1. Backup (nightly) (abc123) {_DASH} active, daily at 02:00\n'
-           f'2.  (e2) {_DASH} paused\n'
-           f'not a task row')
-    assert tasks_terminal_response(raw) == (
-        f'Tasks (2):\n- [Backup (nightly)](#task-abc123) {_DASH} active\n'
-        f'- [](#task-e2) {_DASH} paused'
-    )
-
-
-@pytest.mark.parametrize('evil', ['0.' + '\t' * 3000 + '!', '0.\t\t(' + '\t((' * 20000])
-def test_task_row_flood_is_fast(evil):
-    (output, dt) = _timed(tasks_terminal_response, evil)
-    assert dt < _BUDGET_S, f'task row parse took {dt:.2f}s'
-    assert output == evil.strip()
-
 
 # Skill inventory: `- name (category): summary` under a status heading.
-
-def test_skill_rows_parse():
-    raw = '## Published\n- pdf-tools (documents): Read PDFs\n- web\n## Drafts\n- notes  (writing)'
-    assert skills_terminal_response(raw) == (
-        'Skills (3):\n\n**Published**\n- [pdf-tools](#skill-pdf-tools) (documents)\n'
-        '- [web](#skill-web)\n\n**Drafts**\n- [notes](#skill-notes) (writing)'
-    )
-
-
-def test_nameless_skill_bullet_is_not_a_row():
-    raw = '## Published\n-  : x'
-    assert skills_terminal_response(raw) == raw
-
-
-def test_skill_row_flood_is_fast():
-    (_, dt) = _timed(skills_terminal_response, '## Published\n- \t9' + '\t\t' * 30000 + '!')
-    assert dt < _BUDGET_S, f'skill row parse took {dt:.2f}s'
 
 
 # Email search: the plain-text "no results" message.

@@ -267,13 +267,6 @@ _ORDINAL_SKILL_FOLLOWUP = re.compile(
       r")[.!?]*",
     re.I,
 )
-_PURE_ACTION_PROHIBITION = re.compile(
-    r"^\s*(?:read[- ]only(?:\s+and)?\s+)?(?:do\s+not|don['’]?t|never)\s+"
-    r"(?:add|create|make|write|draft|edit|change|update|delete|remove|send|reply|"
-    r"run|execute|download|serve|open|save|schedule|transcribe|inspect)\b"
-    r"[^.;\n]*[.!?]*\s*$",
-    re.I,
-)
 
 
 def _is_pure_action_prohibition(text: str) -> bool:
@@ -524,22 +517,6 @@ _NON_EDITOR_WRITE_TARGET = re.compile(
     r"\b(?:notes?|checklists?|calendar|events?|appointments?|tasks?|todos?|skills?|"
     r"memories|memory|files?|folders?|python|javascript|typescript|bash|shell|scripts?|"
     r"functions?|images?|pictures?)\b",
-    re.I,
-)
-_WARM_RECALL = re.compile(
-    r"^\s*(?:(?:ok(?:ay)?|and|then)\s+)?(?:back\s+to|return\s+to|"
-    r"what\s+about|check|show|open)?\s*(?:my|the)?\s*"
-    r"(?P<target>calendar|emails?|inbox|notes?|tasks?|skills?|memories|memory|"
-    r"documents?|docs?|web|browser|cookbook|files?|shell)\s*(?:again|now)?[.!?]*\s*$",
-    re.I,
-)
-_WARM_RECALL_WITH_FOLLOWUP = re.compile(
-    r"^\s*(?:(?:ok(?:ay)?|and|then)\s+)?(?:back\s+to|return\s+to|"
-    r"what\s+about|check|show|open)\s+(?:my|the)?\s*"
-    r"(?P<target>calendar|emails?|inbox|notes?|tasks?|skills?|memories|memory|"
-    r"documents?|docs?|web|browser|cookbook|files?|shell)\b"
-    r"(?:\s*(?:[-—,:;]|\b(?:and|then)\b)\s*|\s+)"
-    r"(?P<followup>(?:what(?:['’]?s|\s+is)?|which|who|where|when|how|show|open|read|list|find|search)\b[\s\S]{0,180})$",
     re.I,
 )
 
@@ -6500,18 +6477,6 @@ class TurnContract:
         result["selection_mode"] = self.selection_mode
         result["routing_experiment"] = self.routing_experiment
         return result
-
-
-def blocks_before_inference(turn_contract) -> bool:
-    """Block unavailable concrete requirements while allowing unknown intent."""
-    from backend.agent.capabilities import partially_unavailable_mail
-
-    return bool(
-        turn_contract is not None
-        and turn_contract.unavailable
-        and "unknown" not in set(turn_contract.capabilities or ())
-        and not partially_unavailable_mail(turn_contract)
-    )
 
 
 def resolve_full_inventory_contract(*, schemas: Iterable[dict], policy: ToolPolicy) -> TurnContract:

@@ -93,36 +93,7 @@ def _workspace_tools_disabled_for_owner(owner: Optional[str]) -> bool:
     return str(owner or "").strip().startswith("sft_")
 
 
-def _extract_last_user_message(messages: List[Dict]) -> str:
-    """Return the most recent real user message as plain text."""
-    for msg in reversed(messages):
-        if msg.get("role") == "user":
-            metadata = msg.get("metadata")
-            if isinstance(metadata, dict) and metadata.get("trusted") is False:
-                continue
-            content = msg.get("content", "")
-            if isinstance(content, list):
-                content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
-            return content
-    return ""
 
-
-def _completion_verifier_request(
-    original_user_request: str,
-    routed_messages: List[Dict],
-) -> str:
-    """Keep verifier scope anchored to the request that entered the turn.
-
-    Routing may append synthetic user-role context (for example the current
-    date/time) for model compatibility. Re-extracting the last user message
-    after routing can therefore replace the actual task with that context and
-    make the completion verifier reject valid work. Only fall back to routed
-    messages when no original request was captured.
-    """
-    original = str(original_user_request or "").strip()
-    if original:
-        return original
-    return _extract_last_user_message(routed_messages)
 
 
 _WORKSPACE_CODE_ACTION_RE = re.compile(

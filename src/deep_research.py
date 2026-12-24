@@ -1236,12 +1236,6 @@ class DeepResearcher:
 
         return all_findings
 
-    async def _search_and_extract(self, queries: List[str],
-                                  question: str) -> List[Dict]:
-        """Legacy query-array wrapper retained for compatibility/tests."""
-        actions = [ResearchAction("web_search", {"query": q}) for q in queries]
-        return await self._execute_research_actions(actions, question)
-
     async def _search(self, query: str) -> List[Dict]:
         """Run a search query using the configured research search provider."""
         navigator = getattr(self, "navigator", None)

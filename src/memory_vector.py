@@ -7,7 +7,7 @@ Stores pre-computed embeddings (ChromaDB does not manage embedding).
 """
 
 import logging
-from typing import List, Dict, Optional
+from typing import List, Dict
 
 from src.embedding_lanes import (
     LANE_CUSTOM,
@@ -179,29 +179,6 @@ class MemoryVectorStore:
                 logger.warning("memory search failed in %s lane: %s", lane.name, e)
         out.sort(key=lambda row: (-row["score"], lane_priority.get(row["embedding_lane"], 99)))
         return dedupe_results(out, id_key="memory_id", limit=k)
-
-    def find_similar(self, text: str, threshold: float = 0.92) -> Optional[str]:
-        """Check if a near-duplicate exists. Returns memory_id if found, else None."""
-        if not self._healthy or self.count() == 0:
-            return None
-
-        for lane in self._lanes:
-            try:
-                if lane.count() == 0:
-                    continue
-                results = lane.collection.query(
-                    query_embeddings=lane.encode([text]),
-                    n_results=1,
-                    include=["distances"],
-                )
-                if results["ids"][0]:
-                    distance = results["distances"][0][0]
-                    similarity = 1.0 - distance
-                    if similarity >= threshold:
-                        return results["ids"][0][0]
-            except Exception as e:
-                logger.warning("memory similarity search failed in %s lane: %s", lane.name, e)
-        return None
 
     def rebuild(self, memories: List[Dict]):
         """Rebuild the entire index from a list of memory entries.

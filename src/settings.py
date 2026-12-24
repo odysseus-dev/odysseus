@@ -292,20 +292,6 @@ def get_setting(key: str, default: Any = None) -> Any:
     return load_settings().get(key, default)
 
 
-def is_setting_overridden(key: str) -> bool:
-    """True if ``key`` is explicitly present in the saved settings file.
-
-    ``load_settings`` merges DEFAULT_SETTINGS with the saved file, so a value
-    equal to its default is indistinguishable from "never set" via get_setting.
-    Callers that must distinguish an explicit user choice from a default read
-    the raw saved file via this. (Note: a materialized default is also "present",
-    so value-sensitive callers should compare against the default — see
-    ``context_budget.budget_is_explicit``.)
-    """
-    from core.optional_json import read_optional_json
-    return key in read_optional_json(SETTINGS_FILE, store="settings")
-
-
 # Per-user settings (user prefs override the global admin default). Used for
 # keys that a user is allowed to choose individually — currently the vision
 # model + image-generation model. The owner argument is the authed username

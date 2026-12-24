@@ -62,45 +62,25 @@ def _codex_request(scopes) -> Request:
 def test_rejects_remote_host_with_shell_metacharacters():
     task = {"remoteHost": "box; rm -rf ~", "sshPort": ""}
     with pytest.raises(HTTPException) as exc:
-        codex_routes._ssh_prefix_for_task(task)
+        codex_routes._ssh_target_for_task(task)
     assert exc.value.status_code == 400
 
 
 def test_rejects_non_numeric_ssh_port():
     task = {"remoteHost": "box", "sshPort": "22; evil"}
     with pytest.raises(HTTPException) as exc:
-        codex_routes._ssh_prefix_for_task(task)
+        codex_routes._ssh_target_for_task(task)
     assert exc.value.status_code == 400
 
 
 def test_local_task_has_no_host():
-    host, port_flag = codex_routes._ssh_prefix_for_task({})
-    assert host == ""
-    assert port_flag == ""
+    assert codex_routes._ssh_target_for_task({}) == ("", None)
 
 
-def test_valid_remote_builds_port_flag():
-    host, port_flag = codex_routes._ssh_prefix_for_task(
-        {"remoteHost": "user@box", "sshPort": "2222"}
-    )
-    assert host == "user@box"
-    assert port_flag == "-p 2222 "
-
-
-def test_integer_ssh_port_in_stored_task_normalizes_without_crashing():
-    host, port_flag = codex_routes._ssh_prefix_for_task(
-        {"remoteHost": "user@box", "sshPort": 2222}
-    )
-    assert host == "user@box"
-    assert port_flag == "-p 2222 "
-
-
-def test_default_ssh_port_omits_flag():
-    host, port_flag = codex_routes._ssh_prefix_for_task(
-        {"remoteHost": "box", "sshPort": "22"}
-    )
-    assert host == "box"
-    assert port_flag == ""
+@pytest.mark.parametrize("port", ["2222", 2222])
+def test_a_stored_port_may_be_text_or_a_number(port):
+    task = {"remoteHost": "user@box", "sshPort": port}
+    assert codex_routes._ssh_target_for_task(task) == ("user@box", "2222")
 
 
 def _documents_endpoint(total: int):

@@ -15,10 +15,8 @@ from httpcore._backends.sync import SyncBackend, SyncStream
 from httpcore._exceptions import map_exceptions, ConnectTimeout, ConnectError
 from urllib.parse import urlencode, urlparse
 from fastapi import HTTPException
-from fastapi import UploadFile
 from typing import List, Optional
 
-from src.upload_limits import format_byte_limit, get_chat_upload_max_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -186,9 +184,6 @@ def _is_safe_local_host(host: Optional[str]) -> bool:
         return all(_is_ip_safe_local(ip) for ip in resolved_ips)
     except Exception:
         return False
-
-
-_is_local_host = _is_safe_local_host
 
 
 class SafeProbeBackend(SyncBackend):
@@ -538,69 +533,6 @@ def validate_message(message: str) -> str:
         raise HTTPException(status_code=400, detail="Message exceeds maximum length")
 
     return message
-
-
-def validate_file_upload(file: UploadFile) -> UploadFile:
-    """Validate uploaded file meets requirements."""
-    if not file or not file.filename:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": "INVALID_FILE",
-                "message": "No file uploaded or invalid filename"
-            }
-        )
-
-    try:
-        file.file.seek(0, 2)
-        file_size = file.file.tell()
-        file.file.seek(0)
-
-        if file_size == 0:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": "EMPTY_FILE",
-                    "message": "File is empty"
-                }
-            )
-
-        upload_limit = get_chat_upload_max_bytes()
-        if file_size > upload_limit:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": "FILE_TOO_LARGE",
-                    "message": f"File size exceeds {format_byte_limit(upload_limit)} limit"
-                }
-            )
-    except IOError as e:
-        logger.error(f"Error reading file size for {file.filename}: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail={
-                "error": "FILE_READ_ERROR",
-                "message": "Error reading uploaded file"
-            }
-        )
-
-    allowed_extensions = {'.txt', '.py', '.html', '.md', '.json', '.csv', '.js',
-                         '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.pdf',
-                         '.webm', '.wav', '.mp3', '.m4a', '.ogg'}
-
-    _, ext = os.path.splitext(file.filename.lower())
-
-    if ext not in allowed_extensions:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": "UNSUPPORTED_FILE_TYPE",
-                "message": f"File type '{ext}' not allowed",
-                "allowed_types": sorted(allowed_extensions)
-            }
-        )
-
-    return file
 
 
 def coerce_message_and_session(req_json: dict | None, message: str | None,

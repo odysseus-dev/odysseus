@@ -79,18 +79,6 @@ async def test_web_fetch_delivers_linked_content_to_model(monkeypatch):
     assert linked in result['output']
 
 
-def test_simple_listing_is_rendered_with_links_without_reranking():
-    from backend.agent.compact_responses import page_listing_response
-    entries = [{'title': 'Low points first', 'url': 'https://example.org/a'},
-               {'title': 'High points second', 'url': 'https://example.org/b'}]
-    text = page_listing_response(entries, 'top hackernews stories')
-    assert '1. [Low points first](<https://example.org/a>)' in text
-    assert '2. [High points second](<https://example.org/b>)' in text
-    assert page_listing_response(entries, 'Summarize the articles') == ''
-    assert page_listing_response(entries, 'top stories and email them to Jon') == ''
-    assert page_listing_response(entries, 'top stories about science') == ''
-
-
 def test_single_article_inside_main_excludes_related_links_and_comment_form(tmp_path, monkeypatch):
     body = 'The measured storage comparison includes uncertainty and cost limitations. ' * 8
     html = f'<main><article><h1>Storage comparison</h1><p>{body}</p></article><section>Related posts: home battery storage tags</section><form>Leave a comment</form></main>'

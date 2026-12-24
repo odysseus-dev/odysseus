@@ -121,15 +121,6 @@ def _chat_url(base: str) -> str:
     return b + "/chat/completions"
 
 
-def _split_override(override: str) -> Tuple[str, str]:
-    """Parse ``base::model`` (or a bare model id)."""
-    raw = str(override or "").strip()
-    if "::" in raw:
-        base, model = raw.split("::", 1)
-        return base.strip(), model.strip()
-    return "", raw
-
-
 def _has_image(messages: List[dict]) -> bool:
     for msg in messages:
         content = msg.get("content")

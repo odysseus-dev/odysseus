@@ -84,15 +84,6 @@ async def spec_router_thinking_decision_async(endpoint_url, model, owner, header
         return None
 
 
-def spec_router_think_reason(round_number, decision, existing_deliberate):
-    """Add 'router_think' on round 1 when the router asked for thinking and no
-    other rule already selected a deliberate reason."""
-    if (round_number == 1 and not existing_deliberate
-            and isinstance(decision, dict) and decision.get('think')):
-        return 'router_think'
-    return ''
-
-
 def spec_direct_mode():
     """Which direct-answer behaviour to use when the gate is on.
 

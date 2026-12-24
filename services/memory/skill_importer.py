@@ -481,7 +481,3 @@ def pick_skill_md(files: Dict[str, str]) -> Tuple[str, str]:
         if rel.lower().endswith("skill.md"):
             return rel, content
     raise SkillImportError("bundle has no SKILL.md")
-
-
-def default_category_from_source(src: ResolvedSource) -> str:
-    return "imported"
