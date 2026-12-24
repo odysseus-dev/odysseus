@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from typing import Optional, Dict, List, Tuple
 from src.model_context import get_context_length, DEFAULT_CONTEXT, is_local_endpoint
 from src.model_profiles import is_odysseus_merged_tools_model
+from src.text_helpers import THINKING_END
 from src import model_customization
 from urllib.parse import urlparse
 
@@ -822,27 +823,47 @@ _INLINE_THINK_PREFIXES = tuple(
 
 
 class _InlineThinkingStream:
-    """Split inline reasoning tags even when SSE splits the tags themselves."""
+    """Split inline reasoning tags even when SSE splits the tags themselves.
+
+    Some servers leave out the opening tag, because the chat template already put
+    it into the prompt. The first closing tag then shows that the text before it
+    was reasoning, if there is a line break next to it. That tag is passed on.
+    """
 
     def __init__(self):
         self.depth = 0
         self.pending = ""
+        self._may_be_unopened = True
+        self._text_seen = False
+        self._last_char = ""
+        self._tag_waits = False
 
     def feed(self, text: str, *, final: bool = False) -> List[Tuple[str, bool]]:
         buffer = self.pending + text
         self.pending = ""
         parts = []
+        if self._tag_waits and buffer:
+            self._tag_waits = False
+            if buffer[0] == "\n":
+                parts.append((THINKING_END, False))
         start = 0
         for match in _INLINE_THINK_TAG.finditer(buffer):
             if match.start() > start:
                 parts.append((buffer[start:match.start()], self.depth > 0))
+                self._note(buffer[start:match.start()])
             tag = match.group().lower()
             if tag in {"<channel|>", "<|channel>response"}:
                 self.depth = 0
             elif tag.startswith("</"):
+                if self._may_be_unopened and self._text_seen:
+                    if self._last_char == "\n" or buffer[match.end():match.end() + 1] == "\n":
+                        parts.append((THINKING_END, False))
+                    else:
+                        self._tag_waits = match.end() == len(buffer)
                 self.depth = max(0, self.depth - 1)
             else:
                 self.depth += 1
+            self._may_be_unopened = False
             start = match.end()
         tail = buffer[start:]
         tag_start = tail.rfind("<")
@@ -859,7 +880,12 @@ class _InlineThinkingStream:
                     tail = tail[:tag_start]
         if tail:
             parts.append((tail, self.depth > 0))
+            self._note(tail)
         return parts
+
+    def _note(self, text: str) -> None:
+        self._text_seen = self._text_seen or bool(text.strip())
+        self._last_char = text[-1]
 
 
 def _stream_delta_event(text: str, *, thinking: bool = False) -> str:
@@ -1244,6 +1270,45 @@ def _is_ollama_openai_compat_url(url: str) -> bool:
     path = (parsed.path or "").rstrip("/")
     local_ollama_host = host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"} or parsed.port == 11434
     return local_ollama_host and (path == "/v1" or path.startswith("/v1/"))
+
+
+_OLLAMA_CHECK_SECONDS = 600.0
+# (host, port) -> (is it Ollama, expiry)
+_ollama_servers: Dict[Tuple[str, Optional[int]], Tuple[bool, float]] = {}
+
+
+def _is_known_ollama(url: str) -> Optional[bool]:
+    """Whether the server behind a local ``/v1`` address is Ollama. None: not checked yet.
+
+    vLLM, llama.cpp and others also listen on such addresses.
+    """
+    parsed = urlparse(url)
+    if parsed.port == 11434:
+        return True
+    known, expiry = _ollama_servers.get((parsed.hostname or "", parsed.port), (None, 0.0))
+    return known if expiry > time.monotonic() else None
+
+
+def _must_identify_ollama(url: str, model: str, thinking_mode: Optional[str]) -> bool:
+    return (_ollama_thinking_is_off(url, model, thinking_mode) and _is_ollama_openai_compat_url(url)
+            and _is_known_ollama(url) is None)
+
+
+def _identify_ollama(url: str) -> None:
+    """Ask a local server whether it is Ollama and remember the answer. Blocks."""
+    from src.tls_overrides import llm_verify
+
+    parsed = urlparse(url)
+    kept_for = _OLLAMA_CHECK_SECONDS
+    try:
+        answer = httpx.get(f"{parsed.scheme}://{parsed.netloc}/api/version", timeout=2.0, verify=llm_verify())
+        is_ollama = answer.status_code == 200 and isinstance(answer.json().get("version"), str)
+    except httpx.HTTPError:
+        # It does not answer now. Do not wait for it again with every request.
+        is_ollama, kept_for = False, 30.0
+    except (ValueError, AttributeError):
+        is_ollama = False
+    _ollama_servers[parsed.hostname or "", parsed.port] = (is_ollama, time.monotonic() + kept_for)
 
 
 def _ollama_api_root(url: str) -> str:
@@ -1855,11 +1920,36 @@ def _apply_local_qwen_thinking_mode(
         return
     if not (_supports_thinking(model) or _is_odysseus_qwen_tool_router_model(model)):
         return
+    # The Omni templates have no such switch. llama.cpp then ends the answer at
+    # once or repeats the prompt.
+    if "omni" in str(model or "").lower():
+        return
     kwargs = payload.setdefault("chat_template_kwargs", {})
     if not isinstance(kwargs, dict):
         kwargs = {}
         payload["chat_template_kwargs"] = kwargs
     kwargs["enable_thinking"] = mode == "on"
+
+
+def _ollama_thinking_is_off(url: str, model: str, thinking_mode: Optional[str]) -> bool:
+    return (_normalize_thinking_mode(thinking_mode) != "on" and _supports_thinking(model)
+            and not _is_odysseus_qwen_tool_router_model(model)
+            and (_is_ollama_openai_compat_url(url) or _is_ollama_native_url(url)))
+
+
+def _apply_ollama_thinking_mode(payload: Dict, url: str, model: str, thinking_mode: Optional[str]) -> None:
+    """Turn reasoning off on Ollama, unless the user asked for it.
+
+    Its thinking models reason by default and can spend the whole output budget
+    on it. The native API takes ``think``. ``/v1`` takes ``reasoning_effort`` and
+    ignores ``think``, except in old versions, so it gets both. Other servers can
+    refuse the effort "none", so only a server that is known to be Ollama gets it.
+    """
+    if not _ollama_thinking_is_off(url, model, thinking_mode):
+        return
+    payload["think"] = False
+    if _is_ollama_openai_compat_url(url) and _is_known_ollama(url):
+        payload["reasoning_effort"] = "none"
 
 
 def _apply_hosted_thinking_mode(
@@ -2416,7 +2506,7 @@ if _DEEPSEEK_REASONING_EFFORT not in {"high", "max"}:
 
 # Models that support structured thinking — may output </think> without opening tag
 _THINKING_MODEL_PATTERNS = (
-    "qwen3", "qwq", "deepseek-r1", "deepseek-reasoner", "deepseek-v4",
+    "qwen3", "qwen4", "qwq", "deepseek-r1", "deepseek-reasoner", "deepseek-v4",
     "minimax", "m2-reap", "gemma", "stepfun", "step-3", "step3",
     "magistral", "mistral-small", "mistral-medium",
 )
@@ -3062,6 +3152,8 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
         messages_copy = non_sys
 
     provider = _detect_provider(url)
+    if _must_identify_ollama(url, model, thinking_mode):
+        _identify_ollama(url)
     cache_key = _get_cache_key(
         url, model, messages_copy, temperature, max_tokens, headers=headers,
         thinking_mode=thinking_mode, reasoning_effort=reasoning_effort,
@@ -3084,6 +3176,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
             model, messages_copy, temperature, max_tokens,
             stream=False, num_ctx=get_context_length(url, model),
         )
+        _apply_ollama_thinking_mode(payload, url, model, thinking_mode)
         model_customization.apply_sampling(payload, url, model)
     else:
         target_url = _normalize_openai_chat_url(url)
@@ -3100,6 +3193,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
         if max_tokens and max_tokens > 0:
             tok_key = "max_completion_tokens" if _uses_max_completion_tokens(model) else "max_tokens"
             payload[tok_key] = max_tokens
+        _apply_ollama_thinking_mode(payload, url, model, thinking_mode)
         model_customization.apply_sampling(payload, url, model)
         _apply_local_generation_stability(payload, target_url, model)
         _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
@@ -3415,6 +3509,8 @@ async def llm_call_async(
         stream = _is_managed_stream_endpoint(url) and not availability_only_transport
     temperature = model_customization.resolve_temperature(url, model, temperature)
     provider = _detect_provider(url)
+    if _must_identify_ollama(url, model, thinking_mode):
+        await asyncio.to_thread(_identify_ollama, url)
     messages_copy = _sanitize_llm_messages(messages)
 
     # Consolidate multiple system messages into one at the start.
@@ -3505,6 +3601,7 @@ async def llm_call_async(
             model, messages_copy, temperature, max_tokens,
             stream=False, num_ctx=await asyncio.to_thread(get_context_length, url, model),
         )
+        _apply_ollama_thinking_mode(payload, url, model, thinking_mode)
         model_customization.apply_sampling(payload, url, model)
     else:
         target_url = _normalize_openai_chat_url(url)
@@ -3522,13 +3619,7 @@ async def llm_call_async(
         if max_tokens and max_tokens > 0:
             tok_key = "max_completion_tokens" if _uses_max_completion_tokens(model) else "max_tokens"
             payload[tok_key] = max_tokens
-        # Suppress thinking for qwen3/gemma4 on Ollama /v1 — same as stream_llm.
-        if (
-            _is_ollama_openai_compat_url(url)
-            and _supports_thinking(model)
-            and not _is_odysseus_qwen_tool_router_model(model)
-        ):
-            payload["think"] = False
+        _apply_ollama_thinking_mode(payload, url, model, thinking_mode)
         if provider == "mistral" and _supports_thinking(model):
             payload["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
         _apply_local_cache_affinity(payload, url, session_id)
@@ -4389,15 +4480,7 @@ def _openai_stream_payload(url, target_url, provider, model, messages, temperatu
     # (high / medium / low / none); default "high".
     if provider == "mistral" and _supports_thinking(model):
         payload["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
-    # For Ollama's OpenAI-compat /v1 endpoint with thinking models (qwen3,
-    # gemma4, etc.), suppress thinking so tool calls aren't swallowed inside
-    # <think> blocks. Ollama /v1 accepts "think": false as a top-level param.
-    if (
-        _is_ollama_openai_compat_url(url)
-        and _supports_thinking(model)
-        and not _is_odysseus_qwen_tool_router_model(model)
-    ):
-        payload["think"] = False
+    _apply_ollama_thinking_mode(payload, url, model, thinking_mode)
     _apply_local_cache_affinity(payload, url, session_id)
     model_customization.apply_sampling(payload, url, model)
     _apply_local_generation_stability(payload, target_url, model)
@@ -4460,6 +4543,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     else:
         temperature = model_customization.resolve_temperature(url, model, temperature)
         provider = _detect_provider(url)
+        if _must_identify_ollama(url, model, thinking_mode):
+            await asyncio.to_thread(_identify_ollama, url)
         try:
             messages_copy = _sanitize_llm_messages(messages)
         except ValueError as exc:
@@ -4498,6 +4583,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                 model, messages_copy, temperature, max_tokens,
                 stream=True, tools=tools, num_ctx=await asyncio.to_thread(get_context_length, url, model),
             )
+            _apply_ollama_thinking_mode(payload, url, model, thinking_mode)
             model_customization.apply_sampling(payload, url, model)
         elif provider == "chatgpt-subscription":
             target_url = _normalize_chatgpt_subscription_url(url)

@@ -6,13 +6,17 @@ Also runnable with `python tests/test_agent_render_ownership.py`.
 """
 import ast
 from pathlib import Path
+import sys
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.text_helpers import THINKING_END  # noqa: E402
 
 
 path = Path(__file__).resolve().parents[1] / "routes/chat_routes.py"
 tree = ast.parse(path.read_text(encoding="utf-8"))
 node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_AgentRenderState")
-namespace = {}
+namespace = {"THINKING_END": THINKING_END}
 exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), namespace)
 State = namespace["_AgentRenderState"]
 

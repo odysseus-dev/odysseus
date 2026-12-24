@@ -29,6 +29,7 @@ import logging
 from typing import TYPE_CHECKING, Callable
 
 from src import llm_core
+from src.text_helpers import THINKING_END
 from .canonical_errors import RunValidationError
 from .provider_stream import StreamEventKind, classify_stream_chunk
 from .tool_transport import TextCallFilter
@@ -182,6 +183,11 @@ class CandidateRound:
                 raise RunValidationError('Provider content after round termination')
             if data.get('thinking') is True:
                 self.reasoning += str(data.get('delta') or '')
+            elif data.get('delta') == THINKING_END:
+                # The text so far was reasoning without an opening tag.
+                self.reasoning, self.text, unmarked = self.reasoning + self.text, '', self.text
+                if hold_answer:
+                    return ['data: ' + json.dumps({'delta': unmarked, 'thinking': True}, ensure_ascii=False) + '\n\n']
             else:
                 self.text += str(data.get('delta') or '')
             if isinstance(data.get('thinking'), str):

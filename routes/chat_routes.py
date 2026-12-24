@@ -38,6 +38,7 @@ from src import agent_runs
 from src.model_customization import resolve_temperature
 from src import shutdown as _shutdown
 from src.model_context import estimate_tokens
+from src.text_helpers import THINKING_END
 from src.context_compactor import (
     apply_compaction_state,
     maybe_compact,
@@ -429,10 +430,18 @@ class _AgentRenderState:
         self.owner = "streamed"
         self.content = ""
         self.replaced_turn = False
+        self.unopened_thinking = ""
+        self._round_start = 0
 
     def consume(self, event):
         event = dict(event)
-        if event.get("type") == "final_response":
+        if event.get("type") == "agent_step":
+            self._round_start = len(self.content)
+        elif event.get("delta") == THINKING_END and not event.get("thinking"):
+            # What this round wrote so far was reasoning without an opening tag.
+            self.unopened_thinking = self.content[self._round_start:]
+            self.content = self.content[:self._round_start]
+        elif event.get("type") == "final_response":
             from routes.chat_helpers import clean_thinking_for_save as _clean_thinking
             content = str(event.get("content") or event.get("delta") or "")
             visible, _ = _clean_thinking(content)
@@ -4953,6 +4962,11 @@ def setup_chat_routes(
                                     # reply (mirrors the rewrite path below).
                                     if data.get("thinking"):
                                         thinking_response += data["delta"]
+                                    elif data["delta"] == THINKING_END:
+                                        # The text so far was reasoning without an
+                                        # opening tag. The page folds it itself.
+                                        thinking_response += full_response
+                                        full_response = ""
                                     else:
                                         full_response += data["delta"]
                                         _stream_set(session, partial=full_response)
@@ -5367,6 +5381,8 @@ def setup_chat_routes(
                                     if data.get("thinking"):
                                         thinking_response += data["delta"]
                                     else:
+                                        if data["delta"] == THINKING_END:
+                                            thinking_response += _render_state.unopened_thinking
                                         full_response = _render_state.content
                                         _stream_set(session, partial=full_response)
                                     yield chunk
