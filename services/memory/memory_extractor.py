@@ -479,6 +479,13 @@ def _parse_extraction_json(raw: str) -> list:
     return facts if isinstance(facts, list) else []
 
 
+def _without_untrusted_context(messages) -> list[dict]:
+    """Drop retrieved text carried in the user role: the user never said it."""
+    from src.agent_runtime.route_request import is_direct_conversation_message
+
+    return [m for m in messages if m.get("role") != "user" or is_direct_conversation_message(m)]
+
+
 async def extract_and_store(
     session,
     memory_manager,
@@ -501,7 +508,7 @@ async def extract_and_store(
         from src.utility_effort import effort_for_call
 
         # Get last N messages from session
-        messages = session.get_context_messages()
+        messages = _without_untrusted_context(session.get_context_messages())
         recent = messages[-CONTEXT_WINDOW:] if len(messages) > CONTEXT_WINDOW else messages
 
         if len(recent) < 2:
@@ -781,7 +788,7 @@ async def update_persona_memory(
         if isinstance(custom, dict) and custom.get("character_name") == character_name:
             existing_memory = custom.get("persona_memory", "") or ""
 
-        messages = session.get_context_messages()
+        messages = _without_untrusted_context(session.get_context_messages())
         recent = messages[-CONTEXT_WINDOW:] if len(messages) > CONTEXT_WINDOW else messages
         if len(recent) < 2:
             return
