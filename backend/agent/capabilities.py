@@ -103,7 +103,7 @@ def admin_subject_named(tool, text):
     return bool(pattern and re.search(pattern, presentation_text(text), re.I))
 
 
-_DESTRUCTIVE_VERB = (r'\b(?:delete|remove|erase|discard|trash|clear|purge|wipe|drop|cancel|archive'
+_DESTRUCTIVE_VERB = (r'\b(?:delete|remove|erase|discard|trash|clear|purge|wipe|drop|cancel|archive|forget'
                     r'|unsubscribe|revoke)\b')
 # Remembering, recording, summarizing, or drafting names the content to produce.
 # The verbs inside that content are not a second instruction.
@@ -353,7 +353,7 @@ def safe_actions(tool):
 # These managers can expose observation actions without granting their writers.
 CANONICAL_OBSERVATION_MANAGERS = frozenset({
     'manage_calendar', 'manage_documents', 'manage_memory', 'manage_notes',
-    'manage_research', 'manage_skills', 'manage_tasks',
+    'manage_research', 'manage_skills', 'manage_tasks', 'manage_contact',
 })
 
 
@@ -416,6 +416,21 @@ def named_collection_reads(text):
 
 # These managers bind the record itself when a change is proposed.
 OWNED_MANAGER_PROPOSALS = frozenset({"manage_memory", "manage_notes"})
+# What a request asks for is guessed from its words. When the guess misses, the
+# agent can still propose one of these changes, and the user decides on the
+# exact call. None of it runs without that decision.
+MANAGER_PROPOSALS = OWNED_MANAGER_PROPOSALS | {
+    "manage_calendar", "manage_contact", "manage_skills", "manage_tasks"}
+_COOKBOOK_PROPOSALS = frozenset({"download_model", "serve_model", "stop_served_model"})
+
+
+def cookbook_proposals(text):
+    """Model operations to list for a request like "Start Qwen on my GPU".
+
+    The name of a model says little, so the verb decides whether to spend prompt space on them.
+    """
+    verb = r"\b(?:download|pull|install|serve|launch|start|run|load|stop|unload|restart)\b"
+    return _COOKBOOK_PROPOSALS if re.search(verb, presentation_text(text), re.I) else frozenset()
 
 
 def explicitly_read_only_request(text):
@@ -461,8 +476,8 @@ def resolve_capabilities(*, candidates, policy, execution_allowed=False, workspa
             continue
         actions = safe_actions(tool)
         if ((tool in observation_only and tool in CANONICAL_OBSERVATION_MANAGERS)
-                or (manager_read_only and tool in OWNED_MANAGER_PROPOSALS)):
-            if (tool in OWNED_MANAGER_PROPOSALS and allow_manager_proposals and canonical_catalog
+                or (manager_read_only and tool in MANAGER_PROPOSALS)):
+            if (tool in MANAGER_PROPOSALS and allow_manager_proposals and canonical_catalog
                     and not manager_read_only and required_read is None):
                 writes = actions & _PRIVATE_ACTION_WRITES[tool]
                 if writes:
@@ -492,7 +507,7 @@ def resolve_capabilities(*, candidates, policy, execution_allowed=False, workspa
             continue
         if explicit_write is not None and tool == explicit_write[0] and actions is not None:
             actions &= _PRIVATE_ACTION_READS[tool] | {explicit_write[1]}
-        elif (not (manager_read_only and tool in OWNED_MANAGER_PROPOSALS)
+        elif (not (manager_read_only and tool in MANAGER_PROPOSALS)
               and tool not in observation_only and actions is not None and any(high_impact(tool, json.dumps({'action': a}))
                                      for a in _PRIVATE_ACTION_WRITES.get(tool, ())) and (
                 request_text is None or re.search(_DESTRUCTIVE_VERB, _instruction_text(request_text), re.I))):

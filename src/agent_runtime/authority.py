@@ -816,7 +816,8 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
     from backend.agent.capabilities import (
         resolve_capabilities, presentation_text, workspace_presentation, WORKSPACE_TOOLS,
         email_service_intent, workspace_email_tools, explicit_execution_request, explanatory_request,
-        EXACT_WORKSPACE_WRITERS, canonical_observation_tools, explicit_manager_write, explicitly_read_only_request)
+        EXACT_WORKSPACE_WRITERS, canonical_observation_tools, cookbook_proposals, explicit_manager_write,
+        explicitly_read_only_request)
     explicit_write = explicit_manager_write(request_text) if canonical_catalog and operation is None else None
     if explicit_write is not None:
         tools.add(explicit_write[0])
@@ -865,8 +866,10 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         if allow_manager_proposals and owner and session_id and intent.required_read is None:
             from src.agent_runtime.user_mcp import proposable_tools
 
-            exact_only |= proposable_tools(
-                request_text, history, read_only=explicitly_read_only_request(request_text)) - tools
+            read_only = explicitly_read_only_request(request_text)
+            exact_only |= proposable_tools(request_text, history, read_only=read_only) - tools
+            if not read_only:
+                exact_only |= cookbook_proposals(request_text) - tools
         tools.update(exact_only)
         from src.tool_security import is_public_blocked_tool
 
@@ -1064,15 +1067,15 @@ def task_operation(task_type, action, prompt):
     return None
 
 
-def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY):
-    """Only direct ingress grants; a model-created task is capped by its parent."""
-    operation = task_operation(task_type, action, prompt)
 def _task_observations(prompt, task_type):
     from backend.agent.capabilities import named_collection_reads
 
     return named_collection_reads(prompt) if task_type == "llm" else frozenset()
 
 
+def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY):
+    """Only direct ingress grants; a model-created task is capped by its parent."""
+    operation = task_operation(task_type, action, prompt)
     authority = create_request_authority(str(prompt or ""), owner=owner,
         execution_allowed=(task_type == 'llm' and owner_is_admin_or_single_user(owner)),
         observations=_task_observations(prompt, task_type))

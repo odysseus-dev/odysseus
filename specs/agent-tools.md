@@ -111,6 +111,8 @@ Approval replay injects the sealed first tool result before the resumed model ro
 - Tool results that expose remote or stored untrusted content arm the gate even when their tool status is failed. Content-free failures and server-generated policy/approval placeholders do not. Native/provider tool messages and fenced results carry model-visible untrusted metadata/wrapping instead of relying on prompt wording alone.
 - Attachment-bearing document, note, and calendar tools owner-reserve internal upload references before durable writes and fail without mutation when the referenced upload is unavailable.
 - Guide-only/no-tools mode blocks tools before prompt assembly, before execution, and in chat preprocessing paths that would otherwise fetch context or start tool-backed research.
+- Agent chats list the tools whose presence does not depend on the request first, then the managers, then the rest (`src.agent_runtime.tool_menu.menu_order`), so model servers can reuse the start of the prompt in a new chat too. The order carries no permission.
+- Words decide what a request may change directly. When they do not announce a change, the agent may still propose one through a manager (`MANAGER_PROPOSALS`: notes, memories, calendar, contacts, skills, tasks) or, after a verb such as download, start or stop, a Cookbook model operation. Each proposal stops at the exact approval card. An explicitly read-only request, a delegated credential, a scheduled task and a run without a chat propose nothing, and YOLO does not promote these proposals.
 - Plan mode is policy, not prompt advice: mutating native tools are disabled through schema-derived detection plus a static backstop, and write/unknown MCP tools are hidden and runtime-blocked for that turn.
 
 ## Internal Loopback

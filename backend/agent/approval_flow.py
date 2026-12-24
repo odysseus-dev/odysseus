@@ -55,14 +55,17 @@ def propose_exact_operation(*, operation, authority, security, workspace, contex
             raise ResourceIdentityError('The requested backend/tool is unavailable or its identity is unresolved')
         bound.validate(context)
         if any(grant.permits(operation) for grant in authority.approval_grants):
+            from backend.agent.capabilities import OWNED_MANAGER_PROPOSALS
             from src.agent_runtime.owned_resources import admit_owned_operation
 
+            owned = operation.tool in OWNED_MANAGER_PROPOSALS
             if (not authority.permits_approval(operation)
                     or not isinstance(bound.resource, NativeBackendResource)
                     or bound.resource not in authority.backend_resources
-                    or pending.owned_operation is None):
+                    or owned and pending.owned_operation is None):
                 raise ResourceIdentityError('The private operation is outside its sealed backend or record scope')
-            admit_owned_operation(authority, operation, approved=pending.owned_operation)
+            if owned:
+                admit_owned_operation(authority, operation, approved=pending.owned_operation)
         if isinstance(bound.resource, NativeBackendResource):
             if needs_owned_binding(operation) and pending.owned_operation is None:
                 from src.agent_runtime.owned_resources import resolve_owned_operation
