@@ -2,7 +2,7 @@
 // settings.js; the modal element and the manage-settings predicate are passed
 // in instead of being read from coordinator state.
 
-import uiModule from '../ui.js?v=20261221streamcap3';
+import uiModule from '../ui.js?v=20261221scrollrestore1';
 
 /* ═══════════════════════════════════════════
    APPEARANCE TAB

@@ -4,7 +4,7 @@
  * Markdown rendering and content processing utilities
  */
 
-import uiModule from './ui.js?v=20261221streamcap3';
+import uiModule from './ui.js?v=20261221scrollrestore1';
 import { splitTableRow } from './markdown/tableRow.js';
 import { replaceEmojiShortcodes, hasEmojiShortcode } from './emojiShortcodes.js';
 import { escapeHtmlText } from './shared/domain/html.js';

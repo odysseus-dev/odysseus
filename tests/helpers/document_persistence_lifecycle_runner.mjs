@@ -286,7 +286,7 @@ export const SCENARIOS = {
     await prepareScenarioPage(page, origin, stylesheets);
     await page.evaluate(async () => {
       window.confirm = () => true;
-      const uiMod = await import('/static/js/ui.js?v=20261221streamcap3');
+      const uiMod = await import('/static/js/ui.js?v=20261221scrollrestore1');
       if (uiMod.default) {
         uiMod.default.styledConfirm = () => Promise.resolve(true);
       }
@@ -384,7 +384,7 @@ export const SCENARIOS = {
     await prepareScenarioPage(page, origin, stylesheets);
     const res = await page.evaluate(async () => {
       window.confirm = () => true;
-      const uiMod = await import('/static/js/ui.js?v=20261221streamcap3');
+      const uiMod = await import('/static/js/ui.js?v=20261221scrollrestore1');
       if (uiMod.default) uiMod.default.styledConfirm = () => Promise.resolve(true);
       const mod = await import('/static/js/document.js?v=del-500-' + Date.now());
       mod.init('/api');
@@ -450,7 +450,7 @@ export const SCENARIOS = {
     await prepareScenarioPage(page, origin, stylesheets);
     const res = await page.evaluate(async () => {
       window.confirm = () => true;
-      const uiMod = await import('/static/js/ui.js?v=20261221streamcap3');
+      const uiMod = await import('/static/js/ui.js?v=20261221scrollrestore1');
       if (uiMod.default) uiMod.default.styledConfirm = () => Promise.resolve(true);
       const mod = await import('/static/js/document.js?v=del-net-' + Date.now());
       mod.init('/api');
@@ -494,7 +494,7 @@ export const SCENARIOS = {
     await prepareScenarioPage(page, origin, stylesheets);
     const res = await page.evaluate(async () => {
       window.confirm = () => true;
-      const uiMod = await import('/static/js/ui.js?v=20261221streamcap3');
+      const uiMod = await import('/static/js/ui.js?v=20261221scrollrestore1');
       if (uiMod.default) uiMod.default.styledConfirm = () => Promise.resolve(true);
       const mod = await import('/static/js/document.js?v=del-pending-' + Date.now());
       mod.init('/api');

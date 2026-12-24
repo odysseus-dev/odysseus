@@ -11,7 +11,7 @@ import { downloadBlob } from '../shared/platform/downloads.js';
 import { withClipboardTextarea } from '../shared/platform/clipboard.js';
 import { escapeHtmlText } from '../shared/domain/html.js';
 import { formatRecentAge } from '../shared/domain/relativeTime.js';
-import { styledConfirm, showToast, emptyStateIcon } from '../ui.js?v=20261221streamcap3';
+import { styledConfirm, showToast, emptyStateIcon } from '../ui.js?v=20261221scrollrestore1';
 import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261214replydraft1';
 import settingsModule from '../settings.js?v=20261206gallerydefaults1';
 import * as Modals from '../modalManager.js';
@@ -6703,7 +6703,7 @@ async function _loadScheduled(grid, sp) {
     cancelBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
     cancelBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
-      const { styledConfirm } = await import('../ui.js?v=20261221streamcap3');
+      const { styledConfirm } = await import('../ui.js?v=20261221scrollrestore1');
       const ok = await styledConfirm(`Cancel scheduled email "${subject}"?`, { confirmText: 'Cancel Send', cancelText: 'Keep', danger: true });
       if (!ok) return;
       try {

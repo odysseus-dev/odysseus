@@ -1,7 +1,7 @@
 // compare/models.js — model classification, fetching, display names, persistence
 import Storage from '../storage.js';
 import state from './state.js';
-import uiModule from '../ui.js?v=20261221streamcap3';
+import uiModule from '../ui.js?v=20261221scrollrestore1';
 import { sortModelObjects } from '../modelSort.js';
 
 var escapeHtml = uiModule.esc;

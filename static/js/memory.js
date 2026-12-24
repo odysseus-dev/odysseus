@@ -1,7 +1,7 @@
 // Memory Management Functions
 // This module handles all memory-related operations
 
-import uiModule from './ui.js?v=20261221streamcap3';
+import uiModule from './ui.js?v=20261221scrollrestore1';
 import { formatRecentAge } from './shared/domain/relativeTime.js';
 import sessionModule from './sessions.js';
 import spinnerModule from './spinner.js';
