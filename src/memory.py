@@ -5,10 +5,14 @@ import os
 import time
 import uuid
 import re
-from typing import List, Dict, Tuple
+from typing import Callable, List, Dict, Tuple, TypeVar
 from datetime import datetime
 
+from core.atomic_io import atomic_write_text, store_transaction
+
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 
 class MemoryStoreUnreadable(RuntimeError):
@@ -43,6 +47,46 @@ def get_text_similarity(text1: str, text2: str) -> float:
     union = tokens1.union(tokens2)
     
     return len(intersection) / len(union)
+
+# Enough to see how a fact changed, without letting one entry grow for ever.
+HISTORY_LIMIT = 10
+
+
+def _remember_earlier(entry: Dict, earlier: List[Dict]) -> None:
+    history = [*(entry.get("history") or []), *earlier]
+    history.sort(key=lambda item: item.get("until") or 0)
+    entry["history"] = history[-HISTORY_LIMIT:]
+
+
+def rewrite_memory(entry: Dict, text: str, *, reason: str, category: str = None) -> None:
+    """Give an entry a new text and keep the text it replaces.
+
+    ``reason`` is ``changed`` (the fact changed), ``edited`` (by hand) or
+    ``merged``. The id, pin and use count stay, so nothing else has to follow.
+    """
+    text = text.strip()
+    now = int(time.time())
+    if text and text != entry.get("text"):
+        _remember_earlier(entry, [{"text": entry.get("text", ""), "since": entry.get("timestamp"),
+                                   "until": now, "reason": reason}])
+        entry["text"] = text
+        entry["timestamp"] = now
+    if category:
+        entry["category"] = category
+
+
+def absorb_memory(entry: Dict, other: Dict) -> None:
+    """Fold another entry about the same fact into this one. Its text stays in the history."""
+    earlier = list(other.get("history") or [])
+    if (other.get("text") or "").strip() and other.get("text") != entry.get("text"):
+        earlier.append({"text": other["text"], "since": other.get("timestamp"),
+                        "until": int(time.time()), "reason": "merged"})
+    if earlier:
+        _remember_earlier(entry, earlier)
+    entry["uses"] = int(entry.get("uses") or 0) + int(other.get("uses") or 0)
+    if other.get("pinned"):
+        entry["pinned"] = True
+
 
 class MemoryManager:
     def __init__(self, data_dir: str):
@@ -186,6 +230,26 @@ class MemoryManager:
         """
         return self._read_entries()
 
+    def change(self, edit: Callable[[List[Dict]], T]) -> T:
+        """Apply ``edit`` to the stored entries and save them in one step.
+
+        Requests, background jobs and the memory MCP server write to the same
+        file. ``edit`` gets the current entries under a lock and changes the
+        list in place, so no writer puts back an older copy. Keep model calls
+        out of it: everyone else waits. An unreadable store raises
+        :class:`MemoryStoreUnreadable`, and an exception saves nothing.
+        """
+        @store_transaction(lambda: self.memory_file)
+        def apply() -> T:
+            entries = self.load_all_for_update()
+            before = json.dumps(entries, sort_keys=True)
+            result = edit(entries)
+            if json.dumps(entries, sort_keys=True) != before:
+                self.save(entries)
+            return result
+
+        return apply()
+
     def load(self, owner: str = None) -> List[Dict]:
         """Load memory entries, optionally filtered by owner."""
         entries = self.load_all()
@@ -195,21 +259,19 @@ class MemoryManager:
 
     def claim_ownerless(self, owner: str):
         """Assign all ownerless memory entries to the given owner."""
+        def claim(entries: List[Dict]) -> int:
+            ownerless = [entry for entry in entries if not entry.get("owner")]
+            for entry in ownerless:
+                entry["owner"] = owner
+            return len(ownerless)
+
         try:
-            entries = self.load_all_for_update()
+            claimed = self.change(claim)
         except MemoryStoreUnreadable as e:
             # Skip the sweep rather than rewrite the store from an unknown view.
             logger.error("Skipping ownerless claim, memory store unreadable: %s", e)
             return
-        changed = False
-        claimed = 0
-        for entry in entries:
-            if not entry.get("owner"):
-                entry["owner"] = owner
-                changed = True
-                claimed += 1
-        if changed:
-            self.save(entries)
+        if claimed:
             logger.info("Claimed %d ownerless memories for %s", claimed, owner)
     
     def _validate_entries(self, entries: List[Dict]) -> List[Dict]:
@@ -271,11 +333,7 @@ class MemoryManager:
             if "category" not in entry:
                 entry["category"] = "fact"
         
-        # Use atomic write
-        tmp_file = self.memory_file + ".tmp"
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(entries, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_file, self.memory_file)
+        atomic_write_text(self.memory_file, json.dumps(entries, ensure_ascii=False, indent=2))
     
     def add_entry(self, text: str, source: str = "user", category: str = "fact", owner: str = None) -> Dict:
         """Add a new memory entry."""
@@ -300,28 +358,18 @@ class MemoryManager:
         if not ids:
             return
         id_set = set(ids)
+
+        def bump(entries: List[Dict]) -> None:
+            for entry in entries:
+                if entry.get("id") in id_set:
+                    entry["uses"] = int(entry.get("uses", 0) or 0) + 1
+
         try:
-            entries = self.load_all_for_update()
+            self.change(bump)
         except MemoryStoreUnreadable as e:
             # Best-effort counter; never worth rewriting the store blind.
             logger.error("Skipping uses bump, memory store unreadable: %s", e)
-            return
-        changed = False
-        for e in entries:
-            if e.get("id") in id_set:
-                e["uses"] = int(e.get("uses", 0) or 0) + 1
-                changed = True
-        if changed:
-            self.save(entries)
     
-    def find_duplicates(self, text: str, entries: List[Dict] = None) -> List[Dict]:
-        """Find duplicate memory entries based on text content."""
-        if entries is None:
-            entries = self.load()
-            
-        text_lower = text.strip().lower()
-        return [entry for entry in entries if entry["text"].lower() == text_lower]
-            
     def categorize_memory_by_relevance(self, message: str, memories: list):
         """Categorize memories by type and relevance"""
         categories = {

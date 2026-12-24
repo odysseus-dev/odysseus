@@ -1,46 +1,50 @@
-"""cmd_add (scripts/odysseus-memory) must tolerate a non-dict row in the
-existing store. Every other command funnels load_all() through
-`_memory_entries()` (which drops non-dicts), but cmd_add iterated the raw
-list in its dedup check: `any(e.get("id") == ... for e in all_entries)`
-crashed with AttributeError on a corrupt/hand-edited memory.json row that
-is not a dict. The isinstance check short-circuits before `.get`.
-"""
-import importlib.machinery
-import importlib.util
-import sys
-import types
-from pathlib import Path
+"""The command line tool works on a store with a damaged row, and never on one it cannot read."""
+import json
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
-ROOT = Path(__file__).resolve().parents[1]
+import pytest
+
+from src.memory import MemoryManager
+from tests.helpers.cli_loader import load_script
+
+ROWS = [{"id": "m1", "text": "existing"}, "corrupt-row", None]
 
 
-def _load_cli(monkeypatch):
-    svc = types.ModuleType("services.memory.memory")
-    svc.MemoryManager = MagicMock()
-    monkeypatch.setitem(sys.modules, "services.memory.memory", svc)
-    path = ROOT / "scripts" / "odysseus-memory"
-    loader = importlib.machinery.SourceFileLoader("odysseus_memory_cli_add", str(path))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+@pytest.fixture
+def cli(monkeypatch, tmp_path):
+    module = load_script("odysseus-memory")
+    module._mgr = MemoryManager(str(tmp_path))
+    module.emitted = []
+    monkeypatch.setattr(module, "emit", lambda value, args: module.emitted.append(value))
     return module
 
 
-def test_cmd_add_tolerates_non_dict_existing_row(monkeypatch):
-    cli = _load_cli(monkeypatch)
-    cli._mgr = MagicMock()
-    cli._mgr.add_entry.return_value = {"id": "m2", "text": "new"}
-    cli._mgr.load_all.return_value = [
-        {"id": "m1", "text": "existing"},
-        "corrupt-row",
-        None,
-    ]
-    emitted = []
-    monkeypatch.setattr(cli, "emit", lambda value, args: emitted.append(value))
+def _store(tmp_path, content):
+    path = tmp_path / "memory.json"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def test_add_and_delete_tolerate_a_damaged_row(cli, tmp_path):
+    path = _store(tmp_path, json.dumps(ROWS))
 
     cli.cmd_add(SimpleNamespace(text="new", category="fact", owner=None))
+    cli.cmd_delete(SimpleNamespace(id="m1"))
 
-    assert emitted == [{"id": "m2", "text": "new"}]
-    cli._mgr.save.assert_called_once()
+    assert cli.emitted[0]["text"] == "new"
+    assert cli.emitted[1]["deleted"]["id"] == "m1"
+    texts = [row["text"] for row in json.loads(path.read_text(encoding="utf-8")) if isinstance(row, dict)]
+    assert texts == ["new"]
+
+
+@pytest.mark.parametrize("command,args", [
+    ("cmd_add", {"text": "new", "category": "fact", "owner": None}),
+    ("cmd_delete", {"id": "m1"}),
+])
+def test_an_unreadable_store_is_left_alone(cli, tmp_path, command, args):
+    path = _store(tmp_path, '[{"id": "m1", "text": "cut off')
+
+    with pytest.raises(SystemExit):
+        getattr(cli, command)(SimpleNamespace(**args))
+
+    assert path.read_text(encoding="utf-8") == '[{"id": "m1", "text": "cut off'

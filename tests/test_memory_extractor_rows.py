@@ -1,25 +1,17 @@
-from services.memory import memory_extractor
+"""Damaged rows in the store never stop learning or tidying."""
+from services.memory.remember import keep_statement
+from services.memory.tidy import fingerprint
 
 
-def test_fingerprint_entries_skips_invalid_rows():
-    value = memory_extractor._fingerprint_entries([
-        {"id": "1", "text": "User likes small PRs.", "category": "preference"},
-        "bad-row",
-        None,
-    ])
+def test_the_fingerprint_skips_invalid_rows():
+    entry = {"id": "1", "text": "User likes small PRs.", "category": "preference"}
 
-    expected = memory_extractor._fingerprint_entries([
-        {"id": "1", "text": "User likes small PRs.", "category": "preference"},
-    ])
-
-    assert value == expected
+    assert fingerprint([entry, "bad-row", None]) == fingerprint([entry])
 
 
-def test_duplicate_check_skips_invalid_rows():
-    existing = [
-        "bad-row",
-        {"text": "User likes small pull requests."},
-        None,
-    ]
+def test_the_duplicate_check_skips_invalid_rows():
+    existing = ["bad-row", {"id": "1", "text": "User likes small pull requests."}, None, {"id": "2"}]
 
-    assert memory_extractor._is_text_duplicate("User likes small pull requests.", existing)
+    kept = keep_statement(existing, {"id": "3", "text": "User likes small pull requests"})
+
+    assert (kept.outcome, kept.entry["id"], len(existing)) == ("known", "1", 4)

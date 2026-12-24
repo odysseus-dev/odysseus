@@ -604,6 +604,51 @@ async function bulkDelete() {
   showToast(`Deleted ${deleted} ${deleted === 1 ? 'memory' : 'memories'}`);
 }
 
+// ---- Earlier versions ----
+
+const HISTORY_REASONS = { changed: 'until', edited: 'edited', merged: 'merged', restored: 'replaced' };
+
+function earlierVersions(memory) {
+  const details = document.createElement('details');
+  details.className = 'memory-history';
+  const summary = document.createElement('summary');
+  summary.textContent = memory.history.length === 1 ? 'Earlier version' : `${memory.history.length} earlier versions`;
+  details.appendChild(summary);
+
+  memory.history.forEach((earlier, position) => {
+    const row = document.createElement('div');
+    row.className = 'memory-history-row';
+    const text = document.createElement('span');
+    text.textContent = earlier.text;
+    const when = document.createElement('span');
+    when.className = 'memory-item-time';
+    when.textContent = `${HISTORY_REASONS[earlier.reason] || 'until'} ${new Date(earlier.until * 1000).toLocaleDateString()}`;
+    const restore = document.createElement('button');
+    restore.type = 'button';
+    restore.className = 'memory-item-btn';
+    restore.textContent = 'restore';
+    restore.setAttribute('aria-label', `Restore "${earlier.text}"`);
+    restore.addEventListener('click', () => restoreVersion(memory.id, position, earlier.text));
+    row.append(text, when, restore);
+    details.insertBefore(row, summary.nextSibling); // newest first
+  });
+  return details;
+}
+
+async function restoreVersion(memoryId, position, text) {
+  try {
+    const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(memoryId)}/restore`, {
+      method: 'POST',
+      body: new URLSearchParams({ position, text }),
+    });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || 'Restore failed');
+    showToast('Memory restored');
+  } catch (error) {
+    showError(error.message);
+  }
+  await loadMemories();
+}
+
 // ---- Tidy (audit) ----
 
 export async function tidyMemories() {
@@ -673,10 +718,10 @@ export async function tidyMemories() {
     renderMemoryList();
     updateMemoryCount();
 
-    showToast(`Tidied: ${data.removed} removed (${data.before} \u2192 ${data.after})`);
+    showToast(`Merged ${data.removed} (${data.before} \u2192 ${data.after} memories)`);
   } catch (error) {
     console.error('Tidy failed:', error);
-    showError('Tidy failed — check console');
+    showError(error.message || 'Tidy failed');
   } finally {
     if (tidySpinner) tidySpinner.destroy();
     if (tidyBtn) {
@@ -903,6 +948,7 @@ export function renderMemoryList() {
 
     content.appendChild(textSpan);
     content.appendChild(meta);
+    if (memory.history?.length && !selectMode) content.appendChild(earlierVersions(memory));
 
     if (memory.pinned) item.classList.add('memory-pinned');
 
@@ -1264,9 +1310,11 @@ export async function addNewMemory() {
     });
 
     if (response.ok) {
+      const { outcome, earlier } = await response.json();
       input.value = '';
       await loadMemories();
-      showToast('Memory added');
+      showToast(outcome === 'known' ? 'Already in memory'
+        : outcome === 'changed' ? `Memory updated. Before: ${earlier}` : 'Memory added');
     } else {
       const errorData = await response.json();
       console.error('Server error details:', errorData);

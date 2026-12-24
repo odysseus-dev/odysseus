@@ -1,0 +1,162 @@
+"""Tidying merges memories. A model that answers badly, or slowly, costs nothing."""
+import asyncio
+import json
+import threading
+
+import pytest
+
+from services.memory.tidy import tidy_memories
+from src.memory import MemoryManager, MemoryStoreUnreadable
+
+
+def _rows(*texts, owner="alex", start=1):
+    return [{"id": f"{owner}-{number}", "text": text, "owner": owner, "category": "fact", "source": "user", "uses": 0,
+             "timestamp": number}
+            for number, text in enumerate(texts, start)]
+
+
+COFFEE = _rows("User drinks coffee every morning", "User drinks two cups of coffee each morning before work",
+               "User lives in Porto")
+
+
+@pytest.fixture
+def manager(tmp_path):
+    return MemoryManager(str(tmp_path))
+
+
+def _tidy(manager, answer, owner="alex"):
+    async def ask(messages):
+        return answer(messages) if callable(answer) else answer
+
+    return asyncio.run(tidy_memories(manager, None, ask, owner=owner))
+
+
+@pytest.mark.parametrize("answer", ["", "[]", "{}", "Sorry, I cannot do that.", '{"merges": []}', '{"merges": null}',
+                                    '{"merges": [{"keep": 9, "drop": [1, 2, 3]}]}', '{"merges": [{"keep": 1, "drop": []}]}'])
+def test_no_answer_of_a_model_deletes_a_memory(manager, answer):
+    manager.save(COFFEE)
+
+    result = _tidy(manager, answer)
+
+    assert manager.load_all() == COFFEE
+    assert (result["before"], result["after"]) == (3, 3)
+
+
+def test_a_model_that_fails_leaves_the_obvious_part_done(manager):
+    manager.save(COFFEE + _rows("The user lives in Porto.", start=4))
+
+    def fail(_messages):
+        raise TimeoutError
+
+    result = _tidy(manager, fail)
+
+    assert result["error"] == "no_answer"
+    assert result["after"] == 3
+
+
+def test_merged_memories_keep_their_text_pin_and_uses(manager):
+    rows = [dict(row) for row in COFFEE]
+    rows[0].update(pinned=True, uses=3)
+    manager.save(rows)
+    merge = {"merges": [{"keep": 2, "drop": [1], "text": "User drinks two cups of coffee every morning before work"}]}
+
+    result = _tidy(manager, "<think>1 and 2 overlap</think>\n```json\n" + json.dumps(merge) + "\n```")
+
+    assert (result["before"], result["after"], result["merged"]) == (3, 2, ["alex-1"])
+    entry = next(row for row in manager.load_all() if row["id"] == "alex-2")
+    assert entry["text"] == "User drinks two cups of coffee every morning before work"
+    assert (entry["pinned"], entry["uses"]) == (True, 3)
+    assert {item["text"] for item in entry["history"]} == {rows[0]["text"], rows[1]["text"]}
+
+
+def test_facts_that_share_nothing_are_not_merged(manager):
+    manager.save(COFFEE)
+
+    _tidy(manager, '{"merges": [{"keep": 1, "drop": [2, 3]}]}')
+
+    assert "User lives in Porto" in {row["text"] for row in manager.load_all()}
+
+
+def test_a_model_cannot_add_what_the_memories_do_not_say(manager):
+    manager.save(COFFEE)
+
+    _tidy(manager, '{"merges": [{"keep": 2, "drop": [1], "text": "User drinks 9 cups of coffee"}]}')
+
+    assert COFFEE[1]["text"] in {row["text"] for row in manager.load_all()}
+
+
+def test_what_is_saved_while_the_model_thinks_stays(manager):
+    manager.save(COFFEE + _rows("Sam drinks tea", owner="sam"))
+
+    def answer(_messages):
+        def meanwhile(entries):
+            entries[1]["text"] = "User stopped drinking coffee"
+            entries.extend(_rows("User started to learn the cello", start=8) + _rows("Sam has a boat", owner="sam", start=9))
+        manager.change(meanwhile)
+        return '{"merges": [{"keep": 2, "drop": [1]}]}'
+
+    _tidy(manager, answer)
+
+    assert [row["text"] for row in manager.load_all()] == [
+        COFFEE[0]["text"], "User stopped drinking coffee", "User lives in Porto", "Sam drinks tea",
+        "User started to learn the cello", "Sam has a boat"]
+
+
+def test_one_question_never_holds_the_memories_of_two_people(manager):
+    manager.save(COFFEE + _rows("Sam drinks coffee every morning", "Sam drinks a cup of coffee each morning", owner="sam"))
+    asked = []
+
+    _tidy(manager, lambda messages: asked.append(messages[-1]["content"]) or '{"merges": []}')
+
+    assert asked and not any("Sam" in text for text in asked)
+
+
+def test_only_related_memories_are_sent_and_a_tidy_list_not_again(manager):
+    manager.save(COFFEE)
+    asked = []
+
+    def answer(messages):
+        asked.append(messages[-1]["content"])
+        return '{"merges": []}'
+
+    _tidy(manager, answer)
+    assert _tidy(manager, answer)["already_tidy"] is True
+
+    assert len(asked) == 1
+    assert "Porto" not in asked[0]
+
+
+def test_different_numbers_are_different_facts(manager):
+    rows = _rows("User has an RTX 3090 in the desktop computer", "User has an RTX 5090 in the desktop computer")
+    manager.save(rows)
+
+    _tidy(manager, "no idea")
+
+    assert manager.load_all() == rows
+
+
+def test_writers_do_not_undo_each_other(tmp_path):
+    managers = [MemoryManager(str(tmp_path)) for _ in range(4)]
+
+    def write(manager, name):
+        for number in range(15):
+            manager.change(lambda entries: entries.append({"id": f"{name}-{number}", "text": "x"}))
+
+    threads = [threading.Thread(target=write, args=item) for item in zip(managers, "abcd")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(managers[0].load_all()) == 60
+
+
+def test_an_unreadable_store_is_never_written(manager):
+    with open(manager.memory_file, "w", encoding="utf-8") as handle:
+        handle.write('[{"id": "1", "text": "cut')
+
+    with pytest.raises(MemoryStoreUnreadable):
+        manager.change(lambda entries: entries.append({"id": "2", "text": "new"}))
+
+    with open(manager.memory_file, encoding="utf-8") as handle:
+        assert handle.read() == '[{"id": "1", "text": "cut'

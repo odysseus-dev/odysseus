@@ -23,7 +23,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from src.constants import GENERATED_IMAGES_DIR
-from src.memory import MemoryStoreUnreadable
+from src.memory import MemoryStoreUnreadable, rewrite_memory
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +247,9 @@ def _manage_memory_lines(content: str) -> list[str]:
         return [action, str(query)]
     return [action] if action else raw_content.split("\n")
 
+_MEMORY_UNREADABLE = "Memory store is temporarily unreadable. Nothing was changed."
+
+
 async def do_manage_memory(content: str, session_id: Optional[str] = None, owner: Optional[str] = None) -> Dict:
     """Manage memories: list, add, edit, delete, search.
 
@@ -269,6 +272,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
     if bound is not None:
         bound.validate()
 
+    from services.memory.remember import index_memory, remember
     from src.agent_runtime.identity import digest
     from src.agent_runtime.journal import ResourceCommit, record_resource_commit
 
@@ -304,107 +308,58 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         if not text:
             return {"error": "Memory text cannot be empty"}
 
-        entry = _memory_manager.add_entry(text, source="ai_agent", category=category, owner=owner)
-        # Strict load: this is a read-modify-write, and it is the path an
-        # ordinary "remember that I prefer X" takes. Degrading to [] here would
-        # save just this one entry over a store we only failed to read,
-        # atomically destroying every memory in it (issue #5673).
+        # change() reads the store strictly. Taking an unreadable one for empty
+        # would save just this entry over everything in it (issue #5673).
         try:
-            memories = _memory_manager.load_all_for_update()
+            kept = remember(_memory_manager, _memory_vector, text, owner=owner, category=category, source="ai_agent")
         except MemoryStoreUnreadable as e:
             logger.error("Refusing to add memory, store unreadable: %s", e)
-            return {"error": "Memory store is temporarily unreadable — nothing was saved."}
-        memories.append(entry)
-        _memory_manager.save(memories)
+            return {"error": _MEMORY_UNREADABLE}
+        entry = kept.entry
         record_resource_commit(ResourceCommit("memory", entry.get("owner"), entry["id"],
-                                              digest(entry), text, "create"))
+                                              digest(entry), entry["text"], "create"))
+        result = {"added": f"Memory added: [{category}] {text}",
+                  "changed": f"Memory updated: {text} (before: {kept.earlier})",
+                  "known": f"Already in memory: {entry['text']}"}[kept.outcome]
+        return {"action": "add", "memory_id": entry["id"], "results": result}
 
-        # Update vector index if available
-        if _memory_vector and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
-            try:
-                _memory_vector.add(entry["id"], text)
-            except Exception:
-                pass
+    elif action in {"edit", "delete"}:
+        memory_id = lines[1].strip() if len(lines) > 1 else ""
+        new_text = lines[2].strip() if len(lines) > 2 else ""
+        if not memory_id:
+            return {"error": f"{action.capitalize()} needs line 2: memory_id"}
+        if action == "edit" and not new_text:
+            return {"error": "Edit needs line 3: new text"}
+
+        def selected(entry) -> bool:
+            stored = str(entry.get("id") or "") if isinstance(entry, dict) else ""
+            return stored == memory_id if bound is not None else stored.startswith(memory_id)
+
+        def apply(memories):
+            entry = next(filter(selected, memories), None)
+            if entry is None or (owner and entry.get("owner") != owner):
+                return None
+            if action == "edit":
+                rewrite_memory(entry, new_text, reason="edited")
+            else:
+                memories.remove(entry)
+            return entry
+
         try:
-            from src.event_bus import fire_event
-            fire_event("memory_added", owner)
-        except Exception:
-            logger.debug("memory_added event dispatch failed", exc_info=True)
-
-        return {"action": "add", "memory_id": entry["id"],
-                "results": f"Memory added: [{category}] {text}"}
-
-    elif action == "edit":
-        if len(lines) < 3:
-            return {"error": "Edit needs line 2: memory_id, line 3: new text"}
-        memory_id = lines[1].strip()
-        new_text = lines[2].strip()
-        if not memory_id:
-            return {"error": "Edit needs line 2: memory_id"}
-        if not new_text:
-            return {"error": "New text cannot be empty"}
-
-        memories = _memory_manager.load_all()
-        found = False
-        for m in memories:
-            if (m.get("id", "") == memory_id if bound is not None else m.get("id", "").startswith(memory_id)):
-                # Verify ownership
-                if owner and m.get("owner") != owner:
-                    return {"error": f"Memory '{memory_id}' not found"}
-                m["text"] = new_text
-                m["timestamp"] = int(time.time())
-                found = True
-                full_id = m["id"]
-                break
-        if not found:
+            entry = _memory_manager.change(apply)
+        except MemoryStoreUnreadable as e:
+            logger.error("Refusing to %s memory, store unreadable: %s", action, e)
+            return {"error": _MEMORY_UNREADABLE}
+        if entry is None:
             return {"error": f"Memory '{memory_id}' not found"}
-        _memory_manager.save(memories)
-        record_resource_commit(ResourceCommit("memory", m.get("owner"), full_id,
-                                              digest(m), new_text, "update"))
-
-        # Update vector index
-        if _memory_vector and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
-            try:
-                _memory_vector.add(full_id, new_text)
-            except Exception:
-                pass
-
-        return {"action": "edit", "memory_id": memory_id,
-                "results": f"Memory updated: {new_text}"}
-
-    elif action == "delete":
-        if len(lines) < 2:
-            return {"error": "Delete needs line 2: memory_id"}
-        memory_id = lines[1].strip()
-        if not memory_id:
-            return {"error": "Delete needs line 2: memory_id"}
-
-        memories = _memory_manager.load_all()
-        original_len = len(memories)
-        full_id = None
-        delete_id = None
-        for m in memories:
-            if (m.get("id", "") == memory_id if bound is not None else m.get("id", "").startswith(memory_id)):
-                # Verify ownership
-                if owner and m.get("owner") != owner:
-                    return {"error": f"Memory '{memory_id}' not found"}
-                full_id = m["id"]
-                delete_id = m["id"]
-                break
-        memories = [m for m in memories if m.get("id") != delete_id]
-        if len(memories) == original_len:
-            return {"error": f"Memory '{memory_id}' not found"}
-        _memory_manager.save(memories)
-
-        # Remove from vector index
-        if _memory_vector and full_id and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
-            try:
-                _memory_vector.remove(full_id)
-            except Exception:
-                pass
-
-        return {"action": "delete", "memory_id": memory_id,
-                "results": f"Memory '{memory_id}' deleted"}
+        if action == "delete":
+            if _memory_vector is not None and _memory_vector.healthy:
+                _memory_vector.remove(entry["id"])
+            return {"action": "delete", "memory_id": memory_id, "results": f"Memory '{memory_id}' deleted"}
+        record_resource_commit(ResourceCommit("memory", entry.get("owner"), entry["id"],
+                                              digest(entry), new_text, "update"))
+        index_memory(_memory_vector, entry)
+        return {"action": "edit", "memory_id": memory_id, "results": f"Memory updated: {new_text}"}
 
     elif action == "search":
         if len(lines) < 2:

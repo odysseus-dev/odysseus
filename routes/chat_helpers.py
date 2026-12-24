@@ -1870,12 +1870,15 @@ def run_post_response_tasks(
     awaiting_user = decision.get("status") == "awaiting_user"
     allow_background_extraction = allow_background_extraction and not awaiting_user
 
-    # Memory extraction — only every 4th message pair to avoid excess LLM calls
-    _msg_count = len(sess.history) if hasattr(sess, 'history') else 0
-    _should_extract = (_msg_count >= 4) and (_msg_count % 4 == 0)
-    _chat_memory_extract = getattr(sess, "memory_extraction_enabled", True) is not False
-    if allow_background_extraction and not incognito and not compare_mode and _chat_memory_extract and _should_extract and uprefs.get("auto_memory", True):
-        from services.memory.memory_extractor import extract_and_store
+    may_learn = bool(
+        allow_background_extraction and not incognito and not compare_mode
+        and getattr(sess, "memory_extraction_enabled", True) is not False
+        and uprefs.get("auto_memory", True))
+    learn_now = False
+    if may_learn:
+        from services.memory.memory_extractor import extract_and_store, learning_is_due
+        learn_now = learning_is_due(sess)
+    if learn_now:
         from src.task_endpoint import resolve_task_endpoint
         t_url, t_model, t_headers = resolve_task_endpoint(
             sess.endpoint_url, sess.model, sess.headers, owner=owner,
@@ -1885,15 +1888,10 @@ def run_post_response_tasks(
             t_url, t_model, t_headers,
         )))
 
-    if (
-        allow_background_extraction
-        and not incognito
-        and not compare_mode
-        and _chat_memory_extract
-        and _should_extract
-        and uprefs.get("auto_memory", True)
-        and character_name
-    ):
+    # The persona's notes are rewritten as a whole, so every second message is enough.
+    _user_messages = sum(1 for item in getattr(sess, "history", None) or []
+                         if (item.get("role") if isinstance(item, dict) else getattr(item, "role", None)) == "user")
+    if may_learn and character_name and _user_messages and _user_messages % 2 == 0:
         if preset_manager is not None:
             from services.memory.memory_extractor import update_persona_memory
             from src.task_endpoint import resolve_task_endpoint

@@ -586,292 +586,47 @@ async def action_tidy_documents(owner: str, **kwargs) -> Tuple[str, bool]:
 
 
 async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
-    """Consolidate/deduplicate memories for the owner."""
+    """Merge memories that say the same thing, for one owner or for each of them."""
+    from services.memory.tidy import ask_model, tidy_memories
+    from src import ai_interaction
+    from src.constants import DATA_DIR
+    from src.memory import MemoryManager
+    from src.task_endpoint import resolve_task_candidates
+
+    def owner_of(entry: dict) -> str:
+        return (entry.get("owner") or "").strip()
+
     try:
-        import json
-        import re
-        from difflib import SequenceMatcher
-        from src.constants import DATA_DIR
-        from src.llm_core import llm_call_async_with_fallback
-        from src.memory import MemoryManager
-
         manager = MemoryManager(DATA_DIR)
-        all_memories = manager.load_all()
-
-        _owner_clean = (owner or "").strip()
-        text_limit = 2000
-
-        def _memory_owner(mem: dict) -> str:
-            return (mem.get("owner") or "").strip()
-
-        # Built-in housekeeping can run without an owner. In that case scan all
-        # memories, but keep every AI prompt/apply step owner-local.
-        if _owner_clean:
-            memory_groups = {
-                _owner_clean: [m for m in all_memories if _memory_owner(m) == _owner_clean]
-            }
-        else:
-            memory_groups = {}
-            for mem in all_memories:
-                memory_groups.setdefault(_memory_owner(mem), []).append(mem)
-
-        memory_groups = {group_owner: group for group_owner, group in memory_groups.items() if group}
-        if not memory_groups:
-            raise TaskNoop("no memories to consolidate")
-
-        total_removed = 0
-        total_cleaned = 0
-        total_scanned = 0
-        removed_examples = []
-        ai_reasons = []
-        ai_used = False
-
-        def _normalized_memory_text(mem: dict) -> str:
-            text = (mem.get("text") or "").lower()
-            text = re.sub(r"[^a-z0-9@._+-]+", " ", text)
-            return " ".join(text.split())
-
-        def _memory_rank(mem: dict) -> tuple:
-            text = (mem.get("text") or "").strip()
-            return (
-                1 if mem.get("pinned") else 0,
-                1 if (mem.get("source") or "") == "user" else 0,
-                int(mem.get("uses") or 0),
-                -len(text),
-                int(mem.get("timestamp") or 0),
-            )
-
-        def _same_memory_fact(a: dict, b: dict) -> bool:
-            a_cat = (a.get("category") or "fact").strip().lower()
-            b_cat = (b.get("category") or "fact").strip().lower()
-            if a_cat != b_cat:
-                return False
-            a_text = _normalized_memory_text(a)
-            b_text = _normalized_memory_text(b)
-            if not a_text or not b_text:
-                return False
-            if a_text == b_text:
-                return True
-            shorter, longer = sorted((a_text, b_text), key=len)
-            if len(shorter) >= 24 and shorter in longer:
-                return True
-            return SequenceMatcher(None, a_text, b_text).ratio() >= 0.88
-
-        def _dedupe_group(group_memories: list) -> tuple[list, int]:
-            kept = []
-            removed = 0
-            for mem in group_memories:
-                text = (mem.get("text") or "").strip()
-                if not text:
-                    removed += 1
-                    if len(removed_examples) < 3:
-                        removed_examples.append("(empty)")
-                    continue
-                duplicate_idx = next(
-                    (idx for idx, kept_mem in enumerate(kept) if _same_memory_fact(mem, kept_mem)),
-                    None,
-                )
-                if duplicate_idx is None:
-                    kept.append(mem)
-                    continue
-                removed += 1
-                if _memory_rank(mem) > _memory_rank(kept[duplicate_idx]):
-                    if len(removed_examples) < 3:
-                        old_text = (kept[duplicate_idx].get("text") or "").strip()
-                        removed_examples.append(old_text[:60] + ("..." if len(old_text) > 60 else ""))
-                    kept[duplicate_idx] = mem
-                elif len(removed_examples) < 3:
-                    removed_examples.append(text[:60] + ("..." if len(text) > 60 else ""))
-            return kept, removed
-
-        async def _try_ai_tidy_group(group_owner: str, group_memories: list) -> bool:
-            nonlocal all_memories, total_removed, total_cleaned, total_scanned, ai_used
-            if len(group_memories) < 2:
-                return False
-
-            from src.task_endpoint import resolve_task_candidates
+        selected = (owner or "").strip()
+        # Housekeeping can run without an owner. Each owner's memories are then
+        # tidied on their own, and no prompt holds those of two people.
+        owners = [selected] if selected else sorted({owner_of(entry) for entry in manager.load_all()})
+        scanned, merged, unanswered = 0, 0, False
+        for name in owners:
             candidates = resolve_task_candidates(
-                owner=group_owner or None,
-                override_url=kwargs.get("endpoint_url"),
-                override_model=kwargs.get("model"),
-            )
-            if not candidates:
-                return False
+                owner=name or None, override_url=kwargs.get("endpoint_url"), override_model=kwargs.get("model"))
+            ask = ask_model(candidates, name or None) if candidates else None
 
-            try:
-                items = [
-                    {
-                        "id": m.get("id"),
-                        "category": m.get("category", "fact"),
-                        "text": (m.get("text") or "").strip()[:text_limit],
-                        "truncated": len((m.get("text") or "").strip()) > text_limit,
-                    }
-                    for m in group_memories
-                    if m.get("id") and (m.get("text") or "").strip()
-                ]
-                if len(items) < 2:
-                    return False
-                truncated_ids = {item["id"] for item in items if item.get("truncated")}
-                prompt = (
-                    "You are tidying a user's saved personal memories. Return ONLY raw JSON, no markdown.\n"
-                    "Remove memories that are empty, broken, trivial conversation filler, duplicates, or obsolete "
-                    "because a clearer newer memory replaces them. Preserve useful personal facts, preferences, "
-                    "contacts, project context, and instructions. If memories conflict, keep the clearest/latest "
-                    "one and drop the obsolete one.\n\n"
-                    "JSON shape:\n"
-                    "{\"keep\":[{\"id\":\"existing id\",\"text\":\"cleaned text\",\"category\":\"fact|preference|identity|event|contact|project|instruction\"}],"
-                    "\"drop\":[{\"id\":\"existing id\",\"reason\":\"short reason\"}]}\n\n"
-                    f"MEMORIES:\n{json.dumps(items, ensure_ascii=False)}"
-                )
+            async def ask_when_quiet(messages, ask=ask):
                 await wait_for_interactive_quiet("memory consolidation action")
-                raw = await llm_call_async_with_fallback(
-                    candidates,
-                    messages=[{"role": "user", "content": prompt}],
-                    temperature=0.0,
-                    max_tokens=4096,
-                    timeout=120,
-                )
-                from src.text_helpers import strip_think
+                return await ask(messages)
 
-                raw = strip_think(raw or "", prose=False, prompt_echo=False).strip()
-                raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
-                start = raw.find("{")
-                end = raw.rfind("}")
-                if start != -1 and end != -1 and end > start:
-                    decision = json.loads(raw[start:end + 1])
-                    keep_items = decision.get("keep") if isinstance(decision, dict) else None
-                    drop_items = decision.get("drop") if isinstance(decision, dict) else None
-                    if isinstance(keep_items, list) and isinstance(drop_items, list):
-                        by_id = {m.get("id"): m for m in group_memories if m.get("id")}
-                        cleaned_by_id = {}
-                        for item in keep_items:
-                            if not isinstance(item, dict):
-                                continue
-                            mid = item.get("id")
-                            if mid not in by_id:
-                                continue
-                            text = (item.get("text") or "").strip()
-                            if not text:
-                                continue
-                            cleaned = {
-                                "category": (item.get("category") or by_id[mid].get("category") or "fact").strip(),
-                            }
-                            original_text = (by_id[mid].get("text") or "").strip()
-                            if len(original_text) <= text_limit:
-                                cleaned["text"] = text
-                            cleaned_by_id[mid] = cleaned
-
-                        # Delete only memories the model EXPLICITLY dropped, never
-                        # ones it merely omitted from `keep`. Treating the
-                        # complement of `keep` as deletions meant a model that
-                        # forgot to re-list an id (common) silently destroyed that
-                        # memory. Honor the explicit `drop` set instead.
-                        drop_ids = {
-                            d.get("id")
-                            for d in drop_items
-                            if isinstance(d, dict) and d.get("id") in by_id
-                        }
-                        # Never delete a memory the model only saw truncated.
-                        drop_ids -= truncated_ids
-
-                        if drop_ids or cleaned_by_id:
-                            changed_text = 0
-                            group_ref_ids = {id(m) for m in group_memories}
-                            kept_all = []
-                            for mem in all_memories:
-                                if id(mem) not in group_ref_ids:
-                                    kept_all.append(mem)
-                                    continue
-                                mid = mem.get("id")
-                                if mid in drop_ids:
-                                    continue
-                                cleaned = cleaned_by_id.get(mid) or {}
-                                if mid in truncated_ids:
-                                    cleaned.pop("text", None)
-                                if cleaned.get("text") and cleaned["text"] != mem.get("text"):
-                                    mem["text"] = cleaned["text"]
-                                    changed_text += 1
-                                if cleaned.get("category"):
-                                    mem["category"] = cleaned["category"]
-                                kept_all.append(mem)
-
-                            removed = sum(1 for m in group_memories if m.get("id") in drop_ids)
-                            if removed or changed_text:
-                                all_memories = kept_all
-                                total_removed += removed
-                                total_cleaned += changed_text
-                                ai_used = True
-                                ai_reasons.extend([
-                                    (d.get("reason") or "").strip()
-                                    for d in drop_items
-                                    if isinstance(d, dict) and (d.get("reason") or "").strip()
-                                ])
-                            return True
-            except Exception as ai_err:
-                logger.warning("AI memory tidy failed; falling back to duplicate cleanup: %s", ai_err)
-            return False
-
-        for group_owner, group_memories in memory_groups.items():
-            total_scanned += len(group_memories)
-            deduped_group, group_removed = _dedupe_group(group_memories)
-            if group_removed:
-                group_ref_ids = {id(m) for m in group_memories}
-                keep_ref_ids = {id(m) for m in deduped_group}
-                all_memories = [
-                    m for m in all_memories
-                    if id(m) not in group_ref_ids or id(m) in keep_ref_ids
-                ]
-                total_removed += group_removed
-                group_memories = deduped_group
-
-            if await _try_ai_tidy_group(group_owner, group_memories):
-                continue
-
-            seen = {}
-            keep_refs = set()
-            for mem in group_memories:
-                text = (mem.get("text") or "").strip()
-                key = " ".join(text.lower().split())
-                if not key:
-                    if len(removed_examples) < 3:
-                        removed_examples.append("(empty)")
-                    continue
-                if key in seen:
-                    if len(removed_examples) < 3:
-                        removed_examples.append(text[:60] + ("..." if len(text) > 60 else ""))
-                    continue
-                seen[key] = mem
-                keep_refs.add(id(mem))
-
-            group_removed = len(group_memories) - len(keep_refs)
-            if group_removed == 0:
-                continue
-
-            group_ref_ids = {id(m) for m in group_memories}
-            all_memories = [
-                m for m in all_memories
-                if id(m) not in group_ref_ids or id(m) in keep_refs
-            ]
-            total_removed += group_removed
-
-        if total_removed or total_cleaned:
-            manager.save(all_memories)
-            if ai_used:
-                reasons = ai_reasons[:3]
-                reason_text = f": {'; '.join(reasons)}" if reasons else ""
-                return (
-                    f"AI tidied {total_scanned} memories: "
-                    f"removed {total_removed}, cleaned {total_cleaned}{reason_text}",
-                    True,
-                )
-            preview = "; ".join(removed_examples)
-            extra = f" (+{total_removed - len(removed_examples)} more)" if total_removed > len(removed_examples) else ""
-            return f"Removed {total_removed} duplicate(s) of {total_scanned}: {preview}{extra}", True
-
-        raise TaskNoop(f"scanned {total_scanned} memories, no duplicates")
+            result = await tidy_memories(
+                manager, ai_interaction._memory_vector, ask_when_quiet if ask else None, owner=name,
+                belongs=lambda entry, name=name: owner_of(entry) == name)
+            scanned += result["before"]
+            merged += len(result["merged"])
+            unanswered = unanswered or "error" in result
     except Exception as e:
         logger.error(f"consolidate_memory action failed: {e}")
         return str(e), False
+    note = " The model gave no usable answer, so only repeated memories were merged." if unanswered else ""
+    if merged:
+        return f"Merged {merged} of {scanned} memories. Their earlier wording is kept.{note}", True
+    if unanswered:
+        return f"Checked {scanned} memories.{note}", True
+    raise TaskNoop(f"scanned {scanned} memories, no duplicates")
 
 
 # Registry: action name -> async function(owner, **kwargs) -> (result_str, success_bool)

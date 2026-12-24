@@ -288,6 +288,7 @@ async def test_run_post_response_tasks_does_not_fire_extraction_concurrently(mon
         calls["memory"] += 1
 
     mem_extractor_mod.extract_and_store = fake_extract_and_store
+    mem_extractor_mod.learning_is_due = lambda session: True
     monkeypatch.setitem(sys.modules, "services.memory.memory_extractor", mem_extractor_mod)
 
     skill_extractor_mod = types.ModuleType("services.memory.skill_extractor")
@@ -316,7 +317,7 @@ async def test_run_post_response_tasks_does_not_fire_extraction_concurrently(mon
         endpoint_url="http://localhost:1234/v1",
         model="test-model",
         headers={},
-        history=[object()] * 8,  # _msg_count % 4 == 0 → memory extraction eligible
+        history=[object()] * 8,
         name="My session title",  # needs_auto_name(...) only fires for placeholder names
     )
     session_manager = SimpleNamespace(save_sessions=lambda: None)

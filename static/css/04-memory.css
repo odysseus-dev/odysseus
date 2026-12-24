@@ -1620,6 +1620,36 @@ textarea.memory-add-input {
   color: color-mix(in srgb, var(--fg) 55%, transparent);
 }
 
+/* What a memory said before it changed */
+.memory-item .memory-history {
+  margin: 4px 0 0;
+  border: 0;
+  background: none;
+  font-size: 10px;
+  color: color-mix(in srgb, var(--fg) 60%, transparent);
+}
+.memory-item .memory-history summary {
+  width: max-content;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: normal;
+  cursor: pointer;
+}
+.memory-history-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 0 0 12px;
+}
+.memory-history-row > :first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.memory-history-row .memory-item-time { white-space: nowrap; }
+
 
 /* Empty state */
 .memory-empty {

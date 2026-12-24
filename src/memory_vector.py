@@ -102,14 +102,16 @@ class MemoryVectorStore:
         return collections
 
     def add(self, memory_id: str, text: str):
-        """Add a single memory entry to the vector index."""
+        """Index a memory, or index it again when its text changed."""
         if not self._healthy:
             return
         for lane in self._lanes:
             try:
                 existing = lane.collection.get(ids=[memory_id])
                 if existing["ids"]:
-                    continue
+                    if (existing.get("documents") or [None])[0] == text:
+                        continue
+                    lane.collection.delete(ids=[memory_id])
                 lane.collection.add(
                     ids=[memory_id],
                     embeddings=lane.encode([text]),

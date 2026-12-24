@@ -12,7 +12,7 @@ This spec covers persistent memory and user skills in:
 - chat memory/skill gating in `routes/chat_helpers.py`;
 - memory compatibility modules in `services/memory/memory.py`, `services/memory/memory_vector.py`, and `services/memory/service.py`;
 - provider abstractions in `src/memory_provider.py`;
-- LLM extraction/audit in `services/memory/memory_extractor.py`;
+- learning from chats in `services/memory/memory_extractor.py`, the rules for comparing and grounding statements in `services/memory/facts.py`, the single way to store one in `services/memory/remember.py`, and merging in `services/memory/tidy.py`;
 - skill storage, format, import, and extraction in `services/memory/skills.py`, `services/memory/skill_format.py`, `services/memory/skill_importer.py`, and `services/memory/skill_extractor.py`;
 - skill HTTP/compatibility bindings in `routes/skills_routes.py` and evaluation/audit/job/model/prompt/publication services under `services/skills/`;
 - prompt/tool call sites in `src/chat_processor.py`, `src/agent_loop.py`, `src/ai_interaction.py`, `src/tool_implementations.py`, `src/tool_execution.py`, `src/tool_schemas.py`, and `src/tool_security.py`;
@@ -25,17 +25,23 @@ This spec covers persistent memory and user skills in:
 
 `src.app_initializer.initialize_managers()` creates the active `src.memory.MemoryManager` and `src.memory_vector.MemoryVectorStore` used by app startup. `routes.memory.memory_routes` imports through `services.memory` but is passed the startup manager instances; top-level `routes.memory_routes` is a `sys.modules` compatibility shim.
 
-`MemoryManager` owns JSON-backed memory storage in `data/memory.json`, validation, owner fields, pinned state, use counts, and text/keyword similarity. Read-only `load_all()` remains lenient and can degrade an unreadable store to no memories. Mutating read-modify-write paths use `load_all_for_update()`, which raises `MemoryStoreUnreadable` rather than letting a corrupt or unreadable file be overwritten with an empty list. Agent/MCP/native-provider adds, extraction, backup import, and owner migration preserve that distinction; legacy `memory.txt` migration remains allowed. `MemoryVectorStore` owns semantic lookup when Chroma and embeddings are reachable.
+`MemoryManager` owns JSON-backed memory storage in `data/memory.json`, validation, owner fields, pinned state, use counts, and text/keyword similarity. Read-only `load_all()` remains lenient and can degrade an unreadable store to no memories. Every writer uses `MemoryManager.change()`, which reads the current file under a lock shared by threads and processes, applies the edit and saves. No writer puts back an older copy, and an unreadable file raises `MemoryStoreUnreadable` instead of being overwritten with an empty list. Model calls stay outside `change()`; legacy `memory.txt` migration remains allowed. `MemoryVectorStore` owns semantic lookup when Chroma and embeddings are reachable.
 
 Chat memory behavior:
 
 - chat preferences and incognito state gate memory preface use;
 - pinned memories are loaded for the owner;
-- retrieved memories use keyword matching plus optional vector scoring;
+- retrieved memories use keyword matching plus optional vector scoring. Words match in another form (`cat`, `cats`) and in any language;
 - inserted memory is wrapped as untrusted context;
 - memory use counts are incremented after insertion.
 
-`services/memory/memory_extractor.py` owns LLM-assisted extraction, audit, and validation flows. It requests model behavior and writes through the memory manager; it does not own chat session persistence.
+### Learning, changing and merging
+
+- A memory changes in place. `rewrite_memory()` keeps the id, pin and use count and moves the earlier text to `history` (at most 10 texts, each with `since`, `until` and a reason). The memory page shows them, and `POST /api/memory/{id}/restore` brings one back.
+- `keep_statement()` decides for every way in (chat learning, memory page, agent tool, MCP server, provider): a repeated statement is stored once, a new value of the same fact replaces the older one, and everything else is a new entry. Different numbers and names are different facts. Only entries of the same owner are compared.
+- `learning_is_due()` reads a chat after its first personal statement. After a reading that taught nothing it waits for more messages. Requests and questions cost no model call.
+- The model sees the user's recent words, short excerpts of the replies and up to 24 related memories, and may name the memory that a new fact replaces. A fact is kept only if a statement of the user supports it, by an exact quote or by its content. Questions and requests are no evidence. Learning asks models not to think unless an effort is chosen.
+- `tidy_memories()` serves the Tidy button and the `consolidate_memory` task. Obvious repetitions are merged by rule. A model is asked only about groups of related memories, and can only merge: the merged text goes to the history of the entry that stays. An empty or unusable answer changes nothing. The result is applied to the entries as they are then, and entries that changed in the meantime are left alone.
 
 Extraction handles reasoning-model response shapes and records explicit dislike/drop preferences as `dislikes` rather than losing them to generic fact handling.
 
@@ -76,7 +82,7 @@ Memory and skills are partially migrated:
 
 Chroma is an external HTTP service. Native defaults use `localhost:8100`; Docker uses `chromadb:8000`. Embeddings prefer configured HTTP endpoints and can fall back to local FastEmbed.
 
-Startup can degrade to keyword-only memory when vector initialization fails. Extraction/audit paths catch vector failures and continue with text/JSON behavior. Vector dedup is checked against the current owner before suppressing a candidate, and audit rebuilds preserve other owners' vector rows. Chat retrieval assumes a healthy startup vector store remains usable, so post-start vector failures can still break memory retrieval unless handled by the caller.
+Startup can degrade to keyword-only memory when vector initialization fails. Learning catches vector failures and continues with word overlap. The index is shared by all accounts, so its hits are filtered to the current owner before use. Chat retrieval assumes a healthy startup vector store remains usable, so post-start vector failures can still break memory retrieval unless handled by the caller.
 
 Admin wipe currently has a vector cleanup compatibility gap because it imports a nonexistent helper before attempting vector clearing.
 
@@ -91,7 +97,7 @@ Owner isolation is surface-specific:
 - Codex exposes scoped token memory behavior separately;
 - normal memory/skills routes are cookie/current-user surfaces, not scoped token APIs;
 - MCP memory uses an environment-configured owner for owner-scoped stores, while the agent level-0 skill index now passes the acting owner;
-- vector dedup during memory extraction suppresses only same-owner or legacy-ownerless vector matches.
+- learning compares, shows to the model and rewrites only entries of the same owner.
 
 Skill test/audit flows intentionally run user-editable `SKILL.md` content as instructions inside controlled jobs. Those jobs rely on route owner checks, admin gates where applicable, and tool execution policy.
 
