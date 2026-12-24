@@ -1,10 +1,6 @@
-"""The service worker has to control the app at /, not just /static/.
+"""The service worker is served from /static/ but has to control the app at /.
 
-static/sw.js precaches "/" and handles navigations to "/", but it is served from
-/static/, and a worker's scope defaults to its own directory. Controlling / needs
-both halves: the response must allow the wider scope and the registration must
-ask for it. Either one alone leaves a worker that installs, fills its cache, and
-controls nothing.
+That takes the scope in the registration and a header that allows it.
 """
 
 import json
@@ -27,7 +23,6 @@ def test_registration_asks_for_root_scope():
 
 
 def test_only_the_worker_response_widens_its_scope(tmp_path):
-    """Serving the header on every static file would let any of them claim /."""
     probe = textwrap.dedent(
         """
         import json
