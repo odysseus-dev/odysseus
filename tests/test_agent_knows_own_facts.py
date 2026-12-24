@@ -1,9 +1,10 @@
-"""The agent can only use a connected service whose name and endpoints it is told."""
+"""What only this installation knows reaches the model with the tool that needs it."""
 import json
 
 import pytest
 
 from src import integrations
+from src import document_writing_style
 from src.agent_runtime.authority import create_request_authority
 from src.agent_runtime.canonical_catalog import registered_schemas
 from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
@@ -39,3 +40,17 @@ def test_the_tool_lists_enabled_integrations_with_their_endpoints(connected, sec
 def test_the_tool_is_not_offered_when_every_integration_is_off(connected, security_admin):
     connected[0]["enabled"] = False
     assert not _api_call()[0]
+
+
+def _with_style(request_text, style):
+    authority = create_request_authority(request_text, owner="alice", session_id="s1", canonical_catalog=True)
+    return [s["function"]["name"] for s in registered_schemas(authority) if style in json.dumps(s)]
+
+
+def test_the_saved_writing_style_comes_with_the_document_tools(monkeypatch, security_admin):
+    styles = {"alice": "Short sentences.", "bob": "Long sentences."}
+    monkeypatch.setattr(document_writing_style, "document_style_for_owner", lambda owner: styles.get(owner, ""))
+    assert _with_style("Write a document about otters", "Short sentences.") == ["create_document"]
+    assert _with_style("Write a document about otters", "Long sentences.") == []
+    styles.clear()
+    assert _with_style("Write a document about otters", "saved a writing style") == []

@@ -1193,7 +1193,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "api_call",
-            "description": "Call a service that the user connected as an integration (RSS reader, git forge, bookmark manager, smart home, etc.). The integration argument lists them with their endpoints.",
+            "description": "Call a service that the user connected as an integration (RSS reader, git forge, bookmark manager, smart home, etc.). They are listed below with their endpoints.",
             "parameters": {
                 "type": "object",
                 "properties": {
