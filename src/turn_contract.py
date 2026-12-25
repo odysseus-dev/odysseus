@@ -2331,6 +2331,17 @@ _FUZZY_SAFE_READS = {
     "email": ("list_email_accounts", None),
     "cookbook_admin": ("list_cookbook_servers", None),
 }
+# Short requests for mailbox messages (e.g. "my emails", "Summarize inbox",
+# "Read emails"). "open" is intentionally excluded so "open e-mail" stays
+# UI navigation.
+_SHORT_INBOX_REQUEST = re.compile(
+    _REQUEST_PREFIX
+    + r"(?:(?:summarize|summarise|check|show|read|list|scan|review|view|go\s+through)\s+(?:me\s+)?)?"
+    r"(?:(?:my|the|new|unread|latest|recent|today['’]?s)\s+)*"
+    r"(?:emails?|e-mails?|inbox|mail|mailbox)"
+    r"(?:\s+(?:please|pls|plz))?[.!?]*",
+    re.I,
+)
 _EXACT_READ_REPEAT = re.compile(
     r"(?:and[\s,]+)?" + _REQUEST_PREFIX + r"(?:(?:do|repeat|show|list|read)\s+(?:it|that|them|those|the same (?:short\s+)?(?:list|titles?|items?|names?))"
     r"(?:\s+ag(?:ain|ian|en))?|refresh\s+(?:(?:it|that|them|those)"
@@ -3838,7 +3849,10 @@ def _required_read_operation_for_request(
     )
     if fuzzy_saved_inventory:
         family = _fuzzy_family(fuzzy_saved_inventory["target"])
-        if family in _FUZZY_SAFE_READS:
+        if (
+            family in _FUZZY_SAFE_READS
+            and not (family == "email" and _SHORT_INBOX_REQUEST.fullmatch(text))
+        ):
             tool, action = _FUZZY_SAFE_READS[family]
             return RequiredReadOperation(tool, {"action": action} if action else {}, maximum)
     if re.fullmatch(
@@ -4244,6 +4258,7 @@ def _required_read_operation_for_request(
             if re.search(pattern, text, re.I)
         }
         if (fuzzy_family in _FUZZY_SAFE_READS
+                and not (fuzzy_family == "email" and _SHORT_INBOX_REQUEST.fullmatch(text))
                 and len(exact_families) <= 1
                 and (not exact_families or fuzzy_family in exact_families)
                 and not re.search(
@@ -5270,6 +5285,8 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
         and re.search(r"\b(?:calls?|uses?|references?|leftover|code|files?)\b", text, re.I)
     ):
         return frozenset({"shell_files"})
+    if _SHORT_INBOX_REQUEST.fullmatch(text):
+        return frozenset({"email"})
     if (
         re.search(r"\b(?:inbox|mailbox|mail)\b", text, re.I)
         and re.search(r"\b(?:undone|unanswered|unresponded|waiting\s+on\s+me|needs?\s+(?:a\s+)?reply)\b", text, re.I)

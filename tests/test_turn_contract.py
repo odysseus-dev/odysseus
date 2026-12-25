@@ -2191,6 +2191,38 @@ def test_hyphenated_email_and_swap_panel_navigation_route_ui(message):
     assert requested_capabilities(message) == {"ui"}
 
 
+@pytest.mark.parametrize("message", [
+    "my emails",
+    "inbox",
+    "emails?",
+    "Read emails",
+    "show my emails",
+    "show me my emails",
+    "Summarize inbox",
+    "View recent emails",
+    "list my latest emails",
+    "check my email",
+])
+def test_short_inbox_requests_grant_email_read_tools(message):
+    from src.agent_runtime.authority import create_request_authority
+
+    assert requested_capabilities(message) == {"email"}
+    assert required_read_operation_for_request(message) is None
+    grants = {grant.tool for grant in create_request_authority(message, owner="u").grants}
+    assert {"list_emails", "read_email"} <= grants
+
+
+@pytest.mark.parametrize("message", [
+    "show my email accounts",
+    "What's my email address?",
+])
+def test_explicit_email_account_requests_keep_account_listing(message):
+    assert requested_capabilities(message) == {"email"}
+    assert required_read_operation_for_request(message) == RequiredReadOperation(
+        "list_email_accounts",
+    )
+
+
 def test_calendar_view_followup_retains_ui_family():
     history = [{"role": "assistant", "content": "Calendar panel is open.", "metadata": {
         "tool_events": [{"tool": "ui_control", "exit_code": 0}],
