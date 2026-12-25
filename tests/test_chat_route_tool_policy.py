@@ -691,3 +691,49 @@ def test_frontend_sends_explicit_allow_web_search_false_in_agent_mode():
     assert "fd.append('allow_web_search', el('web-toggle').checked ? 'true' : 'false')" in source, (
         "Frontend must send explicit allow_web_search=false in agent mode when toggle is off"
     )
+
+
+def test_frontend_local_directory_read_escalates_to_agent_mode():
+    """Local directory/path reads should auto-escalate Chat mode to Agent mode."""
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+
+    source = _CHAT_JS.read_text(encoding="utf-8")
+    lines = source.splitlines()
+    start = next(i for i, line in enumerate(lines) if "const _explanatoryQuestion =" in line)
+    end = next(i for i, line in enumerate(lines) if "const workspaceAgentIntent =" in line)
+    snippet = "\n".join(lines[start:end + 1])
+
+    cases = [
+        ("read a directory on this machine", True),
+        ("list the folder contents", True),
+        ("browse my local files", True),
+        (r"read C:\Users\demo\notes", True),
+        ("show me the contents of /home/demo/projects", True),
+        ("inspect ~/Documents", True),
+        ("how do I read a directory in Python?", False),
+        ("can you explain what a folder is?", False),
+        ("show my emails", False),
+        ("read my notes", False),
+        ("read https://example.com/home/page", False),
+        ("check the weather today", False),
+    ]
+    script = f"""
+const cases = {json.dumps(cases)};
+const isIncognito = false;
+for (const [msg, expected] of cases) {{
+  const _messageText = String(msg || '');
+  {snippet}
+  if (workspaceAgentIntent !== expected) {{
+    console.error(JSON.stringify({{ msg, expected, actual: workspaceAgentIntent }}));
+    process.exit(1);
+  }}
+}}
+"""
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr or proc.stdout

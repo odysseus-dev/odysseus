@@ -2927,7 +2927,12 @@ import { invalidateSettings } from './appConfig.js';
 	      // personal-tool questions. Workspace intent can select Agent mode,
 	      // but shell authority still comes from the visible Bash toggle.
 	      const _explicitWorkspaceTarget = _directCodeFileTarget || /\b(?:bash|shell|terminal|tmux|pytest|git|docker|container|codebase|repo(?:sitory)?|stacktrace|traceback)\b/i.test(_messageText);
-	      const workspaceAgentIntent = !isIncognito && !_explanatoryQuestion && (_directCodingIntent || _explicitWorkspaceTarget);
+	      const _localPathTarget = /(?:^|[\s"'`])(?:[A-Za-z]:[\\/][^\s"'`]+|(?:~\/|\/(?:Users|home|tmp|var|etc|opt|mnt|srv|workspace)\/)[^\s"'`]*)/.test(_messageText);
+	      const _localDirectoryReadIntent = !_explanatoryQuestion && (
+	        /\b(?:read|list|browse|inspect|show|scan|explore|check|look\s+(?:at|in|inside))\b[\s\S]{0,60}\b(?:director(?:y|ies)|folders?|local\s+files?|filesystem|file\s+system)\b/i.test(_messageText)
+	        || (_localPathTarget && /\b(?:read|list|browse|inspect|show|scan|explore|check|open|contents?|inside|files?)\b/i.test(_messageText))
+	      );
+	      const workspaceAgentIntent = !isIncognito && !_explanatoryQuestion && (_directCodingIntent || _explicitWorkspaceTarget || _localDirectoryReadIntent);
 	      if (isPlanMode || _pendingApprovedPlan) {
 	        isAgentMode = true;
 	      }
