@@ -927,9 +927,16 @@ async def stream_execution(options, profile):
             provenance_owner=effective_authority.owner,
             provenance_workspace=effective_authority.workspace,
         )
+        gate_history = retained_history_provenance(history)
         if hook is not None or not profile.compact:
-            security.observe_messages(raw_history if hook is not None else options['messages'])
-        security.observe_messages([*history, *retained_history_provenance(history)])
+            # Keep ingress-only markers, but never run the retained timeline
+            # again after observing another copy of those same events.
+            ingress = raw_history if hook is not None else options['messages']
+            retained_metadata = [message.get("metadata") for message in history if message.get("metadata")]
+            extra = [message for message in ingress
+                     if message.get("metadata") and message["metadata"] not in retained_metadata]
+            security.observe_messages(extra)
+        security.observe_messages(gate_history)
         upload_context = None
         if options.get('uploaded_files'):
             from .route_request import inline_uploaded_files_context

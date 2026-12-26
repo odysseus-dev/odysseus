@@ -431,6 +431,7 @@ def _run(*tools):
 
 
 @pytest.mark.parametrize("tools, allowed", [
+    (("manage_calendar",), True), (("manage_notes", "web_search", "manage_notes"), False),
     (("web_search",), True), (("manage_notes",), True), (("manage_notes", "manage_calendar"), True),
     (("manage_notes", "web_search"), True),
     (("web_search", "manage_notes"), False), (("private_browser", "search_chats"), False),
@@ -461,7 +462,11 @@ def test_a_page_that_asked_for_private_data_cannot_receive_it(tools, allowed):
         {"round": 1, "tool": tool, "command": '{"action":"list"}', "output": "text", "exit_code": 0}
         for tool in tools]}}
     compact = conversation(SimpleNamespace(history=[{"role": "user", "content": "Go"}, stored]), [])
-    for messages in (project_tool_history([stored]), replayed_history_gate_messages(compact)):
+    from src.agent_runtime.canonical_history import retained_history_provenance
+    projected = project_tool_history([stored])
+    for messages in (projected, replayed_history_gate_messages(compact),
+                     retained_history_provenance(projected), retained_history_provenance([stored]),
+                     retained_history_provenance(compact)):
         replayed = ToolRunSecurityContext()
         replayed.observe_messages(messages)
         assert replayed.decision_for(*OPEN_PAGE).allowed is allowed

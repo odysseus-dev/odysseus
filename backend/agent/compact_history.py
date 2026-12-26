@@ -371,15 +371,13 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
         # whole turn (a stored does-not-arm record counts for nothing there), never a
         # stored claim, and they are attached after trimming like any other carry,
         # so the turn stops arming when the window drops it.
-        carried = []
-        for message in replayed_history_gate_messages(group):
-            source = message['metadata']['source']
-            if source not in carried:
-                carried.append(source)
-        for message in group:
-            carried.extend(s for s in prose_gate_sources.get(id(message), ()) if s not in carried)
+        from src.tool_capabilities import without_middle_mentions
+        trace = [{**message, 'metadata': {'replayed_gate_sources': prose_gate_sources[id(message)]}}
+                 if id(message) in prose_gate_sources else message for message in group]
+        carried = without_middle_mentions(
+            message['metadata']['source'] for message in replayed_history_gate_messages(trace))
         if carried:
-            prose_gate_sources[id(shortened)] = carried[:8]
+            prose_gate_sources[id(shortened)] = carried if len(carried) <= 8 else ['compacted tool context']
         # Registered messages are keyed by id(), so none may be freed and reused.
         replaced.append(group)
         groups[index] = [group[0], shortened]

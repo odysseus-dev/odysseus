@@ -282,13 +282,39 @@ def nondestructive_context_projection(
 
 
 def retained_history_provenance(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Project replay taint from retained history without inheriting grants."""
+    """One chronological gate input, including original attachment and origin metadata."""
     from backend.agent.compact_history import replayed_history_gate_messages
-    from src.tool_history import replayed_gate_carriers
+    from src.tool_capabilities import gate_sources
+    from src.tool_history import is_projected_tool_history, replayed_gate_carriers
 
-    carriers = replayed_history_gate_messages(messages)
+    ordered = []
+    projected = []
+    calls = None
     for message in messages:
-        if message.get("role") != "assistant":
-            continue
-        carriers.extend(replayed_gate_carriers(message))
-    return carriers
+        role = message.get("role")
+        metadata = message.get("metadata") or {}
+        # A primary turn can arrive as stored events alone, or with the
+        # corresponding projection immediately before its retained prose.
+        if role == "assistant":
+            calls = message if message.get("tool_calls") else None
+            recorded = replayed_gate_carriers(message)
+            sources = [source for carrier in recorded for source in gate_sources(carrier["metadata"])]
+            if sources and projected[-len(sources):] != sources:
+                ordered.extend(recorded)
+            if metadata.get("replayed_gate_sources"):
+                ordered.extend(replayed_history_gate_messages([message]))
+        if role == "tool":
+            # Re-derive unsigned native results even when metadata claims
+            # they do not arm. Keep a signed observation on its own message.
+            group = [calls, message] if calls else [message]
+            for carrier in replayed_history_gate_messages(group):
+                if (metadata.get("trusted") is not False or metadata.get("tool_gate_untrusted") is not True
+                        or carrier["metadata"]["source"] not in gate_sources(metadata)):
+                    ordered.append(carrier)
+        ordered.append(message)
+        if is_projected_tool_history(message) or metadata.get("source") == "prior tool results":
+            if metadata.get("trusted") is False and metadata.get("tool_gate_untrusted") is True:
+                projected.extend(gate_sources(metadata))
+        else:
+            projected.clear()
+    return ordered

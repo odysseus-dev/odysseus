@@ -345,7 +345,7 @@ def _observed(messages, workspace, owner="alice"):
     from src.agent_runtime.canonical_history import retained_history_provenance
     security = _security(workspace)
     security.provenance_owner = owner
-    security.observe_messages([*messages, *retained_history_provenance(messages)])
+    security.observe_messages(retained_history_provenance(messages))
     return security
 
 
