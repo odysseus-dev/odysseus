@@ -977,10 +977,13 @@ def setup_codex_routes(
             "_serveReady": False, "_endpointAdded": False, "_adoptedExternally": True,
         }
         try:
-            if not await asyncio.to_thread(adopt_display_tasks, COOKBOOK_STATE_FILE, [task]):
-                return {"ok": True, "already_tracked": True, "session_id": sess}
+            outcome = (await asyncio.to_thread(adopt_display_tasks, COOKBOOK_STATE_FILE, [task]))[sess]
         except Exception as exc:
             raise HTTPException(500, f"state write failed: {exc}")
+        if outcome == "removed":
+            raise HTTPException(409, f"session {sess!r} was removed from Cookbook and is not tracked")
+        if outcome == "tracked":
+            return {"ok": True, "already_tracked": True, "session_id": sess}
         return {"ok": True, "session_id": sess, "host": host or "local"}
 
     return router

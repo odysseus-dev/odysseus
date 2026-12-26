@@ -166,7 +166,39 @@ def test_overlapping_launches_and_delayed_adoption_preserve_display_state(tmp_pa
         resume.set()
         assert a.result() and b.result()
     records.mark_task_stopped("b", state_file=path)
-    assert records.adopt_display_tasks(path, [{"sessionId": "c"}, {"sessionId": "a"}])
+    assert records.adopt_display_tasks(path, [{"sessionId": "c"}, {"sessionId": "a"}]) == {"c": "added", "a": "tracked"}
     tasks = json.loads(path.read_text())["tasks"]
     assert [task["sessionId"] for task in tasks] == ["a", "b", "c"]
     assert tasks[1]["status"] == "stopped"
+
+
+async def test_adopting_a_session_reports_what_the_list_holds_afterwards(tmp_path, monkeypatch):
+    import routes.codex_routes as codex
+
+    path = tmp_path / "cookbook_state.json"
+    path.write_text(json.dumps({"tasks": [{"sessionId": "here"}], "removedTasks": {"gone": 1}}))
+
+    class SessionExists:
+        returncode = 0
+
+        async def communicate(self):
+            return b"", b""
+
+    async def start(*args, **kwargs):
+        return SessionExists()
+
+    monkeypatch.setattr(codex, "COOKBOOK_STATE_FILE", path)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    monkeypatch.setattr(codex, "_require_cookbook_scope", lambda *args: None)
+    adopt = next(route.endpoint for route in codex.setup_codex_routes().routes
+                 if route.path == "/api/codex/cookbook/adopt")
+
+    def tracked():
+        return [task["sessionId"] for task in json.loads(path.read_text())["tasks"]]
+
+    assert "already_tracked" not in await adopt(None, {"tmux_session": "new", "model": "org/m"})
+    assert (await adopt(None, {"tmux_session": "here", "model": "org/m"}))["already_tracked"]
+    with pytest.raises(HTTPException) as removed:
+        await adopt(None, {"tmux_session": "gone", "model": "org/m"})
+    assert removed.value.status_code == 409 and "not tracked" in removed.value.detail
+    assert tracked() == ["here", "new"]

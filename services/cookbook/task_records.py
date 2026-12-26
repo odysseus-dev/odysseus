@@ -64,18 +64,25 @@ def mark_task_stopped(session_id: str, *, state_file: str | Path = COOKBOOK_STAT
         logger.warning("Cookbook could not mark task %s as stopped: %s", session_id, error)
 
 
-def adopt_display_tasks(state_file, additions: list[dict]) -> bool:
-    """Merge completed inspections into current display state, respecting removals."""
+def adopt_display_tasks(state_file, additions: list[dict]) -> dict[str, str]:
+    """Merge completed inspections into current display state, respecting removals.
+
+    Says for each session what the state holds now: ``added``, ``tracked``
+    (it was there before) or ``removed`` (somebody took it off the list, and
+    every browser that knows of the removal would hide it again).
+    """
     @store_transaction(lambda: state_file)
     def save():
         state = read_optional_json(state_file, store="cookbook")
         tasks = state.setdefault("tasks", [])
         known = {t.get("sessionId") for t in tasks if isinstance(t, dict)}
-        known.update(state.get("removedTasks") or {})
-        new = [task for task in additions if task["sessionId"] not in known]
+        removed = state.get("removedTasks") or {}
+        outcome = {task["sessionId"]: "tracked" if task["sessionId"] in known
+                   else "removed" if task["sessionId"] in removed else "added" for task in additions}
+        new = [task for task in additions if outcome[task["sessionId"]] == "added"]
         if new:
             tasks.extend(new)
             write_optional_json(state_file, state, store="cookbook")
-        return bool(new)
+        return outcome
 
     return save()
