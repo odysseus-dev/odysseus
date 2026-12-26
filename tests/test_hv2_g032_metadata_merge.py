@@ -37,6 +37,7 @@ def routes(tmp_path, monkeypatch):
         class Routes:
             manager = sm
             session = sm.get_session(SID)
+            sessions = db.SessionLocal
             @staticmethod
             def call(path, body):
                 def run(): return asyncio.run(table[path].endpoint(Request(body), SID))

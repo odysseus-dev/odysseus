@@ -9,14 +9,19 @@ from pathlib import Path
 import sys
 import unittest
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.stopped_answers import DRAFT_KEY, NOTICE  # noqa: E402
 from src.text_helpers import THINKING_END  # noqa: E402
+from src.tool_capabilities import without_middle_mentions  # noqa: E402
 
 
 path = Path(__file__).resolve().parents[1] / "routes/chat_routes.py"
 tree = ast.parse(path.read_text(encoding="utf-8"))
 node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_AgentRenderState")
-namespace = {"THINKING_END": THINKING_END}
+namespace = {"THINKING_END": THINKING_END, "DRAFT_KEY": DRAFT_KEY, "NOTICE": NOTICE,
+             "without_middle_mentions": without_middle_mentions}
 exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), namespace)
 State = namespace["_AgentRenderState"]
 
@@ -92,11 +97,19 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def test_interrupted_draft_is_display_only_and_carries_conservative_history():
+@pytest.mark.parametrize("tools,context,private_after_outside", [
+    ([], (), False),
+    (["web_fetch"], (), False),
+    (["web_fetch", "manage_notes"], (), True),
+    (["manage_notes"], ("web page: https://example.test/",), True),
+])
+def test_interrupted_draft_is_display_only_and_says_what_the_turn_had_read(tools, context, private_after_outside):
     from core.models import ChatMessage, Session
     from src.tool_capabilities import ToolRunSecurityContext
 
-    state = State()
+    state = State(context_sources=context)
+    for tool in tools:
+        state.consume({"type": "tool_start", "tool": tool})
     state.consume({"type": "final_response", "content": "Intermediate answer"})
     state.consume({"delta": "Draft result"})
     text, metadata = state.interrupted({"model": "fixture"})
@@ -108,4 +121,6 @@ def test_interrupted_draft_is_display_only_and_carries_conservative_history():
     assert "Draft result" not in str(history) and "interrupted" in text
     gate = ToolRunSecurityContext()
     gate.observe_messages(history)
-    assert gate.private_read_after_outside and gate.external_origin_seen
+    assert gate.private_read_after_outside is private_after_outside
+    assert gate.external_origin_seen is bool(tools)
+    assert ("trusted" in metadata) is bool(tools)

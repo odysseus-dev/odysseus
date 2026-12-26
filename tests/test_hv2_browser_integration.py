@@ -1,6 +1,7 @@
 """Rendered browser evidence against a local authenticated fixture server."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import socket
@@ -91,8 +92,9 @@ def _open_session_menu_delete(page, session_id):
     raise AssertionError(f"Could not open delete menu for session {session_id}") from last_error
 
 
-def test_authenticated_browser_streams_and_isolates_tabs(tmp_path):
-    playwright = pytest.importorskip("playwright.sync_api")
+@contextmanager
+def fixture_server(tmp_path):
+    """Run the fixture app, and give its address and its log file."""
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
     environment = os.environ.copy()
@@ -125,86 +127,7 @@ def test_authenticated_browser_streams_and_isolates_tabs(tmp_path):
                     time.sleep(0.1)
             else:
                 pytest.fail("Fixture server did not start: " + log_path.read_text()[-2000:])
-
-            with playwright.sync_playwright() as p:
-                browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
-                context = browser.new_context(viewport={"width": 1440, "height": 960})
-                login = context.request.post(base + "/api/auth/login", data={
-                    "username": "alice", "password": "browser-password-1234"})
-                assert login.status == 200, login.text()
-                one = context.new_page()
-                one.goto(base + "/", wait_until="domcontentloaded")
-                _open_sessions(one)
-                one.locator('#session-list .session-item[data-session-id="browser-one"]').wait_for(timeout=15000)
-                one.locator('#session-list .session-item[data-session-id="browser-one"]').click()
-                if one.locator("#mode-agent-btn").get_attribute("aria-pressed") != "true":
-                    one.locator("#mode-agent-btn").click()
-                _send(one, "Tell me a short story about a cat.")
-                _wait_history(one, "Fixture answer in browser-one", log_path)
-                fixture_state = context.request.get(base + "/__hv2_fixture/state").json()
-                assert ["browser-one", "main"] in fixture_state["canonical_starts"], fixture_state
-                _send(one, "Tell me a short story about a dog.")
-                _wait_history(one, "Fixture answer in browser-one: Tell me a short story about a dog.", log_path)
-                assert "cat" in one.locator("#chat-history").inner_text()
-
-                two = context.new_page()
-                two.goto(base + "/", wait_until="domcontentloaded")
-                _open_sessions(two)
-                two.locator('#session-list .session-item[data-session-id="browser-two"]').wait_for(timeout=15000)
-                two.locator('#session-list .session-item[data-session-id="browser-two"]').click()
-                _send(one, "Tell me a long story and hold browser one.")
-                _send(two, "Tell me a long story and hold browser two.")
-                _wait_state(one, base, lambda state: {"one", "two"} <= set(state["started"]))
-                _wait_history(one, "Started one.", log_path)
-                _wait_history(two, "Started two.", log_path)
-                one.locator("button.send-btn:visible").click()
-                assert "Started one." not in two.locator("#chat-history").inner_text()
-                release = context.request.post(base + "/__hv2_fixture/release/two")
-                assert release.status == 200
-                _wait_history(two, "Finished two.", log_path)
-                assert "Finished two." not in one.locator("#chat-history").inner_text()
-                assert "Started one." not in two.locator("#chat-history").inner_text()
-
-                three = context.new_page()
-                three.goto(base + "/", wait_until="domcontentloaded")
-                _open_sessions(three)
-                three.locator('#session-list .session-item[data-session-id="browser-three"]').click()
-                _send(three, "Create a fixture document with the title Browser fixture document.")
-                doc_state = _wait_state(three, base, lambda state: state["document_count"] == 1)
-                assert doc_state["document_gate"] == [{"external_untrusted": False, "sources": []}]
-                _wait_state(three, base, lambda state: _run_is(state, "browser-three", "done", 0))
-                _send(two, "Explain the fixture provider failure.")
-                _wait_history(two, "Model request failed", log_path)
-                assert "Model request failed" in two.locator("#chat-history").inner_text()
-
-                _open_sessions(three)
-                three.locator('#session-list .session-item[data-session-id="browser-one"]').click()
-                _wait_history(three, "Fixture answer in browser-one: Tell me a short story about a dog.", log_path)
-                _open_session_menu_delete(three, "browser-three")
-                three.get_by_role("button", name="Delete", exact=True).click()
-                three.locator('#session-list .session-item[data-session-id="browser-three"]').wait_for(
-                    state="detached", timeout=15000)
-                _send(three, "Tell me a long story and hold browser three.")
-                held_run = _wait_state(three, base, lambda state: (
-                    "three" in state["started"] and _run_is(state, "browser-one", "running", 1)))["runs"]["browser-one"]
-                three.close()
-                _wait_state(one, base, lambda state: _run_is(state, "browser-one", "running", 0, held_run["id"]))
-                resumed = context.new_page()
-                resumed.goto(base + "/", wait_until="domcontentloaded")
-                _open_sessions(resumed)
-                with resumed.expect_response(
-                    lambda response: response.url.endswith("/api/chat/resume/browser-one")
-                    and response.status == 200,
-                    timeout=15000,
-                ) as resumption:
-                    resumed.locator('#session-list .session-item[data-session-id="browser-one"]').click()
-                assert resumption.value.headers["x-odysseus-run-id"] == held_run["id"]
-                release_three = context.request.post(base + "/__hv2_fixture/release/three")
-                assert release_three.status == 200
-                _wait_history(resumed, "Finished three.", log_path)
-                assert "Finished three." not in two.locator("#chat-history").inner_text()
-                _wait_state(resumed, base, lambda state: _run_is(state, "browser-one", "done", 0, held_run["id"]))
-                browser.close()
+            yield base, log_path
         finally:
             server.terminate()
             try:
@@ -212,3 +135,87 @@ def test_authenticated_browser_streams_and_isolates_tabs(tmp_path):
             except subprocess.TimeoutExpired:
                 server.kill()
                 server.wait(timeout=10)
+
+
+def test_authenticated_browser_streams_and_isolates_tabs(tmp_path):
+    playwright = pytest.importorskip("playwright.sync_api")
+    with fixture_server(tmp_path) as (base, log_path):
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
+            context = browser.new_context(viewport={"width": 1440, "height": 960})
+            login = context.request.post(base + "/api/auth/login", data={
+                "username": "alice", "password": "browser-password-1234"})
+            assert login.status == 200, login.text()
+            one = context.new_page()
+            one.goto(base + "/", wait_until="domcontentloaded")
+            _open_sessions(one)
+            one.locator('#session-list .session-item[data-session-id="browser-one"]').wait_for(timeout=15000)
+            one.locator('#session-list .session-item[data-session-id="browser-one"]').click()
+            if one.locator("#mode-agent-btn").get_attribute("aria-pressed") != "true":
+                one.locator("#mode-agent-btn").click()
+            _send(one, "Tell me a short story about a cat.")
+            _wait_history(one, "Fixture answer in browser-one", log_path)
+            fixture_state = context.request.get(base + "/__hv2_fixture/state").json()
+            assert ["browser-one", "main"] in fixture_state["canonical_starts"], fixture_state
+            _send(one, "Tell me a short story about a dog.")
+            _wait_history(one, "Fixture answer in browser-one: Tell me a short story about a dog.", log_path)
+            assert "cat" in one.locator("#chat-history").inner_text()
+
+            two = context.new_page()
+            two.goto(base + "/", wait_until="domcontentloaded")
+            _open_sessions(two)
+            two.locator('#session-list .session-item[data-session-id="browser-two"]').wait_for(timeout=15000)
+            two.locator('#session-list .session-item[data-session-id="browser-two"]').click()
+            _send(one, "Tell me a long story and hold browser one.")
+            _send(two, "Tell me a long story and hold browser two.")
+            _wait_state(one, base, lambda state: {"one", "two"} <= set(state["started"]))
+            _wait_history(one, "Started one.", log_path)
+            _wait_history(two, "Started two.", log_path)
+            one.locator("button.send-btn:visible").click()
+            assert "Started one." not in two.locator("#chat-history").inner_text()
+            release = context.request.post(base + "/__hv2_fixture/release/two")
+            assert release.status == 200
+            _wait_history(two, "Finished two.", log_path)
+            assert "Finished two." not in one.locator("#chat-history").inner_text()
+            assert "Started one." not in two.locator("#chat-history").inner_text()
+
+            three = context.new_page()
+            three.goto(base + "/", wait_until="domcontentloaded")
+            _open_sessions(three)
+            three.locator('#session-list .session-item[data-session-id="browser-three"]').click()
+            _send(three, "Create a fixture document with the title Browser fixture document.")
+            doc_state = _wait_state(three, base, lambda state: state["document_count"] == 1)
+            assert doc_state["document_gate"] == [{"external_untrusted": False, "sources": []}]
+            _wait_state(three, base, lambda state: _run_is(state, "browser-three", "done", 0))
+            _send(two, "Explain the fixture provider failure.")
+            _wait_history(two, "Model request failed", log_path)
+            assert "Model request failed" in two.locator("#chat-history").inner_text()
+
+            _open_sessions(three)
+            three.locator('#session-list .session-item[data-session-id="browser-one"]').click()
+            _wait_history(three, "Fixture answer in browser-one: Tell me a short story about a dog.", log_path)
+            _open_session_menu_delete(three, "browser-three")
+            three.get_by_role("button", name="Delete", exact=True).click()
+            three.locator('#session-list .session-item[data-session-id="browser-three"]').wait_for(
+                state="detached", timeout=15000)
+            _send(three, "Tell me a long story and hold browser three.")
+            held_run = _wait_state(three, base, lambda state: (
+                "three" in state["started"] and _run_is(state, "browser-one", "running", 1)))["runs"]["browser-one"]
+            three.close()
+            _wait_state(one, base, lambda state: _run_is(state, "browser-one", "running", 0, held_run["id"]))
+            resumed = context.new_page()
+            resumed.goto(base + "/", wait_until="domcontentloaded")
+            _open_sessions(resumed)
+            with resumed.expect_response(
+                lambda response: response.url.endswith("/api/chat/resume/browser-one")
+                and response.status == 200,
+                timeout=15000,
+            ) as resumption:
+                resumed.locator('#session-list .session-item[data-session-id="browser-one"]').click()
+            assert resumption.value.headers["x-odysseus-run-id"] == held_run["id"]
+            release_three = context.request.post(base + "/__hv2_fixture/release/three")
+            assert release_three.status == 200
+            _wait_history(resumed, "Finished three.", log_path)
+            assert "Finished three." not in two.locator("#chat-history").inner_text()
+            _wait_state(resumed, base, lambda state: _run_is(state, "browser-one", "done", 0, held_run["id"]))
+            browser.close()

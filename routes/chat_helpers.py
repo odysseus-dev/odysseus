@@ -22,6 +22,7 @@ from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
 from src.prompt_layout import retrieved_context_beside_latest_turn, with_time_context
 from src.prompt_security import untrusted_context_message
+from src.stopped_answers import with_resumed_draft
 from src.tool_history import project_tool_history, replay_enabled
 from src.attachment_refs import attachment_ref
 from routes.prefs_routes import _load_for_user as load_prefs_for_user
@@ -1373,7 +1374,7 @@ async def build_chat_context(
     # stale normal session id. Only the ephemeral incognito transcript is safe.
     context_msgs = _incognito_messages(session_id) if incognito else sess.get_context_messages()
     if not incognito and getattr(sess, "history", None):
-        context_msgs = _attach_history_coordinates(context_msgs, sess.history)
+        context_msgs = with_resumed_draft(_attach_history_coordinates(context_msgs, sess.history), sess.history)
     messages = preface + context_msgs
 
     route_messages = list(messages)

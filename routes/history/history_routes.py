@@ -16,6 +16,7 @@ from src.auth_helpers import effective_user, require_chat_api_token_scope
 from src.owner_identity import acting_owner
 from src.topic_analyzer import analyze_topics
 from src.upload_handler import reserve_message_upload_references
+from src.stopped_answers import DRAFT_KEY, asks_to_resume, is_stopped_record, shown_messages
 from src.tool_approval_scopes import sanitize_client_message_metadata
 from src.tool_capabilities import without_middle_mentions
 from src.tool_history import replayed_gate_sources
@@ -244,28 +245,8 @@ def _merge_continue_rows_to_delete(db_messages, db1, db2):
     return to_delete
 
 
-def _is_continue_interruption_message(message: Any) -> bool:
-    if isinstance(message, ChatMessage):
-        role = message.role
-        content = message.content
-    elif isinstance(message, dict):
-        role = message.get("role", "")
-        content = message.get("content", "")
-    else:
-        role = getattr(message, "role", "")
-        content = getattr(message, "content", "")
-    normalized = " ".join(str(content or "").strip().lower().split())
-    return role == "user" and (
-        "previous response was interrupted" in normalized
-        or normalized in {
-            "continue from where you left off.",
-            "continue from where you left off",
-        }
-    )
-
-
 def _has_immediate_continue_marker(messages: list[Any], idx1: int, idx2: int) -> bool:
-    return idx2 - idx1 == 2 and _is_continue_interruption_message(messages[idx1 + 1])
+    return idx2 - idx1 == 2 and asks_to_resume(messages[idx1 + 1])
 
 
 def _keep_count_before_message(db_messages, before_msg_id: str | None) -> int | None:
@@ -373,7 +354,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                     if not (entry.get("metadata") or {}).get("hidden")
                 ]
                 return {
-                    "history": _display_approvals(history_dict, request, session_id),
+                    "history": _display_approvals(shown_messages(history_dict), request, session_id),
                     "model": db_session.model,
                     "endpoint_url": db_session.endpoint_url,
                     "endpoint_id": getattr(db_session, "endpoint_id", None),
@@ -437,7 +418,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 db.close()
 
         return {
-            "history": _display_approvals(history_dict, request, session_id),
+            "history": _display_approvals(shown_messages(history_dict), request, session_id),
             "model": session.model,
             "endpoint_url": session.endpoint_url,
             "endpoint_id": getattr(session, "endpoint_id", None),
@@ -642,6 +623,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                     try: meta = json.loads(db_msg.meta_data)
                     except (json.JSONDecodeError, ValueError): pass
                 meta['edited'] = True
+                meta.pop(DRAFT_KEY, None)  # the user's own text replaces it
                 db_msg.meta_data = json.dumps(meta)
 
                 # Update in-memory history by matching _db_id
@@ -651,9 +633,11 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                         if isinstance(hmsg, ChatMessage):
                             hmsg.content = content
                             hmsg.metadata['edited'] = True
+                            hmsg.metadata.pop(DRAFT_KEY, None)
                         elif isinstance(hmsg, dict):
                             hmsg['content'] = content
                             hmsg['metadata']['edited'] = True
+                            hmsg['metadata'].pop(DRAFT_KEY, None)
                         break
 
                 db.commit()
@@ -674,34 +658,33 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
         _verify_session_owner(request, session_id)
         try:
             session = session_manager.get_session(session_id)
-            # Find last assistant message and add stopped metadata
-            for msg in reversed(session.history):
-                if (isinstance(msg, ChatMessage) and msg.role == 'assistant') or \
-                   (isinstance(msg, dict) and msg.get('role') == 'assistant'):
-                    if isinstance(msg, ChatMessage):
-                        if not msg.metadata:
-                            msg.metadata = {}
-                        msg.metadata['stopped'] = True
-                        if not msg.metadata.get('model'):
-                            msg.metadata['model'] = session.model
-                    else:
-                        if 'metadata' not in msg:
-                            msg['metadata'] = {}
-                        msg['metadata']['stopped'] = True
-                        if not msg['metadata'].get('model'):
-                            msg['metadata']['model'] = session.model
-                    break
+            # The answer that was stopped comes after the user's message. If it is
+            # not stored yet, the stream records the Stop with it, and the
+            # answer before it is not the one that was stopped.
+            msg = session.history[-1] if session.history else None
+            if isinstance(msg, ChatMessage) and msg.role == 'assistant':
+                if not msg.metadata:
+                    msg.metadata = {}
+                msg.metadata['stopped'] = True
+                if not msg.metadata.get('model'):
+                    msg.metadata['model'] = session.model
+            elif isinstance(msg, dict) and msg.get('role') == 'assistant':
+                if 'metadata' not in msg:
+                    msg['metadata'] = {}
+                msg['metadata']['stopped'] = True
+                if not msg['metadata'].get('model'):
+                    msg['metadata']['model'] = session.model
             # Also update in DB
             db = SessionLocal()
             try:
                 import json as _json
                 db_messages = (
                     db.query(DbChatMessage)
-                    .filter(DbChatMessage.session_id == session_id, DbChatMessage.role == 'assistant')
+                    .filter(DbChatMessage.session_id == session_id)
                     .order_by(DbChatMessage.timestamp.desc())
                     .first()
                 )
-                if db_messages:
+                if db_messages and db_messages.role == 'assistant':
                     meta = {}
                     if db_messages.meta_data:
                         try:
@@ -804,6 +787,9 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 return {"status": "ok", "merged": False, "reason": "no_continue_marker"}
 
             msg1, msg2 = session.history[idx1], session.history[idx2]
+            if is_stopped_record(msg2):
+                # Merging says that the answer was finished. This one was stopped again.
+                return {"status": "ok", "merged": False, "reason": "stopped"}
 
             content1 = msg1.content if isinstance(msg1, ChatMessage) else msg1.get('content', '')
             content2 = msg2.content if isinstance(msg2, ChatMessage) else msg2.get('content', '')

@@ -25,6 +25,7 @@ from src.owner_identity import DEFAULT_LOCAL_OWNER
 from src.session_image_cleanup import _generated_image_path_for_cleanup, session_image_refs
 from src.session_actions import is_session_recently_active
 from src.upload_handler import reserve_message_upload_references
+from src.stopped_answers import is_cancelled_placeholder, is_stopped_record, shown_content
 from src.tool_approval_scopes import sanitize_client_message_metadata
 
 
@@ -836,6 +837,8 @@ def setup_session_routes(
         except (AttributeError, TypeError, ValueError) as exc:
             raise HTTPException(400, "Invalid message attachment metadata") from exc
         for m in messages:
+            if is_cancelled_placeholder(m) and sess.history and is_stopped_record(sess.history[-1]):
+                continue  # the server already recorded this Stop
             sess.add_message(ChatMessage(
                 m["role"],
                 m["content"],
@@ -1122,7 +1125,7 @@ def setup_session_routes(
                 "name": session.name,
                 "model": session.model,
                 "exported": datetime.now().isoformat(),
-                "messages": [{"role": m.role, "content": m.content} for m in session.history],
+                "messages": [{"role": m.role, "content": shown_content(m.content, m.metadata)} for m in session.history],
             }
             out_name = filename or f"conversation_{safe_name}_{timestamp}.json"
             return Response(
@@ -1135,7 +1138,7 @@ def setup_session_routes(
             lines = []
             for m in session.history:
                 lines.append(f"[{m.role.upper()}]")
-                lines.append(_content_to_text(m.content))
+                lines.append(_content_to_text(shown_content(m.content, m.metadata)))
                 lines.append("")
             out_name = filename or f"conversation_{safe_name}_{timestamp}.txt"
             return Response(
@@ -1158,7 +1161,7 @@ def setup_session_routes(
             ]
             for m in session.history:
                 cls = "user" if m.role == "user" else "ai"
-                content = _content_to_text(m.content).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                content = _content_to_text(shown_content(m.content, m.metadata)).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                 content = content.replace("\n", "<br>")
                 html_parts.append(f'<div class="msg {cls}"><div class="role">{m.role}</div>{content}</div>')
             html_parts.append("</body></html>")
@@ -1177,7 +1180,7 @@ def setup_session_routes(
         markdown_lines.append("\n---\n")
         for message in session.history:
             role = message.role.upper()
-            content = _content_to_text(message.content)
+            content = _content_to_text(shown_content(message.content, message.metadata))
             markdown_lines.append(f"### {role}")
             markdown_lines.append(f"{content}\n")
             markdown_lines.append("---\n")

@@ -316,6 +316,7 @@ async def test_forwarder_streams_progress_and_joins_the_running_tool_on_close(mo
 async def test_route_never_replays_an_interrupted_agent_claim(monkeypatch, disconnect):
     from core.models import Session
     from src.agent_runtime.canonical_history import retained_history_provenance
+    from src.stopped_answers import shown_messages
     from src.tool_capabilities import ToolRunSecurityContext
 
     state = {}
@@ -341,4 +342,5 @@ async def test_route_never_replays_an_interrupted_agent_claim(monkeypatch, disco
     assert "unchecked fixture" not in str(replay)
     gate = ToolRunSecurityContext()
     gate.observe_messages(replay)
-    assert gate.private_read_after_outside and gate.external_origin_seen
+    assert not gate.private_read_after_outside and not gate.external_origin_seen
+    assert shown_messages([saved.to_dict()])[0]["content"] == "unchecked fixture"

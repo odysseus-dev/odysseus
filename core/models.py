@@ -8,6 +8,7 @@ These are simple datacontainers. All persistence is handled by SessionManager.
 from dataclasses import dataclass
 from typing import Dict, List, Any, Optional, TYPE_CHECKING
 
+from src.stopped_answers import without_draft
 from src.tool_approval_scopes import (
     CHAT_SESSION_APPROVAL_CONTEXT_MARKER,
     CHAT_SESSION_APPROVAL_DECISION,
@@ -203,7 +204,7 @@ class Session:
             for msg in self.history
             if (msg.metadata or {}).get("source") != "slash"
         ]
-        messages = [_without_stored_approval_marker(message) for message in messages]
+        messages = [without_draft(_without_stored_approval_marker(message)) for message in messages]
         # A stored summary may contain earlier tool output even when legacy
         # compaction discarded its provenance. Stored negative markers cannot
         # establish trust; derive a positive marker while this text is retained.

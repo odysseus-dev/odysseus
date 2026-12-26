@@ -96,9 +96,10 @@ from src.tool_policy import (
     web_search_enabled_for_turn,
 )
 from src.tool_approvals import tool_approval_store
-from src.tool_capabilities import ToolRunSecurityContext
+from src.stopped_answers import DRAFT_KEY, NOTICE, is_cancelled_placeholder
+from src.tool_capabilities import ToolRunSecurityContext, gate_sources, without_middle_mentions
 from src.tool_approval_scopes import stamp_chat_session_grant
-from src.tool_history import REPLAY_ONLY_EVENT_KEYS
+from src.tool_history import REPLAY_ONLY_EVENT_KEYS, is_projected_tool_history
 from src.tool_security import delegated_credential_blocked_tools
 from src.workspace_paths import backend_workspace_path
 from src.client_tool_contract import TUI_CLIENT_TOOL_NAMES
@@ -428,8 +429,10 @@ def _native_runtime_requires_local_browser(client_runtime_context):
 class _AgentRenderState:
     """Track replacement snapshots versus resumed synthesis at the SSE boundary."""
 
-    def __init__(self, takeover=None, images_as_links=False):
+    def __init__(self, takeover=None, images_as_links=False, context_sources=()):
         self.takeover = takeover  # why a teacher answers instead of the chosen model
+        self.context_sources = tuple(context_sources)  # untrusted text that was added for this turn only
+        self.tools = []  # tools that started or gave a result, in that order
         self.images_as_links = images_as_links  # see ToolRunSecurityContext.images_as_links
         self.owner = "streamed"
         self.content = ""
@@ -442,6 +445,10 @@ class _AgentRenderState:
         if event.get("type") == "agent_step":
             self._round_start = len(self.content)
             self.images_as_links |= event.get("images_as_links") is True
+        elif event.get("type") in ("tool_start", "tool_output"):
+            tool = str(event.get("tool") or "unknown tool")
+            if self.tools[-1:] != [tool]:
+                self.tools.append(tool)
         elif event.get("delta") == THINKING_END and not event.get("thinking"):
             # What this round wrote so far was reasoning without an opening tag.
             self.reasoning += self.content[self._round_start:]
@@ -484,13 +491,25 @@ class _AgentRenderState:
             result["images_as_links"] = True
         return result
 
+    @property
+    def sources(self):
+        return [*self.context_sources, *(f"tool result: {tool}" for tool in self.tools)]
+
     def interrupted(self, metadata):
-        # The live UI can still show the draft. History, including raw history
-        # used by compaction, must never assert an unchecked result.
-        return ("[Agent interrupted before verification. Check any actions before retrying.]",
-                self.metadata({**metadata, "stopped": True, "unverified": True,
-                               "trusted": False, "source": "prior tool results",
-                               "tool_gate_untrusted": True}))
+        """What the chat keeps of a stopped answer.
+
+        The history of the model gets a notice, also where it is compacted: it
+        must never assert an unchecked result. The draft is kept for the chat.
+        No tool result is stored for this turn, so the message itself says what
+        the turn had read. Without any, it restricts nothing.
+        """
+        result = self.metadata({**metadata, "stopped": True, "unverified": True})
+        if self.content.strip():
+            result[DRAFT_KEY] = self.content
+        if self.sources:
+            result.update(trusted=False, tool_gate_untrusted=True,
+                          source="; ".join(without_middle_mentions(self.sources)))
+        return NOTICE, result
 
     def message_saved(self, message_id):
         return self.metadata({"type": "message_saved", "id": message_id})
@@ -4493,6 +4512,17 @@ def setup_chat_routes(
         _chat_context = ToolRunSecurityContext()
         _chat_context.observe_messages(ctx.messages)
         _images_as_links = {"images_as_links": True} if _chat_context.images_as_links else {}
+        # Untrusted text added for this turn. The chat does not store it, unlike its own messages.
+        _turn_sources = [
+            source for message in ctx.messages
+            if message.get("role") == "user" and "_history_coord" not in message
+            and not is_projected_tool_history(message)
+            and (message.get("metadata") or {}).get("trusted") is False
+            and message["metadata"].get("tool_gate_untrusted") is True
+            for source in gate_sources(message["metadata"])
+        ]
+        if external_untrusted_context_seen:
+            _turn_sources.append("prior tool results")  # of an approval card, which does not name them
 
         def _append_stream_message(reply):
             if _images_as_links:
@@ -4716,7 +4746,7 @@ def setup_chat_routes(
                 yield f"data: {json.dumps({'type': 'context_trimmed', 'data': {'context_length': ctx.context_length, 'messages_before': ctx.context_messages_before_trim, 'messages_after': ctx.context_messages_after_trim, 'tokens_before': ctx.context_tokens_before_trim, 'tokens_after': ctx.context_tokens_after_trim}})}\n\n"
 
             full_response = ""
-            _render_state = _AgentRenderState()
+            _render_state = _AgentRenderState(context_sources=_turn_sources)
             thinking_response = ""
             last_metrics = None
 
@@ -5420,7 +5450,8 @@ def setup_chat_routes(
                                             yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
                                     _render_state = _AgentRenderState(takeover={
                                         key: data.get(key) for key in ("model", "student_failure")},
-                                        images_as_links=_render_state.images_as_links)
+                                        images_as_links=_render_state.images_as_links,
+                                        context_sources=_render_state.sources)
                                     _requested_model = data.get("model") or _requested_model
                                     _agent_requested_route = {}
                                     _agent_actual_endpoint_id = _agent_actual_endpoint_label = None
@@ -5618,7 +5649,9 @@ def setup_chat_routes(
                     # outer finally from running and left _active_streams
                     # with a stale entry).
                     try:
-                        if (not _terminal_saved and full_response and not incognito and _stream_session_current()
+                        # A tool may have acted before the first word, so its start alone is worth a record.
+                        if (not _terminal_saved and (full_response or _render_state.tools)
+                                and not incognito and _stream_session_current()
                                 and _request_authority.owner_is_current()):
                             logger.info("Client disconnected mid-stream for session %s, recording interrupted draft (%d chars)", session, len(full_response))
                             _stopped_content2, _stopped_md2 = _render_state.interrupted(
@@ -5643,6 +5676,9 @@ def setup_chat_routes(
                                     ],
                                 },
                             )
+                            if sess.history and is_cancelled_placeholder(sess.history[-1]):
+                                # The page had seen no text and saved its own record of this Stop.
+                                session_manager.truncate_messages(session, len(sess.history) - 1)
                             _append_stream_message(ChatMessage("assistant", _stopped_content2, metadata=_stopped_md2))
                             session_manager.save_sessions()
                     except Exception:
