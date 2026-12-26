@@ -1211,10 +1211,11 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         version = document.get("version") if isinstance(document, dict) else None
         if type(version) is int and version < 6:
             authority = _narrow_legacy_task_authority(authority, prompt, task_type, action)
-        # A task that its creator limited to nothing stays without tools.
-        limited_to_nothing = authority.inherited and not authority.grants
+        # Continuation marks even direct schedules as inherited. Only a
+        # direct schedule may pick up newly trusted tools at run time.
+        direct_schedule = not authority.inherited
         authority = _task_authority_for(authority, owner, session_id)
-        return _with_trusted_mcp(authority, prompt) if task_type == "llm" and not limited_to_nothing else authority
+        return _with_trusted_mcp(authority, prompt) if task_type == "llm" and direct_schedule else authority
     except (ValueError, TypeError, KeyError, AttributeError):
         return RequestAuthority.empty(owner=owner, session_id=session_id)
 

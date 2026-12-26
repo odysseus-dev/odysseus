@@ -300,3 +300,16 @@ def test_a_task_that_was_limited_to_nothing_stays_that_way(trusted, security_adm
     nothing = RequestAuthority.admitted_empty(owner="alice")
     limited = seal_task_authority(prompt, "llm", None, owner="alice", parent_authority=nothing)
     assert not _granted(restore_task_authority(limited, prompt, "llm", None, owner="alice", session_id="s1"))
+
+
+def test_new_trust_cannot_expand_a_nonempty_inherited_task(harbor, security_admin):
+    prompt = "Summarize my notes"
+    parent = _authority(security_admin, prompt)
+    snapshot = seal_task_authority(prompt, "llm", None, owner="alice", parent_authority=parent)
+    sealed = RequestAuthority.from_dict(json.loads(snapshot)["authority"])
+    assert sealed.inherited and _granted(sealed) and READ not in _granted(parent)
+    for trust in (set(), {"a1b2c3d4"}, set()):
+        harbor._trusted_servers = trust
+        current = restore_task_authority(snapshot, prompt, "llm", None, owner="alice", session_id="s1")
+        assert current.grants == sealed.grants
+        assert current.backend_resources == sealed.backend_resources
