@@ -1761,9 +1761,9 @@ def test_api_models_rejects_api_token_without_chat_scope(monkeypatch):
 
 def test_api_models_scopes_api_token_to_token_owner(monkeypatch):
     rows = [
-        _route_ep("alice", "http://alice.example/v1", cached_models=["alice-model"], owner="alice"),
-        _route_ep("shared", "http://shared.example/v1", cached_models=["shared-model"], owner=None),
-        _route_ep("bob", "http://bob.example/v1", cached_models=["bob-model"], owner="bob"),
+        _route_ep("alice", "http://127.0.0.1:8100/v1", cached_models=["alice-model"], owner="alice"),
+        _route_ep("shared", "http://127.0.0.1:8102/v1", cached_models=["shared-model"], owner=None),
+        _route_ep("bob", "http://127.0.0.1:8103/v1", cached_models=["bob-model"], owner="bob"),
     ]
     db = _RouteDb(rows)
     router = model_routes.setup_model_routes(model_discovery=None)
@@ -1798,9 +1798,9 @@ def test_api_models_scopes_api_token_to_token_owner(monkeypatch):
 
 def test_api_models_admin_owned_token_does_not_reuse_cookie_admin_inventory(monkeypatch):
     rows = [
-        _route_ep("admin", "http://admin.example/v1", cached_models=["admin-model"], owner="admin"),
-        _route_ep("shared", "http://shared.example/v1", cached_models=["shared-model"], owner=None),
-        _route_ep("alice", "http://alice.example/v1", cached_models=["alice-model"], owner="alice"),
+        _route_ep("admin", "http://127.0.0.1:8101/v1", cached_models=["admin-model"], owner="admin"),
+        _route_ep("shared", "http://127.0.0.1:8102/v1", cached_models=["shared-model"], owner=None),
+        _route_ep("alice", "http://127.0.0.1:8100/v1", cached_models=["alice-model"], owner="alice"),
     ]
     db = _RouteDb(rows)
     router = model_routes.setup_model_routes(model_discovery=None)
@@ -1839,8 +1839,8 @@ def test_api_models_admin_owned_token_does_not_reuse_cookie_admin_inventory(monk
 @pytest.mark.parametrize("refresh_kwargs", [{"refresh": True}, {"background": True}])
 def test_api_models_api_token_never_starts_global_refresh(monkeypatch, refresh_kwargs):
     rows = [
-        _route_ep("alice", "http://alice.example/v1", cached_models=["alice-model"], owner="alice"),
-        _route_ep("bob", "http://bob.example/v1", cached_models=["bob-model"], owner="bob"),
+        _route_ep("alice", "http://127.0.0.1:8100/v1", cached_models=["alice-model"], owner="alice"),
+        _route_ep("bob", "http://127.0.0.1:8103/v1", cached_models=["bob-model"], owner="bob"),
     ]
     db = _RouteDb(rows)
     router = model_routes.setup_model_routes(model_discovery=None)
