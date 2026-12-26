@@ -1939,6 +1939,25 @@ export function _renderRunningTab() {
   }
 
   const _adminCard = group.querySelector('.admin-card');
+  group.querySelector('.cookbook-legacy-stops')?.remove();
+  // Old deadlines are display data only. Never schedule a stop from them.
+  const legacy = tasks.filter(task => task._scheduledStopAtMs && !['stopped', 'done', 'completed'].includes(task.status));
+  if (legacy.length) {
+    const warning = document.createElement('div');
+    warning.className = 'cookbook-legacy-stops';
+    warning.setAttribute('role', 'alert');
+    warning.textContent = 'Previous stop times no longer apply. Verify each model and host, then manually stop any remaining server in Active or on its host.';
+    const list = document.createElement('ul');
+    for (const task of legacy) {
+      const row = document.createElement('li');
+      const deadline = new Date(Number(task._scheduledStopAtMs));
+      row.textContent = [task.name || task.modelId, task.sessionId, task.remoteHost || 'Local',
+        Number.isFinite(deadline.getTime()) ? deadline.toLocaleString() : 'unknown deadline'].filter(Boolean).join(' · ');
+      list.appendChild(row);
+    }
+    warning.appendChild(list);
+    (_adminCard || group).prepend(warning);
+  }
   function _ensureSection(cls, label, items) {
     let sec = group.querySelector('.' + cls);
     if (!sec) {

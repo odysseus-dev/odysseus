@@ -47,3 +47,23 @@ def test_a_server_from_elsewhere_is_listed_with_its_status():
                             cwd=ROOT, capture_output=True, text=True, timeout=90)
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(result.stdout) == {"tab": "Active", "status": "stopped"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+def test_active_warns_about_legacy_deadline_without_stopping_the_server():
+    script = SCRIPT.replace("ts: 1,", "ts: 1, _scheduledStopAtMs: 1, remoteHost: 'gpu-test',")
+    script = script.replace("status: 'stopped'", "status: 'ready'")
+    script = script.replace("  await page.route", "  const stops = [];\n  await page.route")
+    script = script.replace("    const path =", "    if (route.request().url().includes('stop')) stops.push(route.request().url());\n    const path =")
+    script = script[:script.index("  const shown")] + """
+  const warning = page.locator('.cookbook-legacy-stops');
+  await warning.waitFor({state: 'attached', timeout: 8000});
+  console.log(JSON.stringify({message: await warning.textContent(), stops}));
+} finally { await browser.close(); }
+"""
+    result = subprocess.run(["node", "--input-type=module", "--eval", script],
+                            cwd=ROOT, capture_output=True, text=True, timeout=90)
+    assert result.returncode == 0, result.stderr
+    shown = json.loads(result.stdout)
+    assert not shown["stops"]
+    assert all(value in shown["message"] for value in ("manually stop", "serve-1", "gpu-test", "Model-8B"))
