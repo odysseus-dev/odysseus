@@ -22,7 +22,7 @@ import jsonschema
 
 from . import runtime_hooks
 from .canonical_errors import RunValidationError
-from .canonical_history import retained_history_provenance, validate_raw_history
+from .canonical_history import gate_timeline, retained_history_provenance, validate_raw_history
 from .canonical_provider import (
     CANDIDATE_ROUND_FRAMING_ERRORS,
     CandidateRound,
@@ -927,16 +927,12 @@ async def stream_execution(options, profile):
             provenance_owner=effective_authority.owner,
             provenance_workspace=effective_authority.workspace,
         )
-        gate_history = retained_history_provenance(history)
         if hook is not None or not profile.compact:
-            # Keep ingress-only markers, but never run the retained timeline
-            # again after observing another copy of those same events.
-            ingress = raw_history if hook is not None else options['messages']
-            retained_metadata = [message.get("metadata") for message in history if message.get("metadata")]
-            extra = [message for message in ingress
-                     if message.get("metadata") and message["metadata"] not in retained_metadata]
-            security.observe_messages(extra)
-        security.observe_messages(gate_history)
+            # Trimming can drop the page that asked for private data and keep a
+            # later result of the same tool, so the gate follows the untrimmed order.
+            security.observe_messages(gate_timeline(raw_history, options['messages'] if hook is None else ()))
+        else:
+            security.observe_messages(retained_history_provenance(history))
         upload_context = None
         if options.get('uploaded_files'):
             from .route_request import inline_uploaded_files_context

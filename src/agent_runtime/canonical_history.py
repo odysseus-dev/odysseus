@@ -320,3 +320,26 @@ def retained_history_provenance(messages: Sequence[Mapping[str, Any]]) -> list[d
         else:
             projected.clear()
     return ordered
+
+
+def gate_timeline(raw_history: Sequence[Mapping[str, Any]],
+                  ingress: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
+    """The gate input of the whole conversation, also of what trimming leaves out of the request.
+
+    Whether private data was read after outside text depends on the order, so
+    each message is observed once and in its place. ``validate_raw_history``
+    ends with the messages of *ingress*, one for one, and can put the stored
+    copy of a message in place of the one that was sent. If their metadata
+    differs, both copies count.
+    """
+    first = len(raw_history) - len(ingress)
+    if first < 0:
+        raise RunValidationError("Conversation history lost messages of the request")
+    sent = {id(raw_history[first + index]): message for index, message in enumerate(ingress)}
+    timeline = []
+    for entry in retained_history_provenance(raw_history):
+        copy_sent = sent.get(id(entry))
+        if copy_sent is not None and (copy_sent.get("metadata") or {}) != (entry.get("metadata") or {}):
+            timeline.append(copy_sent)
+        timeline.append(entry)
+    return timeline
