@@ -16,7 +16,7 @@ from mcp.types import Tool, TextContent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.memory import MemoryStoreUnreadable, rewrite_memory
+from src.memory import MemoryStoreUnreadable, SharedMemoryId, drop_memory, only_memory, rewrite_memory
 
 server = Server("memory")
 
@@ -71,7 +71,10 @@ def _visible(entries: list[dict]) -> list[dict]:
 def _change_one(memory_id: str, edit) -> dict:
     """Apply ``edit(entries, entry)`` to the visible memory whose id starts with ``memory_id``."""
     def apply(entries):
-        entry = next((e for e in _visible(entries) if str(e.get("id") or "").startswith(memory_id)), None)
+        try:
+            entry = only_memory([e for e in _visible(entries) if str(e.get("id") or "").startswith(memory_id)])
+        except SharedMemoryId as error:
+            raise _Refused(f"Error: {error}") from error
         if entry is None:
             raise _Refused(f"Error: Memory '{memory_id}' not found")
         edit(entries, entry)
@@ -149,7 +152,7 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
         return _text_result(f"Unknown tool: {name}")
 
     # Loaded with the first call, like the managers, to keep the start quick.
-    from services.memory.remember import index_memory, remember
+    from services.memory.remember import index_id, remember
 
     _ensure_init()
     if not _memory_manager:
@@ -200,19 +203,15 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
         if not memory_id or not new_text:
             return _text_result("Error: edit needs memory_id and text")
         entry = _change_one(memory_id, lambda _entries, entry: rewrite_memory(entry, new_text, reason="edited"))
-        index_memory(_memory_vector, entry)
+        index_id(_memory_vector, _memory_manager, entry["id"])
         return _text_result(f"Memory updated: {new_text}")
 
     elif action == "delete":
         memory_id = arguments.get("memory_id", "")
         if not memory_id:
             return _text_result("Error: delete needs memory_id")
-        entry = _change_one(memory_id, lambda entries, entry: entries.remove(entry))
-        if _memory_vector and _memory_vector.healthy:
-            try:
-                _memory_vector.remove(entry["id"])
-            except Exception:
-                pass
+        entry = _change_one(memory_id, drop_memory)
+        index_id(_memory_vector, _memory_manager, entry["id"])
         deleted_text, deleted_category = entry.get("text", ""), entry.get("category", "")
         cat = f"[{deleted_category}] " if deleted_category else ""
         snippet = deleted_text if len(deleted_text) <= 120 else deleted_text[:117] + "..."

@@ -23,7 +23,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from src.constants import GENERATED_IMAGES_DIR
-from src.memory import MemoryStoreUnreadable, rewrite_memory
+from src.memory import MemoryStoreUnreadable, SharedMemoryId, drop_memory, only_memory, rewrite_memory
 
 logger = logging.getLogger(__name__)
 
@@ -276,7 +276,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
     if bound is not None:
         bound.validate()
 
-    from services.memory.remember import index_memory, remember
+    from services.memory.remember import index_id, remember
     from src.agent_runtime.identity import digest
     from src.agent_runtime.journal import ResourceCommit, record_resource_commit
 
@@ -340,13 +340,13 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
             return stored == memory_id if bound is not None else stored.startswith(memory_id)
 
         def apply(memories):
-            entry = next(filter(selected, memories), None)
-            if entry is None or (owner and entry.get("owner") != owner):
+            entry = only_memory([m for m in memories if selected(m) and (not owner or m.get("owner") == owner)])
+            if entry is None:
                 return None
             if action == "edit":
                 rewrite_memory(entry, new_text, reason="edited")
             else:
-                memories.remove(entry)
+                drop_memory(memories, entry)
             return entry
 
         try:
@@ -354,15 +354,16 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         except MemoryStoreUnreadable as e:
             logger.error("Refusing to %s memory, store unreadable: %s", action, e)
             return {"error": _MEMORY_UNREADABLE}
+        except SharedMemoryId as e:
+            return {"error": str(e)}
         if entry is None:
             return {"error": f"Memory '{memory_id}' not found"}
         if action == "delete":
-            if _memory_vector is not None and _memory_vector.healthy:
-                _memory_vector.remove(entry["id"])
+            index_id(_memory_vector, _memory_manager, entry["id"])
             return {"action": "delete", "memory_id": memory_id, "results": f"Memory '{memory_id}' deleted"}
         record_resource_commit(ResourceCommit("memory", entry.get("owner"), entry["id"],
                                               digest(entry), new_text, "update"))
-        index_memory(_memory_vector, entry)
+        index_id(_memory_vector, _memory_manager, entry["id"])
         return {"action": "edit", "memory_id": memory_id, "results": f"Memory updated: {new_text}"}
 
     elif action == "search":

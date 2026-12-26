@@ -536,6 +536,10 @@ function toggleSelectAll() {
 
 async function bulkDelete() {
   if (selectedIds.size === 0) return;
+  if (await separateFirst(selectedIds)) {
+    exitSelectMode();
+    return;
+  }
   const count = selectedIds.size;
   if (!await uiModule.styledConfirm(`Delete ${count} ${count === 1 ? 'memory' : 'memories'}?`, { confirmText: 'Delete', danger: true })) return;
 
@@ -557,6 +561,31 @@ async function bulkDelete() {
   exitSelectMode();
   await loadMemories();
   showToast(`Deleted ${deleted} ${deleted === 1 ? 'memory' : 'memories'}`);
+}
+
+// ---- Memories that share an id ----
+
+// Restoring an older backup could store two memories under one id. The server
+// refuses to guess which one a change is meant for, so each gets its own first.
+const sharesId = (id) => memories.filter(memory => memory.id === id).length > 1;
+
+/** Offer to separate such memories. Returns true if the change has to wait for that. */
+async function separateFirst(ids) {
+  const shared = [...new Set(ids)].filter(sharesId);
+  if (!shared.length) return false;
+  if (!await uiModule.styledConfirm('Several memories were stored under one ID, so this change could reach the wrong one. Give each its own ID? The memories stay as they are.', { confirmText: 'Separate' })) return true;
+  try {
+    for (const id of shared) {
+      const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(id)}/separate`, { method: 'POST' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    }
+    showToast('Separated. Each memory can be changed now.');
+  } catch (error) {
+    console.error('Failed to separate memories:', error);
+    showError('Failed to separate the memories');
+  }
+  await loadMemories();
+  return true;
 }
 
 // ---- Earlier versions ----
@@ -591,6 +620,7 @@ function earlierVersions(memory) {
 }
 
 async function restoreVersion(memoryId, position, text) {
+  if (await separateFirst([memoryId])) return;
   try {
     const response = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(memoryId)}/restore`, {
       method: 'POST',
@@ -1128,6 +1158,10 @@ export function renderMemoryList() {
 // ---- Inline edit with category picker ----
 
 function startInlineEdit(item, memory) {
+  if (sharesId(memory.id)) {
+    separateFirst([memory.id]);
+    return;
+  }
   item.innerHTML = '';
   item.className = 'memory-item memory-item-editing';
 
@@ -1287,6 +1321,7 @@ export async function addNewMemory() {
 }
 
 async function togglePin(id, pinned) {
+  if (await separateFirst([id])) return;
   try {
     const res = await fetch(`${window.location.origin}/api/memory/${id}/pin`, {
       method: 'POST',
@@ -1306,7 +1341,7 @@ async function togglePin(id, pinned) {
 
 export async function deleteMemory(id) {
   const memory = memories.find(m => m.id === id);
-  if (!memory) return;
+  if (!memory || await separateFirst([id])) return;
 
   if (!await uiModule.styledConfirm(`Delete this memory?\n"${memory.text}"`, { confirmText: 'Delete', danger: true })) return;
 

@@ -68,6 +68,24 @@ def index_memory(vector: Any, entry: Memory) -> None:
         logger.warning("Memory vector add failed for %s: %s", entry["id"], error)
 
 
+def index_id(vector: Any, manager: Any, memory_id: str) -> None:
+    """Bring the index in line with what is stored under one id, after a change or a deletion.
+
+    The index is shared by all accounts and holds one text per id. An id that
+    two entries share is left out, as the index repair does.
+    """
+    if vector is None or not getattr(vector, "healthy", True):
+        return
+    stored = [entry for entry in manager.load_all() if entry.get("id") == memory_id]
+    if len(stored) == 1:
+        index_memory(vector, stored[0])
+        return
+    try:
+        vector.remove(memory_id)
+    except Exception as error:
+        logger.warning("Memory vector removal failed for %s: %s", memory_id, error)
+
+
 def announce(owner: Optional[str], count: int = 1) -> None:
     """Count new or changed memories towards the automatic tidy."""
     try:

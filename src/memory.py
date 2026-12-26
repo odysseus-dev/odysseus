@@ -26,6 +26,32 @@ class MemoryStoreUnreadable(RuntimeError):
     """
 
 
+class SharedMemoryId(ValueError):
+    """Several memories of one person have the same id, so it does not name one of them."""
+
+    def __init__(self):
+        super().__init__("Several memories share this ID, so the change could reach the wrong one. "
+                         "Separate them on the memory page first.")
+
+
+def only_memory(matches: List[Dict]) -> Dict | None:
+    """The entry that ``matches`` stands for. The caller has already limited it to the owner.
+
+    Restoring an older backup could store two entries under one id. Changing
+    the first of them might change the wrong memory, so that is refused.
+    """
+    if not matches:
+        return None
+    if sum(entry.get("id") == matches[0].get("id") for entry in matches) > 1:
+        raise SharedMemoryId()
+    return matches[0]
+
+
+def drop_memory(entries: List[Dict], entry: Dict) -> None:
+    """Remove exactly this entry, not the first one that looks the same."""
+    entries[:] = [other for other in entries if other is not entry]
+
+
 def tokenize(text: str) -> List[str]:
     """Simple tokenizer that splits on whitespace and removes punctuation."""
     return [word.strip('.,!?";') for word in text.split()]

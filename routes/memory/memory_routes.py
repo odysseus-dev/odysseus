@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 import time
+import uuid
 from datetime import datetime
 import logging
 
@@ -28,9 +29,9 @@ from core.session_manager import SessionManager
 from src.request_models import MemoryAddRequest
 from core.database import SessionLocal
 from src.llm_core import llm_call_async
-from services.memory.remember import index_memory, remember
+from services.memory.remember import index_id, index_memory, remember
 from services.memory.tidy import ask_model, tidy_memories
-from src.memory import rewrite_memory
+from src.memory import SharedMemoryId, drop_memory, only_memory, rewrite_memory
 from src.auth_helpers import get_current_user, require_user
 from src.endpoint_resolver import resolve_endpoint
 from src.task_endpoint import resolve_task_endpoint
@@ -68,38 +69,40 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         if user is not None and getattr(session_obj, "owner", None) != user:
             raise HTTPException(404, "Session not found")
 
-    def _verify_memory_owner(memory: dict, user: Optional[str]):
-        """Raise 404 if user doesn't own this memory.
+    def _change_id(request: Request, memory_id: str, change: Callable[[list, list], Any], *, index: bool = True):
+        """Apply ``change(entries, own)``, where ``own`` are the caller's memories with this id.
 
-        SECURITY: strict ownership — previously `mem_owner and mem_owner != user`
-        allowed any user to read/edit/delete memories with an empty/null owner
-        field, which leaked legacy data across the multi-user deploy.
+        Another account can have the same id. Its memories are never in ``own``.
         """
-        if user is None:
-            return  # Auth disabled
-        if memory.get("owner") != user:
-            raise HTTPException(404, "Memory not found")
-
-    def change_one(request: Request, memory_id: str, edit: Optional[Callable[[dict], None]]) -> dict:
-        """Edit one of the caller's memories in the store, or delete it if ``edit`` is None."""
         user = _owner(request)
 
         def apply(entries):
-            matches = [e for e in entries if isinstance(e, dict) and e.get("id") == memory_id]
-            entry = next((e for e in matches if user is None or e.get("owner") == user), None)
-            if entry is None:
+            own = [e for e in entries if isinstance(e, dict) and e.get("id") == memory_id
+                   and (user is None or e.get("owner") == user)]
+            if not own:
                 raise HTTPException(404, f"Memory item {memory_id} not found")
-            _verify_memory_owner(entry, user)
-            if len(matches) != 1:
-                raise HTTPException(409, "Ambiguous memory ID. Resolve duplicate records before editing.")
+            return change(entries, own)
+
+        with _store_errors():
+            result = memory_manager.change(apply)
+        if index:
+            index_id(memory_vector, memory_manager, memory_id)
+        return result
+
+    def change_one(request: Request, memory_id: str, edit: Optional[Callable[[dict], None]], **options) -> dict:
+        """Edit one of the caller's memories in the store, or delete it if ``edit`` is None."""
+        def change(entries, own):
+            try:
+                entry = only_memory(own)
+            except SharedMemoryId as error:
+                raise HTTPException(409, str(error)) from error
             if edit is None:
-                entries.remove(entry)
+                drop_memory(entries, entry)
             else:
                 edit(entry)
             return entry
 
-        with _store_errors():
-            return memory_manager.change(apply)
+        return _change_id(request, memory_id, change, **options)
 
     @router.post("/debug")
     def debug_memory_relevance(request: Request, query: str = Form(...)):
@@ -513,8 +516,26 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         def pin(entry):
             entry["pinned"] = pinned
 
-        change_one(request, memory_id, pin)
+        change_one(request, memory_id, pin, index=False)
         return {"ok": True, "pinned": pinned}
+
+    @router.post("/{memory_id}/separate")
+    def separate_memories(request: Request, memory_id: str):
+        """Give each of the caller's memories that share this id an id of its own.
+
+        Only on request, because an id is what other records refer to. The
+        first keeps it. Nothing else changes, and memories of other accounts
+        are not touched. Asking again changes nothing.
+        """
+        def separate(_entries, own):
+            for entry in own[1:]:
+                entry["id"] = str(uuid.uuid4())
+            return [dict(entry) for entry in own]
+
+        first, *others = _change_id(request, memory_id, separate)
+        for entry in others:
+            index_memory(memory_vector, entry)
+        return {"ok": True, "separated": len(others), "ids": [first["id"], *(entry["id"] for entry in others)]}
 
     # Wildcard routes MUST come last — otherwise they swallow /import, /search, etc.
     @router.get("/{memory_id}")
@@ -533,9 +554,8 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         """Update an existing memory item with new text and optional category."""
         if not text.strip():
             raise HTTPException(400, "empty memory")
-        entry = change_one(request, memory_id, lambda entry: rewrite_memory(
+        change_one(request, memory_id, lambda entry: rewrite_memory(
             entry, text, reason="edited", category=category))
-        index_memory(memory_vector, entry)
         return {"ok": True, "message": "Memory updated successfully"}
 
     @router.post("/{memory_id}/restore")
@@ -549,16 +569,12 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
             rewrite_memory(entry, text, reason="restored")
 
         entry = change_one(request, memory_id, restore)
-        index_memory(memory_vector, entry)
         return {"ok": True, "memory": entry}
 
     @router.delete("/{memory_id}")
     def delete_memory(request: Request, memory_id: str):
         """Delete a memory item by its ID."""
         change_one(request, memory_id, None)
-        # Sync vector index
-        if memory_vector and memory_vector.healthy:
-            memory_vector.remove(memory_id)
         return {"ok": True, "message": "Memory deleted successfully"}
 
     return router
