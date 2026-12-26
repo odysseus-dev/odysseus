@@ -158,9 +158,10 @@ class BackgroundToolJobs:
                         job.status = 'discarded'
                         db.commit()
                         continue
-                    payload = json.loads(job.payload)
+                    session_id = job.session_id
                     summary = job.summary
                     if not summary:
+                        payload = json.loads(job.payload)
                         if payload.get('error'):
                             summary = payload['report']
                         else:
@@ -175,14 +176,23 @@ class BackgroundToolJobs:
                         job.summary = strip_thinking(str(summary)).strip() or 'The report is available below.'
                         db.commit()
                     # A foreground reply may have started during inference.
-                    if self.is_busy(job.session_id):
+                    if self.is_busy(session_id):
                         continue
-                    db.expire_all()
-                    session = db.get(database.Session, job.session_id)
+
+                # Keep inference outside the lock. Read both rows afresh under
+                # the origin lock and hold it through the message and marker write.
+                with database.SessionLocal() as db:
+                    session = _lock_origin(db, session_id)
+                    job = db.get(database.BackgroundToolJob, job_id)
+                    if not job or job.session_id != session_id or job.status != 'ready' or not job.summary:
+                        continue
                     if not session or not matches_chat_origin_owner(session.owner, job.owner):
+                        job.status = 'discarded'
+                        db.commit()
                         continue
                     message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'odysseus:background:{job.id}:{job.session_id}'))
                     if not db.get(database.ChatMessage, message_id):
+                        payload = json.loads(job.payload)
                         content = job.summary
                         if not payload.get('error'):
                             content += f'\n\n[Open research report](#research-{job.id})'

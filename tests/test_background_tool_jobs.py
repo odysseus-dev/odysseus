@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from core import database
@@ -120,26 +120,89 @@ async def test_foreign_or_deleted_chat_never_receives_result(store):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('during_summary', [False, True])
-async def test_result_is_discarded_when_its_chat_changes_owner(store, during_summary):
+@pytest.mark.parametrize('origin,owner', [('origin', 'alice'), ('ownerless', '')])
+async def test_result_is_discarded_when_its_chat_changes_owner(store, monkeypatch, during_summary, origin, owner):
     from src.background_tool_jobs import BackgroundToolJobs
+    monkeypatch.setenv('AUTH_ENABLED', 'true' if owner else 'false')
     def hand_over():
         with store() as db:
-            db.get(database.Session, 'origin').owner = 'bob'
+            db.get(database.Session, origin).owner = 'bob'
             db.commit()
     async def summarize(session, payload):
         hand_over()
         return 'Quick findings.'
     jobs = BackgroundToolJobs(is_busy=lambda sid: False, summarize=summarize)
-    jobs.register('rp-moved', 'origin', 'alice', 'research', 'query', 2)
+    jobs.register('rp-moved', origin, owner, 'research', 'query', 2)
     jobs.complete('rp-moved', 'body', [])
     if not during_summary:
         hand_over()
     await jobs.tick()
-    await jobs.tick()  # a chat that moved during the summary is discarded on the next pass
-    assert jobs.list_for_chat('origin', 'alice') == []
+    assert jobs.list_for_chat(origin, owner) == []
     with store() as db:
         assert db.get(database.BackgroundToolJob, 'rp-moved').status == 'discarded'
         assert db.query(database.ChatMessage).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_registration_and_delivery_read_the_origin_in_the_write_transaction(store, monkeypatch):
+    from src.background_tool_jobs import BackgroundToolJobs
+
+    monkeypatch.setenv('AUTH_ENABLED', 'false')
+    writes = []
+
+    @event.listens_for(store, 'loaded_as_persistent')
+    def record_chat_read(db, row):
+        # SQLAlchemy can have a logical transaction before SQLite starts one.
+        if isinstance(row, database.Session) and db.connection().connection.driver_connection.in_transaction:
+            db.info['chat_read'] = (db.get_transaction(), row.id)
+
+    @event.listens_for(store, 'before_flush')
+    def check_write(db, context, objects):
+        for row in db.new:
+            if isinstance(row, (database.BackgroundToolJob, database.ChatMessage)):
+                assert db.info.get('chat_read') == (db.get_transaction(), row.session_id)
+                writes.append(type(row))
+
+    jobs = BackgroundToolJobs(is_busy=lambda sid: False)
+    jobs.register('rp-write', 'ownerless', '', 'research', 'query', 2)
+    jobs.complete('rp-write', 'Research was cancelled.', [], error=True)
+    await jobs.tick()
+    assert writes == [database.BackgroundToolJob, database.ChatMessage]
+
+
+@pytest.mark.asyncio
+async def test_interrupted_delivery_rolls_back_and_retries_once(store):
+    from src.background_tool_jobs import BackgroundToolJobs
+
+    async def summarize(session, payload):
+        return 'Quick findings.'
+
+    jobs = BackgroundToolJobs(is_busy=lambda sid: False, summarize=summarize)
+    jobs.register('rp-retry', 'origin', 'alice', 'research', 'query', 2)
+    jobs.complete('rp-retry', 'Full findings.', [])
+
+    def interrupt(db, context):
+        if any(isinstance(row, database.ChatMessage) for row in db.new):
+            raise RuntimeError('Save interrupted')
+
+    event.listen(store, 'after_flush', interrupt)
+    try:
+        with pytest.raises(RuntimeError, match='Save interrupted'):
+            await jobs.tick()
+    finally:
+        event.remove(store, 'after_flush', interrupt)
+    with store() as db:
+        job = db.get(database.BackgroundToolJob, 'rp-retry')
+        assert (job.status, job.message_id) == ('ready', None)
+        assert db.query(database.ChatMessage).count() == 0
+        assert db.get(database.Session, 'origin').message_count == 0
+
+    await jobs.tick()
+    await jobs.tick()
+    with store() as db:
+        job = db.get(database.BackgroundToolJob, 'rp-retry')
+        assert (job.status, job.message_id) == ('delivered', db.query(database.ChatMessage).one().id)
+        assert db.get(database.Session, 'origin').message_count == 1
 
 
 @pytest.mark.asyncio
@@ -213,32 +276,40 @@ def research_app(monkeypatch, jobs, user=None):
 
 
 @pytest.mark.asyncio
-async def test_research_from_a_chat_with_auth_off_is_delivered_to_that_chat(store, monkeypatch):
-    """Nobody signs in with auth off: the request is owner '' and its chat is stored with NULL."""
+@pytest.mark.parametrize('origin,user', [('ownerless', None), ('origin', 'alice')])
+async def test_research_is_delivered_to_the_origin_chat(store, monkeypatch, origin, user):
+    from types import SimpleNamespace
     import httpx
     from core import session_manager
     from src import llm_core
     from src.background_tool_jobs import BackgroundToolJobs
-    monkeypatch.setenv('AUTH_ENABLED', 'false')
+    monkeypatch.setenv('AUTH_ENABLED', 'true' if user else 'false')
     monkeypatch.setattr(session_manager, 'SessionLocal', store)
     async def model_reply(*args, **kwargs): return 'The trial measured a 17% improvement.'
     monkeypatch.setattr(llm_core, 'llm_call_async', model_reply)
     # No summarize= here: tick() hides a failing default summary behind a fallback text.
     jobs = BackgroundToolJobs(is_busy=lambda sid: False, session_manager=session_manager.SessionManager())
-    app, started = research_app(monkeypatch, jobs)
+    app, started = research_app(monkeypatch, jobs, user)
+    if user:
+        app.state.auth_manager = SimpleNamespace(
+            is_configured=True, get_privileges=lambda name: {'can_use_research': name == user},
+        )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-        response = await client.post('/api/research/start', json={'query': 'trial', 'origin_chat_id': 'ownerless'})
+        response = await client.post('/api/research/start', json={'query': 'trial', 'origin_chat_id': origin})
         assert response.status_code == 200, response.text
         job_id = response.json()['session_id']
+        assert started[0]['owner'] == (user or '')
         started[0]['on_complete'](job_id, 'Results: 17% improvement.', [{'url': 'https://example.org/trial'}], [])
         await jobs.tick()
-        rows = (await client.get('/api/research/chat-jobs/ownerless')).json()['jobs']
+        rows = (await client.get(f'/api/research/chat-jobs/{origin}')).json()['jobs']
     assert [(row['id'], row['status']) for row in rows] == [(job_id, 'delivered')]
     assert rows[0]['message']['content'] == (
         f'The trial measured a 17% improvement.\n\n[Open research report](#research-{job_id})')
     with store() as db:
         saved = db.query(database.ChatMessage).one()
-        assert (saved.session_id, saved.content) == ('ownerless', rows[0]['message']['content'])
+        assert (saved.session_id, saved.content) == (origin, rows[0]['message']['content'])
+        assert db.get(database.BackgroundToolJob, job_id).owner == (user or '')
+        assert db.get(database.Session, origin).owner == user
 
 
 @pytest.mark.asyncio
