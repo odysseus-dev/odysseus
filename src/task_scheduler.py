@@ -871,7 +871,11 @@ class TaskScheduler:
         except asyncio.CancelledError:
             # If cancellation happens while queued behind the semaphore,
             # _execute_task_locked never runs and cannot update the Activity row.
-            await asyncio.to_thread(self._mark_run_aborted, task_id, run_id)
+            message = (
+                "Paused because Odysseus became active"
+                if task_id in self._foreground_stopped() else "Stopped by user"
+            )
+            await asyncio.to_thread(self._mark_run_aborted, task_id, run_id, message)
             await asyncio.to_thread(
                 self._defer_immediately_due_task, task_id, delay=timedelta(minutes=15),
             )
@@ -879,6 +883,7 @@ class TaskScheduler:
         finally:
             handle = self._task_handles.get(task_id)
             if handle is current:
+                self._foreground_stopped().discard(task_id)
                 self._task_handles.pop(task_id, None)
             if release_executing:
                 async with self._executing_guard():
@@ -2434,20 +2439,22 @@ class TaskScheduler:
         async with self._executing_guard():
             task_ids = list(self._executing)
         stopped = 0
+        messages = {}
         for task_id in task_ids:
             handle = self._task_handles.get(task_id)
-            if handle and not handle.done():
+            if not handle or handle.done():
+                # No live handle to defer. Preserve the normal abort marker.
+                messages[task_id] = "Stopped by user"
+            elif not handle.cancelling():
                 self._foreground_stopped().add(task_id)
-                if not handle.cancelling():
-                    handle.cancel()
+                handle.cancel()
+                messages[task_id] = "Paused because Odysseus became active"
                 stopped += 1
         # Cancel every handle before waiting on persistence. A contended SQLite
         # writer must not stall the foreground request's event loop, or delay
         # cancellation of the remaining background work.
-        for task_id in task_ids:
-            if await asyncio.to_thread(
-                self._mark_run_aborted, task_id, message="Paused because Odysseus became active"
-            ):
+        for task_id, message in messages.items():
+            if await asyncio.to_thread(self._mark_run_aborted, task_id, message=message):
                 stopped += 1
         if stopped:
             logger.info("Stopped %d background scheduler task(s): %s", stopped, reason)
