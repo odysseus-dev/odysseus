@@ -233,7 +233,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             _failed_logins.check(username)
             raise HTTPException(401, "The name, password or two-step code is not correct")
         try:
-            await asyncio.to_thread(auth_manager.remember_sign_in, username, client_ip)
+            await asyncio.to_thread(auth_manager.remember_sign_in, username, client_ip,
+                                    expected_generation=generation)
         except (OSError, RuntimeError) as error:  # the sign-in itself worked
             logger.warning("The address of a sign-in was not stored: %s", type(error).__name__)
         cookie_kwargs = dict(

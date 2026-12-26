@@ -836,21 +836,33 @@ class AuthManager:
         user = self.users.get((username or "").strip().lower()) or {}
         return _sign_in_network(address) in (user.get("signed_in_from") or ())
 
-    def remember_sign_in(self, username: str, address: str) -> None:
+    def remember_sign_in(self, username: str, address: str, *, expected_generation=None) -> None:
         """Keep the network of a successful sign-in with the account.
 
         It is stored so that a restart does not make the owner a stranger while
         somebody else is guessing the password.
         """
         username, network = (username or "").strip().lower(), _sign_in_network(address)
-        if self.has_signed_in_from(username, address):
-            return
         with self._cross_process_lock():
             user = self.users.get(username)
-            if user is not None:
-                known = [item for item in user.get("signed_in_from") or () if item != network]
-                user["signed_in_from"] = [*known, network][-MAX_SIGN_IN_NETWORKS:]
+            if user is None or username in self._config.get("deleting", {}):
+                return
+            if expected_generation is not None and user.get("created") != expected_generation:
+                return
+            previous = user.get("signed_in_from")
+            known = [item for item in previous or () if item != network]
+            updated = [*known, network][-MAX_SIGN_IN_NETWORKS:]
+            if updated == previous:
+                return
+            user["signed_in_from"] = updated
+            try:
                 self._save()
+            except Exception:
+                if previous is None:
+                    user.pop("signed_in_from", None)
+                else:
+                    user["signed_in_from"] = previous
+                raise
 
     def policy(self) -> dict:
         """Return public auth policy constants for the frontend."""

@@ -311,3 +311,22 @@ def test_a_sign_in_works_when_its_address_cannot_be_stored(two_step_login, monke
     mgr, totp, login = two_step_login
     monkeypatch.setattr(mgr, "remember_sign_in", Mock(side_effect=OSError("disk full")))
     assert login(code=totp.now()).status_code == 200
+
+
+def test_recent_success_survives_eviction_restart_and_save_retry(two_step_login, monkeypatch):
+    manager, totp, login = two_step_login
+    for n in range(1, 21):
+        manager.remember_sign_in("ada", f"192.0.2.{n}")
+    assert login(address="192.0.2.1", code=totp.now()).status_code == 200
+    with monkeypatch.context() as failed:
+        failed.setattr(manager, "_save", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError):
+            manager.remember_sign_in("ada", "192.0.2.21")
+        assert not manager.has_signed_in_from("ada", "192.0.2.21")
+    manager.remember_sign_in("ada", "192.0.2.21")
+    manager.remember_sign_in("ada", "192.0.2.22", expected_generation=-1)
+    reopened = AuthManager(manager.auth_path)
+    assert reopened.has_signed_in_from("ada", "192.0.2.1")
+    assert reopened.has_signed_in_from("ada", "192.0.2.21")
+    assert not reopened.has_signed_in_from("ada", "192.0.2.2")
+    assert not reopened.has_signed_in_from("ada", "192.0.2.22")
