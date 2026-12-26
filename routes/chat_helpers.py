@@ -503,11 +503,12 @@ def _enforce_chat_privileges(request, sess) -> None:
 
     privs = auth_manager.get_privileges(user) or {}
 
-    if privs.get("block_all_models"):
-        raise HTTPException(403, f"Your account is not allowed to use model '{sess.model}'.")
-
     allowed_models = _allowed_models_from_privileges(privs)
-    if allowed_models is not None and not is_model_allowed(sess.model, allowed_models):
+    # Discovery has no model yet. Reject a closed account and enforce the
+    # rolling quota first, then check the selected model on the final pass.
+    if sess is None and allowed_models == frozenset():
+        raise HTTPException(403, "Your account cannot use any models.")
+    if sess is not None and allowed_models is not None and not is_model_allowed(sess.model, allowed_models):
         raise HTTPException(403, f"Your account is not allowed to use model '{sess.model}'.")
 
     cap = int(privs.get("max_messages_per_day") or 0)

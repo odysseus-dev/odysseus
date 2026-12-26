@@ -321,6 +321,9 @@ def setup_webhook_routes(
 
         # --- Case 3: Fall back to first configured ModelEndpoint ---
         if not sess:
+            if auth_manager:
+                from routes.chat_helpers import _enforce_chat_privileges
+                _enforce_chat_privileges(request, None)
             db = SessionLocal()
             try:
                 ep = _select_api_chat_fallback_endpoint(db, token_owner)

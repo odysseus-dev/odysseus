@@ -114,6 +114,36 @@ async def test_sync_chat_keeps_the_limits_of_the_account(sent, tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("privileges,status", [
+    ({"block_all_models": True}, 403), ({"allowed_models_restricted": True}, 403),
+    ({"max_messages_per_day": 1}, 429),
+])
+async def test_account_rejection_precedes_model_discovery(sent, monkeypatch, tmp_path, privileges, status):
+    from routes import chat_helpers
+    from routes.webhook import webhook_routes
+    from tests.helpers.database import isolated_session_database
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    discovery = Mock(side_effect=AssertionError("unexpected discovery"))
+    monkeypatch.setattr(webhook_routes, "httpx", SimpleNamespace(AsyncClient=discovery))
+    monkeypatch.setattr(webhook_routes, "SessionLocal", Mock())
+    monkeypatch.setattr(webhook_routes, "_select_api_chat_fallback_endpoint", lambda db, owner: SimpleNamespace(
+        base_url="https://provider.invalid/v1", api_key=None, provider_auth_id=None))
+    with isolated_session_database(tmp_path) as (_, isolated):
+        monkeypatch.setattr(chat_helpers, "SessionLocal", isolated.SessionLocal)
+        with isolated.SessionLocal() as db:
+            db.add(isolated.Session(id="s", owner="alice", name="chat", endpoint_url=URL, model="model"))
+            db.add(isolated.ChatMessage(id="m", session_id="s", role="user", content="Earlier"))
+            db.commit()
+        chat, request, _, sessions = _limited_chat(privileges)
+        with pytest.raises(HTTPException) as exc:
+            await chat(request, SimpleNamespace(session=None, message="Hi", api_key=None, model=None))
+    assert exc.value.status_code == status and not sent
+    discovery.assert_not_called()
+    sessions.create_session.assert_not_called()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("wanted, allowed, used", [
     (None, ["small"], "small"), ("small", ["small"], "small"), ("large", ["small"], None), (None, ["other"], None),
 ])
