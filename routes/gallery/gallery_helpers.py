@@ -85,9 +85,9 @@ def _extract_exif(content: bytes) -> dict:
                 pass
     except Exception as e:
         # User-visible failure (photo loses metadata): surface at WARNING
-        # and record on the result so the upload endpoint can pass it back.
+        # and record a safe generic error on the result.
         logger.warning(f"EXIF extraction failed: {e}")
-        result["exif_error"] = str(e)
+        result["exif_error"] = f"EXIF extraction failed ({type(e).__name__})"
     return result
 
 

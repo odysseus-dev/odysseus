@@ -192,12 +192,7 @@ def test_create_token_attributes_owner_hashes_secret_and_returns_raw_once(monkey
     invalidator.assert_called_once()
 
 
-@pytest.mark.parametrize("scope", ["cookbook:read", "cookbook:launch"])
-def test_create_token_rejects_retired_cookbook_scopes(
-    monkeypatch,
-    token_routes_mod,
-    scope,
-):
+def test_create_token_accepts_cookbook_read_scope(monkeypatch, token_routes_mod):
     monkeypatch.setenv("AUTH_ENABLED", "true")
     mod = token_routes_mod
 
@@ -207,12 +202,24 @@ def test_create_token_rejects_retired_cookbook_scopes(
 
     req = _req("alice", is_admin=True)
     create_token = _get_handler(mod, "POST", "/tokens")
-    with pytest.raises(HTTPException) as exc:
-        create_token(request=req, name="retired-cookbook", scopes=scope)
+    resp = create_token(request=req, name="cookbook-reader", scopes="cookbook:read")
 
-    assert exc.value.status_code == 400
-    assert exc.value.detail == f"Unknown token scope: {scope}"
-    fake_session.add.assert_not_called()
+    assert resp["scopes"] == ["cookbook:read"]
+
+
+def test_cookbook_launch_scope_implies_read(monkeypatch, token_routes_mod):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    mod = token_routes_mod
+
+    fake_session = MagicMock()
+    monkeypatch.setattr(mod, "get_db_session", lambda: _db_ctx(fake_session))
+    monkeypatch.setattr(mod, "get_current_user", lambda req: req.state.current_user)
+
+    req = _req("alice", is_admin=True)
+    create_token = _get_handler(mod, "POST", "/tokens")
+    resp = create_token(request=req, name="cookbook-launcher", scopes="cookbook:launch")
+
+    assert resp["scopes"] == ["cookbook:read", "cookbook:launch"]
 
 
 # ---------------------------------------------------------------------------
@@ -231,7 +238,7 @@ def test_list_tokens_returns_safe_display_fields_only(monkeypatch, token_routes_
         owner="alice",
         token_prefix="ody_prod",
         token_hash="$2b$12$SHOULDNEVERAPPEAR",
-        scopes="chat,research,cookbook:read,cookbook:launch",
+        scopes="chat,research",
         is_active=True,
         last_used_at=datetime.datetime(2024, 1, 15, 10, 0),
         created_at=datetime.datetime(2024, 1, 1, 0, 0),
@@ -259,16 +266,14 @@ def test_list_tokens_returns_safe_display_fields_only(monkeypatch, token_routes_
 
     assert len(result) == 2
 
-    safe_fields = {"id", "name", "owner", "token_prefix", "scopes", "retired_scopes", "is_active", "last_used_at", "created_at"}
+    safe_fields = {"id", "name", "owner", "token_prefix", "scopes", "is_active", "last_used_at", "created_at"}
     for item in result:
         assert set(item.keys()) == safe_fields
         assert "token" not in item
         assert "token_hash" not in item
 
     assert result[0]["scopes"] == ["chat", "research"]
-    assert result[0]["retired_scopes"] == ["cookbook:read", "cookbook:launch"]
     assert result[1]["scopes"] == ["chat"]
-    assert result[1]["retired_scopes"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +355,7 @@ def test_update_token_rename_preserves_scopes(monkeypatch, token_routes_mod):
 
     token = SimpleNamespace(
         id="tok123", name="original", owner="alice",
-        token_prefix="ody_orig", scopes="email:read,email:draft,cookbook:read", is_active=True,
+        token_prefix="ody_orig", scopes="email:read,email:draft", is_active=True,
     )
     fake_session = MagicMock()
     fake_session.query.return_value.filter.return_value.first.return_value = token
@@ -361,9 +366,8 @@ def test_update_token_rename_preserves_scopes(monkeypatch, token_routes_mod):
     update_token = _get_handler(mod, "PATCH", "/tokens/{token_id}")
     resp = asyncio.run(update_token(request=req, token_id="tok123"))
 
-    assert token.scopes == "email:read,email:draft,cookbook:read"  # untouched
+    assert token.scopes == "email:read,email:draft"  # untouched
     assert resp["scopes"] == ["email:read", "email:draft"]
-    assert resp["retired_scopes"] == ["cookbook:read"]
     assert token.name == "renamed"
     invalidator.assert_called_once()
 
@@ -375,50 +379,18 @@ def test_update_token_applies_explicit_scopes(monkeypatch, token_routes_mod):
 
     token = SimpleNamespace(
         id="tok123", name="original", owner="alice",
-        token_prefix="ody_orig", scopes="email:read,email:draft,cookbook:read", is_active=True,
+        token_prefix="ody_orig", scopes="email:read,email:draft", is_active=True,
     )
     fake_session = MagicMock()
     fake_session.query.return_value.filter.return_value.first.return_value = token
     monkeypatch.setattr(mod, "get_db_session", lambda: _db_ctx(fake_session))
 
-    req = _patch_request(MagicMock(), {"scopes": ["chat", "cookbook:read"]})
+    req = _patch_request(MagicMock(), {"scopes": ["chat"]})
     update_token = _get_handler(mod, "PATCH", "/tokens/{token_id}")
     resp = asyncio.run(update_token(request=req, token_id="tok123"))
 
     assert token.scopes == "chat"
     assert resp["scopes"] == ["chat"]
-    assert resp["retired_scopes"] == []
-
-
-@pytest.mark.parametrize("scopes", [None, "", [], ["cookbook:read", "cookbook:launch"]])
-def test_update_token_rejects_permission_edit_without_active_scopes(
-    monkeypatch,
-    token_routes_mod,
-    scopes,
-):
-    monkeypatch.setenv("AUTH_ENABLED", "true")
-    mod = token_routes_mod
-
-    token = SimpleNamespace(
-        id="tok123", name="original", owner="alice",
-        token_prefix="ody_orig", scopes="cookbook:read,cookbook:launch", is_active=True,
-    )
-    fake_session = MagicMock()
-    fake_session.query.return_value.filter.return_value.first.return_value = token
-    monkeypatch.setattr(mod, "get_db_session", lambda: _db_ctx(fake_session))
-
-    invalidator = MagicMock()
-    req = _patch_request(invalidator, {"scopes": scopes})
-    update_token = _get_handler(mod, "PATCH", "/tokens/{token_id}")
-
-    with pytest.raises(HTTPException) as exc:
-        asyncio.run(update_token(request=req, token_id="tok123"))
-
-    assert exc.value.status_code == 400
-    assert exc.value.detail == "At least one active token scope is required"
-    assert token.scopes == "cookbook:read,cookbook:launch"
-    fake_session.add.assert_not_called()
-    invalidator.assert_not_called()
 
 
 def test_update_missing_token_returns_404(monkeypatch, token_routes_mod):
@@ -603,4 +575,275 @@ def test_update_token_normal_object_still_works(monkeypatch, token_routes_mod):
 
     assert token.name == "updated"
     assert resp["name"] == "updated"
+    invalidator.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# 8. Self-serve endpoints — cookie-only, owner forced to session user
+# ---------------------------------------------------------------------------
+
+
+def _self_req(username: str, *, is_api_token: bool = False, is_admin: bool = True, invalidator=None):
+    """A request whose state carries a cookie user (or a bearer API token)."""
+    app_state = SimpleNamespace(
+        auth_manager=_admin_mgr(is_admin),
+    )
+    if invalidator is not None:
+        app_state.invalidate_token_cache = invalidator
+    return SimpleNamespace(
+        state=SimpleNamespace(
+            current_user="api" if is_api_token else username,
+            api_token=is_api_token,
+            api_token_owner=username if is_api_token else None,
+        ),
+        headers={},
+        app=SimpleNamespace(state=app_state),
+    )
+
+
+# -- bearer rejection --
+
+
+def test_self_serve_list_rejects_bearer_token(monkeypatch, token_routes_mod):
+    """GET /tokens/self with a bearer API token → 403."""
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setenv("LOCALHOST_BYPASS", "false")
+    mod = token_routes_mod
+    list_self = _get_handler(mod, "GET", "/tokens/self")
+    req = _self_req("alice", is_api_token=True)
+    with pytest.raises(HTTPException) as exc:
+        list_self(request=req)
+    assert exc.value.status_code == 403
+
+
+def test_self_serve_create_rejects_bearer_token(monkeypatch, token_routes_mod):
+    """POST /tokens/self with a bearer API token → 403."""
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setenv("LOCALHOST_BYPASS", "false")
+    mod = token_routes_mod
+    create_self = _get_handler(mod, "POST", "/tokens/self")
+    req = _self_req("alice", is_api_token=True)
+    with pytest.raises(HTTPException) as exc:
+        create_self(request=req, name="my-token")
+    assert exc.value.status_code == 403
+
+
+def test_self_serve_delete_rejects_bearer_token(monkeypatch, token_routes_mod):
+    """DELETE /tokens/self/{id} with a bearer API token → 403."""
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setenv("LOCALHOST_BYPASS", "false")
+    mod = token_routes_mod
+    delete_self = _get_handler(mod, "DELETE", "/tokens/self/{token_id}")
+    req = _self_req("alice", is_api_token=True)
+    with pytest.raises(HTTPException) as exc:
+        delete_self(request=req, token_id="abc12345")
+    assert exc.value.status_code == 403
+
+
+# -- owner isolation (list only returns own tokens) --
+
+
+def test_list_self_only_returns_own_tokens(monkeypatch, token_routes_mod):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    mod = token_routes_mod
+
+    now = datetime.datetime(2024, 1, 1, 0, 0)
+    row_alice = SimpleNamespace(
+        id="a001", name="Alice token", owner="alice", token_prefix="ody_al",
+        scopes="chat", is_active=True, last_used_at=now, created_at=now,
+    )
+    row_bob = SimpleNamespace(
+        id="b001", name="Bob token", owner="bob", token_prefix="ody_bo",
+        scopes="chat", is_active=True, last_used_at=now, created_at=now,
+    )
+    row_alice_inactive = SimpleNamespace(
+        id="a002", name="Old Alice token", owner="alice", token_prefix="ody_old",
+        scopes="chat", is_active=False, last_used_at=now, created_at=now,
+    )
+
+    class _Predicate:
+        def __init__(self, field, value):
+            self.field = field
+            self.value = value
+
+        def matches(self, row):
+            return getattr(row, self.field) == self.value
+
+    class _Column:
+        def __init__(self, field):
+            self.field = field
+
+        def __eq__(self, value):
+            return _Predicate(self.field, value)
+
+    class _FakeApiToken:
+        owner = _Column("owner")
+        is_active = _Column("is_active")
+
+    class _Query:
+        def __init__(self, rows):
+            self.rows = rows
+            self.predicates = []
+
+        def filter(self, *predicates):
+            self.predicates.extend(predicates)
+            return self
+
+        def all(self):
+            return [
+                row for row in self.rows
+                if all(predicate.matches(row) for predicate in self.predicates)
+            ]
+
+    query = _Query([row_alice, row_bob, row_alice_inactive])
+    fake_session = SimpleNamespace(query=lambda model: query)
+    monkeypatch.setattr(mod, "ApiToken", _FakeApiToken)
+    monkeypatch.setattr(mod, "get_db_session", lambda: _db_ctx(fake_session))
+
+    req = _self_req("alice")
+    list_self = _get_handler(mod, "GET", "/tokens/self")
+    result = list_self(request=req)
+
+    assert len(result) == 1
+    assert result[0]["id"] == "a001"
+    assert result[0]["owner"] == "alice"
+    assert [(p.field, p.value) for p in query.predicates] == [
+        ("owner", "alice"),
+        ("is_active", True),
+    ]
+
+
+# -- delete not-yours returns 404 (not 403) to avoid existence oracle --
+
+
+def test_delete_self_not_yours_returns_404(monkeypatch, token_routes_mod):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    mod = token_routes_mod
+
+    # Token exists but belongs to bob, not alice.
+    fake_token = SimpleNamespace(id="bob123", owner="bob", name="bob-token")
+    fake_session = MagicMock()
+    fake_session.query.return_value.filter.return_value.first.return_value = fake_token
+    monkeypatch.setattr(mod, "get_db_session", lambda: _db_ctx(fake_session))
+
+    req = _self_req("alice")
+    delete_self = _get_handler(mod, "DELETE", "/tokens/self/{token_id}")
+    with pytest.raises(HTTPException) as exc:
+        delete_self(request=req, token_id="bob123")
+    assert exc.value.status_code == 404
+
+
+# -- unknown scope rejected --
+
+
+def test_create_self_rejects_unknown_scope(monkeypatch, token_routes_mod):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    mod = token_routes_mod
+
+    fake_session = MagicMock()
+    monkeypatch.setattr(mod, "get_db_session", lambda: _db_ctx(fake_session))
+
+    req = _self_req("alice")
+    create_self = _get_handler(mod, "POST", "/tokens/self")
+    with pytest.raises(HTTPException) as exc:
+        create_self(request=req, name="bad-token", scopes="admin,shell")
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.parametrize("scopes", ["cookbook:read", "cookbook:launch"])
+def test_create_self_rejects_cookbook_scopes_for_non_admin(monkeypatch, token_routes_mod, scopes):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    mod = token_routes_mod
+
+    fake_session = MagicMock()
+    monkeypatch.setattr(mod, "get_db_session", lambda: _db_ctx(fake_session))
+
+    create_self = _get_handler(mod, "POST", "/tokens/self")
+    with pytest.raises(HTTPException) as exc:
+        create_self(request=_self_req("alice", is_admin=False), name="cookbook", scopes=scopes)
+
+    assert exc.value.status_code == 403
+    fake_session.add.assert_not_called()
+
+
+def test_create_self_allows_cookbook_scopes_for_admin(monkeypatch, token_routes_mod):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    mod = token_routes_mod
+
+    fake_session = MagicMock()
+    monkeypatch.setattr(mod, "get_db_session", lambda: _db_ctx(fake_session))
+    monkeypatch.setattr(mod, "bcrypt", SimpleNamespace(
+        hashpw=lambda pw, salt: b"$2b$12$FAKEHASH",
+        gensalt=lambda: b"fakesalt",
+    ))
+
+    create_self = _get_handler(mod, "POST", "/tokens/self")
+    result = create_self(
+        request=_self_req("alice", is_admin=True),
+        name="cookbook",
+        scopes="cookbook:launch",
+    )
+
+    assert result["scopes"] == ["cookbook:read", "cookbook:launch"]
+    fake_session.add.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "kwargs"),
+    [
+        ("GET", "/tokens/self", {}),
+        ("POST", "/tokens/self", {"name": "disabled"}),
+        ("DELETE", "/tokens/self/{token_id}", {"token_id": "abc12345"}),
+    ],
+)
+def test_self_serve_routes_reject_auth_disabled(monkeypatch, token_routes_mod, method, path, kwargs):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    mod = token_routes_mod
+    fake_session = MagicMock()
+    monkeypatch.setattr(mod, "get_db_session", lambda: _db_ctx(fake_session))
+
+    handler = _get_handler(mod, method, path)
+    with pytest.raises(HTTPException) as exc:
+        handler(request=_self_req(""), **kwargs)
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "Personal API tokens require AUTH_ENABLED=true"
+    fake_session.add.assert_not_called()
+    fake_session.delete.assert_not_called()
+
+
+# -- owner forced from session (not client) --
+
+
+def test_create_self_forces_owner_from_session(monkeypatch, token_routes_mod):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    mod = token_routes_mod
+
+    fake_suffix = "FAKESUFFIX_XXXXXXXXXXXXXXXXXXXXXXXXXX"
+    fake_uuid_str = "abcd1234-0000-0000-0000-000000000000"
+    monkeypatch.setattr(_secrets_mod, "token_urlsafe", lambda n: fake_suffix)
+    monkeypatch.setattr(_uuid_mod, "uuid4", lambda: SimpleNamespace(__str__=lambda self: fake_uuid_str))
+    monkeypatch.setattr(mod, "bcrypt", SimpleNamespace(
+        hashpw=lambda pw, salt: b"$2b$12$FAKEHASH",
+        gensalt=lambda: b"fakesalt",
+    ))
+
+    captured = {}
+    class _FakeApiToken:
+        def __init__(self, **kw):
+            captured.update(kw)
+            self.__dict__.update(kw)
+    monkeypatch.setattr(mod, "ApiToken", _FakeApiToken)
+
+    fake_session = MagicMock()
+    monkeypatch.setattr(mod, "get_db_session", lambda: _db_ctx(fake_session))
+
+    invalidator = MagicMock()
+    req = _self_req("alice", invalidator=invalidator)
+    create_self = _get_handler(mod, "POST", "/tokens/self")
+    resp = create_self(request=req, name="my-token")
+
+    # Owner must be "alice" (from session), never from client input
+    assert resp["owner"] == "alice"
+    assert captured["owner"] == "alice"
     invalidator.assert_called_once()

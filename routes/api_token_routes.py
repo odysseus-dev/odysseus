@@ -1,5 +1,6 @@
 """API Token management routes — /api/tokens/*."""
 
+import os
 import secrets
 import uuid
 
@@ -8,13 +9,14 @@ from fastapi import APIRouter, HTTPException, Request, Form
 
 from core.database import get_db_session, ApiToken
 from core.middleware import require_admin
-from src.api_token_capabilities import ALL_API_TOKEN_SCOPES
-from src.auth_helpers import get_current_user
+from src.api_token_capabilities import (
+    ALL_API_TOKEN_SCOPES as ALLOWED_SCOPES,
+    COOKBOOK_READ_SCOPES as COOKBOOK_SCOPES,
+)
+from src.auth_helpers import get_current_user, require_user
 
 MAX_NAME_LEN = 100
 DEFAULT_SCOPES = "chat"
-ALLOWED_SCOPES = ALL_API_TOKEN_SCOPES
-RETIRED_API_TOKEN_SCOPES = frozenset({"cookbook:read", "cookbook:launch"})
 TOKEN_PROFILES = {
     "chat": ["chat"],
     "codex_todos": ["todos:read", "todos:write"],
@@ -23,13 +25,7 @@ TOKEN_PROFILES = {
 }
 
 
-def _normalize_scopes(
-    scopes: str | list[str] | None = None,
-    profile: str | None = None,
-    *,
-    drop_retired: bool = False,
-    require_active: bool = False,
-) -> list[str]:
+def _normalize_scopes(scopes: str | list[str] | None = None, profile: str | None = None) -> list[str]:
     profile = profile if isinstance(profile, str) else None
     profile_key = (profile or "").strip()
     if profile_key:
@@ -41,12 +37,10 @@ def _normalize_scopes(
     elif isinstance(scopes, str) and scopes:
         requested = [s.strip() for s in scopes.replace(" ", ",").split(",") if s.strip()]
     else:
-        requested = [] if require_active else [DEFAULT_SCOPES]
+        requested = [DEFAULT_SCOPES]
 
     normalized = []
     for scope in requested:
-        if drop_retired and scope in RETIRED_API_TOKEN_SCOPES:
-            continue
         if scope not in ALLOWED_SCOPES:
             raise HTTPException(400, f"Unknown token scope: {scope}")
         if scope not in normalized:
@@ -63,52 +57,52 @@ def _normalize_scopes(
     ensure_before("calendar:write", "calendar:read")
     ensure_before("memory:write", "memory:read")
     ensure_before("email:draft", "email:read")
+    ensure_before("cookbook:launch", "cookbook:read")
 
-    if normalized:
-        return normalized
-    if require_active:
-        raise HTTPException(400, "At least one active token scope is required")
-    return [DEFAULT_SCOPES]
+    return normalized or [DEFAULT_SCOPES]
 
 
-def _display_scopes(stored_scopes: str | None) -> tuple[list[str], list[str]]:
-    values = [
-        scope.strip()
-        for scope in (stored_scopes or DEFAULT_SCOPES).split(",")
-        if scope.strip()
-    ]
-    active: list[str] = []
-    retired: list[str] = []
-    for scope in values:
-        target = retired if scope in RETIRED_API_TOKEN_SCOPES else active
-        if scope not in target:
-            target.append(scope)
-    return active, retired
+def _require_self_token_user(request: Request) -> str:
+    if os.getenv("AUTH_ENABLED", "true").lower() == "false":
+        raise HTTPException(403, "Personal API tokens require AUTH_ENABLED=true")
+    user = require_user(request)
+    if not user:
+        raise HTTPException(401, "Personal API tokens require an authenticated user")
+    return user
+
+
+def _validate_self_scopes(request: Request, user: str, scopes: list[str]) -> None:
+    if not COOKBOOK_SCOPES.intersection(scopes):
+        return
+    auth_mgr = getattr(request.app.state, "auth_manager", None)
+    if not auth_mgr or not auth_mgr.is_admin(user):
+        raise HTTPException(403, "Cookbook API token scopes require an admin account")
 
 
 def setup_api_token_routes() -> APIRouter:
-    router = APIRouter(prefix="/api", tags=["api_tokens"])
+    from fastapi import Depends
+    from src.agent_runtime.authority import refuse_internal_tool_request
+    router = APIRouter(prefix="/api", tags=["api_tokens"],
+                       dependencies=[Depends(refuse_internal_tool_request)])
 
     @router.get("/tokens")
     def list_tokens(request: Request):
         require_admin(request)
         with get_db_session() as db:
             tokens = db.query(ApiToken).all()
-            result = []
-            for token in tokens:
-                active_scopes, retired_scopes = _display_scopes(getattr(token, "scopes", ""))
-                result.append({
-                    "id": token.id,
-                    "name": token.name,
-                    "owner": getattr(token, "owner", None),
-                    "token_prefix": token.token_prefix,
-                    "scopes": active_scopes,
-                    "retired_scopes": retired_scopes,
-                    "is_active": token.is_active,
-                    "last_used_at": token.last_used_at.isoformat() if token.last_used_at else None,
-                    "created_at": token.created_at.isoformat() if token.created_at else None,
-                })
-            return result
+            return [
+                {
+                    "id": t.id,
+                    "name": t.name,
+                    "owner": getattr(t, "owner", None),
+                    "token_prefix": t.token_prefix,
+                    "scopes": [s.strip() for s in (getattr(t, "scopes", "") or DEFAULT_SCOPES).split(",") if s.strip()],
+                    "is_active": t.is_active,
+                    "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None,
+                    "created_at": t.created_at.isoformat() if t.created_at else None,
+                }
+                for t in tokens
+            ]
 
     def _invalidate_cache(request: Request):
         """Tell the auth middleware its cached token map is stale."""
@@ -139,6 +133,8 @@ def setup_api_token_routes() -> APIRouter:
         if not name:
             raise HTTPException(400, "Token name is required")
         owner = get_current_user(request)
+        if owner:
+            owner = owner.strip().lower()
         scope_list = _normalize_scopes(scopes, profile)
         scopes_value = ",".join(scope_list)
 
@@ -181,7 +177,9 @@ def setup_api_token_routes() -> APIRouter:
             token = db.query(ApiToken).filter(ApiToken.id == token_id).first()
             if not token:
                 raise HTTPException(404, "Token not found")
-            if current_user and token.owner != current_user:
+            token_owner = (getattr(token, "owner", "") or "").strip().lower()
+            current_norm = (current_user or "").strip().lower()
+            if current_user and token_owner != current_norm:
                 raise HTTPException(403, "Not your token")
             if isinstance(payload.get("name"), str) and payload["name"].strip():
                 token.name = payload["name"].strip()[:MAX_NAME_LEN]
@@ -190,20 +188,19 @@ def setup_api_token_routes() -> APIRouter:
             # not silently reset the token to the default scope — that dropped
             # every previously granted scope.
             if "scopes" in payload:
-                token.scopes = ",".join(_normalize_scopes(
-                    payload.get("scopes"),
-                    drop_retired=True,
-                    require_active=True,
-                ))
+                token.scopes = ",".join(_normalize_scopes(payload.get("scopes")))
             db.add(token)
-            current_scopes, retired_scopes = _display_scopes(getattr(token, "scopes", ""))
+            current_scopes = [
+                s.strip()
+                for s in (getattr(token, "scopes", "") or DEFAULT_SCOPES).split(",")
+                if s.strip()
+            ]
             response = {
                 "id": token_id,
                 "name": getattr(token, "name", ""),
                 "owner": getattr(token, "owner", None),
                 "token_prefix": getattr(token, "token_prefix", ""),
                 "scopes": current_scopes,
-                "retired_scopes": retired_scopes,
             }
         _invalidate_cache(request)
         return response
@@ -216,8 +213,104 @@ def setup_api_token_routes() -> APIRouter:
             token = db.query(ApiToken).filter(ApiToken.id == token_id).first()
             if not token:
                 raise HTTPException(404, "Token not found")
-            if current_user and token.owner != current_user:
+            token_owner = (getattr(token, "owner", "") or "").strip().lower()
+            current_norm = (current_user or "").strip().lower()
+            if current_user and token_owner != current_norm:
                 raise HTTPException(403, "Not your token")
+            db.delete(token)
+        _invalidate_cache(request)
+        return {"status": "deleted"}
+
+    # ── Self-serve endpoints (cookie-only, owner forced to current user) ──
+
+    @router.get("/tokens/self")
+    def list_self_tokens(request: Request):
+        """List the current user's own API tokens. Cookie session only."""
+        user = _require_self_token_user(request)
+        norm_user = user.strip().lower() if user else ""
+        with get_db_session() as db:
+            from sqlalchemy import func, or_
+            has_clause = hasattr(getattr(ApiToken, "owner", None), "__clause_element__")
+            if has_clause:
+                owner_cond = or_(
+                    ApiToken.owner == user,
+                    ApiToken.owner == norm_user,
+                    func.lower(func.trim(ApiToken.owner)) == norm_user,
+                )
+            else:
+                owner_cond = (ApiToken.owner == user)
+            tokens = db.query(ApiToken).filter(
+                owner_cond, ApiToken.is_active == True  # noqa: E712
+            ).all()
+            return [
+                {
+                    "id": t.id,
+                    "name": t.name,
+                    "owner": getattr(t, "owner", None),
+                    "token_prefix": t.token_prefix,
+                    "scopes": [s.strip() for s in (getattr(t, "scopes", "") or DEFAULT_SCOPES).split(",") if s.strip()],
+                    "is_active": t.is_active,
+                    "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None,
+                    "created_at": t.created_at.isoformat() if t.created_at else None,
+                }
+                for t in tokens
+            ]
+
+    @router.post("/tokens/self")
+    def create_self_token(
+        request: Request,
+        name: str = Form(""),
+        scopes: str = Form(None),
+        profile: str = Form(None),
+    ):
+        """Create an API token for the current user. Cookie session only."""
+        user = _require_self_token_user(request)
+        if user:
+            user = user.strip().lower()
+        name = name.strip()[:MAX_NAME_LEN]
+        if not name:
+            raise HTTPException(400, "Token name is required")
+        scope_list = _normalize_scopes(scopes, profile)
+        _validate_self_scopes(request, user, scope_list)
+        scopes_value = ",".join(scope_list)
+
+        raw_token = "ody_" + secrets.token_urlsafe(32)
+        token_hash = bcrypt.hashpw(raw_token.encode(), bcrypt.gensalt()).decode()
+        token_id = str(uuid.uuid4())[:8]
+
+        with get_db_session() as db:
+            db.add(ApiToken(
+                id=token_id,
+                owner=user,
+                name=name,
+                token_hash=token_hash,
+                token_prefix=raw_token[:8],
+                scopes=scopes_value,
+                is_active=True,
+            ))
+        _invalidate_cache(request)
+
+        return {
+            "id": token_id,
+            "name": name,
+            "owner": user,
+            "token": raw_token,
+            "token_prefix": raw_token[:8],
+            "scopes": scope_list,
+        }
+
+    @router.delete("/tokens/self/{token_id}")
+    def delete_self_token(request: Request, token_id: str):
+        """Delete one of the current user's own API tokens. Cookie session only."""
+        user = _require_self_token_user(request)
+        norm_user = (user or "").strip().lower()
+        with get_db_session() as db:
+            token = db.query(ApiToken).filter(ApiToken.id == token_id).first()
+            # Return 404 for both "not found" and "not yours" so callers
+            # can't probe for the existence of another user's token ids.
+            token_owner = (getattr(token, "owner", "") or "").strip().lower()
+            if not token or token_owner != norm_user:
+                raise HTTPException(404, "Token not found")
             db.delete(token)
         _invalidate_cache(request)
         return {"status": "deleted"}

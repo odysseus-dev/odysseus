@@ -5,15 +5,17 @@ routes (tasks, servers, output, stop, adopt, presets, etc.) through
 normal cookie sessions because _scope_owner only checked login status,
 not admin privileges.
 
-After retirement of Cookbook bearer access, cookie-session callers must be
-admin and API-token callers must always be rejected.
+After the fix, cookie-session callers and API-token owners must be admin.
 """
 import pytest
 from types import SimpleNamespace
 from fastapi import HTTPException
 
-from routes.codex_routes import _require_cookbook_admin, setup_codex_routes
-from src.api_token_capabilities import API_TOKEN_FORBIDDEN_ERROR
+from routes.codex_routes import _require_cookbook_scope, setup_codex_routes
+
+
+COOKBOOK_READ_SCOPES = {"cookbook:read", "cookbook:launch"}
+COOKBOOK_LAUNCH_SCOPES = {"cookbook:launch"}
 
 
 def _cookie_request(*, current_user="bob", is_admin=False):
@@ -32,8 +34,9 @@ def _cookie_request(*, current_user="bob", is_admin=False):
     )
 
 
-def _api_token_request(*, scopes=None, owner="alice"):
+def _api_token_request(*, scopes=None, owner="alice", is_admin=False):
     """Simulate an API-token request."""
+    auth_mgr = SimpleNamespace(is_admin=lambda user: is_admin and user == owner)
     return SimpleNamespace(
         state=SimpleNamespace(
             current_user="api",
@@ -41,7 +44,7 @@ def _api_token_request(*, scopes=None, owner="alice"):
             api_token_scopes=scopes or [],
             api_token_owner=owner,
         ),
-        app=SimpleNamespace(state=SimpleNamespace(auth_manager=None)),
+        app=SimpleNamespace(state=SimpleNamespace(auth_manager=auth_mgr)),
         headers={},
     )
 
@@ -53,66 +56,70 @@ class TestCookieSessionAdminGate:
         monkeypatch.setenv("AUTH_ENABLED", "true")
         req = _cookie_request(is_admin=False)
         with pytest.raises(HTTPException) as exc:
-            _require_cookbook_admin(req)
+            _require_cookbook_scope(req, COOKBOOK_READ_SCOPES)
         assert exc.value.status_code == 403
 
     def test_non_admin_rejected_launch(self, monkeypatch):
         monkeypatch.setenv("AUTH_ENABLED", "true")
         req = _cookie_request(is_admin=False)
         with pytest.raises(HTTPException) as exc:
-            _require_cookbook_admin(req)
+            _require_cookbook_scope(req, COOKBOOK_LAUNCH_SCOPES)
         assert exc.value.status_code == 403
 
     def test_admin_allowed_read(self, monkeypatch):
         monkeypatch.setenv("AUTH_ENABLED", "true")
         req = _cookie_request(is_admin=True)
-        owner = _require_cookbook_admin(req)
+        owner = _require_cookbook_scope(req, COOKBOOK_READ_SCOPES)
         assert owner == "bob"
 
     def test_admin_allowed_launch(self, monkeypatch):
         monkeypatch.setenv("AUTH_ENABLED", "true")
         req = _cookie_request(is_admin=True)
-        owner = _require_cookbook_admin(req)
+        owner = _require_cookbook_scope(req, COOKBOOK_LAUNCH_SCOPES)
         assert owner == "bob"
 
 
-class TestApiTokenGate:
-    """API-token callers cannot reach Cookbook through retired scopes."""
+class TestApiTokenScopeGate:
+    """API-token callers need both a matching scope and an admin owner."""
 
-    def test_token_with_retired_scope_rejected(self, monkeypatch):
+    def test_admin_token_with_scope_allowed(self, monkeypatch):
         monkeypatch.setenv("AUTH_ENABLED", "true")
-        req = _api_token_request(scopes=["cookbook:read"])
+        req = _api_token_request(scopes=["cookbook:read"], is_admin=True)
+        owner = _require_cookbook_scope(req, COOKBOOK_READ_SCOPES)
+        assert owner == "alice"
+
+    @pytest.mark.parametrize("scopes", [["cookbook:read"], ["cookbook:launch"]])
+    def test_non_admin_token_with_scope_rejected(self, monkeypatch, scopes):
+        monkeypatch.setenv("AUTH_ENABLED", "true")
+        req = _api_token_request(scopes=scopes, is_admin=False)
         with pytest.raises(HTTPException) as exc:
-            _require_cookbook_admin(req)
+            _require_cookbook_scope(req, COOKBOOK_READ_SCOPES)
         assert exc.value.status_code == 403
-        assert exc.value.detail == API_TOKEN_FORBIDDEN_ERROR
 
     def test_token_missing_scope_rejected(self, monkeypatch):
         monkeypatch.setenv("AUTH_ENABLED", "true")
-        req = _api_token_request(scopes=["unrelated:scope"])
+        req = _api_token_request(scopes=["unrelated:scope"], is_admin=True)
         with pytest.raises(HTTPException) as exc:
-            _require_cookbook_admin(req)
+            _require_cookbook_scope(req, COOKBOOK_READ_SCOPES)
         assert exc.value.status_code == 403
-        assert exc.value.detail == API_TOKEN_FORBIDDEN_ERROR
 
+    def test_non_admin_token_does_not_advertise_cookbook_capabilities(self):
+        router = setup_codex_routes()
+        endpoint = next(
+            route.endpoint for route in router.routes
+            if route.path == "/api/codex/capabilities"
+        )
+        result = endpoint(_api_token_request(
+            scopes=["cookbook:read", "cookbook:launch"],
+            is_admin=False,
+        ))
 
-def test_capabilities_omit_cookbook_and_retired_scopes():
-    router = setup_codex_routes()
-    endpoint = next(
-        route.endpoint
-        for route in router.routes
-        if route.path == "/api/codex/capabilities" and "GET" in route.methods
-    )
-    request = _api_token_request(scopes=["chat", "cookbook:read", "cookbook:launch"])
-
-    result = endpoint(request)
-
-    assert result["token_scopes"] == ["chat"]
-    assert "cookbook" not in result["tools"]
+        assert result["tools"]["cookbook"]["read"] is False
+        assert result["tools"]["cookbook"]["launch"] is False
 
 
 class TestSourceCodeGate:
-    """Static checks: all Cookbook routes use the cookie/admin gate."""
+    """Static checks: all cookbook routes use _require_cookbook_scope."""
 
     def test_no_raw_scope_owner_in_cookbook_routes(self):
         from pathlib import Path
@@ -129,7 +136,5 @@ class TestSourceCodeGate:
             if in_cookbook and "_scope_owner(request" in line:
                 violations.append((i, line.strip()))
         assert violations == [], (
-            f"Cookbook routes still use _scope_owner instead of _require_cookbook_admin: {violations}"
+            f"Cookbook routes still use _scope_owner instead of _require_cookbook_scope: {violations}"
         )
-        assert source.count("_require_cookbook_admin(request)") == 9
-        assert "_require_cookbook_scope" not in source

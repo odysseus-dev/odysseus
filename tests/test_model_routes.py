@@ -13,6 +13,13 @@ import pytest
 from fastapi import HTTPException
 
 from tests.helpers.import_state import clear_fake_endpoint_resolver_modules, preserve_import_state
+from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
+
+
+@pytest.fixture(autouse=True)
+def _route_outbound_to_patched_httpx(monkeypatch):
+    # These tests fake the network by patching httpx methods; see the helper.
+    route_safe_requests_to_patched_httpx(monkeypatch)
 
 with preserve_import_state("core.database", "src.database", "core.session_manager", "routes.model_routes"):
     # Other tests stub this module during collection. These helper tests need
@@ -90,13 +97,16 @@ def test_clear_speech_endpoint_settings_resets_tts_and_stt():
     }
 
 
-def test_endpoint_cleanup_removes_primary_and_fallback_references():
+def test_endpoint_cleanup_preserves_legacy_default_fallback_data():
     settings = {
         "default_endpoint_id": "dead",
         "default_model": "primary",
         "default_model_fallbacks": [
             {"endpoint_id": "dead", "model": "fallback-a"},
             {"endpoint_id": "keep", "model": "fallback-b"},
+        ],
+        "foreground_model_fallbacks": [
+            {"endpoint_id": "dead", "model": "foreground"},
         ],
         "utility_model_fallbacks": [{"endpoint_id": "dead", "model": "utility"}],
         "vision_model_fallbacks": [{"endpoint_id": "dead", "model": "vision"}],
@@ -106,14 +116,14 @@ def test_endpoint_cleanup_removes_primary_and_fallback_references():
 
     assert _endpoint_settings_using_endpoint(settings, "dead", include_speech=True) == [
         "Default Model",
-        "Default Model Fallbacks",
+        "Foreground Model Fallbacks",
         "Utility Model Fallbacks",
         "Vision Model Fallbacks",
         "Speech to Text",
     ]
     assert _clear_endpoint_settings_for_endpoint(settings, "dead", include_speech=True) == [
         "Default Model",
-        "Default Model Fallbacks",
+        "Foreground Model Fallbacks",
         "Utility Model Fallbacks",
         "Vision Model Fallbacks",
         "Speech to Text",
@@ -121,20 +131,31 @@ def test_endpoint_cleanup_removes_primary_and_fallback_references():
     assert settings["default_endpoint_id"] == ""
     assert settings["default_model"] == ""
     assert settings["default_model_fallbacks"] == [
+        {"endpoint_id": "dead", "model": "fallback-a"},
         {"endpoint_id": "keep", "model": "fallback-b"},
     ]
+    assert settings["foreground_model_fallbacks"] == []
     assert settings["utility_model_fallbacks"] == []
     assert settings["vision_model_fallbacks"] == []
     assert settings["stt_provider"] == "disabled"
     assert settings["stt_model"] == "base"
 
 
-def test_endpoint_cleanup_updates_scoped_and_legacy_user_prefs():
+def test_endpoint_cleanup_updates_active_scoped_prefs_but_preserves_legacy_data():
     scoped = {
+        "foreground_model_fallbacks": [
+            {"endpoint_id": "dead", "model": "ownerless"},
+        ],
+        "default_model_fallbacks": [
+            {"endpoint_id": "dead", "model": "legacy-ownerless"},
+        ],
         "_users": {
             "alice": {
                 "utility_endpoint_id": "dead",
                 "utility_model": "utility",
+                "foreground_model_fallbacks": [
+                    {"endpoint_id": "dead", "model": "foreground"},
+                ],
                 "vision_model_fallbacks": [{"endpoint_id": "dead", "model": "vision"}],
             },
             "bob": {
@@ -143,10 +164,15 @@ def test_endpoint_cleanup_updates_scoped_and_legacy_user_prefs():
             },
         },
     }
-    assert _clear_user_pref_endpoint_refs(scoped, "dead") == 1
+    assert _clear_user_pref_endpoint_refs(scoped, "dead") == 2
+    assert scoped["foreground_model_fallbacks"] == []
+    assert scoped["default_model_fallbacks"] == [
+        {"endpoint_id": "dead", "model": "legacy-ownerless"},
+    ]
     assert scoped["_users"]["alice"] == {
         "utility_endpoint_id": "",
         "utility_model": "",
+        "foreground_model_fallbacks": [],
         "vision_model_fallbacks": [],
     }
     assert scoped["_users"]["bob"]["default_endpoint_id"] == "keep"
@@ -154,8 +180,10 @@ def test_endpoint_cleanup_updates_scoped_and_legacy_user_prefs():
     legacy = {
         "default_model_fallbacks": [{"endpoint_id": "dead", "model": "chat"}],
     }
-    assert _clear_user_pref_endpoint_refs(legacy, "dead") == 1
-    assert legacy["default_model_fallbacks"] == []
+    assert _clear_user_pref_endpoint_refs(legacy, "dead") == 0
+    assert legacy["default_model_fallbacks"] == [
+        {"endpoint_id": "dead", "model": "chat"}
+    ]
 
 
 # ── _default_endpoint_needs_assignment (add-endpoint auto-default) ──
@@ -210,6 +238,13 @@ class TestMatchProviderCurated:
 
     def test_kimi_code_url(self):
         assert _match_provider_curated("https://api.kimi.com/coding/v1", "openai") == "kimi-code"
+
+    def test_conifer_url(self):
+        assert _match_provider_curated("https://api.conifer.build/v1", "openai") == "openrouter"
+        assert _match_provider_curated("https://conifer.build/v1", "openai") == "openrouter"
+
+    def test_conifer_lookalike_url_not_matched(self):
+        assert _match_provider_curated("https://conifer.build.attacker.example/v1", "openai") == "openai"
 
     def test_no_url_match_returns_provider(self):
         assert _match_provider_curated("https://localhost:1234", "openai") == "openai"
@@ -315,6 +350,19 @@ class TestCurateModels:
     def test_unknown_provider_returns_all_as_curated(self):
         models = ["model-a", "model-b"]
         curated, extra = _curate_models(models, "unknown_provider")
+        assert curated == models
+        assert extra == []
+
+    def test_openrouter_sentinel_returns_all_as_curated(self):
+        models = ["model-a", "model-b", "any-custom-model"]
+        curated, extra = _curate_models(models, "openrouter")
+        assert curated == models
+        assert extra == []
+
+    def test_conifer_curate_models_via_match(self):
+        models = ["conifer-model-1", "conifer-model-2"]
+        curated_key = _match_provider_curated("https://api.conifer.build/v1", "openai")
+        curated, extra = _curate_models(models, curated_key)
         assert curated == models
         assert extra == []
 
@@ -1086,6 +1134,47 @@ def test_get_api_models_marks_picker_as_pinned_only(monkeypatch):
     assert by_id["anthropic/claude-sonnet-4"]["is_pinned"] is False
 
 
+def test_get_fresh_api_models_marks_cached_inventory_as_pinned(monkeypatch):
+    ep = _make_endpoint(
+        base_url="https://api.example.test/v1",
+        cached_models=json.dumps(["openai/gpt-image-1", "anthropic/claude-sonnet-4"]),
+        pinned_models=None,
+    )
+    db = _PinnedFakeDb([ep])
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: db)
+    monkeypatch.setattr(model_routes, "require_admin", lambda request: None)
+    endpoint = _get_route("/api/model-endpoints/{ep_id}/models", "GET")
+
+    result = endpoint("ep1", _PinnedFakeRequest(), SimpleNamespace(headers={}))
+
+    assert [row["id"] for row in result] == [
+        "openai/gpt-image-1",
+        "anthropic/claude-sonnet-4",
+    ]
+    assert all(row["picker_requires_pinning"] is True for row in result)
+    assert all(row["is_pinned"] is True for row in result)
+
+
+def test_get_legacy_api_models_preserves_hidden_selection_as_pinned(monkeypatch):
+    ep = _make_endpoint(
+        base_url="https://api.example.test/v1",
+        cached_models=json.dumps(["m1", "m2", "m3"]),
+        hidden_models=json.dumps(["m2"]),
+        pinned_models=None,
+    )
+    db = _PinnedFakeDb([ep])
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: db)
+    monkeypatch.setattr(model_routes, "require_admin", lambda request: None)
+    endpoint = _get_route("/api/model-endpoints/{ep_id}/models", "GET")
+
+    result = endpoint("ep1", _PinnedFakeRequest(), SimpleNamespace(headers={}))
+
+    by_id = {row["id"]: row for row in result}
+    assert by_id["m1"]["is_pinned"] is True
+    assert by_id["m2"]["is_pinned"] is False
+    assert by_id["m3"]["is_pinned"] is True
+
+
 def test_reprobe_preserves_pinned_models(monkeypatch):
     ep = _make_endpoint(pinned_models=json.dumps(["deploy-1"]))
     db = _PinnedFakeDb([ep])
@@ -1219,6 +1308,7 @@ def _patch_create_deps(monkeypatch, db, settings=None):
     monkeypatch.setattr(model_routes, "_save_settings", lambda s: settings.update(s))
     monkeypatch.setattr(endpoint_resolver, "resolve_url", lambda u: u)
     monkeypatch.setattr(auth_helpers, "get_current_user", lambda req: None)
+    monkeypatch.setattr(model_routes, "check_outbound_url", lambda *a, **k: (True, "ok"))
     return settings
 
 
@@ -1245,7 +1335,7 @@ def test_list_model_endpoints_returns_key_fingerprint(monkeypatch):
     assert result[1]["api_key_fingerprint"] == ""
 
 
-def test_list_api_endpoint_reports_inventory_count_when_none_pinned(monkeypatch):
+def test_list_api_endpoint_defaults_inventory_to_visible_when_none_pinned(monkeypatch):
     ep = _make_endpoint(
         base_url="https://api.example.test/v1",
         cached_models=json.dumps(["openai/gpt-image-1", "anthropic/claude-sonnet-4"]),
@@ -1258,10 +1348,29 @@ def test_list_api_endpoint_reports_inventory_count_when_none_pinned(monkeypatch)
 
     result = endpoint(_PinnedFakeRequest())
 
-    assert result[0]["models"] == []
+    assert result[0]["models"] == [
+        "openai/gpt-image-1",
+        "anthropic/claude-sonnet-4",
+    ]
+    assert result[0]["pinned_models"] == result[0]["models"]
     assert result[0]["model_count"] == 2
     assert result[0]["picker_requires_pinning"] is True
     assert result[0]["status"] == "online"
+
+
+def test_api_picker_preserves_explicit_empty_selection():
+    ep = _make_endpoint(
+        base_url="https://api.example.test/v1",
+        cached_models=json.dumps(["openai/gpt-image-1", "anthropic/claude-sonnet-4"]),
+        pinned_models=json.dumps([]),
+    )
+
+    models, pinned = model_routes._picker_models_for_endpoint(
+        ep, ep.base_url, ep.endpoint_kind
+    )
+
+    assert models == []
+    assert pinned == []
 
 
 def test_list_api_endpoint_returns_pinned_picker_models(monkeypatch):
@@ -1763,7 +1872,333 @@ def test_api_models_api_token_never_starts_global_refresh(monkeypatch, refresh_k
     assert [item["endpoint_name"] for item in result["items"]] == ["alice"]
 
 
-def test_api_models_returns_only_pinned_proxy_models_without_refresh_probe(monkeypatch):
+def test_foreground_fallback_catalog_is_owner_scoped_and_allowlist_filtered(
+    monkeypatch,
+):
+    image = _route_ep(
+        "alice-image",
+        "http://alice-image.example/v1",
+        cached_models=["image-model"],
+        owner="alice",
+    )
+    image.model_type = "image"
+    rows = [
+        _route_ep(
+            "alice",
+            "http://alice.example/v1",
+            cached_models=["allowed-model", "blocked-model"],
+            owner="alice",
+        ),
+        _route_ep(
+            "shared",
+            "http://shared.example/v1",
+            cached_models=["shared-model"],
+            owner=None,
+        ),
+        _route_ep(
+            "bob",
+            "http://bob.example/v1",
+            cached_models=["allowed-model"],
+            owner="bob",
+        ),
+        image,
+    ]
+    db = _RouteDb(rows)
+    router = model_routes.setup_model_routes(model_discovery=None)
+    privileges = {
+        "allowed_models_restricted": True,
+        "allowed_models": ["allowed-model", "shared-model"],
+    }
+
+    monkeypatch.setattr(model_routes, "ModelEndpoint", _RouteModelEndpoint)
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: db)
+    monkeypatch.setattr(threading, "Thread", _NoopThread)
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_user="alice"),
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                auth_manager=SimpleNamespace(
+                    is_configured=True,
+                    is_admin=lambda user: False,
+                    get_privileges=lambda user: privileges,
+                ),
+            ),
+        ),
+    )
+
+    result = _route_endpoint(router, "/api/models")(
+        request,
+        foreground_fallback=True,
+    )
+
+    assert [item["endpoint_name"] for item in result["items"]] == [
+        "alice",
+        "shared",
+    ]
+    assert result["items"][0]["models"] == ["allowed-model"]
+    assert result["items"][1]["models"] == ["shared-model"]
+    assert result["items"][0]["model_catalog_unknown"] is False
+    assert all("api_key" not in item for item in result["items"])
+
+    privileges.clear()
+    privileges["block_all_models"] = True
+    blocked = _route_endpoint(router, "/api/models")(
+        request,
+        foreground_fallback=True,
+    )
+    assert blocked["items"] == []
+
+
+def test_foreground_fallback_catalog_distinguishes_unknown_and_hidden_models(
+    monkeypatch,
+):
+    unknown = _route_ep(
+        "unknown",
+        "http://unknown.example/v1",
+        cached_models=[],
+        owner="alice",
+    )
+    hidden_only = _route_ep(
+        "hidden-only",
+        "http://hidden-only.example/v1",
+        cached_models=[],
+        owner="alice",
+    )
+    hidden_only.hidden_models = json.dumps(["blocked-model"])
+    hidden = _route_ep(
+        "hidden",
+        "http://hidden.example/v1",
+        cached_models=["hidden-model"],
+        owner="alice",
+    )
+    hidden.hidden_models = json.dumps(["hidden-model"])
+    db = _RouteDb([unknown, hidden_only, hidden])
+    router = model_routes.setup_model_routes(model_discovery=None)
+
+    monkeypatch.setattr(model_routes, "ModelEndpoint", _RouteModelEndpoint)
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: db)
+    monkeypatch.setattr(threading, "Thread", _NoopThread)
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_user="alice"),
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                auth_manager=SimpleNamespace(
+                    is_configured=True,
+                    is_admin=lambda user: False,
+                    get_privileges=lambda user: {
+                        "allowed_models_restricted": True,
+                        "allowed_models": ["allowed-model"],
+                    },
+                ),
+            ),
+        ),
+    )
+
+    result = _route_endpoint(router, "/api/models")(
+        request,
+        foreground_fallback=True,
+    )
+    by_name = {item["endpoint_name"]: item for item in result["items"]}
+
+    assert by_name["unknown"]["model_catalog_unknown"] is True
+    assert by_name["unknown"]["allowed_unknown_models"] == ["allowed-model"]
+    assert by_name["hidden-only"]["model_catalog_unknown"] is False
+    assert by_name["hidden-only"]["allowed_unknown_models"] is None
+    assert by_name["hidden"]["model_catalog_unknown"] is False
+    assert by_name["hidden"]["allowed_unknown_models"] is None
+
+    ordinary = _route_endpoint(router, "/api/models")(request)
+    assert all(
+        "_foreground_model_catalog_unknown" not in item
+        for item in ordinary["items"]
+    )
+
+
+def test_foreground_fallback_catalog_keeps_admin_on_exact_owner_boundary(
+    monkeypatch,
+):
+    rows = [
+        _route_ep(
+            "admin",
+            "http://admin.example/v1",
+            cached_models=["admin-model"],
+            owner="admin",
+        ),
+        _route_ep(
+            "shared",
+            "http://shared.example/v1",
+            cached_models=["shared-model"],
+            owner=None,
+        ),
+        _route_ep(
+            "alice",
+            "http://alice.example/v1",
+            cached_models=["alice-model"],
+            owner="alice",
+        ),
+    ]
+    db = _RouteDb(rows)
+    router = model_routes.setup_model_routes(model_discovery=None)
+
+    monkeypatch.setattr(model_routes, "ModelEndpoint", _RouteModelEndpoint)
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: db)
+    monkeypatch.setattr(threading, "Thread", _NoopThread)
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_user="admin"),
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                auth_manager=SimpleNamespace(
+                    is_configured=True,
+                    is_admin=lambda user: True,
+                    get_privileges=lambda user: {},
+                ),
+            ),
+        ),
+    )
+
+    ordinary = _route_endpoint(router, "/api/models")(request)
+    foreground = _route_endpoint(router, "/api/models")(
+        request,
+        foreground_fallback=True,
+    )
+
+    assert [item["endpoint_name"] for item in ordinary["items"]] == [
+        "admin",
+        "shared",
+        "alice",
+    ]
+    assert [item["endpoint_name"] for item in foreground["items"]] == [
+        "admin",
+        "shared",
+    ]
+
+
+def test_foreground_fallback_catalog_omits_runtime_unresolvable_credentials(
+    monkeypatch,
+):
+    static = _route_ep(
+        "static",
+        "http://static.example/v1",
+        cached_models=["static-model"],
+        owner="alice",
+    )
+    expired = _route_ep(
+        "expired",
+        "http://subscription.example/v1",
+        cached_models=["subscription-model"],
+        owner="alice",
+    )
+    expired.provider_auth_id = "expired-auth"
+    db = _RouteDb([static, expired])
+    router = model_routes.setup_model_routes(model_discovery=None)
+
+    monkeypatch.setattr(model_routes, "ModelEndpoint", _RouteModelEndpoint)
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: db)
+    monkeypatch.setattr(threading, "Thread", _NoopThread)
+    monkeypatch.setattr(
+        model_routes,
+        "resolve_endpoint_runtime",
+        lambda endpoint, owner=None: (
+            (_ for _ in ()).throw(RuntimeError("expired"))
+            if endpoint.id == "expired"
+            else (endpoint.base_url, endpoint.api_key)
+        ),
+    )
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_user="alice"),
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                auth_manager=SimpleNamespace(
+                    is_configured=True,
+                    is_admin=lambda user: False,
+                    get_privileges=lambda user: {},
+                ),
+            ),
+        ),
+    )
+
+    ordinary = _route_endpoint(router, "/api/models")(request)
+    foreground = _route_endpoint(router, "/api/models")(
+        request,
+        foreground_fallback=True,
+    )
+
+    assert [item["endpoint_name"] for item in ordinary["items"]] == [
+        "static",
+        "expired",
+    ]
+    assert [item["endpoint_name"] for item in foreground["items"]] == [
+        "static",
+    ]
+
+
+def test_foreground_fallback_catalog_applies_allowlist_before_credentials(
+    monkeypatch,
+):
+    rows = [
+        _route_ep(
+            "allowed",
+            "http://allowed.example/v1",
+            cached_models=["allowed-model"],
+            owner="alice",
+        ),
+        _route_ep(
+            "blocked",
+            "http://blocked.example/v1",
+            cached_models=["blocked-model"],
+            owner="alice",
+        ),
+    ]
+    db = _RouteDb(rows)
+    router = model_routes.setup_model_routes(model_discovery=None)
+    resolved = []
+
+    monkeypatch.setattr(model_routes, "ModelEndpoint", _RouteModelEndpoint)
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: db)
+    monkeypatch.setattr(threading, "Thread", _NoopThread)
+
+    def resolve_runtime(endpoint, owner=None):
+        resolved.append((endpoint.id, owner))
+        if endpoint.id == "blocked":
+            raise AssertionError("blocked model credentials must not resolve")
+        return endpoint.base_url, endpoint.api_key
+
+    monkeypatch.setattr(model_routes, "resolve_endpoint_runtime", resolve_runtime)
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_user="alice"),
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                auth_manager=SimpleNamespace(
+                    is_configured=True,
+                    is_admin=lambda user: False,
+                    get_privileges=lambda user: {
+                        "allowed_models_restricted": True,
+                        "allowed_models": ["allowed-model"],
+                    },
+                ),
+            ),
+        ),
+    )
+
+    result = _route_endpoint(router, "/api/models")(
+        request,
+        foreground_fallback=True,
+    )
+
+    assert resolved == [("allowed", "alice")]
+    assert {
+        item["endpoint_name"]: item["models"] for item in result["items"]
+    } == {
+        "allowed": ["allowed-model"],
+        "blocked": [],
+    }
+
+
+def test_api_models_returns_cached_proxy_models_without_refresh_probe(monkeypatch):
     row = _route_ep(
         "proxy",
         "http://100.117.136.97:34521/v1",
@@ -1822,7 +2257,7 @@ def test_api_models_openrouter_uses_pinned_models_not_hidden(monkeypatch):
     assert result["items"][0]["models"] == ["openai/gpt-image-1"]
 
 
-def test_api_models_openrouter_derives_legacy_visible_models(monkeypatch):
+def test_api_models_openrouter_defaults_cached_models_visible(monkeypatch):
     row = _route_ep(
         "openrouter",
         "https://openrouter.ai/api/v1",
@@ -1830,7 +2265,6 @@ def test_api_models_openrouter_derives_legacy_visible_models(monkeypatch):
         pinned_models=None,
         api_key="fake-key",
     )
-    row.hidden_models = json.dumps(["m2"])
     db = _RouteDb([row])
     router = model_routes.setup_model_routes(model_discovery=None)
 
@@ -1843,7 +2277,7 @@ def test_api_models_openrouter_derives_legacy_visible_models(monkeypatch):
     result = _route_endpoint(router, "/api/models")(_route_request())
 
     assert result["items"][0]["endpoint_name"] == "openrouter"
-    assert result["items"][0]["models"] == ["m1", "m3"]
+    assert result["items"][0]["models"] == ["m1", "m2", "m3"]
 
 
 @pytest.mark.asyncio
@@ -1906,6 +2340,24 @@ def test_background_refresh_deduplicates_same_base_url(monkeypatch):
     assert calls == ["http://127.0.0.1:8000/v1"]
     assert json.loads(ep1.cached_models) == ["live-model"]
     assert json.loads(ep2.cached_models) == ["live-model"]
+
+
+def test_picker_refresh_waits_for_discovered_models(monkeypatch):
+    ep = _route_ep("local", "http://127.0.0.1:8000/v1", endpoint_kind="local")
+    db = _RouteDb([ep])
+    router = model_routes.setup_model_routes(model_discovery=None)
+
+    monkeypatch.setattr(model_routes, "ModelEndpoint", _RouteModelEndpoint)
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: db)
+    monkeypatch.setattr(model_routes, "_auth_disabled", lambda: True)
+    monkeypatch.setattr(model_routes, "build_chat_url", lambda base: f"{base}/chat/completions")
+    monkeypatch.setattr(model_routes, "_probe_endpoint", lambda *a, **k: ["new-model"])
+
+    result = _route_endpoint(router, "/api/models")(
+        _route_request(), refresh=True, wait_refresh=True
+    )
+
+    assert result["items"][0]["models"] == ["new-model"]
 
 
 def test_background_refresh_failure_keeps_existing_cached_models(monkeypatch):
@@ -1978,6 +2430,7 @@ def test_explicit_proxy_test_fetches_models_with_long_timeout(monkeypatch):
 
     monkeypatch.setattr(model_routes, "require_admin", lambda request: None)
     monkeypatch.setattr(model_routes, "_ping_endpoint", lambda *a, **k: (_ for _ in ()).throw(AssertionError("ping should not run when model listing succeeds")))
+    monkeypatch.setattr(model_routes, "check_outbound_url", lambda *a, **k: (True, "ok"))
 
     calls = []
     returned = ["NVIDIA NIM/openai/gpt-oss-120b", "mistral/mistral-small-2603"]
@@ -2016,6 +2469,7 @@ def test_explicit_proxy_add_fetches_and_caches_models_with_long_timeout(monkeypa
     monkeypatch.setattr(model_routes, "_save_settings", lambda settings: None)
     monkeypatch.setattr("src.auth_helpers.get_current_user", lambda request: None)
     monkeypatch.setattr(model_routes, "_ping_endpoint", lambda *a, **k: (_ for _ in ()).throw(AssertionError("ping should not run when model listing succeeds")))
+    monkeypatch.setattr(model_routes, "check_outbound_url", lambda *a, **k: (True, "ok"))
 
     calls = []
     returned = ["NVIDIA NIM/openai/gpt-oss-120b", "mistral/mistral-small-2603"]

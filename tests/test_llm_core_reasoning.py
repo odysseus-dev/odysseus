@@ -41,7 +41,7 @@ class _FakeClient:
         return _FakeStreamCtx(self._lines)
 
 
-def _run_stream(model, lines, monkeypatch):
+def _run_stream(model, lines, monkeypatch, *, thinking_mode=None):
     """Drive stream_llm against a faked upstream and return parsed SSE payloads."""
     monkeypatch.setattr(llm_core, "_get_http_client", lambda: _FakeClient(lines))
 
@@ -51,6 +51,7 @@ def _run_stream(model, lines, monkeypatch):
             "http://nim-nano:8000/v1/chat/completions",
             model,
             [{"role": "user", "content": "hi"}],
+            thinking_mode=thinking_mode,
         ):
             out.append(chunk)
         return out
@@ -67,6 +68,34 @@ def _run_stream(model, lines, monkeypatch):
                     except json.JSONDecodeError:
                         pass
     return [p for p in parsed if "delta" in p]
+
+
+def test_thinking_off_drops_reasoning_but_keeps_answer(monkeypatch):
+    deltas = _run_stream(
+        "moonshotai/kimi-k3",
+        [
+            'data: {"choices":[{"delta":{"reasoning":"private chain"}}]}',
+            'data: {"choices":[{"delta":{"content":"Visible answer"}}]}',
+            "data: [DONE]",
+        ],
+        monkeypatch,
+        thinking_mode="off",
+    )
+    assert deltas == [{"delta": "Visible answer"}]
+
+
+def test_thinking_off_drops_literal_think_block_but_keeps_answer(monkeypatch):
+    deltas = _run_stream(
+        "moonshotai/kimi-k3",
+        [
+            'data: {"choices":[{"delta":{"content":"<think>private chain"}}]}',
+            'data: {"choices":[{"delta":{"content":"</think>Visible answer"}}]}',
+            "data: [DONE]",
+        ],
+        monkeypatch,
+        thinking_mode="off",
+    )
+    assert deltas == [{"delta": "Visible answer"}]
 
 
 def test_reasoning_field_emits_thinking_chunk(monkeypatch):
@@ -158,20 +187,20 @@ def test_think_tag_gt_in_mid_reasoning_not_truncated(monkeypatch):
     assert any("answer" in d["delta"] for d in regular), regular
 
 
-def test_registered_thinking_model_stray_close_tag_repair_unchanged(monkeypatch):
-    # The existing </think> repair for registered models must not regress.
-    # A registered model that starts content with </think> gets <think> prepended.
+def test_registered_thinking_model_stray_close_tag_keeps_visible_answer(monkeypatch):
+    # A provider may emit only a closing marker before its visible answer.
+    # Neither a split marker nor a synthetic opener belongs to the answer.
     deltas = _run_stream(
-        "qwq-32b",  # registered in _THINKING_MODEL_PATTERNS
+        "qwq-32b",
         [
-            'data: {"choices":[{"delta":{"content":"</think>Here is my answer"}}]}',
+            'data: {"choices":[{"delta":{"content":"</thi"}}]}',
+            'data: {"choices":[{"delta":{"content":"nk>Here is my answer"}}]}',
             "data: [DONE]",
         ],
         monkeypatch,
     )
-    assert deltas, deltas
-    first = deltas[0]["delta"]
-    assert first.startswith("<think>"), f"expected repair prefix, got: {first!r}"
+    assert all(not delta.get("thinking") for delta in deltas)
+    assert "".join(delta["delta"] for delta in deltas) == "Here is my answer"
 
 
 def test_thinking_field_emits_thinking_chunk(monkeypatch):

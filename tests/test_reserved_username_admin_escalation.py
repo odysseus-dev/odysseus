@@ -16,21 +16,26 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from tests.helpers.import_state import clear_module
+from src.owner_identity import DEFAULT_LOCAL_OWNER
+from tests.helpers.import_state import clear_module, preserve_import_state
+
+_RESERVED_NAMES = ["internal-tool", "api", "demo", "system", DEFAULT_LOCAL_OWNER]
 
 
 def _fresh_auth_manager(tmp_path):
     # Same import dance as test_security_regressions: drop any cached stub so
-    # we exercise the real module from disk rather than a conftest mock.
-    clear_module("core.auth")
-    from core.auth import AuthManager
+    # we exercise the real module from disk rather than a conftest mock, then
+    # restore import state so callers keep a single core.auth module.
+    with preserve_import_state("core.auth"):
+        clear_module("core.auth")
+        from core.auth import AuthManager
 
     return AuthManager(str(tmp_path / "auth.json"))
 
 
 @pytest.mark.parametrize(
     "name",
-    ["internal-tool", "api", "demo", "system", "INTERNAL-TOOL", " Internal-Tool ", "Api", "SYSTEM"],
+    _RESERVED_NAMES + ["INTERNAL-TOOL", " Internal-Tool ", "Api", "SYSTEM"],
 )
 def test_create_user_rejects_reserved_usernames(tmp_path, name):
     mgr = _fresh_auth_manager(tmp_path)
@@ -45,34 +50,37 @@ def test_create_user_rejects_empty_username(tmp_path):
     assert "" not in mgr.users
 
 
-def test_setup_rejects_reserved_admin_username(tmp_path):
+@pytest.mark.parametrize("name", _RESERVED_NAMES)
+def test_setup_rejects_reserved_admin_username(tmp_path, name):
     mgr = _fresh_auth_manager(tmp_path)
     # First-run admin setup funnels through create_user, so it's covered too.
-    assert mgr.setup("internal-tool", "pw-123456") is False
+    assert mgr.setup(name, "pw-123456") is False
     assert mgr.is_configured is False
 
 
-def test_rename_into_reserved_username_is_blocked(tmp_path):
+@pytest.mark.parametrize("name", _RESERVED_NAMES)
+def test_rename_into_reserved_username_is_blocked(tmp_path, name):
     mgr = _fresh_auth_manager(tmp_path)
     assert mgr.create_user("admin", "pw-123456", is_admin=True) is True
     assert mgr.create_user("bob", "pw-123456") is True
-    assert mgr.rename_user("bob", "internal-tool", "admin") is False
-    assert "internal-tool" not in mgr.users
+    assert mgr.rename_user("bob", name, "admin") is False
+    assert name not in mgr.users
     assert "bob" in mgr.users
 
 
-def test_legacy_reserved_username_is_removed_on_load(tmp_path):
+@pytest.mark.parametrize("name", _RESERVED_NAMES)
+def test_legacy_reserved_username_is_removed_on_load(tmp_path, name):
     auth_path = tmp_path / "auth.json"
     auth_path.write_text(
-        '{"users": {"internal-tool": {"password_hash": "unused", "is_admin": false}, '
-        '"admin": {"password_hash": "unused", "is_admin": true}}}',
+        '{"users": {"%s": {"password_hash": "unused", "is_admin": false}, '
+        '"admin": {"password_hash": "unused", "is_admin": true}}}' % name,
         encoding="utf-8",
     )
     mgr = _fresh_auth_manager(tmp_path)
 
-    assert "internal-tool" not in mgr.users
+    assert name not in mgr.users
     assert "admin" in mgr.users
-    assert "internal-tool" not in auth_path.read_text(encoding="utf-8")
+    assert name not in auth_path.read_text(encoding="utf-8")
 
 
 def test_legacy_reserved_username_session_cannot_authenticate(tmp_path):
@@ -105,44 +113,47 @@ def test_legacy_reserved_username_session_cannot_pass_admin_gate(tmp_path, monke
         encoding="utf-8",
     )
     mgr = _fresh_auth_manager(tmp_path)
-    clear_module("core.middleware")
-    from core.middleware import require_admin
+    with preserve_import_state("core.middleware"):
+        clear_module("core.middleware")
+        from core.middleware import require_admin
 
-    monkeypatch.setenv("AUTH_ENABLED", "true")
-    request = SimpleNamespace(
-        state=SimpleNamespace(current_user=mgr.get_username_for_token("tok")),
-        headers={},
-        app=SimpleNamespace(state=SimpleNamespace(auth_manager=mgr)),
-    )
+        monkeypatch.setenv("AUTH_ENABLED", "true")
+        request = SimpleNamespace(
+            state=SimpleNamespace(current_user=mgr.get_username_for_token("tok")),
+            headers={},
+            app=SimpleNamespace(state=SimpleNamespace(auth_manager=mgr)),
+        )
 
-    assert request.state.current_user is None
-    with pytest.raises(HTTPException) as exc:
-        require_admin(request)
-    assert exc.value.status_code == 403
+        assert request.state.current_user is None
+        with pytest.raises(HTTPException) as exc:
+            require_admin(request)
+        assert exc.value.status_code == 403
 
 
-def test_legacy_reserved_single_user_migrates_to_admin(tmp_path):
+@pytest.mark.parametrize("name", _RESERVED_NAMES)
+def test_legacy_reserved_single_user_migrates_to_admin(tmp_path, name):
     auth_path = tmp_path / "auth.json"
     auth_path.write_text(
-        '{"username": "internal-tool", "password_hash": "unused"}',
+        '{"username": "%s", "password_hash": "unused"}' % name,
         encoding="utf-8",
     )
     mgr = _fresh_auth_manager(tmp_path)
 
-    assert "internal-tool" not in mgr.users
+    assert name not in mgr.users
     assert "admin" in mgr.users
     assert mgr.is_admin("admin") is True
 
 
 def test_token_cache_owner_normalization_requires_current_user():
-    clear_module("core.auth")
-    from core.auth import normalize_known_username
+    with preserve_import_state("core.auth"):
+        clear_module("core.auth")
+        from core.auth import normalize_known_username
 
     users = {"alice": {}, "admin": {}}
 
     assert normalize_known_username(users, " Alice ") == "alice"
-    assert normalize_known_username(users, "internal-tool") is None
-    assert normalize_known_username(users, "api") is None
+    for name in _RESERVED_NAMES:
+        assert normalize_known_username(users, name) is None
     assert normalize_known_username(users, "") is None
 
 

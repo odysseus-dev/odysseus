@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from itertools import product
 from typing import Iterable, Mapping, Sequence
 
+from fastapi import HTTPException, Request
+
 
 API_TOKEN_FORBIDDEN_ERROR = "API token is not authorized for this endpoint"
 
@@ -27,6 +29,9 @@ CALENDAR_WRITE_SCOPES = frozenset({"calendar:write"})
 DOCS_READ_SCOPES = frozenset({"documents:read", "documents:write"})
 DOCS_WRITE_SCOPES = frozenset({"documents:write"})
 
+COOKBOOK_READ_SCOPES = frozenset({"cookbook:read", "cookbook:launch"})
+COOKBOOK_LAUNCH_SCOPES = frozenset({"cookbook:launch"})
+
 ALL_API_TOKEN_SCOPES = frozenset().union(
     CHAT_SCOPES,
     TODO_READ_SCOPES,
@@ -34,6 +39,7 @@ ALL_API_TOKEN_SCOPES = frozenset().union(
     MEMORY_READ_SCOPES,
     CALENDAR_READ_SCOPES,
     DOCS_READ_SCOPES,
+    COOKBOOK_READ_SCOPES,
 )
 
 
@@ -57,14 +63,6 @@ class ApiTokenRouteCapability:
     methods: frozenset[str]
     path: str
     scope_options: ScopeOptions
-
-    def matches(self, method: str, path: str) -> bool:
-        normalized_path = _normalize_route_path(path)
-        return (
-            normalized_path is not None
-            and method.upper() in self.methods
-            and _path_template_matches(self.path, normalized_path)
-        )
 
     def accepts(self, token_scopes: Iterable[str] | str | None) -> bool:
         scopes = normalize_api_token_scopes(token_scopes)
@@ -129,26 +127,6 @@ def _path_template_matches(template: str, path: str) -> bool:
     return True
 
 
-def _route_path_from_scope(scope: Mapping[str, object]) -> str:
-    """Return the same application-relative path the ASGI router receives."""
-    path = scope.get("path", "")
-    root_path = scope.get("root_path", "")
-    if not isinstance(path, str):
-        return ""
-    if not isinstance(root_path, str):
-        root_path = ""
-    if root_path:
-        if path == root_path:
-            path = "/"
-        elif (
-            path.startswith(root_path)
-            and len(path) > len(root_path)
-            and path[len(root_path)] == "/"
-        ):
-            path = path[len(root_path):]
-    return path
-
-
 def _has_encoded_path_separator(scope: Mapping[str, object]) -> bool:
     """Reject encoded delimiters whose decoding can differ across HTTP layers."""
     raw_path = scope.get("raw_path")
@@ -179,8 +157,112 @@ _EMAIL_DOCUMENT_DRAFT_SCOPES = _one_from_each(
 )
 
 
+# A router-level dependency on existing chat handlers does not opt new
+# endpoints into bearer access. Each supported method and template is explicit.
+_CHAT_ROUTES = (
+    ("POST", "/api/chat"),
+    ("POST", "/api/chat_stream"),
+    ("GET", "/api/chat/resume/{session_id}"),
+    ("POST", "/api/chat/stop/{session_id}"),
+    ("POST", "/api/chat/finish/{session_id}"),
+    ("GET", "/api/chat/stream_status/{session_id}"),
+    ("POST", "/api/inject_context/{session_id}"),
+    ("GET", "/api/search"),
+    ("POST", "/api/rewrite"),
+    ("GET", "/api/sessions"),
+    ("POST", "/api/session"),
+    ("PATCH", "/api/session/{sid}"),
+    ("POST", "/api/session/{sid}/inject_messages"),
+    ("POST", "/api/session/{sid}/delete"),
+    ("POST", "/api/sessions/bulk-delete"),
+    ("GET", "/api/session/{sid}/deletion-info"),
+    ("DELETE", "/api/session/{sid}"),
+    ("DELETE", "/api/sessions/all"),
+    ("POST", "/api/session/{sid}/archive"),
+    ("POST", "/api/session/{sid}/unarchive"),
+    ("GET", "/api/sessions/archived"),
+    ("GET", "/api/session/{sid}/export"),
+    ("POST", "/api/sessions/save"),
+    ("POST", "/api/session/{session_id}/important"),
+    ("POST", "/api/session/{session_id}/compact"),
+    ("POST", "/api/sessions/auto-sort"),
+    ("GET", "/api/session/{session_id}/context_info"),
+    ("GET", "/api/history/{session_id}"),
+    ("POST", "/api/session/{session_id}/truncate"),
+    ("POST", "/api/session/{session_id}/message"),
+    ("POST", "/api/session/{session_id}/delete-messages"),
+    ("POST", "/api/session/{session_id}/edit-message"),
+    ("POST", "/api/session/{session_id}/mark-stopped"),
+    ("POST", "/api/session/{session_id}/update-last-meta"),
+    ("POST", "/api/session/{session_id}/merge-last-assistant"),
+    ("POST", "/api/session/{session_id}/fork"),
+    ("GET", "/api/conversations/topics"),
+    ("GET", "/api/session/{session_id}/context"),
+    ("POST", "/api/session/{session_id}/memory-extraction"),
+    ("POST", "/api/session/{session_id}/skill-injection"),
+    ("POST", "/api/session/{session_id}/memory-injection"),
+    ("POST", "/api/session/{session_id}/generation-settings"),
+    ("GET", "/api/sessions/{session_id}/execution-policy"),
+    ("PUT", "/api/sessions/{session_id}/execution-policy"),
+    ("DELETE", "/api/sessions/{session_id}/execution-policy"),
+    ("POST", "/api/sessions/{session_id}/execution-policy/complete"),
+    ("POST", "/api/editor/plan"),
+    ("POST", "/api/editor/bridge/command"),
+    ("GET", "/api/editor/bridge/events"),
+    ("POST", "/api/editor/bridge/result"),
+    ("POST", "/api/editor/bridge/await"),
+    ("POST", "/api/editor/agent"),
+    ("GET", "/api/editor/image-models"),
+    ("GET", "/api/editor/agent-models"),
+    ("POST", "/api/editor/self-check"),
+)
+
+# Direct email routes require one exact scope. The Codex handlers below
+# support different scope alternatives and keep their own per-action gates.
+_EMAIL_ROUTES = (
+    ("GET", "/api/email/list", "email:read"),
+    ("GET", "/api/email/unread-state", "email:read"),
+    ("GET", "/api/email/unsubscribe/scan", "email:read"),
+    ("GET", "/api/email/contacts", "email:read"),
+    ("GET", "/api/email/search", "email:read"),
+    ("GET", "/api/email/read/{uid}", "email:read"),
+    ("GET", "/api/email/attachments/{uid}", "email:read"),
+    ("GET", "/api/email/attachment/{uid}/{index}", "email:read"),
+    ("GET", "/api/email/attachments-download/{uid}", "email:read"),
+    ("POST", "/api/email/attachments-download-bulk", "email:read"),
+    ("POST", "/api/email/messages-download-bulk", "email:read"),
+    ("GET", "/api/email/inline-image/{uid}", "email:read"),
+    ("GET", "/api/email/folders", "email:read"),
+    ("POST", "/api/email/schedule", "email:send"),
+    ("GET", "/api/email/scheduled", "email:read"),
+    ("DELETE", "/api/email/scheduled/{sid}", "email:send"),
+    ("GET", "/api/email/pending", "email:read"),
+    ("DELETE", "/api/email/pending/{sid}", "email:draft"),
+    ("GET", "/api/email/resolve-contact", "email:read"),
+    ("POST", "/api/email/send", "email:send"),
+    ("POST", "/api/email/draft", "email:draft"),
+    ("POST", "/api/email/summarize", "email:read"),
+    ("POST", "/api/email/translate", "email:read"),
+    ("POST", "/api/email/ai-reply", "email:draft"),
+    ("GET", "/api/email/urgency-state", "email:read"),
+)
+
 API_TOKEN_ROUTE_CAPABILITIES: tuple[ApiTokenRouteCapability, ...] = (
+    # Admission is only the first check. Handlers still enforce ownership,
+    # per-action permissions, deployment policy and interactive-only options.
     _capability("POST", "/api/v1/chat", CHAT_SCOPES),
+    _capability("GET", "/api/default-chat", CHAT_SCOPES),
+    _capability("GET", "/api/tools", CHAT_SCOPES),
+    _capability("GET", "/api/generated-image/{filename}", CHAT_SCOPES),
+    _capability("POST", "/api/presets/expand", CHAT_SCOPES),
+    _capability("GET", "/api/codex/chat/{session_id}", CHAT_SCOPES),
+    *(_capability(method, path, CHAT_SCOPES) for method, path in _CHAT_ROUTES),
+    _capability("POST", "/api/upload", CHAT_SCOPES | DOCS_WRITE_SCOPES),
+    _capability("HEAD", "/api/upload/{file_id}", CHAT_SCOPES | DOCS_READ_SCOPES),
+    _capability("GET", "/api/upload/{file_id}", CHAT_SCOPES | DOCS_READ_SCOPES),
+    _capability("GET", "/api/upload/{file_id}/vision", CHAT_SCOPES | DOCS_READ_SCOPES),
+    _capability("PUT", "/api/upload/{file_id}/vision", CHAT_SCOPES | DOCS_WRITE_SCOPES),
+    *(_capability(method, path, {scope}) for method, path, scope in _EMAIL_ROUTES),
     _capability("GET", "/api/models", CHAT_SCOPES),
     _capability("GET", "/api/companion/ping", CHAT_SCOPES),
     _capability("GET", "/api/companion/info", CHAT_SCOPES),
@@ -200,6 +282,16 @@ API_TOKEN_ROUTE_CAPABILITIES: tuple[ApiTokenRouteCapability, ...] = (
         "/api/claude/plugin.zip",
         _BOOTSTRAP_SCOPES,
     ),
+    # Cookbook also requires the admin owner check in _require_cookbook_scope.
+    _capability("GET", "/api/codex/cookbook/tasks", COOKBOOK_READ_SCOPES),
+    _capability("GET", "/api/codex/cookbook/servers", COOKBOOK_READ_SCOPES),
+    _capability("GET", "/api/codex/cookbook/output/{session_id}", COOKBOOK_READ_SCOPES),
+    _capability("GET", "/api/codex/cookbook/cached", COOKBOOK_READ_SCOPES),
+    _capability("GET", "/api/codex/cookbook/presets", COOKBOOK_READ_SCOPES),
+    _capability("POST", "/api/codex/cookbook/serve", COOKBOOK_LAUNCH_SCOPES),
+    _capability("POST", "/api/codex/cookbook/stop/{session_id}", COOKBOOK_LAUNCH_SCOPES),
+    _capability("POST", "/api/codex/cookbook/preset/{name}", COOKBOOK_LAUNCH_SCOPES),
+    _capability("POST", "/api/codex/cookbook/adopt", COOKBOOK_LAUNCH_SCOPES),
     _capability("GET", "/api/codex/todos", TODO_READ_SCOPES),
     _capability("POST", "/api/codex/todos", TODO_READ_SCOPES),
     _capability("GET", "/api/codex/emails", EMAIL_READ_SCOPES),
@@ -250,14 +342,41 @@ def _validate_manifest(capabilities: Sequence[ApiTokenRouteCapability]) -> None:
 
 
 _validate_manifest(API_TOKEN_ROUTE_CAPABILITIES)
+_BY_ROUTE = {
+    (method, capability.path): capability
+    for capability in API_TOKEN_ROUTE_CAPABILITIES
+    for method in capability.methods
+}
+_TEMPLATES = tuple(item for item in API_TOKEN_ROUTE_CAPABILITIES if "{" in item.path)
+
+
+async def check_selected_token_route(request: Request) -> None:
+    """Confirm the template FastAPI actually selected before calling the handler.
+
+    The middleware runs before routing. A literal route can take precedence
+    over a parameter at the same position (for example upload statistics).
+    """
+    if not getattr(request.state, "api_token", False):
+        return
+    path = getattr(request.scope.get("route"), "path", None)
+    capability = _BY_ROUTE.get((request.method, path))
+    if capability is None or not capability.accepts(request.state.api_token_scopes):
+        raise HTTPException(403, API_TOKEN_FORBIDDEN_ERROR)
 
 
 def find_api_token_route_capability(
     method: str,
     path: str,
 ) -> ApiTokenRouteCapability | None:
-    for capability in API_TOKEN_ROUTE_CAPABILITIES:
-        if capability.matches(method, path):
+    normalized = _normalize_route_path(path)
+    if normalized is None:
+        return None
+    method = method.upper()
+    exact = _BY_ROUTE.get((method, normalized))
+    if exact is not None:
+        return exact
+    for capability in _TEMPLATES:
+        if method in capability.methods and _path_template_matches(capability.path, normalized):
             return capability
     return None
 
@@ -278,10 +397,12 @@ def authorize_api_token_request(
     scope: Mapping[str, object],
     token_scopes: Iterable[str] | str | None,
 ) -> ApiTokenRouteDecision:
+    from core.middleware import get_application_route_path
+
     if _has_encoded_path_separator(scope):
         return ApiTokenRouteDecision(allowed=False, error=API_TOKEN_FORBIDDEN_ERROR)
     return authorize_api_token_route(
         method,
-        _route_path_from_scope(scope),
+        get_application_route_path(scope),
         token_scopes,
     )

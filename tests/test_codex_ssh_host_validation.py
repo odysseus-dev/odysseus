@@ -26,10 +26,7 @@ def _route_endpoint(path: str, method: str, router=None):
 
 
 def _launch_request() -> Request:
-    auth_manager = SimpleNamespace(
-        is_configured=True,
-        is_admin=lambda user: user == "alice",
-    )
+    auth_manager = SimpleNamespace(is_admin=lambda user: user == "alice")
     request = Request(
         {
             "type": "http",
@@ -40,8 +37,9 @@ def _launch_request() -> Request:
             "app": SimpleNamespace(state=SimpleNamespace(auth_manager=auth_manager)),
         }
     )
-    request.state.current_user = "alice"
-    request.state.api_token = False
+    request.state.api_token = True
+    request.state.api_token_owner = "alice"
+    request.state.api_token_scopes = ["cookbook:launch"]
     return request
 
 

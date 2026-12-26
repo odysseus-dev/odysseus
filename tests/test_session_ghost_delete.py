@@ -59,7 +59,7 @@ def _session_local_returning(owner_value):
     """Mock SessionLocal whose query(...).filter(...).first() yields a row with
     the given owner, or None when owner_value is _MISSING ('no DB row')."""
     db = MagicMock()
-    row = None if owner_value is _MISSING else SimpleNamespace(owner=owner_value)
+    row = None if owner_value is _MISSING else SimpleNamespace(owner=owner_value, incarnation=None)
     db.query.return_value.filter.return_value.first.return_value = row
     return MagicMock(return_value=db)
 
@@ -105,6 +105,7 @@ def test_db_row_stays_authoritative(monkeypatch):
 
 
 def test_unauthenticated_still_403(monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setattr(SR, "SessionLocal", _session_local_returning(_MISSING))
     sm = SimpleNamespace(sessions={"ghost": SimpleNamespace(owner=None)})
     with pytest.raises(HTTPException) as exc:

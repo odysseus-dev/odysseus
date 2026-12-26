@@ -18,6 +18,16 @@ def test_retained_public_chat_and_model_inventory_require_chat_scope():
     for method, path in [
         ("POST", "/api/v1/chat"),
         ("GET", "/api/models"),
+        ("GET", "/api/default-chat"),
+        ("GET", "/api/tools"),
+        ("GET", "/api/sessions"),
+        ("POST", "/api/session"),
+        ("PATCH", "/api/session/demo"),
+        ("GET", "/api/history/demo"),
+        ("POST", "/api/chat"),
+        ("POST", "/api/chat_stream"),
+        ("GET", "/api/sessions/demo/execution-policy"),
+        ("GET", "/api/codex/chat/demo"),
     ]:
         assert _allowed(method, path, ["chat"]) is True
         assert _allowed(method, path, ["documents:read"]) is False
@@ -110,18 +120,16 @@ def test_bootstrap_downloads_require_at_least_one_accepted_scope():
         ("POST", "/api/shell/exec"),
         ("POST", "/api/shell/stream"),
         ("GET", "/api/workspace/browse"),
-        ("GET", "/api/tools"),
         ("POST", "/api/tools"),
         ("GET", "/api/users"),
-        ("GET", "/api/sessions"),
-        ("GET", "/api/history/session-1"),
-        ("POST", "/api/upload"),
-        ("POST", "/api/chat_stream"),
+        ("POST", "/api/tasks"),
+        ("GET", "/api/email/accounts"),
+        ("POST", "/api/session/openai"),
         ("GET", "/api/calendar/events"),
         ("GET", "/api/codex/todos/export"),
     ],
 )
-def test_privileged_and_owner_attributing_ui_routes_remain_blocked(method, path):
+def test_unregistered_routes_remain_blocked(method, path):
     decision = authorize_api_token_route(method, path, ALL_API_TOKEN_SCOPES)
 
     assert decision.allowed is False
@@ -142,15 +150,54 @@ def test_privileged_and_owner_attributing_ui_routes_remain_blocked(method, path)
         ("POST", "/api/codex/cookbook/adopt"),
     ],
 )
-def test_legacy_cookbook_scopes_are_inert_at_the_bearer_boundary(method, path):
-    decision = authorize_api_token_route(
-        method,
-        path,
-        ["cookbook:read", "cookbook:launch"],
-    )
+def test_cookbook_admission_preserves_distinct_admin_scope_checks(method, path):
+    assert not _allowed(method, path, ["chat"])
+    assert _allowed(method, path, ["cookbook:read"]) == (method == "GET")
+    assert _allowed(method, path, ["cookbook:launch"])
 
-    assert decision.allowed is False
-    assert decision.error == API_TOKEN_FORBIDDEN_ERROR
+
+@pytest.mark.parametrize(
+    ("method", "path", "accepted", "rejected"),
+    [
+        ("GET", "/api/email/list", "email:read", "email:send"),
+        ("POST", "/api/email/draft", "email:draft", "email:send"),
+        ("POST", "/api/email/send", "email:send", "email:draft"),
+        ("GET", "/api/upload/one", "documents:read", "email:read"),
+        ("HEAD", "/api/upload/one", "chat", "todos:read"),
+        ("POST", "/api/upload", "documents:write", "documents:read"),
+        ("PUT", "/api/upload/one/vision", "chat", "documents:read"),
+    ],
+)
+def test_direct_routes_keep_their_existing_scope_contract(method, path, accepted, rejected):
+    assert _allowed(method, path, [accepted])
+    assert not _allowed(method, path, [rejected])
+
+
+def test_selected_template_is_checked_before_running_handler():
+    from fastapi import Depends, FastAPI, Request
+    from fastapi.testclient import TestClient
+
+    from src.api_token_capabilities import check_selected_token_route
+
+    app = FastAPI(dependencies=[Depends(check_selected_token_route)])
+
+    @app.middleware("http")
+    async def identify(request: Request, call_next):
+        request.state.api_token = True
+        request.state.api_token_scopes = ["chat"]
+        return await call_next(request)
+
+    @app.get("/api/upload/stats")
+    def statistics():
+        pytest.fail("interactive route should not be called")
+
+    @app.get("/api/upload/{file_id}")
+    def download(file_id: str):
+        return {"id": file_id}
+
+    with TestClient(app) as client:
+        assert client.get("/api/upload/stats").status_code == 403
+        assert client.get("/api/upload/example").json() == {"id": "example"}
 
 
 def test_method_matching_is_exact_and_case_insensitive():
@@ -365,13 +412,15 @@ def test_manifest_matches_runtime_scoped_router_inventory():
         ("POST", "/api/codex/cookbook/preset/{name}"),
         ("POST", "/api/codex/cookbook/adopt"),
     }
-    expected.update(codex_inventory - cookbook_inventory)
+    expected.update(codex_inventory)
     expected.update(_router_inventory(setup_claude_routes()))
     expected.update(companion_inventory - companion_pairing)
     actual = {
         (method, capability.path)
         for capability in API_TOKEN_ROUTE_CAPABILITIES
         for method in capability.methods
+        if capability.path.startswith(("/api/companion/", "/api/codex/", "/api/claude/"))
+        or capability.path in {"/api/v1/chat", "/api/models"}
     }
 
     assert actual == expected
@@ -391,6 +440,8 @@ def test_accepted_scope_catalog_is_explicit_and_has_no_admin_scope():
         "calendar:write",
         "memory:read",
         "memory:write",
+        "cookbook:read",
+        "cookbook:launch",
     }
 
 
@@ -401,34 +452,5 @@ def test_token_minting_and_route_checks_share_the_scope_catalog():
     assert ALLOWED_SCOPES is ALL_API_TOKEN_SCOPES
     assert codex_routes.TODO_READ_SCOPES <= ALL_API_TOKEN_SCOPES
     assert codex_routes.EMAIL_READ_SCOPES <= ALL_API_TOKEN_SCOPES
-    assert not hasattr(codex_routes, "COOKBOOK_READ_SCOPES")
-    assert not hasattr(codex_routes, "COOKBOOK_LAUNCH_SCOPES")
-
-
-def test_bundled_integrations_do_not_advertise_retired_cookbook_access():
-    from pathlib import Path
-
-    files = [
-        Path("static/js/admin.js"),
-        Path("static/js/settings.js"),
-        Path("integrations/codex/skills/odysseus/SKILL.md"),
-        Path("integrations/claude/skills/odysseus/SKILL.md"),
-        Path("integrations/codex/scripts/odysseus_api.py"),
-        Path("integrations/claude/skills/odysseus/scripts/odysseus_api.py"),
-    ]
-    for path in files:
-        source = path.read_text(encoding="utf-8")
-        assert "cookbook:read" not in source, path
-        assert "cookbook:launch" not in source, path
-
-    for path in files[-2:]:
-        source = path.read_text(encoding="utf-8")
-        assert 'command == "cookbook"' not in source, path
-        assert "/api/codex/cookbook/" not in source, path
-
-    admin_ui = files[0].read_text(encoding="utf-8")
-    settings_ui = files[1].read_text(encoding="utf-8")
-    for source in (admin_ui, settings_ui):
-        assert "retired_scopes" in source
-        assert "are inactive and will be removed" in source
-    assert "no active scopes; retired:" in settings_ui
+    assert codex_routes.COOKBOOK_READ_SCOPES <= ALL_API_TOKEN_SCOPES
+    assert codex_routes.COOKBOOK_LAUNCH_SCOPES <= ALL_API_TOKEN_SCOPES

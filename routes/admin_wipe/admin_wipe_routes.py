@@ -22,6 +22,7 @@ from core.database import (
     ChatMessage as DbChatMessage,
     Memory,
     Note,
+    NoteVersion,
     ScheduledTask,
     TaskRun,
     Document,
@@ -76,14 +77,18 @@ def setup_admin_wipe_routes(session_manager):
         db = SessionLocal()
         try:
             if kind == "chats":
+                from src.cleanup_service import delete_all_session_rows
+
                 count = db.query(DbSession).count()
                 db.query(DbChatMessage).delete()
-                db.query(DbSession).delete()
+                deleted_sessions = delete_all_session_rows(db, DbSession, session_manager)
                 db.commit()
                 try:
                     session_manager.sessions.clear()
                 except Exception:
                     pass
+                for session_id, owner in deleted_sessions:
+                    session_manager._session_deleted(owner, session_id)
                 return {"status": "deleted", "kind": kind, "count": count}
 
             if kind == "memory":
@@ -125,6 +130,7 @@ def setup_admin_wipe_routes(session_manager):
 
             if kind == "notes":
                 count = db.query(Note).count()
+                db.query(NoteVersion).delete()
                 db.query(Note).delete()
                 db.commit()
                 return {"status": "deleted", "kind": kind, "count": count}

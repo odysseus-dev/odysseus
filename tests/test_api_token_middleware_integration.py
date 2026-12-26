@@ -47,12 +47,8 @@ def test_production_auth_middleware_enforces_api_token_capabilities(tmp_path):
             users = {"alice": {}}
 
             @staticmethod
-            def validate_token(_token):
-                return False
-
-            @staticmethod
-            def get_username_for_token(_token):
-                return None
+            def get_user_created_stamp(user):
+                return "generation-1" if user == "alice" else None
 
 
         app_module.auth_manager = _AuthManager()
@@ -106,7 +102,7 @@ def test_production_auth_middleware_enforces_api_token_capabilities(tmp_path):
             app_module.LOCALHOST_BYPASS = localhost_bypass
             app_module._token_cache.clear()
             app_module._token_cache[RAW_TOKEN[:8]] = [
-                ("token-1", "unused-hash", "alice", scopes),
+                ("token-1", "unused-hash", "alice", scopes, "generation-1"),
             ]
             request = _request(
                 method,
@@ -179,7 +175,7 @@ def test_production_auth_middleware_enforces_api_token_capabilities(tmp_path):
                 }.items():
                     cookbook_forbidden[label] = await _case(
                         path,
-                        ["cookbook:read", "cookbook:launch"],
+                        ["chat"],
                         method=method,
                     )
                 local_wrong_scope = {}

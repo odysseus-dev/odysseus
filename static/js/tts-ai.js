@@ -1,6 +1,9 @@
 // static/js/tts-ai.js
 // AI Text-to-Speech Module — supports server TTS and browser Web Speech API
 
+import { getSettings } from './appConfig.js';
+import { extractThinkingBlocks } from './markdown.js';
+
 class AITTSManager {
     constructor() {
         this.currentAudio = null;
@@ -30,10 +33,11 @@ class AITTSManager {
 
     async checkAvailability() {
         try {
-            // Check user setting first — if TTS is disabled in settings, don't show buttons
+            // Check user setting first — if TTS is disabled in settings, don't show buttons.
+            // settings.js re-calls this right after saving TTS settings; it invalidates
+            // the shared cache before doing so, so this still sees the new value.
             try {
-                const settingsRes = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-                const settings = await settingsRes.json();
+                const settings = await getSettings();
                 if (settings.tts_enabled === false) {
                     this.available = false;
                     this._provider = 'disabled';
@@ -66,8 +70,9 @@ class AITTSManager {
     }
 
     extractPlainText(content) {
-        // Strip <think>/<thinking> blocks (model reasoning)
-        let cleaned = content.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '');
+        // Keep only the reply — same split as the chat bubble, so reasoning in
+        // <think time="…">, <thought>, "Thinking:" prefixes etc. isn't spoken.
+        let cleaned = extractThinkingBlocks(content).content;
 
         // Create a temporary div to parse HTML/markdown
         const temp = document.createElement('div');

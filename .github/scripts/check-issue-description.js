@@ -12,13 +12,28 @@ module.exports = async ({ github, context, core }) => {
   const isBug     = labels.includes('bug');
   const isFeature = labels.includes('enhancement');
 
+  function stripHtmlComments(text) {
+    const source = String(text || '');
+    const chunks = [];
+    let cursor = 0;
+    while (cursor < source.length) {
+      const start = source.indexOf('<!--', cursor);
+      if (start < 0) { chunks.push(source.slice(cursor)); break; }
+      chunks.push(source.slice(cursor, start));
+      const end = source.indexOf('-->', start + 4);
+      if (end < 0) break;
+      cursor = end + 3;
+    }
+    return chunks.join('');
+  }
+
   // Extract a Section's text, stripping HTML comments. Matches any heading
   // depth (#, ##, ###, …) so a manually-written body isn't penalised for
   // using a different number of hashes than the issue form generates.
   function section(heading) {
     const re = new RegExp(`#+\\s+${heading}\\s*([\\s\\S]*?)(?=\\n#+\\s+|$)`, 'i');
     const m  = body.match(re);
-    return m ? m[1].replace(/<!--[\s\S]*?-->/g, '').trim() : '';
+    return m ? stripHtmlComments(m[1]).trim() : '';
   }
 
   const failures = [];
@@ -41,6 +56,14 @@ module.exports = async ({ github, context, core }) => {
       break;
 
     case 'bug': {
+      const revisionText = section('Odysseus Revision');
+      if (!/^[0-9a-f]{12} \(\d{4}-\d{2}-\d{2}\)$/i.test(revisionText)) {
+        failures.push(
+          '**Odysseus Revision** — paste the 12-character commit SHA and date, ' +
+          'for example `1fef4929cf1d (2026-08-11)`',
+        );
+      }
+
       if (!section('Install Method')) {
         failures.push('**Install Method** — select how you installed Odysseus');
       }
@@ -153,15 +176,22 @@ module.exports = async ({ github, context, core }) => {
     }
   }
 
+  const LABEL_BAD  = 'needs more info';
+  const LABEL_GOOD = 'ready for review';
+
+  // Closed issues are no longer awaiting review.
+  // This also prevents later edits to closed issues from restoring the label.
+  if (issue.state === 'closed') {
+    await dropLabel(LABEL_GOOD);
+    return;
+  }
+
   // ── Find existing bot comment to update in-place ──────────────────────────
   const MARKER = '<!-- issue-description-check -->';
   const { data: comments } = await github.rest.issues.listComments({
     owner, repo, issue_number: issue.number,
   });
   const existing = comments.find(c => c.user.type === 'Bot' && c.body.includes(MARKER));
-
-  const LABEL_BAD  = 'needs more info';
-  const LABEL_GOOD = 'ready for review';
 
   if (failures.length === 0) {
     if (existing) {
