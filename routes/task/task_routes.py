@@ -197,9 +197,21 @@ def _display_task_name(t: ScheduledTask) -> str:
     return t.name
 
 
+# Written when an event is counted or a run ends. They do not say what the task does.
+_ROUTINE_TASK_FIELDS = frozenset({"trigger_counter", "last_run", "run_count", "updated_at"})
+
+
 def _permission_revision(task: ScheduledTask) -> str:
-    """Bind the owner confirmation to the entire persisted row, including its scope."""
-    values = {column.name: getattr(task, column.name) for column in ScheduledTask.__table__.columns}
+    """Bind the owner confirmation to the whole persisted row, including its scope.
+
+    Only the bookkeeping of runs and events is left out, so that activity does
+    not make a shown task look edited. A column that is added later counts.
+    """
+    routine = _ROUTINE_TASK_FIELDS
+    if (task.trigger_type or "schedule") != "schedule":
+        routine = routine | {"next_run"}  # when the last event fired; a schedule's next run stays bound
+    values = {column.name: getattr(task, column.name) for column in ScheduledTask.__table__.columns
+              if column.name not in routine}
     return hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode()).hexdigest()
 
 

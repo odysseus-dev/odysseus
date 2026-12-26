@@ -175,3 +175,36 @@ async def test_second_approval_of_an_already_sealed_revision_is_stale(tasks):
     with pytest.raises(HTTPException) as stale:
         await _allow("old", request)
     assert stale.value.status_code == 412 and _may_run(tasks)
+
+
+@pytest.mark.parametrize("fields,routine,approved", [
+    (dict(trigger_type="event", trigger_event="memory_added", trigger_count=5),
+     dict(trigger_counter=3, run_count=2, next_run="now", last_run="now"), True),
+    (dict(), dict(run_count=2, last_run="now"), True),
+    (dict(), dict(next_run="now"), False),
+    (dict(trigger_type="event", trigger_event="memory_added", trigger_count=5), dict(trigger_count=1), False),
+    (dict(trigger_type="event", trigger_event="memory_added", trigger_count=5),
+     dict(trigger_event="session_created"), False),
+])
+async def test_only_routine_activity_leaves_a_shown_task_approvable(tasks, fields, routine, approved):
+    from datetime import datetime
+    _add(tasks, **fields)
+    shown = await _call("/api/tasks/{task_id}", _request(), "old", method="GET")
+    with tasks() as db:
+        for name, value in routine.items():
+            setattr(db.get(ScheduledTask, "old"), name, datetime(2030, 1, 1) if value == "now" else value)
+        db.commit()
+    request = _request(**{"if-match": f'"{shown["permission_revision"]}"'})
+    if approved:
+        await _allow("old", request)
+    else:
+        with pytest.raises(HTTPException) as stale:
+            await _allow("old", request)
+        assert stale.value.status_code == 412
+    assert _may_run(tasks) is approved
+
+
+def test_a_new_task_column_counts_as_a_change_until_someone_decides_otherwise():
+    """Leaving a column out is a decision about permissions, so the list is closed."""
+    assert task_routes._ROUTINE_TASK_FIELDS == {"trigger_counter", "last_run", "run_count", "updated_at"}
+    assert task_routes._ROUTINE_TASK_FIELDS < {column.name for column in ScheduledTask.__table__.columns}
