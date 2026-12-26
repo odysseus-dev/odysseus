@@ -2,6 +2,7 @@
 
 import json
 import logging
+import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -128,15 +129,18 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
                 # matched any other user's was silently skipped before.
                 existing_texts = {e.get("text", "").strip().lower()
                                   for e in existing if e.get("owner") == user}
+                ids = {e["id"] for e in existing if isinstance(e.get("id"), str)}
                 added = 0
                 for mem in body["memories"]:
                     if not isinstance(mem, dict) or not mem.get("text"):
                         continue
                     if mem["text"].strip().lower() in existing_texts:
                         continue  # skip duplicates
-                    # Assign owner when auth is enabled
-                    if user and not mem.get("owner"):
+                    if user:
                         mem["owner"] = user
+                    if not isinstance(mem.get("id"), str) or not mem["id"].strip() or mem["id"] in ids:
+                        mem["id"] = str(uuid.uuid4())
+                    ids.add(mem["id"])
                     existing.append(mem)
                     existing_texts.add(mem["text"].strip().lower())
                     added += 1

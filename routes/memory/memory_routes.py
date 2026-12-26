@@ -85,10 +85,13 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         user = _owner(request)
 
         def apply(entries):
-            entry = next((e for e in entries if isinstance(e, dict) and e.get("id") == memory_id), None)
+            matches = [e for e in entries if isinstance(e, dict) and e.get("id") == memory_id]
+            entry = next((e for e in matches if user is None or e.get("owner") == user), None)
             if entry is None:
                 raise HTTPException(404, f"Memory item {memory_id} not found")
             _verify_memory_owner(entry, user)
+            if len(matches) != 1:
+                raise HTTPException(409, "Ambiguous memory ID. Resolve duplicate records before editing.")
             if edit is None:
                 entries.remove(entry)
             else:

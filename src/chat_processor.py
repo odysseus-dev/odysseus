@@ -382,7 +382,7 @@ class ChatProcessor:
             pinned = [m for m in mem_entries if m.get("pinned")]
             extended = [m for m in mem_entries if not m.get("pinned")]
 
-            _used_ids: list = []
+            _used_records: list = []
             selected_pinned = self._select_pinned_memories(message, pinned)
             if selected_pinned:
                 pinned_text = "\n- ".join([m["text"] for m in selected_pinned])
@@ -396,7 +396,7 @@ class ChatProcessor:
                 for m in selected_pinned:
                     self._last_used_memories.append({"text": m["text"], "category": m.get("category", "fact"), "type": "pinned"})
                     if m.get("id"):
-                        _used_ids.append(m["id"])
+                        _used_records.append(m)
 
             # Pins and recall share one request budget. Agent mode can look up more itself.
             expand = not agent_mode and asks_about_themselves(message)
@@ -420,12 +420,12 @@ class ChatProcessor:
                     for m in relevant:
                         self._last_used_memories.append({"text": m["text"], "category": m.get("category", "fact"), "type": "recalled"})
                         if m.get("id"):
-                            _used_ids.append(m["id"])
+                            _used_records.append(m)
 
             # Bump usage counters for the memories that were actually injected.
-            if _used_ids and hasattr(self.memory_manager, "increment_uses"):
+            if _used_records and hasattr(self.memory_manager, "increment_uses"):
                 try:
-                    self.memory_manager.increment_uses(_used_ids)
+                    self.memory_manager.increment_uses([row["id"] for row in _used_records], records=_used_records)
                 except Exception as _e:
                     logger.warning("Failed to increment memory uses: %s", _e)
 

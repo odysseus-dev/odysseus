@@ -12,7 +12,7 @@ MEMORIES = [("User lives in Porto and works as a nurse", 100), ("User sold the H
 def _memories_for(message, agent_mode=False, saved=MEMORIES):
     entries = [{"id": str(number), "text": text, "timestamp": when, "owner": "alice"}
                for number, (text, when) in enumerate(saved)]
-    manager = SimpleNamespace(load=lambda owner=None: entries, increment_uses=lambda ids: None)
+    manager = SimpleNamespace(load=lambda owner=None: entries, increment_uses=lambda ids, records: None)
     preface, _, _ = ChatProcessor(manager, None).build_context_preface(
         message, SimpleNamespace(id="s", name="", history=[]), use_rag=False, use_memory=True,
         owner="alice", agent_mode=agent_mode)

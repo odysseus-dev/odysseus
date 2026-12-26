@@ -57,3 +57,28 @@ def test_users_own_duplicate_is_still_skipped(monkeypatch, tmp_path):
     alice_milk = [e for e in memories.load_all()
                   if e.get("owner") == "alice" and e.get("text", "").lower() == "buy milk"]
     assert len(alice_milk) == 1  # the real duplicate is still deduped
+
+
+def test_import_remaps_colliding_ids_without_reassigning_another_account(monkeypatch, tmp_path):
+    endpoint, memories = _setup(monkeypatch, tmp_path, [{"id": "same", "text": "old", "owner": "bob"}])
+    asyncio.run(endpoint(_Req({"memories": [{"id": "same", "owner": "bob", "text": "new"}]})))
+    original, added = memories.load_all_for_update()
+    assert original["owner"] == "bob" and original["id"] == "same"
+    assert added["owner"] == "alice" and added["id"] != "same"
+
+
+def test_only_the_injected_record_gets_usage_credit(tmp_path):
+    from core.models import Session
+    from src.chat_processor import ChatProcessor
+
+    manager = MemoryManager(str(tmp_path))
+    manager.save([dict(id="same", owner=user, text=user, category="identity", pinned=True, uses=0)
+                  for user in ("alice", "bob")])
+    chat = Session("s", "chat", "https://provider.invalid", "model", owner="alice")
+    preface, _, _ = ChatProcessor(manager, None).build_context_preface(
+        "Hello", chat, use_rag=False, owner="alice", use_skills=False)
+    assert "alice" in str(preface) and "bob" not in str(preface)
+    selected = manager.load(owner="alice")
+    manager.change(lambda rows: rows[0].update(text="changed"))
+    manager.increment_uses(["same"], records=selected)
+    assert [row["uses"] for row in MemoryManager(str(tmp_path)).load_all_for_update()] == [1, 0]

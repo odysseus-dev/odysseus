@@ -180,4 +180,4 @@ async def test_pins_and_recall_share_one_provider_budget(sent, pins, message, ag
     assert included[:pins] == rows[:pins]
     assert {m["text"] for m in processor._last_used_memories} == {row["text"] for row in included}
     manager.load.assert_called_once_with(owner="alice")
-    manager.increment_uses.assert_called_once_with([row["id"] for row in included])
+    manager.increment_uses.assert_called_once_with([row["id"] for row in included], records=included)

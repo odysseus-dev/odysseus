@@ -1,3 +1,4 @@
+from collections import Counter
 import json
 import logging
 import os
@@ -161,10 +162,14 @@ class MemoryManager:
     
     def ensure_file_exists(self):
         """Create memory file if it doesn't exist."""
+        @store_transaction(lambda: self.memory_file)
+        def initialize():
+            if not os.path.exists(self.memory_file) and not self._migrate_from_legacy():
+                atomic_write_text(self.memory_file, "[]")
+
         if not os.path.exists(self.memory_file):
-            with open(self.memory_file, 'w', encoding='utf-8') as f:
-                json.dump([], f, ensure_ascii=False, indent=2)
-    
+            initialize()
+
     def _read_entries(self) -> List[Dict]:
         """Parse the store, or raise :class:`MemoryStoreUnreadable`.
 
@@ -184,18 +189,9 @@ class MemoryManager:
             raise MemoryStoreUnreadable(
                 f"cannot read {self.memory_file}: {e}"
             ) from e
-        except json.JSONDecodeError as e:
-            # This is the branch that actually destroyed stores: the file reads
-            # back fine, so nothing stops the save that follows. A truncated
-            # memory.json is reachable because core/database.py rewrites it with
-            # a plain open(..,"w") + json.dump during migration.
-            #
-            # Preserved behaviour: a corrupt store still gets one shot at the
-            # pre-JSON memory.txt migration. Only raise when that finds nothing,
-            # so we never report "empty" for a store we simply failed to parse.
-            legacy = self._migrate_from_legacy()
-            if legacy:
-                return legacy
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            # Even when memory.txt remains, an existing JSON store is the
+            # authoritative copy. Leave it intact for explicit recovery.
             raise MemoryStoreUnreadable(
                 f"{self.memory_file} is not valid JSON: {e}"
             ) from e
@@ -351,17 +347,28 @@ class MemoryManager:
             entry["owner"] = owner
         return entry
 
-    def increment_uses(self, ids: List[str]) -> None:
-        """Bump the uses counter for each memory id. Called after a memory has
-        actually been injected into a chat's context (not just retrieved)."""
+    def increment_uses(self, ids: List[str], *, records: List[Dict] | None = None) -> None:
+        """Count only the injected revision. Legacy ID-only calls require a unique ID."""
         if not ids:
             return
         id_set = set(ids)
 
+        def identity(row):
+            return row.get("owner"), row.get("id")
+
         def bump(entries: List[Dict]) -> None:
-            for entry in entries:
-                if entry.get("id") in id_set:
-                    entry["uses"] = int(entry.get("uses", 0) or 0) + 1
+            candidates = [row for row in entries if isinstance(row.get("id"), str) and row["id"] in id_set]
+            counts = Counter(identity(row) for row in candidates)
+            by_id = Counter(row["id"] for row in candidates)
+            for entry in candidates:
+                if records is None:
+                    if by_id[entry["id"]] != 1:
+                        continue
+                elif counts[identity(entry)] != 1 or not any(
+                        identity(row) == identity(entry) and row.get("text") == entry.get("text")
+                        and row.get("timestamp") == entry.get("timestamp") for row in records):
+                    continue
+                entry["uses"] = int(entry.get("uses", 0) or 0) + 1
 
         try:
             self.change(bump)
