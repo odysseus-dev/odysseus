@@ -392,8 +392,8 @@ class _Lane:
     def get(self):
         return {"ids": list(self.documents), "documents": list(self.documents.values())}
 
-    def add(self, ids, embeddings, documents, metadatas):
-        assert not set(ids) & set(self.documents) and len(ids) == len(embeddings) == len(metadatas)
+    def upsert(self, ids, embeddings, documents, metadatas):
+        assert len(ids) == len(embeddings) == len(metadatas)
         self.documents.update(zip(ids, documents))
 
     def delete(self, ids):
@@ -401,16 +401,17 @@ class _Lane:
             del self.documents[key]
 
 
-def _store(*lanes):
+def _store(tmp_path, *lanes):
     from src.memory_vector import MemoryVectorStore
 
     vector = MemoryVectorStore.__new__(MemoryVectorStore)
+    vector._memory_file = tmp_path / "memory.json"
     vector._healthy, vector._lanes = True, list(lanes)
     vector.remove = lambda key: [lane.documents.pop(key, None) for lane in lanes]
     return vector
 
 
-def test_repair_keeps_what_was_saved_after_the_index_was_listed():
+def test_repair_keeps_what_was_saved_after_the_index_was_listed(tmp_path):
     lane = _Lane({"old": "old", "changed": "before", "deleted": "x"})
     stored = [{"id": "old", "text": "old"}, {"id": "changed", "text": "after"}]
 
@@ -419,23 +420,53 @@ def test_repair_keeps_what_was_saved_after_the_index_was_listed():
         lane.documents["new"] = "new"
         return stored
 
-    assert _store(lane).repair(load) == 2
+    assert _store(tmp_path, lane).repair(load) == 2
     assert lane.documents == {"old": "old", "changed": "after", "new": "new"}
 
     def unreadable():
         raise MemoryStoreUnreadable("cut")
 
     with pytest.raises(MemoryStoreUnreadable):
-        _store(lane).repair(unreadable)
+        _store(tmp_path, lane).repair(unreadable)
     assert lane.documents == {"old": "old", "changed": "after", "new": "new"}
 
 
-def test_repair_works_in_batches_and_waits_once_for_a_server_that_is_down():
+def test_repair_works_in_batches_and_waits_once_for_a_server_that_is_down(tmp_path):
     def down(texts):
         raise TimeoutError
 
     rows = [{"id": str(number), "text": f"fact {number}"} for number in range(250)]
     works, broken = _Lane({}), _Lane({"0": "older"}, down)
-    assert _store(broken, works).repair(lambda: rows) == 250
+    assert _store(tmp_path, broken, works).repair(lambda: rows) == 250
     assert works.encoded == [100, 100, 50] and len(works.documents) == 250
     assert broken.encoded == [100] and broken.documents == {"0": "older"}
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_repair_does_not_replace_an_edit_or_restore_a_deleted_record(tmp_path, manager, delete):
+    manager.save(_rows("intermediate"))
+    lane = _Lane({"alex-1": "before", "new": "old"})
+
+    def encode(texts):
+        manager.change(lambda rows: rows.clear() if delete else rows[0].update(text="latest"))
+        manager.change(lambda rows: rows.append(dict(_rows("new")[0], id="new")))
+        lane.documents = {"new": "new"} if delete else {"new": "new", "alex-1": "latest"}
+        return [[0.0]]
+
+    lane._encode = encode
+    assert _store(tmp_path, lane).repair(manager.load_all_for_update) == 0
+    reopened = MemoryManager(str(tmp_path))
+    assert lane.documents == {row["id"]: row["text"] for row in reopened.load_all_for_update()}
+
+
+def test_repair_retries_publication_without_losing_the_previous_vector(tmp_path, manager, monkeypatch):
+    manager.save(_rows("new"))
+    lane = _Lane({"alex-1": "old"})
+    store = _store(tmp_path, lane)
+    with monkeypatch.context() as failed:
+        def offline(**kwargs):
+            raise OSError("offline")
+        failed.setattr(lane, "upsert", offline)
+        assert store.repair(manager.load_all_for_update) == 0
+        assert lane.documents == {"alex-1": "old"}
+    assert store.repair(manager.load_all_for_update) == 1
+    assert lane.documents == {"alex-1": "new"}

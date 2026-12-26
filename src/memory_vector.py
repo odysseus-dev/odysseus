@@ -7,9 +7,12 @@ Stores pre-computed embeddings (ChromaDB does not manage embedding).
 """
 
 import logging
+import os
+
 from collections import Counter
 from typing import Callable, List, Dict
 
+from core.atomic_io import store_transaction
 from src.embedding_lanes import (
     LANE_CUSTOM,
     LANE_FASTEMBED,
@@ -29,6 +32,7 @@ class MemoryVectorStore:
     COLLECTION_NAME = "odysseus_memories"
 
     def __init__(self, data_dir: str, embedding_model=None):
+        self._memory_file = os.path.join(data_dir, "memory.json")
         self._model = embedding_model
         self._collection = None
         self._lanes = []
@@ -197,31 +201,48 @@ class MemoryVectorStore:
                 lanes.append((lane, dict(zip(held["ids"], held.get("documents") or []))))
             except Exception as e:
                 logger.warning("memory check failed in %s lane: %s", lane.name, e)
-        memories = [m for m in load() if isinstance(m.get("id"), str) and str(m.get("text") or "").strip()]
-        # The index knows only the id. One that two memories use is left alone.
-        used = Counter(m["id"] for m in memories)
+        def unique(rows):
+            valid = [row for row in rows if isinstance(row.get("id"), str)]
+            counts = Counter(row["id"] for row in valid)
+            return {row["id"]: row for row in valid if counts[row["id"]] == 1}
+
+        @store_transaction(lambda: self._memory_file)
+        def publish(lane, batch, embeddings):
+            # Encoding can take seconds. Re-read inside the store writer lock
+            # and publish only unchanged, unambiguous records.
+            current = unique(load())
+            ready = [i for i, row in enumerate(batch) if current.get(row["id"]) == row]
+            ids = [batch[i]["id"] for i in ready]
+            if ids:
+                lane.collection.upsert(ids=ids, embeddings=[embeddings[i] for i in ready],
+                                       documents=[batch[i]["text"] for i in ready],
+                                       metadatas=[{"source": "memory"}] * len(ids))
+            return ids
+
+        @store_transaction(lambda: self._memory_file)
+        def prune(candidates):
+            gone = candidates.difference(row.get("id") for row in load() if isinstance(row.get("id"), str))
+            for memory_id in gone:
+                self.remove(memory_id)
+            return gone
+
+        rows = load()
+        memories = unique(rows)
         added = set()
         for lane, held in lanes:
-            wrong = [m for m in memories if used[m["id"]] == 1
+            wrong = [dict(m) for m in memories.values() if str(m.get("text") or "").strip()
                      and (held.get(m["id"]) or "").strip() != m["text"].strip()]
             for start in range(0, len(wrong), 100):
                 batch = wrong[start:start + 100]
-                ids, texts = [m["id"] for m in batch], [m["text"] for m in batch]
                 try:
-                    # Embedded first: when that fails, the older entries stay.
-                    embeddings = lane.encode(texts)
-                    if stale := [memory_id for memory_id in ids if memory_id in held]:
-                        lane.collection.delete(ids=stale)
-                    lane.collection.add(ids=ids, embeddings=embeddings, documents=texts,
-                                        metadatas=[{"source": "memory"}] * len(ids))
+                    embeddings = lane.encode([m["text"] for m in batch])
+                    added.update(publish(lane, batch, embeddings))
                 except Exception as e:
-                    # One wait for a server that does not answer is enough.
                     logger.warning("memory repair stopped in %s lane: %s", lane.name, e)
                     break
-                added.update(ids)
-        gone = {memory_id for _lane, held in lanes for memory_id in held} - set(used)
-        for memory_id in gone:
-            self.remove(memory_id)
+        candidates = {key for _lane, held in lanes for key in held}
+        candidates.difference_update(row["id"] for row in rows if isinstance(row.get("id"), str))
+        gone = prune(candidates) if candidates else set()
         if added or gone:
             logger.info("Memory index repaired: %d added, %d removed", len(added), len(gone))
         return len(added) + len(gone)
