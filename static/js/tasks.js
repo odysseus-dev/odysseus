@@ -158,8 +158,9 @@ async function _resumeTask(id) {
   if (!res.ok) throw new Error('Failed to resume task');
 }
 
-async function _allowTask(id) {
+async function _allowTask({ id, permission_revision }) {
   const res = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(id)}/allow`, {
+    headers: { 'If-Match': `"${permission_revision}"` },
     method: 'POST', credentials: 'same-origin',
   });
   if (!res.ok) {
@@ -835,32 +836,56 @@ function _renderPermissionNote() {
   button.type = 'button';
   button.className = 'memory-toolbar-btn';
   button.textContent = waiting.length === 1 ? 'Allow' : `Allow all ${waiting.length}`;
-  button.addEventListener('click', async () => {
-    if (waiting.length > 1 && !(await _confirmAllowAll(waiting))) return;
-    await _doAllow(waiting.map(task => task.id), button);
-  });
+  button.addEventListener('click', () => _reviewTasks(waiting, button));
   note.append(text, button);
 }
 
-/** One click covers every task, so it first shows what each of them does. */
-function _confirmAllowAll(tasks) {
+async function _reviewTasks(tasks, button) {
+  // Capture the same revisions for the dialog and the subsequent requests.
+  const approvals = tasks.map(({ id, permission_revision }) => ({ id, permission_revision }));
   const lines = tasks.map(task => {
-    const what = String(task.prompt || task.action || '').replace(/\s+/g, ' ').trim();
-    return `${task.name || 'Untitled task'}: ${what.length > 160 ? `${what.slice(0, 160)}…` : what || 'no description'}`;
+    const target = task.output_target || 'session';
+    const recipient = target.startsWith('mcp__') ? ' (configured From address or task owner)'
+      : /^(email|email:(self)?(\|account=.*)?)$/.test(target) ? ' (configured From address or SMTP user)' : '';
+    const when = task.trigger_type === 'event'
+      ? `event ${task.trigger_event} every ${task.trigger_count ?? 1}`
+      : task.trigger_type === 'webhook' ? 'webhook'
+      : [task.schedule, task.cron_expression, task.scheduled_date, task.scheduled_time,
+         task.scheduled_day == null ? null : `day ${task.scheduled_day} (weekly starts Monday at 0)`, 'UTC']
+        .filter(Boolean).join(' ');
+    return [
+      `${task.name || 'Untitled task'} (${task.id})`,
+      `Operation: ${task.task_type || 'llm'} ${task.action || ''}`,
+      `Instructions: ${JSON.stringify(task.prompt || '')}`,
+      `Trigger: ${when}`,
+      `Delivery: ${target}${recipient}`,
+      task.session_id && `Chat: ${task.session_id}`,
+      task.then_task_id && `Next task: ${task.then_task_id}`,
+      task.model && `Model: ${task.model}`,
+      task.endpoint_url && `Endpoint: ${task.endpoint_url}`,
+      task.crew_member_id && `Crew member: ${task.crew_member_id}`,
+      task.character_id && `Character: ${task.character_id} (email results: ${!!task.email_results})`,
+      task.max_steps != null && `Step limit: ${task.max_steps}`,
+      `Notifications: ${task.notifications_enabled ? 'on' : 'off'}`,
+    ].filter(Boolean).join('\n');
   });
-  return uiModule.styledConfirm(lines.join('\n\n'), { title: `Allow ${tasks.length} tasks?`, confirmText: 'Allow all' });
+  const single = tasks.length === 1;
+  if (await uiModule.styledConfirm(lines.join('\n\n'), {
+    title: single ? 'Allow this task?' : `Allow ${tasks.length} tasks?`,
+    confirmText: single ? 'Allow' : 'Allow all',
+  })) await _doAllow(approvals, button);
 }
 
-async function _doAllow(ids, button) {
+async function _doAllow(approvals, button) {
   if (button) button.disabled = true;
   let allowed = 0;
   let failure = null;
-  for (const id of ids) {
-    try { await _allowTask(id); allowed += 1; } catch (e) { failure = e; }
+  for (const approval of approvals) {
+    try { await _allowTask(approval); allowed += 1; } catch (e) { failure = e; }
   }
   await _fetchTasks();
   if (_activeTab === 'tasks') _renderMainView();
-  if (failure) uiModule?.showError(allowed ? `${allowed} of ${ids.length} tasks allowed. ${failure.message}` : failure.message);
+  if (failure) uiModule?.showError(allowed ? `${allowed} of ${approvals.length} tasks allowed. ${failure.message}` : failure.message);
   else uiModule?.showToast(allowed === 1 ? 'Task allowed' : `${allowed} tasks allowed`);
 }
 
@@ -1048,7 +1073,7 @@ function _renderList() {
       allowBtn.type = 'button';
       allowBtn.className = 'memory-toolbar-btn task-detail-allow-btn';
       allowBtn.textContent = 'Allow';
-      allowBtn.addEventListener('click', (e) => { e.stopPropagation(); _doAllow([task.id], allowBtn); });
+      allowBtn.addEventListener('click', (e) => { e.stopPropagation(); _reviewTasks([task], allowBtn); });
       detailActions.appendChild(allowBtn);
     }
     if (task.status !== 'completed') {

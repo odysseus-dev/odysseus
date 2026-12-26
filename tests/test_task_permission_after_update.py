@@ -37,8 +37,13 @@ def _call(path, *args, method="POST"):
                 if route.path == path and method in route.methods)(*args)
 
 
-def _allow(task_id, request=None):
-    return _call("/api/tasks/{task_id}/allow", request or _request(), task_id)
+async def _allow(task_id, request=None):
+    if request is None:
+        request = _request()
+        shown = await _call("/api/tasks/{task_id}", request, task_id, method="GET")
+        if shown.get("permission_revision"):
+            request.headers["if-match"] = f'"{shown["permission_revision"]}"'
+    return await _call("/api/tasks/{task_id}/allow", request or _request(), task_id)
 
 
 def _add(sessions, task_id="old", *, owner="alice", action="daily_brief", status="active", error=None, **fields):
@@ -145,3 +150,18 @@ async def test_a_limited_built_in_task_stays_limited(tasks, monkeypatch):
         None, "action", "audit_skills", owner="alice", parent_authority=None))
     await _start(tasks)
     assert not _may_run(tasks)
+
+@pytest.mark.parametrize("field,value", [("prompt", "Changed"), ("scheduled_time", "05:00"),
+                                         ("output_target", "email:self"), ("action", "weekly_brief")])
+async def test_stale_or_missing_approval_cannot_resume_a_task(tasks, field, value):
+    _add(tasks)
+    shown = await _call("/api/tasks/{task_id}", _request(), "old", method="GET")
+    with tasks() as db:
+        setattr(db.get(ScheduledTask, "old"), field, value)
+        db.commit()
+    for headers in ({}, {"if-match": f'"{shown["permission_revision"]}"'}):
+        with pytest.raises(HTTPException) as failure:
+            await _allow("old", _request(**headers))
+        assert failure.value.status_code == 412
+    with tasks() as db:
+        assert db.get(ScheduledTask, "old").request_authority_json is None

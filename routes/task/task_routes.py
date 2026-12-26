@@ -1,5 +1,6 @@
 """CRUD routes for scheduled tasks."""
 
+import hashlib
 import json
 import logging
 import secrets
@@ -196,6 +197,12 @@ def _display_task_name(t: ScheduledTask) -> str:
     return t.name
 
 
+def _permission_revision(task: ScheduledTask) -> str:
+    """Bind the owner confirmation to the entire persisted row, including its scope."""
+    values = {column.name: getattr(task, column.name) for column in ScheduledTask.__table__.columns}
+    return hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode()).hexdigest()
+
+
 def _task_to_dict(t: ScheduledTask, include_last_run_result: bool = False) -> dict:
     defs = HOUSEKEEPING_DEFAULTS.get(t.action) if t.action else None
     d = {
@@ -232,6 +239,8 @@ def _task_to_dict(t: ScheduledTask, include_last_run_result: bool = False) -> di
     from src.agent_runtime.authority import task_needs_permission
     d["needs_permission"] = t.status != "completed" and task_needs_permission(
         t.request_authority_json, t.prompt, t.task_type, t.action, owner=t.owner)
+    if d["needs_permission"]:
+        d.update(permission_revision=_permission_revision(t), max_steps=t.max_steps, email_results=t.email_results)
     # Built-in housekeeping tasks (identified by their action) are flagged so
     # the UI can mark them and offer "revert to default" once altered.
     d["is_builtin"] = defs is not None
@@ -948,7 +957,12 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         user = _owner(request)
         db = SessionLocal()
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            # Hold the row through sealing. SQLite has no SELECT FOR UPDATE.
+            if db.get_bind().dialect.name == "sqlite":
+                connection = db.connection()
+                if not connection.connection.driver_connection.in_transaction:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).with_for_update().first()
             if not task:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
@@ -956,6 +970,8 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             _require_admin_for_task_action(user, task.task_type, task.action)
             if task_needs_permission(task.request_authority_json, task.prompt, task.task_type,
                                      task.action, owner=task.owner):
+                if task.status == "completed" or request.headers.get("if-match") != f'"{_permission_revision(task)}"':
+                    raise HTTPException(412, "Reload the task and review its current settings before allowing it.")
                 task.request_authority_json = _seal_request_task_authority(
                     request, task.prompt, task.task_type, task.action, user)
                 if paused_for_permission(db, task):
