@@ -262,6 +262,35 @@ async def test_research_start_rejects_a_chat_the_caller_does_not_own(store, monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('change', ['reassign', 'delete'])
+async def test_research_start_rechecks_origin_at_registration(store, monkeypatch, change):
+    import httpx
+    from routes.research import research_routes
+    from src.background_tool_jobs import BackgroundToolJobs
+
+    monkeypatch.setenv('AUTH_ENABLED', 'false')
+    app, started = research_app(monkeypatch, BackgroundToolJobs(is_busy=lambda sid: False))
+
+    def resolve(*args, **kwargs):
+        with store() as db:
+            chat = db.get(database.Session, 'ownerless')
+            if change == 'reassign':
+                chat.owner = 'alice'
+            else:
+                db.delete(chat)
+            db.commit()
+        return 'http://model.test', 'test', {}
+
+    monkeypatch.setattr(research_routes, 'resolve_endpoint', resolve)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        response = await client.post('/api/research/start', json={'query': 'trial', 'origin_chat_id': 'ownerless'})
+    assert (response.status_code, response.json()) == (404, {'detail': 'Origin chat not found'})
+    assert started == []
+    with store() as db:
+        assert db.query(database.BackgroundToolJob).count() == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('rounds', [None, 0, 5])
 async def test_tool_cannot_spoof_origin_and_defaults_to_two_rounds(monkeypatch, rounds):
     import httpx

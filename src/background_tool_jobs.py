@@ -12,6 +12,18 @@ from src.prompt_security import untrusted_context_message
 logger = logging.getLogger(__name__)
 
 
+class OriginChatNotFound(ValueError):
+    """The origin chat is unavailable to the requesting owner."""
+
+
+def _lock_origin(db, session_id):
+    """Read the chat in a fresh transaction and hold its owner stable until commit."""
+    if db.get_bind().dialect.name == 'sqlite':
+        db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+        return db.get(database.Session, session_id)
+    return db.get(database.Session, session_id, with_for_update=True)
+
+
 def background_result_context(metadata):
     payload = (metadata or {}).get('background_tool_result')
     if not isinstance(payload, dict):
@@ -40,9 +52,9 @@ class BackgroundToolJobs:
         if not re.fullmatch(r'[A-Za-z0-9_-]+', job_id):
             raise ValueError('Invalid job ID')
         with database.SessionLocal() as db:
-            session = db.get(database.Session, session_id)
+            session = _lock_origin(db, session_id)
             if session is None or not matches_chat_origin_owner(session.owner, owner):
-                raise ValueError('Origin chat not found')
+                raise OriginChatNotFound('Origin chat not found')
             previous = db.get(database.BackgroundToolJob, job_id)
             if previous:
                 if previous.session_id != session_id or previous.owner != owner:

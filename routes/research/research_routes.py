@@ -635,7 +635,11 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         if body.origin_chat_id and 'max_rounds' not in body.model_fields_set:
             effective_max_rounds = 2
         if body.origin_chat_id:
-            delivery.register(session_id, body.origin_chat_id, user, 'research', body.query, effective_max_rounds)
+            from src.background_tool_jobs import OriginChatNotFound
+            try:
+                delivery.register(session_id, body.origin_chat_id, user, 'research', body.query, effective_max_rounds)
+            except OriginChatNotFound as exc:
+                raise HTTPException(404, 'Origin chat not found') from exc
         research_handler.start_research(
             session_id=session_id,
             query=body.query,
