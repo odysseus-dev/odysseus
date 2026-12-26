@@ -90,3 +90,22 @@ class AgentRenderOwnershipTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_interrupted_draft_is_display_only_and_carries_conservative_history():
+    from core.models import ChatMessage, Session
+    from src.tool_capabilities import ToolRunSecurityContext
+
+    state = State()
+    state.consume({"type": "final_response", "content": "Intermediate answer"})
+    state.consume({"delta": "Draft result"})
+    text, metadata = state.interrupted({"model": "fixture"})
+    assert state.content == "Draft result"
+    assert metadata["stopped"] and metadata["unverified"] and metadata["model"] == "fixture"
+    session = Session("s", "chat", "https://provider.invalid", "fixture",
+                      history=[ChatMessage("assistant", text, metadata=metadata)])
+    history = session.get_context_messages()
+    assert "Draft result" not in str(history) and "interrupted" in text
+    gate = ToolRunSecurityContext()
+    gate.observe_messages(history)
+    assert gate.private_read_after_outside and gate.external_origin_seen

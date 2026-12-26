@@ -484,6 +484,14 @@ class _AgentRenderState:
             result["images_as_links"] = True
         return result
 
+    def interrupted(self, metadata):
+        # The live UI can still show the draft. History, including raw history
+        # used by compaction, must never assert an unchecked result.
+        return ("[Agent interrupted before verification. Check any actions before retrying.]",
+                self.metadata({**metadata, "stopped": True, "unverified": True,
+                               "trusted": False, "source": "prior tool results",
+                               "tool_gate_untrusted": True}))
+
     def message_saved(self, message_id):
         return self.metadata({"type": "message_saved", "id": message_id})
 
@@ -5540,6 +5548,7 @@ def setup_chat_routes(
                                     used_memories=ctx.used_memories,
                                     incognito=incognito,
                                 )
+                                _terminal_saved = True
                                 if _saved_id:
                                     yield f'data: {json.dumps(_render_state.message_saved(_saved_id))}\n\n'
                                 _require_stream_session()
@@ -5609,14 +5618,11 @@ def setup_chat_routes(
                     # outer finally from running and left _active_streams
                     # with a stale entry).
                     try:
-                        if (full_response and not incognito and _stream_session_current()
+                        if (not _terminal_saved and full_response and not incognito and _stream_session_current()
                                 and _request_authority.owner_is_current()):
-                            logger.info("Client disconnected mid-stream for session %s, saving partial response (%d chars)", session, len(full_response))
-                            _stopped_content2, _stopped_md2 = clean_thinking_for_save(
-                                full_response,
+                            logger.info("Client disconnected mid-stream for session %s, recording interrupted draft (%d chars)", session, len(full_response))
+                            _stopped_content2, _stopped_md2 = _render_state.interrupted(
                                 {
-                                    "stopped": True,
-                                    **({"images_as_links": True} if _render_state.images_as_links else {}),
                                     "model": _actual_model or _answered_by or _requested_model,
                                     "requested_model": _requested_model,
                                     "endpoint_id": _agent_actual_endpoint_id,
