@@ -79,7 +79,7 @@ async def note_started(session_id: str, *, endpoint_id: str = "", host: str = ""
 def schedule_stop(session_id: str, minutes: int) -> bool:
     """Stop what the app started after ``minutes``. False when it is not known."""
     notes = _load()
-    if session_id not in notes:
+    if session_id not in notes or "cleanup" in notes[session_id]:
         return False
     notes[session_id]["at"] = time.time() + minutes * 60
     _save(notes)
@@ -102,25 +102,44 @@ def _forget_current(ended: dict[str, dict], *, stopped: bool = False) -> bool:
     return bool(ours)
 
 
+@_registry_transaction
+def _begin_cleanup(session_id: str, stopped: dict) -> dict | None:
+    """Drop all process authority before awaiting endpoint removal."""
+    notes = _load()
+    pending = {"cleanup": stopped["endpoint_id"], "started": stopped["started"]}
+    if notes.get(session_id, stopped) not in (stopped, pending):
+        return None
+    notes[session_id] = pending
+    _save(notes)
+    return pending
+
+
+async def _finish_cleanup(session_id: str, pending: dict) -> bool:
+    if _load().get(session_id) != pending:
+        return False
+    if await _delete_endpoint(pending["cleanup"], session_id) is False:
+        # The process is stopped. Keep only the conditional endpoint retry.
+        return _load().get(session_id) == pending
+    return _forget_current({session_id: pending}, stopped=True)
+
+
 async def stop_started(session_id: str, *, expected: dict | None = None) -> bool | None:
     """None for unknown sessions, False if stopping failed or the record changed."""
     note = _load().get(session_id)
-    if note is None:
+    if note is None or "cleanup" in note:
         return None
     if expected is not None and note != expected:
         return False
     if not await _stop(session_id, note):
         return False
-    if _load().get(session_id, note) != note:
-        return False
-    await _delete_endpoint(note["endpoint_id"], session_id)
-    return _forget_current({session_id: note}, stopped=True)
+    pending = _begin_cleanup(session_id, note)
+    return pending is not None and await _finish_cleanup(session_id, pending)
 
 
 def _forget_ended() -> None:
     # Process inspection may block. Only lock to apply still-current results.
     cutoff = time.time() - KEEP_REMOTE_S
-    ended = {name: note for name, note in _load().items() if "at" not in note and (
+    ended = {name: note for name, note in _load().items() if "cleanup" not in note and "at" not in note and (
         note["started"] <= cutoff if note["host"] else ProcessIdentity.from_record(note).exited())}
     if ended:
         _forget_current(ended)
@@ -173,12 +192,12 @@ async def _stop(session_id: str, stop: dict) -> bool:
         return False
 
 
-async def _delete_endpoint(endpoint_id: str, session_id: str) -> None:
+async def _delete_endpoint(endpoint_id: str, session_id: str) -> bool:
     """Remove the server from the model list, unless a newer server took its place."""
     from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
 
     if not re.fullmatch(r"(?:local|img)-[0-9a-f]{8}", endpoint_id):
-        return
+        return True
     try:
         async with httpx.AsyncClient(timeout=8) as client:
             answer = await client.delete(
@@ -188,13 +207,18 @@ async def _delete_endpoint(endpoint_id: str, session_id: str) -> None:
             )
     except httpx.HTTPError as error:
         logger.warning("Endpoint %s was not removed: %s", endpoint_id, error)
-        return
+        return False
     if answer.status_code not in (200, 404, 409):
         logger.warning("Removing endpoint %s returned HTTP %s", endpoint_id, answer.status_code)
+        return False
+    return True
 
 
 async def _tick() -> None:
     for session_id, note in _load().items():
+        if "cleanup" in note:
+            await _finish_cleanup(session_id, note)
+            continue
         # One that does not answer is tried again in a minute.
         if note.get("at", float("inf")) <= time.time() and await stop_started(session_id, expected=note):
             logger.info("Scheduled stop of %s on %s: done", session_id, note["host"] or "this machine")

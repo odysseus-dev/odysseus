@@ -468,3 +468,40 @@ async def test_a_stop_finishes_when_the_note_is_gone_meanwhile(stops, monkeypatc
     assert await asyncio.gather(*(lifecycle.stop_started("s") for _ in range(calls))) == [True] * calls
     assert set(deleted) == {"its-endpoint"} and set(stops) == {"s"}
     assert lifecycle._load() == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["offline", "cancel", "server"])
+async def test_endpoint_retry_has_no_process_authority(stops, monkeypatch, failure):
+    import httpx
+
+    stopped, attempts = [], []
+
+    async def stop(session_id, note):
+        stopped.append(session_id)
+        return True
+
+    async def delete(client, url, **kwargs):
+        attempts.append(kwargs["params"])
+        if len(attempts) == 1:
+            if failure == "offline":
+                raise httpx.ConnectError("offline")
+            if failure == "cancel":
+                raise asyncio.CancelledError
+            return httpx.Response(503)
+        return httpx.Response(409)
+
+    monkeypatch.setattr(lifecycle, "_stop", stop)
+    monkeypatch.setattr(httpx.AsyncClient, "delete", delete)
+    await lifecycle.note_started("s", host="fixture", endpoint_id="local-12345678")
+    if failure == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await lifecycle.stop_started("s")
+    else:
+        assert await lifecycle.stop_started("s")
+    assert set(lifecycle._load()["s"]) == {"cleanup", "started"}
+    assert not lifecycle.schedule_stop("s", 1)
+    assert await lifecycle.stop_started("s") is None
+    await lifecycle._tick()
+    assert attempts == [{"expected_cookbook_serve_session_id": "s"}] * 2
+    assert stopped == ["s"] and stops == ["s"] and not lifecycle._load()
