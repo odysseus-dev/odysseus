@@ -209,9 +209,13 @@ class MemoryVectorStore:
         @store_transaction(lambda: self._memory_file)
         def publish(lane, batch, embeddings):
             # Encoding can take seconds. Re-read inside the store writer lock
-            # and publish only unchanged, unambiguous records.
+            # and publish only records whose id is unique and whose text is
+            # still the encoded one. The index holds nothing else of a record,
+            # so a new use count, or a time that was filled in on reading, does
+            # not matter.
             current = unique(load())
-            ready = [i for i, row in enumerate(batch) if current.get(row["id"]) == row]
+            ready = [i for i, row in enumerate(batch)
+                     if row["id"] in current and current[row["id"]].get("text") == row["text"]]
             ids = [batch[i]["id"] for i in ready]
             if ids:
                 lane.collection.upsert(ids=ids, embeddings=[embeddings[i] for i in ready],

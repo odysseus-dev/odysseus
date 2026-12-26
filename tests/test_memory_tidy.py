@@ -470,3 +470,32 @@ def test_repair_retries_publication_without_losing_the_previous_vector(tmp_path,
         assert lane.documents == {"alex-1": "old"}
     assert store.repair(manager.load_all_for_update) == 1
     assert lane.documents == {"alex-1": "new"}
+
+
+def test_repair_indexes_an_old_row_without_a_time_when_encoding_is_slow(tmp_path, monkeypatch):
+    """The time is filled in on each reading, so two readings of an unchanged row can differ."""
+    (tmp_path / "memory.json").write_text(json.dumps([{"id": "old", "text": "tea", "owner": "alex"}]))
+    manager, lane = MemoryManager(str(tmp_path)), _Lane({})
+    clock = [1_700_000_000]
+    monkeypatch.setattr("src.memory.time.time", lambda: clock[0])
+
+    def encode(texts):
+        clock[0] += 5
+        return [[0.0] for _ in texts]
+
+    lane._encode = encode
+    assert _store(tmp_path, lane).repair(manager.load_all_for_update) == 1
+    assert lane.documents == {"old": "tea"}
+
+
+def test_repair_leaves_out_an_id_that_became_shared_while_it_encoded(tmp_path, manager):
+    manager.save(_rows("tea"))
+    lane = _Lane({})
+
+    def encode(texts):
+        manager.change(lambda rows: rows.append(dict(rows[0], owner="other")))
+        return [[0.0] for _ in texts]
+
+    lane._encode = encode
+    assert _store(tmp_path, lane).repair(manager.load_all_for_update) == 0
+    assert lane.documents == {}
