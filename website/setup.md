@@ -751,6 +751,10 @@ Key settings:
 | `ALLOWED_ORIGINS` | `http://localhost,http://127.0.0.1` | Comma-separated exact permitted origins for cross-origin browser/API clients. |
 | `SECURE_COOKIES` | derived from the request scheme | Marks session cookies `Secure` on HTTPS requests. Set true to force it on, false to force it off. |
 | `DATABASE_URL` | `sqlite:///./data/app.db` | Database connection string |
+| `BACKGROUND_TASK_FOREGROUND_GATE` | `true` | Set to `false` to let background work proceed during foreground activity. |
+| `BACKGROUND_TASK_QUIET_MS` | `1500` | Milliseconds to wait after an interactive request before starting background work. |
+| `BACKGROUND_TASK_MAX_WAIT_SECONDS` | `0` | Maximum time to wait for a quiet window in seconds. Zero means no timeout. |
+| `BACKGROUND_TASK_BROWSER_ACTIVE_SECONDS` | `45` | Seconds a browser heartbeat counts as recent activity. |
 | `CHROMADB_HOST` | `localhost` | ChromaDB host for vector memory. Docker overrides this to `chromadb`. |
 | `CHROMADB_PORT` | `8100` | ChromaDB port for manual host runs. Docker overrides this to `8000`. |
 | `EMBEDDING_URL` | -- | OpenAI-compatible embeddings endpoint |
