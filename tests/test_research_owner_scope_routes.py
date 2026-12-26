@@ -70,6 +70,33 @@ def test_library_returns_only_caller_owned_unarchived_reports(tmp_path, monkeypa
     assert out["total"] == 1
 
 
+def test_library_lists_reports_saved_with_null_stats(tmp_path, monkeypatch):
+    # Partial (timed-out/failed) and fallback research runs have persisted
+    # "stats": null. Such a report used to raise inside the listing loop and
+    # silently vanish from the Library; existing files must still be listed.
+    monkeypatch.chdir(tmp_path)
+    data_dir = tmp_path / "data" / "deep_research"
+    _write_research(data_dir, "null-stats", owner="alice", query="Null stats", completed_at=10, stats=None)
+    _write_research(data_dir, "with-stats", owner="alice", query="With stats", completed_at=20,
+                    stats={"Duration": "12m", "Rounds": 3})
+
+    router = setup_research_routes(_research_handler())
+    target = _route(router, "/api/research/library", "GET")
+
+    out = asyncio.run(target(
+        request=_request("alice"),
+        search=None,
+        sort="recent",
+        limit=50,
+        archived=False,
+    ))
+
+    by_id = {item["id"]: item for item in out["research"]}
+    assert set(by_id) == {"null-stats", "with-stats"}
+    assert (by_id["null-stats"]["duration"], by_id["null-stats"]["rounds"]) == ("", "")
+    assert (by_id["with-stats"]["duration"], by_id["with-stats"]["rounds"]) == ("12m", 3)
+
+
 def test_detail_rejects_cross_owner_and_null_owner_reports(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     data_dir = tmp_path / "data" / "deep_research"

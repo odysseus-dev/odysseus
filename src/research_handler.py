@@ -385,9 +385,10 @@ class ResearchHandler:
                 # If we have partial results, save what we have
                 researcher = entry.get("researcher")
                 if researcher and researcher.evolving_report:
+                    stats = self._record_partial_report(entry, researcher)
                     entry["result"] = self._format_research_report(
                         query, researcher.evolving_report,
-                        researcher.get_stats(), hard_timeout,
+                        stats, hard_timeout,
                     )
                     entry["status"] = "done"
                     self._save_result(session_id, entry)
@@ -411,9 +412,10 @@ class ResearchHandler:
                 researcher = entry.get("researcher")
                 if researcher and researcher.evolving_report:
                     _elapsed = time.time() - entry["started_at"]
+                    stats = self._record_partial_report(entry, researcher)
                     entry["result"] = self._format_research_report(
                         query, researcher.evolving_report,
-                        researcher.get_stats(), _elapsed,
+                        stats, _elapsed,
                     )
                     entry["status"] = "done"
                     self._save_result(session_id, entry)
@@ -761,6 +763,20 @@ class ResearchHandler:
                 path.write_text(json.dumps(data), encoding="utf-8")
             except Exception:
                 pass
+
+    @staticmethod
+    def _record_partial_report(entry: dict, researcher) -> dict:
+        """Keep a partial (timed-out or failed) run's stats and raw report on the
+        entry, as the normal completion path does, so the saved JSON is complete
+        and the Research Library can list it."""
+        try:
+            stats = researcher.get_stats() or {}
+        except Exception:
+            stats = {}
+        entry["stats"] = stats
+        if not entry.get("raw_report"):
+            entry["raw_report"] = strip_thinking(researcher.evolving_report or "")
+        return stats
 
     def _save_result(self, session_id: str, entry: dict):
         """Persist completed research result to disk."""
