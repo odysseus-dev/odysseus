@@ -292,7 +292,9 @@ def retained_history_provenance(messages: Sequence[Mapping[str, Any]]) -> list[d
     calls = None
     for message in messages:
         role = message.get("role")
-        metadata = message.get("metadata") or {}
+        metadata = message.get("metadata")
+        if not isinstance(metadata, dict):
+            metadata = {}
         # A primary turn can arrive as stored events alone, or with the
         # corresponding projection immediately before its retained prose.
         if role == "assistant":
