@@ -968,10 +968,13 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
             _require_admin_for_task_action(user, task.task_type, task.action)
-            if task_needs_permission(task.request_authority_json, task.prompt, task.task_type,
-                                     task.action, owner=task.owner):
-                if task.status == "completed" or request.headers.get("if-match") != f'"{_permission_revision(task)}"':
-                    raise HTTPException(412, "Reload the task and review its current settings before allowing it.")
+            pending = task_needs_permission(task.request_authority_json, task.prompt, task.task_type,
+                                            task.action, owner=task.owner)
+            revision = request.headers.get("if-match")
+            if (pending or revision is not None) and (
+                    task.status == "completed" or revision != f'"{_permission_revision(task)}"'):
+                raise HTTPException(412, "Reload the task and review its current settings before allowing it.")
+            if pending:
                 task.request_authority_json = _seal_request_task_authority(
                     request, task.prompt, task.task_type, task.action, user)
                 if paused_for_permission(db, task):

@@ -165,3 +165,13 @@ async def test_stale_or_missing_approval_cannot_resume_a_task(tasks, field, valu
         assert failure.value.status_code == 412
     with tasks() as db:
         assert db.get(ScheduledTask, "old").request_authority_json is None
+
+
+async def test_second_approval_of_an_already_sealed_revision_is_stale(tasks):
+    _add(tasks)
+    shown = await _call("/api/tasks/{task_id}", _request(), "old", method="GET")
+    request = _request(**{"if-match": f'"{shown["permission_revision"]}"'})
+    await _allow("old", request)
+    with pytest.raises(HTTPException) as stale:
+        await _allow("old", request)
+    assert stale.value.status_code == 412 and _may_run(tasks)
