@@ -30,17 +30,19 @@ def owner_key(owner: str | None) -> Optional[str]:
     return normalized.lower() if normalized else None
 
 
-def same_owner(left: str | None, right: str | None) -> bool:
-    """Compare two owners, treating ``None`` and ``""`` as one only with auth off.
-
-    In no-login mode a chat is stored without an owner, while ``require_user()``
-    returns ``""`` for the operator who created it.
-    """
-    return left == right or (not left and not right and auth_disabled())
-
-
 def is_request_sentinel_owner(owner: str | None) -> bool:
     return owner_key(owner) in REQUEST_SENTINEL_OWNERS
+
+
+def matches_chat_origin_owner(chat_owner: str | None, owner: str) -> bool:
+    """Match a chat to the owner returned by require_user() or stored on a job.
+
+    Only explicit no-login mode pairs an empty request owner with a legacy
+    chat. The reserved local storage owner still requires an exact match.
+    """
+    if owner == "":
+        return auth_disabled() and chat_owner in (None, "")
+    return bool(owner) and chat_owner == owner and not is_request_sentinel_owner(owner)
 
 
 def effective_storage_owner(owner: str | None, *, auth_is_disabled: bool | None = None) -> Optional[str]:

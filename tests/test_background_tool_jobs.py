@@ -5,6 +5,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from core import database
+from src.owner_identity import DEFAULT_LOCAL_OWNER
 
 
 @pytest.fixture
@@ -14,7 +15,10 @@ def store(tmp_path, monkeypatch):
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(database, 'SessionLocal', factory)
     with factory() as db:
-        for sid, owner in [('origin', 'alice'), ('other', 'alice'), ('foreign', 'bob'), ('ownerless', None)]:
+        for sid, owner in [
+            ('origin', 'alice'), ('other', 'alice'), ('foreign', 'bob'),
+            ('ownerless', None), ('local', DEFAULT_LOCAL_OWNER),
+        ]:
             db.add(database.Session(id=sid, owner=owner, name=sid, model='test', endpoint_url='http://model.test'))
         db.commit()
     yield factory
@@ -139,6 +143,24 @@ async def test_result_is_discarded_when_its_chat_changes_owner(store, during_sum
 
 
 @pytest.mark.asyncio
+async def test_legacy_job_is_discarded_when_login_is_enabled(store, monkeypatch):
+    from src.background_tool_jobs import BackgroundToolJobs
+
+    monkeypatch.setenv('AUTH_ENABLED', 'false')
+    jobs = BackgroundToolJobs(is_busy=lambda sid: False)
+    jobs.register('rp-local', 'ownerless', '', 'research', 'query', 2)
+    jobs.complete('rp-local', 'Research was cancelled.', [], error=True)
+    assert jobs.list_for_chat('ownerless', '')[0]['status'] == 'ready'
+
+    monkeypatch.setenv('AUTH_ENABLED', 'true')
+    assert jobs.list_for_chat('ownerless', '') == []
+    await jobs.tick()
+    with store() as db:
+        assert db.get(database.BackgroundToolJob, 'rp-local').status == 'discarded'
+        assert db.query(database.ChatMessage).count() == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('origin,requested,expected', [('origin', None, 2), ('origin', 0, 20), (None, None, 20)])
 async def test_research_start_binds_owner_and_uses_quick_chat_default_only(store, monkeypatch, origin, requested, expected):
     from fastapi import FastAPI
@@ -222,6 +244,7 @@ async def test_research_from_a_chat_with_auth_off_is_delivered_to_that_chat(stor
 @pytest.mark.asyncio
 @pytest.mark.parametrize('auth_enabled,user,origin', [
     ('false', None, 'foreign'),
+    ('false', None, 'local'),
     ('false', 'alice', 'ownerless'),
     ('true', None, 'ownerless'),  # first-run loopback is also owner '', but auth is not off
 ])

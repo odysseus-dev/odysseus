@@ -103,22 +103,33 @@ def test_default_local_owner_is_reserved_auth_name_but_valid_storage_owner():
 
 
 @pytest.mark.parametrize(
-    "auth_enabled,left,right,expected",
+    "auth_enabled,chat_owner,owner,expected",
     [
         ("false", None, "", True),
-        ("false", "", None, True),
+        ("false", "", "", True),
         ("true", None, "", False),
-        ("true", "", None, False),
+        ("true", "", "", False),
         ("false", "alice", "alice", True),
         ("true", "alice", "alice", True),
         ("false", None, "alice", False),
         ("false", "alice", "", False),
         ("false", "alice", "bob", False),
+        ("true", "Alice", "alice", False),
+        ("false", "internal-tool", "internal-tool", False),
     ],
 )
-def test_same_owner_joins_none_and_empty_only_with_auth_off(monkeypatch, auth_enabled, left, right, expected):
-    from src.owner_identity import same_owner
+def test_chat_origin_owner(monkeypatch, auth_enabled, chat_owner, owner, expected):
+    from src.owner_identity import matches_chat_origin_owner
 
     monkeypatch.setenv("AUTH_ENABLED", auth_enabled)
 
-    assert same_owner(left, right) is expected
+    assert matches_chat_origin_owner(chat_owner, owner) is expected
+
+
+def test_local_storage_owner_is_distinct_from_a_legacy_chat(monkeypatch):
+    from src.owner_identity import DEFAULT_LOCAL_OWNER, matches_chat_origin_owner
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    assert matches_chat_origin_owner(DEFAULT_LOCAL_OWNER, DEFAULT_LOCAL_OWNER)
+    assert not matches_chat_origin_owner(DEFAULT_LOCAL_OWNER, "")
+    assert not matches_chat_origin_owner(None, DEFAULT_LOCAL_OWNER)
