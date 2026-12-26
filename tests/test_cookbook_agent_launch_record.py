@@ -135,3 +135,38 @@ async def test_the_agent_reads_a_log(monkeypatch, status, log, expected):
     result = await cookbook.do_tail_serve_output(json.dumps({"session_id": "serve-1"}))
     assert expected in (result.get("output") or result.get("error"))
     assert result["exit_code"] == (0 if status == 200 else 1)
+
+
+def test_overlapping_launches_and_delayed_adoption_preserve_display_state(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    path = tmp_path / "state.json"
+    first, resume, second = Event(), Event(), Event()
+    read = records.read_optional_json
+
+    def slow_read(*args, **kwargs):
+        state = read(*args, **kwargs)
+        if not first.is_set():
+            first.set()
+            assert resume.wait(5)
+        return state
+
+    def launch(session):
+        if session == "b":
+            second.set()
+        return records.record_started_task({"repo_id": "org/model"}, session, state_file=path)
+
+    monkeypatch.setattr(records, "read_optional_json", slow_read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(launch, "a")
+        assert first.wait(5)
+        b = pool.submit(launch, "b")
+        assert second.wait(5)
+        resume.set()
+        assert a.result() and b.result()
+    records.mark_task_stopped("b", state_file=path)
+    assert records.adopt_display_tasks(path, [{"sessionId": "c"}, {"sessionId": "a"}])
+    tasks = json.loads(path.read_text())["tasks"]
+    assert [task["sessionId"] for task in tasks] == ["a", "b", "c"]
+    assert tasks[1]["status"] == "stopped"

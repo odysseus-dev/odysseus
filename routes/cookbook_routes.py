@@ -2884,109 +2884,117 @@ def setup_cookbook_routes() -> APIRouter:
         race, not an intentional delete.
         """
         require_admin(request)
-        RACE_WINDOW_MS = 60_000
         try:
-            from core.atomic_io import atomic_write_json
             data = await request.json()
-            if not isinstance(data, dict):
-                data = {}
-            from core.optional_json import read_optional_json
-            on_disk = read_optional_json(_cookbook_state_path, store="cookbook")
-            # Anti-wipe guard for env servers. The UI debounces a
-            # sync of whatever is in memory; if it fires before the state has
-            # hydrated from GET /state (a load-time race) or during a render
-            # glitch, `env.servers` would be empty and silently overwrite the
-            # saved servers on disk. Never let an empty/absent incoming
-            # env.servers clobber a populated on-disk one — preserve the disk
-            # values while still accepting the rest of the incoming env.
-            disk_env = on_disk.get("env") if isinstance(on_disk, dict) and isinstance(on_disk.get("env"), dict) else None
-            if disk_env:
-                inc_env = data.get("env") if isinstance(data.get("env"), dict) else None
-                if inc_env is None:
-                    data["env"] = disk_env
-                    logger.warning("cookbook state POST: incoming body had no env; preserved on-disk env (anti-wipe guard)")
-                elif disk_env.get("servers") and not inc_env.get("servers"):
-                    inc_env["servers"] = disk_env["servers"]
-                    logger.warning("cookbook state POST: incoming env.servers empty; preserved on-disk servers (anti-wipe guard)")
-
-            disk_tasks = on_disk.get("tasks") or [] if isinstance(on_disk, dict) else []
-            incoming_tasks = data.get("tasks") if isinstance(data.get("tasks"), list) else []
-            incoming_removed = data.get("removedTasks") if isinstance(data.get("removedTasks"), dict) else {}
-            disk_removed = on_disk.get("removedTasks") if isinstance(on_disk, dict) and isinstance(on_disk.get("removedTasks"), dict) else {}
-            removed_tasks = {**disk_removed, **incoming_removed}
-            data["removedTasks"] = removed_tasks
-            removed_ids = set(removed_tasks.keys())
-            if removed_ids:
-                incoming_tasks = [
-                    t for t in incoming_tasks
-                    if not (isinstance(t, dict) and t.get("sessionId") in removed_ids)
-                ]
-                data["tasks"] = incoming_tasks
-            # Anti-poisoning guard: a stale browser tab can keep POSTing a
-            # download task as status='done' from before the strict-finish
-            # fix landed, undoing any server-side correction. For each
-            # incoming "done" download, override to "running" if the last
-            # shard pattern says N<total AND no DOWNLOAD_OK/DOWNLOAD_FAILED/
-            # /snapshots/ sentinel is in the output.
-            import re as _re_dl
-            for _it in incoming_tasks:
-                if (not isinstance(_it, dict)) or _it.get("type") != "download" or _it.get("status") != "done":
-                    continue
-                _out = _it.get("output") or ""
-                if ("DOWNLOAD_OK" in _out) or ("DOWNLOAD_FAILED" in _out) or ("/snapshots/" in _out):
-                    continue
-                _shards = _re_dl.findall(r"model-(\d+)-of-(\d+)\.safetensors", _out)
-                if _shards:
-                    _n, _tot = _shards[-1]
-                    if int(_n) < int(_tot):
-                        logger.info(f"cookbook state POST: rejecting stale done for {_it.get('sessionId')} "
-                                    f"(last shard {_n}/{_tot}, no DOWNLOAD_OK)")
-                        _it["status"] = "running"
-                else:
-                    _completed = _out.count("Download complete")
-                    _starts = _out.count("Downloading '")
-                    if _starts > _completed:
-                        logger.info(f"cookbook state POST: rejecting stale done for {_it.get('sessionId')} "
-                                    f"({_completed}/{_starts} files complete, no DOWNLOAD_OK)")
-                        _it["status"] = "running"
-            incoming_ids = {t.get("sessionId") for t in incoming_tasks if isinstance(t, dict) and t.get("sessionId")}
-            import time as _t
-            now_ms = int(_t.time() * 1000)
-            preserved = []
-            for t in disk_tasks:
-                if not isinstance(t, dict):
-                    continue
-                sid = t.get("sessionId")
-                if not sid or sid in incoming_ids:
-                    continue  # client's version wins
-                if sid in removed_ids:
-                    continue  # intentional cross-device clear/remove
-                ts = t.get("ts") or 0
-                if isinstance(ts, (int, float)) and (now_ms - ts) <= RACE_WINDOW_MS:
-                    preserved.append(t)
-            if preserved:
-                logger.info(f"cookbook state POST: preserving {len(preserved)} recent task(s) "
-                            f"not in incoming body (race guard): "
-                            f"{[t.get('sessionId') for t in preserved]}")
-                data["tasks"] = incoming_tasks + preserved
-            storage_state = _state_for_storage(data, on_disk)
-            if storage_state == on_disk:
-                return {"ok": True, "preserved": len(preserved), "unchanged": True}
-            from core.optional_json import write_optional_json
-            write_optional_json(_cookbook_state_path, storage_state, store="cookbook", indent=2)
-            try:
-                mtime = _cookbook_state_path.stat().st_mtime
-                _state_get_cache.update({
-                    "ts": time.monotonic(),
-                    "mtime": mtime,
-                    "value": _state_for_client(storage_state),
-                })
-            except Exception:
-                pass
-            return {"ok": True, "preserved": len(preserved)}
+            return await asyncio.to_thread(_merge_state, data if isinstance(data, dict) else {})
         except Exception as e:
             from core.log_safety import safe_error_message
             return {"ok": False, "error": safe_error_message("Failed to save cookbook state", e, logger=logger)}
+
+    from core.atomic_io import store_transaction
+
+    @store_transaction(lambda: _cookbook_state_path)
+    def _merge_state(data):
+        RACE_WINDOW_MS = 60_000
+        on_disk = read_optional_json(_cookbook_state_path, store="cookbook")
+        # Anti-wipe guard for env servers. The UI debounces a
+        # sync of whatever is in memory; if it fires before the state has
+        # hydrated from GET /state (a load-time race) or during a render
+        # glitch, `env.servers` would be empty and silently overwrite the
+        # saved servers on disk. Never let an empty/absent incoming
+        # env.servers clobber a populated on-disk one — preserve the disk
+        # values while still accepting the rest of the incoming env.
+        disk_env = on_disk.get("env") if isinstance(on_disk, dict) and isinstance(on_disk.get("env"), dict) else None
+        if disk_env:
+            inc_env = data.get("env") if isinstance(data.get("env"), dict) else None
+            if inc_env is None:
+                data["env"] = disk_env
+                logger.warning("cookbook state POST: incoming body had no env; preserved on-disk env (anti-wipe guard)")
+            elif disk_env.get("servers") and not inc_env.get("servers"):
+                inc_env["servers"] = disk_env["servers"]
+                logger.warning("cookbook state POST: incoming env.servers empty; preserved on-disk servers (anti-wipe guard)")
+        disk_tasks = on_disk.get("tasks") or [] if isinstance(on_disk, dict) else []
+        incoming_tasks = data.get("tasks") if isinstance(data.get("tasks"), list) else []
+        incoming_removed = data.get("removedTasks") if isinstance(data.get("removedTasks"), dict) else {}
+        disk_removed = on_disk.get("removedTasks") if isinstance(on_disk, dict) and isinstance(on_disk.get("removedTasks"), dict) else {}
+        removed_tasks = {**disk_removed, **incoming_removed}
+        data["removedTasks"] = removed_tasks
+        removed_ids = set(removed_tasks.keys())
+        if removed_ids:
+            incoming_tasks = [
+                t for t in incoming_tasks
+                if not (isinstance(t, dict) and t.get("sessionId") in removed_ids)
+            ]
+            data["tasks"] = incoming_tasks
+        # Anti-poisoning guard: a stale browser tab can keep POSTing a
+        # download task as status='done' from before the strict-finish
+        # fix landed, undoing any server-side correction. For each
+        # incoming "done" download, override to "running" if the last
+        # shard pattern says N<total AND no DOWNLOAD_OK/DOWNLOAD_FAILED/
+        # /snapshots/ sentinel is in the output.
+        import re as _re_dl
+        for _it in incoming_tasks:
+            if (not isinstance(_it, dict)) or _it.get("type") != "download" or _it.get("status") != "done":
+                continue
+            _out = _it.get("output") or ""
+            if ("DOWNLOAD_OK" in _out) or ("DOWNLOAD_FAILED" in _out) or ("/snapshots/" in _out):
+                continue
+            _shards = _re_dl.findall(r"model-(\d+)-of-(\d+)\.safetensors", _out)
+            if _shards:
+                _n, _tot = _shards[-1]
+                if int(_n) < int(_tot):
+                    logger.info(f"cookbook state POST: rejecting stale done for {_it.get('sessionId')} "
+                                f"(last shard {_n}/{_tot}, no DOWNLOAD_OK)")
+                    _it["status"] = "running"
+            else:
+                _completed = _out.count("Download complete")
+                _starts = _out.count("Downloading '")
+                if _starts > _completed:
+                    logger.info(f"cookbook state POST: rejecting stale done for {_it.get('sessionId')} "
+                                f"({_completed}/{_starts} files complete, no DOWNLOAD_OK)")
+                    _it["status"] = "running"
+        # A stale sync must not undo a newer server-side stop.
+        stopped = {t.get("sessionId"): t for t in disk_tasks
+                   if isinstance(t, dict) and t.get("status") == "stopped" and t.get("sessionId")}
+        for task in incoming_tasks:
+            previous = stopped.get(task.get("sessionId")) if isinstance(task, dict) else None
+            if previous and (previous.get("_lastStatusFlipAt") or 0) > (task.get("_lastStatusFlipAt") or 0):
+                task.update(status="stopped", _lastStatusFlipAt=previous["_lastStatusFlipAt"])
+        incoming_ids = {t.get("sessionId") for t in incoming_tasks if isinstance(t, dict) and t.get("sessionId")}
+        import time as _t
+        now_ms = int(_t.time() * 1000)
+        preserved = []
+        for t in disk_tasks:
+            if not isinstance(t, dict):
+                continue
+            sid = t.get("sessionId")
+            if not sid or sid in incoming_ids:
+                continue  # client's version wins
+            if sid in removed_ids:
+                continue  # intentional cross-device clear/remove
+            ts = t.get("ts") or 0
+            if isinstance(ts, (int, float)) and (now_ms - ts) <= RACE_WINDOW_MS:
+                preserved.append(t)
+        if preserved:
+            logger.info(f"cookbook state POST: preserving {len(preserved)} recent task(s) "
+                        f"not in incoming body (race guard): "
+                        f"{[t.get('sessionId') for t in preserved]}")
+            data["tasks"] = incoming_tasks + preserved
+        storage_state = _state_for_storage(data, on_disk)
+        if storage_state == on_disk:
+            return {"ok": True, "preserved": len(preserved), "unchanged": True}
+        from core.optional_json import write_optional_json
+        write_optional_json(_cookbook_state_path, storage_state, store="cookbook", indent=2)
+        try:
+            mtime = _cookbook_state_path.stat().st_mtime
+            _state_get_cache.update({
+                "ts": time.monotonic(),
+                "mtime": mtime,
+                "value": _state_for_client(storage_state),
+            })
+        except Exception:
+            pass
+        return {"ok": True, "preserved": len(preserved)}
 
     @router.get("/api/cookbook/hf-latest")
     async def hf_latest(
@@ -3203,6 +3211,7 @@ def setup_cookbook_routes() -> APIRouter:
             if isinstance(t, dict) and t.get("sessionId")
         }
 
+        first_adoption = len(tasks)
         adopted_any = False
         for srv in servers:
             if not isinstance(srv, dict):
@@ -3366,10 +3375,8 @@ def setup_cookbook_routes() -> APIRouter:
 
         if adopted_any:
             try:
-                from core.atomic_io import atomic_write_json
-                state["tasks"] = tasks
-                from core.optional_json import write_optional_json
-                write_optional_json(_cookbook_state_path, state, store="cookbook")
+                from services.cookbook.task_records import adopt_display_tasks
+                adopt_display_tasks(_cookbook_state_path, tasks[first_adoption:])
             except Exception as e:
                 logger.warning(f"orphan sweep: state write failed: {e}")
 

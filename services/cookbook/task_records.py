@@ -5,6 +5,7 @@ import logging
 import time
 from pathlib import Path
 
+from core.atomic_io import store_transaction
 from core.optional_json import read_optional_json, write_optional_json
 from src.constants import COOKBOOK_STATE_FILE
 
@@ -18,7 +19,9 @@ def record_started_task(launch: dict, session_id: str, *, task_type: str = "serv
     The record is for display. It gives nobody the right to control the process.
     """
     host, model, cmd = launch.get("remote_host") or "", launch["repo_id"], launch.get("cmd") or ""
-    try:
+
+    @store_transaction(lambda: state_file)
+    def save():
         state = read_optional_json(state_file, store="cookbook")
         tasks = state["tasks"] = state.get("tasks") if isinstance(state.get("tasks"), list) else []
         task = next((t for t in tasks if isinstance(t, dict) and t.get("sessionId") == session_id), None)
@@ -37,6 +40,9 @@ def record_started_task(launch: dict, session_id: str, *, task_type: str = "serv
         if endpoint_id:
             task.update(_endpointAdded=True, _endpointId=endpoint_id, endpointId=endpoint_id)
         write_optional_json(state_file, state, store="cookbook")
+
+    try:
+        save()
         return True
     except (OSError, ValueError) as error:
         logger.warning("Cookbook could not record task %s: %s", session_id, error)
@@ -44,11 +50,32 @@ def record_started_task(launch: dict, session_id: str, *, task_type: str = "serv
 
 
 def mark_task_stopped(session_id: str, *, state_file: str | Path = COOKBOOK_STATE_FILE) -> None:
-    try:
+    @store_transaction(lambda: state_file)
+    def save():
         state = read_optional_json(state_file, store="cookbook")
         for task in state.get("tasks") or []:
             if isinstance(task, dict) and task.get("sessionId") == session_id:
                 task.update(status="stopped", _lastStatusFlipAt=int(time.time() * 1000))
                 write_optional_json(state_file, state, store="cookbook")
+
+    try:
+        save()
     except (OSError, ValueError) as error:
         logger.warning("Cookbook could not mark task %s as stopped: %s", session_id, error)
+
+
+def adopt_display_tasks(state_file, additions: list[dict]) -> bool:
+    """Merge completed inspections into current display state, respecting removals."""
+    @store_transaction(lambda: state_file)
+    def save():
+        state = read_optional_json(state_file, store="cookbook")
+        tasks = state.setdefault("tasks", [])
+        known = {t.get("sessionId") for t in tasks if isinstance(t, dict)}
+        known.update(state.get("removedTasks") or {})
+        new = [task for task in additions if task["sessionId"] not in known]
+        if new:
+            tasks.extend(new)
+            write_optional_json(state_file, state, store="cookbook")
+        return bool(new)
+
+    return save()

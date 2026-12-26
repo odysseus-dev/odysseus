@@ -964,16 +964,9 @@ def setup_codex_routes(
         if chk.get("exit_code") not in (0, None):
             raise HTTPException(404, f"tmux session {sess!r} not found on {host or 'local'}")
         # Write into cookbook_state.json.
-        import time as _t, json as _json
-        from core.atomic_io import atomic_write_json
-        from pathlib import Path as _Path
-        cookbook_state_path = _Path(COOKBOOK_STATE_FILE)
-        from core.optional_json import read_optional_json
-        state = read_optional_json(cookbook_state_path, store="cookbook")
-        tasks = state.setdefault("tasks", [])
-        if any(isinstance(t, dict) and t.get("sessionId") == sess for t in tasks):
-            return {"ok": True, "already_tracked": True, "session_id": sess}
-        tasks.append({
+        import time as _t
+        from services.cookbook.task_records import adopt_display_tasks
+        task = {
             "id": sess, "sessionId": sess,
             "name": model.split("/")[-1] if "/" in model else model,
             "type": "serve", "status": "running",
@@ -982,10 +975,10 @@ def setup_codex_routes(
             "payload": {"repo_id": model, "remote_host": host, "_cmd": "(adopted — launched outside cookbook)", "port": int(port)},
             "remoteHost": host, "sshPort": "", "platform": "linux",
             "_serveReady": False, "_endpointAdded": False, "_adoptedExternally": True,
-        })
+        }
         try:
-            from core.optional_json import write_optional_json
-            write_optional_json(cookbook_state_path, state, store="cookbook")
+            if not await asyncio.to_thread(adopt_display_tasks, COOKBOOK_STATE_FILE, [task]):
+                return {"ok": True, "already_tracked": True, "session_id": sess}
         except Exception as exc:
             raise HTTPException(500, f"state write failed: {exc}")
         return {"ok": True, "session_id": sess, "host": host or "local"}
