@@ -6544,6 +6544,9 @@ body.bg-pattern-ascii-fireflies {
     .styled-confirm-box .modal-body { max-height:60vh; }
     .styled-confirm-box .modal-body p {
       margin:8px 0 12px; color:var(--fg); font-size:0.92rem; line-height:1.45;
+      white-space:pre-line;
+    }
+    .styled-confirm-box .modal-body p.confirm-details {
       white-space:pre-wrap; overflow-wrap:anywhere;
     }
     .styled-confirm-box .modal-footer {

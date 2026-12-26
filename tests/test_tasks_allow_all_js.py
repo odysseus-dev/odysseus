@@ -46,7 +46,7 @@ def test_every_task_is_listed_before_all_are_allowed():
     result = _click(TWO, True)
     (message, options), = result["asked"]
     assert "Task 1" in message and "daily_brief" in message
-    assert options["title"] == "Allow 2 tasks?"
+    assert options["title"] == "Allow 2 tasks?" and options["details"] is True
     assert result["allowed"] == [{"id": str(i), "permission_revision": f"rev{i}"} for i in (1, 2)]
 
 

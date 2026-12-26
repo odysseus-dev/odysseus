@@ -872,7 +872,7 @@ async function _reviewTasks(tasks, button) {
   const single = tasks.length === 1;
   if (await uiModule.styledConfirm(lines.join('\n\n'), {
     title: single ? 'Allow this task?' : `Allow ${tasks.length} tasks?`,
-    confirmText: single ? 'Allow' : 'Allow all',
+    confirmText: single ? 'Allow' : 'Allow all', details: true,
   })) await _doAllow(approvals, button);
 }
 
