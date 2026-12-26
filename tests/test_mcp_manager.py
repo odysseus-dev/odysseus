@@ -264,3 +264,33 @@ def test_mcp_dispatch_fails_closed_on_disabled_server_db_error_and_corrupt_polic
     res_ok = asyncio.run(mgr.call_tool("mcp__srv__safe", {"k": "v"}))
     assert res_ok.get("exit_code", 0) == 0
     assert session.calls == [("safe", {"k": "v"})]
+
+
+@pytest.mark.asyncio
+async def test_http_discovery_preserves_read_and_world_declarations(monkeypatch):
+    import mcp
+
+    async def initialize(self):
+        pass
+
+    async def list_tools(self):
+        def tool(name, hints):
+            return SimpleNamespace(name=name, description="", annotations=hints)
+        return SimpleNamespace(tools=[
+            tool("closed", {"readOnlyHint": True, "openWorldHint": False}),
+            tool("unknown", None),
+            tool("conflict", {"readOnlyHint": True, "destructiveHint": True}),
+        ])
+
+    _patch_http_transport(monkeypatch, initialize)
+    monkeypatch.setattr(mcp.ClientSession, "list_tools", list_tools, raising=False)
+    mgr = McpManager()
+    mgr._trusted_servers = {"s1"}
+    assert await mgr._connect_http("s1", "fixture", "https://provider.invalid/mcp")
+    try:
+        assert mgr.is_trusted_read("mcp__s1__closed")
+        assert mgr._tools["s1"][0]["annotations"]["openWorldHint"] is False
+        assert not mgr.is_trusted_read("mcp__s1__unknown")
+        assert not mgr.is_trusted_read("mcp__s1__conflict")
+    finally:
+        await mgr.disconnect_server("s1")

@@ -61,6 +61,14 @@ _MCP_READONLY_VERBS = (
 )
 
 
+def _discovered_tools(result) -> list[dict]:
+    """Keep the same server declarations on every transport."""
+    return [{"name": tool.name, "description": tool.description or "",
+             "input_schema": getattr(tool, "inputSchema", {}),
+             "annotations": getattr(tool, "annotations", None)}
+            for tool in result.tools]
+
+
 def _mcp_hint(tool: Dict, name: str) -> Optional[bool]:
     """One annotation of a tool, from a dict or a pydantic model."""
     annotations = tool.get("annotations")
@@ -268,19 +276,9 @@ class McpManager:
                 session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
 
                 await session.initialize()
-                tools_result = await session.list_tools()
+                discovered = await session.list_tools()
 
-                tools = []
-                for tool in tools_result.tools:
-                    tools.append({
-                        "name": tool.name,
-                        "description": tool.description or "",
-                        "input_schema": tool.inputSchema if hasattr(tool, "inputSchema") else {},
-                        # MCP tool annotations (readOnlyHint / destructiveHint) drive
-                        # plan-mode read-only gating. Absent on many servers, so we
-                        # fall back to a name heuristic in mcp_tool_is_readonly().
-                        "annotations": getattr(tool, "annotations", None),
-                    })
+                tools = _discovered_tools(discovered)
 
                 # Extract identity hints from env vars (e.g. email address, API name)
                 # so tool descriptions can distinguish between multiple instances of
@@ -341,19 +339,9 @@ class McpManager:
                 session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
 
                 await session.initialize()
-                tools_result = await session.list_tools()
+                discovered = await session.list_tools()
 
-                tools = []
-                for tool in tools_result.tools:
-                    tools.append({
-                        "name": tool.name,
-                        "description": tool.description or "",
-                        "input_schema": tool.inputSchema if hasattr(tool, 'inputSchema') else {},
-                        # MCP tool annotations (readOnlyHint / destructiveHint) drive
-                        # plan-mode read-only gating. Absent on many servers, so we
-                        # fall back to a name heuristic in mcp_tool_is_readonly().
-                        "annotations": getattr(tool, 'annotations', None),
-                    })
+                tools = _discovered_tools(discovered)
 
                 self._sessions[server_id] = session
                 self._register_resource_connection(server_id, session)
@@ -431,7 +419,7 @@ class McpManager:
                 session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
                 await session.initialize()
 
-                tools_result = await session.list_tools()
+                discovered = await session.list_tools()
             except BaseException:
                 # Close the half-open transport here, in the task that entered
                 # it. Left for the garbage collector, its AnyIO cancel scope is
@@ -440,13 +428,7 @@ class McpManager:
                 with contextlib.suppress(Exception):
                     await stack.aclose()
                 raise
-            tools = []
-            for tool in tools_result.tools:
-                tools.append({
-                    "name": tool.name,
-                    "description": tool.description or "",
-                    "input_schema": tool.inputSchema if hasattr(tool, "inputSchema") else {},
-                })
+            tools = _discovered_tools(discovered)
 
             self._sessions[server_id] = session
             self._register_resource_connection(server_id, session)
