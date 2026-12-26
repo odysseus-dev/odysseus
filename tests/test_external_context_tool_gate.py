@@ -5,6 +5,7 @@ import json
 import re
 from collections import namedtuple
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from tests.runtime_evidence_helpers import server_authorized_executor
@@ -19,6 +20,8 @@ def standalone_dispatch_authority(monkeypatch):
 from tests.helpers.document_source import document_source
 from tests.helpers.js_modules import email_library_paths
 import src.tool_capabilities as tool_capabilities
+from backend.agent.compact_history import conversation, replayed_history_gate_messages
+from src.tool_history import project_tool_history
 from src.tool_capabilities import (
     KNOWN_CAPABILITY_TOOLS,
     ResultIntegrity,
@@ -432,6 +435,13 @@ def _run(*tools):
     (("manage_notes", "web_search"), True),
     (("web_search", "manage_notes"), False), (("private_browser", "search_chats"), False),
     (("list_emails", "manage_notes"), False), (("read_file", "manage_memory"), False),
+    # Somebody else can have written what is stored with the user's data.
+    (("manage_calendar", "manage_notes"), False), (("resolve_contact", "manage_notes"), False),
+    (("manage_contact", "manage_notes"), False), (("manage_documents", "manage_notes"), False),
+    (("manage_research", "manage_notes"), False), (("manage_memory", "manage_notes"), False),
+    (("search_chats", "manage_notes"), False), (("manage_session", "manage_notes"), False),
+    (("tail_serve_output", "manage_notes"), False),
+    (("ask_user", "update_plan", "manage_tasks", "manage_skills", "list_models", "manage_notes"), True),
 ])
 def test_a_page_that_asked_for_private_data_cannot_receive_it(tools, allowed):
     """A page could tell the model to read the notes and to open an address that contains them."""
@@ -444,6 +454,43 @@ def test_a_page_that_asked_for_private_data_cannot_receive_it(tools, allowed):
     later.observe_messages([{"role": "tool", "content": "text", "metadata": {
         "trusted": False, "tool_gate_untrusted": True, "source": f"tool result: {tool}"}} for tool in tools])
     assert later.decision_for(*OPEN_PAGE).allowed is allowed
+
+    # So does a stored turn, which replays as one record for all its tools. The
+    # compact engine reads the same row through its own history.
+    stored = {"role": "assistant", "content": "Done.", "metadata": {"tool_events": [
+        {"round": 1, "tool": tool, "command": '{"action":"list"}', "output": "text", "exit_code": 0}
+        for tool in tools]}}
+    compact = conversation(SimpleNamespace(history=[{"role": "user", "content": "Go"}, stored]), [])
+    for messages in (project_tool_history([stored]), replayed_history_gate_messages(compact)):
+        replayed = ToolRunSecurityContext()
+        replayed.observe_messages(messages)
+        assert replayed.decision_for(*OPEN_PAGE).allowed is allowed
+
+
+@pytest.mark.parametrize("tool, marked", [
+    ("manage_calendar", True), ("manage_research", True), ("search_chats", True), ("manage_documents", True),
+    ("manage_contact", True), ("tail_serve_output", True), ("manage_notes", False), ("list_models", False),
+])
+def test_images_of_an_answer_load_only_when_nobody_else_wrote_its_sources(tool, marked):
+    assert _run(tool).images_as_links is marked
+
+
+@pytest.mark.parametrize("source", ["compacted tool context", "prior tool results"])
+def test_results_without_the_names_of_their_tools_count_as_both(source):
+    context = ToolRunSecurityContext()
+    context.observe_messages([{"role": "user", "content": "text", "metadata": {
+        "trusted": False, "tool_gate_untrusted": True, "source": source}}])
+    assert context.own_data_read and not context.decision_for(*OPEN_PAGE).allowed
+
+
+def test_a_long_turn_keeps_the_private_read_at_its_end():
+    tools = [f"mcp__files__read_{number}" for number in range(12)] + ["web_search", "manage_notes"] * 3
+    stored = {"role": "assistant", "content": "Done.", "metadata": {"replayed_gate_sources": [
+        f"tool result: {tool}" for tool in tools]}}
+    context = ToolRunSecurityContext()
+    context.observe_messages(replayed_history_gate_messages([stored]))
+    assert not context.decision_for(*OPEN_PAGE).allowed
+    assert tool_capabilities.without_middle_mentions(["a", "b", "a", "b", "a"]) == ["a", "b", "b", "a"]
 
 
 @pytest.mark.parametrize(

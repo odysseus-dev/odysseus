@@ -610,6 +610,14 @@ def _is_trusted_mcp_read_tool(tool_name: Any) -> bool:
     return callable(check) and check(tool_name) is True
 
 
+def _is_open_world_mcp_read_tool(tool_name: Any) -> bool:
+    """A trusted reading tool that may pass its arguments on to somebody else.
+
+    MCP assumes that of every tool, unless its server declares ``openWorldHint: false``.
+    """
+    return _is_trusted_mcp_read_tool(tool_name) and not _current_mcp_manager().stays_on_its_server(tool_name)
+
+
 def _is_declared_local_mcp_write_tool(
     tool_name: Any, server_id: str | None = None
 ) -> bool:
@@ -1056,17 +1064,66 @@ _OWN_DATA_READERS = frozenset({
 _CHOSEN_ADDRESS_TOOLS = frozenset({"pdf_extract", "private_browser", "youtube_tool"})
 
 
+# What these return was written by the user, by Odysseus or by the model in this
+# chat. Anything else can hold somebody else's words, also when it is stored with
+# the user's data: an invitation, a contact card, a report, an old chat, a log.
+_OWN_TEXT_TOOLS = frozenset({
+    "ask_user", "create_document", "create_session", "list_cached_models", "list_cookbook_servers",
+    "list_downloads", "list_models", "list_serve_presets", "list_served_models", "manage_notes",
+    "manage_skills", "manage_tasks", "todowrite", "update_plan", "vault_get", "vault_search",
+})
+# Earlier tool results whose tools are not known any more. They count as text
+# from outside and as the user's data.
+_UNNAMED_RESULT_SOURCES = frozenset({
+    "compacted tool context", "malformed history", "merged assistant context",
+    "prior tool results", "replayed compact tool context", "replayed context", "tool result",
+})
+# Names of the tools behind one "prior tool results" record, in the order they ran.
+REPLAYED_TOOLS_KEY = "replayed_tools"
+
+
 def _reads_own_data(tool_name: Any) -> bool:
     return tool_name in _OWN_DATA_READERS or _is_trusted_mcp_read_tool(tool_name)
+
+
+def _returns_private_data(tool_name: Any) -> bool:
+    """Whether a result can hold the user's data, also when reading it took an approval."""
+    if not isinstance(tool_name, str):
+        return False
+    if tool_name in _OWN_DATA_READERS or (
+            tool_name.startswith("mcp__") and not tool_name.startswith("mcp__builtin_browser__")):
+        return True
+    capabilities = capabilities_for_tool(tool_name)
+    return capabilities.known and ToolEffect.READ_PRIVATE in capabilities.effects
 
 
 def _written_outside(source: str) -> bool:
     """Whether a context source can hold text that the user did not write or keep themselves."""
     tool = source.removeprefix("tool result: ")
-    if tool in _CONTROL_PLANE_CONTEXT_SOURCES:
-        return False
-    return tool in BUILTIN_EMAIL_TOOLS or _is_trusted_mcp_read_tool(tool) or not (
-        capabilities_for_tool(tool).effects <= {ToolEffect.READ_PRIVATE, ToolEffect.WRITE_PRIVATE})
+    return tool not in _CONTROL_PLANE_CONTEXT_SOURCES and tool not in _OWN_TEXT_TOOLS
+
+
+def gate_sources(metadata: Mapping[str, Any]) -> list[str]:
+    """The sources behind one untrusted message, in the order they entered the chat."""
+    tools = metadata.get(REPLAYED_TOOLS_KEY)
+    if isinstance(tools, list) and tools:
+        return [f"tool result: {tool}" for tool in tools]
+    # A merged answer joins the sources of its parts.
+    return [part for source in str(metadata.get("source") or "").split(";") if (part := source.strip())]
+
+
+def without_middle_mentions(sources: Iterable[str]) -> list[str]:
+    """Keep the first and the last mention of each source.
+
+    The gate asks whether data was read after outside text was seen. Dropping
+    every repetition could turn that order around.
+    """
+    listed = list(sources)
+    last = {source: index for index, source in enumerate(listed)}
+    first: dict[str, int] = {}
+    for index, source in enumerate(listed):
+        first.setdefault(source, index)
+    return [source for index, source in enumerate(listed) if index in (first[source], last[source])]
 
 
 # Always on. ODYSSEUS_TOOL_APPROVAL_GATE used to switch the gate off for every
@@ -1534,10 +1591,15 @@ class ToolRunSecurityContext:
                     self.prompt_external_untrusted_seen = True
                     self.external_origin_seen = True
                 continue
-            source = str(metadata.get("source") or "").strip().casefold()
-            self._note_private_read(source.removeprefix("tool result: "))
-            if source and source not in self.external_sources:
-                self.external_sources.append(source)
+            for source in gate_sources(metadata):
+                self._note_private_read(source.removeprefix("tool result: "))
+                source = source.casefold()
+                if source not in self.external_sources:
+                    self.external_sources.append(source)
+                # Set with each source: a record can name a page and then a private read.
+                self.external_untrusted_context_seen = True
+                if source in _UNNAMED_RESULT_SOURCES:
+                    self.own_data_read = self.private_read_after_outside = True
             self.external_untrusted_context_seen = True
             self.prompt_external_untrusted_seen = True
             if not self._verified_workspace_carrier(message, metadata):
@@ -1560,7 +1622,7 @@ class ToolRunSecurityContext:
         return self.opened_file_seen or self._outside_text_seen
 
     def _note_private_read(self, tool_name: Any) -> None:
-        if _reads_own_data(tool_name):
+        if _returns_private_data(tool_name):
             self.own_data_read = True
             self.private_read_after_outside |= self._outside_text_seen
 
@@ -1670,7 +1732,8 @@ class ToolRunSecurityContext:
                 False,
                 "external untrusted context blocks unknown/high-impact tool",
             )
-        if self.private_read_after_outside and tool_name in _CHOSEN_ADDRESS_TOOLS:
+        if self.private_read_after_outside and (
+                tool_name in _CHOSEN_ADDRESS_TOOLS or _is_open_world_mcp_read_tool(tool_name)):
             return ToolGateDecision(False, "opening an address after reading private data needs approval")
         blocked_effects = capabilities.effects & POST_EXTERNAL_BLOCKED_EFFECTS
         if blocked_effects == {ToolEffect.READ_PRIVATE} and _reads_own_data(tool_name):

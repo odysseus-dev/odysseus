@@ -7,7 +7,8 @@ Stores pre-computed embeddings (ChromaDB does not manage embedding).
 """
 
 import logging
-from typing import List, Dict
+from collections import Counter
+from typing import Callable, List, Dict
 
 from src.embedding_lanes import (
     LANE_CUSTOM,
@@ -179,6 +180,51 @@ class MemoryVectorStore:
                 logger.warning("memory search failed in %s lane: %s", lane.name, e)
         out.sort(key=lambda row: (-row["score"], lane_priority.get(row["embedding_lane"], 99)))
         return dedupe_results(out, id_key="memory_id", limit=k)
+
+    def repair(self, load: Callable[[], List[Dict]]) -> int:
+        """Make the index match the stored memories. Returns how many entries that took.
+
+        ``load`` reads the store. It is called after the index was listed: a
+        memory is stored before it is indexed, so an entry that the index holds
+        and the store does not was deleted, and not just added.
+        """
+        if not self._healthy:
+            return 0
+        lanes = []
+        for lane in self._lanes:
+            try:
+                held = lane.collection.get()
+                lanes.append((lane, dict(zip(held["ids"], held.get("documents") or []))))
+            except Exception as e:
+                logger.warning("memory check failed in %s lane: %s", lane.name, e)
+        memories = [m for m in load() if isinstance(m.get("id"), str) and str(m.get("text") or "").strip()]
+        # The index knows only the id. One that two memories use is left alone.
+        used = Counter(m["id"] for m in memories)
+        added = set()
+        for lane, held in lanes:
+            wrong = [m for m in memories if used[m["id"]] == 1
+                     and (held.get(m["id"]) or "").strip() != m["text"].strip()]
+            for start in range(0, len(wrong), 100):
+                batch = wrong[start:start + 100]
+                ids, texts = [m["id"] for m in batch], [m["text"] for m in batch]
+                try:
+                    # Embedded first: when that fails, the older entries stay.
+                    embeddings = lane.encode(texts)
+                    if stale := [memory_id for memory_id in ids if memory_id in held]:
+                        lane.collection.delete(ids=stale)
+                    lane.collection.add(ids=ids, embeddings=embeddings, documents=texts,
+                                        metadatas=[{"source": "memory"}] * len(ids))
+                except Exception as e:
+                    # One wait for a server that does not answer is enough.
+                    logger.warning("memory repair stopped in %s lane: %s", lane.name, e)
+                    break
+                added.update(ids)
+        gone = {memory_id for _lane, held in lanes for memory_id in held} - set(used)
+        for memory_id in gone:
+            self.remove(memory_id)
+        if added or gone:
+            logger.info("Memory index repaired: %d added, %d removed", len(added), len(gone))
+        return len(added) + len(gone)
 
     def rebuild(self, memories: List[Dict]):
         """Rebuild the entire index from a list of memory entries.

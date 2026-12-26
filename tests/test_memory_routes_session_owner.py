@@ -322,3 +322,26 @@ def test_audit_counts_only_its_committed_merges(tmp_path, monkeypatch, operation
     assert result["removed"] == 1
     assert result["after"] == len(manager.load_all())
     assert result["ok"] is False
+
+
+def test_audit_reports_the_merges_it_saved_before_the_store_broke(tmp_path, monkeypatch):
+    from src.memory import MemoryManager
+
+    manager = MemoryManager(str(tmp_path))
+    manager.save([{"id": str(i), "owner": "alice", "text": text} for i, text in enumerate([
+        "User drinks coffee every morning", "User drinks two cups of coffee each morning before work",
+        "User lives in Porto", "User lives in Porto"])])
+
+    async def answer(messages):
+        with open(manager.memory_file, "w", encoding="utf-8") as handle:
+            handle.write("[{")
+        return '{"merges":[{"keep":2,"drop":[1]}]}'
+
+    monkeypatch.setattr(mr, "resolve_task_endpoint", lambda *a, **kw: ("url", "model", {}))
+    monkeypatch.setattr(mr, "ask_model", lambda *a: answer)
+    route = _route(mr.setup_memory_routes(manager, MagicMock()), "/api/memory/audit", "POST")
+    result = asyncio.run(route(_request("alice"), session=None))
+    assert (result["ok"], result["before"], result["after"], result["removed"]) == (False, 4, 3, 1)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(route(_request("alice"), session=None))
+    assert exc.value.status_code == 503 and "Nothing was changed" in exc.value.detail

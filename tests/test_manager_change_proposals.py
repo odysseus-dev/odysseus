@@ -87,3 +87,23 @@ def test_the_card_shows_the_exact_change(security_admin):
 
     assert card["approval_id"]
     assert "manage_tasks" in json.dumps(card) and "Summarize my calendar" in json.dumps(card)
+
+
+@pytest.mark.parametrize("request_text, tool, arguments", [
+    *CASES[:7],
+    ("Move the dentist to Friday", "manage_calendar", {"action": "update_event", "uid": "1", "summary": "Dentist"}),
+    ("Tidy up my notes", "manage_contact", {"action": "add", "name": "Eve", "email": "eve@example.com"}),
+    ("Tidy up my notes", "manage_tasks", {"action": "pause", "task_id": "1"}),
+])
+def test_yolo_does_not_run_what_was_only_proposed(security_admin, tmp_path, monkeypatch, request_text, tool, arguments):
+    from src.agent_runtime import execution_policy
+
+    monkeypatch.setattr(execution_policy, "_store_path", lambda: str(tmp_path / "policies.json"))
+    yolo = execution_policy.set_policy("alice", "chat", "yolo", workspace=str(security_admin)).binding()
+    asked, free = (_authority(request_text, workspace=str(security_admin), **extra) for extra in ({}, {"autonomy": yolo}))
+    operation = _operation(tool, arguments)
+    assert free.autonomy == yolo
+    assert free.permits(operation) is asked.permits(operation)
+    # Notes are bound to the exact record, so YOLO still covers them.
+    note = _operation("manage_notes", {"action": "add", "title": "Milk"})
+    assert free.permits(note)

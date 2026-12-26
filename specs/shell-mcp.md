@@ -113,7 +113,7 @@ Current exposure path:
 
 Tools that are disabled for a server are left out of prompts and schemas, while listings still return them with disabled metadata. A call that names one anyway is refused when it is bound to the server (`src.agent_runtime.remote_resources`). Plan mode offers no MCP tools at all (`PLAN_MODE_UNQUALIFIED_DENY`).
 
-After model-visible external/workspace context, arbitrary MCP actions classify fail-high and require an exact one-use approval unless a specific low-impact capability classification says otherwise. The reading tools of a server that an administrator trusts have such a classification (see `specs/agent-tools.md`). MCP results are marked external-untrusted for continuation security even when a call returns a failed status with remote payload.
+After model-visible external/workspace context, arbitrary MCP actions classify fail-high and require an exact one-use approval unless a specific low-impact capability classification says otherwise. The tools that a server trusted by an administrator declares with `readOnlyHint: true` have such a classification. After outside text and private data they ask again, unless the server declares `openWorldHint: false` (see `specs/agent-tools.md`). MCP results are marked external-untrusted for continuation security even when a call returns a failed status with remote payload.
 
 ## Degraded And Platform Behavior
 

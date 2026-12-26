@@ -88,18 +88,18 @@ def schedule_stop(session_id: str, minutes: int) -> bool:
 
 @_registry_transaction
 def _forget_current(ended: dict[str, dict], *, stopped: bool = False) -> bool:
+    """False when every one of these sessions has another note by now."""
     notes = _load()
-    changed = False
-    for name, seen in ended.items():
-        if notes.get(name) != seen:
-            continue
-        if stopped:
+    # The cleanup may have dropped a note while its server was stopping. That
+    # server is over all the same. Only a different note belongs to a newer one.
+    ours = [name for name, seen in ended.items() if notes.get(name, seen) == seen]
+    if stopped:
+        for name in ours:
             mark_task_stopped(name)
-        del notes[name]
-        changed = True
-    if changed:
-        _save(notes)
-    return changed
+    kept = {name: note for name, note in notes.items() if name not in ours}
+    if len(kept) != len(notes):
+        _save(kept)
+    return bool(ours)
 
 
 async def stop_started(session_id: str, *, expected: dict | None = None) -> bool | None:
@@ -111,7 +111,7 @@ async def stop_started(session_id: str, *, expected: dict | None = None) -> bool
         return False
     if not await _stop(session_id, note):
         return False
-    if _load().get(session_id) != note:
+    if _load().get(session_id, note) != note:
         return False
     await _delete_endpoint(note["endpoint_id"], session_id)
     return _forget_current({session_id: note}, stopped=True)

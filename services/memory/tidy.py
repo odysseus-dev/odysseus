@@ -6,6 +6,7 @@ the entries as they are then, because people keep talking while a model thinks.
 """
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ import os
 from typing import Any, Optional
 
 from services.memory.facts import adds_detail, content_words, same_fact, shared_words
-from src.memory import absorb_memory, rewrite_memory
+from src.memory import MemoryStoreUnreadable, absorb_memory, rewrite_memory
 from src.text_helpers import strip_closed_think_blocks
 
 logger = logging.getLogger(__name__)
@@ -311,11 +312,36 @@ async def tidy_memories(manager, vector, ask: Ask | None, *, owner: str | None,
     ``ask`` sends messages to a model and returns its answer; without it only
     obvious repetitions are merged. ``belongs`` selects the entries when the
     owner's name alone does not, as in an install without sign-in.
+
+    Raises :class:`MemoryStoreUnreadable` only when nothing was merged yet.
     """
+    merged: list[str] = []
+    result: dict[str, Any] = {"before": 0, "after": 0, "merged": merged}
+    try:
+        result = await _tidy(manager, vector, ask, result, owner=owner, belongs=belongs)
+    except MemoryStoreUnreadable as error:
+        if not merged:
+            raise
+        logger.error("Memory tidy: stopped after %d merges: %s", len(merged), error)
+        result.update(after=result["before"] - len(merged), incomplete=True)
+    if vector is not None and vector.healthy:
+        # Index updates are best effort, so one that failed is made up for here,
+        # also when there was nothing to merge.
+        try:
+            await asyncio.to_thread(vector.repair, manager.load_all_for_update)
+        except Exception as error:
+            logger.warning("Memory tidy: the search index was not checked: %s", error)
+    return result
+
+
+async def _tidy(manager, vector, ask: Ask | None, result: dict[str, Any], *, owner: str | None,
+                belongs: Callable[[Memory], bool] | None) -> dict[str, Any]:
+    """Fills ``result`` as it goes, so the caller knows what was saved when this stops early."""
     key = owner or ""
+    merged = result["merged"]
 
     def mine() -> tuple[list[Memory], list[Memory]]:
-        rows = manager.load_all()
+        rows = manager.load_all_for_update()
         unique = _unique_records(rows)
         entries = [e for e in _entries(rows) if str(e.get("text") or "").strip()
                    and (belongs(e) if belongs else owner is None or e.get("owner") == owner)]
@@ -329,6 +355,7 @@ async def tidy_memories(manager, vector, ask: Ask | None, *, owner: str | None,
             result["incomplete"] = True
         for memory_id in gone:
             del expected[memory_id]
+        merged.extend(gone)
         rewritten = [entry for entry in kept if expected[entry["id"]]["text"] != entry["text"]]
         for entry in kept:
             expected[entry["id"]] = entry
@@ -337,11 +364,9 @@ async def tidy_memories(manager, vector, ask: Ask | None, *, owner: str | None,
                 vector.remove(memory_id)
             for entry in rewritten:
                 vector.add(entry["id"], entry["text"])
-        merged.extend(gone)
 
-    merged: list[str] = []
     entries, eligible = mine()
-    result: dict[str, Any] = {"before": len(entries), "after": len(entries), "merged": merged}
+    result.update(before=len(entries), after=len(entries))
     if not entries:
         return result
     if len(eligible) != len(entries):

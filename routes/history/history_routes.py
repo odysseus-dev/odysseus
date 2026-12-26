@@ -17,6 +17,7 @@ from src.owner_identity import acting_owner
 from src.topic_analyzer import analyze_topics
 from src.upload_handler import reserve_message_upload_references
 from src.tool_approval_scopes import sanitize_client_message_metadata
+from src.tool_capabilities import without_middle_mentions
 from src.tool_history import replayed_gate_sources
 from routes.session_routes import (
     _message_role,
@@ -841,10 +842,9 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 if (metadata.get('trusted') is False
                         and metadata.get('tool_gate_untrusted') is True):
                     sources.append('merged assistant context')
-                sources = list(dict.fromkeys(sources))
                 return [{'role': 'user', 'content': '', 'metadata': {
                     'trusted': False, 'source': source, 'tool_gate_untrusted': True,
-                }} for source in sources]
+                }} for source in without_middle_mentions(sources)]
 
             if has_clean_trace:
                 first_clean = clean1 if isinstance(clean1, list) else []
@@ -873,7 +873,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             if positive:
                 merged_meta.update({
                     'trusted': False,
-                    'source': '; '.join(dict.fromkeys(positive)),
+                    'source': '; '.join(without_middle_mentions(positive)),
                     'tool_gate_untrusted': True,
                 })
             thinking1 = str(meta1.get('thinking') or '').strip()

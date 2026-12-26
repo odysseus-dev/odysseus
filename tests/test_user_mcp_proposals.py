@@ -7,7 +7,7 @@ from sqlalchemy.exc import OperationalError
 
 from src.agent_runtime import execution_policy, user_mcp
 from src.agent_runtime.authority import (
-    ExactOperation, create_request_authority, restore_task_authority, seal_task_authority)
+    ExactOperation, RequestAuthority, create_request_authority, restore_task_authority, seal_task_authority)
 from src.mcp_manager import McpManager
 from src.tool_approvals import ToolApprovalStore
 from src.tool_capabilities import ToolRunSecurityContext, capabilities_for_action, capabilities_for_tool
@@ -249,3 +249,54 @@ def test_a_server_that_is_gone_is_named_by_its_id(monkeypatch):
     monkeypatch.setattr("src.tool_utils.get_mcp_manager", lambda: None)
     assert user_mcp.describe(WRITE) == {"tool": "book_berth", "server": "a1b2c3d4"}
     assert user_mcp.describe("mcp__broken") is None and user_mcp.describe(None) is None
+
+
+def _after(*tools):
+    context = ToolRunSecurityContext()
+    for tool in tools:
+        context.observe_tool_result(tool, {"output": "text", "exit_code": 0}, '{"action":"list"}')
+    return context
+
+
+def test_a_name_that_sounds_like_reading_proves_nothing(trusted, security_admin):
+    names = ("status_update", "get_or_create_ticket", "fetch_url", "search_and_replace")
+    trusted._tools["a1b2c3d4"] = [_tool(name) for name in names]
+    for name in names:
+        tool = f"mcp__a1b2c3d4__{name}"
+        assert not trusted.is_trusted_read(tool) and not _after("web_search").decision_for(tool, "{}").allowed
+        assert tool not in _granted(_authority(security_admin, f"Use {name} from Harbor"))
+    assert not any(row["reads_only"] for row in trusted.get_all_tools() if row["server_id"] == "a1b2c3d4")
+    trusted._tools["a1b2c3d4"] = [_tool("tide_table", read_only=True)]
+    trusted._tools["a1b2c3d4"][0]["annotations"]["destructiveHint"] = True
+    assert not trusted.is_trusted_read(READ)
+
+
+@pytest.mark.parametrize("annotations, allowed", [
+    ({"readOnlyHint": True}, False),
+    ({"readOnlyHint": True, "openWorldHint": True}, False),
+    ({"readOnlyHint": True, "openWorldHint": "false"}, False),
+    ({"readOnlyHint": True, "openWorldHint": False}, True),
+    (SimpleNamespace(readOnlyHint=True, destructiveHint=None, openWorldHint=False), True),
+])
+def test_a_trusted_read_asks_when_it_could_pass_private_data_on(trusted, annotations, allowed):
+    trusted._tools["a1b2c3d4"][0]["annotations"] = annotations
+    assert _after("web_search").decision_for(READ, "{}").allowed
+    assert _after("manage_notes").decision_for(READ, "{}").allowed
+    assert _after("web_search", "manage_notes").decision_for(READ, "{}").allowed is allowed
+
+
+def test_a_tool_with_two_declarations_does_not_empty_a_task(trusted, security_admin, monkeypatch):
+    prompt = f"Tell me the tides in Porto with {READ}"
+    monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS", READ)
+    trusted._connections["a1b2c3d4"]["transport"] = "stdio"
+    snapshot = seal_task_authority(prompt, "llm", None, owner="alice")
+    authority = restore_task_authority(snapshot, prompt, "llm", None, owner="alice", session_id="s1")
+    names = [grant.tool for grant in authority.grants]
+    assert names.count(READ) == 1 and len(names) == len(set(names))
+
+
+def test_a_task_that_was_limited_to_nothing_stays_that_way(trusted, security_admin):
+    prompt = "Tell me the tides in Porto"
+    nothing = RequestAuthority.admitted_empty(owner="alice")
+    limited = seal_task_authority(prompt, "llm", None, owner="alice", parent_authority=nothing)
+    assert not _granted(restore_task_authority(limited, prompt, "llm", None, owner="alice", session_id="s1"))

@@ -78,6 +78,7 @@ _SERVER_OWNED_METADATA_KEYS = (
     "trusted",
     "tool_gate_untrusted",
     "replayed_gate_sources",
+    "replayed_tools",
     "gate_provenance",
     "background_tool_result",
     CHAT_SESSION_APPROVAL_CONTEXT_MARKER,

@@ -422,6 +422,9 @@ OWNED_MANAGER_PROPOSALS = frozenset({"manage_memory", "manage_notes"})
 MANAGER_PROPOSALS = OWNED_MANAGER_PROPOSALS | {
     "manage_calendar", "manage_contact", "manage_skills", "manage_tasks"}
 _COOKBOOK_PROPOSALS = frozenset({"download_model", "serve_model", "stop_served_model"})
+# YOLO may run the proposals that bind their record. These keep their card there
+# too: the request did not ask for them, and its text only made them possible.
+CARD_ONLY_PROPOSALS = (MANAGER_PROPOSALS - OWNED_MANAGER_PROPOSALS) | _COOKBOOK_PROPOSALS
 
 
 def cookbook_proposals(text):

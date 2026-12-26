@@ -126,7 +126,6 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
     _login_limiter = RateLimiter(max_requests=15, window_seconds=60)
     _failed_logins = RateLimiter(max_requests=20, window_seconds=900)  # per account
-    signed_in_from: dict[str, set[str]] = {}
     _signup_limiter = RateLimiter(max_requests=3, window_seconds=300)
     _setup_limiter = RateLimiter(max_requests=3, window_seconds=300)
 
@@ -219,7 +218,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         username = body.username.strip().lower()
         # Past this limit an account only takes sign-ins from addresses that
         # already signed in, so failing on purpose cannot lock its owner out.
-        if _failed_logins.is_full(username) and client_ip not in signed_in_from.get(username, ()):
+        if _failed_logins.is_full(username) and not auth_manager.has_signed_in_from(username, client_ip):
             raise HTTPException(429, "Too many requests - try again later")
         generation = auth_manager.get_user_created_stamp(username)
         # One answer for a wrong name, password or code and for a missing code:
@@ -233,7 +232,10 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         if not token:
             _failed_logins.check(username)
             raise HTTPException(401, "The name, password or two-step code is not correct")
-        signed_in_from.setdefault(username, set()).add(client_ip)
+        try:
+            await asyncio.to_thread(auth_manager.remember_sign_in, username, client_ip)
+        except (OSError, RuntimeError) as error:  # the sign-in itself worked
+            logger.warning("The address of a sign-in was not stored: %s", type(error).__name__)
         cookie_kwargs = dict(
             key=SESSION_COOKIE,
             value=token,

@@ -391,7 +391,9 @@ class RequestAuthority:
             return True
         # A manager can already have an independent read grant. Preserve it
         # and evaluate only the sealed, proposal-eligible write under YOLO.
+        from backend.agent.capabilities import CARD_ONLY_PROPOSALS
         if (allow_autonomy and self.autonomy is not None and self.autonomy.mode is PolicyMode.YOLO
+                and operation.tool not in CARD_ONLY_PROPOSALS
                 and not self.inherited and operation.transport_tool == operation.tool
                 and any(g.permits(operation) for g in self.approval_grants)
                 and NativeBackendResource(operation.tool) in self.backend_resources):
@@ -1191,9 +1193,11 @@ def _with_trusted_mcp(authority, prompt):
 
     if not owner_is_admin_or_single_user(authority.owner):
         return authority
-    names = trusted_reads(proposable_tools(prompt, read_only=True))
+    # A tool can have a grant of its own already (ODYSSEUS_LOCAL_MCP_READ_TOOLS).
+    # Naming its server twice would make the whole authority invalid.
+    names = trusted_reads(proposable_tools(prompt, read_only=True)) - {grant.tool for grant in authority.grants}
     backends = seal_backends(sorted(names), owner=authority.owner)
-    return replace(authority, backend_resources=(*authority.backend_resources, *backends),
+    return replace(authority, backend_resources=tuple(dict.fromkeys((*authority.backend_resources, *backends))),
                    grants=(*authority.grants, *(OperationGrant(backend.tool_id) for backend in backends)))
 
 
@@ -1207,8 +1211,10 @@ def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, s
         version = document.get("version") if isinstance(document, dict) else None
         if type(version) is int and version < 6:
             authority = _narrow_legacy_task_authority(authority, prompt, task_type, action)
+        # A task that its creator limited to nothing stays without tools.
+        limited_to_nothing = authority.inherited and not authority.grants
         authority = _task_authority_for(authority, owner, session_id)
-        return _with_trusted_mcp(authority, prompt) if task_type == "llm" else authority
+        return _with_trusted_mcp(authority, prompt) if task_type == "llm" and not limited_to_nothing else authority
     except (ValueError, TypeError, KeyError, AttributeError):
         return RequestAuthority.empty(owner=owner, session_id=session_id)
 

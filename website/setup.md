@@ -788,6 +788,10 @@ mail does not ask, also not in scheduled tasks. Passwords and access tokens do.
 The agent can also stop model servers and downloads that Odysseus started, after
 you approve it on a card.
 
+Odysseus only stops a model server when it noted the start of its process itself.
+Servers that an earlier version started for a scheduled task have no such note
+and go on past their end time. When you update, stop them in Cookbook, Active.
+
 An answer in Agent mode appears while it is being written. When it is complete,
 Odysseus checks what it says against what really happened, for example a note
 that the agent says it created, and replaces the text if the two do not match.
@@ -808,7 +812,9 @@ That installs `@playwright/mcp` plus Playwright (~300MB total). Restart Odysseus
 
 Administrators add MCP servers in Settings, Integrations. In Agent mode the model can propose a call to their tools, and each call waits for your approval on a card that names the server, the tool and the arguments.
 
-If you trust a server, open it in Settings, Integrations and turn on "Trust this server's reading tools". The tools marked "reads" then run without asking, also in scheduled tasks. All its other tools still ask. The server itself says which of its tools only read, so turn this on only for servers you trust.
+If you trust a server, open it in Settings, Integrations and turn on "Trust this server's reading tools". The tools marked "reads" then run without asking, also in scheduled tasks. All its other tools still ask. The server itself says which of its tools only read (`readOnlyHint: true`), so turn this on only for servers you trust.
+
+After the agent has read a text from outside and then your own data, these tools ask too, because a question to the server could contain that data. A scheduled task cannot ask, so the tool is refused there. Servers that contact nobody else can declare `openWorldHint: false` for a tool, and it then keeps running.
 
 ## Architecture
 ```

@@ -315,3 +315,127 @@ async def test_overlapping_audits_commit_once_and_both_index_lanes_match_disk(tm
     for lane in ("custom", "fastembed"):
         docs = chroma.collections[f"odysseus_memories_{lane}"].get()
         assert dict(zip(docs["ids"], docs["documents"])) == {row["id"]: row["text"] for row in saved}
+
+
+def test_an_unreadable_store_is_an_error_and_not_a_tidy_one(manager):
+    with open(manager.memory_file, "w", encoding="utf-8") as handle:
+        handle.write('[{"id": "1", "text": "cut')
+    with pytest.raises(MemoryStoreUnreadable):
+        _tidy(manager, "no idea")
+
+
+def test_what_was_merged_before_the_store_became_unreadable_is_reported(manager):
+    manager.save(COFFEE + _rows("User lives in Porto", start=4))
+
+    def answer(_messages):
+        with open(manager.memory_file, "w", encoding="utf-8") as handle:
+            handle.write("[{")
+        return json.dumps({"merges": [{"keep": 2, "drop": [1]}]})
+
+    result = _tidy(manager, answer)
+    assert result["incomplete"] and len(result["merged"]) == 1
+    assert result["after"] == result["before"] - 1
+
+
+def test_the_next_audit_makes_up_for_index_updates_that_failed(tmp_path, monkeypatch):
+    from src import embedding_lanes
+    from src.memory_vector import MemoryVectorStore
+    from tests.helpers.embedding_lanes import FakeChroma, FakeEmbedder, patch_chroma
+
+    chroma = FakeChroma()
+    patch_chroma(monkeypatch, chroma)
+    monkeypatch.setattr(embedding_lanes, "_build_custom_client", lambda: FakeEmbedder(8, "one", "local://one"))
+    monkeypatch.setattr(embedding_lanes, "_build_fastembed_client", lambda: FakeEmbedder(4, "two", "local://two"))
+    vector, manager = MemoryVectorStore(str(tmp_path)), MemoryManager(str(tmp_path))
+    shared = [dict(_rows("Sam sails", owner="sam", start=8)[0], id="twice"),
+              dict(_rows("Alex skis", start=9)[0], id="twice")]
+    rows = COFFEE + _rows("Sam lives in Porto", owner="sam")
+    manager.save(rows + shared)
+    for row in rows:
+        vector.add(row["id"], row["text"])
+    text = "User drinks two cups of coffee every morning before work"
+
+    async def answer(messages):
+        return json.dumps({"merges": [{"keep": 2, "drop": [1], "text": text}]})
+
+    def documents(lane):
+        held = chroma.collections[f"odysseus_memories_{lane}"].get()
+        return dict(zip(held["ids"], held["documents"]))
+
+    with monkeypatch.context() as broken:
+        for name in ("add", "remove", "repair"):
+            broken.setattr(MemoryVectorStore, name, lambda *args: None)
+        assert asyncio.run(tidy_memories(manager, vector, answer, owner="alex"))["merged"] == ["alex-1"]
+    assert "alex-1" in documents("custom") and text not in documents("custom").values()
+
+    async def nothing(messages):
+        return '{"merges": []}'
+
+    asyncio.run(tidy_memories(manager, vector, nothing, owner="alex"))
+    expected = {row["id"]: row["text"] for row in manager.load_all() if row["id"] != "twice"}
+    assert documents("custom") == documents("fastembed") == expected
+    assert vector.repair(manager.load_all) == 0
+
+
+class _Lane:
+    """One lane that records what is written to it."""
+    name = "custom"
+
+    def __init__(self, documents, encode=lambda texts: [[0.0]] * len(texts)):
+        self.documents, self.encoded = dict(documents), []
+        self.collection, self._encode = self, encode
+
+    def encode(self, texts):
+        self.encoded.append(len(texts))
+        return self._encode(texts)
+
+    def get(self):
+        return {"ids": list(self.documents), "documents": list(self.documents.values())}
+
+    def add(self, ids, embeddings, documents, metadatas):
+        assert not set(ids) & set(self.documents) and len(ids) == len(embeddings) == len(metadatas)
+        self.documents.update(zip(ids, documents))
+
+    def delete(self, ids):
+        for key in ids:
+            del self.documents[key]
+
+
+def _store(*lanes):
+    from src.memory_vector import MemoryVectorStore
+
+    vector = MemoryVectorStore.__new__(MemoryVectorStore)
+    vector._healthy, vector._lanes = True, list(lanes)
+    vector.remove = lambda key: [lane.documents.pop(key, None) for lane in lanes]
+    return vector
+
+
+def test_repair_keeps_what_was_saved_after_the_index_was_listed():
+    lane = _Lane({"old": "old", "changed": "before", "deleted": "x"})
+    stored = [{"id": "old", "text": "old"}, {"id": "changed", "text": "after"}]
+
+    def load():
+        # Saved and indexed by somebody else between the two reads.
+        lane.documents["new"] = "new"
+        return stored
+
+    assert _store(lane).repair(load) == 2
+    assert lane.documents == {"old": "old", "changed": "after", "new": "new"}
+
+    def unreadable():
+        raise MemoryStoreUnreadable("cut")
+
+    with pytest.raises(MemoryStoreUnreadable):
+        _store(lane).repair(unreadable)
+    assert lane.documents == {"old": "old", "changed": "after", "new": "new"}
+
+
+def test_repair_works_in_batches_and_waits_once_for_a_server_that_is_down():
+    def down(texts):
+        raise TimeoutError
+
+    rows = [{"id": str(number), "text": f"fact {number}"} for number in range(250)]
+    works, broken = _Lane({}), _Lane({"0": "older"}, down)
+    assert _store(broken, works).repair(lambda: rows) == 250
+    assert works.encoded == [100, 100, 50] and len(works.documents) == 250
+    assert broken.encoded == [100] and broken.documents == {"0": "older"}

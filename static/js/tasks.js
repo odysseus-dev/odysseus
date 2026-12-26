@@ -835,8 +835,20 @@ function _renderPermissionNote() {
   button.type = 'button';
   button.className = 'memory-toolbar-btn';
   button.textContent = waiting.length === 1 ? 'Allow' : `Allow all ${waiting.length}`;
-  button.addEventListener('click', () => _doAllow(waiting.map(task => task.id), button));
+  button.addEventListener('click', async () => {
+    if (waiting.length > 1 && !(await _confirmAllowAll(waiting))) return;
+    await _doAllow(waiting.map(task => task.id), button);
+  });
   note.append(text, button);
+}
+
+/** One click covers every task, so it first shows what each of them does. */
+function _confirmAllowAll(tasks) {
+  const lines = tasks.map(task => {
+    const what = String(task.prompt || task.action || '').replace(/\s+/g, ' ').trim();
+    return `${task.name || 'Untitled task'}: ${what.length > 160 ? `${what.slice(0, 160)}…` : what || 'no description'}`;
+  });
+  return uiModule.styledConfirm(lines.join('\n\n'), { title: `Allow ${tasks.length} tasks?`, confirmText: 'Allow all' });
 }
 
 async function _doAllow(ids, button) {

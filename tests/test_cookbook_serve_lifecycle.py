@@ -444,3 +444,27 @@ async def test_existing_ui_deadline_is_preserved_without_granting_stop_authority
         assert await lifecycle.stop_started("serve-old") is None
     assert not stops and lifecycle._load() == {}
     assert legacy.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("other", ["cleanup", "second stop"])
+@pytest.mark.asyncio
+async def test_a_stop_finishes_when_the_note_is_gone_meanwhile(stops, monkeypatch, other):
+    both, deleted = asyncio.Barrier(2), []
+
+    async def stop(session_id, note):
+        if other == "cleanup":
+            assert lifecycle._forget_current({session_id: note})
+        else:
+            await asyncio.wait_for(both.wait(), 5)
+        return True
+
+    async def delete(endpoint_id, session_id):
+        deleted.append(endpoint_id)
+
+    monkeypatch.setattr(lifecycle, "_stop", stop)
+    monkeypatch.setattr(lifecycle, "_delete_endpoint", delete)
+    await lifecycle.note_started("s", host="fixture", endpoint_id="its-endpoint")
+    calls = 1 if other == "cleanup" else 2
+    assert await asyncio.gather(*(lifecycle.stop_started("s") for _ in range(calls))) == [True] * calls
+    assert set(deleted) == {"its-endpoint"} and set(stops) == {"s"}
+    assert lifecycle._load() == {}

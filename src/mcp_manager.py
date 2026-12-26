@@ -61,6 +61,21 @@ _MCP_READONLY_VERBS = (
 )
 
 
+def _mcp_hint(tool: Dict, name: str) -> Optional[bool]:
+    """One annotation of a tool, from a dict or a pydantic model."""
+    annotations = tool.get("annotations")
+    return annotations.get(name) if isinstance(annotations, dict) else getattr(annotations, name, None)
+
+
+def mcp_tool_declares_reading(tool: Dict) -> bool:
+    """Whether the server itself says that this tool only reads.
+
+    A tool may run without a question only because of this. Its name is a guess
+    (``search_and_replace``, ``get_or_create_ticket``) and proves nothing.
+    """
+    return _mcp_hint(tool, "readOnlyHint") is True and _mcp_hint(tool, "destructiveHint") is not True
+
+
 def mcp_tool_is_readonly(tool: Dict) -> bool:
     """Classify an MCP tool as safe (non-mutating) for plan mode.
 
@@ -69,17 +84,8 @@ def mcp_tool_is_readonly(tool: Dict) -> bool:
     write) for anything that doesn't clearly read — plan mode must not run a
     write tool just because its intent is ambiguous.
     """
-    ann = tool.get("annotations")
-    # annotations may be a dict or a pydantic model
-    read_hint = None
-    destructive = None
-    if ann is not None:
-        if isinstance(ann, dict):
-            read_hint = ann.get("readOnlyHint")
-            destructive = ann.get("destructiveHint")
-        else:
-            read_hint = getattr(ann, "readOnlyHint", None)
-            destructive = getattr(ann, "destructiveHint", None)
+    read_hint = _mcp_hint(tool, "readOnlyHint")
+    destructive = _mcp_hint(tool, "destructiveHint")
     if read_hint is True:
         return True
     if read_hint is False or destructive is True:
@@ -125,13 +131,23 @@ class McpManager:
     def set_trusted(self, server_id: str, trusted: bool) -> None:
         (self.trusted_servers().add if trusted else self.trusted_servers().discard)(server_id)
 
+    def _tool_row(self, qualified_name: str) -> Optional[Dict]:
+        server_id, _, tool = qualified_name.removeprefix("mcp__").partition("__")
+        return next((row for row in self._tools.get(server_id, ()) if row.get("name") == tool), None)
+
+    def stays_on_its_server(self, qualified_name: str) -> bool:
+        """Whether the server declares that this tool contacts nobody else."""
+        row = self._tool_row(qualified_name)
+        return row is not None and _mcp_hint(row, "openWorldHint") is False
+
     def is_trusted_read(self, qualified_name: str) -> bool:
         """Whether this is a reading tool, as its server declares it, of a trusted server."""
         prefix, _, rest = qualified_name.partition("__")
-        server_id, _, tool = rest.partition("__")
+        server_id, _, _tool = rest.partition("__")
         if prefix != "mcp" or self.is_builtin(server_id):
             return False
-        if not any(row.get("name") == tool and mcp_tool_is_readonly(row) for row in self._tools.get(server_id, ())):
+        row = self._tool_row(qualified_name)
+        if row is None or not mcp_tool_declares_reading(row):
             return False
         try:
             return server_id in self.trusted_servers()
@@ -820,7 +836,7 @@ class McpManager:
                     "description": tool.get("description", ""),
                     "input_schema": tool.get("input_schema") or {},
                     "is_disabled": tool["name"] in disabled,
-                    "reads_only": mcp_tool_is_readonly(tool),
+                    "reads_only": mcp_tool_declares_reading(tool),
                 })
         return result
 

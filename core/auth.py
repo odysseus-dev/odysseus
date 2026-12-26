@@ -4,6 +4,7 @@ Config stored in data/auth.json. Uses bcrypt directly.
 """
 
 import enum
+import ipaddress
 import json
 import os
 import secrets
@@ -141,6 +142,21 @@ def normalize_known_username(users: Dict[str, Any], username: str | None) -> Opt
 
 
 _BCRYPT_PASSWORD_POLICY = "bcrypt-72-v1"
+
+
+# Networks kept per account, the newest ones.
+MAX_SIGN_IN_NETWORKS = 20
+
+
+def _sign_in_network(address: str) -> str:
+    """The address, or for IPv6 its /64: devices change the rest of it every day."""
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if parsed.version == 6 and parsed.ipv4_mapped is None:
+        return str(ipaddress.ip_network((parsed, 64), strict=False))
+    return str(getattr(parsed, "ipv4_mapped", None) or parsed)
 
 
 def _hash_password(password: str) -> str:
@@ -814,6 +830,27 @@ class AuthManager:
                 if not isinstance(user, dict) or not self._has_generation(user):
                     return None
             return float(user["created"])
+
+    def has_signed_in_from(self, username: str, address: str) -> bool:
+        """Whether this account signed in from this network before."""
+        user = self.users.get((username or "").strip().lower()) or {}
+        return _sign_in_network(address) in (user.get("signed_in_from") or ())
+
+    def remember_sign_in(self, username: str, address: str) -> None:
+        """Keep the network of a successful sign-in with the account.
+
+        It is stored so that a restart does not make the owner a stranger while
+        somebody else is guessing the password.
+        """
+        username, network = (username or "").strip().lower(), _sign_in_network(address)
+        if self.has_signed_in_from(username, address):
+            return
+        with self._cross_process_lock():
+            user = self.users.get(username)
+            if user is not None:
+                known = [item for item in user.get("signed_in_from") or () if item != network]
+                user["signed_in_from"] = [*known, network][-MAX_SIGN_IN_NETWORKS:]
+                self._save()
 
     def policy(self) -> dict:
         """Return public auth policy constants for the frontend."""

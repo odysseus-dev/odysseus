@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -268,3 +269,45 @@ def test_backup_codes_are_long_and_work_once(two_step_login):
     assert mgr.totp_verify("ada", code) is True
     assert mgr.totp_verify("ada", code) is False
     assert AuthManager(mgr.auth_path).totp_verify("ada", code) is False
+
+
+def test_a_restart_does_not_make_the_owner_a_stranger(two_step_login):
+    mgr, totp, login = two_step_login
+    assert login(code=totp.now(), address="192.0.2.7").status_code == 200
+    assert login(code=totp.now(), address="2001:db8:1:2:aaaa::1").status_code == 200
+
+    restarted = AuthManager(mgr.auth_path)
+    app = FastAPI()
+    app.include_router(setup_auth_routes(restarted))
+    client = TestClient(app)
+
+    def again(address, password="AdaPass12345!"):
+        return client.post("/api/auth/login", headers={"x-from": address},
+                           json={"username": "ada", "password": password, "totp_code": totp.now()}).status_code
+
+    for n in range(20):
+        assert again(f"198.51.100.{n}", "wrong") == 401
+    assert again("203.0.113.5") == 429 and again("2001:db8:1:3::1") == 429
+    assert again("192.0.2.7") == 200
+    # The rest of an IPv6 address changes by itself.
+    assert again("2001:db8:1:2:bbbb::9") == 200
+
+
+def test_only_successful_sign_ins_are_remembered_and_only_the_newest(two_step_login):
+    from core.auth import MAX_SIGN_IN_NETWORKS
+
+    mgr, totp, login = two_step_login
+    login(password="wrong", address="198.51.100.1")
+    assert not mgr.has_signed_in_from("ada", "198.51.100.1")
+    for n in range(MAX_SIGN_IN_NETWORKS + 5):
+        mgr.remember_sign_in("Ada", f"192.0.2.{n}")
+    assert not mgr.has_signed_in_from("ada", "192.0.2.4") and mgr.has_signed_in_from("ada", "192.0.2.5")
+    mgr.remember_sign_in("nobody", "192.0.2.1")
+    assert "nobody" not in mgr.users
+    assert "192.0.2." not in str(mgr.list_users())
+
+
+def test_a_sign_in_works_when_its_address_cannot_be_stored(two_step_login, monkeypatch):
+    mgr, totp, login = two_step_login
+    monkeypatch.setattr(mgr, "remember_sign_in", Mock(side_effect=OSError("disk full")))
+    assert login(code=totp.now()).status_code == 200

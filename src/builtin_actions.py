@@ -590,7 +590,7 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
     from services.memory.tidy import ask_model, tidy_memories
     from src import ai_interaction
     from src.constants import DATA_DIR
-    from src.memory import MemoryManager
+    from src.memory import MemoryManager, MemoryStoreUnreadable
     from src.task_endpoint import resolve_task_candidates
 
     def owner_of(entry: dict) -> str:
@@ -601,7 +601,7 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
         selected = (owner or "").strip()
         # Housekeeping can run without an owner. Each owner's memories are then
         # tidied on their own, and no prompt holds those of two people.
-        owners = [selected] if selected else sorted({owner_of(entry) for entry in manager.load_all()})
+        owners = [selected] if selected else sorted({owner_of(entry) for entry in manager.load_all_for_update()})
         scanned, merged, incomplete = 0, 0, False
         for name in owners:
             candidates = resolve_task_candidates(
@@ -612,9 +612,15 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                 await wait_for_interactive_quiet("memory consolidation action")
                 return await ask(messages)
 
-            result = await tidy_memories(
-                manager, ai_interaction._memory_vector, ask_when_quiet if ask else None, owner=name,
-                belongs=lambda entry, name=name: owner_of(entry) == name)
+            try:
+                result = await tidy_memories(
+                    manager, ai_interaction._memory_vector, ask_when_quiet if ask else None, owner=name,
+                    belongs=lambda entry, name=name: owner_of(entry) == name)
+            except MemoryStoreUnreadable:
+                if not merged:
+                    raise
+                incomplete = True  # what was merged for others is saved
+                break
             scanned += result["before"]
             merged += len(result["merged"])
             incomplete = incomplete or "error" in result or result.get("incomplete", False)
