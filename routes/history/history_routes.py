@@ -19,7 +19,7 @@ from src.upload_handler import reserve_message_upload_references
 from src.stopped_answers import DRAFT_KEY, asks_to_resume, is_stopped_record, shown_messages
 from src.tool_approval_scopes import sanitize_client_message_metadata
 from src.tool_capabilities import without_middle_mentions
-from src.tool_history import replayed_gate_sources
+from src.tool_history import CONTEXT_SOURCES_KEY, replayed_gate_sources
 from routes.session_routes import (
     _message_role,
     _message_text,
@@ -862,6 +862,8 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                     'source': '; '.join(without_middle_mentions(positive)),
                     'tool_gate_untrusted': True,
                 })
+                # Named above, each before the tools of its own part.
+                merged_meta.pop(CONTEXT_SOURCES_KEY, None)
             thinking1 = str(meta1.get('thinking') or '').strip()
             thinking2 = str(meta2.get('thinking') or '').strip()
             if thinking1 and thinking2:

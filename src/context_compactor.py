@@ -1152,7 +1152,7 @@ def _summary_is_untrusted(messages) -> bool:
     """Derive only positive provenance from the observations being summarized."""
     from src.background_tool_jobs import background_result_context
     from src.tool_capabilities import messages_contain_external_untrusted_context
-    from src.tool_history import project_tool_history
+    from src.tool_history import CONTEXT_SOURCES_KEY, project_tool_history
 
     if messages_contain_external_untrusted_context(project_tool_history(messages)):
         return True
@@ -1171,7 +1171,8 @@ def _summary_is_untrusted(messages) -> bool:
                     and any(isinstance(source, str) and source.strip() for source in carried)
                 ):
                     return True
-        if background_result_context(metadata) or metadata.get("replayed_gate_sources"):
+        if (background_result_context(metadata) or metadata.get("replayed_gate_sources")
+                or metadata.get(CONTEXT_SOURCES_KEY)):
             return True
     return False
 

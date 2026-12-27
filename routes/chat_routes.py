@@ -97,9 +97,9 @@ from src.tool_policy import (
 )
 from src.tool_approvals import tool_approval_store
 from src.stopped_answers import DRAFT_KEY, NOTICE, is_cancelled_placeholder
-from src.tool_capabilities import ToolRunSecurityContext, gate_sources, without_middle_mentions
+from src.tool_capabilities import ToolRunSecurityContext, without_middle_mentions
 from src.tool_approval_scopes import stamp_chat_session_grant
-from src.tool_history import REPLAY_ONLY_EVENT_KEYS, is_projected_tool_history
+from src.tool_history import REPLAY_ONLY_EVENT_KEYS, context_record, context_sources
 from src.tool_security import delegated_credential_blocked_tools
 from src.workspace_paths import backend_workspace_path
 from src.client_tool_contract import TUI_CLIENT_TOOL_NAMES
@@ -429,9 +429,13 @@ def _native_runtime_requires_local_browser(client_runtime_context):
 class _AgentRenderState:
     """Track replacement snapshots versus resumed synthesis at the SSE boundary."""
 
-    def __init__(self, takeover=None, images_as_links=False, context_sources=()):
+    def __init__(self, takeover=None, images_as_links=False, context_sources=(), earlier_sources=()):
         self.takeover = takeover  # why a teacher answers instead of the chosen model
         self.context_sources = tuple(context_sources)  # untrusted text that was added for this turn only
+        # What the run had seen before this answer: under an approval card, or with
+        # the model that this one replaces. Other messages of the chat name it, so
+        # only a stopped answer repeats it.
+        self.earlier_sources = tuple(earlier_sources)
         self.tools = []  # tools that started or gave a result, in that order
         self.images_as_links = images_as_links  # see ToolRunSecurityContext.images_as_links
         self.owner = "streamed"
@@ -490,11 +494,12 @@ class _AgentRenderState:
             result["takeover"] = self.takeover
         if self.images_as_links:
             result["images_as_links"] = True
+        result.update(context_record(self.context_sources))
         return result
 
     @property
     def sources(self):
-        return [*self.context_sources, *(f"tool result: {tool}" for tool in self.tools)]
+        return [*self.context_sources, *self.earlier_sources, *(f"tool result: {tool}" for tool in self.tools)]
 
     def interrupted(self, metadata):
         """What the chat keeps of a stopped answer.
@@ -2840,6 +2845,7 @@ def setup_chat_routes(
                         or actual_trim.get("tokens_after") < actual_trim.get("tokens_before")
                     )
                 ),
+                **context_record(context_sources(ctx.messages)),
             },
         )
         sess.add_message(ChatMessage("assistant", _clean_reply, metadata=_clean_md))
@@ -4510,20 +4516,12 @@ def setup_chat_routes(
                 raise asyncio.CancelledError
 
         # What the chat holds before this answer. A tool can add to it: agent_step says so.
+        from src.agent_runtime.canonical_history import retained_history_provenance
         _chat_context = ToolRunSecurityContext()
-        _chat_context.observe_messages(ctx.messages)
+        _chat_context.observe_messages(retained_history_provenance(ctx.messages))
         _images_as_links = {"images_as_links": True} if _chat_context.images_as_links else {}
-        # Untrusted text added for this turn. The chat does not store it, unlike its own messages.
-        _turn_sources = [
-            source for message in ctx.messages
-            if message.get("role") == "user" and "_history_coord" not in message
-            and not is_projected_tool_history(message)
-            and (message.get("metadata") or {}).get("trusted") is False
-            and message["metadata"].get("tool_gate_untrusted") is True
-            for source in gate_sources(message["metadata"])
-        ]
-        if external_untrusted_context_seen:
-            _turn_sources.append("prior tool results")  # of an approval card, which does not name them
+        # Untrusted text added for this turn. The chat does not store it, so the answer keeps its names.
+        _turn_sources = context_sources(ctx.messages)
 
         def _append_stream_message(reply):
             if _images_as_links:
@@ -4531,9 +4529,12 @@ def setup_chat_routes(
             if not session_manager.add_stream_message(sess, reply, _session_identity):
                 raise asyncio.CancelledError
 
-        def _save_stream_response(*args, **kwargs):
+        def _save_stream_response(chat, manager, chat_id, text, metadata, **kwargs):
             _require_stream_session()
-            return save_assistant_response(*args, append_message=_append_stream_message, **kwargs)
+            # An Agent answer brings its own list, which can also name what the engine added.
+            metadata = {**context_record(_turn_sources), **(metadata or {})}
+            return save_assistant_response(
+                chat, manager, chat_id, text, metadata, append_message=_append_stream_message, **kwargs)
 
         stream_record = {"status": "streaming", "partial": "", "query": message,
                          "is_research": effective_do_research, "mode": _effective_mode,
@@ -4638,7 +4639,8 @@ def setup_chat_routes(
                             if not _s or not _stream_session_current():
                                 logger.warning(f"Session {_sid} expired before research completed")
                                 return
-                            _md = {"research": True, "images_as_links": True, "model": _s.model}
+                            _md = {"research": True, "images_as_links": True, "model": _s.model,
+                                   **context_record(["research report"])}
                             if _sources:
                                 _md["research_sources"] = _sources
                             if _findings:
@@ -4739,6 +4741,7 @@ def setup_chat_routes(
                         len(messages),
                     )
                     messages.insert(latest_user, guidance)
+                    _turn_sources.extend(context_sources([guidance]))
 
             # Auto-compact notification
             if ctx.was_compacted:
@@ -4747,7 +4750,9 @@ def setup_chat_routes(
                 yield f"data: {json.dumps({'type': 'context_trimmed', 'data': {'context_length': ctx.context_length, 'messages_before': ctx.context_messages_before_trim, 'messages_after': ctx.context_messages_after_trim, 'tokens_before': ctx.context_tokens_before_trim, 'tokens_after': ctx.context_tokens_after_trim}})}\n\n"
 
             full_response = ""
-            _render_state = _AgentRenderState(context_sources=_turn_sources)
+            _render_state = _AgentRenderState(
+                context_sources=_turn_sources,
+                earlier_sources=["prior tool results"] if external_untrusted_context_seen else ())
             thinking_response = ""
             last_metrics = None
 
@@ -5270,6 +5275,7 @@ def setup_chat_routes(
                         _stopped_content, _stopped_md = clean_thinking_for_save(
                             full_response,
                             {
+                                **context_record(_turn_sources),
                                 "stopped": True,
                                 "model": _actual_model or _answered_by or _requested_model,
                                 "requested_model": _requested_model,
@@ -5452,7 +5458,9 @@ def setup_chat_routes(
                                     _render_state = _AgentRenderState(takeover={
                                         key: data.get(key) for key in ("model", "student_failure")},
                                         images_as_links=_render_state.images_as_links,
-                                        context_sources=_render_state.sources)
+                                        context_sources=_render_state.context_sources,
+                                        earlier_sources=[source for source in _render_state.sources
+                                                         if source not in _render_state.context_sources])
                                     _requested_model = data.get("model") or _requested_model
                                     _agent_requested_route = {}
                                     _agent_actual_endpoint_id = _agent_actual_endpoint_label = None

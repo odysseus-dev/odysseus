@@ -13,7 +13,7 @@ from src.tool_capabilities import (
     capabilities_for_action,
     stored_result_is_self_derived,
 )
-from src.tool_history import replayed_gate_sources
+from src.tool_history import context_carriers, replayed_gate_sources
 
 
 def multimodal_image_count(messages):
@@ -293,9 +293,10 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
                     'trusted': False, 'source': 'merged assistant context',
                     'tool_gate_untrusted': True,
                 }})
+            stored = {'role': 'assistant', 'content': content, 'metadata': metadata}
             saved = (metadata or {}).get('clean_v3_turn')
             if isinstance(saved, list):
-                saved_trace = text_only_clean_trace(saved)
+                saved_trace = [*context_carriers(stored), *text_only_clean_trace(saved)]
                 groups[-1].extend(saved_trace)
                 # A stored compact trace can omit results still present in the
                 # primary record. Its presence is not evidence that it carries
@@ -304,8 +305,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
                 # same trimmable conversation group.
                 represented = {m['metadata']['source']
                                for m in replayed_history_gate_messages(saved_trace)}
-                recorded = replayed_gate_sources(
-                    {'role': 'assistant', 'content': content, 'metadata': metadata})
+                recorded = replayed_gate_sources(stored)
                 if not represented.issuperset(recorded):
                     groups[-1].extend({'role': 'user', 'content': '', 'metadata': {
                         'trusted': False, 'source': source, 'tool_gate_untrusted': True,
@@ -327,8 +327,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
                 # not replay: the model sees only the prose built from them. The
                 # untrusted observations behind it still arm the gate while the turn
                 # stays in the window, so a switch of engine does not drop them.
-                gate_sources = replayed_gate_sources(
-                    {'role': 'assistant', 'content': content, 'metadata': metadata})
+                gate_sources = replayed_gate_sources(stored)
                 if gate_sources:
                     prose_gate_sources[id(prose)] = gate_sources
                 groups[-1].append(prose)

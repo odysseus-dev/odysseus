@@ -169,7 +169,9 @@ async def main():
         assert any('Answer: first' in str(m.get('content')) for m in calls[-1][2])
 
         workspace_convention = 'Use the violet fixture test profile.'
-        tui_request = {**chat('auth-a', 'Which test conventions apply?'),
+        # A chat of its own: later changes in it ask first, because it held this guidance.
+        manager.create_session('auth-a-terminal', 'T', 'http://fake.test', 'fake-model', owner='alice')
+        tui_request = {**chat('auth-a-terminal', 'Which test conventions apply?'),
                        'client_runtime_context': json.dumps({
                            'surface': 'odysseus-tui',
                            'local_agents_md': [{
@@ -189,7 +191,7 @@ async def main():
         assert len(guidance) == 1 and guidance[0]['role'] == 'user', guidance
         assert 'UNTRUSTED SOURCE DATA' in guidance[0]['content']
         assert all(workspace_convention not in str(m.content)
-                   for m in manager.get_session('auth-a').history)
+                   for m in manager.get_session('auth-a-terminal').history)
 
         doc = await alice.post('/api/chat_stream', data=chat('auth-a', 'create-document'))
         assert doc.status_code == 200, doc.text[-1000:]

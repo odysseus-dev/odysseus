@@ -20,6 +20,7 @@ from src.agent_runtime.outcome import OutcomeReader, RunOutcome
 from src import bg_jobs
 from src.owner_identity import is_local_operator
 from src.prompt_security import untrusted_context_message
+from src.tool_history import context_record
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ POLL_INTERVAL_S = 5
 # The follow-up agent run is allowed a few rounds to actually continue the task
 # (e.g. after `pip install` finishes, run the transcription).
 _FOLLOWUP_MAX_ROUNDS = 12
+_JOB_OUTPUT_SOURCE = "background job output"
 
 
 class FollowupResult(Enum):
@@ -43,7 +45,7 @@ def _background_result_message(rec):
         "Continue the task using this output. Don't repeat work that's already done. "
         "If the task is now complete, give the user the final result."
     )
-    return untrusted_context_message("background job output", inject)
+    return untrusted_context_message(_JOB_OUTPUT_SOURCE, inject)
 
 
 def _settle_launch_effect(resource, rec):
@@ -243,6 +245,7 @@ async def _run_followup(rec: dict) -> FollowupResult:
             "bg_job_id": rec["id"],
             "run_outcome": result.status,
             "bg_result": bg_jobs.result_text(rec)[:4000],
+            **context_record([_JOB_OUTPUT_SOURCE]),
         },
     ))
     sm.save_sessions()

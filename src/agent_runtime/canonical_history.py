@@ -292,10 +292,11 @@ def retained_history_provenance(messages: Sequence[Mapping[str, Any]]) -> list[d
     """One chronological gate input, including original attachment and origin metadata."""
     from backend.agent.compact_history import replayed_history_gate_messages
     from src.tool_capabilities import gate_sources
-    from src.tool_history import is_projected_tool_history, replayed_gate_carriers
+    from src.tool_history import context_carriers, is_projected_tool_history, replayed_gate_carriers
 
     ordered = []
     projected = []
+    turn = 0  # where the tool results projected for the next answer begin
     calls = None
     for message in messages:
         role = message.get("role")
@@ -310,6 +311,7 @@ def retained_history_provenance(messages: Sequence[Mapping[str, Any]]) -> list[d
             sources = [source for carrier in recorded for source in gate_sources(carrier["metadata"])]
             if sources and projected[-len(sources):] != sources:
                 ordered.extend(recorded)
+            ordered[turn:turn] = context_carriers(message)
             if metadata.get("replayed_gate_sources"):
                 ordered.extend(replayed_history_gate_messages([message]))
         if role == "tool":
@@ -326,6 +328,7 @@ def retained_history_provenance(messages: Sequence[Mapping[str, Any]]) -> list[d
                 projected.extend(gate_sources(metadata))
         else:
             projected.clear()
+            turn = len(ordered)
     return ordered
 
 

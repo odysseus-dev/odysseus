@@ -1103,6 +1103,11 @@ def _written_outside(source: str) -> bool:
     return tool not in _CONTROL_PLANE_CONTEXT_SOURCES and tool not in _OWN_TEXT_TOOLS
 
 
+def can_hold_outside_text(source: str) -> bool:
+    """Like :func:`_written_outside`, and also true for a file or mail that the user opened."""
+    return source.casefold() in _OPENED_FILE_SOURCES or _written_outside(source.casefold())
+
+
 def gate_sources(metadata: Mapping[str, Any]) -> list[str]:
     """The sources behind one untrusted message, in the order they entered the chat."""
     tools = metadata.get(REPLAYED_TOOLS_KEY)
@@ -1606,7 +1611,7 @@ class ToolRunSecurityContext:
             self.opened_file_seen |= bool(metadata.get("attachments"))
             if metadata.get("trusted") is not False:
                 continue
-            self.opened_file_seen |= metadata.get("source") in _OPENED_FILE_SOURCES
+            self.opened_file_seen |= not _OPENED_FILE_SOURCES.isdisjoint(gate_sources(metadata))
             if metadata.get("tool_gate_untrusted") is not True:
                 if messages_contain_external_untrusted_context([message]):
                     self.external_untrusted_context_seen = True

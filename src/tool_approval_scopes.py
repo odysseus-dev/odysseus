@@ -68,7 +68,8 @@ def sign_chat_session_grant(
 #   recorded text and arm decision the primary engine replays;
 # * ``clean_v3_turn`` is the compact engine's replayed tool trace, whose tool
 #   messages carry the arm decision its live run recorded;
-# * integrity decisions, carried sources and background payloads are server provenance;
+# * integrity decisions, carried sources, the names of the context that a turn had
+#   and background payloads are server provenance;
 # * the context marker is projected onto a turn once a grant is found;
 # * the draft of a stopped answer is shown to the user as the agent's words.
 # A caller who could write them could turn a replayed untrusted result into one
@@ -80,6 +81,7 @@ _SERVER_OWNED_METADATA_KEYS = (
     "tool_gate_untrusted",
     "replayed_gate_sources",
     "replayed_tools",
+    "context_sources",
     "gate_provenance",
     "background_tool_result",
     "stopped_draft",

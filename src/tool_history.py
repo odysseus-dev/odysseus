@@ -29,13 +29,14 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from src.prompt_security import untrusted_context_message
 from src.tool_capabilities import (
     REPLAYED_TOOLS_KEY,
     ResultIntegrity,
+    can_hold_outside_text,
     capabilities_for_action,
     gate_sources,
     messages_contain_external_untrusted_context,
@@ -52,6 +53,10 @@ NATIVE_RESULT_KEY = "native_result"
 # The two keys are server state for later turns. A client has no use for them
 # and must not receive them; they stay on the persisted event.
 REPLAY_ONLY_EVENT_KEYS = (NATIVE_CALL_KEY, NATIVE_RESULT_KEY)
+# Names of the outside text that the server added for one turn and that the chat
+# does not store: a linked page, a search, a memory, an open mail. They stay on the
+# answer of that turn, so later turns count that text like a stored tool result.
+CONTEXT_SOURCES_KEY = "context_sources"
 # Server-only marker on projected native messages so a route that cannot send
 # them can turn them back into records. Never persisted; stripped before the
 # provider request like other underscore keys.
@@ -254,24 +259,65 @@ def _compact_trace_arms_gate(message: Any) -> bool:
     return False
 
 
+def context_sources(messages: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Names of the untrusted text in a request that was added for this turn only.
+
+    Messages of the chat and its earlier tool results are left out: they are stored,
+    and each later turn reads them again from there.
+    """
+    return [
+        source for message in messages
+        if message.get("role") == "user" and "_history_coord" not in message
+        and not is_projected_tool_history(message)
+        and (message.get("metadata") or {}).get("trusted") is False
+        and message["metadata"].get("tool_gate_untrusted") is True
+        and message["metadata"].get("source") != "prior tool results"
+        for source in gate_sources(message["metadata"])
+    ]
+
+
+def context_record(sources: Iterable[str]) -> dict[str, list[str]]:
+    """The metadata in which a stored answer names the outside text added for its turn.
+
+    The server's own descriptors, such as the list of skills, are not outside text.
+    """
+    named = without_middle_mentions(filter(can_hold_outside_text, sources))
+    return {CONTEXT_SOURCES_KEY: named} if named else {}
+
+
 def replayed_gate_sources(message: Mapping[str, Any]) -> list[str]:
-    """Sources a stored primary-engine turn arms when its tool results are replayed.
+    """Sources a stored turn arms when its context and tool results are replayed.
 
     For an engine that shows the model only the turn's prose, so the gate state the
     results would have carried is not lost on a switch of engine. It is the primary
     replay's own decision (:func:`project_tool_history`), so a stored does-not-arm
-    record counts for nothing here either. Labels are built by this module, never
-    copied from stored metadata. A message without executed tool events yields none.
+    record counts for nothing here either. A message without added context and
+    without executed tool events yields none.
     """
+    carriers = [*context_carriers(message), *replayed_gate_carriers(message)]
     return without_middle_mentions(
-        source for carrier in replayed_gate_carriers(message) for source in gate_sources(carrier["metadata"]))
+        source for carrier in carriers for source in gate_sources(carrier["metadata"]))
+
+
+def context_carriers(message: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A metadata-only carrier for the untrusted text that was added for a stored turn.
+
+    That text was in the request before the first tool ran, so the carrier belongs
+    before the tool results of the turn. Only the server stores the names
+    (``_SERVER_OWNED_METADATA_KEYS``), and a name can only arm.
+    """
+    metadata = message.get("metadata") if message.get("role") == "assistant" else None
+    stored = metadata.get(CONTEXT_SOURCES_KEY) if isinstance(metadata, Mapping) else None
+    named = [name for name in stored if isinstance(name, str) and name.strip()] if isinstance(stored, list) else []
+    return [{"role": "user", "content": "", "metadata": {
+        "trusted": False, "tool_gate_untrusted": True, "source": "; ".join(named)}}] if named else []
 
 
 def replayed_gate_carriers(message: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Metadata-only carriers for the observations a stored turn arms on replay.
+    """Metadata-only carriers for the tool results a stored turn arms on replay.
 
-    Like :func:`replayed_gate_sources`, built by the projection and never copied
-    from stored metadata; each carries the origin claims the projection computed.
+    Built by the projection and never copied from stored metadata; each carries
+    the origin claims the projection computed.
     """
     carriers: list[dict[str, Any]] = []
     for projected in project_tool_history([message])[:-1]:
@@ -602,10 +648,14 @@ def _indent(text: str) -> str:
 
 
 __all__ = [
+    "CONTEXT_SOURCES_KEY",
     "HISTORY_MARKER",
     "NATIVE_CALL_KEY",
     "NATIVE_RESULT_KEY",
     "REPLAY_ONLY_EVENT_KEYS",
+    "context_carriers",
+    "context_record",
+    "context_sources",
     "flatten_tool_history",
     "is_projected_tool_history",
     "operation_preserved",
