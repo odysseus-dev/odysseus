@@ -151,11 +151,12 @@ COPY --from=realesrgan-wheels /wheels/ /tmp/odysseus-wheels/
 RUN pip install --no-cache-dir --no-deps /tmp/odysseus-wheels/*.whl \
     && rm -rf /tmp/odysseus-wheels
 
-# Check gRPC's effective defaults after all Python dependencies are installed.
-# The application minimum fixes its bundled roots; the checked override also
-# keeps the effective Docker selection consistent with system trust.
+# Check gRPC's effective defaults and verify orjson/chromadb did not enter the
+# image after all Python dependencies are installed.
+COPY scripts/check_no_orjson.py /usr/local/bin/check-no-orjson.py
 RUN python /usr/local/bin/check-ca-trust.py --system --python --grpc \
-    && python /usr/local/bin/check-brotli.py --node /usr/bin/node
+    && python /usr/local/bin/check-brotli.py --node /usr/bin/node \
+    && python /usr/local/bin/check-no-orjson.py --installed
 
 # Copy app code
 COPY . .
